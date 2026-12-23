@@ -10188,6 +10188,33 @@ roles:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual([row["status"] for row in self.follow_ups()], ["done", "planning"])
 
+    def test_a_bundle_is_past_the_cap_once_one_delivered_item_is(self):
+        """Lead review of build/sd-4667: the build files past the highest count of the items it delivers
+        (`item_rounds`); read off the lead alone, the lane refused what the build filed."""
+        from sd_db.writes import record_state
+        self.reviewed_past_the_cap(self.UNMOVED, rounds=0)
+        self.assert_still_blocks()
+        other = create_item(self.connection, kind="task", title="second", status="in_progress", repo=str(self.operator))
+        record_state(self.connection, "checkpoint", key="ship:other", body={
+            "item": other, "passes": [{"report": {"status": "blocking"}}] * 4})
+        operation = self.operation()
+        rows = [{"raw_finding": self.UNMOVED}]
+        self.assertIsNone(ship.sd_ship_dispositions.filed_past_cap(operation, rows))
+        with patch.object(operation, "co_delivered", return_value=(other,)):
+            self.assertIsNotNone(ship.sd_ship_dispositions.filed_past_cap(operation, rows))
+
+    def test_a_follow_up_whose_title_was_cut_is_found_again(self):
+        """Lead review of build/sd-4667: a title is cut at 200 characters, so a long path matched no open item."""
+        self.reviewed_past_the_cap(self.UNMOVED)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        operation, before = self.operation(), len(self.follow_ups())
+        for _ in range(2):
+            ship.sd_ship_dispositions.file_rows(
+                operation, "a" * 40, [{"raw_finding": {**self.UNMOVED, "path": "deep/" * 50 + "a.py", "disposition": "blocking"}}],
+                {"item": self.item, "repo": str(self.operator), "why": "a test"})
+        self.assertEqual(len(self.follow_ups()), before + 1)
+
     def test_the_round_that_reaches_the_cap_still_blocks(self):
         """sd:15146: the third blocking round goes to the builder, as the build's own third does."""
         self.reviewed_past_the_cap(self.UNMOVED, rounds=2)

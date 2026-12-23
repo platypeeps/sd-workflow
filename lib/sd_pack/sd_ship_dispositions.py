@@ -921,8 +921,8 @@ def filed_since_lead(operation: Any, head: str, rows: list[dict]) -> dict | None
 
 
 def filed_past_cap(operation: Any, rows: list[dict]) -> dict | None:
-    """sd:15146. `filed_since_lead` for an item past its `ITEM_ROUNDS` blocking rounds, builder and lane together,
-    before this one: every one of `rows` that may be filed (`may_file`) is, as the build files it
+    """sd:15146. `filed_since_lead` once an item this merge delivers is past its `ITEM_ROUNDS` blocking rounds,
+    builder and lane together, before this one: every one of `rows` that may be filed (`may_file`) is, as the build files it
     (`ReviewSteps.file_past_cap`, operator ruling, fleet sd:14514). The review is recorded, so it counts too."""
     item = getattr(operation.identity, "item", None)
     if item is None or not all(may_file(row["raw_finding"].get("trigger")) and cited_places(row["raw_finding"])
@@ -932,8 +932,8 @@ def filed_past_cap(operation: Any, rows: list[dict]) -> dict | None:
     from sd_db.build_run_base import ITEM_ROUNDS  # noqa: PLC0415
 
     repo = operation.connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()
-    costs = reads.review_costs(operation.connection, [item]).get(item)
-    if not repo or not repo[0] or not costs or costs["blocking"] + costs["lane_blocking"] <= ITEM_ROUNDS:
+    costs = reads.review_costs(operation.connection, [item, *operation.co_delivered()]).values()
+    if not repo or not repo[0] or max((cost["blocking"] + cost["lane_blocking"] for cost in costs), default=0) <= ITEM_ROUNDS:
         return None
     return {"item": item, "repo": repo[0], "why": f"the item is past its {ITEM_ROUNDS} blocking review rounds (pack sd:15146)"}
 
@@ -952,7 +952,7 @@ def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
         [raw] = blocking_findings({"findings": [row["raw_finding"]]})
         # A lone surrogate a reader wrote does not store.
         raw = json.loads(json.dumps(raw, ensure_ascii=False).encode("utf-8", "replace"))
-        start = f"Review follow-up from build {operation.branch}: {raw.get('path')}:{raw.get('line')} "
+        start = f"Review follow-up from build {operation.branch}: {raw.get('path')}:{raw.get('line')} "[:200]
         found = db.execute("SELECT id FROM item WHERE repo = ? AND status != 'done' AND substr(title, 1, ?) = ? ORDER BY id",
                            (where["repo"], len(start), start)).fetchone()
         filed = found[0] if found else follow_up_item(db, where["repo"], operation.branch, dict(raw, summary=raw["text"]))
