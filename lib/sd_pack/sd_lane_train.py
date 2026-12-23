@@ -1592,7 +1592,7 @@ def train_pull(api: Any, branch: str, base: str, title: str) -> int:
         return field(pull, "head", "ref") == branch and field(pull, "base", "ref") == base and isinstance(pull.get("number"), int)
     def open_train_pull() -> dict[str, Any] | None:
         found = api.api(f"{api.prefix}/pulls?head={api.repository.split('/')[0]}:{branch}&state=open")
-        maybe = [pull for pull in found if field(pull, "head", "ref") in (None, branch)] if isinstance(found, list) else [None]
+        maybe = [pull for pull in found if field(pull, "head", "ref") in (None, "", branch)] if isinstance(found, list) else [None]
         return maybe[0] if len(maybe) == 1 and ours(maybe[0]) else {} if maybe else None  # None: proven absent, sent again
     try:
         made = api.api(f"{api.prefix}/pulls", method="POST", landed=open_train_pull, body={

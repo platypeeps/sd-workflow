@@ -13358,6 +13358,7 @@ roles:
                 # Review of sd:15344, second pass: a shape GitHub does not send crashed the read, or read as "none".
                 ("head no object", lambda head: [{"number": 9, "head": "odd"}], 1),
                 ("ref no string", lambda head: [{"number": 9, "head": {"ref": 5}}], 1),
+                ("ref empty", lambda head: [{"number": 9, "head": {"ref": ""}, "base": {"ref": "release"}}], 1),
                 ("base no object", lambda head: [{"number": 9, "head": {"ref": head}, "base": "odd"}], 1),
                 ("none", lambda head: [], 2)):
             with self.subTest(name):
