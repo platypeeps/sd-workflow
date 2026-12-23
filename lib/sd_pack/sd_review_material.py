@@ -286,7 +286,7 @@ PLAIN_PATH = re.compile(r"[\w./@+-]{1,1024}")
 
 def cites_nothing(root: pathlib.Path, subject: Any) -> Callable[[Mapping[str, Any]], bool]:
     """Whether every place a finding cites, spelled from `root`, names no file, or a line past its end (sd:15485): its
-    path and line, and each instance that names a line. A path written `file:line` cites that line.
+    path and line, and each instance that names a line or another file. A path written `file:line` cites that line.
 
     A place holds on either side of the reviewed change: a finding on a deleted file or line cites the old one. A path
     through a linked folder, or under a diff's `a/` or `b/`, holds as the file it leads to. The root itself is no file
@@ -306,7 +306,7 @@ def cites_nothing(root: pathlib.Path, subject: Any) -> Callable[[Mapping[str, An
     def _nothing(row: Mapping[str, Any]) -> bool:
         path, line = instance_place(row["path"]) or ("", None)
         cited = [place for place in map(instance_place, row.get("instances") or ())
-                 if place and (place[1] or not PLAIN_PATH.fullmatch(place[0]))]
+                 if place and (place[1] or place[0] != path or not PLAIN_PATH.fullmatch(place[0]))]
         return row.get("trigger") != "loss_or_leak" and all(_missing(*place) for place in [(path, line or row.get("line")), *cited])
     return _nothing
 

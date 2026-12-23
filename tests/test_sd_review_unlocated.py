@@ -177,10 +177,11 @@ class ACitationOfNothingBlocksNothing(ReviewRunFixture):
 
     def test_a_blocker_on_an_existing_place_still_blocks(self) -> None:
         """The last line, no line, a deleted file's old line, a path through a link, a line in the path, and a wrong
-        line beside an instance that exists."""
+        line beside an instance that exists, with its line or as another file alone."""
         for scope in ("worktree", "branch"):
             for found in (self.at("src.py", 2), self.at("src.py", None), self.at("gone.py", 3), self.at("alias.py", 2),
-                          self.at("linked/kept.py", 2), self.at("src.py:2", None), self.at("src.py", 3, "src.py:1")):
+                          self.at("linked/kept.py", 2), self.at("src.py:2", None), self.at("src.py", 3, "src.py:1"),
+                          self.at("src.py", 3, "src.py:3", "real/kept.py")):
                 with self.subTest(scope=scope, path=found["path"], line=found["line"]):
                     result = self.review(row("src.py", "low", "located advice"), found, scope=scope)
                     self.assertEqual(result["status"], "blocking")
