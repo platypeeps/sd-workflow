@@ -2589,7 +2589,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         bar = self.run_view("R.filters = ELS['queue-filters'].html;", answers=answers)["R"]["filters"]
         self.assertLess(bar.index('data-f="qshow"'), bar.index('data-f="qhost"'))
         self.assertLess(bar.index('data-f="qhost"'), bar.index('data-pickup="off" aria-pressed="true"'))
-        self.assertTrue(bar.endswith(">Auto-pickup on</button>"))
+        self.assertTrue(bar.endswith(">Auto-pickup: on</button>"))
 
     def test_a_host_in_the_url_is_restored_and_an_unknown_one_shows_all(self):
         out = self.run_view("R.repos = repos(); R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
@@ -3355,6 +3355,21 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn("<b>blocked: PR</b> · on reviewers · waited 2h 1m", rows["44"])
         self.assertEqual(out["R"]["kids"].count("working"), 2, "the lane builders stay; the live item is gone")
         self.assertIn('aria-label="1 merging, 3 review, 2 next, 0 building, 2 working, 1 blocked, advisory off, 0 suggested, parked off"', html)
+
+    def test_a_pull_request_waiting_on_a_required_check_names_it_and_is_not_on_reviewers(self):
+        """sd:15449: a pull blocked only by a required status that never posted, on a branch needing no approval,
+        says what it waits on and counts in neither you nor reviewers."""
+        lanes = queue_screen.document(self.connection, now=NOW)
+        lanes["prs"] = {"error": "", "rows": [
+            {"item": 44, "title": "Gated", "repo": "~/repos/example/system", "url": "https://github.com/example/system/pull/44",
+             "lane": "awaiting_them", "on": "checks", "checks": ["sd/local-gate"], "since": "2026-09-06T10:00:00+00:00",
+             "waited": 7260}]}
+        out = self.run_view("open('system'); R.html = ELS.queue.html; R.tally = ELS['queue-tally'].html;",
+                            answers={"/api/queue": [200, lanes]})
+        rows = dict(re.findall(r'<tr class="child" data-type="blocked" data-pr="(\d+)">(.*?)</tr>', out["R"]["html"], re.S))
+        self.assertIn("<b>blocked: PR</b> · on sd/local-gate · waited 2h 1m", rows["44"])
+        self.assertIn("2 PR review: 1 on you, 0 on reviewers, 1 on checks", out["R"]["tally"], "beside the fixture's own")
+        self.assertIn("0 on reviewers, 1 on checks.", out["R"]["html"])
 
     def test_an_unlinked_pull_request_row_says_approx_and_draft(self):
         """sd:8116: a draft and an approximate wait say so on the row."""

@@ -124,7 +124,7 @@ class LaneSteps:
         cited = self.cited(self.work, self.base(), head, body) if keys else None
         first = next((line for line in body.splitlines() if line.strip()), "")
         missing = [key for item, key in keys.items() if item in (cited or ())
-                   and not re.search(rf"(?<![A-Z0-9_-]){re.escape(key)}(?![0-9])", first)]
+                   and not re.search(rf"(?<![\w-]){re.escape(key)}(?!-?\w)", first)]
         return [f"the body's first line names no {', '.join(missing)}: open the body with one line that names the "
                 "Jira key, its epic and its plan step"] if missing else []
 

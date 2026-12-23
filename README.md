@@ -13,7 +13,7 @@ Prerequisites:
 - Python 3.15, as `python3` on `PATH`: the version the tests run on. `requires-python` allows 3.14 or later.
 - Git 2.31 or later.
 - The GitHub CLI, `gh`, signed in with `gh auth login`: `sd-ship` opens and merges pull requests through it.
-- The Codex CLI with `OPENAI_API_KEY` set: Codex is the first reviewer in `providers.yaml`,
+- The Codex CLI, signed in to a ChatGPT plan with `codex login`: Codex is the first reviewer in `providers.yaml`,
   and a change is never reviewed by the tool that wrote it.
 - A Git repository of yours with a `make check` target: `sd-check` runs it.
 - To ship, that repository's `origin` on github.com, which your `gh` login can administer.
@@ -32,34 +32,23 @@ cd "$HOME/sd-workflow"
 python3 bin/sd_install.py --user
 python3 bin/sd_install.py --repo "$HOME/repos/my-project"
 export PATH="$HOME/.local/bin:$PATH"
-sd db init
 cd "$HOME/repos/my-project"
-sd db repo add "$PWD"
 sd task add "My first task" --priority 2
 sd-check
 ```
 
-`sd db init` creates the workflow database; every `sd` command needs it.
-`--repo` writes the untracked `CLAUDE.local.md` block and asks which reviewers may see the code.
-`sd db repo add` registers the checkout, so the task belongs to it.
+`--repo` creates the workflow database, registers the checkout and asks which reviewers may see the code.
+It asks before it turns on branch protection, and ends with one list of what review and ship still lack, each with its fix.
+Supply what it lists, then run it again: a second run changes nothing that is already set.
 `--user` links each command into `~/.local/bin`; add the `export` line to your shell profile to keep them on `PATH`.
 
-`sd-check` and `sd-review` also run from the clone alone, with no `--user` and no database: in the clone, run
+`sd-check` and `sd-review` also run from the clone alone, with no `--user`: in the clone, run
 `python3 bin/sd_install.py --repo "$HOME/repos/my-project" --reviewers codex` once, then `bin/sd-check -C "$HOME/repos/my-project"` and `bin/sd-review -C "$HOME/repos/my-project"`.
 With no registry on the machine, the review reads the clone's `providers.yaml`; without `--reviewers` or a machine-wide consent, nobody receives the diff.
 
-A pull request body is public, so before the first ship say what one must never hold.
-No setup step writes this file, and prepare refuses to publish without it, or with one that holds no pattern.
-This starts it with your home directory, each regular-expression character in it escaped; add one extended regular expression per line for each host, name or
-address that is private to you.
-It writes where prepare reads, `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in `${XDG_CONFIG_HOME:-~/.config}/system`; if you set `sd.privacy_patterns`, write that file instead:
-
-```bash
-f="${SYSTEM_TOOLS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/system}/privacy-patterns"
-mkdir -p "$(dirname "$f")"
-[ ! -s "$f" ] || [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"  # end an unterminated last rule
-printf '%s\n' "$HOME" | sed 's/[][\.*^$+?(){}|]/\\&/g' >> "$f"
-```
+A pull request body is public, and prepare refuses to publish without a privacy-pattern file.
+`--repo` starts that file with your home directory and names it; add one extended regular expression per line
+for each other host, name or address that is private to you.
 
 To ship, commit on a branch, then run `sd-ship prepare --item N --deliver --title "<title>"`
 and `sd-ship merge --item N --expected-head <sha> --manual`, where `N` is the task's number

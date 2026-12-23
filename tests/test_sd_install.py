@@ -21,6 +21,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,6 +64,13 @@ class InstallerHarness(unittest.TestCase):
         # path would make the containment assertion compare two spellings of
         # the same directory and fail.
         self.home = Path(self._scratch.name).resolve()
+        # `--repo` asks `gh` for its login (sd:15151): a stub that knows none answers, never the real gh.
+        # Outside the home, which some tests list.
+        stubs = Path(self.enterContext(tempfile.TemporaryDirectory())) / "stub-bin"
+        stubs.mkdir()
+        (stubs / "gh").write_text("#!/bin/sh\necho 'gh stub: not logged in' >&2\nexit 1\n", encoding="utf-8")
+        (stubs / "gh").chmod(0o755)
+        self.enterContext(unittest.mock.patch.dict(os.environ, {"PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}"}))
 
     def write_paths(self, checkout: Path, *names: str) -> Path:
         """The paths file a real checkout has, for a checkout a test built.
@@ -1018,7 +1026,6 @@ class ConsentPromptTests(InstallerHarness):
         shipped = self.registry().read_file(REPO_ROOT / sd_install.REGISTRY_NAME)
         self.assertEqual(self.consent_line(repo), str(self.registry().recipient(shipped.providers["codex"])))
         self.assertFalse((self.home / sd_install.REGISTRY_RELATIVE).exists())
-        self.assertEqual(list(self.home.rglob("sd.db")), [])
 
     def test_a_broken_machine_registry_refuses_the_named_reviewer(self):
         """sd:15155: only an absent registry falls back; a typo writes no line."""
@@ -2573,6 +2580,10 @@ class ServeTests(InstallerHarness):
 
 
 class RepoCommandTests(InstallerHarness):
+    def test_gh_is_the_stub(self):
+        """`--repo` asks `gh` for its login (sd:15151); the gate fails a test that reaches the real one."""
+        self.assertEqual(Path(shutil.which("gh") or "").parent.name, "stub-bin")
+
     def test_repo_defaults_to_the_working_directory(self):
         repo = self.home / "here"
         repo.mkdir()

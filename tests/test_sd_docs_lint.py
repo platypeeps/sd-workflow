@@ -802,7 +802,7 @@ class PullRequestPrivacyTests(LintFixture):
         self.assertEqual(self.run_lint(body, body_only=True).failures, [])
 
     REMEDY = ("write one ERE per line to this file, for each value a public body must not hold, "
-              "or name another file with sd.privacy_patterns; setup never writes it")
+              "or name another file with sd.privacy_patterns; `sd_install.py --repo` starts it with your home directory")
 
     def test_red_no_pattern_file_fails_and_names_the_remedy(self) -> None:
         """sd:3490, and review of sd:11407: a missing file warned, and prepare published the body

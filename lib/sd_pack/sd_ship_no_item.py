@@ -26,7 +26,7 @@ from sd_ship_history import (
     unrequested_below,
 )
 from sd_ship_identity import ReviewIdentity
-from sd_ship_remote import Refusal, git, slug
+from sd_ship_remote import Refusal, git, origin_slug
 from sd_ship_review import SharedReview
 from sd_ship_workflow import success
 
@@ -306,11 +306,7 @@ def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFact
     """
     # Canonical identity is the configured remote, never the URL a local
     # `insteadOf` rewrite resolves for transport.
-    try:
-        configured = git(root, "config", "--get", "remote.origin.url")
-    except Refusal:
-        raise Refusal("this checkout has no origin remote; no-item records need one canonical repository") from None
-    repository = slug(configured)
+    repository = origin_slug(root)
     try:
         branch = git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
     except Refusal:
@@ -720,7 +716,7 @@ def reconciles_from_default(root: pathlib.Path, args, state: dict) -> str | None
 def publication_review(root: pathlib.Path, connection, database: pathlib.Path, args, store, runtime) -> SharedReview:
     """Observation reads a durable identity without inspecting or changing the current branch."""
     validate_schema(connection)
-    repository = slug(git(root, "config", "--get", "remote.origin.url"))
+    repository = origin_slug(root)
     key = review_key(repository, args.review_id)
     revision, state = store.read(connection, key)
     if not state:

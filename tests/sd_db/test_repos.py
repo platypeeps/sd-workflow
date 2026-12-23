@@ -21,9 +21,11 @@ from typing import Any
 from unittest import mock
 
 from sd_db import connect, paths, ship
+from sd_db import schema as schema_module
 from sd_db.channels import ChannelRefusal
 from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
+from sd_db.remote_url import without_credentials
 from sd_db.repos import (
     CI_MODES,
     DECLARATION_BYTES,
@@ -47,6 +49,7 @@ from sd_db.repos import (
     registered,
     repo_channels,
     repo_ci,
+    same_remote,
     seed,
     seed_clones,
     set_channels,
@@ -316,6 +319,58 @@ class Adding(RepoCase):
             add(self.connection, clone, home=self.home)
         self.assertIn("worktrees directory", str(caught.exception))
         self.assertEqual(registered(self.connection), [])
+
+
+class Credentials(RepoCase):
+    """sd:15360: an origin's credentials never reach the row or a listing."""
+
+    TOKEN = "example-token-0000"
+
+    def test_a_token_bearing_origin_is_stored_and_listed_without_it(self):
+        checkout = support.repository(self.checkouts / "one")
+        subprocess.run(["git", "-C", str(checkout), "remote", "add", "origin",
+                        f"https://operator:{self.TOKEN}@github.com/example/one.git"], check=True)
+        add(self.connection, checkout, home=self.home)
+        self.assertEqual(registered(self.connection)[0]["remote"], "https://github.com/example/one.git")
+        add(self.connection, checkout, remote=f"https://{self.TOKEN}@git.example.test/one", home=self.home)
+        self.assertEqual(registered(self.connection)[0]["remote"], "https://git.example.test/one")
+
+    def test_the_rule_drops_an_http_user_and_any_password_only(self):
+        cases = {
+            f"https://{self.TOKEN}@github.com/o/r": "https://github.com/o/r",
+            f"HTTP://a@b:{self.TOKEN}@git.example.test:8443/r?x=@y": "HTTP://git.example.test:8443/r?x=@y",
+            f"ssh://git:{self.TOKEN}@git.example.test/r": "ssh://git@git.example.test/r",
+            f"ssh://:{self.TOKEN}@git.example.test/r": "ssh://git.example.test/r",
+            "ssh://git@github.com/o/r": "ssh://git@github.com/o/r",
+            "git@github.com:o/r.git": "git@github.com:o/r.git",
+            "/fixture/remote@one": "/fixture/remote@one",
+            "": "",
+            None: None,
+        }
+        for given, kept in cases.items():
+            self.assertEqual(without_credentials(given), kept, given)
+
+    def test_an_origin_with_a_token_is_still_the_registered_repository(self):
+        self.assertTrue(same_remote(f"https://{self.TOKEN}@git.example.test/r", "https://git.example.test/r"))
+
+    def test_migration_066_cleans_stored_rows_as_the_rule_does(self):
+        rows = [f"https://operator:{self.TOKEN}@github.com/example/one.git",
+                f"http://a@b:{self.TOKEN}@git.example.test:8443/r#x@y",
+                f"ssh://git:{self.TOKEN}@git.example.test/r",
+                f"ssh://:{self.TOKEN}@git.example.test/r",
+                "ssh://git@github.com/o/r", "git@github.com:o/r.git", "/fixture/remote@one",
+                f"https://{self.TOKEN}@git.example.test", None]
+        for number, remote in enumerate(rows):
+            self.connection.execute(
+                "INSERT INTO repo (path, remote, created_at, updated_at) VALUES (?, ?, '', '')",
+                (f"/fixture/{number}", remote))
+        self.connection.commit()
+        script = (schema_module.SCHEMA_DIR / "066_repo_remote_credentials.sql").read_text()
+        for _ in range(2):  # a replay changes nothing
+            self.connection.executescript(script)
+            stored = [row[0] for row in self.connection.execute("SELECT remote FROM repo ORDER BY rowid")]
+            self.assertEqual(stored, [without_credentials(remote) for remote in rows])
+        self.assertNotIn(self.TOKEN, json.dumps(stored))
 
 
 class TheManagedWriter(RepoCase):
