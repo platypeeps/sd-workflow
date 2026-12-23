@@ -1224,6 +1224,7 @@ The merge lane:
   It refuses `head_moved` for a branch that moved past the head, as enqueue does: enqueue the new head instead.
 - An entry that stopped at its merge resumes there: the retry merges the pull request's head and runs no prepare,
   so an approval keeps its head. It prepares again only when that head cannot merge as it is, such as a moved base.
+  Queue and Today show that head; `--expected-head` still takes the queued head, as `sd-ship lane list` prints it.
 - `waits on PR`: the merge waits on an approval or on a check that still runs. It did not fail; retry once it is done.
 - Enqueue a parked build whose blockers a lead decision note rejected, each one, at the reviewed head, not retry it:
   a retry reruns review at the same head and pays a full round. A blocker a moved head left open still needs a fix.

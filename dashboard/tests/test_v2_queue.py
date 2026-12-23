@@ -763,6 +763,28 @@ class TheRows(Lane, ScreenCase):
                          {5: (now_screen.ATTENTION, "waits on PR"), 6: (now_screen.ATTENTION, "waits on PR"),
                           7: (now_screen.FAILED, "blocked at merge")})
 
+    def test_an_entry_held_at_the_merge_shows_the_head_its_retry_merges(self):
+        """sd:15387: prepare moved the queued head to one it published, and the retry merges that one. The row showed
+        the queued head. `expected_head` stays the queued one, which `lane retry --expected-head` compares."""
+        queued, published = "f" * 40, "e" * 40
+        cases: dict[int, tuple[dict, str]] = {
+            5: ({}, published), 6: ({"status": "cancelled"}, published),  # both resume at the merge
+            7: ({"step": "prepare"}, queued), 8: ({"head": "not a commit"}, queued), 9: ({"head": None}, queued)}
+        self.list([self.waiting(item, "approval_required", **{"head": published, **fields})
+                   for item, (fields, _) in cases.items()])
+        doc = self.doc()
+        rows = {row["item"]: (row["head"], row["expected_head"]) for row in doc["lanes"][0]["rows"]
+                if row["state"] in ("blocked", "cancelled")}
+        self.assertEqual(rows, {item: (shown[:12], queued) for item, (_, shown) in cases.items()})
+        [need] = [row for row in now_screen.lane_rows(doc["lanes"]) if row["item"] == 5]
+        self.assertEqual((need["head"], need["expected_head"]), (published[:12], queued))
+
+    def test_a_new_head_at_the_merge_changes_the_revision(self):
+        """sd:15387: the same queued head, prepared again to another one: an Approve of the head the page showed
+        must not grant the new one, and `--expected-head` names the queued head alone."""
+        revisions = {queue_screen.revision([self.waiting(5, "approval_required", head=head * 40)]) for head in "de"}
+        self.assertEqual(len(revisions), 2)
+
     def test_a_new_blocked_head_changes_the_revision(self):
         # sd:3012 review: a later run that ends blocked at another head leaves the pending order alone, so the
         # revision must read each blocked entry's head too, or Approve would grant a head the page never showed.
@@ -968,6 +990,14 @@ class TheRows(Lane, ScreenCase):
         git(self.checkout, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty",
             "-m", "the builder's fix")
         self.assertIs(self.failed()["unchanged"], False)
+
+    def test_an_entry_held_at_the_merge_reads_its_worktree_against_the_head_its_retry_merges(self):
+        """sd:15387: prepare's rewrite moved the worktree off the queued head, so the row said Retry is refused."""
+        git(self.checkout, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty",
+            "-m", "prepared")
+        published = git(self.checkout, "rev-parse", "HEAD")
+        self.assertIs(self.failed(step="merge", head=published)["unchanged"], True)
+        self.assertIs(self.failed(head=published)["unchanged"], False)  # stopped before its merge: the queued head
 
     def test_a_merge_at_head_is_read_locally_bounded_and_read_only(self):
         """Round 1 of pack sd:8584: rows() runs on every page read, so `_unchanged` reads local git under GIT_SECONDS.
@@ -5407,6 +5437,14 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                 self.assertEqual((kept["asked"]["cli"], kept["posts"]), (cli, []))
                 done = self.confirmed(act, item, True, **data)
                 self.assertEqual(done["posts"][0][1]["action"], act)
+
+    def test_approve_of_an_entry_held_at_the_merge_names_the_head_it_merges(self):
+        """sd:15387: the dialog named the queued head; the command still sends it, as the lane compares that one."""
+        self.list([{"item": 5, "title": "Held", "status": "failed", "step": "merge", "code": "approval_required",
+                    "expected_head": "f" * 40, "head": "e" * 40, "reason": "it waits", "finished_at": NOW}])
+        asked = self.confirmed("approve", 5, False, head="f" * 40)["asked"]
+        self.assertIn(f"queued again at head {'e' * 12},", asked["body"])
+        self.assertIn(f"--expected-head {'f' * 40} ", asked["cli"])
 
     def test_retry_and_requeue_run_at_once_with_the_head_the_row_showed(self):
         for act, item, head in (("retry", 4, "4" * 40), ("requeue", 1, "1" * 40)):
