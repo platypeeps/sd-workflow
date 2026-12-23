@@ -392,6 +392,7 @@ def _carried(connection, fresh: list[int], selected: Collection[int], *, who: st
     cancelled, not handed back. Fix and Retry take no such bundle, and a press of one item rebuilt it alone, the
     rest left with no build (sd:15144). None after a hand split, whose own rule builds each item fresh, and no
     member marked design since, as Retry leaves it (`lane_failed_beside`): its design run reads no finding.
+    None across repositories either: the pressed item and each member still read the run's (sd:15427).
     A member its own press refuses, such as one that waits on the pressed item, stays out with a note: carried, it
     refused the whole press, its prerequisite with it. Each is read as the press reads it, the rest pressed with
     it (`_tasks_refusals`): code builds with the carried design it waits on (reviews of build/sd-4686)."""
@@ -401,7 +402,8 @@ def _carried(connection, fresh: list[int], selected: Collection[int], *, who: st
         if row is None or row["status"] != "done":
             continue
         last = queue_state(connection, row["parent"] or row["id"])["run"]
-        if not last or last["outcome"] != "lane_failed" or _split_away(connection, last):
+        if (not last or last["outcome"] != "lane_failed" or _split_away(connection, last)
+                or not paths.same(last["repo"], reads.items_by_ids(connection, [item])[item]["repo"])):
             continue
         try:  # a failed entry still holds the bundle for Fix; one handed back is its builder's (`_lane_entry`)
             if _failed_entry(connection, last, actor="Build")[1].get("status") != "cancelled":
@@ -410,8 +412,9 @@ def _carried(connection, fresh: list[int], selected: Collection[int], *, who: st
             continue
         for member in _send_back_candidates(connection, last):
             other = member["item"]
+            row = reads.items_by_ids(connection, [other])[other]
             if (other not in (*selected, *fresh, *found) and not _undesigned(connection, other)
-                    and reads.items_by_ids(connection, [other])[other]["status"] == "in_progress"
+                    and row["status"] == "in_progress" and paths.same(last["repo"], row["repo"])
                     and not lane_waits(connection, other) and not _pull_waits(connection, other)):
                 found[other] = item
     refused = _tasks_refusals(connection, [*fresh, *found], once_ready=True) if found else {}

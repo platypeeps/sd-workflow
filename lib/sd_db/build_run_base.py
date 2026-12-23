@@ -285,6 +285,8 @@ RULINGS_APPLIED = "build-rulings-applied:"
 #: The rulings `RULING` asks for, and the longest reason kept.
 RULINGS = ("fix", "reject", "file", "ask")
 REASON_MAX = 500
+#: What opens the lapse in a ruling's note, after its reason (`rule`): `older_cap_answers` reads it there.
+NOT_APPLIED = "; not applied: "
 #: The longest evidence the ruling brief quotes per blocker.
 EVIDENCE_MAX = 1500
 
@@ -373,9 +375,12 @@ TIDY_CHECKED = "tidy-checked"
 #: The most status lines the tidy brief lists.
 TIDY_LINES = 40
 
+#: Carries the base and cut rule anew: the branch may have become stacked since the session's brief (sd:15381).
 RESUME = """Your run was interrupted. Continue the brief in {worktree}: finish the items, commit, write the
 title to {title} and the body to {body}, and leave the worktree clean. Your final message is your report.
-{denied}"""
+From here on these two rules replace the brief's:
+- Before your report, check the commits since {base} for the line lengths and names the brief sets.
+{cut}{denied}"""
 
 
 def exec_in_place(state: dict) -> None:

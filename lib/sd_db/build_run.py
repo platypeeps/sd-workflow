@@ -111,12 +111,15 @@ from .build_run_build import BuildSteps
 from .build_run_dispatch import HEARTBEAT as HEARTBEAT
 from .build_run_dispatch import (
     RESUME_ENV,
+    SandboxUnread,
     _environ,
     _lead_item,
     _ship_body,
     builder_environment,
     log_dir,
     resume_state,
+    sandbox_argv,
+    sandbox_down,
     target_kib,
 )
 from .build_run_dispatch import THREAD_VARIABLES as THREAD_VARIABLES
@@ -593,6 +596,10 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                 "--model", model or self.row["model"] or build.OPUS, "--effort", EFFORT]
         if session:
             argv += ["--resume", session]
+        try:
+            argv += [] if self.will_replay("claude", role) else sandbox_argv(self.env)
+        except SandboxUnread as unread:
+            return self.finish("blocked", str(unread))
         # Read again at each spawn: the load moves over a run. Only the builder's child gets the cap: in
         # `self.env` it reached the gate this supervisor runs, which split no module under load (sd:11403).
         # Only that child gets the short list too: the gate, the review and the lane need the keys (sd:15148).
@@ -671,7 +678,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                     self.rulings.unlink(missing_ok=True)
                 return self.claude(asked, session=session, then=then, role=role, model=fallback)
             return self.finish(build.RATE_LIMITED, f"{verdict['why']}; log {self.log}")
-        return self.finish("blocked", f"{verdict['why']}; log {self.log}")
+        return self.finish("blocked", f"{verdict['why']}{sandbox_down(self.out('claude.err'))}; log {self.log}")
 
     def losses(self) -> int:
         """The losses earlier runs of this bundle had at this run's step: `_settle` retries while under `RETRIES`."""

@@ -61,7 +61,7 @@ Never allocate another review ID to reset spent passes or discard history.
   The gate's bound is `sd.gate_check_seconds` (unset 7200 s, at most 9000) in both, unless `--review-timeout` names one for prepare.
   A refusal returns `manualRequired: true`; it changes no protection and requests no reviewer.
 - `--watch --wait-seconds 900` starts one bounded fail-fast CI watcher.
-  Its persisted start prevents another automatic watch on rerun.
+  A rerun watches again. A watch that fails or runs out refuses once per head; after that, merge readiness judges the checks.
   Under `repo.ci = local` it starts none: the local gate runs inside the merge and is the wait.
 - `sd-ship observe --item ID --json` reads receipt and remote state without changing files, refs, or database.
   Its `receipt` field holds the last review, a gate failure, and the local gate report; before a PR exists it reads the receipt alone.
