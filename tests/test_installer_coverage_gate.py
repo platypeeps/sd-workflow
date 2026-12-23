@@ -124,17 +124,11 @@ class GateContractTests(unittest.TestCase):
         raised = source.replace("MIN_FILES = 1\n", "MIN_FILES = 9999\n", 1)
         self.assertNotEqual(raised, source, "MIN_FILES anchor not found")
 
-        probe = REPO_ROOT / ".github/scripts/.floor-probe.py"
-        probe.write_text(raised)
-        try:
-            result = subprocess.run(
-                [sys.executable, str(probe)],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-            )
-        finally:
-            probe.unlink()
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / ".github/scripts/probe.py"
+            _scratch_repo_listing(Path(tmp), ["bin/sd_install.py", ".github/scripts/probe.py"], PATHSPEC)
+            probe.write_text(raised)
+            result = subprocess.run([sys.executable, str(probe)], cwd=tmp, capture_output=True, text=True)
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("below the declared floor", result.stderr)
