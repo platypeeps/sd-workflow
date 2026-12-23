@@ -55,7 +55,7 @@ elif path == base:
     status, body = 200, {{"full_name": state["full_name"], "default_branch": "main", "fork": state["fork"], "permissions": {{"admin": state["admin"], "push": True}}}}
 elif path.startswith(base + "/branches/") and path.endswith("/protection"):
     branch = path.split("/")[-2]
-    if method == "PUT" and not state["refuse_put"]:
+    if method == "PUT" and (state["put_lands"] or not state["refuse_put"]):
         asked = json.load(sys.stdin)
         state["protection"][branch] = {{"required_status_checks": asked["required_status_checks"],
                                "enforce_admins": {{"enabled": asked["enforce_admins"]}},
@@ -98,7 +98,7 @@ class RepoSetup(unittest.TestCase):
     def github(self, protection: object = None, **state: object) -> None:
         """GitHub as `state` says; `protection` is what guards main."""
         self.state.write_text(json.dumps({"login": True, "admin": True, "fork": False, "protection": {"main": protection},
-                                          "refuse_put": 0, "writes": [], "full_name": SLUG, "others": [], **state}))
+                                          "refuse_put": 0, "put_lands": False, "writes": [], "full_name": SLUG, "others": [], **state}))
         shim = self.bin / "gh"
         shim.write_text(GH.format(python=sys.executable, state=str(self.state)))
         shim.chmod(0o755)
@@ -368,11 +368,34 @@ class RepoSetup(unittest.TestCase):
     def test_a_write_with_no_clear_answer_keeps_local_checks_and_says_so(self) -> None:
         """After a 502 the rule may stand, and it requires the check only `ci` local posts."""
         self.ready()
-        self.github(refuse_put=502)
+        self.github(refuse_put=502, put_lands=True)
         self.answers = ["y\n"]
         code, output = self.run_setup("--reviewers", "codex", terminal=True)
         self.assertEqual((code, self.row_settings()[:2]), (1, (0, "local")), output)
         self.assertIn("GitHub may have made the rule all the same, so `ci` stays local", output)
+
+    def test_a_write_that_made_no_rule_puts_the_checks_back(self) -> None:
+        """A 502, or a gh that never sent it: GitHub shows no rule, so the row keeps the provider it had."""
+        self.ready()
+        self.github(refuse_put=502)
+        self.answers = ["y\n"]
+        code, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertEqual((code, self.row_settings()[:2]), (1, (0, "github")), output)
+
+    def test_a_refused_registration_offers_no_protection(self) -> None:
+        """The row at this path is still the old repository's; a yes would change that one."""
+        self.ready()
+        self.git("remote", "set-url", "origin", "https://github.com/operator/old.git")
+        self.run_setup("--reviewers", "codex")
+        self.git("remote", "set-url", "origin", f"https://github.com/{SLUG}.git")
+        self.github()
+        before = self.row_settings()
+        self.answers = ["yes\n"]
+        code, output = self.run_setup(terminal=True)
+        self.assertIn("names another repository", output)
+        self.assertNotIn("turn on branch protection", output)
+        self.assertEqual((code, self.writes(), self.row_settings()), (1, [], before), output)
+        self.assertIn("branch protection", self.missing(output))
 
     def test_protection_that_exists_is_never_rewritten(self) -> None:
         self.ready()

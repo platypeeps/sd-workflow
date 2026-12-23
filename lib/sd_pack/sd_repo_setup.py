@@ -368,7 +368,7 @@ def offer_protection(repo: pathlib.Path, slug: str, branch: str, call: Callable[
         try:
             step.write()
         except sd_standard.StandardRefusal as error:
-            if not 400 <= error.status < 500:
+            if not 400 <= error.status < 500 and creation() is None:  # a rule stands, or it cannot tell
                 raise SetupError(f"{error}; GitHub may have made the rule all the same, so `ci` stays local") from error
             with transaction(connection):
                 if declared_ci(repos.row_for(connection, repo)["declarations"]) == "local":  # not a newer choice
@@ -399,6 +399,8 @@ def finish(start: pathlib.Path, consent: str | None, environ: Mapping[str, str],
             return otherwise
 
     def offer(repo: pathlib.Path, slug: str, branch: str, call: Callable[..., tuple[int, Any]]) -> str:
+        if "the workflow database" in failed:  # the row at this path may be another repository's
+            return "resolve the error above, then run this again"
         return attempt("branch protection", lambda: offer_protection(repo, slug, branch, call, out, dry_run),
                        "resolve the error above, then run this again")
 
