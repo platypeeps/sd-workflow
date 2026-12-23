@@ -80,9 +80,11 @@ def wait_green(ci: dict, number: int, head: str, *, wait_seconds: int, opener: C
                           f"{build['result']}", code="ci_not_passing", boundary="ci", state="retryable_failure",
                           next_action="Fix the failing Jenkins build, push, then retry merge.")
         if waited >= wait_seconds:
-            seen = "is still running" if build is not None else "has no build yet"
-            raise Refusal(f"Jenkins job {ci['job']} {seen} for {head[:12]} after {waited}s", code="ci_pending",
+            # No build may never report: `ci_pending` would show it as a check that runs (sd:15330).
+            seen, code, action = (("is still running", "ci_pending", "Wait for") if build is not None else
+                                  ("has no build yet", "ci_missing", "Check that Jenkins starts"))
+            raise Refusal(f"Jenkins job {ci['job']} {seen} for {head[:12]} after {waited}s", code=code,
                           boundary="ci", state="retryable_failure",
-                          next_action="Wait for the Jenkins build of this head, then retry merge.")
+                          next_action=f"{action} the Jenkins build of this head, then retry merge.")
         sleep(POLL_SECONDS)
         waited += POLL_SECONDS

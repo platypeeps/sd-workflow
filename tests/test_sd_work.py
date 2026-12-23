@@ -24,6 +24,7 @@ import sd_db  # noqa: E402
 import sd_db.repos  # noqa: E402
 import sd_db.today  # noqa: E402
 import sd_db.workflow as workflow  # noqa: E402
+import sd_handoff_rows  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_work  # noqa: E402
 from sd_db.workflow import NOTE_KINDS  # noqa: E402
@@ -475,6 +476,40 @@ class TaskCLI(unittest.TestCase):
             self.assertEqual(sd_db.reads.open_followups(connection), [])
         self.assertNotIn("advisory", self.call("task", "note", item, "--body", "Again").stderr)
 
+    def test_a_note_waits_out_a_lock_held_past_the_busy_timeout(self):
+        """sd:15239: `sd task note` gave up after one busy timeout (5 s) on a locked database; sd-ship and the
+        shadow sync wait about a minute (`sd_db.database.Patient`). Another writer holds the lock for 7 s."""
+        import sqlite3
+        import time
+
+        item = json.loads(self.call("task", "add", "--priority", "3", "Locked", "--json").stdout)["item"]["id"]
+        holder = sqlite3.connect(sd_db.default_path(self.home), isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute("BEGIN IMMEDIATE")
+        note = subprocess.Popen([sys.executable, str(ROOT / "bin" / "sd"), "task", "note", str(item), "--body",
+                                 "Written once the lock is free"], cwd=str(self.home),
+                                env=clean_environment(HOME=str(self.home)),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(7)
+        holder.execute("COMMIT")
+        out, err = note.communicate(timeout=120)
+        self.assertEqual(note.returncode, 0, out + err)
+        with database(sd_db.default_path(self.home), write=False) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body = ?",
+                                                (item, "Written once the lock is free")).fetchone()[0], 1)
+
+    def test_a_patient_connection_keeps_transaction_savepoints(self):
+        """sd:15239: `transaction` through `Patient` nests as a savepoint; an inner failure rolls back alone."""
+        connection = sd_handoff_rows.patient(sd_db, write=True)
+        self.addCleanup(connection.close)
+        with workflow.transaction(connection):
+            connection.execute("CREATE TABLE fixture (x)")
+            with self.assertRaises(ValueError), workflow.transaction(connection):
+                connection.execute("INSERT INTO fixture VALUES (1)")
+                raise ValueError
+            connection.execute("INSERT INTO fixture VALUES (2)")
+        self.assertEqual([row[0] for row in connection.execute("SELECT x FROM fixture")], [2])
+
     def harness(self, session: str | None = None, agent: str | None = None,
                 mark: str | None = None) -> dict[str, str]:
         """This environment with the harness's session id, agent marker and teammate mark set as given,
@@ -681,6 +716,45 @@ class TaskCLI(unittest.TestCase):
                           env={**limited, "SD_NOTE_KINDS": kinds})
         self.call("task", "note", item, "The landlord moved the date", "--kind", "action", env=limited)
         self.assertEqual(self.status(item), "planning")
+
+    def test_a_park_it_answer_parks_the_item_and_the_runs_skip_keeps_the_park(self):
+        """sd:15300: a ruling that kept a building item out of the build queue left it in_progress, the run's
+        skip set it ready, and auto-pickup built it again. `Park it` parks it by hand, in the answer's write."""
+        body = "Keep it out of the build queue?\nOption: Park it (Recommended)\nOption: Build it again"
+        for words in (("Park it",), ("Park it (Recommended)",), ("Standing item", "--option", "Park it")):
+            with self.subTest(words=words):
+                item = json.loads(self.call("task", "add", "--priority", "3", "Standing", "--json").stdout)["item"]["id"]
+                with database(sd_db.default_path(self.home), write=True) as connection:
+                    for status in ("ready", "in_progress"):
+                        workflow.change_status(connection, item, status, who="fixture")
+                asked = self.question(item, body)
+                self.call("task", "note", item, *words, "--kind", "decision", "--answers", asked)
+                self.assertEqual(self.status(item), "parked")
+                with database(sd_db.default_path(self.home), write=True) as connection:
+                    sd_db.writes.transition(connection, item, "ready", who="build", reason="skipped by run r1")
+                    row = connection.execute("SELECT status, fields FROM item WHERE id = ?", (item,)).fetchone()
+                    self.assertEqual((row["status"], sd_db.writes.status_under_park(row)), ("parked", "ready"))
+                    self.assertIn(f" on question #{asked}", sd_db.writes.park_record(row)["hand"])
+        other = json.loads(self.call("task", "add", "--priority", "3", "Builds", "--json").stdout)["item"]["id"]
+        self.call("task", "note", other, "Build it again", "--kind", "decision", "--answers", self.question(other, body))
+        self.assertEqual(self.status(other), "planning")
+
+    def test_a_park_it_option_marked_in_front_parks_the_item(self):
+        """sd:15507: a question may mark its pick in front (`writes.MARKED`), and the dashboard posts the option as
+        written; `picks` read a trailing mark only, so the answer resolved the question and parked nothing."""
+        for option in ("(Recommended) Park it", "Recommended: Park it", "recommended:park it"):
+            for words in ((option,), ("Standing item", "--option", option)):
+                with self.subTest(words=words):
+                    item = json.loads(self.call("task", "add", "--priority", "3", "Standing", "--json").stdout)["item"]["id"]
+                    asked = self.question(item, f"Keep it out?\nOption: Build it again\nOption: {option}")
+                    self.call("task", "note", item, *words, "--kind", "decision", "--answers", asked)
+                    self.assertEqual(self.status(item), "parked")
+        for words in ("Recommended: Build it again", "Recommended: Park its twin", "Not recommended: Park it"):
+            with self.subTest(words=words):
+                item = json.loads(self.call("task", "add", "--priority", "3", "Builds", "--json").stdout)["item"]["id"]
+                asked = self.question(item, "Keep it out?\nOption: Recommended: Build it again\nOption: Park it")
+                self.call("task", "note", item, words, "--kind", "decision", "--answers", asked)
+                self.assertEqual(self.status(item), "planning")
 
     def test_answers_keep_waiting_and_other_questions_leave_the_followup_open(self):
         item, asked = self.sweep_wait()

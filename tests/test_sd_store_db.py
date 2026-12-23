@@ -252,6 +252,15 @@ class AnApprovedMove(DbStoreFixture):
         self.host = self.ids[0]
         question = self.approved()
         self.refused(*self.move(question), says=f"sd:{self.host} changed since")
+        self.refused(*self.move(question), says=f"question sits on sd:{self.host}, which it lists: file it on "
+                                                 f"another item, as a note on a row changes its revision")
+
+    def test_the_help_says_where_the_question_goes(self) -> None:
+        """sd:15361: the help names the host item and the 16-digit REV, so a first try gets both right."""
+        done = self.run_sd("store", "set", "--help")
+        said = " ".join(done.stdout.split())
+        self.assertIn("file the question on an item it does not list", said)
+        self.assertIn("16 hex digits", said)
 
     def test_every_change_to_a_listed_row_voids_its_approval(self) -> None:
         """A row's revision covers its columns and every note, so a change that leaves no new note and no new

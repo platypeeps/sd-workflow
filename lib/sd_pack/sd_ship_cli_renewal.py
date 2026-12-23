@@ -426,10 +426,12 @@ class RenewalSteps(ShipState):
         section from an entry's copy of one, and an equal text is no proof of
         an equal author, so each answer here is a record (sd:9335 class pass).
 
-        A lane prepare's words are its running entry's body, read from the
+        A lane prepare's words are its entry's body, read from the
         queue row. The row is this prepare's when its holder, the runner, is
-        this prepare's parent, and this prepare's body is that body with
-        nothing but the lane's section after it; a prepare that outlived its
+        this prepare's parent, or when that runner marked the pending row as
+        a train member it prepares (`sd_lane.prepared_by`, sd:15334), and
+        this prepare's body is that body with nothing but the lane's section
+        after it; a prepare that outlived its
         runner has neither, and borrows no newer entry's row.
 
         Any other lane prepare, one no row vouches for or whose queue does
@@ -447,10 +449,9 @@ class RenewalSteps(ShipState):
         given = self.normal(body)
         try:
             lane = self.lane_started()
-            rows = self.running_entries() if lane else []
+            rows = sd_lane.prepared_by(*self.lane_queue(), os.getppid(), self.args.item) if lane else []
         except Refusal:  # a queue that does not read: `renewal` refuses where the answer matters
             lane, rows = True, []
-        rows = [row for row in rows if (row.get("holder") or {}).get("pid") == os.getppid()]
         if len(rows) == 1:
             entry = self.normal(rows[0].get("body"))
             if given.startswith(entry) and sd_lane.only_shots(given[len(entry):]):
@@ -514,18 +515,21 @@ class RenewalSteps(ShipState):
                 and (row.get("holder") or {}).get("host") == host]
 
     def lane_entries(self) -> tuple[list[dict], str]:
-        """This item's lane entries, ended ones too, and this host's name; a queue that does not read refuses
-        `lane_unknown`."""
+        """This item's lane entries, ended ones too, and this host's name (`lane_queue`)."""
+        rows, host = self.lane_queue()
+        return [row for row in rows if row.get("item") == self.args.item], host
+
+    def lane_queue(self) -> tuple[list[dict], str]:
+        """The repository's lane entries and this host's name; a queue that does not read refuses `lane_unknown`."""
         sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
         from sd_db.errors import SdDbError
         try:
-            rows, host = sd_lane.stored(self.connection, self.repository, self.args.item), sd_lane.this_host()
+            return sd_lane.stored(self.connection, self.repository, self.args.item), sd_lane.this_host()
         except (SdDbError, sqlite3.Error, ValueError, sd_lane.LaneError) as error:
             raise Refusal(f"the lane queue could not be read ({error}), so whether the lane started this "
                           f"prepare is unknown, and sd:{self.args.item}'s delivery claim is not renewed; prepare "
                           f"again once the queue reads", code="lane_unknown", boundary="database",
                           state="retryable_failure") from None
-        return [row for row in rows if row.get("item") == self.args.item], host
 
     def body_input(self, default: str) -> tuple[str, str]:
         """The body to publish and where it came from (sd:1870).

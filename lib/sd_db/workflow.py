@@ -18,6 +18,7 @@ from datetime import date
 from typing import Any
 
 from . import hygiene, paths, repos, status_notes
+from .answers import PARK_IT, SWEEP_WAIT_QUESTION, closes_sweep_wait, picks  # noqa: F401 - re-exported
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
@@ -49,22 +50,7 @@ from .writes import (
     unpark,
 )
 
-#: The question the mail plugin's realm sweep asks about an answered wait (sd:13023), and its two options. Here, with
-#: the one function that records an answer, so every way of answering it (the dashboard's Answer, `sd task note
-#: --answers`) closes the wait the same way; `sd_mail_realm_sweep` writes the question from this template.
-SWEEP_CLOSE, SWEEP_KEEP = "Close it", "Keep waiting"
-SWEEP_WAIT_QUESTION = ("The {realm} sweep read a reply in the thread this wait names. Close the wait if the person you "
-                       "asked answered what you asked.\nOption: " + SWEEP_CLOSE + " (Recommended)\nOption: " + SWEEP_KEEP)
-_SWEEP_FIRST_LINE = re.compile(re.escape(SWEEP_WAIT_QUESTION.split("\n", 1)[0]).replace(r"\{realm\}", "[a-z]+") + r"\Z")
-_SWEEP_CLOSES = re.compile(re.escape(SWEEP_CLOSE) + r"(?: \(recommended\))?(?:: .*)?\Z", re.IGNORECASE | re.DOTALL)
 _RULING = re.compile(r"\ARuling on note #([0-9]+): (.*)\Z", re.DOTALL)
-
-
-def closes_sweep_wait(question: str | None, ruling: str) -> bool:
-    """Whether `ruling` answers the sweep's wait `question` with `Close it`: the label, its `(Recommended)` mark
-    and the CLI's `label: words` form, case aside. Any other question or answer closes nothing."""
-    first = (question or "").split("\n", 1)[0]
-    return bool(_SWEEP_FIRST_LINE.match(first) and _SWEEP_CLOSES.match(ruling.strip()))
 
 
 USER_FIELDS = frozenset({"title", "body", "priority", "due", "repo", "kind"})
@@ -1835,8 +1821,10 @@ def rule_question(
 
     The sweep's wait question (`SWEEP_WAIT_QUESTION`, sd:13023) also acts on its followup: `Close it` moves the
     followup to done in the same transaction, so a refusal (an open action on it) writes nothing; the next sweep
-    skips a wait it asked about, so the answer is the only close. The state carries the ruling as `ruling`.
+    skips a wait it asked about, so the answer is the only close. On any question, `Park it` (`answers.PARK_IT`)
+    parks an open item by hand in the same transaction (sd:15300). The state carries the ruling as `ruling`.
     """
+    from .build_base import hand_park  # noqa: PLC0415 - build_base imports this module
     with transaction(connection):
         asked = connection.execute("SELECT body FROM note WHERE id = ?", (note,)).fetchone()
         ruled = add_item_note(connection, item, kind="decision", who=who, session=session,
@@ -1848,6 +1836,12 @@ def rule_question(
                           reason=f"the sweep read a reply to this wait; closed on ruling #{ruled['note']['id']} "
                                  f"to question #{note}")
             state = item_state(connection, item)
+        elif (held["status"] != "done" and picks(PARK_IT, ruling) and not hand_park(connection, item)
+              and not held["piece"]):  # a writing piece parks only through its own control, which moves its file
+            # By hand, so only Unpark ends it. It replaces a park the build left, which Retry lifts (sd:15493).
+            state = edit_item(connection, item, {"parked": False}, who=who, expected_revision=state["revision"])
+            state = edit_item(connection, item, {"parked": True}, who=who, expected_revision=state["revision"],
+                              park_reason=f"ruling #{ruled['note']['id']} on question #{note}")
         state["ruling"] = ruled["note"]
         return state
 
@@ -1856,9 +1850,11 @@ def reverse_ruling(connection: sqlite3.Connection, item: int, note: int, *, expe
     """Reverse ruling `note` of `item`: note the reversal and reopen the question it answered (pack sd:6015).
 
     The item's status stays as it is: a followup the sweep's `Close it` closed stays done, and the operator
-    reopens it by hand; forcing a status here undid later cancels and parks (sd:13023). The state carries the
-    reversal note as `reversal`.
+    reopens it by hand; forcing a status here undid later cancels and parks (sd:13023). Only the park this ruling
+    set (`Park it`) lifts, as Decisions hides a hand-parked item's question. The state carries the reversal note as
+    `reversal`.
     """
+    from .build_base import hand_park  # noqa: PLC0415 - build_base imports this module
     from .writes import reopen_note
 
     with transaction(connection):
@@ -1879,6 +1875,8 @@ def reverse_ruling(connection: sqlite3.Connection, item: int, note: int, *, expe
                              body=f"Reversed ruling #{note}: question #{asked['id']} asks again.")
         reopen_note(connection, asked["id"])
         state = item_state(connection, item)
+        if hand_park(connection, item).endswith(f": ruling #{note} on question #{asked['id']}"):
+            state = edit_item(connection, item, {"parked": False}, who=who, expected_revision=state["revision"])
         state["reversal"] = done["note"]
         return state
 

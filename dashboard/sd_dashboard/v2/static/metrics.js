@@ -308,7 +308,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     const child = w => { const st = w.open && w.on === 'you' ? 'caution' : 'ok';
       return html`<tr class="member"><td class="g g-${st}">${G[st]}<span class="sr">${w.open ? `open, on ${w.on}` : w.stale ? 'not read for a day' : 'ended'}</span></td><td class="what"><a href="${w.url}" target="_blank" rel="noopener noreferrer">${w.item == null ? w.title : `sd:${String(w.item)} ${w.title}`}</a>${tags(w)}</td><td class="num">${dur(w.on_you)}</td><td class="num">${dur(w.on_reviewers)}</td><td class="num hide-sm">${merge(w.to_merge)}</td></tr>`; };
     put($('prs-body'), html`${total}${P.repos.map(g => html`${parent(g)}${prOpen === g.repo ? g.prs.map(child) : ''}`)}`);
-    $('prs-note').textContent = [`${plural(P.open, 'pull request')} open now; waiting in all: ${dur(P.on_you + P.on_reviewers)}.`, unknown].filter(Boolean).join(' ');
+    $('prs-note').textContent = [`${plural(P.open, 'pull request')} open now; waiting in all: ${dur(P.on_you + P.on_reviewers + P.on_checks)}${P.on_checks ? `, ${dur(P.on_checks)} of it on required checks` : ''}.`, unknown].filter(Boolean).join(' ');
   }
   // pack sd:7208: each of the six months by bill. A month with no ledger row says so, never $0; a window bill is not a zero.
   // Waste (sd:12594): one line beside the three headlines (sd:11196); each kind closed under it. The rounds are the shares line's count (sd:12591); a round records no cost: its spend is unknown.

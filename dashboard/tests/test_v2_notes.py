@@ -11,8 +11,9 @@ email and Today's mail tile, which the mail plugin serves (sd:13652).
 
 Quick notes (sd:2549) are `sdw.quick-note` store items: `/api/notes/quick`
 lists them through `sd store list`, and `/api/notes/quick/add` keeps one
-through `sd store add`, after the server enforces the kind's rules. `sd` is a
-stub on PATH here, which records its argv and answers as the test says.
+through `sd store add`, after the server enforces the kind's rules. Each is
+the pack's own function in the server's process (sd:15112), run here against a
+fixture plugin and a workflow database of the test's own.
 
 The zone is pinned per test (`TZ`), so a merge stamped 03:00 UTC falls on the
 day before under a zone six hours behind UTC, whatever the test machine's zone.
@@ -23,24 +24,27 @@ manual check recorded on the pull request.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import sqlite3
 import subprocess
-import sys
 import time
 import unittest
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import notes_screen, server, v2
-from sd_db import reads, transition
+from sd_db import connect, reads, records, transition
+from sd_db.database import local_path
 from sd_db.ship import note_merge
 from support import NOW, ScreenCase
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
+from test_v2_settings import pack_home, real_sd
 from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
@@ -276,7 +280,6 @@ class ThePage(NoVault, BrowserSession):
 #: Two stored quick notes, as `sd store list sdw.quick-note --json` gives them: oldest first, so the newest-first order is
 #: the server's; the page gets them reversed.
 QUICK = [{"text": "Ring the vet", "title": "2026-09-05 180000"}, {"text": "Buy stamps", "title": "2026-09-06 050000"}]
-UNKNOWN_KIND = "sd: plugin 'sdw' declares no kind 'quick-note' (it declares blog-idea, tip, topic)\n"
 
 NOTES_SHELL = r"""
 window.shell.row = () => null;
@@ -564,61 +567,48 @@ class TheMailRoute(NoVault, BrowserSession):
         self.assertEqual(self.request("/api/notes/mail", headers={"Cookie": self.cookie})[0], 404)
 
 
-STUB = """#!{python}
-import json, os, sys
-folder = os.environ["SD_STUB"]
-with open(os.path.join(folder, "calls.jsonl"), "a") as stream:
-    stream.write(json.dumps(sys.argv[1:]) + "\\n")
-with open(os.path.join(folder, "calls.jsonl")) as stream:
-    count = len(stream.readlines())
-with open(os.path.join(folder, "answers.json")) as stream:
-    answers = json.load(stream)
-answer = answers[min(count, len(answers)) - 1]
-sys.stdout.write(answer.get("out", ""))
-sys.stderr.write(answer.get("err", ""))
-sys.exit(answer.get("code", 0))
-"""
-
-
 class QuickNotes(BrowserSession):
-    """The quick-note routes against an `sd` stub first on PATH; each test says what the stub answers."""
+    """The quick-note routes against a plugin that declares the kind, in a home of the test's own."""
+
+    KIND = {"fields": ["text", "status"], "initial-status": "new", "transitions": {"new": ["done"]},
+            "sections": {"order": ["Note"], "template": "note.md"}}
 
     def setUp(self):
         super().setUp()
-        self.stub = Path(self.tmp.name) / "bin"
-        self.stub.mkdir()
-        sd = self.stub / "sd"
-        sd.write_text(STUB.format(python=sys.executable))
-        sd.chmod(0o755)
-        patch = mock.patch.dict(os.environ, {"PATH": f"{self.stub}{os.pathsep}{os.environ['PATH']}", "SD_STUB": str(self.stub)})
-        patch.start()
-        self.addCleanup(patch.stop)
-        self.answer({})
+        self.root = pack_home(self)
+        (self.root / "plugin").mkdir()
+        (self.root / "plugin" / "note.md").write_text("# {{title}}\n\n## Note\n", encoding="utf-8")
+        self.declare("quick-note")
+        real_sd("plugin", "add", str(self.root / "plugin"))
 
-    def answer(self, *answers):
-        (self.stub / "answers.json").write_text(json.dumps(answers))
+    def declare(self, kind):
+        (self.root / "plugin" / "sd-plugin.json").write_text(json.dumps({
+            "prefix": "sdw", "store": {"driver": "db"}, "kinds": {kind: self.KIND},
+            "workflow": {kind: {"status": {"new": "planning", "done": "done"}}}}), encoding="utf-8")
 
-    def calls(self):
-        path = self.stub / "calls.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    def rows(self):
+        with contextlib.closing(connect(home=self.root / "home", write=False)) as connection:
+            return [(row["title"], row["fields"]["text"], row["stage"]) for row in records.list_rows(connection, "quick-note")]
 
     def keep(self, text, **headers):
         return self.post("/api/notes/quick/add", {"text": text}, **headers)
 
-    def test_keep_runs_sd_store_add_with_a_timestamp_title_and_the_text_as_one_field(self):
-        status, _, out = self.keep("Call the plumber")
+    def listed(self):
+        status, _, body = self.request("/api/notes/quick", headers={"Cookie": self.cookie})
+        return status, json.loads(body)
+
+    def test_keep_stores_one_row_with_a_timestamp_title_and_the_text(self):
+        status, _, out = self.keep("Call the plumber; $(why) naïve")
         self.assertEqual(status, 200, out)
-        [argv] = self.calls()
-        self.assertEqual(argv[:3] + argv[4:], ["store", "add", "sdw.quick-note", "--field", "text=Call the plumber"])
-        self.assertRegex(argv[3], r"^20[0-9]{2}-[01][0-9]-[0-3][0-9] [0-2][0-9][0-5][0-9][0-5][0-9]$")
-        self.assertEqual(out, {"title": argv[3], "text": "Call the plumber"})
+        self.assertRegex(out["title"], r"^20[0-9]{2}-[01][0-9]-[0-3][0-9] [0-2][0-9][0-5][0-9][0-5][0-9]$")
+        self.assertEqual(self.rows(), [(out["title"], "Call the plumber; $(why) naïve", "new")])
 
     def test_newlines_are_flattened_to_spaces_and_the_ends_trimmed(self):
         status, _, out = self.keep("  Call the\nplumber\r\ntoday\r ")
         self.assertEqual(status, 200, out)
-        self.assertEqual(self.calls()[0][-1], "text=Call the plumber today")
+        self.assertEqual(self.rows()[0][1], "Call the plumber today")
 
-    def test_each_rule_refuses_before_sd_runs(self):
+    def test_each_rule_refuses_before_a_write(self):
         for text, said in (("", "empty"), (" \n\t", "empty"), (" \r\n ", "empty"), ('Say "hi"', "double quote"),
                            ("tab\there", "control character"), ("bell\x07", "control character"), ("ne\x85l", "control character"),
                            ("x" * (notes_screen.QUICK_MAX + 1), str(notes_screen.QUICK_MAX)), (5, "text")):
@@ -627,70 +617,42 @@ class QuickNotes(BrowserSession):
             self.assertIn(said, out["error"], text)
         for payload in ({}, {"text": "a", "title": "b"}):
             self.assertEqual(self.post("/api/notes/quick/add", payload)[0], 400, payload)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.rows(), [])
 
     def test_the_longest_note_is_kept(self):
         self.assertEqual(notes_screen.QUICK_MAX, 1000)
         self.assertEqual(self.keep("x" * notes_screen.QUICK_MAX)[0], 200)
 
     def test_a_taken_title_gets_the_next_suffix(self):
-        taken = {"code": 1, "err": "sd: title collision: 'a.md' already exists at Quick Notes/a.md; titles share one namespace across the vault\n"}
-        self.answer(taken, taken, {})
-        status, _, out = self.keep("Call the plumber")
-        self.assertEqual(status, 200, out)
-        titles = [argv[3] for argv in self.calls()]
-        self.assertEqual(titles[1:], [titles[0] + " 2", titles[0] + " 3"])
-        self.assertEqual(out["title"], titles[0] + " 3")
+        """sd:15112: the retry looked for words the library no longer says, so a second note in one second was refused."""
+        with mock.patch.object(notes_screen, "datetime", mock.Mock(now=lambda: datetime(2026, 9, 6, 5, 0, 0))):
+            titles = [self.keep(text)[2].get("title") for text in ("one", "two", "three")]
+        self.assertEqual(titles, ["2026-09-06 050000", "2026-09-06 050000 2", "2026-09-06 050000 3"])
 
-    def test_a_kind_that_is_not_installed_refuses_the_write_plainly(self):
-        self.answer({"code": 1, "err": UNKNOWN_KIND})
+    def test_a_kind_that_is_not_installed_refuses_the_write_and_is_said_on_the_list(self):
+        self.declare("tip")
+        said = "sdw.quick-note is not installed on this machine: plugin 'sdw' declares no kind 'quick-note' (it declares tip)"
         status, _, out = self.keep("Call the plumber")
-        self.assertEqual(status, 400)
-        self.assertEqual(out["error"], "sdw.quick-note is not installed on this machine: " + UNKNOWN_KIND.strip())
-        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual((status, out["error"]), (400, said))
+        self.assertEqual(self.listed(), (200, {"notes": [], "unknown": said}))
 
-    def test_another_sd_failure_is_its_own_sentence(self):
-        self.answer({"code": 1, "err": "sd: OBSIDIAN_VAULT is not set; it names the vault this plugin stores into\n"})
-        status, _, out = self.keep("Call the plumber")
-        self.assertEqual((status, out["error"]), (400, "sd: OBSIDIAN_VAULT is not set; it names the vault this plugin stores into"))
+    def test_a_store_that_does_not_open_is_its_own_sentence(self):
+        local_path(self.root / "home").write_text("no database\n", encoding="utf-8")
+        for status, out in (self.keep("Call the plumber")[::2], self.listed()):
+            self.assertIn(status, (400, 503))
+            self.assertIn("cannot open the database", out["error"])
 
-    def test_a_cross_origin_or_tokenless_post_never_runs_sd(self):
+    def test_a_cross_origin_or_tokenless_post_writes_nothing(self):
         self.assertEqual(self.keep("Call the plumber", Origin="https://example.invalid")[0], 403)
         self.assertEqual(self.keep("Call the plumber", **{"X-SD-CSRF": ""})[0], 403)
         self.assertEqual(self.request("/api/notes/quick/add", headers={"Cookie": self.cookie})[0], 404)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.rows(), [])
 
-    def test_the_list_is_sd_store_list_newest_first(self):
-        self.answer({"out": json.dumps(QUICK)})
-        status, _, body = self.request("/api/notes/quick", headers={"Cookie": self.cookie})
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), {"notes": QUICK[::-1]})
-        self.assertEqual(self.calls(), [["store", "list", "sdw.quick-note", "--json"]])
-
-    def test_the_list_says_plainly_when_the_kind_is_not_installed(self):
-        self.answer({"code": 1, "err": UNKNOWN_KIND})
-        status, _, body = self.request("/api/notes/quick", headers={"Cookie": self.cookie})
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), {"notes": [], "unknown": "sdw.quick-note is not installed on this machine: " + UNKNOWN_KIND.strip()})
-
-    def test_no_folder_yet_is_no_quick_notes(self):
-        self.answer({"code": 1, "err": "sd: /vault/System/Databases/Quick Notes does not exist; the vault does not hold this kind\n"})
-        status, _, body = self.request("/api/notes/quick", headers={"Cookie": self.cookie})
-        self.assertEqual((status, json.loads(body)), (200, {"notes": []}))
-
-    def test_a_list_sd_cannot_give_is_a_503_with_its_reason(self):
-        for answer, said in (({"code": 1, "err": "sd: OBSIDIAN_VAULT is not set\n"}, "sd: OBSIDIAN_VAULT is not set"),
-                             ({"out": "{}"}, "did not return a list")):
-            self.answer(answer)
-            status, _, body = self.request("/api/notes/quick", headers={"Cookie": self.cookie})
-            self.assertEqual(status, 503, answer)
-            self.assertIn(said, json.loads(body)["error"])
-
-    def test_no_sd_on_path_is_said_plainly(self):
-        with mock.patch.dict(os.environ, {"PATH": str(Path(self.tmp.name) / "empty")}):
-            status, _, body = self.request("/api/notes/quick", headers={"Cookie": self.cookie})
-        self.assertEqual(status, 503)
-        self.assertIn("sd is not on the dashboard's PATH", json.loads(body)["error"])
+    def test_the_list_is_the_kinds_rows_newest_first(self):
+        self.assertEqual(self.listed(), (200, {"notes": []}))
+        for note in QUICK:
+            real_sd("store", "add", "sdw.quick-note", note["title"], "--field", f"text={note['text']}")
+        self.assertEqual(self.listed(), (200, {"notes": QUICK[::-1]}))
 
 
 class TheRegistration(Registers, unittest.TestCase):
