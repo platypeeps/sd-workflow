@@ -8802,6 +8802,57 @@ roles:
             found = caught.exception.workflow["blocker"]["code"]
             self.assertEqual(found == "ci_pending", code == "ci_pending", found)
 
+    def test_a_retried_merge_watches_the_checks_again(self):
+        """Advisory 2026-12-21: `watch_started` was saved before the watch, so a retry never waited on checks that
+        still ran. A watch that failed or ran out refuses once at a head: at the next, readiness judges the checks."""
+        real = ship.run
+        ran_out, fault, red = ["sleep", "5"], ["sh", "-c", "echo HTTP 502 >&2; exit 1"], ["false"]
+        named = ["sh", "-c", r"printf 'integration-timeout\tfail\t5m\n'; exit 1"]  # a red check, not a GitHub fault
+        for first, second, readiness in ((ran_out, ["true"], True), (ran_out, ran_out, True), (fault, red, False),
+                                         (red, ran_out, True), (red, red, True), (named, named, True)):
+            self.doCleanups()
+            self.setUp()
+            self.prepare()
+            answers = iter((first, second))
+            def watch(root, argv, _answers=answers, **options):
+                watching = argv[:3] == ["gh", "pr", "checks"]
+                return real(root, next(_answers), timeout=0.5) if watching else real(root, argv, **options)
+            with self.subTest(first=first, second=second), patch.object(ship.sd_lib, "repo_ci", return_value="github"), \
+                    patch.object(ship.GitHub, "ready", side_effect=ship.Refusal("stopped at readiness")), \
+                    patch_family(ship, "run", watch):
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.merge("--watch")
+                self.assertNotEqual(str(caught.exception), "stopped at readiness")
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.merge("--watch")
+                self.assertEqual(str(caught.exception) == "stopped at readiness", readiness, str(caught.exception))
+                self.assertIsNone(next(answers, None), "the retry watched")
+
+    def test_a_stalled_optional_check_holds_no_merge_retry(self):
+        """Review of build/sd-4736: every retry watched, so an optional check that never ends ran each watch out
+        and the merge never landed. A required check that still runs is a wait at every try."""
+        real = ship.run
+        def stalled(root, argv, **options):
+            watching = argv[:3] == ["gh", "pr", "checks"]
+            return real(root, ["sleep", "5"], timeout=0.2) if watching else real(root, argv, **options)
+        for name, lands in (("optional", True), ("check", False)):
+            self.doCleanups()
+            self.setUp()
+            self.prepare()
+            pull = self.remote.pull(1)
+            passed = pull.checks[0]
+            pull.checks = [*([passed] if lands else []), {**passed, "name": name, "status": "in_progress", "conclusion": None}]
+            pull.merge_state_status = "UNSTABLE" if lands else "BLOCKED"
+            with self.subTest(running=name), patch.object(ship.sd_lib, "repo_ci", return_value="github"), \
+                    patch_family(ship, "run", stalled):
+                for _attempt in range(1 if lands else 3):
+                    with self.assertRaises(ship.Refusal) as caught:
+                        self.merge("--watch")
+                    self.assertEqual(caught.exception.workflow["blocker"]["code"], "ci_pending")
+                if lands:
+                    self.merge("--watch")
+                self.assertEqual(any(call.method == "PUT" for call in self.remote.calls), lands)
+
     def test_forged_delivery_trailer_cannot_turn_a_slice_into_completion(self):
         """sd:2999: the body's `Delivers:` line is stripped, so only `--deliver` delivers."""
         body = self.directory / "body.txt"
@@ -10197,6 +10248,100 @@ roles:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(len(self.follow_ups()), 1, "a second prepare filed the finding again")
 
+    def reviewed_past_the_cap(self, *findings: dict, rounds: int = 3) -> None:
+        """sd:15146. An item with `rounds` blocking review rounds behind it, on another branch's receipt, whose
+        lane review now reports `findings`. No lead pass."""
+        from sd_db.writes import record_state
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        record_state(self.connection, "checkpoint", key="ship:earlier", body={
+            "item": self.item, "passes": [{"report": {"status": "blocking"}}] * rounds})
+        self.reader_reports(calls, *findings)
+
+    def test_past_the_round_cap_a_blocker_is_filed_and_does_not_block(self):
+        """sd:15146: the build filed its blocker past the cap, the lane's review raised it again, reworded, and
+        failed prepare, so neither item could land. The build's own item takes the note while it is open."""
+        self.reviewed_past_the_cap({**self.UNMOVED, "evidence": "fresh\ud800 Traceback"},
+                                   {**self.UNMOVED, "line": 2, "instances": ["shared.py:2"], "summary": "another defect"})
+        filed = create_item(self.connection, kind="task", status="planning", repo=str(self.operator),
+                            title="Review follow-up from build tiered: shared.py:1 the build's own words")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send", said.getvalue())
+        self.assertIn(f"filed as follow-up sd:{filed}: the item is past its 3 blocking review rounds", said.getvalue())
+        self.assertEqual([row["title"].partition(": ")[2] for row in self.follow_ups()],
+                         ["shared.py:1 the build's own words", "shared.py:2 another defect"])
+        [note] = self.connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment'", (filed,)).fetchall()
+        self.assertIn("fresh? Traceback", note[0])
+        self.assertEqual(self.operation().state["adjudicated_gate"]["status"], "pass", "the gate did not run")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(len(self.follow_ups()), 2, "a second prepare filed them again")
+
+    def test_a_done_follow_up_takes_no_blocker_past_the_cap(self):
+        """sd:15146: a finding filed on a closed item is lost."""
+        self.reviewed_past_the_cap(self.UNMOVED)
+        create_item(self.connection, kind="task", status="done", repo=str(self.operator),
+                    title="Review follow-up from build tiered: shared.py:1 the build's own words")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual([row["status"] for row in self.follow_ups()], ["done", "planning"])
+
+    def test_a_bundle_is_past_the_cap_once_one_delivered_item_is(self):
+        """Lead review of build/sd-4667: the build files past the highest count of the items it delivers
+        (`item_rounds`); read off the lead alone, the lane refused what the build filed."""
+        from sd_db.writes import record_state
+        self.reviewed_past_the_cap(self.UNMOVED, rounds=0)
+        self.assert_still_blocks()
+        other = create_item(self.connection, kind="task", title="second", status="in_progress", repo=str(self.operator))
+        record_state(self.connection, "checkpoint", key="ship:other", body={
+            "item": other, "passes": [{"report": {"status": "blocking"}}] * 4})
+        operation = self.operation()
+        rows = [{"raw_finding": self.UNMOVED}]
+        self.assertIsNone(ship.sd_ship_dispositions.filed_past_cap(operation, rows))
+        with patch.object(operation, "co_delivered", return_value=(other,)):
+            self.assertIsNotNone(ship.sd_ship_dispositions.filed_past_cap(operation, rows))
+
+    def test_a_follow_up_whose_title_was_cut_is_found_again(self):
+        """Lead review of build/sd-4667: a title is cut at 200 characters, so a long path matched no open item."""
+        self.reviewed_past_the_cap(self.UNMOVED)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        operation, before = self.operation(), len(self.follow_ups())
+        for _ in range(2):
+            ship.sd_ship_dispositions.file_rows(
+                operation, "a" * 40, [{"raw_finding": {**self.UNMOVED, "path": "deep/" * 50 + "a.py", "disposition": "blocking"}}],
+                {"item": self.item, "repo": str(self.operator), "why": "a test"})
+        self.assertEqual(len(self.follow_ups()), before + 1)
+
+    def test_a_follow_up_this_merge_closes_takes_no_blocker(self):
+        """Lead review of build/sd-4667: a bundle that delivers the build's own follow-up closes it at the merge,
+        and a blocker filed on it was lost."""
+        self.reviewed_past_the_cap(self.UNMOVED)
+        closing = create_item(self.connection, kind="task", status="in_progress", repo=str(self.operator),
+                              title="Review follow-up from build tiered: shared.py:1 the build's own words")
+        operation = self.operation()
+        with patch.object(operation, "co_delivered", return_value=(closing,)):
+            ship.sd_ship_dispositions.file_rows(
+                operation, "a" * 40, [{"raw_finding": {**self.UNMOVED, "disposition": "blocking"}}],
+                {"item": self.item, "repo": str(self.operator), "why": "a test"})
+        self.assertEqual(len(self.follow_ups()), 2, "the blocker went on the item this merge closes")
+
+    def test_the_round_that_reaches_the_cap_still_blocks(self):
+        """sd:15146: the third blocking round goes to the builder, as the build's own third does."""
+        self.reviewed_past_the_cap(self.UNMOVED, rounds=2)
+        self.assert_still_blocks()
+
+    def test_past_the_round_cap_a_blocker_that_may_not_be_filed_blocks_with_the_rest(self):
+        """sd:15146: data loss or a leak, a trust boundary, and a trigger missing or unknown block at any round."""
+        self.reviewed_past_the_cap(self.UNMOVED, {**self.UNMOVED, "line": 2, "instances": ["shared.py:2"], "trigger": "loss_or_leak"})
+        self.assert_still_blocks()
+        may = lambda **raw: ship.sd_ship_dispositions.filed_past_cap(  # noqa: E731
+            self.operation(), [{"raw_finding": {**self.UNMOVED, **raw}}])
+        self.assertIsNotNone(may())
+        for raw in ({"trigger": "loss_or_leak"}, {"trigger": "untrusted"}, {"trigger": None}, {"trigger": "other"},
+                    {"path": "../shared.py"}):
+            with self.subTest(raw):
+                self.assertIsNone(may(**raw))
+
     def test_a_repeat_after_main_moves_again_adds_to_the_open_follow_up(self):
         """sd:15149, a step run twice: the next merge of main is reviewed again and the reader repeats the
         finding with fresh evidence; it goes on the item already filed, not on a second one."""
@@ -10239,6 +10384,15 @@ roles:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertIn("the rebuttals carry forward", said.getvalue())
         self.assertEqual(len(self.follow_ups()), 1, "a carried filing was filed again")
+
+    def test_a_filing_whose_follow_up_closed_is_filed_anew(self):
+        """Lane review of sd:15146: the carry read the ruling alone, so a repeat went on a done item and was lost."""
+        self.repeat_of_an_uncleared_filing("recorded")
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.follow_ups()[0]["id"],))
+        self.connection.commit()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual([row["status"] for row in self.follow_ups()], ["done", "planning"])
 
     def test_a_filing_carries_only_to_a_trigger_that_may_be_filed(self):
         """Lane review of build/sd-4621. A rebuttal that is no filing carries whatever the trigger, as before,
