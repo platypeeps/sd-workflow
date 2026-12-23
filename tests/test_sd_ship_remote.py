@@ -361,6 +361,16 @@ class ReadyCase(unittest.TestCase):
                     remote.ready(pull_document(mergeable_state="blocked"), HEAD, "main", protection)
                 self.assertEqual(caught.exception.workflow["blocker"]["code"], code)
 
+    def test_only_a_check_that_says_it_runs_is_pending(self) -> None:
+        """sd:15330: a record with no status, or one GitHub does not document, read as a check still running."""
+        for status in ("queued", "in_progress", "waiting", "requested", "pending"):
+            with self.subTest(status=status):
+                self.assertEqual(sd_ship_remote.run_code([{"head_sha": HEAD, "status": status}], HEAD), "ci_pending")
+        for record in ({}, {"status": None}, {"status": ""}, {"status": ["queued"]}, {"status": "completed"},
+                       {"status": "stopped"}, {"status": "queued", "head_sha": "b" * 40}):
+            with self.subTest(record=record):
+                self.assertEqual(sd_ship_remote.run_code([{"head_sha": HEAD, **record}], HEAD), "ci_not_passing")
+
     def test_a_page_with_a_record_that_is_no_object_is_not_enumerated(self) -> None:
         """sd:15119: every reader of a page calls `.get` on its records, so the page refuses as a non-list does."""
         for rows in ([None], [{"name": "check"}, "check"], [[]]):

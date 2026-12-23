@@ -312,19 +312,19 @@ def refuse_scalar_lists(kind: dict[str, object], values: dict[str, str | list[st
                 " (by `status`, `floor` or `unique-fields`), so `+=` cannot build a list on it")
 
 
-def rendered_body(kind: dict[str, object], root: pathlib.Path, args: argparse.Namespace) -> str:
-    """A new note's body: the kind's template, its title and the `--section` text."""
+def rendered_body(kind: dict[str, object], root: pathlib.Path, title: str, given: list[tuple[bool, str]]) -> str:
+    """A new note's body: the kind's template, its title and the `--section` text `given`."""
 
     sections = kind.get("sections") or {}
     assert isinstance(sections, dict)
     template = sections.get("template")
     if template is None:
         raise Refusal("the kind declares no `sections.template`, so there is nothing to render")
-    titled = fill_placeholders(read_template(root, str(template)), args.title)
+    titled = fill_placeholders(read_template(root, str(template)), title)
     body = fill_sections(
         titled,
         parse_sections(
-            resolve_pair_files(args.section or [], "--section-file", sequences=False)))
+            resolve_pair_files(given, "--section-file", sequences=False)))
 
     order = declared_sections(kind)
     # The template's own headings, read before the fill and with no fence model: section text may hold
@@ -345,12 +345,20 @@ def rendered_body(kind: dict[str, object], root: pathlib.Path, args: argparse.Na
 
 
 def store_add(args: argparse.Namespace) -> int:
-    """A new row, its body rendered from the kind's template as a note's is. It reads no vault (sd:5133)."""
+    row = added(args.kind, args.title, args.field or [], args.section or [], args.body_file)
+    print(f"added item {row['id']} at {row['path']}")
+    return 0
 
-    kind, _, name, root = resolve_kind(args.kind)
+
+def added(reference: str, title: str, pairs: list[tuple[bool, str]], sections: list[tuple[bool, str]],
+          body_file: str | None = None) -> dict[str, Any]:
+    """`store add`, for the dashboard's process too (sd:15112): a new row, its body rendered from the kind's template as a
+    note's is. Each field and section is `(from a file, text)`, as the options parse. It reads no vault (sd:5133)."""
+
+    kind, _, name, root = resolve_kind(reference)
     fields = store_fields(kind)
     values = parse_fields(
-        resolve_pair_files(args.field or [], "--field-file", sequences=True), fields)
+        resolve_pair_files(pairs, "--field-file", sequences=True), fields)
     for field in values:
         refuse_protected(kind, field, "add")
     refuse_scalar_lists(kind, values)
@@ -358,18 +366,17 @@ def store_add(args: argparse.Namespace) -> int:
     assert not isinstance(stage, list)  # refuse_scalar_lists refused it
     if "status" in fields:
         refuse_human_only(kind, stage or str(kind["initial-status"]), DB_HUMAN)
-    check_title(args.title)
-    if args.body_file is not None and args.section:
+    check_title(title)
+    if body_file is not None and sections:
         raise UsageError("--body-file is the whole body; give it or --section, not both")
-    body = rendered_body(kind, root, args) if args.body_file is None else sectioned(kind, whole_body(args.body_file))
+    body = rendered_body(kind, root, title, sections) if body_file is None else sectioned(kind, whole_body(body_file))
     # Every declared field, as `add` writes every key of a note; an empty one is `None`, as `key:` reads.
     held = {field: values.get(field) for field in fields if field != "status"}
     with db_store(name) as (records, rules, connection):
         # The plugin's checkout, so the row is not Unassociated on Today (sd:15029).
-        row = records.add_row(connection, rules, title=args.title, who=STORE_WHO,
-                              fields=held, body=body, stage=stage, repo=str(root))
-    print(f"added item {row['id']} at {row['path']}")
-    return 0
+        row: dict[str, Any] = records.add_row(connection, rules, title=title, who=STORE_WHO,
+                                              fields=held, body=body, stage=stage, repo=str(root))
+    return row
 
 
 def whole_body(path: str) -> str:
@@ -656,6 +663,24 @@ def store_set_section(args: argparse.Namespace) -> int:
     return 0
 
 
+def listing(reference: str, status: str | None = None, *,
+            full: bool = False) -> tuple[dict[str, object], list[dict[str, Any]], list[dict[str, Any]]]:
+    """`store list`, for the dashboard's process too (sd:15112): the kind, its rows, and each row's `--json` entry."""
+    kind, _, name, _ = resolve_kind(reference)
+    wanted = status_filter(kind, status)
+    with db_store(name, write=False) as (records, _, connection):
+        found = records.list_rows(connection, name, stage=wanted)
+    listed = []
+    for row in found:
+        held = db_fields(kind, row)
+        entry = {"title": pathlib.PurePosixPath(row["path"]).stem,
+                 **{field: "" if held[field] is None else held[field] for field in store_fields(kind)}}
+        if full:
+            entry["body"] = row["body"]
+        listed.append(entry)
+    return kind, found, listed
+
+
 def store_list(args: argparse.Namespace) -> int:
     """Every row of one kind. `--full` adds the body: under `--json` each row gains a `body` key,
     and as plain text each row prints whole, frontmatter block first, the way `store get` prints one.
@@ -664,19 +689,8 @@ def store_list(args: argparse.Namespace) -> int:
     kind's declared fields only.
     """
 
-    kind, _, name, _ = resolve_kind(args.kind)
-    wanted = status_filter(kind, args.status)
+    kind, found, listed = listing(args.kind, args.status, full=args.full)
     fields = store_fields(kind)
-    with db_store(name, write=False) as (records, _, connection):
-        found = records.list_rows(connection, name, stage=wanted)
-    listed = []
-    for row in found:
-        held = db_fields(kind, row)
-        entry = {"title": pathlib.PurePosixPath(row["path"]).stem,
-                 **{field: "" if held[field] is None else held[field] for field in fields}}
-        if args.full:
-            entry["body"] = row["body"]
-        listed.append(entry)
     if args.json:
         json.dump(listed, sys.stdout, indent=2, sort_keys=True)
         sys.stdout.write("\n")

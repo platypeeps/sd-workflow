@@ -256,7 +256,8 @@ def write_config(config: dict[str, object], path: pathlib.Path) -> None:
     """
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    scratch = path.with_name(path.name + f".{os.getpid()}.tmp")
+    # The thread too: the dashboard writes settings from its request threads (sd:15112).
+    scratch = path.with_name(path.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
     scratch.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     scratch.replace(path)
 

@@ -42,8 +42,13 @@ RUN_WRITTEN = ((LANE_SESSION, None), ("cron", None), ("contribution-observer", N
                (HARNESS, None), (HARNESS + ":builder", None), ("operator", HARNESS))
 #: `sd note add` records no session, so a sessionless action is a build's only by its opening (`BUILT`).
 BUILT = BUILD_FOLLOWUP + "build run 0f3c ended at step building"
+#: sd:15138: a runner run records its `runner_run` id, 32 lowercase hex with no dashes. A done move resolves its
+#: action; migration 064, written before, does not.
+RUNNER_RUN = ((HARNESS.replace("-", ""), None),)
 OPERATOR_WRITTEN = ((None, None), ("operator", None), ("dashboard", None), ("caf\u00e9\n<b>", None), ("", None),
-                    (HARNESS.upper(), None), (HARNESS.replace("-", ""), None), (HARNESS + "x", None),
+                    (HARNESS.upper(), None), (HARNESS.replace("-", "").upper(), None),
+                    (HARNESS.replace("-", "")[:-1], None), (HARNESS.replace("-", "") + "0", None),
+                    (HARNESS.replace("-", "")[:-1] + "g", None), (HARNESS + "x", None),
                     (HARNESS + ":", None), (HARNESS[:-1] + "g", None), ("sd-lane-x", None), ("cron ", None),
                     ("x" * 4096, None))
 #: Review of sd:13586: what a done item's stored `fields` may hold, `ID` standing for its open action's id.
@@ -145,7 +150,7 @@ class ADoneMove(Case):
         item = self.task()
         notes = {(session, harness): add_note(self.db, item, "action", "Send the summary after merge",
                                               session=session, harness_session=harness)
-                 for session, harness in (*RUN_WRITTEN, *OPERATOR_WRITTEN)}
+                 for session, harness in (*RUN_WRITTEN, *RUNNER_RUN, *OPERATOR_WRITTEN)}
         built = add_note(self.db, item, "action", BUILT, session=None)
         transition(self.db, item, "done", who="build", reason="its draft pull request merged")
         self.assertNotIn(built, self.open_notes(item))
@@ -300,6 +305,35 @@ class ADoneMove(Case):
         self.assertEqual(self.waits(own), ["x"])
 
 
+    def test_a_waiter_whose_fields_python_cannot_read_does_not_stop_the_close(self):
+        # sd:15138: SQLite reads a 5,000-digit number that Python's `json.loads` refuses, so the done move
+        # raised and the item could not close. The waiter is left as stored, for its repair.
+        first, waiting = self.task(), self.task()
+        text = json.dumps({"blocked_by": [first]})[:-1] + ', "x": ' + "9" * 5000 + "}"
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (text, waiting))
+        self.db.commit()
+        change_status(self.db, first, "done", who="operator")
+        self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (first,)).fetchone()[0], "done")
+        self.assertEqual(self.db.execute("SELECT fields FROM item WHERE id = ?", (waiting,)).fetchone()[0], text)
+
+    def test_a_reopen_puts_back_no_wait_of_its_own_that_closes_a_cycle(self):
+        # sd:15138 (lead review, note #148587): A's own cleared wait on B came back, and was said to, then
+        # `reopen_waits` dropped it at once, as B waits on A.
+        first, second = self.task(), self.task()
+        edit_item(self.db, first, {"blocked_by": [second]}, who="operator")
+        transition(self.db, second, "done", who="operator")
+        transition(self.db, first, "done", who="operator")
+        transition(self.db, second, "planning", who="operator")
+        edit_item(self.db, second, {"blocked_by": [first]}, who="operator")
+        before = self.db.execute("SELECT MAX(id) FROM note").fetchone()[0]
+        transition(self.db, first, "planning", who="operator")
+        said = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ? AND id > ?", (first, before))]
+        self.assertFalse([line for line in said if f"Waits on sd:{second} again" in line], said)
+        self.assertEqual((self.waits(first), self.waits(second)), (None, [first]))
+        fields = self.db.execute("SELECT fields FROM item WHERE id = ?", (first,)).fetchone()[0]
+        self.assertNotIn("cleared_waits", json.loads(fields or "{}"))
+
+
 class CleanRunReports(Case):
     def setUp(self):
         super().setUp()
@@ -329,6 +363,15 @@ class CleanRunReports(Case):
         add_note(self.db, held, "action", "Operator followup: look at the counts", session="operator")
         self.report("r2", 6)
         self.assertEqual([self.status(n) for n in (held, other, finding)], ["planning"] * 3)
+
+    def test_a_report_a_build_holds_stays(self):
+        # sd:15138 (lead review, note #148587): `_supersede_clean` moved a report to done under a queued or
+        # running build, which `change_status` refuses.
+        held = self.report("r1", 5)
+        self.db.execute("INSERT INTO build (item, role, status) VALUES (?, 'author', 'queued')", (held,))
+        self.db.commit()
+        self.report("r2", 6)
+        self.assertEqual(self.status(held), "planning")
 
     def test_a_late_older_run_closes_no_newer_report(self):
         newer = self.report("r2", 6)
@@ -472,7 +515,7 @@ class Migration063(Case):
                            "VALUES ('task', 'shaped', 'done', ?, ?)", (STAMP, STAMP)).lastrowid
         notes = {who: raw.execute("INSERT INTO note (item, timestamp, kind, body, session, harness_session) "
                                   "VALUES (?, ?, 'action', 'Send the summary after merge', ?, ?)",
-                                  (done, STAMP, *who)).lastrowid for who in (*RUN_WRITTEN, *OPERATOR_WRITTEN)}
+                                  (done, STAMP, *who)).lastrowid for who in (*RUN_WRITTEN, *RUNNER_RUN, *OPERATOR_WRITTEN)}
         built = raw.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'action', ?)",
                             (done, STAMP, BUILT)).lastrowid
         raw.execute("INSERT INTO note (item, timestamp, kind, body, session) "
@@ -487,7 +530,7 @@ class Migration063(Case):
         self.assertEqual(self.migrate_through(VERSION).applied, [VERSION])
         still = {who for who, note in notes.items() if self.db.execute(
             "SELECT resolved_at IS NULL FROM note WHERE id = ?", (note,)).fetchone()[0]}
-        self.assertEqual(still, set(OPERATOR_WRITTEN))
+        self.assertEqual(still, {*RUNNER_RUN, *OPERATOR_WRITTEN})  # 064 predates RUNNER_RUN_NOTE
         self.assertIsNotNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (built,)).fetchone()[0])
 
     def test_63_and_the_dry_run_read_the_writer_with_the_rule_a_done_move_reads(self):
