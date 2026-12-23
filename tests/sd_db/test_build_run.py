@@ -1823,7 +1823,7 @@ class Supervise(Case):
 
     def test_the_builders_cap_does_not_reach_the_gate_the_supervisor_runs(self):
         """sd:11403: under load the builder's child got TEST_WORKERS=1, and the supervisor's own gate ran with it,
-        so `run-tests.sh` split tests.test_sd_ship into one part, which a load cut at exit 143."""
+        so `run-tests.py` split tests.test_sd_ship into one part, which a load cut at exit 143."""
         gate = build_run._gate_slots()
         for name in (*gate.CPU_VARIABLES, *build_run.THREAD_VARIABLES, "CI", "GITHUB_ACTIONS"):
             self.env.pop(name, None)

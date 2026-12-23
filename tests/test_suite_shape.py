@@ -22,6 +22,7 @@ import functools
 import inspect
 import os
 import pathlib
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -31,7 +32,7 @@ TESTS = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = TESTS.parent
 
 #: Every directory whose `test_*.py` files the runner shards, as
-#: `.github/scripts/run-tests.sh` lists them: not `tests/` alone (sd:11442).
+#: `.github/scripts/run-tests.py` lists them: not `tests/` alone (sd:11442).
 SUITE_DIRS = (TESTS, TESTS / "sd_db", REPO_ROOT / "dashboard" / "tests")
 
 
@@ -117,11 +118,18 @@ class SuiteShapeTests(unittest.TestCase):
                                 f"{folder.relative_to(REPO_ROOT)} was not reached")
 
     def test_the_scan_dirs_match_the_runner(self) -> None:
-        """The runner's own list is the source; a fourth folder there fails here."""
+        """The runner's own list is the source; a fourth folder there fails here.
 
-        script = (REPO_ROOT / ".github" / "scripts" / "run-tests.sh").read_text(encoding="utf-8")
-        for folder in SUITE_DIRS:
-            self.assertIn(f"{folder.relative_to(REPO_ROOT)}/test_*.py", script)
+        sd:13610: it is also the list, in the order, the bash runner read from this `ls -S`.
+        """
+
+        discovered = runpy.run_path(str(REPO_ROOT / ".github/scripts/run-tests.py"))["test_modules"]()
+        listed = subprocess.run(
+            ["sh", "-c", "ls -S tests/test_*.py tests/sd_db/test_*.py dashboard/tests/test_*.py"], cwd=REPO_ROOT,
+            capture_output=True, text=True, check=True, env={**os.environ, "LC_ALL": "C"}).stdout.split()
+        self.assertEqual(discovered, [path.removesuffix(".py").replace("/", ".") for path in listed])
+        self.assertEqual(sorted(discovered), sorted(
+            ".".join(path.relative_to(REPO_ROOT).with_suffix("").parts) for path in runner_modules()))
 
 
 def tracked_sources(root: pathlib.Path = REPO_ROOT) -> list[pathlib.Path]:

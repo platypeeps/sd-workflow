@@ -126,7 +126,7 @@ def _tail(text: str) -> tuple[str, bool]:
 #: and how many files stay there; the oldest beyond that are removed.
 OUTPUT_FOLDER = "sd-check-output"
 OUTPUT_KEEP = 20
-#: A shard the pack's `run-tests.sh` reports as failed: `shard <name>: <n>s exit=<code>`, code not 0.
+#: A shard the pack's `run-tests.py` reports as failed: `shard <name>: <n>s exit=<code>`, code not 0.
 FAILED_SHARD = re.compile(r"^shard \S+: \d+s exit=(?!0$)\d+$", re.MULTILINE)
 #: A shard's first line, and the result line every shard that finished ends with.
 SHARD_START = re.compile(r"^shard (\S+): start$", re.MULTILINE)

@@ -153,7 +153,7 @@ unmeasured fails it.
 import os
 import sys
 
-#: What `run-tests.sh` exports: the config file, for a start that waits.
+#: What `run-tests.py` exports: the config file, for a start that waits.
 LAZY = "SD_COVERAGE_PROCESS_START"
 #: coverage.py's own variable. Its `.pth` file (7.7 and later) starts coverage
 #: in every interpreter that sees it, before this module is imported, which is

@@ -6,6 +6,7 @@ Adapters supply identity and history; the existing provider executable owns rout
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -2557,23 +2558,21 @@ FLAKE_TESTS = 5
 #: A unittest outcome other than FAIL and ERROR that fails a gate or a rerun by itself: a skip, which `make test`
 #: refuses, and an unexpected success, which fails the run.
 FAILING_OUTCOME = re.compile(r"skipped=[1-9]|unexpected successes=[1-9]|^UNEXPECTED SUCCESS:", re.M)
-#: A fault of the gate's runner, not a test, outside every shard block: `run-tests.sh`'s `error:` lines
+#: A fault of the gate's runner, not a test, outside every shard block: `run-tests.py`'s `error:` lines
 #: (a log it could not assemble, results it could not publish), its gh guard's `real gh calls:` (sd:12842),
 #: and `make test`'s skip refusal and its scoped-run refusals (sd:14153).
 RUNNER_FAULT = re.compile(r"^(?:error: |fatal: |Tests skipped locally|real gh calls:|Lane gate: |"
                           r"Changed-files fast path)", re.M)
-#: A constant guard `run-tests.sh` exports to its shards: Jev off, git maintenance off.
-RUNNER_GUARD = re.compile(r"^export ((?:JEV|GIT_CONFIG)_\w+)=([\w.-]*)$", re.M)
-#: A shard's start and complete end lines in `run-tests.sh` output; unittest exits 1 when a test failed.
+#: A shard's start and complete end lines in `run-tests.py` output; unittest exits 1 when a test failed.
 SHARD_START = re.compile(r"^shard (\S+): start$", re.M)
-#: The shard count `run-tests.sh` planned; a shard `xargs` never launched leaves no log, so no start line.
+#: The shard count `run-tests.py` planned; a shard the runner never started leaves no start line.
 SHARDS_PLANNED = re.compile(r"^test runner: workers=\d+ shards=(\d+)$", re.M)
 SHARD_END = re.compile(r"^shard (\S+): \d+s exit=(\d+)$", re.M)
 UNITTEST_FAILED = "1"
-#: The paths, under the tree, a shard of these tests puts on PYTHONPATH (`run-tests.sh`); `()` for none. Every
+#: The paths, under the tree, a shard of these tests puts on PYTHONPATH (`run-tests.py`); `()` for none. Every
 #: other test runs with none here: the runner adds only its coverage hook, which the rerun does not use.
 SHARD_PATHS = {"dashboard.tests.": ("dashboard", "lib", "dashboard/tests"), "tests.sd_db.": ()}
-#: One shard's block of `run-tests.sh` output, from its start line to its end line.
+#: One shard's block of `run-tests.py` output, from its start line to its end line.
 SHARD_BLOCK = re.compile(r"^shard (\S+): start$.*?^shard \1: \d+s exit=\d+$", re.M | re.S)
 #: How long a test that failed its rerun stays out of the flake retry (sd:9768).
 FLAKE_DAYS = 7
@@ -2628,12 +2627,12 @@ def row_tests(row: dict) -> list[str]:
 
 
 def unittest_failed_shards(text: str) -> dict[str, str]:
-    """The shards in `run-tests.sh` output `text` that finished with unittest's own failure exit and printed a FAIL
+    """The shards in `run-tests.py` output `text` that finished with unittest's own failure exit and printed a FAIL
     or ERROR header, each with its block, from its start line to its end line; empty when any shard did not write
     its complete end line (killed or hung), ended with any other non-zero exit (137 for a kill), or failed with no
     header: then more than a test failed.
 
-    Empty too unless the markers read as `run-tests.sh` writes them: one
+    Empty too unless the markers read as `run-tests.py` writes them: one
     planned line, then each planned shard's start line and end line once,
     each pair whole before the next starts. A test's output can quote any
     of them (a multiline assertion, a captured runner log), in its own
@@ -2713,18 +2712,19 @@ def test_suite(test: str) -> str:
 
 
 def runner_guards(tree: pathlib.Path) -> dict[str, str]:
-    """The constant `JEV_*` and `GIT_CONFIG_*` exports of `tree`'s `run-tests.sh`, as its shards get them, read at
-    the rerun's head so they never drift; `JEV_ENABLED=0` even without the file: no rerun sends a live, metered
-    Jev call (sd:2136)."""
+    """The `RUNNER_GUARD` literal of `tree`'s `run-tests.py`, parsed at the rerun's head and never run, so it never
+    drifts; `JEV_ENABLED=0` even without the file: no rerun sends a live, metered Jev call (sd:2136)."""
     try:
-        text = (tree / ".github/scripts/run-tests.sh").read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        text = ""
-    return {"JEV_ENABLED": "0", **dict(RUNNER_GUARD.findall(text))}
+        body = ast.parse((tree / ".github/scripts/run-tests.py").read_bytes()).body
+        guards: dict[str, str] = next((ast.literal_eval(node.value) for node in body if isinstance(node, ast.Assign)
+                                       and ast.unparse(node.targets[0]) == "RUNNER_GUARD"), {})
+        return {"JEV_ENABLED": "0", **{str(name): str(value) for name, value in guards.items()}}
+    except (OSError, ValueError, SyntaxError, TypeError, AttributeError):
+        return {"JEV_ENABLED": "0"}
 
 
 def shard_environment(environment: dict[str, str], tree: pathlib.Path, test: str) -> dict[str, str]:
-    """`environment` with the PYTHONPATH `run-tests.sh` gives the shard `test` runs in (`SHARD_PATHS`)."""
+    """`environment` with the PYTHONPATH `run-tests.py` gives the shard `test` runs in (`SHARD_PATHS`)."""
     env = {key: value for key, value in environment.items() if key != "PYTHONPATH"}
     paths = next((paths for prefix, paths in SHARD_PATHS.items() if test.startswith(prefix)), ())
     if paths:
@@ -2784,7 +2784,7 @@ def rerun_tests(root: pathlib.Path, head: str, tests: list[str]) -> tuple[int | 
                 return None, "", f"no gate interpreter (the Makefile's VENV_PYTHON) at {head[:12]}"
             # The Makefile reads SD_LOCAL_GATE and unexports it from its recipes: the tests see a plain checkout.
             environment.pop(sd_gate_run.GATE_VARIABLE, None)
-            # As `make test` and `run-tests.sh` give every shard: no real review or gate slot to wait on.
+            # As `make test` and `run-tests.py` give every shard: no real review or gate slot to wait on.
             environment.update(SD_REVIEW_SLOTS="0", SD_GATE_SLOTS="0", SD_AI_COMMAND_PACK_PYTHON=python)
             outputs: list[tuple[str, str]] = []
             code: int | None = 0

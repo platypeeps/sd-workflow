@@ -359,17 +359,13 @@ protection; `WORKFLOW.md` describes how the merge gate honours it.
 Installer coverage is gated at 100% line and branch. The gate enumerates its
 subject from git rather than matching a glob, and declares a statement floor, so
 neither adding an unmeasured module nor gutting the measured one can report
-green. See `.github/scripts/check-installer-coverage.sh`, whose comments explain
-why the floor moved from files to statements at step 3e.
+green. See `.github/scripts/check-installer-coverage.py`, whose docstring explains
+why the floor counts statements and not files.
 
-- `PYTHON_BIN=python bash .github/scripts/check-installer-coverage.sh`
+- `.venv/bin/python .github/scripts/check-installer-coverage.py`
 
-The bash 3.2 syntax gate runs in `make lint` and in no CI job. It existed
-because the pack shipped shell that ran on whatever bash a consumer's macOS
-provided, which is 3.2. Nothing is shipped now; what it still protects is this
-repo's own three scripts under `.github/scripts/`, which `make check` runs
-through `/bin/bash` on macOS. The CI job that built bash 3.2 from source to
-run the same gate on Linux was cut for that reason.
+`make test` runs the suite through `.github/scripts/run-tests.py`, one shard per
+module. Its log ends with the ten slowest shards and the ten slowest tests.
 
 # Configuration
 

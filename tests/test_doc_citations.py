@@ -1205,7 +1205,7 @@ class DocCitationTests(unittest.TestCase):
                              f"reasons outside the vocabulary: {set(counts) - REASONS}")
 
         # Criterion 6: what was actually validated, rather than assumed.
-        # `.github/scripts/run-tests.sh` runs each module as
+        # `.github/scripts/run-tests.py` runs each module as
         # `python -m unittest <module> > <shard>.log 2>&1` with no `-b`, so
         # this lands in `unittest-output.log` on every run.
         # Over `REASONS`, not over `counts`: a bucket that fell to zero is a
@@ -3992,7 +3992,7 @@ class CitationRepointerTests(unittest.TestCase):
     def test_the_repoint_command_itself_runs_in_the_unittest_shard(self) -> None:
         """sd:525. `--repoint` was dispatched only under `__main__`.
 
-        `.github/scripts/run-tests.sh` runs `python -m unittest <module>`, which
+        `.github/scripts/run-tests.py` runs `python -m unittest <module>`, which
         never reaches that branch, so the command CONTRIBUTING.md tells a
         person to run had no CI coverage: its dispatch, its report and its exit
         status could all break with the suite green. This runs it as a person
