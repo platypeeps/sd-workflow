@@ -238,6 +238,7 @@ because P1 has not passed and there is no all half to check yet.
   - Offer to protect the branch pull requests target, `policy.base` or else GitHub's default, if nothing protects it. A yes sets the row's `ci` to local, creates the rule and marks the row managed.
     No terminal or any other answer changes nothing, and a rule that exists is never rewritten.
     It makes no offer where `sd-ship merge` would refuse the repository, and a rule GitHub refuses puts the row's `ci` back.
+  - On macOS, offer the sandbox for unattended builders while `sd.builder_sandbox` is unset; see Builder sandbox. No terminal leaves it unset, which is off.
   - List all that review and ship still lack, each with its fix. It exits 1 only when a step failed.
 
 `--verify` runs no provider, meter, database migration, or installation operation.
@@ -463,6 +464,18 @@ What an agent can still read:
 - Every key the shell cache loads: an agent's shell is your shell.
 - The dev provision password. A command reads the mailed code, so an agent can start an owner session in a dev account: there the code is no second factor.
 - The admin AWS login stays its own profile; the agent runtime's deny rules, not the store, keep an agent off it.
+
+## Builder sandbox
+
+An unattended builder is an AI agent that writes code while you are away. `sd.builder_sandbox` puts its shell commands in Claude Code's sandbox. It is off by default. `sd_install.py --repo` offers it once on macOS; change it later with `sd config set sd.builder_sandbox on|off`. It needs Claude Code 2.1.341 or later, the first version that hides the keys below. Your own sessions, the supervisor, its gate and the lane never run in it.
+
+- A command can write in the project, its shared `.git` folder and the temporary folders. It can also write sd's own records: the workflow database, the gate slots and the `sd.tmp_disk` RAM disk.
+- Blocked: every other write, your SSH and AWS keys, and `gh`, whose sign-in file it cannot read. A bare `mktemp` on macOS fails too; one that uses `$TMPDIR` works. A network host is blocked until the builder names it for a command and the permission check allows it.
+- Your other files stay readable. Name the shell file that exports your keys, such as `sd config set sd.secrets_file ~/.config/example/keys.sh`, and its commands cannot read that one either.
+- The builder lists what was blocked in its report, a note on the item. Look for `Operation not permitted`, or `deny network-outbound` and a host.
+- To allow one more path, add it to `sandbox.filesystem.allowWrite` in `~/.claude/settings.json`; Claude Code joins that list with the builder's. A host goes in `sandbox.network.allowedDomains`. Neither turns the sandbox on for your own sessions.
+- A sandbox that cannot start stops the build: the item is blocked, and the reason says `sandbox required but unavailable`. A setting that does not read stops it too.
+- The limit: only shell commands run in it. Claude's Read, Edit and Write tools, hooks and MCP servers run outside it and follow the permission rules. Anthropic says the sandbox is not a security boundary: it catches mistakes and does not stop a determined attacker.
 
 ## Available controls
 
@@ -872,6 +885,10 @@ The reserved `sd` namespace declares these settings:
   machine, 1 to 16. Absence reads 6; the load guard still holds builds back. It grants nothing.
 - `sd.repo_cap`: how many build bundles may build at once in one repository when this machine claims them,
   1 to 6. Absence reads 1, the one-bundle-per-repository rule. It grants nothing.
+- `sd.builder_sandbox`: `on` runs the shell commands of each unattended builder this machine starts in Claude
+  Code's sandbox; see Builder sandbox. Absence reads `off`. It grants nothing.
+- `sd.secrets_file`: a file of secrets a sandboxed builder's shell commands may not read, such as the shell file
+  that exports your keys. Absence names none. It grants nothing.
 - `sd.overload_fallback`: `1` lets the hub build an overloaded satellite's fresh queued builds of a
   repository checked out there. Absence or `0` leaves them for the satellite. It grants nothing.
 - `sd.gate_load_max`: the gate queue starts a gate only while load1 is below this; `0` is no load condition.
