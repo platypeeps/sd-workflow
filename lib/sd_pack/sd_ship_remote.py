@@ -240,6 +240,18 @@ def slug(remote: str) -> str:
     return match[1].lower()
 
 
+def origin_slug(root: Path) -> str:
+    """The github.com repository `root`'s origin names; with no origin, a refusal naming the commands that add one (sd:15151)."""
+    # `git config --get` exits 1, saying nothing, for a key that is not set.
+    found = completed_process(root, ["git", "config", "--get", "remote.origin.url"], answers=frozenset({0, 1})).stdout.strip()
+    if not found:
+        add = "git remote add origin https://github.com/<owner>/<name>.git"
+        raise Refusal(f"this checkout has no github.com remote named origin; add it with `{add}`", code="origin_missing",
+                      boundary="input", state="operator_decision",
+                      next_action=f"Run `{add}`, then `sd db repo add .` so the repository row names it, then retry.")
+    return slug(found)
+
+
 #: The `source` of the gate a push-only token gets where classic protection it cannot read guards the branch (sd:12222).
 CLASSIC_UNSEEN = "classic-unseen"
 

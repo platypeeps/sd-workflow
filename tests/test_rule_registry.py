@@ -202,7 +202,7 @@ MARKDOWN_DEFINITION = re.compile(
 #:
 #: Replaced by `CODE_SPAN_STANDIN` rather than by a space, because a bold run
 #: may open with a code span -- `**\`mode: minimal\` and ... refuse it**` in
-#: `skills/sd-review/SKILL.md` does -- and `BOLD_OPEN` wants a non-space on
+#: `skills/sd-review/references/procedure.md` does -- and `BOLD_OPEN` wants a non-space on
 #: its right. The stand-in is neither whitespace nor a word character, so it
 #: neither closes a run nor glues to one.
 CODE_SPAN = re.compile(r"`[^`]*`")
@@ -734,7 +734,7 @@ callable(checker)` is False for a repealed row holding the *string*
                 escaping = sd_rules.Rule(
                     id="R0-D0", subject="a checker that is not in this tree",
                     checker=f"{path}::name", proof="nothing runs this",
-                    scope="code", teaches="skills/sd-check/SKILL.md#Never")
+                    scope="code", teaches="skills/sd-check/references/procedure.md#Never")
                 self.assertEqual(
                     checker_location_errors(escaping),
                     [f"R0-D0: checker path {path!r} resolves outside the "
@@ -822,7 +822,7 @@ A registry row is missing a field a consumer reads.
             return sd_rules.Rule(
                 id="R0-D0", subject="a fixture", checker="lib/sd_pack/sd_main_store.py::store_list",
                 proof="a proof", scope="code",
-                teaches="skills/sd-check/SKILL.md#Never")._replace(**fields)
+                teaches="skills/sd-check/references/procedure.md#Never")._replace(**fields)
 
         self.assertEqual(missing_field_errors(row()), [])
         self.assertEqual(

@@ -239,9 +239,8 @@ class MergeSteps(ShipState):
         # Under `repo.ci = local` no remote check is coming, and `gh pr checks
         # --watch` fails on a pull request that has none; the local gate
         # below runs to completion in this process, so it is the wait (sd:1875).
-        if self.args.watch and not self.state.get("watch_started") and self.api.ci != "local" and not self.jenkins_ci():
-            self.save(watch_started=True)
-            self.watch_checks(observed["number"])
+        if self.args.watch and self.api.ci != "local" and not self.jenkins_ci():
+            self.watch_checks(observed["number"], head)
         metadata = self.merge_ownership()
         base = self.base_branch(metadata)
         method = self.merge_method()
@@ -293,13 +292,28 @@ class MergeSteps(ShipState):
         self.dispatch_merge(observed["number"], head, method, body)
         return self.reconcile()
 
-    def watch_checks(self, number: int) -> None:
-        """Wait on the pull request's checks; a wait that ran out is `ci_pending`: they still run (sd:15119)."""
+    def watch_checks(self, number: int, head: str) -> None:
+        """Wait on the pull request's checks; a wait that ran out is `ci_pending`: they still run (sd:15119).
+
+        Every merge waits, a retry too. A watch that fails or runs out refuses once at `head`: from then on readiness
+        judges the checks, so a red or stalled one that protection does not require holds no retry, and a required
+        one that still runs is `ci_pending` there.
+        """
         try:
             run(self.root, ["gh", "pr", "checks", str(number), "--repo", self.repository, "--watch", "--fail-fast"],
                 timeout=self.args.wait_seconds)
         except Refusal as refusal:
-            if not isinstance(refusal.__context__, subprocess.TimeoutExpired):
+            ran_out = isinstance(refusal.__context__, subprocess.TimeoutExpired)
+            # A tab is a row of gh's check table, so GitHub answered: a check named `timeout` is no fault of its own.
+            if not ran_out and "\t" not in str(refusal) \
+                    and transient_github({"error": str(refusal), "workflow": refusal.workflow}):
+                raise  # GitHub gave no answer on the checks
+            if self.state.get("watch_refused") == head:
+                print(f"sd-ship: the watch of #{number} did not pass again at {head[:12]}; readiness decides: {refusal}",
+                      file=sys.stderr)
+                return
+            self.save(watch_refused=head)
+            if not ran_out:
                 raise
             raise Refusal(f"the checks of pull request #{number} still run after {self.args.wait_seconds}s",
                           code="ci_pending", boundary="ci", state="retryable_failure",

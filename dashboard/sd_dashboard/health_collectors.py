@@ -64,6 +64,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import socket
 import sqlite3
 import subprocess
@@ -71,8 +72,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sd_db import paths, reads, repos
+from sd_db import checkouts, paths, reads, repos
 from sd_db.config import system_checkout
+from sd_db.teammate import CLOSED
 
 from . import documents
 
@@ -689,7 +691,7 @@ def disk_scan(connection: sqlite3.Connection, *, within: float = DISK_SECONDS, l
 
 #: The heartbeat each machine's `sd services list --record` writes (sd:9757): its Disk and Services readings, keyed by
 #: host, so the hub's Health reads a satellite from the database and never reaches the machine.
-MACHINE_PREFIX = "machine-health:"
+MACHINE_PREFIX = checkouts.MACHINE_PREFIX
 #: How often the job that records a reading runs, unless it names its own: a reading older than this is stale.
 MACHINE_INTERVAL = 3600
 
@@ -700,19 +702,93 @@ def this_host() -> str:
 
 
 def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_INTERVAL, disk=None, services=None) -> dict:
-    """This machine's Disk and Services readings, stored as its `machine-health:<host>` heartbeat.
+    """This machine's Disk and Services readings and the registered checkouts it holds (sd:13614), stored as its
+    `machine-health:<host>` heartbeat.
 
     Disk is `disk_scan` with no registered worktree: the build-output rule reads the hub's registry, whose paths are
-    not this machine's. `disk` and `services` are seams a test fills; unset, they read this machine.
+    not this machine's. `disk` and `services` are seams a test fills; unset, they read this machine. The checkouts
+    come with the registry they were read against (`checkouts.listing`): a repo registered or re-registered after
+    that read is then one the reading does not answer for, whatever either machine's clock says. The stamp is
+    taken first, on the database's clock (`checkouts.clock`) that ages it, so the age it gives is never less than
+    the reading's, whatever this machine's clock says.
     """
     from sd_db import services as service_store
     from sd_db.writes import record_state
 
+    started = checkouts.clock(connection)
+    present, registry = checkouts.listing(connection)
     disk = disk if disk is not None else disk_scan(connection, repo_paths=[])
     found = services if services is not None else service_store.inventory(connection)
-    body = {"interval_seconds": int(interval), "disk": disk, "services": found["services"]}
-    record_state(connection, "heartbeat", key=MACHINE_PREFIX + this_host(), body=body)
+    body = {"interval_seconds": int(interval), "disk": disk, "services": found["services"],
+            "checkouts": present, "registry": registry}
+    record_state(connection, "heartbeat", key=MACHINE_PREFIX + this_host(), body=body, timestamp=started)
     return body
+
+
+def plural(count: int, one: str, many: str) -> str:
+    return one if count == 1 else many
+
+
+#: The `who` and `reason` the prune line carries: `sd db repo remove` needs both, in its preview too.
+PRUNE_WHO, PRUNE_REASON = "dashboard", "no checkout on any host (Health > Checkouts)"
+
+
+def missing_rows(connection: sqlite3.Connection, here: str) -> list[dict]:
+    """The registered repositories no host holds a checkout of (sd:13614), each with the prune `sd db repo remove`
+    previews, or why none is offered. Only a repository missing on every host is listed; a host the database names
+    (`checkouts.known_hosts`) with no reading, or one that lists no checkouts or is older than its interval, makes
+    the area unknown rather than guessed. A checkout held nowhere for sure, which a host may hold as its reading did
+    not read the current registration, is listed as not confirmed there (sd:15020). The remove refuses an
+    open item that names the repo (P3) and a host that holds or may hold it (P8); this row offers it only where
+    neither holds. Row ids are `missing:`, apart from Worktrees' `gone:<repo>` rows, so a snooze of one never hides
+    the other. A `cli` is the command alone: the page copies it whole, and an interactive zsh passes a `# ...` note
+    on as words, so what a line does is said in `detail` and in the page's help (lane review).
+    """
+    held, unsure, unread, others = checkouts.checkout_hosts(connection, here)
+    absent = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
+    unconfirmed = {key: unsure[key] for key in absent if unsure[key]}
+    gone = [key for key in absent if key not in unconfirmed]
+    hosts = [here, *others]
+    if unread:
+        names = sorted(unread)
+        return [{"id": "missing:unread", "state": "unknown", "type": "check",
+                 "what": f"{len(names)} {plural(len(names), 'host has', 'hosts have')} no fresh list of checkouts",
+                 "detail": ("; ".join(unread[name] for name in names) + ": no checkout counts as missing; "
+                            "run the line on each host named"),
+                 "kind": "Missing checkouts · not read", "facts": {"Hosts": ", ".join(names)},
+                 "list": [unread[name] for name in names],
+                 "cli": f"sd services list --record {MACHINE_INTERVAL}"}]
+    rows = []
+    for key in gone:
+        items = checkouts.items_of(connection, key)
+        open_ = [row["id"] for row in items if row["status"] not in CLOSED]
+        prune = (["sd", "db", "repo", "remove", key] + (["--with-items"] if items else [])
+                 + ["--who", PRUNE_WHO, "--reason", PRUNE_REASON])
+        row = {"id": f"missing:{key}", "state": "caution", "type": "missing checkout",
+               "repo_path": key, "what": f"{repos.short(key)}: no checkout on any host",
+               "detail": f"read on {', '.join(hosts)}",
+               "kind": "Missing checkouts", "facts": {"Repo": key, "Hosts": ", ".join(hosts),
+                                                      "Items": str(len(items)), "Open": str(len(open_))},
+               "cli": " ".join(shlex.quote(word) for word in prune)}
+        if open_:
+            row["disabled"] = (f"open {plural(len(open_), 'item', 'items')} "
+                               f"{', '.join(f'#{ident}' for ident in open_)} name it: close or move "
+                               f"{plural(len(open_), 'it', 'them')} first")
+        rows.append(row)
+    if unconfirmed:
+        names = sorted({host for found in unconfirmed.values() for host in found})
+        each = [f"{repos.short(key)}: not confirmed on {', '.join(found)}" for key, found in unconfirmed.items()]
+        rows.append({"id": "missing:unconfirmed", "state": "unknown", "type": "check",
+                     "what": f"{len(unconfirmed)} {plural(len(unconfirmed), 'checkout is', 'checkouts are')} not confirmed on any host",
+                     "detail": ("; ".join(each) + ": the reading there did not read the repo's current registration; "
+                                "run the line on each host named"),
+                     "kind": "Missing checkouts · not confirmed", "facts": {"Hosts": ", ".join(names)},
+                     "list": each, "cli": f"sd services list --record {MACHINE_INTERVAL}"})
+    if not rows:
+        rows.append({"id": "missing:ok", "state": "ok", "type": "check", "what": "Every registered checkout is on a host",
+                     "detail": f"read on {', '.join(hosts)}", "kind": "Missing checkouts",
+                     "facts": {"Repos": str(len(held)), "Hosts": ", ".join(hosts)}, "cli": "sd db repo list"})
+    return rows
 
 
 def read_services(connection: sqlite3.Connection, backend=None):

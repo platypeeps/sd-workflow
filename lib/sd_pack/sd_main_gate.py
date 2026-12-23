@@ -12,6 +12,7 @@ import sd_gate_slots
 import sd_lib
 import sd_repo_detect
 import sd_repo_policy
+import sd_store
 from sd_main_base import Refusal, UsageError
 
 
@@ -89,8 +90,9 @@ def gate_check(args: argparse.Namespace) -> int:
     if database is not None:
         build_first(database)
     try:
-        result = sd_gate_run.check_in_worktree(root, head, base=sd_gate_run.base_ref(args.base), database=database,
-                                               slot_timeout=sd_lib.GATE_SLOT_SECONDS)  # sd:2607
+        with sd_store.opened(args.database):  # the repository's row and the child check read it too
+            result = sd_gate_run.check_in_worktree(root, head, base=sd_gate_run.base_ref(args.base), database=database,
+                                                   slot_timeout=sd_lib.GATE_SLOT_SECONDS)  # sd:2607
     except sd_gate_run.GateError as error:
         raise Refusal(str(error)) from None
     print(json.dumps(result, indent=2, sort_keys=True))

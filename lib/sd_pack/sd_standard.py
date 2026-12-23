@@ -85,7 +85,9 @@ PROTECTION_BODY = {
 
 
 class StandardRefusal(Exception):
-    """The plan cannot be built or applied; the message names why."""
+    """The plan cannot be built or applied; the message names why, `status` the HTTP answer to a refused write."""
+
+    status = 0
 
 
 @dataclasses.dataclass
@@ -152,7 +154,9 @@ def _write(call: sd_ci.Call, method: str, path: str, body: Any, what: str) -> Ca
     def write_setting() -> None:
         status, answer = call(method, path, body)
         if status != 200:
-            raise StandardRefusal(f"{what}: {_said(status, answer)}")
+            refusal = StandardRefusal(f"{what}: {_said(status, answer)}")
+            refusal.status = status
+            raise refusal
     return write_setting
 
 

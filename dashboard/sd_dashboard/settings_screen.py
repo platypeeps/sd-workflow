@@ -13,6 +13,14 @@ The Plugins section (sd:12087) is the same path for each registered plugin's dec
 names the prefixes that declare `config`, `sd config list <prefix>` reads each, and a set is
 `sd config set <prefix>.<key> <value>`, whose refusal (the manifest's `pattern`) answers 400 with sd's reason.
 
+Above the keys (sd:15418), each registered plugin is a row with its manifest's `description` and the commit the
+dashboard loaded it at (`v2.plugins.LOADED`); Install lists each `sd-plugin.json` in a repository row's checkout or one
+folder below it that no registration names, a prefix another plugin holds marked not installable. `POST
+/api/settings/plugins {verb, name}` runs `sd plugin add|update|remove`. The dashboard reads plugins at its start, so
+what is registered now and what was loaded differ until a restart (`pending`, read again each time, so a verb run in a
+terminal counts and a cut-off one shows what it left). `POST /api/settings/restart` answers 409 while nothing differs
+or when launchd would not start the server again, else sets the deadline the server's tick exits at (`server.py`).
+
 The Sweeps section (sd:5109) holds the Work and Personal sweeps' settings, `realm_sweep.SETTINGS`, which the mail plugin reads, and the Dashboard
 section the adversarial review's model and effort (`adversarial.SETTINGS`), the rows each page declares (`Page.settings`, sd:13737), the contribution automation logins
 (`contribution_github.AUTOMATION_SETTINGS`), the Deep review's model, effort, bound and
@@ -33,10 +41,41 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import subprocess
+import sys
+import threading
 
-from . import pack_call
+from . import pack_call, pack_library
 
-__all__ = ["FLEET", "document", "request", "request_list", "request_plugin", "request_row", "rows"]
+__all__ = ["FLEET", "available", "document", "pending", "request", "request_list", "request_plugin", "request_plugins",
+           "request_restart", "request_row", "rows"]
+
+#: `sd plugin add|update|remove`'s ceiling: an update's git steps take up to 120 s each (`sd_main_plugin.GIT_SECONDS`).
+#: Past it sd is stopped; a cut-off update leaves its journal, which the next `sd plugin update` reads.
+VERB_SECONDS = 300.0
+
+#: The plugin verbs Settings runs (sd:15418).
+VERBS = ("add", "update", "remove")
+
+#: One verb at a time: two updates of one checkout would each move it and put it back under the other.
+VERB_LOCK = threading.Lock()
+
+#: How long the Install list waits on one checkout (`available`): its files on a stalled volume are one row, not a
+#: stalled page (lead review of build/sd-4697).
+CHECKOUT_SECONDS = 5.0
+
+#: Each checkout read still running, by checkout, with its answer box (`_bounded`).
+_READING: dict[str, tuple] = {}
+_READING_LOCK = threading.Lock()
+
+#: The manifest's name, as `sd_main_base.MANIFEST_NAME` has it.
+MANIFEST = "sd-plugin.json"
+
+#: The most of one manifest the Install list reads; a manifest is a few KiB.
+MANIFEST_BYTES = 1 << 20
+
+#: A plugin prefix (`sd_main_base.PREFIX_PATTERN`).
+PREFIX = re.compile(r"[a-z]{2,8}")
 
 #: The pack's `sd_lib.FLEET_KEYS`, in the order the page lists them; `test_v2_settings` pins the two equal.
 FLEET = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "status_companions",
@@ -59,21 +98,174 @@ def _row(key: str, spec: dict) -> dict:
             "choices": pattern.split("|") if CHOICES.fullmatch(pattern) else None}
 
 
-def _plugins() -> tuple[list[dict], str]:
-    """Each registered plugin's declared keys, by prefix then key, each named `<prefix>.<key>` (sd:12087), and why
-    any plugin's keys were not read: one plugin's unreadable list (a stored value its new manifest refuses) leaves
-    the others' controls, as a bad one blanked every plugin's (sd:12211 lead review)."""
-    rows, failed = [], []
-    roots = pack_call("sd_main_plugin", "registry", pack_call("sd_lib", "machine_config"))
-    entries = pack_call("sd_main_plugin", "described", roots)
-    for prefix in sorted({e["prefix"] for e in entries if isinstance(e.get("prefix"), str) and e.get("config")}):
-        try:
-            listed = pack_call("sd_main_config", "config_values", prefix)
-        except ValueError as error:
-            failed.append(f"{prefix}: {error}; fix it with `sd config set {prefix}.<key> <value>`")
+def _entries() -> list[dict]:
+    """The registered plugins as `sd plugin list --json` prints them, in this process (sd:15112). The pack reads each
+    folder on its own bound and lists one still silent as unreadable, so a stalled volume is one row and Restart
+    still answers (lead review of build/sd-4697)."""
+    return pack_call("sd_main_plugin", "described", pack_call("sd_main_plugin", "registry", pack_call("sd_lib", "machine_config")))
+
+
+def _text(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def installed(entries: list[dict]) -> list[dict]:
+    """Each registered plugin (sd:15418): its folder, which names it to Update and Remove, its prefix, its description, whether the dashboard loaded it and at which commit, or why it skipped it, and the problem
+    `sd plugin list` names. A checkout that moved since shows in `pending`."""
+    from .v2 import plugins
+
+    loaded = {entry["root"]: entry for entry in plugins.LOADED}
+    skipped = {entry["root"]: entry["why"] for entry in plugins.SKIPPED if entry.get("root")}
+    rows = []
+    for entry in entries:
+        root, prefix = str(entry.get("root") or ""), _text(entry.get("prefix"))
+        problem = entry.get("why") if not entry.get("readable") else entry.get("manifestError") or entry.get("dashboardError")
+        rows.append({"prefix": prefix, "root": root, "description": _text(entry.get("description")),
+                     "loaded": root in loaded,
+                     "loaded_head": _text(loaded.get(root, {}).get("head")), "skipped": str(skipped.get(root) or ""),
+                     "problem": str(problem or "")})
+    return rows
+
+
+def pending(entries: list[dict]) -> list[dict]:
+    """What a restart would change (sd:15418): each plugin registered since the start (`added`), dropped since
+    (`removed`), or whose checkout left the commit it was loaded at (`updated`), by folder. A folder sd could not read
+    now (a stalled volume: unreadable, with no checkout) has no head to compare, so it is no update."""
+    from .v2 import plugins
+
+    was = {entry["root"]: entry.get("head") for entry in (*plugins.LOADED, *plugins.SKIPPED) if entry.get("root")}
+    now = {str(entry["root"]): entry.get("head") for entry in entries if entry.get("root")}
+    unknown = {str(entry["root"]) for entry in entries if entry.get("root") and not entry.get("readable")
+               and "checkout" not in entry}
+    names = {str(entry["root"]): entry["prefix"] for entry in (*plugins.LOADED, *plugins.SKIPPED, *entries)
+             if entry.get("root") and _text(entry.get("prefix"))}
+    changes = [(root, "added") for root in now if root not in was] + [(root, "removed") for root in was if root not in now]
+    changes += [(root, "updated") for root in now if root in was and root not in unknown and now[root] != was[root]]
+    return [{"name": names.get(root, root), "root": root, "change": change} for root, change in sorted(changes)]
+
+
+def _offer(manifest, root, held: dict) -> dict:
+    """One manifest the Install list offers: what it declares, and why it cannot be installed ("" when it can)."""
+    offer: dict = {"root": str(root), "prefix": None, "description": None, "pages": False, "kinds": [], "config": [], "why": ""}
+    try:
+        with manifest.open("rb") as handle:
+            raw = handle.read(MANIFEST_BYTES + 1)
+        if len(raw) > MANIFEST_BYTES:
+            raise ValueError(f"it is larger than {MANIFEST_BYTES} bytes")
+        body = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as error:  # a bad encoding or JSON is a ValueError
+        return {**offer, "why": f"Not installable: its {MANIFEST} does not read: {error}"}
+    if not isinstance(body, dict):
+        return {**offer, "why": f"Not installable: its {MANIFEST} is not a JSON object"}
+    prefix, kinds, config, dashboard = body.get("prefix"), body.get("kinds"), body.get("config"), body.get("dashboard")
+    offer.update(prefix=_text(prefix), description=_text(body.get("description")),
+                 pages=isinstance(dashboard, dict) and "pages" in dashboard,
+                 kinds=sorted(k for k in kinds if isinstance(k, str)) if isinstance(kinds, dict) else [],
+                 config=sorted(k for k in config if isinstance(k, str)) if isinstance(config, dict) else [])
+    if not isinstance(prefix, str) or not PREFIX.fullmatch(prefix):
+        offer["why"] = "Not installable: it names no prefix of two to eight lowercase letters"
+    elif prefix in held:
+        offer["why"] = f"Not installable: prefix {prefix} is held by {held[prefix]}"
+    return offer
+
+
+def _in_checkout(path, held: dict, registered: set) -> dict[str, dict]:
+    """The offers at one checkout or one folder below it, by folder; the only part that reads the checkout's files."""
+    top = path.resolve()
+    if not top.is_dir():
+        return {}  # a repository with no checkout on this machine
+    found: dict[str, dict] = {}
+    for manifest in (top / MANIFEST, *sorted(top.glob(f"*/{MANIFEST}"))):
+        root = manifest.parent.resolve()
+        if (root != top and top not in root.parents) or str(root) in registered:
             continue
-        rows += [{**_row(f"{prefix}.{key}", spec), "prefix": prefix} for key, spec in listed.items()]
-    return rows, "; ".join(failed)
+        if manifest.is_file():
+            found[str(root)] = _offer(manifest, root, held)
+    return found
+
+
+def _keep(read, box: list) -> None:
+    try:
+        box.append(read())
+    except Exception as error:  # noqa: BLE001 - answered to the caller, who names it
+        box.append(error)
+
+
+def _bounded(reads: dict, seconds: float) -> dict:
+    """Each `reads[key]()`'s answer or the exception it raised, by key, or None for one still silent after `seconds`;
+    each in its own daemon thread.
+
+    A read stalled on a volume (an ejected or hung disk) blocks its thread, not the page. While that thread lives, the
+    key answers None at once, with no second thread beside it: a stalled volume holds one thread, and an answer read
+    against an older state is never used."""
+    import time
+
+    started = {}
+    with _READING_LOCK:
+        for key, read in reads.items():
+            if key in _READING and _READING[key][0].is_alive():
+                continue
+            box: list = []
+            _READING[key] = (threading.Thread(target=_keep, args=(read, box), daemon=True, name=f"settings read {key}"),
+                             box)
+            _READING[key][0].start()
+            started[key] = _READING[key]
+    deadline = time.monotonic() + seconds
+    for thread, _ in started.values():
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return {key: started[key][1][0] if key in started and started[key][1] else None for key in reads}
+
+
+def available(connection: sqlite3.Connection, entries: list[dict]) -> list[dict]:
+    """The Install list (sd:15418): each `sd-plugin.json` at a repository row's checkout or one folder below it that no
+    registration names, by folder. No store of its own: the manifests the checkouts hold. A folder that resolves
+    outside its checkout, a link out, is left out. Each checkout reads on its own bound (`CHECKOUT_SECONDS`): one on a
+    stalled volume is one row that says so, and the rest still list (lead review of build/sd-4697)."""
+    from sd_db import paths, repos
+
+    held = {entry["prefix"]: str(entry.get("root")) for entry in entries if _text(entry.get("prefix"))}
+    registered = {str(entry.get("root")) for entry in entries}
+    tops = {}
+    for row in repos.registered(connection):
+        try:
+            top = paths.expand(row["path"])
+        except (ValueError, paths.PathRefused):
+            continue
+        tops[str(top)] = top
+    read = _bounded({key: (lambda top=top: _in_checkout(top, held, registered)) for key, top in tops.items()},
+                    CHECKOUT_SECONDS)
+    found: dict[str, dict] = {}
+    for key, answer in sorted(read.items()):
+        if isinstance(answer, dict):
+            for root, offer in answer.items():
+                found.setdefault(root, offer)
+            continue
+        why = f"did not answer within {CHECKOUT_SECONDS:g}s" if answer is None else f"does not read: {answer}"
+        found.setdefault(key, {"root": key, "prefix": None, "description": None, "pages": False, "kinds": [],
+                               "config": [], "why": f"Not installable: its checkout {why}"})
+    return [found[root] for root in sorted(found)]
+
+
+def _keys(prefix: str) -> tuple[list[dict], str]:
+    """One plugin's declared keys, each named `<prefix>.<key>`, or why they were not read."""
+    try:
+        listed = pack_call("sd_main_config", "config_values", prefix)
+    except ValueError as error:
+        return [], f"{prefix}: {error}; fix it with `sd config set {prefix}.<key> <value>`"
+    return [{**_row(f"{prefix}.{key}", spec), "prefix": prefix} for key, spec in listed.items()], ""
+
+
+def _plugins(entries: list[dict]) -> tuple[list[dict], str]:
+    """Each registered plugin's declared keys, by prefix then key (sd:12087), and why any plugin's keys were not read:
+    one plugin's unreadable list (a stored value its new manifest refuses) leaves the others' controls, as a bad one
+    blanked every plugin's (sd:12211 lead review). The prefixes read at once: while one plugin's folder stalls, sd
+    holds each prefix registered after it for its bound, and one after another that was a bound per plugin."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    prefixes = sorted({e["prefix"] for e in entries if isinstance(e.get("prefix"), str) and e.get("config")})
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(prefixes)))) as pool:
+        read = list(pool.map(_keys, prefixes))
+    return [row for rows, _ in read for row in rows], "; ".join(why for _, why in read if why)
 
 
 def _fleet() -> list[dict]:
@@ -81,17 +273,20 @@ def _fleet() -> list[dict]:
     return [_row(key, listed[key]) for key in FLEET]
 
 
-def document(*, now: str) -> dict:
-    """The Fleet and Plugins sections: each key's row, or None with the reason its list was not read."""
+def document(*, now: str, connection: sqlite3.Connection | None = None) -> dict:
+    """The Fleet and Plugins sections: each key's row, or None with the reason its list was not read. With a
+    connection, the Plugins section's registered plugins, the Install list and what waits for a restart too."""
     try:
         doc: dict = {"read": now, "fleet": _fleet(), "reason": ""}
     except ValueError as failed:
         doc = {"read": now, "fleet": None, "reason": str(failed)}
     try:
-        plugins, reason = _plugins()
-        return {**doc, "plugins": plugins, "plugins_reason": reason}
+        entries = _entries()
+        plugins, reason = _plugins(entries)
     except ValueError as failed:
-        return {**doc, "plugins": None, "plugins_reason": str(failed)}
+        return {**doc, "plugins": None, "plugins_reason": str(failed), "installed": None, "available": None, "restart": []}
+    doc = {**doc, "plugins": plugins, "plugins_reason": reason, "installed": installed(entries), "restart": pending(entries)}
+    return {**doc, "available": available(connection, entries) if connection is not None else None}
 
 
 def _unset_hint(name: str) -> str:
@@ -122,6 +317,67 @@ def request_plugin(payload) -> object:
     if not value or value.startswith("-"):
         raise ValueError(_unset_hint(key))
     return lambda connection: _set(found[1], found[2], value)
+
+
+def request_plugins(payload) -> object:
+    """`POST /api/settings/plugins {verb, name}` (sd:15418): each verb takes a plugin's absolute folder. Not a prefix:
+    two folders can hold one (sd:2540), and `sd plugin remove <prefix>` takes the earlier, not the row chosen.
+    `ValueError` (400) before sd runs; sd's refusal answers 400 with its reason."""
+    verb, name = payload.get("verb"), payload.get("name")
+    if set(payload) != {"verb", "name"} or verb not in VERBS or not isinstance(name, str):
+        raise ValueError("Expected {verb, name}, the verb add, update or remove.")
+    name = name.strip()
+    folder = name.startswith("/") and len(name) <= 4096 and not any(ord(c) < 32 or ord(c) == 127 for c in name)
+    if not folder:
+        raise ValueError(f"{verb.capitalize()} takes a plugin's folder, as an absolute path.")
+    return lambda connection: _verb(verb, name)
+
+
+def _verb(verb: str, name: str):
+    """`sd plugin <verb>` as a child process with its own bound: an update's git steps can hang, which `pack_call` leaves
+    out (sd:15112). Nothing on stdin: `sd plugin remove` reads its question's answer there, and no answer is no."""
+    try:
+        with VERB_LOCK:
+            done = subprocess.run([sys.executable, str(pack_library().parent / "bin" / "sd"), "plugin", verb, name],
+                                  capture_output=True, text=True, timeout=VERB_SECONDS, check=False, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return 504, {"error": f"sd plugin {verb} ran past its {VERB_SECONDS:g} seconds, so whether {name} changed is "
+                              "unknown; read it again", "unknown": True}
+    if done.returncode:
+        lines = done.stderr.strip().splitlines()
+        said = [line.removeprefix("sd: ") for line in lines if line.startswith("sd: ")] + lines
+        raise ValueError(f"sd plugin {verb} {name} refused: {said[0] if said else f'exit {done.returncode}'}")
+    return {"verb": verb, "name": name, "said": done.stdout.strip().splitlines()[-20:]}
+
+
+def request_restart(payload) -> object:
+    """`POST /api/settings/restart {}` (sd:15418): stop the server for launchd to start again, once a plugin verb
+    changed what is registered. 409 while nothing waits for it, when launchd would not start it again, or when the
+    start check fails."""
+    if payload:
+        raise ValueError("Expected {}.")
+    return lambda connection: _restart()
+
+
+def _restart():
+    import os
+    import time
+
+    from .v2 import plugins
+
+    changes = pending(_entries())
+    if not changes:
+        return 409, {"error": "Nothing to restart for: the dashboard serves the plugins registered now."}
+    if plugins.PROBE is None:
+        return 409, {"error": "This dashboard did not start from its LaunchAgent, so nothing would start it again; "
+                              "restart it where it runs."}
+    # The changed build's start check first: a replacement that cannot start, as one ahead of the installed sd_db,
+    # would exit and start again under launchd in a loop, so this one keeps serving and says why.
+    reason = plugins.PROBE()
+    if reason:
+        return 409, {"error": f"The new start would fail, so this one keeps serving: {reason}"}
+    plugins.RESTART_AFTER = time.monotonic() + plugins.RESTART_SECONDS
+    return 202, {"restarting": True, "pid": os.getpid(), "changes": changes}
 
 
 def _set(prefix: str, key: str, value: str) -> dict:

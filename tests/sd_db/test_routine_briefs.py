@@ -589,6 +589,13 @@ class TheVerbs(Briefs):
         self.assertEqual(taken.returncode, 0, taken.stderr)
         self.assertIn(f"mirror: queued {DAILY}", taken.stderr)
 
+    def test_the_research_plugin_fixture_leaves_the_shared_config_as_it_was(self):
+        """sd:15369: it registered a folder this test deletes in the config every later test of the process reads."""
+        shared = Path(os.environ["XDG_CONFIG_HOME"]) / "sd-ai-command-pack/config.json"
+        before = shared.read_text(encoding="utf-8") if shared.exists() else None
+        self.research_plugin()
+        self.assertEqual(shared.read_text(encoding="utf-8") if shared.exists() else None, before)
+
     def research_plugin(self):
         """A registered plugin that holds the mirror engine (sd:13594); its answer names each designated brief."""
         root = self.root / "research"
@@ -598,8 +605,10 @@ class TheVerbs(Briefs):
             "def enqueue_briefs(connection):\n"
             "    rows = connection.execute(\"SELECT title FROM item WHERE json_extract(fields, '$.publish') NOT NULL\")\n"
             "    return [f'mirror: queued {row[0]}' for row in rows]\n", encoding="utf-8")
-        config = Path(os.environ.get("XDG_CONFIG_HOME") or self.home / ".config") / "sd-ai-command-pack"
-        config.mkdir(parents=True, exist_ok=True)
+        # This test's own config folder: the process's is shared with every later test (sd:15369).
+        self.enterContext(patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / ".config")}))
+        config = self.home / ".config/sd-ai-command-pack"
+        config.mkdir(parents=True)
         (config / "config.json").write_text(json.dumps({"plugins": [str(root)]}), encoding="utf-8")
 
     def test_an_add_without_the_research_plugin_files_the_brief_and_names_the_plugin(self):

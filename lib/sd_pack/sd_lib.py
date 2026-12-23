@@ -313,6 +313,14 @@ CORE_CONFIG = {
                     "description": "How many code-writing builders, drafts and interactive builders may run at once "
                                    "on this machine, 1 to 16. Unset reads 6 (sd:9891); the load guard still holds "
                                    "builds back below it. It grants nothing."},
+    "builder_sandbox": {"pattern": "on|off",
+                        "description": "on: the shell commands of each unattended builder this machine starts run in "
+                                       "Claude Code's sandbox; the supervisor, its gate, the lane and your own "
+                                       "sessions do not. Unset reads off (sd:15156). It grants nothing."},
+    "secrets_file": {"pattern": r"[~/][^\x00\n]*",
+                     "description": "A file of secrets, such as a shell file that exports keys, that a sandboxed "
+                                    "builder's shell commands may not read. Unset names none (sd:15156). It grants "
+                                    "nothing."},
     "overload_fallback": {"pattern": "[01]",
                           "description": "1: while a satellite's load is over its cap, this hub builds that lane's "
                                          "fresh queued builds of a repository checked out here (sd:8991). Unset or "
@@ -355,7 +363,7 @@ CORE_CONFIG = {
                           "description": "The folder for large uncommitted data -- run outputs, logs, captures, "
                                          "scratch evidence -- as <root>/<repository>/; never build output or "
                                          "permission-dependent data. A bare sd db backup writes under "
-                                         "<root>/sd-workflow/backups. Unset is no bulk root. It grants nothing."},
+                                         "<root>/sd-workflow/backups. Unset, build logs stay in the state folder. It grants nothing."},
     "hub_name": {"pattern": r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*",
                  "description": "Which machine is the hub, by its tailnet or bare machine name. A machine with its "
                                 "own database serves it, runs merge lanes and moves the hub pin only while its name "
@@ -1036,20 +1044,6 @@ def local_policy_digest(path: pathlib.Path | None) -> str:
     """
     block = {} if path is None else read_local_block(path)
     return hashlib.sha256(json.dumps(block, sort_keys=True).encode()).hexdigest()
-
-
-def local_policy_text(block: dict[str, str]) -> str:
-    """`block` as a marked block of quoted scalars, keys sorted: all of `CLAUDE.local.md` a gate's check tree gets.
-
-    The digest covers the parsed block only, so the check reads nothing more
-    (sd:2854 review). Refused when it would not parse back to `block`.
-    """
-    def quoted(value: str) -> str:
-        return f"'{value}'" if "'" not in value else '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    text = "\n".join([LOCAL_BLOCK_START, *(f"{key}: {quoted(value)}" for key, value in sorted(block.items())), LOCAL_BLOCK_END, ""])
-    if parse_local_block(text) != block:
-        raise ConfigError(f"{LOCAL_FILE_NAME}: the block does not survive a rewrite for the gate's check tree")
-    return text
 
 
 def read_local_block(path: pathlib.Path) -> dict[str, str]:

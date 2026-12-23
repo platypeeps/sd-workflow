@@ -44,7 +44,8 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2.pages import health as health_page
-from sd_db import create_item, credentials, records, upsert_repo, writes
+from sd_db import checkouts, create_item, credentials, records, upsert_repo, writes
+from sd_db.checkouts import clock as DATABASE_CLOCK
 from sd_db.writes import record_state, snooze
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend
@@ -315,9 +316,9 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual([(a["id"], a["read"]) for a in areas],
                          [("disk", True), ("cred", True), ("wt", True),
                           ("br", True), ("sec", True), ("ports", True), ("prot", True), ("svc", True),
-                          ("ctr", True), ("doc", True), ("aws", True), ("stat", True)])
+                          ("ctr", True), ("doc", True), ("aws", True), ("stat", True), ("gone", True)])
         for area in areas:
-            if area["id"] not in ("wt", "br", "ports", "prot", "svc", "ctr", "cred", "sec", "doc", "aws", "stat"):
+            if area["id"] not in ("wt", "br", "ports", "prot", "svc", "ctr", "cred", "sec", "doc", "aws", "stat", "gone"):
                 self.assertTrue(area["missing"], f"{area['id']} names nothing it does not read")
             if not area["read"]:
                 self.assertEqual((area["rows"], area["error"], area["source"]), ([], "", None))
@@ -1224,7 +1225,7 @@ class TheDocument(Collectors, ScreenCase):
         doc = self.doc(fleet=slow(fleet_of(TREES)), ports=slow(ports_snapshot),
                        disk=slow(scan_of(DISK)), branches=slow(scan_of(BRANCHES)))
         self.assertEqual([(area["id"], area["error"], bool(area["rows"])) for area in doc["areas"] if area["read"]],
-                         [(key, "", True) for key in ("disk", "cred", "wt", "br", "sec", "ports", "prot", "svc", "ctr", "doc", "aws", "stat")])
+                         [(key, "", True) for key in ("disk", "cred", "wt", "br", "sec", "ports", "prot", "svc", "ctr", "doc", "aws", "stat", "gone")])
 
     def test_a_reader_past_the_page_budget_is_its_area_error_and_the_page_does_not_wait(self):
         # The reader answers only once the page has returned, so a page that
@@ -1467,7 +1468,7 @@ class TheViews(Collectors, ScreenCase):
             called.append("ports")
             return ports_snapshot()
         found = health_screen.part(self.connection, "checkouts", now=NOW, **self.seams(ports=ports))
-        self.assertEqual((found["view"], [area["id"] for area in found["areas"]]), ("checkouts", ["wt", "br"]))
+        self.assertEqual((found["view"], [area["id"] for area in found["areas"]]), ("checkouts", ["wt", "br", "gone"]))
         self.assertEqual({area["view"] for area in found["areas"]}, {"checkouts"})
         self.assertEqual(called, [], "the Checkouts view ran the port inventory")
         self.assertEqual([row["id"] for row in found["areas"][0]["rows"]], ["gone:group/alpha", "unread:beta"])
@@ -1479,7 +1480,7 @@ class TheViews(Collectors, ScreenCase):
             raise ZeroDivisionError("a reader bug no area guard names")
         seams = self.seams(fleet=broken)
         failed = health_screen.part(self.connection, "checkouts", now=NOW, **seams)
-        self.assertEqual([(area["id"], area["rows"]) for area in failed["areas"]], [("wt", []), ("br", [])])
+        self.assertEqual([(area["id"], area["rows"]) for area in failed["areas"]], [("wt", []), ("br", []), ("gone", [])])
         for area in failed["areas"]:
             self.assertIn("the Checkouts read failed: ZeroDivisionError('a reader bug no area guard names')", area["error"])
         github = health_screen.part(self.connection, "github", now=NOW, **seams)
@@ -1749,11 +1750,347 @@ class TheMachines(Collectors, ScreenCase):
         with patch.object(health_collectors, "this_host", lambda: "sat-a"):
             body = health_collectors.record_reading(self.connection, interval=900, disk=DISK,
                                                     services=SERVICES)
-        stamp, stored = health_screen.read_machine(self.connection, "sat-a")
+        stamp, stored = health_screen.read_machine(self.connection, "sat-a")  # type: ignore[misc]
         self.assertEqual((stored, body["interval_seconds"]), (body, 900))
         self.assertEqual([volume["mount"] for volume in stored["disk"]["volumes"]],
                          [volume["mount"] for volume in DISK["volumes"]])
         self.assertEqual(len(stored["services"]), len(SERVICES["services"]))
+
+
+class TheMissingCheckouts(Collectors, ScreenCase):
+    """sd:13614: Checkouts lists a registered repo no host holds a checkout of, with the prune `sd db repo remove`
+    runs; a checkout a satellite's reading lists is not missing, and an open item withholds the prune."""
+
+    def reading(self, host, checkouts, at="2026-09-06T11:30:00Z"):
+        """`host`'s reading listing `checkouts`, of the registry as it stands (`checkouts.listing`)."""
+        body = {"interval_seconds": 3600, "disk": DISK, "services": SERVICES["services"], "registry": self.mark()}
+        if checkouts is not None:
+            body["checkouts"] = checkouts
+        record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + host, timestamp=at, body=body)
+
+    def setUp(self):
+        super().setUp()
+        root = Path(self.tmp.name)
+        self.here = str(root / "here")
+        (Path(self.here) / ".git").mkdir(parents=True)
+        self.sat, self.gone, self.held = (str(root / name) for name in ("on-sat", "gone", "held"))
+        for key in (self.here, self.sat, self.gone, self.held):
+            upsert_repo(self.connection, key)
+        # Registered before every reading here: a later registration is one no reading can answer for.
+        self.connection.execute("UPDATE repo SET created_at = '2026-09-01T00:00:00+00:00', updated_at = '2026-09-01T00:00:00+00:00'")
+        self.connection.commit()
+        create_item(self.connection, kind="task", title="open work", repo=self.held)
+        create_item(self.connection, kind="task", title="old work", status="done", repo=self.gone)
+        patcher = patch.object(health_screen, "this_host", lambda: "hub-a")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.now = NOW
+        patcher = patch.object(checkouts, "clock", lambda connection: self.now)  # type: ignore[arg-type, misc]
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def rows(self):
+        found = health_screen.part(self.connection, "checkouts", now=NOW, fleet=fleet_of(TREES))
+        return next(area for area in found["areas"] if area["id"] == "gone")["rows"]
+
+    def test_only_a_repo_missing_on_every_host_is_listed_with_its_prune(self):
+        self.reading("sat-a", [self.sat])
+        rows = {row["repo_path"]: row for row in self.rows()}
+        self.assertEqual(sorted(rows), [self.gone, self.held])
+        self.assertEqual(rows[self.gone]["id"], f"missing:{self.gone}")
+        self.assertNotIn("disabled", rows[self.gone])
+        self.assertIn("open item #1 name it", rows[self.held]["disabled"])
+        # sd:15158: the page's default view hides `ok` and `queued` rows, so an open item must not make it one.
+        self.assertEqual([rows[key]["state"] for key in (self.gone, self.held)], ["caution", "caution"])
+        self.assertEqual(rows[self.gone]["facts"]["Hosts"], "hub-a, sat-a")
+
+    def test_each_command_line_a_row_gives_parses_as_its_command_does(self):
+        """Review round 1: the prune line carried no --who or --reason, and the record line no SECONDS; each failed
+        before it acted. Each line is parsed here by the parser the command runs. Lane review: each ended in a
+        `# ...` note, which an interactive zsh passes on as words, so each failed there too; the words are split
+        here as that shell splits them, comments off, and no line of the area carries a `#`."""
+        import importlib
+        import shlex
+        import sys
+
+        from sd_db.jobs.cli import _remove_options
+
+        self.reading("sat-a", [self.sat])
+        rows = self.rows()
+        for row in rows:
+            words = shlex.split(row["cli"])
+            options = _remove_options("repo", words[4:])
+            self.assertEqual((options["target"], options["who"], options["apply"]), (row["repo_path"], "dashboard", False))
+        self.reading("sat-a", None, at="2026-09-06T11:40:00Z")
+        unread, = self.rows()
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"))
+        self.addCleanup(sys.path.remove, sys.path[0])
+        sd_main = importlib.import_module("sd_main")  # a bin-side module, not on the type checker's path
+        parsed = sd_main.build_parser().parse_args(shlex.split(unread["cli"])[1:])
+        self.assertEqual((parsed.group, parsed.verb, parsed.record), ("services", "list", 3600))
+        self.assertIn("run the line on each host named", unread["detail"])
+        self.reading("sat-a", [self.sat, self.gone, self.held], at="2026-09-06T11:50:00Z")
+        every = self.rows()
+        self.assertEqual([row["id"] for row in every], ["missing:ok"])
+        self.assertEqual([row["cli"] for row in (*rows, unread, *every) if "#" in row["cli"]], [])
+
+    def test_a_prune_the_page_offers_is_not_refused_for_a_reading_the_page_ignored(self):
+        """Review round 3: this machine is read live, so its own stored reading, stale or listing no checkouts,
+        leaves the row offered; `repo remove` must not then refuse the same line on that reading (P8)."""
+        from sd_db import removal, ship
+
+        self.reading("sat-a", [self.sat])
+        for own in (None, [self.gone]):
+            self.reading("hub-a", own, at="2026-09-06T09:00:00Z")
+            offered = [row for row in self.rows() if row.get("repo_path") == self.gone and "disabled" not in row]
+            self.assertEqual(len(offered), 1, own)
+            with patch.object(ship, "this_host", lambda: "hub-a"), patch.object(removal, "now", lambda: NOW):
+                plan = removal.plan_repo(self.connection, self.gone, with_items=True, home=Path(self.tmp.name))
+            self.assertEqual([r["message"] for r in plan["refusals"] if r["code"] == "P8"], [], own)
+
+    def test_a_host_that_lists_no_checkouts_leaves_the_area_unknown(self):
+        self.reading("sat-a", None)
+        rows = self.rows()
+        self.assertEqual([(row["id"], row["state"]) for row in rows], [("missing:unread", "unknown")])
+        self.assertEqual(rows[0]["facts"]["Hosts"], "sat-a")
+
+    def test_a_reading_older_than_its_interval_cannot_say_a_checkout_is_missing(self):
+        """Review round 1: a satellite that cloned after its last reading still holds the checkout; an expired
+        reading leaves the area unknown, not a prune of it."""
+        self.reading("sat-a", [self.sat], at="2026-09-06T10:00:00Z")
+        rows = self.rows()
+        self.assertEqual([(row["id"], row["state"]) for row in rows], [("missing:unread", "unknown")])
+        self.assertIn("older than its interval", rows[0]["detail"])
+
+    def test_a_repo_registered_after_a_hosts_reading_is_not_missing(self):
+        """Review round 4: a satellite that registers and clones a repo after its newest reading has not listed it
+        yet; a reading of the registry before it cannot say the checkout is missing, so no prune is offered."""
+        self.reading("sat-a", [self.sat])
+        self.connection.execute("UPDATE repo SET created_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
+                                (self.gone,))
+        self.connection.commit()
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+
+    def test_a_repo_re_registered_after_a_hosts_reading_is_not_missing(self):
+        """Lane review: registering an existing repo keeps its `created_at` and moves only `updated_at`, so a
+        satellite that cloned and registered it after its newest reading was still read as not holding it, and the
+        prune was offered. A reading of the row before its latest registration cannot say the checkout is
+        missing."""
+        self.reading("sat-a", [self.sat])
+        upsert_repo(self.connection, self.gone, remote="git@example.test:operator/gone.git", mode="work")
+        self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
+                                (self.gone,))
+        self.connection.commit()
+        held, unsure, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
+        self.assertEqual((held[self.gone], unsure[self.gone]), ([], ["sat-a"]))
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+
+    def test_a_repo_registered_while_a_reading_collects_is_not_missing(self):
+        """Lane review: a repo registered while a reading collects read as listed-absent and its prune was
+        offered. The reading records the registry it listed against, so that repo is one it cannot answer for."""
+        from itertools import count
+
+        ticks = count()
+        clock = lambda: f"2026-09-06T11:59:{next(ticks):02d}+00:00"  # noqa: E731 -- one second per call
+        listing = checkouts.present_here
+
+        def register_during(connection, rows=None):
+            keys = listing(connection, rows)
+            upsert_repo(connection, self.gone, remote="git@example.test:operator/gone.git", mode="work")
+            return keys
+
+        with patch.object(writes, "now", clock), patch.object(checkouts, "present_here", register_during), \
+                patch.object(health_collectors, "this_host", lambda: "sat-a"):
+            health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
+        self.connection.commit()
+        held, unsure, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
+        self.assertEqual((held[self.gone], unsure[self.gone]), ([], ["sat-a"]))
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+
+    def test_a_reading_in_the_second_of_a_registration_cannot_call_it_missing(self):
+        """Lane review: times are kept to the second, so a reading stamped in the second a repo was registered
+        may have listed before it; the registry it read says which, not its stamp."""
+        self.reading("sat-a", [self.sat], at="2026-09-06T11:45:00Z")
+        self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
+                                (self.gone,))
+        self.connection.commit()
+        held, unsure, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
+        self.assertEqual((held[self.gone], unsure[self.gone]), ([], ["sat-a"]))
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.reading("sat-a", [self.sat], at="2026-09-06T11:45:01Z")
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+
+    def mark(self):
+        """The registry as a reading records it: each repo row's id, `created_at` and `updated_at`, by key."""
+        return {key: [ident, created, updated] for key, ident, created, updated in self.connection.execute(
+            "SELECT path, rowid, created_at, updated_at FROM repo")}
+
+    def registered_at(self, stamp):
+        """Register `self.gone` again, as a satellite that cloned it does, at `stamp` by that writer's clock."""
+        with patch.object(writes, "now", lambda: stamp):
+            upsert_repo(self.connection, self.gone, remote="git@example.test:operator/gone.git", mode="work")
+        self.connection.commit()
+
+    def offered(self, now):
+        self.now = now
+        return [row.get("repo_path") for row in health_collectors.missing_rows(self.connection, "hub-a")]
+
+    def test_a_reading_that_did_not_read_a_registration_never_prunes_it_by_its_stamp(self):
+        """Lane review at f269a2b8c: the prune compared machines' clocks, and a clock-skew margin only moved the
+        line. A reading taken before a registration, by a clock ahead, is stamped after it: 12:08 against 12:00
+        read at 12:09, or 13:08 against 12:00 read at 13:09. Only the registry a reading recorded answers."""
+        before = self.mark()
+        self.registered_at("2026-09-06T12:00:00+00:00")
+        for stamp, now in (("2026-09-06T12:08:00Z", "2026-09-06T12:09:00Z"),
+                           ("2026-09-06T13:08:00Z", "2026-09-06T13:09:00Z")):
+            body = {"interval_seconds": 3600, "checkouts": [self.sat], "registry": before}
+            record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + "sat-a", timestamp=stamp,
+                         body=body)
+            self.assertNotIn(self.gone, self.offered(now), stamp)
+        body = {"interval_seconds": 3600, "checkouts": [self.sat], "registry": self.mark()}
+        record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + "sat-a",
+                     timestamp="2026-09-06T13:08:30Z", body=body)
+        self.assertIn(self.gone, self.offered("2026-09-06T13:09:00Z"))
+
+    def test_a_reading_stamped_ahead_of_the_database_clock_cannot_answer(self):
+        """Lane review: a satellite clock 2 h ahead stamped its reading 12:00 at 10:00, and at 10:10
+        the hub read a negative age as fresh, so a repo cloned at 10:05 was offered for removal. A reading stamped
+        ahead of the clock that reads it has no age: it cannot answer, in Health or in the remove (P8)."""
+        self.reading("sat-a", [self.sat], at="2026-09-06T12:00:00Z")
+        self.assertNotIn(self.gone, self.offered("2026-09-06T10:10:00Z"))
+        unread, = health_collectors.missing_rows(self.connection, "hub-a")
+        self.assertIn("ahead of", unread["detail"])
+        self.assertIn(self.gone, self.offered("2026-09-06T12:10:00Z"))
+
+    def test_a_reading_is_stamped_on_the_databases_clock_not_the_machines(self):
+        """Lane review: the reading took its stamp from the satellite's own clock, so one 2 h ahead
+        read fresh on the hub for 2 h past its interval. The database stamps it, the clock its readers use."""
+        from datetime import UTC, datetime
+
+        with patch.object(writes, "now", lambda: "2030-01-01T00:00:00+00:00"), \
+                patch.object(checkouts, "clock", DATABASE_CLOCK), \
+                patch.object(health_collectors, "this_host", lambda: "sat-a"):
+            health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
+        stamp, _ = health_screen.read_machine(self.connection, "sat-a")  # type: ignore[misc]
+        late = (datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds()
+        self.assertTrue(0 <= late < 60, stamp)
+
+    def test_compaction_keeps_the_confirmation_written_last_not_the_one_stamped_last(self):
+        """Lane review at f269a2b8c: compaction kept the greatest stamp, so a reading written first by a clock
+        ahead outlived the newer one that lists the checkout, and the prune came back after the nightly sweep."""
+        from datetime import UTC, datetime
+
+        from sd_db import retention
+
+        before = self.mark()
+        self.registered_at("2026-09-06T11:00:00+00:00")
+        key = health_screen.MACHINE_PREFIX + "sat-a"
+        record_state(self.connection, "heartbeat", key=key, timestamp="2026-09-06T12:30:00Z",
+                     body={"interval_seconds": 3600, "checkouts": [self.sat], "registry": before})
+        record_state(self.connection, "heartbeat", key=key, timestamp="2026-09-06T12:05:00Z",
+                     body={"interval_seconds": 3600, "checkouts": [self.sat, self.gone], "registry": self.mark()})
+        now = "2026-09-06T12:31:00Z"
+        self.assertNotIn(self.gone, self.offered(now))
+        retention.compact_heartbeats(self.connection, now=datetime(2026, 9, 6, 12, 31, tzinfo=UTC))
+        kept, = self.connection.execute("SELECT timestamp FROM state WHERE kind = 'heartbeat' AND key = ?", (key,))
+        self.assertEqual(kept[0], "2026-09-06T12:05:00Z")
+        self.assertNotIn(self.gone, self.offered(now))
+
+    def test_a_known_host_with_no_reading_leaves_the_area_unknown(self):
+        """Lane review: the hosts came from the machine readings alone, so a satellite the database names only as
+        a repo's lane host, by its build dispatcher's beat or by its slot mirror vanished, and a repo it may hold
+        was offered for removal. Such a host is unknown here and a P8 refusal there, until it records a reading;
+        this machine's own name in those places asks for none, as its disk is read live."""
+        from sd_db import removal, ship
+
+        def p8():
+            with patch.object(ship, "this_host", lambda: "hub-a"), patch.object(removal, "now", lambda: NOW):
+                plan = removal.plan_repo(self.connection, self.gone, with_items=True, home=Path(self.tmp.name))
+            return [refusal["message"] for refusal in plan["refusals"] if refusal["code"] == "P8"]
+
+        self.reading("sat-a", [self.sat])
+        self.connection.execute("UPDATE repo SET lane_host = 'hub-a' WHERE path = ?", (self.here,))
+        record_state(self.connection, "heartbeat", key="slots:Hub-A.example.test", body={})
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        self.connection.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (self.sat,))
+        self.connection.commit()
+        record_state(self.connection, "heartbeat", key="build-dispatch@sat-c", body={})
+        record_state(self.connection, "heartbeat", key="slots:Sat-D.example.test", body={})
+        unread, = self.rows()
+        self.assertEqual((unread["id"], unread["state"], unread["facts"]["Hosts"]),
+                         ("missing:unread", "unknown", "sat-b, sat-c, sat-d"))
+        self.assertEqual(len(p8()), 3)
+        for host in ("sat-b", "sat-c", "sat-d"):
+            self.reading(host, [])
+        rows = {row["repo_path"]: row for row in self.rows()}
+        self.assertEqual(rows[self.gone]["facts"]["Hosts"], "hub-a, sat-a, sat-b, sat-c, sat-d")
+        self.assertEqual(p8(), [])
+
+    def test_an_odd_host_name_is_unknown_and_an_empty_one_names_no_host(self):
+        """A heartbeat key is free text: a name that is long, not ASCII or carries markup is still a host that
+        may hold a checkout, so it is unknown, never dropped; a key with no name after its prefix names none."""
+        self.reading("sat-a", [self.sat])
+        for key in ("build-dispatch@", "slots:", "slots:.example.test"):
+            record_state(self.connection, "heartbeat", key=key, body={})
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        odd = ["<b>sat</b>", "s\u00e4t-\u00e9", "x" * 300]
+        for name in odd:
+            record_state(self.connection, "heartbeat", key="build-dispatch@" + name, body={})
+        unread, = self.rows()
+        self.assertEqual((unread["state"], unread["facts"]["Hosts"]), ("unknown", ", ".join(sorted(odd))))
+
+    def test_the_summary_reads_the_area_afresh_before_and_after_checkouts_opens(self):
+        """Review round 4: the summary read this area from neither list, so its lamp was unread until Checkouts
+        opened, and then kept that answer for good. It reads only the database and this disk, so it is read now."""
+        self.reading("sat-a", [self.sat])
+
+        def lamp():
+            found = health_screen.summary(self.connection, now=NOW, fleet=fleet_of(TREES))
+            return next(lamp for lamp in found["lamps"] if lamp["id"] == "gone")
+        before = lamp()
+        self.assertEqual((before["error"], before["state"], before["n"]), ("", "caution", 2))
+        self.rows()
+        (Path(self.gone) / ".git").mkdir(parents=True)
+        self.assertEqual((lamp()["n"], lamp()["state"]), (1, "caution"))
+        (Path(self.held) / ".git").mkdir(parents=True)
+        self.assertEqual((lamp()["n"], lamp()["state"]), (0, "ok"))
+
+    def test_an_ordinary_directory_is_no_checkout_and_a_git_file_is_one(self):
+        """sd:15011: a directory left at a registered path hid the missing repository; a linked worktree's `.git` is
+        a file and still counts."""
+        self.reading("sat-a", [self.sat])
+        Path(self.gone).mkdir()
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        (Path(self.gone) / ".git").write_text("gitdir: /elsewhere/.git/worktrees/gone\n")
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+
+    def test_a_checkout_read_before_its_registration_is_not_confirmed_never_present(self):
+        """sd:15020: a reading that lists a checkout but did not read the repo's current registration read as
+        holding it, so the area said every checkout is on a host. A newer reading that lists it confirms it, and
+        so does this machine's own disk."""
+        for key in (self.gone, self.held):
+            (Path(key) / ".git").mkdir(parents=True)
+        for column in ("created_at", "updated_at"):
+            self.reading("sat-a", [self.sat])
+            self.assertEqual([row["id"] for row in self.rows()], ["missing:ok"], column)
+            self.connection.execute(f"UPDATE repo SET {column} = '2026-09-06T11:45:00+00:00' WHERE path = ?", (self.sat,))
+            self.connection.commit()
+            row, = self.rows()
+            self.assertEqual((row["id"], row["state"]), ("missing:unconfirmed", "unknown"), column)
+            self.assertEqual((row["list"], row["facts"]["Hosts"]), (["on-sat: not confirmed on sat-a"], "sat-a"))
+            self.reading("sat-a", [self.sat])
+            self.assertEqual([row["id"] for row in self.rows()], ["missing:ok"], column)
+        self.registered_at("2026-09-06T11:50:00+00:00")
+        self.assertEqual([row["id"] for row in self.rows()], ["missing:ok"], "this disk holds it")
+
+    def test_the_reading_lists_this_machines_registered_checkouts(self):
+        with patch.object(health_collectors, "this_host", lambda: "sat-a"):
+            body = health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
+        self.assertEqual(body["checkouts"], [self.here])
 
 
 class ThePage(Collectors, BrowserSession):
@@ -1811,7 +2148,7 @@ class ThePage(Collectors, BrowserSession):
         self.assertEqual(self.request("/api/health/checkouts")[0], 403)
         self.assertEqual(self.request("/api/health/checkouts?area=wt", headers=cookie)[0], 400)
         status, _, body = self.request("/api/health/checkouts", headers=cookie)
-        self.assertEqual((status, [area["id"] for area in json.loads(body)["areas"]]), (200, ["wt", "br"]))
+        self.assertEqual((status, [area["id"] for area in json.loads(body)["areas"]]), (200, ["wt", "br", "gone"]))
         status, _, body = self.request("/api/health/summary", headers=cookie)
         self.assertEqual((status, len(json.loads(body)["lamps"])), (200, len(health_screen.AREAS) - 2))
         # sd:11202: GitHub is not a Health view any more; its rows are /api/github/protection.
@@ -1881,7 +2218,7 @@ window.shell.state = (s, at) => { OUT.states.push(s); (OUT.slots = OUT.slots || 
 
 
 SNOOZED_TYPES = ("check", "doctor check", "storage folder", "build output", "volume", "worktree registrations", "unread registrations",
-                 "merged branches", "merged worktrees", "port", "credential", "service",
+                 "merged branches", "merged worktrees", "missing checkout", "port", "credential", "service",
                  "dashboard service", "launch agent", "service status")
 
 
@@ -2071,6 +2408,24 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
         self.assertEqual(out["replaced"], "/github#view=protection")
         self.assertNotIn("replaced", self.run_page("", view="jobs"))
 
+    def test_a_missing_checkout_row_shows_its_prune_line_or_why_not_and_its_area_help(self):
+        """Review round 1: the row type had no command, snooze or help, so Details showed no line and no reason."""
+        doc = self.run_doc()
+        area = next(area for area in doc["areas"] if area["id"] == "gone")
+        line = "sd db repo remove /c/alpha --who dashboard --reason x"
+        area["rows"] = [{"id": "missing:/c/alpha", "state": "caution", "type": "missing checkout", "repo_path": "/c/alpha",
+                         "what": "alpha: no checkout on any host", "detail": "read on hub-a", "kind": "Missing checkouts",
+                         "facts": {"Repo": "/c/alpha"}, "cli": line},
+                        {"id": "missing:/c/beta", "state": "caution", "type": "missing checkout", "repo_path": "/c/beta",
+                         "what": "beta: no checkout on any host", "detail": "read on hub-a", "kind": "Missing checkouts",
+                         "facts": {"Repo": "/c/beta"}, "cli": line, "disabled": "open item #7 names it: close it first"}]
+        out = self.run_page("const on = x => REG.filter(c => c.on === x.type).map(c => [c.id, c.when ? c.when(x) : true, c.cli ? c.cli(x) : null]);\n"
+                            "R.alpha = on(C.get('missing:/c/alpha')); R.beta = on(C.get('missing:/c/beta')); R.areas = BODY().html;", doc)
+        self.assertEqual(out["R"]["alpha"][0], ["missing checkout.prune", True, line])
+        self.assertEqual(out["R"]["beta"][0], ["missing checkout.prune", "open item #7 names it: close it first", line])
+        self.assertIn("missing checkout.snooze", [entry[0] for entry in out["R"]["alpha"]])
+        self.assertRegex(out["R"]["areas"], r'id="h-gone"><svg class="i" aria-hidden="true"><use href="#i-folder-x"/>')
+
     def test_every_command_is_registered_with_the_design_id_risk_and_key(self):
         out = self.run_page("""R.reg = REG.map(c => [c.id, c.on, c.risk, c.key || null, typeof c.executes === 'boolean' ? c.executes : null, !!c.bulk]);""")
         self.assertEqual(out["R"]["reg"], [
@@ -2099,6 +2454,7 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
             ["credential.probe", "credential", "safe", "r", True, False],
             ["credential.signin", "credential", "safe", "i", True, False],
             ["service status.open", "service status", "safe", "o", False, False],
+            ["missing checkout.prune", "missing checkout", "safe", "p", False, False],
         ] + [[f"{t}.snooze", t, "undo", "z", None, True] for t in SNOOZED_TYPES]
           + [[f"{t}.ignore", t, "undo", "h", None, True] for t in SNOOZED_TYPES]
           + [["snoozed row.unsnooze", "snoozed row", "undo", "s", None, True],
@@ -2144,7 +2500,7 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
         self.assertEqual({tag for tag, _ in cell_grammar(self, lamps)}, {"button"})
         areas = out["R"]["areas"]
         # The Checkouts view draws its own areas only.
-        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', areas), ["wt", "br"])
+        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', areas), ["wt", "br", "gone"])
         self.assertNotIn("<b>Not read here:</b>", areas)
         self.assertIn('data-id="gone:group/alpha"', areas)
         self.assertIn("4 views · ", out["R"]["sub"])
@@ -2730,7 +3086,7 @@ ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promi
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["areas"]), ["disk", "ports", "svc", "ctr", "doc", "aws"])
         # sd:5840: Containers heads its rows with the count and the checkouts they mount.
         self.assertRegex(out["R"]["areas"], r"<p class=\"counts\">2 containers running · \d mount a checkout under ")
-        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["back"]), ["wt", "br"])
+        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["back"]), ["wt", "br", "gone"])
 
     def test_with_no_view_named_the_first_opens_and_an_area_value_opens_its_view(self):
         first = self.run_page("", view=None)

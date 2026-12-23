@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import datetime
 import getpass
 import json
 import pathlib
@@ -12,7 +11,6 @@ from typing import Any
 import sd_handoff_rows
 from sd_notes import ITEM_HELP, item_id
 
-TRIAL_DAYS = 30
 CONTRIB_DIR = "contrib"
 SKILLS_DIR = "skills"
 SKILL_FILE = "SKILL.md"
@@ -31,10 +29,6 @@ def available(root: pathlib.Path) -> list[str]:
     return sorted(path.parent.name for path in (root / CONTRIB_DIR).glob("*/SKILL.md"))
 
 
-def expiry(started: datetime.datetime | None = None) -> str:
-    return ((started or datetime.datetime.now(datetime.UTC)) + datetime.timedelta(days=TRIAL_DAYS)).isoformat(timespec="seconds")
-
-
 def run(args: argparse.Namespace) -> int:
     sd_db = sd_handoff_rows.library()
     try:
@@ -46,8 +40,6 @@ def run(args: argparse.Namespace) -> int:
         options = {"root": checkout()}
         if args.verb == "list":
             result = skills_catalog.catalog(connection, **options)
-        elif args.verb == "try":
-            result = skills_catalog.trial(connection, args.name, expected_revision=getattr(args, "if_revision", None), **options)
         elif args.verb == "apply":
             from sd_db import workflow
             revision = args.if_revision or workflow.item_state(connection, args.item)["revision"]
@@ -62,9 +54,6 @@ def run(args: argparse.Namespace) -> int:
                 used = f"  uses={sum(use['count'] for use in skill['uses'])}" if getattr(args, "usage", False) else ""
                 used += f"  last={(skill['last'] or 'never')[:10]}"
                 print(f"{skill['name']}  {skill['status']}{used}  {skill['description']}")
-        elif args.verb == "try":
-            print(f"{args.name} on trial until {result['trial']['expires'][:10]}")
-            print("Run sd-install to render it. The trial does not change installed files by itself.")
         else:
             print(f"Filed item #{result['item']['id']}: {result['item']['title']}")
         return 0
@@ -119,7 +108,6 @@ def skill_intake(args: argparse.Namespace) -> int:
         connection.close()
 
 
-skill_try = run
 skill_list = run
 skill_promote = run
 skill_demote = run
