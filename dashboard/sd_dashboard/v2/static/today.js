@@ -639,12 +639,12 @@ window.TODAY_PINNED = [];
       <td class="num">${top.elapsed || 'not known'}</td><td class="act">${shell.commands.rowActions(id)}</td></tr>`];
   }
   // pack sd:7859: an item whose pull request waits on review (/api/queue's `prs`) is blocked by its PR, not working: on
-  // you (changes requested, failing checks, a comment to answer) needs you; on reviewers waits. It counts in the blocked box.
+  // you (changes requested, failing checks, a comment to answer) needs you; on reviewers or on a required check (sd:15449) waits. It counts in the blocked box.
   // sd:8116: a draft says so, as does a wait that rests on GitHub's newest event; a stale one, read over a day ago,
   // waits on no one until the next read.
   const prTags = p => `${p.draft ? ' · draft' : ''}${p.approximate ? ' · approx.' : ''}`;
   const prFacts = p => p.stale ? html`<b>PR not read for a day</b> · last wait since ${at(p.since)}${prTags(p)}`
-    : html`<b>blocked: PR</b> · on ${p.on} · waited ${dur(p.waited)} since ${at(p.since)}${prTags(p)}`;
+    : html`<b>blocked: PR</b> · on ${p.on === 'checks' ? (p.checks || []).join(', ') || 'checks' : p.on} · waited ${dur(p.waited)} since ${at(p.since)}${prTags(p)}`;
   const prWaitLink = p => html`<div class="ctl" role="group" aria-label="Pull request of sd:${String(p.item)}"><a class="btn quiet sm" href="${p.url}" target="_blank" rel="noopener noreferrer" aria-label="Open the pull request of sd:${p.item} on GitHub">Open PR</a></div>`;
   // sd:8142: a PR no item links (`item` null) is keyed and linked by its URL, named `owner/repo#N`.
   // sd:9258: an unlinked pull's link says its GitHub `slug`; its `repo` is the key it groups under.
@@ -853,8 +853,12 @@ window.TODAY_PINNED = [];
     // Operator 2026-11-24: a building row counts in building alone, so one box mentions it.
     : t === 'working' ? c => c.type === t && !c.build && !c.pr : c => c.type === t && !c.pr && !stalePr(c);
   // pack sd:8005: the page's PR waits, split by who they wait on; '' when there is none. Each repo's are its review box.
-  const prTally = rows => { const you = rows.filter(c => c.pr === 'you').length, them = rows.filter(c => c.pr && c.pr !== 'you').length;
-    return you + them ? `${you + them} PR review: ${you} on you, ${them} on reviewers` : ''; };
+  // sd:15449: a PR on a branch that needs no approval, held by a required check, waits on that check, not reviewers.
+  const onWho = rows => { const you = rows.filter(c => c.pr === 'you').length, checks = rows.filter(c => c.pr === 'checks').length;
+    return { you, checks, them: rows.filter(c => c.pr).length - you - checks,
+      say: (them, more = '') => `${you} on you, ${them} on reviewers${checks ? `, ${checks} on checks` : ''}${more}` }; };
+  const prTally = rows => { const { you, checks, them, say } = onWho(rows);
+    return you + them + checks ? `${you + them + checks} PR review: ${say(them)}` : ''; };
   // A repo row's boxes, left to right in BOXES' order (pack sd:7272, sd:7314,
   // sd:8083, sd:8137), counted from all the repo's rows, so a filter hides no count. A box is lit only when its count is not zero; blocked lights the warning lamp, review the caution lamp when
   // a PR waits on you; the label says every box in words. A lane that was not read counts nothing: the cell says so, not 0.
@@ -874,11 +878,11 @@ window.TODAY_PINNED = [];
       // sd:11370: a tasks read that failed too says so in both boxes, as it does beside a lane that was read.
       return html`<td class="detail${unread || g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${(unread || g.n.advisory) && qOn('advisory') ? advPip() : ''}${(unread || g.n.parked) && qOn('parked') ? parkedPip() : ''}</td>`;
     // pack sd:7470: merging is the leftmost box; pack sd:8137: review follows it.
-    const { working: w, building: bd, merging: m, next: n, blocked: b, review: v, suggested: s, advisory: ad, parked: pk } = g.n, you = g.rows.filter(c => c.pr === 'you').length;
+    const { working: w, building: bd, merging: m, next: n, blocked: b, review: v, suggested: s, advisory: ad, parked: pk } = g.n, who = onWho(g.rows), you = who.you;
     // sd:12237: the review box's approved PRs, a green count beside its total; every one approved lights it green, unless
     // one waits on you (caution wins).
     const ok = g.rows.filter(c => c.pr && c.approved).length, okSay = ok ? `, ${ok} approved` : '';
-    const reviewPip = () => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="review" aria-pressed="${String(!!qTile && qTile.repo === g.key && qTile.box === 'review')}" aria-label="${`Only the ${v} review rows${okSay}`}"${v ? '' : html` disabled`}><span class="pip${!v ? '' : you ? ' caution' : ok === v ? ' ok' : ' on'}" title="${`${v} · ${MEANS.review} ${you} on you, ${v - you} on reviewers${okSay}.`}">${String(v)}${ok ? html`<b class="ok">${String(ok)}</b>` : ''}</span></button>`;
+    const reviewPip = () => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="review" aria-pressed="${String(!!qTile && qTile.repo === g.key && qTile.box === 'review')}" aria-label="${`Only the ${v} review rows${okSay}`}"${v ? '' : html` disabled`}><span class="pip${!v ? '' : you ? ' caution' : ok === v ? ' ok' : ' on'}" title="${`${v} · ${MEANS.review} ${who.say(v - you - who.checks, okSay)}.`}">${String(v)}${ok ? html`<b class="ok">${String(ok)}</b>` : ''}</span></button>`;
     // Each box says its count and what it counts, in its title (pack sd:7383); the label above says all six at once.
     return html`<td class="detail pipe" aria-label="${m} merging, ${v} review${ok ? ` (${ok} approved)` : ''}, ${n} next, ${bd} building, ${w} working, ${b} blocked, ${!qOn('advisory') ? 'advisory off' : unread ? 'advisory not read' : `${ad} advisory`}, ${said('suggested', s)}, ${!qOn('parked') ? 'parked off' : unread ? 'parked not read' : `${pk} parked`}">${pip('merging', m, ' on')}${reviewPip()}${pip('next', n, ' on')}${pip('building', bd, ' on')}${pip('working', w, ' on')}${pip('blocked', b, ' warn')}${advPip()}${sugPip(s)}${parkedPip()}</td>`;
   }
@@ -941,7 +945,7 @@ window.TODAY_PINNED = [];
     const pkBy = `${pk && pk.since ? ` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? ` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
     // sd:15448 (operator 2026-12-22): one button after the host segment; its title keeps those facts.
     const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
-      : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup ${pk.on ? 'on' : 'off'}</button>`;
+      : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup: ${pk.on ? 'on' : 'off'}</button>`;
     // sd:12211: Parked comes after Advisories; sd:13784: External last.
     put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['ended', 'Ended builds']].map(seg), seg(['suggested', 'Suggested']), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}${pkBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
