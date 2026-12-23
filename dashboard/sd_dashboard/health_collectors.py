@@ -737,14 +737,17 @@ def missing_rows(connection: sqlite3.Connection, here: str) -> list[dict]:
     """The registered repositories no host holds a checkout of (sd:13614), each with the prune `sd db repo remove`
     previews, or why none is offered. Only a repository missing on every host is listed; a host the database names
     (`checkouts.known_hosts`) with no reading, or one that lists no checkouts or is older than its interval, makes
-    the area unknown rather than guessed. The remove refuses an
+    the area unknown rather than guessed. A checkout held nowhere for sure, which a host may hold as its reading did
+    not read the current registration, is listed as not confirmed there (sd:15020). The remove refuses an
     open item that names the repo (P3) and a host that holds or may hold it (P8); this row offers it only where
     neither holds. Row ids are `missing:`, apart from Worktrees' `gone:<repo>` rows, so a snooze of one never hides
     the other. A `cli` is the command alone: the page copies it whole, and an interactive zsh passes a `# ...` note
     on as words, so what a line does is said in `detail` and in the page's help (lane review).
     """
-    held, unread, others = checkouts.checkout_hosts(connection, here)
-    gone = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
+    held, unsure, unread, others = checkouts.checkout_hosts(connection, here)
+    absent = sorted(key for key, hosts in held.items() if not hosts and str(key).startswith(("~", "/")))
+    unconfirmed = {key: unsure[key] for key in absent if unsure[key]}
+    gone = [key for key in absent if key not in unconfirmed]
     hosts = [here, *others]
     if unread:
         names = sorted(unread)
@@ -772,6 +775,15 @@ def missing_rows(connection: sqlite3.Connection, here: str) -> list[dict]:
                                f"{', '.join(f'#{ident}' for ident in open_)} name it: close or move "
                                f"{plural(len(open_), 'it', 'them')} first")
         rows.append(row)
+    if unconfirmed:
+        names = sorted({host for found in unconfirmed.values() for host in found})
+        each = [f"{repos.short(key)}: not confirmed on {', '.join(found)}" for key, found in unconfirmed.items()]
+        rows.append({"id": "missing:unconfirmed", "state": "unknown", "type": "check",
+                     "what": f"{len(unconfirmed)} {plural(len(unconfirmed), 'checkout is', 'checkouts are')} not confirmed on any host",
+                     "detail": ("; ".join(each) + ": the reading there did not read the repo's current registration; "
+                                "run the line on each host named"),
+                     "kind": "Missing checkouts · not confirmed", "facts": {"Hosts": ", ".join(names)},
+                     "list": each, "cli": f"sd services list --record {MACHINE_INTERVAL}"})
     if not rows:
         rows.append({"id": "missing:ok", "state": "ok", "type": "check", "what": "Every registered checkout is on a host",
                      "detail": f"read on {', '.join(hosts)}", "kind": "Missing checkouts",

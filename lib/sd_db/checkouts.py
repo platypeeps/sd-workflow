@@ -126,14 +126,15 @@ def checkout_readings(connection: sqlite3.Connection
 
 
 def checkout_hosts(connection: sqlite3.Connection, here: str
-                   ) -> tuple[dict[str, list[str]], dict[str, str], list[str]]:
-    """`({repo key: [host, ...]}, {host: why}, [host, ...])`: the hosts holding each registered checkout, this one
-    (`here`) read live and every other from its newest fresh machine reading; then the other hosts that cannot
-    answer (`checkout_readings`), whose stale list counts for nothing here; then the other hosts whose reading
-    answered, from the same read. A host whose reading did not read a repo's current registration counts as
-    holding it: it may have cloned it since (`uncovered`).
+                   ) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str], list[str]]:
+    """`({repo key: [host, ...]}, {repo key: [host, ...]}, {host: why}, [host, ...])`: the hosts holding each
+    registered checkout, this one (`here`) read live and every other from its newest fresh machine reading; then
+    the hosts whose reading did not read the repo's current registration (`uncovered`), which may hold it whatever
+    they list, and confirm nothing (sd:15020); then the other hosts that cannot answer (`checkout_readings`), whose
+    stale list counts for nothing here; then the other hosts whose reading answered, from the same read.
     """
     held: dict[str, list[str]] = {row["path"]: [] for row in registered(connection)}
+    unsure: dict[str, list[str]] = {key: [] for key in held}
     for key in present_here(connection):
         held[key].append(here)
     listed, unread, blind = checkout_readings(connection)
@@ -141,7 +142,9 @@ def checkout_hosts(connection: sqlite3.Connection, here: str
     for host, keys in listed.items():
         if host == here or host in unread:
             continue
-        for key in {*keys, *blind[host]}:
-            if key in held:
+        for key in held:
+            if key in blind[host]:
+                unsure[key].append(host)
+            elif key in keys:
                 held[key].append(host)
-    return held, unread, sorted({*listed} - {here, *unread})
+    return held, unsure, unread, sorted({*listed} - {here, *unread})

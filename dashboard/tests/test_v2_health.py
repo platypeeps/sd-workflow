@@ -1883,8 +1883,8 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
                                 (self.gone,))
         self.connection.commit()
-        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
-        self.assertEqual(held[self.gone], ["sat-a"])
+        held, unsure, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
+        self.assertEqual((held[self.gone], unsure[self.gone]), ([], ["sat-a"]))
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
@@ -1907,8 +1907,8 @@ class TheMissingCheckouts(Collectors, ScreenCase):
                 patch.object(health_collectors, "this_host", lambda: "sat-a"):
             health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
         self.connection.commit()
-        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
-        self.assertEqual(held[self.gone], ["sat-a"])
+        held, unsure, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
+        self.assertEqual((held[self.gone], unsure[self.gone]), ([], ["sat-a"]))
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
     def test_a_reading_in_the_second_of_a_registration_cannot_call_it_missing(self):
@@ -1918,8 +1918,8 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
                                 (self.gone,))
         self.connection.commit()
-        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
-        self.assertEqual(held[self.gone], ["sat-a"])
+        held, unsure, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
+        self.assertEqual((held[self.gone], unsure[self.gone]), ([], ["sat-a"]))
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
         self.reading("sat-a", [self.sat], at="2026-09-06T11:45:01Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
@@ -2067,6 +2067,25 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
         (Path(self.gone) / ".git").write_text("gitdir: /elsewhere/.git/worktrees/gone\n")
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+
+    def test_a_checkout_read_before_its_registration_is_not_confirmed_never_present(self):
+        """sd:15020: a reading that lists a checkout but did not read the repo's current registration read as
+        holding it, so the area said every checkout is on a host. A newer reading that lists it confirms it, and
+        so does this machine's own disk."""
+        for key in (self.gone, self.held):
+            (Path(key) / ".git").mkdir(parents=True)
+        for column in ("created_at", "updated_at"):
+            self.reading("sat-a", [self.sat])
+            self.assertEqual([row["id"] for row in self.rows()], ["missing:ok"], column)
+            self.connection.execute(f"UPDATE repo SET {column} = '2026-09-06T11:45:00+00:00' WHERE path = ?", (self.sat,))
+            self.connection.commit()
+            row, = self.rows()
+            self.assertEqual((row["id"], row["state"]), ("missing:unconfirmed", "unknown"), column)
+            self.assertEqual((row["list"], row["facts"]["Hosts"]), (["on-sat: not confirmed on sat-a"], "sat-a"))
+            self.reading("sat-a", [self.sat])
+            self.assertEqual([row["id"] for row in self.rows()], ["missing:ok"], column)
+        self.registered_at("2026-09-06T11:50:00+00:00")
+        self.assertEqual([row["id"] for row in self.rows()], ["missing:ok"], "this disk holds it")
 
     def test_the_reading_lists_this_machines_registered_checkouts(self):
         with patch.object(health_collectors, "this_host", lambda: "sat-a"):
