@@ -1585,17 +1585,17 @@ def base_moved(root: pathlib.Path, tip: str, base: str) -> str | None:
 def train_pull(api: Any, branch: str, base: str, title: str) -> int:
     """The number of the train pull request from `branch` onto `base`, opened now or found from an earlier try.
 
-    A pull request found from `branch` onto another base was retargeted; it
-    is refused, since the gate ran against `base` alone (review of sd:9923).
-    """
+    One retargeted off `base` is refused: the gate ran against `base` alone (review of sd:9923)."""
     import sd_ship_remote  # noqa: PLC0415
     def ours(pull: Any) -> bool:
         return isinstance(pull, dict) and isinstance(pull.get("number"), int) and \
             (pull.get("head") or {}).get("ref") == branch and (pull.get("base") or {}).get("ref") == base
     def open_train_pull() -> dict[str, Any] | None:
         found = api.api(f"{api.prefix}/pulls?head={api.repository.split('/')[0]}:{branch}&state=open")
-        pulls = [pull for pull in found if ours(pull)] if isinstance(found, list) else []
-        return pulls[0] if len(pulls) == 1 else None
+        maybe = [pull for pull in found if not isinstance(pull, dict) or (pull.get("head") or {}).get("ref")
+                 in (None, branch)] if isinstance(found, list) else [None]
+        pulls = [pull for pull in maybe if ours(pull)]
+        return pulls[0] if len(pulls) == 1 else {} if maybe else None  # None, proven absent, is sent again
     try:
         made = api.api(f"{api.prefix}/pulls", method="POST", landed=open_train_pull, body={
             "title": title, "head": branch, "base": base,
@@ -1603,7 +1603,7 @@ def train_pull(api: Any, branch: str, base: str, title: str) -> int:
     except sd_ship_remote.Refusal:  # one exists, or the answer was lost: read it
         made = None
     pull = made if ours(made) else open_train_pull()
-    if pull is None:
+    if not pull:
         raise sd_ship_remote.Refusal(f"no single open train pull request from {branch} onto {base}")
     return pull["number"]
 

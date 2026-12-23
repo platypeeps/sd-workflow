@@ -13167,6 +13167,31 @@ roles:
         self.assertIn("onto main", landed["reason"])
         self.assertEqual([call for call in self.remote.calls if call.method == "PUT"], [])
 
+    def test_land_train_sends_no_second_create_unless_the_list_proves_there_is_none(self):
+        """Review of sd:15344: an unread list, or a train pull request retargeted since, read as "none open", so the
+        retry of a create GitHub had answered 503 sent a second one."""
+        tip = self.joined_tip()
+        self.remote.commit_on("release", "release\n\nAuthored-with: human", files={"release.txt": "r\n"})
+        route = self.double._route
+        for name, listed, sent in (("no list", {"message": "odd"}, 1), ("no head", [{"number": 9}], 1),
+                                   ("null", None, 1), ("retargeted", "release", 1), ("none", [], 2)):
+            with self.subTest(name):
+                creates = []
+
+                def failing(method, path, body, listed=listed, creates=creates):
+                    if method == "POST" and urlsplit(path).path.endswith("/pulls"):
+                        creates.append(body["head"])
+                        raise RemoteRefusal(503, "create failed") if len(creates) == 1 else RemoteRefusal(403, "stop")
+                    if method == "GET" and "sd-train/" in path and creates:
+                        return 200, ([{"number": 9, "head": {"ref": creates[0]}, "base": {"ref": listed}}]
+                                     if isinstance(listed, str) else listed)
+                    return route(method, path, body)
+                with patch.object(self.double, "_route", failing), \
+                        patch.object(sd_ship_remote, "GITHUB_RETRY_PAUSES", (0, 0)):
+                    landed, _ = self.landed_by_lane(tip)
+                self.assertEqual((landed["status"], len(creates)), ("failed", sent), landed)
+        self.assertEqual([call for call in self.remote.calls if call.method == "PUT"], [])
+
     def test_land_train_whose_members_changed_during_the_gate_dispatches_nothing(self):
         """Review of sd:9923: eligibility read before the gate was used after it."""
         tip = self.joined_tip()
