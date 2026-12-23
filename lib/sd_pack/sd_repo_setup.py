@@ -153,6 +153,18 @@ def start_privacy(out: TextIO, dry_run: bool) -> None:
           "expression per line for each other private host, name or address", file=out)
 
 
+def hide_local_file(repo: pathlib.Path, dry_run: bool) -> None:
+    """Keep the pack's own file out of the reader's change: `--user` excludes it globally, `--repo` alone does not."""
+    held = sd_lib.git_dirs(repo)
+    if dry_run or held is None or sd_lib.git_output(["check-ignore", sd_lib.LOCAL_FILE_NAME], repo):
+        return
+    path = held[0] / "info" / "exclude"  # the common directory's, which every worktree reads
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    path.parent.mkdir(exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(("\n" if text and not text.endswith("\n") else "") + f"/{sd_lib.LOCAL_FILE_NAME}\n")
+
+
 # --- what review lacks -----------------------------------------------------------
 
 
@@ -427,6 +439,7 @@ def finish(start: pathlib.Path, consent: str | None, environ: Mapping[str, str],
         if repo is None:
             return 1
         attempt("the workflow database", lambda: register_checkout(repo, out, dry_run))
+        attempt("the local file", lambda: hide_local_file(repo, dry_run))
         attempt("the privacy patterns", lambda: start_privacy(out, dry_run))
         gaps += attempt("the review list", lambda: review_gaps(repo, consent))
         gaps += attempt("the ship list", lambda: ship_gaps(repo, offer))

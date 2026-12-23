@@ -7,44 +7,55 @@
 
 ## Quick start, one machine
 
-Prerequisites:
+The first win is a review of your own code. It needs these, and no GitHub login, `origin` or installed command:
 
 - macOS. The pack is built and tested there; its scheduled jobs run under launchd.
 - Python 3.15, as `python3` on `PATH`: the version the tests run on. `requires-python` allows 3.14 or later.
 - Git 2.31 or later.
-- The GitHub CLI, `gh`, signed in with `gh auth login`: `sd-ship` opens and merges pull requests through it.
-- The Codex CLI, signed in to a ChatGPT plan with `codex login`: Codex is the first reviewer in `providers.yaml`,
-  and a change is never reviewed by the tool that wrote it.
-- A Git repository of yours with a `make check` target: `sd-check` runs it.
-- To ship, that repository's `origin` on github.com, which your `gh` login can administer.
-  `sd-ship` refuses any other origin, and merge refuses a repository you do not administer.
-- To merge, branch protection on its default branch that requires pull requests, current CI and up-to-date branches.
-  Merge refuses an unprotected branch; [WORKFLOW.md § Defaults](dashboard/sd_dashboard/v2/help.md#defaults) names the one accepted gap.
-- Tailscale only when a second machine joins; one machine needs none.
+- One reviewer CLI. The Codex CLI, signed in to a ChatGPT plan with `codex login`, is the first in `providers.yaml`;
+  any other reviewer that file lists serves in its place. A change is never reviewed by the tool that wrote it.
+- A Git repository of yours with a commit, and a change you have not committed.
 
-The block below works through `sd-check` without `gh`, Codex or an `origin`; only shipping needs them.
-
-Run these in one shell. Replace `my-project` with your repository:
+Replace `my-project` with your repository, and `codex` with your reviewer:
 
 ```bash
 git clone https://github.com/platypeeps/sd-workflow "$HOME/sd-workflow"
 cd "$HOME/sd-workflow"
+python3 bin/sd_install.py --repo "$HOME/repos/my-project" --reviewers codex
+bin/sd-review -C "$HOME/repos/my-project"
+```
+
+`sd-review` sends the change to the reviewer and prints its findings; nothing is posted, and exit 1 means a finding blocks.
+`--reviewers` is your permission for that reviewer to read this repository's diff; without it or a machine-wide consent, nobody receives it.
+With no registry on the machine, the review reads the clone's `providers.yaml`.
+`--repo` also creates the workflow database and registers the checkout.
+It asks before it turns on branch protection, and ends with one list of what review and ship still lack, each with its fix.
+Supply what it lists, then run it again: a second run changes nothing that is already set.
+
+### Tasks, checks and shipping
+
+This block installs the commands and works through `sd-check`, which runs your repository's `make check` target,
+without `gh` or an `origin`. Run it in one shell:
+
+```bash
+cd "$HOME/sd-workflow"
 python3 bin/sd_install.py --user
-python3 bin/sd_install.py --repo "$HOME/repos/my-project"
 export PATH="$HOME/.local/bin:$PATH"
 cd "$HOME/repos/my-project"
 sd task add "My first task" --priority 2
 sd-check
 ```
 
-`--repo` creates the workflow database, registers the checkout and asks which reviewers may see the code.
-It asks before it turns on branch protection, and ends with one list of what review and ship still lack, each with its fix.
-Supply what it lists, then run it again: a second run changes nothing that is already set.
 `--user` links each command into `~/.local/bin`; add the `export` line to your shell profile to keep them on `PATH`.
 
-`sd-check` and `sd-review` also run from the clone alone, with no `--user`: in the clone, run
-`python3 bin/sd_install.py --repo "$HOME/repos/my-project" --reviewers codex` once, then `bin/sd-check -C "$HOME/repos/my-project"` and `bin/sd-review -C "$HOME/repos/my-project"`.
-With no registry on the machine, the review reads the clone's `providers.yaml`; without `--reviewers` or a machine-wide consent, nobody receives the diff.
+Only shipping needs these:
+
+- The GitHub CLI, `gh`, signed in with `gh auth login`: `sd-ship` opens and merges pull requests through it.
+- That repository's `origin` on github.com, not a fork, which your `gh` login can administer.
+  A login that can only push merges where the repository row says `runner_merge` `auto`, never with `--manual`.
+- To merge, branch protection on its default branch that requires pull requests, current CI and up-to-date branches.
+  Merge refuses an unprotected branch; [WORKFLOW.md § Defaults](dashboard/sd_dashboard/v2/help.md#defaults) names the one accepted gap.
+- Tailscale only when a second machine joins; one machine needs none.
 
 A pull request body is public, and prepare refuses to publish without a privacy-pattern file.
 `--repo` starts that file with your home directory and names it; add one extended regular expression per line
@@ -57,7 +68,7 @@ Prepare reviews the change, pushes the branch and opens the pull request.
 `<title>` is the pull request's title, such as `feat: my first task`; a branch of two or more commits needs it.
 `--manual` is your authorization to merge; every merge by hand needs it.
 Every setting is in [WORKFLOW.md § Standing authorization](WORKFLOW.md#standing-authorization).
-`tests/test_quick_start.py` runs the block above in a fresh home, and both `sd-ship` commands on a two-commit branch against a fixture remote.
+`tests/test_quick_start.py` runs both blocks above in a fresh home, with a stand-in reviewer, and both `sd-ship` commands on a two-commit branch against a fixture remote.
 
 ## Overview
 

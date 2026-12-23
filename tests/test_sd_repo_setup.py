@@ -305,6 +305,15 @@ class RepoSetup(unittest.TestCase):
         self.assertEqual(list(real.iterdir()), [], out.getvalue())
         self.assertTrue((scratch / ".config/system/privacy-patterns").is_file())
 
+    def test_the_file_it_writes_stays_out_of_the_readers_change(self) -> None:
+        """sd:15153: `--repo` alone sets no global exclude, so the first review held the pack's own file."""
+        exclude = self.repo / ".git/info/exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("*.log")  # no newline at its end, and the reader's own rule stays
+        for _ in range(2):
+            self.run_setup()
+        self.assertEqual(exclude.read_text(), "*.log\n/CLAUDE.local.md\n")
+
     def test_the_list_names_every_missing_item_at_once(self) -> None:
         code, output = self.run_setup()
         self.assertEqual(code, 0, output)
