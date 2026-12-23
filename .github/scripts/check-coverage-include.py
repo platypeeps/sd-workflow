@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when the enumerated installer surface is not traced by `.coveragerc`.
 
-`check-installer-coverage.sh` enumerates what it measures from git, with a
+`check-installer-coverage.py` enumerates what it measures from git, with a
 pathspec, at run time. What `coverage` actually traced was decided earlier and
 somewhere else: the `[run] include` globs in `.coveragerc`, read by
 `coverage run` and by `tests/coverage_sitecustomize/sitecustomize.py` for

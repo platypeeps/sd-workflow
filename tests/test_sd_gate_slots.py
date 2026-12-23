@@ -4,7 +4,7 @@ On 2026-09-28 nine `sd-ship` gates across repositories ran at once, the load
 average reached 141 on 16 cores, and a repository's gate failed tests that
 assert nothing about time. `sd-check` is where every `repo.ci = local` gate
 passes, so it takes a slot from `lib/sd_pack/sd_gate_slots.py`, the one implementation
-`.github/scripts/run-tests.sh` uses too. These run the real executable.
+`.github/scripts/run-tests.py` uses too. These run the real executable.
 """
 
 from __future__ import annotations
@@ -386,7 +386,7 @@ class OnePool(GateSlotFixture):
         self.assertIn("slot 1 held by sd-check first", waiting)
 
     def test_the_shell_reads_the_count_the_gates_read(self):
-        """`count` is what the Makefile hands `run-tests.sh`, so a plain `make test` joins the pool."""
+        """`count` is what the Makefile hands `run-tests.py`, so a plain `make test` joins the pool."""
         def count(**overrides: str) -> str:
             env = {**self.env(), **overrides}
             done = subprocess.run([sys.executable, str(SLOTS), "count"], env=env, capture_output=True,
@@ -642,7 +642,7 @@ class WorkerSetting(unittest.TestCase):
         self.assertIsNone(values["gate_workers"])
 
     def test_workers_prints_nothing_when_unset(self):
-        """Build review round 7: unset leaves the count to `run-tests.sh`'s slot rule."""
+        """Build review round 7: unset leaves the count to `run-tests.py`'s slot rule."""
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run([sys.executable, str(SLOTS), "workers"], capture_output=True, text=True,
                                     env=clean_environment(XDG_CONFIG_HOME=tmp), timeout=60)
@@ -777,7 +777,7 @@ class HandRunsWaitBounded(unittest.TestCase):
         self.assertIn("takes back its place", stream.getvalue())
 
     def test_run_tests_keeps_its_place_under_its_checkout(self) -> None:
-        """sd:15445: `run-tests.sh`'s wait keys its place by its checkout too, so its rerun resumes it."""
+        """sd:15445: `run-tests.py`'s wait keys its place by its checkout too, so its rerun resumes it."""
         keys: list[Any] = []
 
         def gave_up(*args: Any, **kwargs: Any) -> None:
@@ -803,14 +803,14 @@ class HandRunsWaitBounded(unittest.TestCase):
         [deadline] = deadlines
         self.assertIsNotNone(deadline)
         self.assertLessEqual(deadline - time.monotonic(), sd_gate_slots.HAND_RUN_WAIT_SECONDS)
-        script = (REPO_ROOT / ".github" / "scripts" / "run-tests.sh").read_text(encoding="utf-8")
-        self.assertIn('if [ "$waited" -eq 4 ]', script)
+        script = (REPO_ROOT / ".github" / "scripts" / "run-tests.py").read_text(encoding="utf-8")
+        self.assertIn('if code == 4:', script)
         self.assertIn("no test ran", script)
 
 
 class StaticPassesTakeNoSlot(unittest.TestCase):
     """Review of build/sd-3839: each entry point that imports the test package to run a static pass, not a
-    suite, queued for a gate slot and its settle: `make lint`, `make precheck`, and `run-tests.sh`'s shards
+    suite, queued for a gate slot and its settle: `make lint`, `make precheck`, and `run-tests.py`'s shards
     when the run took no slot. Each passes `SD_GATE_SLOTS=0`; only a suite run holds a slot."""
 
     def test_make_lint_and_precheck_pass_no_slot_to_the_test_package(self) -> None:
@@ -822,10 +822,9 @@ class StaticPassesTakeNoSlot(unittest.TestCase):
         self.assertEqual([line for line in lines if "SD_GATE_SLOTS=0" not in line], [])
 
     def test_run_tests_hands_its_shards_no_slot_when_it_took_none(self) -> None:
-        script = (REPO_ROOT / ".github" / "scripts" / "run-tests.sh").read_text(encoding="utf-8")
-        start = script.index("acquire_gate_slot() {")
-        early = script[start:script.index("fi", script.index('if [ "$slots" -eq 0 ]', start))]
-        self.assertIn("export SD_GATE_SLOTS=0", early, "a run that took no slot left each shard to take one")
+        script = (REPO_ROOT / ".github" / "scripts" / "run-tests.py").read_text(encoding="utf-8")
+        built = script[script.index("def shard_environment("):script.index("def gh_guard(")]
+        self.assertIn('env["SD_GATE_SLOTS"] = "0"', built, "a run that took no slot left each shard to take one")
 
 
 if __name__ == "__main__":

@@ -328,6 +328,13 @@ class SdStatus(Zone):
         for status, shown in (("waits on PR", "waits on PR"), ("failed", "failed (merge)")):
             self.assertEqual(sd_views._lane_state({"status": status, "step": "merge", "place": None}), shown)
 
+    def test_a_held_lane_entry_prints_held_and_its_release_command(self):
+        """sd:15382: Landing now printed a held entry as `pending` at position 1, so nobody released it."""
+        lane(self.connection, "example-owner/app", "h", item=15382, title="Held entry", status="pending", held=True, position=1)
+        found = today.sections(self.connection, now=NOW)
+        printed = sd_views.render_sections(found, now=MOMENT, width=100, keys=["landing"]).splitlines()
+        self.assertRegex(printed[-1], r"^#15382  app   held   1 · sd-ship lane release 15382  Held entry ")
+
     def test_two_renders_print_the_same_bytes(self):
         fill(self.connection)
         status = load_status()

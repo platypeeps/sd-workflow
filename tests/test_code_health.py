@@ -1391,7 +1391,7 @@ FILE_CEILING = 1_500
 #: to a pinned file meets its pin on every run; a file that first passes the
 #: ceiling waits for the full run.
 OVERSIZED: dict[str, int] = {
-    "bin/sd-review": 3_578,
+    "bin/sd-review": 3_568,
     "bin/sd_install.py": 2_768,
     "dashboard/sd_dashboard/health_screen.py": 1_592,
     "lib/sd_db/backup.py": 2_529,
@@ -1406,7 +1406,7 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_db/writing.py": 1_599,
     "lib/sd_pack/sd_lane_checks.py": 1_540,
     "lib/sd_pack/sd_lane_train.py": 1_691,
-    "lib/sd_pack/sd_lib.py": 4_516,
+    "lib/sd_pack/sd_lib.py": 4_510,
     "lib/sd_pack/sd_registry.py": 1_970,
     "lib/sd_pack/sd_ship_review.py": 2_917,
     "lib/sd_pack/sd_skill_intake.py": 1_775,
@@ -1714,7 +1714,7 @@ UNSHIELDED = {
     "test_delivered.py": 1,
     "test_delivery_evidence.py": 9,
     "test_doc_citations.py": 1,
-    "test_gate_harness_isolation.py": 3,
+    "test_gate_harness_isolation.py": 2,
     "test_governed_pathspec.py": 4,
     "test_guest_artifact_refusal.py": 2,
     "test_home_relative.py": 2,
@@ -1831,7 +1831,7 @@ class CleanEnvironment(unittest.TestCase):
     """A test module's git and `bin/` children run in the shared clean environment."""
 
     def test_no_test_module_starts_an_unshielded_child_beyond_its_entry(self):
-        # The pack's own `tests/test_*.py`. `run-tests.sh` also runs the copied
+        # The pack's own `tests/test_*.py`. `run-tests.py` also runs the copied
         # `tests/sd_db/` suite (sd:3323); it stays out here until it is held to
         # the pack's rules, and its names would collide.
         modules = {path.name: path for path in tracked("tests/test_*.py") if re.fullmatch(r"test_\w+\.py", path.name)}

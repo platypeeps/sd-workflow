@@ -80,23 +80,18 @@ A change to `lib/`, `lib/sd_pack/sd_lib.py`, `bin/sd-check`, the Makefile or `.g
 `.github/scripts/nightly-full-run.py` runs the full gate at main each night; a failure names the commit range.
 The gate narrows only behind a nightly pass from the last 48 h; otherwise it runs the full suite.
 
-`.github/scripts/run-tests.sh` runs the shards at `nice -n 10` locally.
+`.github/scripts/run-tests.py` runs the shards at `nice -n 10` locally.
 Its local workers are `sd.gate_workers` when set, else five eighths of the CPUs over the gate cap, rounded up (sd:11819).
 No cap reads as a cap of two.
 It uses every CPU when `CI` or `GITHUB_ACTIONS` has a non-empty value.
 Set `TEST_WORKERS` to override either default.
 Each shard reports its name, elapsed seconds, and exit status.
+The log ends with the ten slowest shards and the ten slowest tests.
 
 Ruff checks `bin/` and `tests/`. Mypy checks `bin/`.
 The Makefile owns both path inventories.
 Missing optional ShellCheck, Bandit, or Zizmor tools produce warnings.
 Use `STRICT=1 make check` to make missing tools fail.
-This also requires a bash 3.2 interpreter.
-
-The local lint parses tracked `*.sh` files through `.github/scripts/check-bash32-syntax.sh`.
-The script enumerates its inputs from git.
-Set `SD_AI_COMMAND_PACK_BASH32` to override its space-separated interpreter candidates.
-Without bash 3.2, the script warns and passes unless `STRICT=1`.
 
 Installer coverage requires **100% line and branch coverage** over `bin/sd_install.py`.
 The gate also checks file and statement floors.

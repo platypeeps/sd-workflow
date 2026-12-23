@@ -196,6 +196,19 @@ class TheSections(TodayCase):
                          [(1, "2026-09-06T11:55:00Z", APP), (2, WHEN, APP)])
         self.assertNotIn("eta", entries[0])
 
+    def test_a_held_entry_reads_held_with_its_release_command(self):
+        """sd:15382: an entry held after its hub faults read `pending` at position 1 while later ones ran past it."""
+        stuck, waiting = self.item("Stuck", repo=APP), self.item("Waiting", repo=APP)
+        self.lane("example-owner/app", "h", item=stuck, status="pending", held=True, position=1)
+        self.lane("example-owner/app", "w", item=waiting, status="pending", held=False, position=2)
+        release = f"sd-ship lane release {stuck}"
+        self.assertEqual([(row["id"], row["status"], row["place"], row["why"])
+                          for row in today.landing(self.connection)["entries"]],
+                         [(stuck, "held", 1, release), (waiting, "pending", 2, "")])
+        self.assertEqual({row["id"]: (row["status"], row["detail"])
+                          for row in today.queues(self.connection, now=NOW) if row["queue"] == "lane"},
+                         {waiting: ("pending", "-"), stuck: ("held", release)})
+
     def test_one_unreadable_checkpoint_hides_no_other_lane_row(self):
         """Pack sd:8822: a bad body beside healthy rows is counted, not raised."""
         healthy = self.item("Healthy")

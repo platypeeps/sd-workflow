@@ -10,6 +10,7 @@ refuse fails here too.
 """
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import importlib
 import io
@@ -132,6 +133,8 @@ FAKE = textwrap.dedent('''
     def line(record):
         print(json.dumps(record), flush=True)
     if role == "claude":
+        if mode == "no_sandbox":  # sd:15156: how Claude Code 2.1.355 refuses to start
+            sys.exit("\\nError: sandbox required but unavailable: a fixture reason\\n  Refusing to start")
         session = "session-fixture"
         if "--resume" in sys.argv:
             session = sys.argv[sys.argv.index("--resume") + 1]
@@ -1078,6 +1081,35 @@ class Stacked(Case):
         self.assertIn(f"check the commits since {head} and the body", prompt)
         self.assertEqual(supervisor.unfinished(), "", "the parent's commits count as before, listed or not")
 
+    def test_a_resumed_builder_gets_the_current_base_and_cut_rule(self):
+        """sd:15381: a branch stacked after its first brief kept that brief's base and cut pass on a resume,
+        so the pass could cut the parent branch's changes, with the pull request listing failed or not."""
+        self.stack()
+        listing = self.tools
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
+        self.press()
+        supervisor = self.supervisor()
+        supervisor.logs.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(supervisor.worktree(), "building")
+        topic = (self.plans / "stack.txt").read_text()
+        support.git(Path(self.bundle["work_path"]), "reset", "-q", "--hard", topic)
+        self.assertTrue(build.write(self.db, self.bundle["id"], session_id="session-fixture"))
+
+        def resumed() -> str:
+            with mock.patch.object(supervisor, "claude", return_value="reviewing") as claude:
+                supervisor.building()
+            self.assertEqual(claude.call_args.kwargs["session"], "session-fixture")
+            return " ".join(claude.call_args.args[0].split())
+
+        prompt = resumed()
+        self.assertIn("Run no `ponytail:ponytail-review` pass", prompt)
+        self.assertIn(f"check the commits since {topic}", prompt)
+        self.assertNotIn("skill on the diff against", prompt)
+        supervisor.tools = listing
+        prompt = resumed()
+        self.assertIn("skill on the diff against origin/feature/x,", prompt)
+        self.assertIn("check the commits since origin/feature/x", prompt)
+
     def test_a_stacked_branchs_own_gate_scopes_from_the_fetched_feature_base(self):
         """sd:15025: `sd gate check --base` takes a branch and reads `refs/remotes/origin/<branch>` itself, so
         the bare name `own_checks` passes finds the base `stacked` fetched, with no local branch of that name."""
@@ -1190,6 +1222,85 @@ class Supervise(Case):
             for call in calls:
                 self.assertLessEqual(set(supervisor.env), set(call["names"]), role)
         self.assertLessEqual(secrets, set(supervisor.env))
+
+    def settings_file(self, text):
+        """This machine's `sd.*` settings, as `config.json` holds them, under this case's own config folder."""
+        path = self.root / "config" / "sd-ai-command-pack" / "config.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text if isinstance(text, str) else json.dumps({"config": {"sd": text}}), encoding="utf-8")
+        self.env.update(XDG_CONFIG_HOME=str(self.root / "config"), HOME=str(self.root))
+
+    def built_and_fixed(self):
+        """A build, a review that refuses it, and its fix: every tool's calls."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1"], sd_review=["gate_failed", "clean"])
+        self.supervisor().run()
+        self.assertEqual(len(self.calls("claude")), 2, "a build and a fix")
+        return self.calls()
+
+    def test_a_builder_gets_no_sandbox_settings_while_the_setting_is_off(self):
+        """sd:15156: unset and `off` start the builder as before."""
+        self.settings_file({"builder_sandbox": "off", "secrets_file": "/example/keys.sh"})
+        self.assertEqual([call["role"] for call in self.built_and_fixed() if "--settings" in call["argv"]], [])
+        self.settings_file({})
+        self.assertEqual(build_run_dispatch.sandbox_argv(self.env), [])
+
+    def test_the_sandbox_setting_reaches_the_builders_child_alone(self):
+        """sd:15156: the build and its fix run sandboxed, in the one form that cannot fall back to unsandboxed;
+        the review, the lane and every other child get no such settings."""
+        (self.root / "keys.sh").write_text("")
+        (self.root / "linked.sh").symlink_to(self.root / "keys.sh")
+        self.settings_file({"builder_sandbox": "on", "secrets_file": str(self.root / "linked.sh"), "tmp_disk": "/example/ram"})
+        self.env["SD_GATE_SLOTS_DIR"] = str(self.root / "slots")
+        calls = self.built_and_fixed()
+        self.assertEqual({call["role"] for call in calls if "--settings" in call["argv"]}, {"claude"})
+        self.assertLessEqual({"sd-review", "sd-ship"}, {call["role"] for call in calls})
+        for call in self.calls("claude"):
+            argv = call["argv"]
+            box = json.loads(argv[argv.index("--settings") + 1])["sandbox"]
+            self.assertEqual((box["enabled"], box["failIfUnavailable"], box["allowUnsandboxedCommands"]),
+                             (True, True, False))
+            store = str(self.root / ".local/share/sd/sd.db")
+            self.assertEqual(box["filesystem"]["allowWrite"],
+                             [store, f"{store}-wal", f"{store}-shm", str(self.root / "slots"), "/example/ram"])
+            self.assertEqual(box["credentials"], {"preset": "standard",
+                                                  "files": [{"path": str(self.root / "keys.sh"), "mode": "deny"}]})
+            self.assertEqual(box["network"]["allowedDomains"], [])
+            self.assertIn("sandbox blocked", argv[argv.index("--append-system-prompt") + 1])
+
+    def test_a_sandboxed_builder_on_a_satellite_may_reach_the_hub(self):
+        """sd:15156: its `sd task show` and `sd task note` are network calls there."""
+        self.settings_file({"builder_sandbox": "on"})
+        hub = self.root / ".config" / "sd" / "hub.json"
+        hub.parent.mkdir(parents=True)
+        hub.write_text(json.dumps({"hub": "hub.example.test", "address": "100.64.0.1"}), encoding="utf-8")
+        argv = build_run_dispatch.sandbox_argv(self.env)
+        box = json.loads(argv[argv.index("--settings") + 1])["sandbox"]
+        self.assertEqual(box["network"]["allowedDomains"], ["hub.example.test", "100.64.0.1"])
+        self.assertEqual(box["credentials"]["files"], [], "no secrets file is named, so none is guessed")
+
+    def test_a_setting_that_does_not_read_starts_no_builder(self):
+        """sd:15156: an unread setting is not `off`: a builder the operator sandboxed would run without it."""
+        self.settings_file({"builder_sandbox": "yes"})
+        self.press()
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertIn("the builder sandbox setting: invalid sd.builder_sandbox policy",
+                      build.run(self.db, self.bundle["id"])["detail"])
+        self.assertEqual(self.calls("claude"), [])
+        self.settings_file("{not json")
+        with self.assertRaisesRegex(build_run_dispatch.SandboxUnread, "is not valid JSON"):
+            build_run_dispatch.sandbox_argv(self.env)
+
+    def test_a_sandbox_that_cannot_start_blocks_the_run_with_its_reason(self):
+        """sd:15156: Claude Code exits before its first line, which read as `wrote no stream line` alone."""
+        self.settings_file({"builder_sandbox": "on"})
+        self.press()
+        self.plan(claude=["no_sandbox"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        detail = build.run(self.db, self.bundle["id"])["detail"]
+        self.assertIn("sandbox required but unavailable: a fixture reason", detail)
+        self.assertIn("sd config set sd.builder_sandbox off", detail)
 
     def test_the_supervisor_env_drops_a_hooks_git_location(self):
         """pack sd:9709 round 26: the supervisor's git calls and the builder start from this env; a hook's
@@ -1712,7 +1823,7 @@ class Supervise(Case):
 
     def test_the_builders_cap_does_not_reach_the_gate_the_supervisor_runs(self):
         """sd:11403: under load the builder's child got TEST_WORKERS=1, and the supervisor's own gate ran with it,
-        so `run-tests.sh` split tests.test_sd_ship into one part, which a load cut at exit 143."""
+        so `run-tests.py` split tests.test_sd_ship into one part, which a load cut at exit 143."""
         gate = build_run._gate_slots()
         for name in (*gate.CPU_VARIABLES, *build_run.THREAD_VARIABLES, "CI", "GITHUB_ACTIONS"):
             self.env.pop(name, None)
@@ -8468,6 +8579,28 @@ class ItemCap(Case):
         prompt = self.held_split_apart_brief(parked=parked, between=applied)
         self.assertIn(f"- sd:{self.items[1]}: The last review round left these blockers: {parked}", prompt)
 
+    def test_a_ruling_not_applied_hides_no_parked_blocker(self):
+        """Sd:15410, from the review of build/sd-4668: a ruling its own note says was not applied bounded its
+        blocker, so the split member's brief left out one the round had left unresolved. A note cut in the
+        blocker, or before it, hides none either; a lapse on another blocker keeps a ruled one hidden."""
+        def applied(rulings):
+            [question] = self.questions()
+            [asker] = re.findall(r"\ABuild run ([0-9a-f]{32}): ", question["body"])
+            for number, said in enumerate(rulings, 1):
+                add_note(self.db, self.items[0], "comment", f"Build run {asker} ruling {number} at {'b' * 12}: {said}")
+        lapse = "REJECT, covered; not applied: the round changed work.txt"
+        cases = {"whole": ([f"{lapse}. Blocker: {self.RULED}"], True),
+                 "cut in the blocker": ([f"{lapse}. Blocker: {self.RULED[:20]}"], True),
+                 "cut before it": ([f"{lapse}, {'a.py, ' * 9}"], True),
+                 "another's": ([f"FIX, pin. Blocker: {self.RULED}", f"{lapse}. Blocker: c.py:3 another"], False)}
+        for brief in (self.held_split_brief, self.held_split_apart_brief):
+            for case, (rulings, shown) in cases.items():
+                with self.subTest(brief=brief.__name__, case=case):
+                    self.setUp()
+                    prompt = brief(parked=self.RULED, between=functools.partial(applied, rulings))
+                    parked = f"- sd:{self.items[1]}: The last review round left these blockers: {self.RULED}"
+                    (self.assertIn if shown else self.assertNotIn)(parked, prompt)
+
     def test_a_held_split_member_carries_no_other_bundles_cap_answer(self):
         """Review of sd:14933: the member read the newest cap question of any run it rode in, so a newer
         answer of another bundle that held it, not the held split's, was carried and bounded its blockers."""
@@ -10727,6 +10860,24 @@ class Tick(Case):
                 self.assertEqual(self.statuses()[1:], ["ready", "in_progress"])
                 self.assertTrue(any(f"waits on sd:{self.items[1]}" in note for note in self.notes(self.items[2])),
                                 self.notes(self.items[2]))
+
+    def test_a_press_carries_nothing_across_repositories(self):
+        """Lane review of build/sd-4686: once the entry was cancelled, an item it carried moved to another repository.
+        The old bundle still named it, so the press queued a build no one asked for: of a moved member 3 in its new
+        repository, or of 3 in the old one beside a moved pressed item 2. Each press builds only the item it names."""
+        for moved, finding in itertools.product((1, 2), ("merge origin/main", "")):
+            with self.subTest(moved=moved, finding=finding):
+                self.cancelled_entry_bundle(True)
+                other = str(self.repo) + "-moved"
+                upsert_repo(self.db, other, remote="https://github.com/fixture/moved.git", managed=1)
+                with self.db:
+                    self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (other, self.items[moved]))
+                if not finding:
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds()[1:], [1, 0])
+                self.assertEqual(self.statuses()[1:], ["ready", "in_progress"])
+                self.assertFalse(any(note.startswith(build.FINDING) for note in self.notes(self.items[2])))
 
     def test_a_carried_member_builds_with_the_design_it_waits_on_when_that_rides_the_press(self):
         """Review of build/sd-4686: the bundle carried written design 1 and code 3, which waits on it. A press
