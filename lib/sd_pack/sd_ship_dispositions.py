@@ -669,15 +669,15 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
     ref = f"refs/remotes/origin/{base}"
     before = sd_ship_review.own_patch_id(root, old, ref)
     same = before is not None and before == sd_ship_review.own_patch_id(root, head, ref)
-    try:  # a git or a review that does not read is a change, not a refusal of the whole prepare
+    try:  # a git that cannot answer is a change, not a refusal of the whole prepare
         moved = None if same or not sd_ship_review.is_ancestor(root, old, head) \
             else sd_ship_review.own_moves(root, old, head, ref)
-        cited = sd_ship_review.cited_files(operation.review_inputs(head))
     except Refusal:
         return False
     if not same and moved is None:
         return False
     ruled = ruled_files(rebutted)
+    cited = sd_ship_review.cited_files(operation.review_inputs(head))
     changed = sd_ship_review.paths_between(root, old, head)
     if not cited or ruled is None or changed is None:
         return False
@@ -824,16 +824,12 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     old, rebutted = last
     if not context_unchanged(operation, old, head, rebutted):
         return {}
-    # `build_filed` answers a build's filing again, from every record of it: the newest may cite fewer files.
-    rebutted = [row for row in rebutted if BUILD_FILED not in row["reason"]]
     found = ((row, carried_row(operation.root, old, bindings["head"], row, rebutted)) for row in rows)
     return {row["index"]: carried for row, carried in found if carried is not None}
 
 
 #: How a filed blocker's reason names its item; a carried one keeps it behind `carried_reason`'s mark.
 FILED = re.compile(r"filed as follow-up sd:([0-9]{1,18})\b")
-#: How the reason `build_filed` writes ends.
-BUILD_FILED = "(pack sd:15146)"
 #: One place a finding cites, `path` or `path:line`.
 PLACE = re.compile(r"(.+?)(?::([0-9]+))?")
 
@@ -920,165 +916,52 @@ def filed_since_lead(operation: Any, head: str, rows: list[dict]) -> dict | None
     if not repo or not repo[0] or changed is None or not all(
             stands(operation.root, head, row["raw_finding"], changed) for row in rows):
         return None
-    return {"item": item, "repo": repo[0], "reviewed": reviewed}
+    return {"item": item, "repo": repo[0],
+            "why": f"the merge of main since the lead's pass of {reviewed[:12]} left its lines alone (pack sd:15149)"}
 
 
-#: The build's filings on its branch (`ReviewSteps.file_follow_up`, a ruling round's FILE), by repository and branch.
-BUILD_FILINGS = (
-    "SELECT body FROM state WHERE kind = 'checkpoint' AND substr(key, 1, 28) = 'ship-adjudication:build-run:' AND "
-    "lower(json_extract(CASE WHEN json_valid(body) THEN body END, '$.proposal.bindings.repository')) = ? AND "
-    "json_extract(CASE WHEN json_valid(body) THEN body END, '$.proposal.bindings.branch') = ? ORDER BY id")
-
-
-def build_filings(operation: Any, head: str) -> dict[tuple[str, int], list[tuple[int, str, list[str]]]]:
-    """Each `path:line` a build of this branch filed (`BUILD_FILINGS`) at a head `head` holds: per filing, its
-    item, that head and every file it cites. A filing another branch of the same name recorded, one git
-    cannot place, or one a file of which differs at `head` (`same_blob`), cites nothing."""
-    import sd_ship_review  # noqa: PLC0415 -- it imports this module
-
-    places: dict[tuple[str, int], list[tuple[int, str, list[str]]]] = {}
-    for (body,) in operation.connection.execute(BUILD_FILINGS, (operation.repository.lower(), operation.branch)):
-        value = json.loads(body)  # valid JSON: the query read it
-        found = value.get("proposal") if isinstance(value, dict) and value.get("decision") == "accepted" else None
-        proposal: dict = found if isinstance(found, dict) else {}
-        bindings = proposal.get("bindings")
-        filed_at = bindings.get("head") if isinstance(bindings, dict) else None
-        try:  # a git that cannot answer is no evidence the filing is this branch's
-            if not (isinstance(filed_at, str) and COMMIT_ID.fullmatch(filed_at)
-                    and sd_ship_review.is_ancestor(operation.root, filed_at, head)):
-                continue
-        except Refusal:
-            continue
-        for row in proposal["findings"] if isinstance(proposal.get("findings"), list) else []:
-            filed, cited = filing_places(row)
-            # It judged the code at its head: once a file it names changes, the same line may hold another defect.
-            files = sorted({path for path, _ in cited})
-            if cited and all(same_blob(operation.root, filed_at, head, path) for path in files):
-                for path, line in cited:
-                    if line is not None:
-                        places.setdefault((path, line), []).append((filed, filed_at, files))
-    return places
-
-
-def filing_places(row: Any) -> tuple[int, list[tuple[str, int | None]]]:
-    """One filing row's item (`FILED`, its reason's start) and the places it cites (`cited_places`); no
-    places for a row of another shape or one that is no filing."""
-    match = FILED.match(row["reason"]) if isinstance(row, dict) and isinstance(row.get("reason"), str) else None
-    cited = cited_places(row["raw_finding"]) if match and isinstance(row.get("raw_finding"), dict) else None
-    return (int(match[1]), cited or []) if match else (0, [])
-
-
-def ruled_places(operation: Any, head: str) -> tuple[list[tuple[Any, Any]], dict[int, set[str]]]:
-    """Every place a blocker cites that a recorded ruling of this subject answered, the lane's or the lead's
-    (`recorded_key`), at any head. The store appends, so a ruling the newest one replaced counts too. A filing
-    the lane recorded (`build_filed`) is no ruling while every file it cites is the same at `head` (sd:15508):
-    those files, by its item, are the second answer, as the next record rests on them too."""
-    where = (key(operation), recorded_key(operation, {"source": sd_lib.LEAD_REVIEW_SOURCE}))
-    places: list[tuple[Any, Any]] = []
-    kept: dict[int, set[str]] = {}
-    for (body,) in operation.connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key IN (?, ?)", where):
-        proposal = json.loads(body)["proposal"]  # `record_accepted` wrote it, validated
-        for row in proposal["findings"]:
-            raw = row["raw_finding"]
-            if (match := FILED.search(row["reason"])) and (files := ruled_files([row])) and all(
-                    same_blob(operation.root, proposal["bindings"]["head"], head, path) for path in files):
-                kept.setdefault(int(match[1]), set()).update(files)
-                continue
-            places += cited_places(raw) or [(raw.get("path"), raw.get("line"))]
-    return places, kept
-
-
-def build_filed(operation: Any, head: str, rows: list[dict]) -> dict[int, dict]:
-    """sd:15146. Each of `rows` a build of this branch already filed as a follow-up item still open, rebutted
-    again by `index`, that item named first in its reason, so `carried_row` and `file_rows` read it as a filing.
-
-    The build files a blocker past the item's round cap (operator ruling, fleet sd:14514); the lane's review
-    raised it again, reworded and with fresh evidence, and failed prepare, so neither item could land. A
-    repeat matches by its own `path:line` among the places the filing cited (`build_filings`). A trigger that
-    may not be filed (`may_file`: data loss, a secret leak, a trust boundary, none) still blocks. So does a
-    repeat that cites a file changed since the filing's head, or a place that does not read, and any repeat
-    once the branch's own commits since name a cited file (`context_unchanged`): the filing judged no
-    such code. Each row keeps in `cited` the files the filing cited, as `carried_row` does: the repeat may
-    drop one, and the next carry reads only what this row records.
-
-    A filing answers a place only until a ruling of it is recorded (`ruled_places`): that ruling may rest on a
-    file the filing never cited, so once it lapses the older filing does not stand in for it. It matches by
-    place, not summary, as the filing does.
-
-    ponytail: another defect a reader raises at that exact line of unchanged code is held too; its evidence
-    goes on the open item (`note_build_filed`). Readers reword each pass, so no summary can tell them apart."""
-    places = build_filings(operation, head) if rows else {}
-    ruled, kept = ruled_places(operation, head) if places else ([], {})
-    lapsed = {filing[0] for place in ruled for filing in places.get(place, [])}  # at every place it cites (sd:15504)
-    found = {}
-    for row in rows:
-        raw = row["raw_finding"]
-        if not isinstance(raw.get("path"), str) or type(raw.get("line")) is not int:  # a reader's answer: no place
-            continue
-        if raw.get("prior_blocker"):  # its line is the one an earlier head had (`stands`)
-            continue
-        standing = [filing for filing in places.get((raw["path"], raw["line"]), []) if filing[0] not in lapsed]
-        if not standing:
-            continue
-        filed, filed_at, files = standing[-1]
-        files = sorted({*files, *kept.get(filed, ())})
-        cited = cited_places(raw)
-        if cited and may_file(raw.get("trigger")) and all(
-                same_blob(operation.root, filed_at, head, path) for path in {path for path, _ in cited}) and \
-                context_unchanged(operation, filed_at, head, [{"cited": files}]) and \
-                operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
-            found[row["index"]] = dict(row, response_disposition="rebutted", test=[], cited=files, reason=(
-                f"filed as follow-up sd:{filed}: the build filed this blocker at {filed_at[:12]} {BUILD_FILED}"))
-    return found
-
-
-def note_build_filed(operation: Any, head: str, rows: list[dict]) -> None:
-    """The fresh evidence of each repeat `build_filed` answered, on its open item, in the caller's transaction."""
-    sd_lib.import_sd_db()
-    from sd_db.writes import add_note  # noqa: PLC0415
-
+def filed_past_cap(operation: Any, rows: list[dict]) -> dict | None:
+    """sd:15146. `filed_since_lead` for an item past its `ITEM_ROUNDS` blocking rounds, builder and lane together,
+    before this one: every one of `rows` that may be filed (`may_file`) is, as the build files it
+    (`ReviewSteps.file_past_cap`, operator ruling, fleet sd:14514). The review is recorded, so it counts too."""
     item = getattr(operation.identity, "item", None)
-    for row in rows:
-        raw, match = row["raw_finding"], FILED.match(row["reason"])
-        if match is None:  # `build_filed` wrote the reason: never
-            continue
-        text = (f"The lane's review{f' of sd:{item}' if item is not None else ''} at {head[:12]} raised this filed "
-                f"blocker again; it lands without it (pack sd:15146): {raw.get('severity')} {place(raw)} "
-                f"{raw.get('summary')} (evidence: {raw.get('evidence') or 'none'})")
-        # A lone surrogate a reader wrote does not store.
-        add_note(operation.connection, int(match[1]), "comment", text.encode("utf-8", "replace").decode())
+    if item is None or not all(may_file(row["raw_finding"].get("trigger")) and cited_places(row["raw_finding"])
+                               for row in rows):
+        return None
+    from sd_db import reads  # noqa: PLC0415
+    from sd_db.build_run_base import ITEM_ROUNDS  # noqa: PLC0415
+
+    repo = operation.connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()
+    costs = reads.review_costs(operation.connection, [item]).get(item)
+    if not repo or not repo[0] or not costs or costs["blocking"] + costs["lane_blocking"] <= ITEM_ROUNDS:
+        return None
+    return {"item": item, "repo": repo[0], "why": f"the item is past its {ITEM_ROUNDS} blocking review rounds (pack sd:15146)"}
 
 
 def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
     """File each of `rows` as a follow-up item and name it in the row's reason, in the caller's transaction.
 
-    A finding filed at the same place by an earlier pass of this history goes on that item while it is open:
-    each merge of the base is reviewed again, and a reader repeats itself."""
+    A finding at a place this branch's build or an earlier pass filed goes on that item while it is open, found
+    by its title (`follow_up_item`): each merge of the base is reviewed again, and a reader repeats itself."""
     sd_lib.import_sd_db()
     from sd_db.build_run_review import follow_up_item  # noqa: PLC0415
     from sd_db.writes import add_note  # noqa: PLC0415
 
-    def place_of(raw: dict) -> tuple[Any, Any]:
-        return raw.get("path"), raw.get("line")
-    last = last_rebuttals(operation)
-    earlier = {place_of(row["raw_finding"]): int(match[1]) for row in (last[1] if last else [])
-               if isinstance(row.get("raw_finding"), dict) and (match := FILED.search(row["reason"]))}
     db, item = operation.connection, where["item"]
     for row in rows:
         [raw] = blocking_findings({"findings": [row["raw_finding"]]})
         # A lone surrogate a reader wrote does not store.
         raw = json.loads(json.dumps(raw, ensure_ascii=False).encode("utf-8", "replace"))
-        filed = earlier.get(place_of(raw))
-        if filed is None or not db.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
-            filed = follow_up_item(db, where["repo"], operation.branch, dict(raw, summary=raw["text"]))
+        start = f"Review follow-up from build {operation.branch}: {raw.get('path')}:{raw.get('line')} "
+        found = db.execute("SELECT id FROM item WHERE repo = ? AND status != 'done' AND substr(title, 1, ?) = ? ORDER BY id",
+                           (where["repo"], len(start), start)).fetchone()
+        filed = found[0] if found else follow_up_item(db, where["repo"], operation.branch, dict(raw, summary=raw["text"]))
         add_note(db, filed, "comment",
-                 f"The lane's review of sd:{item} at {head[:12]} filed this blocker, not fixed: the lead's review "
-                 f"passed {where['reviewed'][:12]}, and the merge of main since left these lines alone (pack "
-                 f"sd:15149). sd:{item} lands without it, so this item waits on nothing: {raw['severity']} "
+                 f"The lane's review of sd:{item} at {head[:12]} filed this blocker, not fixed: {where['why']}. "
+                 f"sd:{item} lands without it, so this item waits on nothing: {raw['severity']} "
                  f"{place(raw)} {raw['text']} (instances: {', '.join(raw.get('instances') or ['none'])}; evidence: "
                  f"{raw.get('evidence') or 'none'})")
-        row["reason"] = (f"filed as follow-up sd:{filed}: the merge of main since the lead's pass of "
-                         f"{where['reviewed'][:12]} left its lines alone (pack sd:15149)")
+        row["reason"] = f"filed as follow-up sd:{filed}: {where['why']}"
 
 
 def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
@@ -1087,13 +970,12 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     A catch-up merge of main moves the head; the fresh review then blocks on
     the finding the lead already rebutted, with a new digest, and each repeat
     cost a lane round. When every blocking finding carries (`carried_rows`),
-    repeats one the build filed (`build_filed`, sd:15146), or is one to file
-    since the lead's pass (`filed_since_lead`, sd:15149),
-    the proposal is recorded at once: (True, the digests). Otherwise nothing
+    or is one to file since the lead's pass (`filed_since_lead`, sd:15149)
+    or past the item's round cap (`filed_past_cap`, sd:15146),
+    the proposal is recorded at once: (True, its digests). Otherwise nothing
     is recorded and the review blocks on the rest alone (sd:12740): (False,
     the digests that carry), which the refusal leaves out and `adjudicate`
-    fills in; it fills in no build filing, so the refusal names that one too.
-    Each row keeps its reason, marked as carried, and its test,
+    fills in. Each row keeps its reason, marked as carried, and its test,
     which runs at `head` before the record: a record made first read as a
     ruling of `head` to the lane once the test failed there (sd:12738).
     """
@@ -1102,12 +984,10 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     except Refusal:
         return False, frozenset()
     carried = carried_rows(operation, head, bindings, rows)
-    built = build_filed(operation, head, [row for row in rows if row["index"] not in carried])
     digests = frozenset(row["finding_digest"] for row in carried.values())
-    carried = {**carried, **built}
     filed = [dict(row, response_disposition="rebutted", reason="filed as follow-up", test=[])
              for row in rows if row["index"] not in carried]
-    where = filed_since_lead(operation, head, filed) if filed else {}
+    where = (filed_since_lead(operation, head, filed) or filed_past_cap(operation, filed)) if filed else {}
     if where is None:
         return False, digests
     proposal = {"schema_version": 1, "bindings": bindings,
@@ -1118,15 +998,14 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
         with transaction(operation.connection):  # the items and the ruling that clears them, or neither
             if filed:
                 file_rows(operation, head, filed, where)
-            note_build_filed(operation, head, list(built.values()))
             record_accepted(operation, proposal, digest(proposal))
     except Refusal as refusal:
         print(f"sd-ship: the rebuttals carried to {head[:12]} do not hold there ({refusal.args[0]}); "
               "nothing is recorded and the review blocks", file=sys.stderr)
         return False, frozenset()
-    if len(carried) > len(built):
-        print(f"sd-ship: {len(carried) - len(built)} blocking finding(s) at {head[:12]} repeat one rebutted earlier on "
-              "an unchanged file; the rebuttals carry forward", file=sys.stderr)
-    for row in [*built.values(), *filed]:
+    if carried:
+        print(f"sd-ship: {len(carried)} blocking finding(s) at {head[:12]} repeat one rebutted earlier on an unchanged "
+              "file; the rebuttals carry forward", file=sys.stderr)
+    for row in filed:
         print(f"sd-ship: {row['raw_finding']['path']}:{row['raw_finding'].get('line')} {row['reason']}", file=sys.stderr)
     return True, digests
