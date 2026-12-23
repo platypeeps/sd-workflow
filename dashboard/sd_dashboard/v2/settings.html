@@ -2,7 +2,7 @@
 <!--
   Settings (sd:3438), at /settings. No design source page: built on the v2 shell and ui-design foundation/.
   Data: /api/settings (settings_screen.document, sd:3989) for the Fleet section, the sd.* keys one value serves on every
-  machine, from sd config list sd --json; a change posts /api/settings/fleet, which runs sd config set. Plugins (sd:12087) is
+  machine, as sd config list reads them; a change posts /api/settings/fleet, which writes as sd config set does. Plugins (sd:12087) is
   the same for each registered plugin's declared keys, posted to /api/settings/plugin. Above them (sd:15418) each registered
   plugin with its description and loaded commit, its Update and Remove, and below the Install list and a folder field; each
   posts /api/settings/plugins, and a change waiting for a restart shows a Restart control that posts /api/settings/restart.

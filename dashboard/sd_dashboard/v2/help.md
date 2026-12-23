@@ -48,7 +48,7 @@
 ## Item kinds
 
 - `task`: a scoped piece of work in a repository; a change planned under `docs/work/` names its task in `design.md`. Open now: {count:task}.
-- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Today asks up to five a day ("5 to decide today"), linking Decide's Ideas, which shows one at a time: p promotes it to a task, asking its repository and acceptance check, k parks, d declines, s skips to the next; an idea untouched 90 days waits under Stale ideas, where Revive puts it back. News leads, under it, lists the newsroom's inbox leads; its Decline asks for a score and an age and names the leads it moves. Open now: {count:idea}.
+- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Today asks up to five a day ("5 to decide today"), linking Decide's Ideas, which shows one at a time: p promotes it to a task, asking its repository and acceptance check, k parks, d declines, s skips to the next; a blog idea's a (Accept → piece) makes it a Writing piece at Accepted, asking an optional slug, as `sd writing promote` does; a writing piece is decided, so Tasks lists it, not Ideas; an idea untouched 90 days waits under Stale ideas, where Revive puts it back. News leads, under it, lists the newsroom's inbox leads; its Decline asks for a score and an age and names the leads it moves. Open now: {count:idea}.
 - `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me (the realm sweep marks a reply you wait on with `--owed-by others` and its `<realm>-sweep:` ref, whose mail account a Draft nudge saves in; once it reads a reply in that thread it asks you once to close the wait, and closes none itself); one a session's run filed (a ref such as `open-threads:` or `hub:`) stays on Tasks; Done on a repeating one asks first and opens the next occurrence; Today counts the overdue ones you owe. Open now: {count:followup}.
   A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,
   and the Ready queue leaves it out (`sd task edit N --kind followup`).
@@ -1552,8 +1552,13 @@ until acknowledged; a lifecycle change (open, closed, merged) ends the dismissal
 Nothing dismisses a row automatically. A row with an item closes through its task.
 
 A comment stays on you after you reply, and its reason then ends in "you replied
-after this". sd does not guess which comment a reply answers: press Acknowledge
-on the row, or run `ack` with its event, to close it.
+after this". sd does not guess which comment a reply answers. Acknowledge on the
+row clears every attention event of that row, not only the comment; to close one
+comment alone, run `ack` with its event.
+
+A closed pull request leaves Awaiting you: only its "Closed without merge" event
+stays, when someone else closed it. A comment, label or draft change on it is
+no longer owed.
 
 Use `edit` to attach metadata to an existing Task. Use `sd store item 42 --json`
 for its current item revision. A changes file is a UTF-8 JSON object, limited
@@ -1641,6 +1646,7 @@ or claim that a notification was delivered.
 - Data loss or a leaked secret always blocks.
 - A fix covers the blocker reported, not its whole class. A build counts an item's blocking rounds over all its runs and lane passes. Round 3 is the ruling round: the builder fixes a data-loss, secret-leak or normal-path blocker once and files the rest. Past round 3 the build ships: a blocker whose review trigger names no data-loss, secret-leak or trust-boundary path is filed as a follow-up item; any other, or one with no trigger, runs no fix round, asks the lead to rule it FIX, REJECT or FILE, and Retry waits for the answer. Decisions takes the answer in its box, one line per blocker (`1: fix - <reason>`); the next run's builder must copy it exactly. A fresh Build of the item, not its Retry, gives its builder an answer no run carried out yet as standing rulings.
 - From an item's 6th lane entry, the lane's circuit breaker adds each new entry held, with a note on the item, and `lane watch` and `sd builds watch` end on it. Run `sd-ship lane release N` to run that one entry, or split the item; a release puts the build run back on the entry, so its merge gets the auto-pickup health check; a split that reuses its branch cancels it first (`sd-ship lane cancel N`). Queue shows such an entry as tripped, counted with the blocked ones; Today's Needs you lists it with Release, and Metrics counts its hold apart from lane wait.
+- A released entry's lane review splits the item from that round on: a blocker on a file an earlier review of the item also blocked becomes a "Review follow-up" item, and the rest lands. It still blocks when it can lose data, leak a secret or cross a trust boundary, or when any blocker cites a file no earlier review blocked (sd:15444).
 - `sd-ship` runs at most 8 automatic review passes on a branch; the next needs `--additional-review-for`. A branch whose review began before the cap of 8 keeps the cap of 15 it began under, so its 16th pass needs the request. `--restart-review REASON` starts the review again when a reviewed head is no ancestor of the branch, as after an amend; the passes it sets aside still count toward the cap.
 - The answer is one line per blocker, `N: fix|file|reject - reason`, and nothing else. Any other form or a partial answer is refused, with an example, and the question stays open. An answer saved in another form before this rule rules nothing: the next Retry blocks before it builds, and the question is open here again and says why.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.

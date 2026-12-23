@@ -545,6 +545,36 @@ class TheBuild(DependencyCase):
         with self.assertRaisesRegex(build.BuildRefused, rf"sd task edit {item} --clear-blocked-by$"):
             build.queue(self.db, [item], who="operator")
 
+    def test_a_removed_done_dependency_still_refuses_and_names_it(self):
+        """sd:15023: a done move moves the id into `cleared_waits`; removing that done item then left nothing
+        that held, where a gone `blocked_by` entry holds. The gone cleared wait holds the same way."""
+        done, item = self.item(status="planning"), self.item()
+        self.wait(item, done)
+        change_status(self.db, done, "done", who="operator")
+        self.assertEqual(self.fields(item), {"cleared_waits": [done]})
+        set_item_fields(self.db, item, fields=json.dumps({"cleared_waits": [424242]}))  # as removal.py leaves it
+        with self.assertRaisesRegex(build.BuildRefused,
+                                    rf"waits on sd:424242, which no longer exists; .* {item} --clear-blocked-by$"):
+            build.queue(self.db, [item], who="operator")
+        edit_item(self.db, item, {"blocked_by": []}, who="operator")
+        self.assertEqual(build.waiting_on(self.db, item_state(self.db, item)["item"]), "")
+
+    def test_the_fix_for_a_removed_done_dependency_keeps_the_other_done_ones(self):
+        """Review of build/sd-4673: the fix named only `blocked_by`, so it was `--clear-blocked-by`, which drops
+        every cleared wait: a done item reopened later no longer held the waiter."""
+        gone, done, item = self.item(status="planning"), self.item(status="planning"), self.item()
+        self.wait(item, gone, done)
+        for each in (gone, done):
+            change_status(self.db, each, "done", who="operator")
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"cleared_waits": [done, 424242]}), item))
+        self.db.commit()
+        with self.assertRaisesRegex(build.BuildRefused, rf"sd:424242, .* {item} --blocked-by {done}$"):
+            build.queue(self.db, [item], who="operator")
+        edit_item(self.db, item, {"blocked_by": [done]}, who="operator")
+        self.assertEqual(build.waiting_on(self.db, item_state(self.db, item)["item"]), "")
+        change_status(self.db, done, "planning", who="operator")
+        self.assertIn(f"waits on sd:{done}", build.waiting_on(self.db, item_state(self.db, item)["item"]))
+
     def test_the_fix_for_a_missing_dependency_keeps_the_live_ones(self):
         """Pack sd:10691: `--clear-blocked-by` drops every dependency, live ones too, so the item could build
         before them. With live ones left the fix names exactly them, as `--blocked-by` replaces the set."""

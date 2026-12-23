@@ -1018,7 +1018,7 @@ class Dashboard(BaseHTTPRequestHandler):
             if found is None:
                 return self._page(404, "No stored source at this address.")
             body = found.read_bytes()
-        except (OSError, subprocess.SubprocessError) as problem:
+        except (OSError, ValueError, subprocess.SubprocessError) as problem:
             return self._page(503, str(problem))
         kind = SOURCE_TYPES[found.suffix.lower()]
         # A stored page is someone else's markup: it runs sandboxed, with no script and an opaque origin.

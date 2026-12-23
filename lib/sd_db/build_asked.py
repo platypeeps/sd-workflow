@@ -172,3 +172,14 @@ def carried_rulings(connection, item: int, bundle: int) -> list[Any]:
         f"SELECT id, item, body, timestamp FROM note WHERE item IN ({', '.join('?' for _ in leads)}) "
         "AND kind = 'decision' ORDER BY id", leads).fetchall())
         if (answer := RULING.match(note["body"] or "")) and asked.get(int(answer[1])) == note["item"]]
+
+
+def _asked(connection, members: list[dict], since: str | None) -> dict[int, int]:
+    """The note id of each member item's question asked since the retried run's claim (`asked_since`) that still
+    waits on the operator (sd:10819): Retry leaves such a member out, parked. A question from before the build
+    did not stop that run from building the item, so it holds no Retry either; no run read (None), none holds.
+    The run's own question on the lead is not read here: Retry and Drop refuse on it first (sd:13852)."""
+    if since is None:
+        return {}
+    return {member["item"]: found["id"] for member in members
+            if (found := open_question(connection, [member["item"]], since, pending=True))}

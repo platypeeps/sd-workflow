@@ -40,6 +40,9 @@ RATE_LIMIT_MARKERS = (
     " 429 ",
     "resource_exhausted",
 )
+#: How the stream reports a Bash command the system repo's `checkout_guard` could not read: it refused the
+#: command's form, not a write, and tells the caller to split it. Its lane-checkout refusal reads otherwise.
+GUARD_UNREAD = "PreToolUse:Bash hook error: checkout_guard cannot read this command: "
 
 
 class Unread(Exception):
@@ -58,7 +61,8 @@ def judge(lines: list[str], *, session: str | None = None) -> dict:
     `rate_limited`, `failed` or `unknown`. A pass needs a `result` line of subtype `success`, `is_error`
     false and an empty `permission_denials` list, in the session the run
     recorded (`session`), else the one its `init` line named: a line of
-    another session is no evidence for this run.
+    another session is no evidence for this run. A run that stopped at `end_turn` also passes, with `calls`,
+    when each denial is a command `checkout_guard` could not read (sd:15482).
     """
     text = [line for line in lines if line.strip()]
     # Claude Code and its plugins may write system or command_lifecycle lines after the result (sd:14593).
@@ -91,9 +95,11 @@ def judge(lines: list[str], *, session: str | None = None) -> dict:
     if not isinstance(denials, list):
         return {**result, "state": "unknown", "why": "the result has no permission_denials list"}
     if denials:
-        tools = sorted({str(row.get("tool_name") if isinstance(row, dict) else row) for row in denials})
-        return {**result, "state": "denied", "tools": tools, "why": f"permission denied: {', '.join(tools)}",
-                "calls": "; ".join(_denied_call(row) for row in denials)}
+        result["calls"] = "; ".join(_denied_call(row) for row in denials)
+        ended = (final.get("subtype"), final.get("is_error"), final.get("stop_reason")) == ("success", False, "end_turn")
+        if not (ended and _all_unread(denials, text)):
+            tools = sorted({str(row.get("tool_name") if isinstance(row, dict) else row) for row in denials})
+            return {**result, "state": "denied", "tools": tools, "why": f"permission denied: {', '.join(tools)}"}
     if final.get("subtype") == "error_max_turns":
         return {**result, "state": "max_turns", "why": "the builder hit its turn limit"}
     # `sd-review`'s rule for Claude's envelope (pack sd:9907): an error with status 429, or a marker in its text.
@@ -106,6 +112,24 @@ def judge(lines: list[str], *, session: str | None = None) -> dict:
         return {**result, "state": "failed", "why": f"the result is {final.get('subtype')}, is_error "
                                                     f"{final.get('is_error')}"}
     return {**result, "state": "pass", "why": ""}
+
+
+def _all_unread(denials: list, lines: list[str]) -> bool:
+    """True when the stream shows each denial as a Bash call `checkout_guard` could not read, matched by its id."""
+    unread = set()
+    for line in lines:
+        if GUARD_UNREAD not in line:
+            continue
+        try:
+            content = json.loads(line)["message"]["content"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        for block in content if isinstance(content, list) else []:
+            if (isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error") is True
+                    and str(block.get("content")).startswith(GUARD_UNREAD)):
+                unread.add(str(block.get("tool_use_id")))
+    return all(isinstance(row, dict) and row.get("tool_name") == "Bash" and isinstance(row.get("tool_use_id"), str)
+               and row["tool_use_id"] in unread for row in denials)
 
 
 def _trailer(line: str) -> bool:

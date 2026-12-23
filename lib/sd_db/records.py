@@ -322,7 +322,10 @@ def move_approved(connection: sqlite3.Connection, items: Iterable[int], rules: R
             if any(note["body"].startswith(marker) for note in state["notes"]):
                 refused.append(f"approval note #{approval} already moved it: sd:{item}")
             elif not state["revision"].startswith(read_at):
-                refused.append(f"sd:{item} changed since the question read it")
+                # The question's own note moved its host's revision (sd:15361): name the cause, not a change.
+                refused.append(f"sd:{item} changed since the question read it" + (
+                    f": the question sits on sd:{item}, which it lists: file it on another item, as a note on a "
+                    f"row changes its revision" if item == host else ""))
             revisions[item] = state["revision"]
         if refused:
             raise RecordRefused(f"approval note #{approval} moves nothing: {'; '.join(refused)}")

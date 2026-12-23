@@ -4,18 +4,21 @@ What this slice promises: `/settings` holds the one theme control (the rail draw
 shows and resets the width through `shell.railWidth`. `settings.js` runs under JavaScriptCore (osascript) against the
 stand-in page `test_v2_tasks` uses, with a stand-in `shell.railWidth`.
 
-The Fleet section (sd:3989): `/api/settings` lists the fleet keys from `sd config list sd --json`, and
-`POST /api/settings/fleet` runs `sd config set`. Each test puts a stub `sd` first on PATH, which keeps its one value per key
-in a temporary folder, so no test runs the real `sd` or reads this machine's config.
+The Fleet section (sd:3989): `/api/settings` lists the fleet keys as `sd config list sd` does, and
+`POST /api/settings/fleet` writes one as `sd config set` does, each through the pack's own function in the server's process
+(sd:15112). `pack_home` gives each test a home, config and workflow database of its own, and an `sd` that fails the test
+when a handler runs it.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -26,13 +29,15 @@ from sd_dashboard import (
     adversarial,
     issues,
     pack_library,
+    pack_module,
     places,
     realm_sweep,
     setting_rows,
     settings_screen,
     v2,
 )
-from sd_db import upsert_repo, writes
+from sd_db import connect, initialise, upsert_repo, writes
+from sd_db.database import local_path
 from test_v2_registry import GROUPS, Registers
 from test_v2_tasks import FETCH_JS, STAND_IN, parsed_text
 from test_v2_today import OSASCRIPT
@@ -44,36 +49,34 @@ SHELL_JS = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
 PAGE_JS = (V2 / "static" / "settings.js").read_text(encoding="utf-8") if (V2 / "static" / "settings.js").exists() else ""
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 
-#: A stand-in `sd`: `config list sd --json` prints the fleet keys and one machine key, each fleet value read from
-#: $SD_STUB/<key> (`database`), else unset (`default`); `config set` writes $SD_STUB/<key>, prints what sd prints, then
-#: does what $SD_STUB/mode says: `refuse` exits 1 before writing.
-STUB = r"""#!/bin/sh
-echo "$*" >> "$SD_STUB/calls"
-mode=$(cat "$SD_STUB/mode" 2>/dev/null)
-case "$1 $2" in
-  "config list")
-    [ "$mode" = down ] && { echo "sd: the workflow database cannot be read: hub refused" >&2; exit 1; }
-    value() { if [ -f "$SD_STUB/$1" ]; then printf '"%s", "source": "database"' "$(cat "$SD_STUB/$1")"; else printf 'null, "source": "default"'; fi; }
-    printf '{"copilot_review": {"description": "When sd-ship requests a Copilot review.", "pattern": "deep|never|always", "value": %s},\n' "$(value copilot_review)"
-    printf ' "fleet_owners": {"description": "Comma-separated GitHub logins.", "pattern": "[A-Za-z0-9](-?[A-Za-z0-9])*(,[A-Za-z0-9](-?[A-Za-z0-9])*)*", "value": %s},\n' "$(value fleet_owners)"
-    printf ' "review_tool_changes": {"description": "What a review-tool change does to a review.", "pattern": "keep|strict", "value": %s},\n' "$(value review_tool_changes)"
-    printf ' "hub_name": {"description": "The hub node name.", "pattern": "", "value": %s},\n' "$(value hub_name)"
-    printf ' "status_companions": {"description": "Repositories sd-status lists beside its own.", "pattern": "[~/].*", "value": %s},\n' "$(value status_companions)"
-    for key in notion_private_folder notion_team_folder notion_experiments notion_experiment_tasks; do
-      printf ' "%s": {"description": "A Notion id.", "pattern": "", "value": %s},\n' "$key" "$(value $key)"
-    done
-    printf ' "gate_slots": {"description": "Gates at once.", "pattern": "[0-9]+", "value": null, "source": "default"}}\n'
-    exit 0 ;;
-  "config set")
-    [ "$mode" = refuse ] && { echo "sd: '$4' does not match 'deep|never|always'" >&2; exit 1; }
-    key=${3#sd.}
-    was=$(cat "$SD_STUB/$key" 2>/dev/null || echo "(unset)")
-    printf '%s' "$4" > "$SD_STUB/$key"
-    echo "$3: $was -> $4 (workflow database)"
-    exit 0 ;;
-esac
-exit 2
-"""
+
+def pack_home(case) -> Path:
+    """A home, config and workflow database of `case`'s own, and first on PATH an `sd` no handler may run (sd:15112)."""
+    tmp = Path(case.enterContext(tempfile.TemporaryDirectory())).resolve()
+    (tmp / "bin").mkdir()
+    sd = tmp / "bin" / "sd"
+    sd.write_text(f'#!/bin/sh\necho "$*" >> "{tmp / "ran"}"\nexit 97\n', encoding="utf-8")
+    sd.chmod(0o755)
+    case.enterContext(mock.patch.dict(os.environ, {"PATH": f"{sd.parent}:{os.environ['PATH']}", "HOME": str(tmp / "home"),
+                                                   "XDG_CONFIG_HOME": str(tmp / "config")}))
+    initialise(home=tmp / "home")
+    case.addCleanup(lambda: case.assertEqual((tmp / "ran").read_text() if (tmp / "ran").exists() else "", "",
+                                             "a handler ran the sd command"))
+    return tmp
+
+
+def real_sd(*args: str) -> None:
+    done = subprocess.run([sys.executable, str(pack_library().parent / "bin" / "sd"), *args], capture_output=True, text=True)
+    if done.returncode:
+        raise AssertionError(done.stderr)
+
+
+def setting(home: Path, name: str, value: str | None = None) -> str | None:
+    """The setting row `name` in `home`'s database, written first when a value is given."""
+    with contextlib.closing(connect(home=home)) as connection:
+        if value is not None:
+            writes.set_setting(connection, name, value)
+        return writes.read_settings(connection, [name]).get(name)
 
 
 class TheSettingsHelp(unittest.TestCase):
@@ -90,28 +93,6 @@ class TheSettingsHelp(unittest.TestCase):
         self.assertIn("Health > Machine", setting_rows.LISTS["dashboard.disk_storage"])
         self.assertIn("A realm is", setting_rows.LISTS["dashboard.realms"])
         self.assertIn("Personal", setting_rows.LISTS["dashboard.realms"])
-
-
-class StubSd:
-    """Puts the stand-in `sd` first on PATH for one test, with its state folder; `mode` and `held` set and read it."""
-
-    def __init__(self, case):
-        self.dir = Path(case.enterContext(tempfile.TemporaryDirectory()))
-        (self.dir / "bin").mkdir()
-        (self.dir / "bin" / "sd").write_text(STUB, encoding="utf-8")
-        (self.dir / "bin" / "sd").chmod(0o755)
-        case.enterContext(mock.patch.dict(os.environ, {"PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}", "SD_STUB": str(self.dir)}))
-
-    def mode(self, word):
-        (self.dir / "mode").write_text(word, encoding="utf-8")
-
-    def held(self, key):
-        path = self.dir / key
-        return path.read_text(encoding="utf-8") if path.exists() else None
-
-    def calls(self):
-        path = self.dir / "calls"
-        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
 
 class TheRegistration(Registers, unittest.TestCase):
@@ -132,98 +113,87 @@ class TheUnsetHint(unittest.TestCase):
 
 
 class TheFleetRead(unittest.TestCase):
-    """sd:3989: the Fleet section reads `sd config list sd --json`; a failed read names its reason and lists nothing."""
+    """sd:3989: the Fleet section reads what `sd config list sd` does; a failed read names its reason and lists nothing."""
 
     def setUp(self):
-        self.sd = StubSd(self)
+        self.home = pack_home(self) / "home"
 
     def test_the_fleet_keys_are_the_packs(self):
         source = (pack_library().parent / "lib" / "sd_pack" / "sd_lib.py").read_text(encoding="utf-8")
-        keys = re.search(r"^FLEET_KEYS = \(([^)]*)\)", source, re.M).group(1)
+        [keys] = re.findall(r"^FLEET_KEYS = \(([^)]*)\)", source, re.M)
         self.assertEqual(settings_screen.FLEET, tuple(re.findall(r'"(\w+)"', keys)))
 
     def test_each_fleet_key_has_its_value_source_description_and_control(self):
-        (self.sd.dir / "copilot_review").write_text("never", encoding="utf-8")
+        setting(self.home, "sd.copilot_review", "never")
         doc = settings_screen.document(now="2026-10-14T12:00:00+00:00")
         self.assertEqual(doc["reason"], "")
-        self.assertEqual([(k["key"], k["value"], k["source"], k["choices"]) for k in doc["fleet"]],
-                         [("fleet_owners", None, "default", None), ("copilot_review", "never", "database", ["deep", "never", "always"]),
-                          ("review_tool_changes", None, "default", ["keep", "strict"]), ("hub_name", None, "default", None), ("status_companions", None, "default", None),
-                          ("notion_private_folder", None, "default", None), ("notion_team_folder", None, "default", None),
-                          ("notion_experiments", None, "default", None), ("notion_experiment_tasks", None, "default", None)])
-        self.assertEqual(doc["fleet"][1]["description"], "When sd-ship requests a Copilot review.")
-        self.assertEqual(self.sd.calls(), ["config list sd --json", "plugin list --json"])
-        self.assertIsNone(doc["plugins"], "the stub lists no plugins: its read is named, not empty")
-        self.assertEqual(doc["plugins_reason"], "sd plugin list exited 2")
+        choices = {"copilot_review": ["deep", "never", "always"], "review_tool_changes": ["keep", "strict"]}
+        self.assertEqual([(k["key"], k["value"], k["source"], sorted(k["choices"] or [])) for k in doc["fleet"]],
+                         [(key, "never" if key == "copilot_review" else None, "database", sorted(choices.get(key, [])))
+                          for key in settings_screen.FLEET])
+        declared = pack_module("sd_lib").CORE_CONFIG
+        self.assertEqual([k["description"] for k in doc["fleet"]], [declared[key]["description"] for key in settings_screen.FLEET])
+        self.assertEqual((doc["plugins"], doc["plugins_reason"]), ([], ""))
 
     def test_a_failed_list_is_named_and_lists_nothing(self):
-        self.sd.mode("down")
+        local_path(self.home).write_text("no database\n", encoding="utf-8")
         doc = settings_screen.document(now="2026-10-14T12:00:00+00:00")
         self.assertIsNone(doc["fleet"])
-        self.assertEqual(doc["reason"], "sd config list sd exited 1: sd: the workflow database cannot be read: hub refused")
+        self.assertIn("the workflow database did not open", doc["reason"])
 
-    def test_a_list_without_a_fleet_key_or_past_its_bound_is_named(self):
-        with mock.patch.object(settings_screen, "FLEET", ("fleet_owners", "external_reviews")):
-            self.assertIn("sd.external_reviews", settings_screen.document(now="x")["reason"])
-        with mock.patch.object(settings_screen, "SD_SECONDS", 0.001):
-            self.assertIn("ran past", settings_screen.document(now="x")["reason"])
+    def test_a_config_that_does_not_read_names_the_plugins_reason(self):
+        config = pack_module("sd_lib").machine_config_path()
+        config.parent.mkdir(parents=True)
+        config.write_text("{", encoding="utf-8")
+        doc = settings_screen.document(now="2026-10-14T12:00:00+00:00")
+        self.assertIsNone(doc["plugins"])
+        self.assertIn("is not valid JSON", doc["plugins_reason"])
 
 
 class TheFleetSet(BrowserSession):
-    """sd:3989: POST /api/settings/fleet {key, value} runs `sd config set sd.<key> <value>` and answers the value it replaced.
-    A refusal is a 400 with sd's reason; a run past the bound is an unknown outcome (504), and the next read shows the value."""
+    """sd:3989: POST /api/settings/fleet {key, value} writes as `sd config set sd.<key> <value>` does and answers the value
+    it replaced. A refusal is a 400 with the pack's reason."""
 
     def setUp(self):
         super().setUp()
-        self.sd = StubSd(self)
+        self.home = pack_home(self) / "home"
 
-    def test_a_set_runs_sd_config_set_and_answers_the_replaced_value(self):
-        (self.sd.dir / "copilot_review").write_text("deep", encoding="utf-8")
+    def test_a_set_writes_the_row_and_answers_the_replaced_value(self):
+        setting(self.home, "sd.copilot_review", "deep")
         status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "never"})
         self.assertEqual(status, 200, answer)
         self.assertEqual(answer, {"key": "copilot_review", "value": "never", "was": "deep", "database": True})
-        self.assertEqual(self.sd.calls(), ["config set sd.copilot_review never"])
-        self.assertEqual(self.sd.held("copilot_review"), "never")
+        self.assertEqual(setting(self.home, "sd.copilot_review"), "never")
 
     def test_an_unset_key_reads_back_as_none(self):
         status, _, answer = self.post("/api/settings/fleet", {"key": "fleet_owners", "value": " example-org,other "})
-        self.assertEqual((status, answer["was"], answer["value"]), (200, None, "example-org,other"))
+        self.assertEqual((status, answer.get("was"), answer.get("value")), (200, None, "example-org,other"), answer)
 
     def test_a_value_or_old_value_holding_an_arrow_reads_back_whole(self):
         """sd:12382: the reply line split at the last ' -> ', so a value holding one came back cut."""
-        (self.sd.dir / "hub_name").write_text("old -> one", encoding="utf-8")
-        status, _, answer = self.post("/api/settings/fleet", {"key": "hub_name", "value": "new -> two"})
-        self.assertEqual((status, answer.get("value"), answer.get("was")), (200, "new -> two", "old -> one"), answer)
+        setting(self.home, "sd.status_companions", "~/old -> one=~/b")
+        status, _, answer = self.post("/api/settings/fleet", {"key": "status_companions", "value": "~/new -> two=~/b"})
+        self.assertEqual((status, answer.get("value"), answer.get("was")), (200, "~/new -> two=~/b", "~/old -> one=~/b"), answer)
 
-    def test_a_refusal_is_a_400_with_sds_reason_and_nothing_written(self):
-        self.sd.mode("refuse")
+    def test_a_refusal_is_a_400_with_the_packs_reason_and_nothing_written(self):
         status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "sometimes"})
         self.assertEqual(status, 400)
-        self.assertIn("does not match 'deep|never|always'", answer["error"])
-        self.assertIsNone(self.sd.held("copilot_review"))
+        self.assertRegex(answer["error"], r"sd config set sd\.copilot_review refused: 'sometimes' does not match")
+        self.assertIsNone(setting(self.home, "sd.copilot_review"))
 
-    def test_a_run_past_the_bound_is_unknown_and_the_next_read_shows_the_value(self):
-        # sd:6809: the set finishes, then the bound is spent; no real clock races the stub's write under load.
-        ran = settings_screen._sd
-
-        def past_the_bound(*args):
-            ran(*args)
-            raise subprocess.TimeoutExpired(["sd", *args], settings_screen.SD_SECONDS)
-        with mock.patch.object(settings_screen, "_sd", past_the_bound):
+    def test_a_write_the_database_refuses_is_a_400_that_says_nothing_was_written(self):
+        with mock.patch("sd_db.writes.set_setting", side_effect=sqlite3.OperationalError("database is locked")):
             status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "always"})
-        self.assertEqual(status, 504, answer)
-        self.assertTrue(answer["unknown"])
-        self.assertIn("unknown", answer["error"])
-        status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["fleet"][1]["value"], "always")
+        self.assertEqual(status, 400, answer)
+        self.assertIn("was not written to the workflow database: OperationalError: database is locked", answer["error"])
+        self.assertIsNone(setting(self.home, "sd.copilot_review"))
 
-    def test_another_key_an_option_value_or_another_shape_is_refused_before_sd_runs(self):
+    def test_another_key_an_option_value_or_another_shape_is_refused_before_a_write(self):
         for payload in ({"key": "gate_slots", "value": "4"}, {"key": "fleet_owners", "value": "-h"},
                         {"key": "fleet_owners", "value": "  "}, {"key": "fleet_owners"}, {"key": "fleet_owners", "value": 3}):
             status, _, answer = self.post("/api/settings/fleet", payload)
             self.assertEqual(status, 400, (payload, answer))
-        self.assertEqual(self.sd.calls(), [])
+        self.assertIsNone(setting(self.home, "sd.fleet_owners"))
 
 
 #: The fixture alpha plugin's description (sd:15418); beta declares none.
@@ -231,31 +201,22 @@ ALPHA_SAYS = "Adds alpha's rows. For an operator who tries plugins."
 
 
 def fixture_plugins(case) -> Path:
-    """The real `sd` first on PATH with a temporary home and config, and two registered plugins, alpha (`aa`) and beta
-    (`bb`), each declaring two keys; alpha also a description. Answers the temporary folder."""
-    tmp = Path(case.enterContext(tempfile.TemporaryDirectory())).resolve()
-    (tmp / "bin").mkdir()
-    sd = pack_library().parent / "bin" / "sd"
-    (tmp / "bin" / "sd").write_text(f'#!/bin/sh\nexec python3 "{sd}" "$@"\n', encoding="utf-8")
-    (tmp / "bin" / "sd").chmod(0o755)
-    case.enterContext(mock.patch.dict(os.environ, {"PATH": f"{tmp / 'bin'}:{os.environ['PATH']}",
-                                                   "HOME": str(tmp / "home"), "XDG_CONFIG_HOME": str(tmp / "config")}))
-    from sd_db import initialise
-    initialise(home=tmp / "home")
+    """`pack_home` with two registered plugins, alpha (`aa`) and beta (`bb`), each declaring two keys; alpha also a
+    description. Answers its folder."""
+    tmp = pack_home(case)
     for name, prefix in (("alpha", "aa"), ("beta", "bb")):
         root = tmp / name
         root.mkdir()
         (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, **({"description": ALPHA_SAYS} if prefix == "aa" else {}), "config": {
             "folder": {"description": f"Where {name} writes.", "pattern": "[a-z]+"},
             "mode": {"description": "How it runs.", "pattern": "fast|slow"}}}), encoding="utf-8")
-        added = subprocess.run(["sd", "plugin", "add", str(root)], capture_output=True, text=True)
-        case.assertEqual(added.returncode, 0, added.stderr)
+        real_sd("plugin", "add", str(root))
     return tmp
 
 
 class ThePluginSettings(BrowserSession):
-    """sd:12087: the Plugins section lists each registered plugin's declared keys through the real `sd`, against two
-    fixture plugins in a temporary config; a set runs `sd config set <prefix>.<key>`, which checks the manifest's pattern."""
+    """sd:12087: the Plugins section lists each registered plugin's declared keys, against two fixture plugins in a
+    temporary config; a set is `sd config set <prefix>.<key>`, which checks the manifest's pattern."""
 
     def setUp(self):
         super().setUp()
@@ -290,7 +251,6 @@ class ThePluginSettings(BrowserSession):
         manifest = json.loads((root / "sd-plugin.json").read_text())
         manifest["config"]["mode"]["pattern"] = "quick|slow"
         (root / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
-        subprocess.run(["sd", "plugin", "update", str(root)], capture_output=True, text=True)
         doc = self.read()
         self.assertEqual(sorted({k["prefix"] for k in doc["plugins"] or []}), ["bb"])
         self.assertIn("aa:", doc["plugins_reason"])
@@ -422,7 +382,7 @@ class ThePluginLifecycle(BrowserSession):
         gamma = self.tmp / "gamma"
         gamma.mkdir()
         (gamma / "sd-plugin.json").write_text(json.dumps({"prefix": "gg"}), encoding="utf-8")
-        self.assertEqual(subprocess.run(["sd", "plugin", "add", str(gamma)], capture_output=True).returncode, 0)
+        real_sd("plugin", "add", str(gamma))
         (gamma / "sd-plugin.json").write_text(json.dumps({"prefix": "aa"}), encoding="utf-8")
         rows = self.read()["installed"]
         self.assertEqual([(p["prefix"], p["root"]) for p in rows if p["prefix"] == "aa"],
@@ -516,7 +476,7 @@ class TheSweepSettings(BrowserSession):
 
     def setUp(self):
         super().setUp()
-        self.sd = StubSd(self)
+        pack_home(self)
 
     def read(self):
         status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})
@@ -540,7 +500,6 @@ class TheSweepSettings(BrowserSession):
         status, _, answer = self.post("/api/settings/row", {"key": "sweep.work.mail_query", "value": "", "before": "in:inbox"})
         self.assertEqual((status, answer["value"], answer["was"]), (200, None, "in:inbox"))
         self.assertEqual(writes.read_settings(self.connection, ["sweep.work.mail_query"]), {"sweep.work.mail_query": None})
-        self.assertEqual(self.sd.calls(), [], "a sweep setting ran sd config")
 
     def test_a_row_changed_since_the_read_refuses_with_409_and_keeps_its_value(self):
         writes.set_setting(self.connection, "sweep.personal.drive_exclude", "Example Drive")
@@ -635,7 +594,7 @@ class TheDashboardSettings(BrowserSession):
 
     def setUp(self):
         super().setUp()
-        self.sd = StubSd(self)
+        pack_home(self)
 
     def read(self):
         status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})

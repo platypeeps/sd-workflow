@@ -1,17 +1,16 @@
 """Settings' Fleet section (sd:3989): the `sd.*` keys whose one value serves every machine.
 
 The pack keeps them as setting rows in the workflow database (`sd_lib.FLEET_KEYS`). This page reads them with
-`sd config list sd --json` and writes one with `sd config set sd.<key> <value>`: the pack holds each key's pattern,
-description and the row-wins rule, so none is copied here. Each row shows its value, its source (`database`, `file`
+`sd config list` and writes one with `sd config set`, each the pack's own function in this process (`pack_call`,
+sd:15112): the pack holds each key's pattern, description and the row-wins rule, so none is copied here. Each row shows its value, its source (`database`, `file`
 or `default`) and its description; a key whose pattern is a list of words gets a select.
 
-A failed list is named and lists nothing. A refused set answers sd's reason (400). A set that runs past `SD_SECONDS`
-may have committed before it was stopped, so its outcome is unknown: it answers 504 with `unknown`, and the page reads
-the value again. There is no stale-write check: two concurrent manual writes are outside the threat model, and the
-answer carries the value the set replaced, so the page can say when it differs from the one it showed.
+A failed list is named and lists nothing. A refused set answers the pack's reason (400). There is no stale-write
+check: two concurrent manual writes are outside the threat model, and the answer carries the value the set replaced,
+so the page can say when it differs from the one it showed.
 
-The Plugins section (sd:12087) is the same path for each registered plugin's declared keys: `sd plugin list --json`
-names the prefixes that declare `config`, `sd config list <prefix> --json` reads each, and a set runs
+The Plugins section (sd:12087) is the same path for each registered plugin's declared keys: the plugin list
+names the prefixes that declare `config`, `sd config list <prefix>` reads each, and a set is
 `sd config set <prefix>.<key> <value>`, whose refusal (the manifest's `pattern`) answers 400 with sd's reason.
 
 Above the keys (sd:15418), each registered plugin is a row with its manifest's `description` and the commit the
@@ -43,13 +42,13 @@ import json
 import re
 import sqlite3
 import subprocess
+import sys
 import threading
+
+from . import pack_call, pack_library
 
 __all__ = ["FLEET", "available", "document", "pending", "request", "request_list", "request_plugin", "request_plugins",
            "request_restart", "request_row", "rows"]
-
-#: An `sd config` run's ceiling: one pack start and one small read or write.
-SD_SECONDS = 5.0
 
 #: `sd plugin add|update|remove`'s ceiling: an update's git steps take up to 120 s each (`sd_main_plugin.GIT_SECONDS`).
 #: Past it sd is stopped; a cut-off update leaves its journal, which the next `sd plugin update` reads.
@@ -85,46 +84,8 @@ DEEP_NAMES = {"bound_minutes": "time limit", "agents": "most helper agents at on
 #: A pattern that is a list of words, which the page offers as a select.
 CHOICES = re.compile(r"[a-z]+(\|[a-z]+)+")
 
-#: What `sd config set` adds to `<prefix>.<key>: <was> -> <value>` when it wrote the row. The prefix is `sd` or a
-#: plugin's (sd:12087). The line is read against the name and value sent, as either value may hold ' -> ' (sd:12382).
-IN_DATABASE = " (workflow database)"
-
 #: A plugin setting's name: a registered prefix, then a key the manifest declares (`sd_main_base` FIELD_PATTERN).
 PLUGIN_KEY = re.compile(r"(?!sd\.)([a-z]{2,8})\.([A-Za-z0-9_-]+)")
-
-
-def _sd(*args: str, seconds: float | None = None) -> subprocess.CompletedProcess:
-    """One `sd` run within `seconds`, by default `SD_SECONDS`; `ValueError` when sd is not on PATH, `TimeoutExpired` past the bound.
-
-    Nothing on stdin: `sd plugin remove` reads its question's answer there, and no answer is no."""
-    try:
-        return subprocess.run(["sd", *args], capture_output=True, text=True, timeout=seconds or SD_SECONDS, check=False,
-                              stdin=subprocess.DEVNULL)
-    except FileNotFoundError:
-        raise ValueError("sd is not on the dashboard's PATH") from None
-
-
-def _said(done: subprocess.CompletedProcess) -> str:
-    return (done.stderr.strip().splitlines() or [""])[0]
-
-
-def _listed(*args: str, shape: type = dict, seconds: float | None = None):
-    """One `sd ... --json` read within `seconds`, by default `SD_SECONDS`, its JSON of `shape`, or `ValueError` naming
-    why not."""
-    what, seconds = f"sd {' '.join(args)}", seconds or SD_SECONDS
-    try:
-        done = _sd(*args, "--json", seconds=seconds)
-    except subprocess.TimeoutExpired:
-        raise ValueError(f"{what} ran past its {seconds:g} seconds") from None
-    if done.returncode:
-        raise ValueError(f"{what} exited {done.returncode}" + (f": {_said(done)}" if _said(done) else ""))
-    try:
-        listed = json.loads(done.stdout)
-    except ValueError:
-        listed = None
-    if not isinstance(listed, shape):
-        raise ValueError(f"{what} --json printed no JSON {'object' if shape is dict else 'list'}")
-    return listed
 
 
 def _row(key: str, spec: dict) -> dict:
@@ -135,12 +96,10 @@ def _row(key: str, spec: dict) -> dict:
 
 
 def _entries() -> list[dict]:
-    """`sd plugin list --json`. sd reads each plugin's folder on its own bound, up to 15 s under load, and lists one
-    still silent as unreadable, so this read waits as long as the server's start does (`plugins.LIST_SECONDS`): at
-    `SD_SECONDS` one stalled volume emptied every row and failed Restart (lead review of build/sd-4697)."""
-    from .v2 import plugins
-
-    return [e for e in _listed("plugin", "list", shape=list, seconds=plugins.LIST_SECONDS) if isinstance(e, dict)]
+    """The registered plugins as `sd plugin list --json` prints them, in this process (sd:15112). The pack reads each
+    folder on its own bound and lists one still silent as unreadable, so a stalled volume is one row and Restart
+    still answers (lead review of build/sd-4697)."""
+    return pack_call("sd_main_plugin", "described", pack_call("sd_main_plugin", "registry", pack_call("sd_lib", "machine_config")))
 
 
 def _text(value) -> str | None:
@@ -287,15 +246,10 @@ def available(connection: sqlite3.Connection, entries: list[dict]) -> list[dict]
 def _keys(prefix: str) -> tuple[list[dict], str]:
     """One plugin's declared keys, each named `<prefix>.<key>`, or why they were not read."""
     try:
-        listed = _listed("config", "list", prefix)
-        found = []
-        for key, spec in sorted(listed.items()):
-            if not isinstance(spec, dict) or spec.get("source") not in ("database", "file", "default"):
-                raise ValueError(f"sd config list {prefix} --json gives no {prefix}.{key} with its source")
-            found.append({**_row(f"{prefix}.{key}", spec), "prefix": prefix})
+        listed = pack_call("sd_main_config", "config_values", prefix)
     except ValueError as error:
         return [], f"{prefix}: {error}; fix it with `sd config set {prefix}.<key> <value>`"
-    return found, ""
+    return [{**_row(f"{prefix}.{key}", spec), "prefix": prefix} for key, spec in listed.items()], ""
 
 
 def _plugins(entries: list[dict]) -> tuple[list[dict], str]:
@@ -312,14 +266,8 @@ def _plugins(entries: list[dict]) -> tuple[list[dict], str]:
 
 
 def _fleet() -> list[dict]:
-    listed = _listed("config", "list", "sd")
-    rows = []
-    for key in FLEET:
-        spec = listed.get(key)
-        if not isinstance(spec, dict) or spec.get("source") not in ("database", "file", "default"):
-            raise ValueError(f"sd config list sd --json gives no sd.{key} with its source; the pack predates fleet settings")
-        rows.append(_row(key, spec))
-    return rows
+    listed = pack_call("sd_main_config", "config_values", "sd")
+    return [_row(key, listed[key]) for key in FLEET]
 
 
 def document(*, now: str, connection: sqlite3.Connection | None = None) -> dict:
@@ -345,7 +293,7 @@ def _unset_hint(name: str) -> str:
 
 
 def request(payload) -> object:
-    """`POST /api/settings/fleet {key, value}`: the write that runs `sd config set`, or `ValueError` (400) before sd runs."""
+    """`POST /api/settings/fleet {key, value}`: the write `sd config set` makes, or `ValueError` (400) before it."""
     key, value = payload.get("key"), payload.get("value")
     if set(payload) != {"key", "value"} or key not in FLEET or not isinstance(value, str):
         raise ValueError(f"Expected {{key, value}}, the key one of {', '.join(FLEET)}.")
@@ -357,7 +305,7 @@ def request(payload) -> object:
 
 def request_plugin(payload) -> object:
     """`POST /api/settings/plugin {key, value}`, the key `<prefix>.<key>`: `sd config set` checks that the prefix is
-    registered and the value fits the manifest's pattern, and its refusal answers 400. `ValueError` before sd runs."""
+    registered and the value fits the manifest's pattern, and its refusal answers 400, as one here does."""
     key, value = payload.get("key"), payload.get("value")
     found = PLUGIN_KEY.fullmatch(key) if isinstance(key, str) else None
     if set(payload) != {"key", "value"} or not found or not isinstance(value, str):
@@ -383,15 +331,18 @@ def request_plugins(payload) -> object:
 
 
 def _verb(verb: str, name: str):
+    """`sd plugin <verb>` as a child process with its own bound: an update's git steps can hang, which `pack_call` leaves
+    out (sd:15112). Nothing on stdin: `sd plugin remove` reads its question's answer there, and no answer is no."""
     try:
-        done = _sd("plugin", verb, name, seconds=VERB_SECONDS)
+        done = subprocess.run([sys.executable, str(pack_library().parent / "bin" / "sd"), "plugin", verb, name],
+                              capture_output=True, text=True, timeout=VERB_SECONDS, check=False, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return 504, {"error": f"sd plugin {verb} ran past its {VERB_SECONDS:g} seconds, so whether {name} changed is "
                               "unknown; read it again", "unknown": True}
     if done.returncode:
-        said = [line for line in done.stderr.splitlines() if line.startswith("sd: ")]
-        raise ValueError(f"sd plugin {verb} {name} refused: " + (said[0].removeprefix("sd: ") if said else _said(done)
-                                                                 or f"exit {done.returncode}"))
+        lines = done.stderr.strip().splitlines()
+        said = [line.removeprefix("sd: ") for line in lines if line.startswith("sd: ")] + lines
+        raise ValueError(f"sd plugin {verb} {name} refused: {said[0] if said else f'exit {done.returncode}'}")
     return {"verb": verb, "name": name, "said": done.stdout.strip().splitlines()[-20:]}
 
 
@@ -425,25 +376,13 @@ def _restart():
     return 202, {"restarting": True, "pid": os.getpid(), "changes": changes}
 
 
-def _set(prefix: str, key: str, value: str):
+def _set(prefix: str, key: str, value: str) -> dict:
     name = f"{prefix}.{key}"
     try:
-        done = _sd("config", "set", name, value)
-    except subprocess.TimeoutExpired:
-        return 504, {"error": f"sd config set ran past its {SD_SECONDS:g} seconds, so whether {name} changed is unknown; "
-                              "read it again", "unknown": True}
-    if done.returncode:
-        raise ValueError(f"sd config set {name} refused" + (f": {_said(done)}" if _said(done) else f" (exit {done.returncode})"))
-    line = done.stdout.strip()
-    head, tail = f"{name}: ", f" -> {value}"
-    database = line.endswith(tail + IN_DATABASE)
-    said = line.removesuffix(IN_DATABASE) if database else line
-    if not said.startswith(head) or not said.endswith(tail) or len(said) < len(head) + len(tail):
-        return 502, {"error": f"sd config set printed {line[:200]!r}, so what it set is unknown; read it again",
-                     "unknown": True}
-    was = said[len(head):len(said) - len(tail)]
-    shown = key if prefix == "sd" else name
-    return {"key": shown, "value": value, "was": None if was == "(unset)" else was, "database": database}
+        was, database = pack_call("sd_main_config", "replace_setting", name, value)
+    except ValueError as error:
+        raise ValueError(f"sd config set {name} refused: {error}") from None
+    return {"key": key if prefix == "sd" else name, "value": value, "was": was or None, "database": database}
 
 
 def _scalars() -> dict:

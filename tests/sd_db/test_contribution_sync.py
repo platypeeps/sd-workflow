@@ -878,17 +878,25 @@ class ContributionSync(SyncCase):
         self.assertEqual(result["completed_keys"], [])
         self.assertIn("checkpoint changed", result["errors"][0])
 
-    def test_closed_pull_pending_notices_drain_across_bounded_dispatches(self):
+    def test_pending_notices_drain_across_bounded_dispatches(self):
         self.add_comment()
         row = self.api.rows[ROOT + "/issues/7/comments?per_page=100"][0]
         self.api.rows[ROOT + "/issues/7/comments?per_page=100"] = [{**row, "id": n} for n in range(10, 17)]
-        self.api.detail["state"] = "closed"
         self.assertTrue(self.run_sync([URL]).ok)
         self.assertEqual(len(self.sent), adapter.MAX_NOTIFICATIONS)
-        self.assertEqual(len(adapter._queue(self.db)["pending"]), 1)
         self.assertTrue(self.run_sync().ok)
         self.assertEqual(len(self.sent), 7)
+
+    def test_a_closed_pull_leaves_the_queue_with_the_notices_its_close_withdrew(self):
+        """sd:14395 a closed pull raises no comment, so a comment's notice still unsent is never sent or waited on."""
+        self.add_comment()
+        row = self.api.rows[ROOT + "/issues/7/comments?per_page=100"][0]
+        self.api.rows[ROOT + "/issues/7/comments?per_page=100"] = [{**row, "id": n} for n in range(10, 17)]
+        self.assertTrue(self.run_sync([URL]).ok)
+        self.assertEqual(len(adapter._queue(self.db)["pending"]), 1)
+        self.api.detail["state"] = "closed"
         self.assertTrue(self.run_sync().ok)
+        self.assertEqual(len(self.sent), adapter.MAX_NOTIFICATIONS)
         self.assertEqual(adapter._queue(self.db)["pending"], [])
 
     def test_pending_work_receives_reserved_budget_even_when_search_fails(self):

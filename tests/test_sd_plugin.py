@@ -2288,5 +2288,32 @@ class ModuleTests(PluginFixture):
             first.join()
 
 
+    def test_two_threads_of_one_process_each_write_the_config(self):
+        """sd:15112: the dashboard's request threads share a pid, so a scratch file named by pid alone is one file."""
+        load_sd()
+        plugin = importlib.import_module("sd_main_plugin")
+        written, real = threading.Barrier(2, timeout=10), pathlib.Path.write_text
+        path, failed = self.config_home / "config.json", []
+
+        def held(target, *args, **kwargs):
+            real(target, *args, **kwargs)
+            written.wait()  # both scratch files are down before either is moved into place
+
+        def write(value):
+            try:
+                plugin.write_config({"value": value}, path)
+            except OSError as error:
+                failed.append(error)
+
+        with mock.patch.object(pathlib.Path, "write_text", held):
+            threads = [threading.Thread(target=write, args=(n,)) for n in (1, 2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(failed, [])
+        self.assertIn(json.loads(path.read_text(encoding="utf-8"))["value"], (1, 2))
+
+
 if __name__ == "__main__":
     unittest.main()
