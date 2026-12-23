@@ -10847,6 +10847,24 @@ class Tick(Case):
                 self.assertTrue(any(f"waits on sd:{self.items[1]}" in note for note in self.notes(self.items[2])),
                                 self.notes(self.items[2]))
 
+    def test_a_press_carries_nothing_across_repositories(self):
+        """Lane review of build/sd-4686: once the entry was cancelled, an item it carried moved to another repository.
+        The old bundle still named it, so the press queued a build no one asked for: of a moved member 3 in its new
+        repository, or of 3 in the old one beside a moved pressed item 2. Each press builds only the item it names."""
+        for moved, finding in itertools.product((1, 2), ("merge origin/main", "")):
+            with self.subTest(moved=moved, finding=finding):
+                self.cancelled_entry_bundle(True)
+                other = str(self.repo) + "-moved"
+                upsert_repo(self.db, other, remote="https://github.com/fixture/moved.git", managed=1)
+                with self.db:
+                    self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (other, self.items[moved]))
+                if not finding:
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds()[1:], [1, 0])
+                self.assertEqual(self.statuses()[1:], ["ready", "in_progress"])
+                self.assertFalse(any(note.startswith(build.FINDING) for note in self.notes(self.items[2])))
+
     def test_a_carried_member_builds_with_the_design_it_waits_on_when_that_rides_the_press(self):
         """Review of build/sd-4686: the bundle carried written design 1 and code 3, which waits on it. A press
         takes code with the design that rides it (`_pressed_rides`), but the carry check read 3 alone, so it left
