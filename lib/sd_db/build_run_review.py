@@ -1222,11 +1222,12 @@ class ReviewSteps:
         self.once(f"{SCHEMA_MERGE}{head}", lambda: self.note(self.lead, f"Build run {self.ident}: {reason}; merging {base} and "
                                                      f"checking again, once"))
         git = [*self.tools.git, "-C", str(self.work)]
-        fetched = self.child([*git, "fetch", "-q", "--no-tags", "origin",
-                              f"+refs/heads/{base.removeprefix('origin/')}:refs/remotes/{base}"],
-                             cwd=self.work, name="worktree") == 0
-        if not fetched or self.child([*git, "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit",
-                                      "--no-overwrite-ignore", base], cwd=self.work, name="worktree") != 0:
+        if self.child([*git, "fetch", "-q", "--no-tags", "origin",
+                       f"+refs/heads/{base.removeprefix('origin/')}:refs/remotes/{base}"],
+                      cwd=self.work, name="worktree") != 0:  # no merge ran, so none to abort (sd:15540)
+            return self.finish("blocked", f"{reason}; fetching {base} failed, see {self.out('worktree.err')}")
+        if self.child([*git, "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit",
+                       "--no-overwrite-ignore", base], cwd=self.work, name="worktree") != 0:
             self.child([*git, "merge", "--abort"], cwd=self.work, name="worktree")
             return self.finish("blocked", f"{reason}; merging {base} did not complete, see {self.out('worktree')}")
         if self.head() == head:
