@@ -761,7 +761,7 @@ def missing_rows(connection: sqlite3.Connection, here: str) -> list[dict]:
         open_ = [row["id"] for row in items if row["status"] not in CLOSED]
         prune = (["sd", "db", "repo", "remove", key] + (["--with-items"] if items else [])
                  + ["--who", PRUNE_WHO, "--reason", PRUNE_REASON])
-        row = {"id": f"missing:{key}", "state": "queued" if open_ else "caution", "type": "missing checkout",
+        row = {"id": f"missing:{key}", "state": "caution", "type": "missing checkout",
                "repo_path": key, "what": f"{repos.short(key)}: no checkout on any host",
                "detail": f"read on {', '.join(hosts)}",
                "kind": "Missing checkouts", "facts": {"Repo": key, "Hosts": ", ".join(hosts),
