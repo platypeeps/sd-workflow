@@ -928,13 +928,13 @@ def at_merge(last: dict[str, Any]) -> dict[str, Any]:
 
     A retry of it merges that head and runs no prepare, whose amend would
     void an approval the head already has. An entry that stopped before the
-    merge, or that kept no full head, is `last` as it is.
+    merge, or that kept no full head, is `last` as it is. The dashboard shows
+    the head `merge_head` answers (sd:15387).
     """
-    head = last.get("head")
-    if last.get("step") != "merge" or last.get("status") not in ("failed", "cancelled") \
-            or not isinstance(head, str) or not COMMIT_NAME.fullmatch(head):
-        return last
-    return {**last, "expected_head": head, "resume": "merge"}
+    require_sd_db()
+    from sd_db.lane_rows import merge_head  # noqa: PLC0415
+    head = merge_head(last)
+    return {**last, "expected_head": head, "resume": "merge"} if head else last
 
 
 def resumes(last: dict[str, Any], head: str) -> dict[str, str]:

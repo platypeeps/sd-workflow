@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import ANY, Mock, patch
 
 from sd_dashboard import runtime, server
+from sd_dashboard.v2 import plugins
 from sd_db.testing import patience
 
 
@@ -42,8 +43,10 @@ class ServerStartup(unittest.TestCase):
     def test_changed_build_exits_non_zero_for_launchd_to_restart(self):
         listening = Mock(server_address=("127.0.0.1", 8767), restart_probe=None)
         listening.serve_forever.side_effect = server.CodeChanged("build changed")
-        with patch.object(runtime, "installed_library"), patch.object(server, "build", return_value=listening):
+        with patch.object(runtime, "installed_library"), patch.object(server, "build", return_value=listening), \
+                patch.object(plugins, "PROBE", None):
             self.assertEqual(server.main([]), 1)
+            self.assertIsNone(plugins.PROBE)  # nor a Settings restart (sd:15418)
         listening.server_close.assert_called_once()
         # No --config is no LaunchAgent, so nothing would start a replacement: no probe, no restart.
         self.assertIsNone(listening.restart_probe)
@@ -68,8 +71,10 @@ class ServerStartup(unittest.TestCase):
             listening = Mock(server_address=("127.0.0.1", 8787))
             argv = ["--config", str(config), "--port", "8787"]
             with patch.object(runtime, "installed_library"), patch.object(server, "build", return_value=listening), \
-                    patch.object(runtime, "HERE", root):
+                    patch.object(runtime, "HERE", root), patch.object(plugins, "PROBE", None):
                 server.main(argv)
+                # The Settings restart runs this same check before it exits (sd:15418).
+                self.assertEqual(plugins.PROBE, listening.probe_reason)
             def probe():
                 return subprocess.run(listening.restart_probe, capture_output=True, text=True, timeout=60,
                                       stdin=subprocess.DEVNULL, check=False)
