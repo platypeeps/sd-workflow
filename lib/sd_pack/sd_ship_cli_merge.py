@@ -304,7 +304,9 @@ class MergeSteps(ShipState):
                 timeout=self.args.wait_seconds)
         except Refusal as refusal:
             ran_out = isinstance(refusal.__context__, subprocess.TimeoutExpired)
-            if not ran_out and transient_github({"error": str(refusal), "workflow": refusal.workflow}):
+            # A tab is a row of gh's check table, so GitHub answered: a check named `timeout` is no fault of its own.
+            if not ran_out and "\t" not in str(refusal) \
+                    and transient_github({"error": str(refusal), "workflow": refusal.workflow}):
                 raise  # GitHub gave no answer on the checks
             if self.state.get("watch_refused") == head:
                 print(f"sd-ship: the watch of #{number} did not pass again at {head[:12]}; readiness decides: {refusal}",

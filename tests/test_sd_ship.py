@@ -8807,8 +8807,9 @@ roles:
         still ran. A watch that failed or ran out refuses once at a head: at the next, readiness judges the checks."""
         real = ship.run
         ran_out, fault, red = ["sleep", "5"], ["sh", "-c", "echo HTTP 502 >&2; exit 1"], ["false"]
+        named = ["sh", "-c", r"printf 'integration-timeout\tfail\t5m\n'; exit 1"]  # a red check, not a GitHub fault
         for first, second, readiness in ((ran_out, ["true"], True), (ran_out, ran_out, True), (fault, red, False),
-                                         (red, ran_out, True), (red, red, True)):
+                                         (red, ran_out, True), (red, red, True), (named, named, True)):
             self.doCleanups()
             self.setUp()
             self.prepare()
