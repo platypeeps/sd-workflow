@@ -817,7 +817,8 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     """sd:12740. Each blocking row a rebutted row of the last accepted proposal answers (`same_finding`)
     on a file that holds the same blob at both heads, rebutted again, by `index`. That proposal
     must answer an earlier pass of this history (`last_rebuttals`), and the branch's diff and what main
-    brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries."""
+    brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries.
+    A filing answers only while its item is open past this merge, as in `file_rows` (sd:15146)."""
     last = last_rebuttals(operation)
     if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
         return {}
@@ -825,7 +826,16 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     if not context_unchanged(operation, old, head, rebutted):
         return {}
     found = ((row, carried_row(operation.root, old, bindings["head"], row, rebutted)) for row in rows)
-    return {row["index"]: carried for row, carried in found if carried is not None}
+    return {row["index"]: carried for row, carried in found if carried is not None and filing_open(operation, carried["reason"])}
+
+
+def filing_open(operation: Any, reason: str) -> bool:
+    """Whether `reason` names no filing (`FILED`), or one on an item neither done nor closed by this merge."""
+    filed = FILED.search(reason)
+    if filed is None:
+        return True
+    found = operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (int(filed[1]),)).fetchone()
+    return found is not None and int(filed[1]) not in {getattr(operation.identity, "item", None), *operation.co_delivered()}
 
 
 #: How a filed blocker's reason names its item; a carried one keeps it behind `carried_reason`'s mark.

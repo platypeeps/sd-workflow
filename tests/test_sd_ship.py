@@ -10318,6 +10318,15 @@ roles:
         self.assertIn("the rebuttals carry forward", said.getvalue())
         self.assertEqual(len(self.follow_ups()), 1, "a carried filing was filed again")
 
+    def test_a_filing_whose_follow_up_closed_is_filed_anew(self):
+        """Lane review of sd:15146: the carry read the ruling alone, so a repeat went on a done item and was lost."""
+        self.repeat_of_an_uncleared_filing("recorded")
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.follow_ups()[0]["id"],))
+        self.connection.commit()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual([row["status"] for row in self.follow_ups()], ["done", "planning"])
+
     def test_a_filing_carries_only_to_a_trigger_that_may_be_filed(self):
         """Lane review of build/sd-4621. A rebuttal that is no filing carries whatever the trigger, as before,
         and so does a ruling that filed this very trigger; a filing marked as carried is one still."""
