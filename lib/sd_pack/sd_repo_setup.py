@@ -162,10 +162,10 @@ def hide_local_file(repo: pathlib.Path, dry_run: bool) -> None:
     if dry_run or held is None or sd_lib.git_output(["check-ignore", sd_lib.LOCAL_FILE_NAME], repo):
         return
     path = held[0] / "info" / "exclude"  # the common directory's, which every worktree reads
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = path.read_bytes() if path.exists() else b""  # the reader's file, in any encoding
     path.parent.mkdir(exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(("\n" if text and not text.endswith("\n") else "") + f"/{sd_lib.LOCAL_FILE_NAME}\n")
+    with path.open("ab") as handle:
+        handle.write((b"\n" if text and not text.endswith(b"\n") else b"") + f"/{sd_lib.LOCAL_FILE_NAME}\n".encode())
 
 
 # --- what review lacks -----------------------------------------------------------

@@ -320,10 +320,10 @@ class RepoSetup(unittest.TestCase):
         """sd:15153: `--repo` alone sets no global exclude, so the first review held the pack's own file."""
         exclude = self.repo / ".git/info/exclude"
         exclude.parent.mkdir(exist_ok=True)
-        exclude.write_text("*.log")  # no newline at its end, and the reader's own rule stays
+        exclude.write_bytes(b"caf\xe9.log")  # not UTF-8, no newline at its end, and the reader's own rule stays
         for _ in range(2):
             self.run_setup()
-        self.assertEqual(exclude.read_text(), "*.log\n/CLAUDE.local.md\n")
+        self.assertEqual(exclude.read_bytes(), b"caf\xe9.log\n/CLAUDE.local.md\n")
 
     def test_the_list_names_every_missing_item_at_once(self) -> None:
         code, output = self.run_setup()
