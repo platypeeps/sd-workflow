@@ -158,7 +158,7 @@ window.TODAY_PINNED = [];
     if (r.kind === 'mail') return html`${head}<h2><a href="${r.url}">${r.subject || '(no subject)'}</a></h2>
       <dl><dt>From</dt><dd>${r.who || 'not recorded'}</dd><dt>Repo</dt><dd>${r.repo}</dd><dt>Sent</dt><dd>${r.at}</dd></dl>${act}`;
     if (r.kind === 'lane') return html`${head}<h2><a href="${shell.itemHref(r.item)}">sd:${r.item} ${r.title}</a></h2>
-      <dl><dt>Repo</dt><dd>${r.repo}</dd><dt>Why</dt><dd>${r.detail}</dd><dt>Head</dt><dd>${(r.expected_head || '').slice(0, 12) || 'not recorded'}</dd>
+      <dl><dt>Repo</dt><dd>${r.repo}</dd><dt>Why</dt><dd>${r.detail}</dd><dt>Head</dt><dd>${r.head || 'not recorded'}</dd>
         <dt>Ended</dt><dd>${r.at || 'not recorded'}</dd><dt>Merge</dt><dd>${r.runner_merge}</dd></dl>
       <p><a href="#view=queue">Open the lane in Queue</a></p>${act}`;
     // pack sd:7663: a flaky head, Metrics' Flaky tests row until then. Flakiness is per head: no store names the test.
@@ -298,7 +298,7 @@ window.TODAY_PINNED = [];
              failed: r.kind === 'job' && !!r.retry, retry: r.retry, job: job && job[1], service: r.service,
              exit: r.exit, revision: r.revision, capability: r.capability, repo: pr ? pr[1] : r.repo, number: pr && +pr[2], seen: r.seen,
              item: r.item, itemKind: r.item_kind, state: r.state, url: r.url, fieldsRead: r.fields_read, until: r.until, login: r.login, claim: r.claim,
-             repoPath: r.repo_path, repoKey: r.repo_key, laneRevision: r.lane_revision, head: r.expected_head, runnerMerge: r.runner_merge, unchanged: r.unchanged, failure: r.failure, held: r.held, tripped: r.tripped,
+             repoPath: r.repo_path, repoKey: r.repo_key, laneRevision: r.lane_revision, head: r.expected_head, shown: r.head, runnerMerge: r.runner_merge, unchanged: r.unchanged, failure: r.failure, held: r.held, tripped: r.tripped,
              members: r.members && r.members.map(m => ({ id: m.id, seen: m.seen, until: m.until, item: m.item })), group: r.id,
              band: r.band, detail: r.detail, source: r.source };
   }
@@ -1069,7 +1069,7 @@ window.TODAY_PINNED = [];
   function grant(l, item, head) {
     const r = l.rows.find(x => x.state === 'blocked' && x.item === item);
     return shell.confirm({ title: `Approve sd:${item}${r && r.title ? ` · ${r.title}` : ''} in ${l.repo}?`,
-      body: `The entry is queued again at head ${head.slice(0, 12)}, and the runner may merge it to the default branch. A merge is not taken back.`,
+      body: `The entry is queued again at head ${r ? r.head : head.slice(0, 12)}, and the runner may merge it to the default branch. A merge is not taken back.`,
       cli: `sd-ship -C ${shell.shq(l.path)} lane retry ${item} --expected-head ${head} --manual`, ok: 'Approve merge', keep: 'Leave it blocked' });
   }
   function sure(l, item) {
@@ -1577,7 +1577,7 @@ window.TODAY_PINNED = [];
         when: o => o.tripped ? 'the lane circuit breaker holds it: Release runs it once' : !o.head ? 'the entry recorded no head; retry it from Queue' : true, run: o => lane('retry')(o).then(() => `Queued again · sd:${o.item}`) },
       // Approve grants the merge, which nothing takes back, so it asks first as Queue's does; Retry runs at once there too.
       { id: 'today.lane.approve', on: 'lane entry', label: 'Approve', does: 'Asks first, then queues the entry again and lets the runner merge it.', key: 'p', risk: 'safe', askFirst: true,
-        consequence: o => `The entry is queued again at head ${String(o.head).slice(0, 12)}, and the runner may merge it to the default branch. A merge is not taken back.`,
+        consequence: o => `The entry is queued again at head ${o.shown}, and the runner may merge it to the default branch. A merge is not taken back.`,
         cli: o => `sd-ship -C ${o.repoPath} lane retry ${o.item} --expected-head ${o.head} --manual`, sends: () => 'POST /api/queue/move {action: approve}',
         when: o => o.tripped ? 'the lane circuit breaker holds it: Release runs it once' : o.runnerMerge !== 'manual' ? 'this repo merges automatically, so it needs no approval' : true, run: o => lane('approve')(o).then(() => `Approved · sd:${o.item}`) },
       // sd:14254: a tripped entry (pack sd:13602) waits on a split of its item or Queue's Release, which runs it once.

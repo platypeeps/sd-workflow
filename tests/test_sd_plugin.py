@@ -1101,6 +1101,45 @@ class ListTests(PluginFixture):
                 self.assertEqual(self.run_sd(*args).returncode, 2)
 
 
+class DescriptionTests(PluginFixture):
+    """sd:15418 ruling #151293: a manifest's top-level `description` tells the operator what the plugin adds.
+
+    `sd plugin list` and its JSON carry it; a manifest without one still registers and lists, as `No description`."""
+
+    TEXT = "Adds a page of example rows. For an operator who tries plugins."
+
+    def test_a_description_reaches_the_json_and_the_text_listing(self) -> None:
+        self.assertEqual(self.run_sd("plugin", "add", str(self.plugin(description=self.TEXT))).returncode, 0)
+        entry = json.loads(self.run_sd("plugin", "list", "--json").stdout)[0]
+        self.assertEqual(entry["description"], self.TEXT)
+        self.assertNotIn("manifestError", entry)
+        self.assertIn(f"    {self.TEXT}", self.run_sd("plugin", "list").stdout.splitlines())
+
+    def test_a_manifest_without_one_still_loads_and_lists_no_description(self) -> None:
+        added = self.run_sd("plugin", "add", str(self.plugin()))
+        self.assertEqual(added.returncode, 0, added.stderr)
+        entry = json.loads(self.run_sd("plugin", "list", "--json").stdout)[0]
+        self.assertIsNone(entry["description"])
+        self.assertNotIn("manifestError", entry)
+        self.assertIn("    No description", self.run_sd("plugin", "list").stdout.splitlines())
+
+    def test_a_description_that_is_not_one_plain_line_refuses(self) -> None:
+        for value, why in (("", "is empty"), ("  ", "is empty"), ("x" * 301, "longer than 300"),
+                           ("One line.\nAnother.", "one line"), (["a"], "not a string")):
+            with self.subTest(value=value):
+                added = self.run_sd("plugin", "add", str(self.plugin(description=value)))
+                self.assertEqual(added.returncode, 1, added.stdout)
+                self.assertIn(why, added.stderr)
+
+    def test_a_description_edited_bad_since_add_is_a_manifest_error_not_a_lost_plugin(self) -> None:
+        root = self.plugin(description=self.TEXT)
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        self.plugin(description=7)
+        entry = json.loads(self.run_sd("plugin", "list", "--json").stdout)[0]
+        self.assertEqual(entry["prefix"], "pp")
+        self.assertIn("not a string", entry["manifestError"])
+
+
 class StalledRootTests(PluginFixture):
     """sd:2540. One plugin root that never answers must not block a lookup it does not own.
 
@@ -2274,6 +2313,54 @@ class ModuleTests(PluginFixture):
                 thread.join()
         self.assertEqual(failed, [])
         self.assertIn(json.loads(path.read_text(encoding="utf-8"))["value"], (1, 2))
+
+    def test_two_commands_that_write_the_config_at_once_keep_both_changes(self):
+        """sd:15418: each command read the config, then replaced the file from that copy, so of two Installs at once
+        the later write dropped the plugin the earlier one had registered, and both said registered."""
+        load_sd()
+        plugin, config = (importlib.import_module(name) for name in ("sd_main_plugin", "sd_main_config"))
+        declared = {"config": {"city": {"description": "Where."}, "zone": {"description": "When."}}}
+        roots = {name: str(self.plugin(name, prefix=name, **declared)) for name in ("aa", "bb", "cc")}
+        first = (plugin.add, {"path": roots["aa"]})
+        cases = {
+            "add": (plugin.add, {"path": roots["bb"]}, lambda held: roots["bb"] in held["plugins"]),
+            "remove": (plugin.plugin_remove, {"name": roots["cc"]}, lambda held: roots["cc"] not in held["plugins"]),
+            "config set": (config.config_set, {"key": "cc.zone", "value": "UTC"},
+                           lambda held: held["config"]["cc"]["zone"] == "UTC"),
+            "config unset": (config.config_unset, {"key": "cc.city", "shared": False, "local": True},
+                             lambda held: "city" not in held.get("config", {}).get("cc", {})),
+        }
+        real = plugin.write_config
+        for name, (verb, args, landed) in cases.items():
+            self.write_config({"plugins": [roots["cc"]], "plugin_prefixes": {roots["cc"]: "cc"},
+                               "config": {"cc": {"city": "Oslo"}}})
+            both, failed = threading.Barrier(2), []
+
+            def held_write(body, path, both=both):
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    both.wait(1)  # passes only when the other command also read its copy already
+                real(body, path)
+
+            def run(call, given, failed=failed):
+                try:
+                    call(argparse.Namespace(**given))
+                except Exception as error:  # noqa: BLE001 - the main thread asserts there is none
+                    failed.append(error)
+
+            environ = {"HOME": str(self.tmp / "home"), "XDG_CONFIG_HOME": str(self.config_home)}
+            with self.subTest(name), mock.patch.dict(os.environ, environ), \
+                    mock.patch.object(plugin, "write_config", held_write), \
+                    mock.patch.object(config, "write_config", held_write), \
+                    mock.patch.object(plugin, "asked", return_value=False), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                threads = [threading.Thread(target=run, args=one) for one in (first, (verb, args))]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+                self.assertEqual(failed, [])
+                self.assertIn(roots["aa"], self.config()["plugins"])
+                self.assertTrue(landed(self.config()), self.config())
 
 
 if __name__ == "__main__":
