@@ -269,6 +269,26 @@ def _table(work: Path):
     raise ValueError(f"No ledger in {work.name} has a table with a Grade column ({', '.join(REGISTRIES)}).")
 
 
+def _table_rows(text: str):
+    """The cells of each row under a table's header: no fenced line, and no prose with a pipe (sd:15370). A table may
+    leave out its outer pipes (sd:2414); a blank line, a heading or a fence ends it."""
+    fence, table = "", False
+    lines = [line.strip() for line in text.splitlines()]
+    for line, below in zip(lines, [*lines[1:], ""], strict=True):
+        mark = re.match(r"`{3,}(?!.*`)|~{3,}", line)
+        if fence:
+            if mark and mark.group() == line and line.startswith(fence):
+                fence = ""
+        elif mark:
+            fence, table = mark.group(), False
+        elif not line or re.match(r"#{1,6}\s", line):
+            table = False
+        elif "|" in line and table:
+            yield _row(line)
+        elif "|" in line:
+            table = "-" in below and bool(re.fullmatch(r"[\s:|-]+", below)) and (line.startswith("|") or "|" in below)
+
+
 def _cells(heads: list[str], *, sid: str, title: str, link: str, day: str) -> str:
     """One row in the table's own columns (sd:5112): ID, Grade, Source, Link and notes are found by their headings."""
     out = ["—"] * len(heads)
@@ -343,8 +363,8 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
         # Every ledger of the checkout, not just the one the rows go in: the claim map reads an S-ID checkout-wide.
         texts = {name: (work / name).read_text(encoding="utf-8") for name in REGISTRIES
                  if (work / name).is_file()}
-        held = {source_key(url): name for name, text in texts.items() for line in text.splitlines()
-                if "|" in line and (url := _url(_row(line)[1:]))}
+        held = {source_key(url): name for name, text in texts.items() for row in _table_rows(text)
+                if (url := _url(row[1:]))}
         files_dir = work / "10-sources" / "files"
         # ponytail: hashes every stored file on each add, and S-IDs count from origin/main, so two adds queued at once can
         # take one S-ID; keep a hash index beside the files, or allocate from the lane's queue, if either starts to bite.

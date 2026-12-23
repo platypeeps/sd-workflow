@@ -299,6 +299,20 @@ class SourceIntake(BrowserSession):
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM item WHERE external_id LIKE 'source-intake:%'")
                          .fetchone()[0], 0)
 
+    def test_a_url_a_ledger_names_outside_its_tables_is_not_held(self):
+        """sd:15370: any line with a pipe and a URL read as a row, so a URL only prose or a fence names was refused."""
+        self.publish("Provenance: ours | [prose](https://example.test/prose)\n\n" + LEDGER +
+                     "\nAlso | see [stray](https://example.test/stray)\n\n~~~~md\n~~~\n| Grade | Source |\n"
+                     "| --- | --- |\n| A | [Fenced](https://example.test/fenced) |\n~~~~\n\n"
+                     "Grade | Source\n--- | ---\nA | [Bare](https://example.test/bare)\n")
+        status, _, answer = self.intake(urls=["https://example.test/old", "https://example.test/bare"])
+        self.assertEqual(status, 400, answer)
+        for held in ("old", "bare"):
+            self.assertIn(f"https://example.test/{held} (already in 10-sources/registry.md)", answer["error"])
+        status, _, answer = self.intake(urls=[f"https://example.test/{name}" for name in ("prose", "stray", "fenced")])
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(len(answer["added"]), 3)
+
     def test_sources_in_one_batch_that_repeat_each_other_are_refused_before_any_write(self):
         # Round 1 class: each source was checked against the checkout, not against the others in its batch.
         bulk = self.bulk_root()
