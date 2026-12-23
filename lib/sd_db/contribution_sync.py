@@ -18,7 +18,7 @@ MAX_NOTIFICATIONS = 5
 
 #: The requests one complete, unpaginated observation can make, so the loop
 #: stops before an attempt that cannot finish. A pull reads itself, its
-#: reviews, comments, inline comments, timeline, check runs and statuses,
+#: reviews, comments, inline comments, timeline, check runs, statuses and merge gate (sd:15449),
 #: then itself again, plus its head's workflow runs when its check names
 #: repeat (sd:1776), or a merged one's merge commit (sd:8455); an issue reads itself, its comments and its timeline,
 #: then itself again. A merge dependency reads its pull, a release one adds the release,
@@ -29,7 +29,7 @@ MAX_NOTIFICATIONS = 5
 #: this table does not name rather than reserving nothing for it.
 #: Pagination costs more; an attempt the table underestimates fails on the
 #: budget, is held on its own key, and rotates to the next run.
-PULL_REQUESTS = 9
+PULL_REQUESTS = 10
 ISSUE_REQUESTS = 4
 DEPENDENCY_REQUESTS = {"item": 0, "merge": 1, "release": 7, "issue": 2}
 #: Open pulls no run has read, taken first each run (pack sd:7844). Capped so
@@ -421,7 +421,8 @@ def refresh(connection, planned, issues, *, client, observed_at, search_complete
                     complete = observation["complete"] and saved["revision"] != snapshots[key]["revision"]
                     reason = observation.get("reason", "")
                     if complete and observation["state"] in {"closed", "merged"} and not any(
-                            notice["status"] == "pending" for notice in saved["notifications"].values()):
+                            (saved["notifications"].get(event["id"]) or {}).get("status") == "pending"
+                            for event in saved["attention"]):  # a notice whose event left is never claimed
                         terminal.add(key)
                 else:
                     observations = [github.dependency(client, dependency) for dependency in entry["depends_on"]

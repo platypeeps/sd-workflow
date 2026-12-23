@@ -3747,6 +3747,124 @@ class Supervise(Case):
         self.assertEqual((ended["outcome"], len(self.calls("claude"))), (None, 2), ended)
         self.assertIn("no gate slot", ended["why"])
 
+    TOO_NEW = "SchemaTooNew: the store is at schema 65, this library at 63"
+
+    def refusing_gate(self, stderr: str, *, main_moves=False, conflicts=False):
+        """A managed gate whose `sd-check` ran no check: exit 2, no report, its reason on stderr (sd:15203).
+        With `main_moves`, a later check runs and passes."""
+        said = json.dumps({"exit_code": 2, "status": "failure", "summary": "sd-check error (exit 2)",
+                           "report": None, "stderr": stderr})
+        tools = self.root / "tools"
+        # `main_moves`: the first check moves origin's main on, as a migration landing under the run does.
+        origin, moved = str(self.root / "origin.git"), str(tools / "moved")
+        move = (f"import os, subprocess\nif os.path.exists({moved!r}):\n    sys.exit(0)\n"
+                f"if True:\n    open({moved!r}, 'w').close()\n"
+                f"    git = ['git', '--git-dir', {origin!r}]\n"
+                "    tree = subprocess.run([*git, 'rev-parse', 'main^{tree}'], capture_output=True, text=True).stdout\n"
+                f"    if {conflicts!r}:\n"  # main then holds another work.txt than the builder's
+                "        blob = subprocess.run([*git, 'hash-object', '-w', '--stdin'], input='theirs\\n',"
+                " capture_output=True, text=True).stdout.strip()\n"
+                "        tree = subprocess.run([*git, 'mktree'], input=f'100644 blob {blob}\\twork.txt\\n',"
+                " capture_output=True, text=True).stdout\n"
+                "    new = subprocess.run([*git, '-c', 'user.name=operator', '-c', 'user.email=operator@example.test',"
+                " 'commit-tree', tree.strip(), '-p', 'main', '-m', 'chore: main moves on'], capture_output=True,"
+                " text=True).stdout\n"
+                "    subprocess.run([*git, 'update-ref', 'refs/heads/main', new.strip()], check=True)\n")
+        (tools / "check.py").write_text(f"import sys\n{move if main_moves else ''}print({said!r})\nsys.exit(1)\n",
+                                        encoding="utf-8")
+        (tools / "gate.py").write_text(FAKE, encoding="utf-8")
+        self.tools = dataclasses.replace(self.tools, gate=[sys.executable, str(tools / "gate.py")],
+                                         check=[sys.executable, str(tools / "check.py")])
+
+    def gate_check_refuses(self, stderr: str, *, marked=False, sd_review=("blocking", "offdelta", "clean"), **moves):
+        self.refusing_gate(stderr, **moves)
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1", "fix"], sd_review=list(sd_review))
+        supervisor = self.supervisor(checks=lambda work: [])
+        if marked:  # as a replay restores it
+            supervisor.marks.add("schema-merge:" + "a" * 40)
+        return supervisor.run()
+
+    def asked(self):
+        return self.db.execute("SELECT COUNT(*) FROM note WHERE kind = 'question'").fetchone()[0]
+
+    def test_a_check_that_could_not_run_ends_the_run_with_its_refusal(self):
+        """sd:15203: `sd-check` answered exit 2 with no report, and the run took it for a review blocker: a
+        round, then the round-cap question. A check that did not run is no code blocker."""
+        ended = self.gate_check_refuses("sd-check: the configuration did not read")
+        self.assertEqual((ended.get("outcome"), len(self.calls("claude"))), ("blocked", 2), ended)
+        self.assertIn("the configuration did not read", self.latest()["detail"])
+        self.assertEqual((self.latest()["review_round"], self.asked()), (1, 0))
+
+    def test_schema_too_new_with_the_base_merged_already_ends_on_the_refusal(self):
+        ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63")
+        self.assertEqual((ended.get("outcome"), len(self.calls("claude"))), ("blocked", 2), ended)
+        self.assertIn("SchemaTooNew", self.latest()["detail"])
+        self.assertIn("merged already", self.latest()["detail"])
+        self.assertEqual((self.latest()["review_round"], self.asked(), len(self.calls("gate"))), (1, 0, 1))
+
+    def test_schema_too_new_whose_merge_conflicts_ends_blocked_with_the_branch_as_it_was(self):
+        ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63",
+                                        main_moves=True, conflicts=True)
+        self.assertEqual((ended.get("outcome"), self.asked()), ("blocked", 0), ended)
+        self.assertIn("SchemaTooNew", self.latest()["detail"])
+        self.assertIn("did not complete", self.latest()["detail"])
+        work = self.supervisor().work
+        self.assertEqual(support.git(work, "status", "--porcelain"), "")
+        self.assertEqual(support.git(work, "rev-list", "--merges", "--count", "HEAD"), "0")
+
+    def test_a_replay_past_the_schema_merge_mark_merges_no_second_time(self):
+        ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63",
+                                        main_moves=True, marked=True)
+        self.assertEqual((ended.get("outcome"), self.asked()), ("blocked", 0), ended)
+        self.assertIn("SchemaTooNew", self.latest()["detail"])
+        self.assertEqual(support.git(self.supervisor().work, "rev-list", "--merges", "--count", "HEAD"), "0")
+
+    def test_schema_too_new_merges_the_base_once_and_reviews_the_merged_head(self):
+        ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63",
+                                        main_moves=True)
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        work = self.supervisor().work
+        support.git(work, "merge-base", "--is-ancestor", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual((len(self.calls("claude")), len(self.calls("sd-review")), self.asked()), (2, 3, 0))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM note WHERE body LIKE '%checking again, once'"
+                                         ).fetchone()[0], 1)
+
+    def verified_since(self):
+        """The head each review verified the delta from, None for one that read the whole branch."""
+        return [call["argv"][call["argv"].index("--base") + 1] if "--verify-report" in call["argv"] else None
+                for call in self.calls("sd-review")]
+
+    def test_a_schema_merge_files_the_findings_the_review_deferred(self):
+        """Review of build/sd-4673: the merge returned before the filing, and a clean review of the merged head
+        then delivered the build with the deferred defect recorded nowhere."""
+        ended = self.gate_check_refuses(self.TOO_NEW, main_moves=True)
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(follow_ups(self.db)), 1)
+
+    def test_the_review_a_schema_merge_set_aside_is_no_prior_round(self):
+        """Review of build/sd-4673: the raw report of the aborted head read as the last round's, so a finding it
+        deferred was named by the prior and blocked at the merged head."""
+        ended = self.gate_check_refuses(self.TOO_NEW, main_moves=True, sd_review=("blocking", "offdelta", "offdelta"))
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual((self.latest()["review_round"], len(self.calls("claude")), self.asked()), (1, 2, 0))
+        first, second, third = self.verified_since()
+        self.assertEqual((first, third), (None, second), "the merged head was verified against the aborted review")
+        self.assertEqual(len(follow_ups(self.db)), 1, "the repeat was filed a second time")
+        self.assertEqual(len(self.rebuttals()), 1, "the review that ends the round left the lane no rebuttal")
+
+    def test_a_settled_review_a_schema_merge_set_aside_is_no_prior_round(self):
+        """The same past the ruling round, whose settled blockers the raw report still holds as blocking."""
+        self.refusing_gate(self.TOO_NEW, main_moves=True)
+        ended = self.ruling_round([{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+                                   {"blocker": 2, "ruling": "reject", "reason": "no failing input"}],
+                                  after=("repeat2", "clean"), checks=lambda work: [])
+        self.assertEqual((ended.get("step"), self.asked()), ("enqueued", 0), ended)
+        *_, settled, merged = self.verified_since()
+        self.assertIsNotNone(settled)
+        self.assertEqual(merged, settled)
+
     def test_a_filed_follow_up_is_a_rebuttal_the_lane_review_honours(self):
         """Review of sd:9769: the lane reviews the branch again; the same finding must not block it there."""
         import importlib.machinery
@@ -7688,6 +7806,16 @@ class ItemCap(Case):
                 self.capped_run()
                 self.assertEqual(self.follow_ups(), [])
                 self.assertEqual(len(self.questions()), 1)
+
+    def test_past_the_cap_a_repeat_after_a_schema_merge_is_filed_once(self):
+        """Review of build/sd-4673: the review of the merged head repeats what the one set aside filed."""
+        (self.plans / "trigger.txt").write_text("caller")
+        self.runs_before(2, 1)
+        Supervise.refusing_gate(self, Supervise.TOO_NEW, main_moves=True)  # type: ignore[arg-type]
+        self.plan(claude=["pass"], sd_review=["blocking", "blocking"])
+        ended = self.supervisor(checks=lambda work: []).run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual((len(self.calls("sd-review")), len(self.follow_ups()), self.questions()), (2, 1, []))
 
     def test_past_the_cap_a_loss_or_leak_blocker_still_asks_the_lead(self):
         """sd:14520: a data-loss or secret-leak blocker past the cap files nothing and asks the lead."""
