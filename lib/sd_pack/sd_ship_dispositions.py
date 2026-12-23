@@ -916,7 +916,55 @@ def filed_since_lead(operation: Any, head: str, rows: list[dict]) -> dict | None
     if not repo or not repo[0] or changed is None or not all(
             stands(operation.root, head, row["raw_finding"], changed) for row in rows):
         return None
-    return {"item": item, "repo": repo[0], "reviewed": reviewed}
+    return {"item": item, "repo": repo[0], "why": f"the merge of main since the lead's pass of {reviewed[:12]} left "
+                                                  f"its lines alone (pack sd:15149)"}
+
+
+def blocked_paths(passes: Any) -> set[str]:
+    """Every file a blocking finding cited, by `path` or `instances`, in each pass of `passes` but the last, the
+    one under review: the item's earlier lane rounds, and any prepare the lead ran by hand. A stored pass is
+    outside input: an odd shape, or a report with a citation that is no plain path, cites none."""
+    import sd_ship_review  # noqa: PLC0415 -- it imports this module
+
+    found: set[str] = set()
+    for row in passes[:-1] if isinstance(passes, list) else []:
+        report = row.get("report") if isinstance(row, dict) else None
+        if isinstance(report, dict) and isinstance(report.get("findings"), list):
+            found.update(sd_ship_review.cited_files(report) or [])
+    return found
+
+
+def filed_past_breaker(operation: Any, rows: list[dict]) -> dict | None:
+    """sd:15444. What `file_rows` needs to file every one of `rows`, or None when one of them still blocks.
+
+    sd:13614 reached lane round 12 on one finding class, each round released by hand past the breaker. From
+    the breaker's round (`BREAKER_ROUND`, counted as `trip_breaker` counts it), while the lane runs an entry the
+    operator released, a blocker that cites only files an earlier pass also blocked, by `path` and `instances`,
+    is filed, so the rest of the item lands; a loss, leak or trust-boundary blocker still goes to the lead
+    (`may_file`, fleet sd:14514). All or none, as `filed_since_lead`."""
+    item = getattr(operation.identity, "item", None)
+    if item is None:
+        return None
+    import sd_lane_base  # noqa: PLC0415 -- it imports sd_db, which a prepare has open
+
+    try:
+        entries = [row for row in sd_lane_base.stored(operation.connection, operation.repository, item)
+                   if row.get("item") == item]
+    except (ValueError, AttributeError) as error:  # a lane row that is no JSON object: no round known, so it blocks
+        print(f"sd-ship: the lane's rounds of sd:{item} do not read ({error}); nothing is filed", file=sys.stderr)
+        return None
+    earlier, round_ = blocked_paths(operation.state.get("passes")), len(entries)
+    released = any(row.get("status") == "running" and row.get("released_trip") for row in entries)
+    if round_ < sd_lane_base.BREAKER_ROUND or not released or not all(
+            may_file(row["raw_finding"].get("trigger")) and (places := cited_places(row["raw_finding"])) is not None
+            and all(path in earlier for path, _line in places) for row in rows):
+        return None
+    repo = operation.connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()
+    if not repo or not repo[0]:
+        return None
+    return {"item": item, "repo": repo[0], "why": f"lane round {round_} of sd:{item}, from the breaker's round "
+                                                  f"{sd_lane_base.BREAKER_ROUND}, blocked again on a file an earlier "
+                                                  f"round blocked (pack sd:15444)"}
 
 
 def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
@@ -942,13 +990,11 @@ def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
         if filed is None or not db.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
             filed = follow_up_item(db, where["repo"], operation.branch, dict(raw, summary=raw["text"]))
         add_note(db, filed, "comment",
-                 f"The lane's review of sd:{item} at {head[:12]} filed this blocker, not fixed: the lead's review "
-                 f"passed {where['reviewed'][:12]}, and the merge of main since left these lines alone (pack "
-                 f"sd:15149). sd:{item} lands without it, so this item waits on nothing: {raw['severity']} "
+                 f"The lane's review of sd:{item} at {head[:12]} filed this blocker, not fixed: {where['why']}. "
+                 f"sd:{item} lands without it, so this item waits on nothing: {raw['severity']} "
                  f"{place(raw)} {raw['text']} (instances: {', '.join(raw.get('instances') or ['none'])}; evidence: "
                  f"{raw.get('evidence') or 'none'})")
-        row["reason"] = (f"filed as follow-up sd:{filed}: the merge of main since the lead's pass of "
-                         f"{where['reviewed'][:12]} left its lines alone (pack sd:15149)")
+        row["reason"] = f"filed as follow-up sd:{filed}: {where['why']}"
 
 
 def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
@@ -957,7 +1003,8 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     A catch-up merge of main moves the head; the fresh review then blocks on
     the finding the lead already rebutted, with a new digest, and each repeat
     cost a lane round. When every blocking finding carries (`carried_rows`),
-    or is one to file since the lead's pass (`filed_since_lead`, sd:15149),
+    or is one to file since the lead's pass (`filed_since_lead`, sd:15149)
+    or past the breaker (`filed_past_breaker`, sd:15444),
     the proposal is recorded at once: (True, its digests). Otherwise nothing
     is recorded and the review blocks on the rest alone (sd:12740): (False,
     the digests that carry), which the refusal leaves out and `adjudicate`
@@ -973,7 +1020,7 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     digests = frozenset(row["finding_digest"] for row in carried.values())
     filed = [dict(row, response_disposition="rebutted", reason="filed as follow-up", test=[])
              for row in rows if row["index"] not in carried]
-    where = filed_since_lead(operation, head, filed) if filed else {}
+    where = (filed_since_lead(operation, head, filed) or filed_past_breaker(operation, filed)) if filed else {}
     if where is None:
         return False, digests
     proposal = {"schema_version": 1, "bindings": bindings,
