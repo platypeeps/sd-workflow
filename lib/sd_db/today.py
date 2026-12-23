@@ -57,9 +57,10 @@ _CODE_DELIVERY = re.compile(r"Code delivery (\S+) at ([0-9a-f]{40,64})\b")
 _PULL = re.compile(r"/pull/([0-9]+)\b")
 _BLOCKED_BECAUSE = re.compile(r"-> blocked by [^:\n]*: *(.*)")
 _WAITING = re.compile(r"\s*(?:waiting|waits)\s+(?:on|for)\b", re.IGNORECASE)
-#: A wait that names items first, `Waits on sd:1, sd:2; set by operator`; 18 digits keep each id an int SQLite binds.
-_WAITS_ON_ITEMS = re.compile(r"\s*(?:waiting|waits)\s+(?:on|for)\s+(sd:\d{1,18}(?:\s*,\s*sd:\d{1,18})*)\b",
-                             re.IGNORECASE)
+#: The one line a set of `blocked_by` records (`workflow._blocked_by`): a whole list, so an id may leave it.
+_SET_WAITS = re.compile(r"Waits on (sd:[0-9]{1,18}(?:, sd:[0-9]{1,18})*)(; set by \S+)")
+#: An item a reason names, not yet marked done; 18 digits keep the id an int SQLite binds.
+_NAMED_ITEM = re.compile(r"\bsd:([0-9]{1,18})\b(?! \(done\))")
 #: A weekly grill: the task the KISS audit files under `sd task add --ref grill:<date>` (pack sd:6022).
 GRILL = "(item.source IS 'task-ref' AND substr(item.external_id, 1, 6) IS 'grill:')"
 
@@ -817,21 +818,23 @@ def _wait_reason(row: Any, after: Any = None) -> str | None:
 
 
 def _open_waits(connection: sqlite3.Connection, status: str, why: str | None) -> str | None:
-    """`why` without the done items its leading `Waits on sd:N` names (sd:15362): a done blocker holds nothing,
-    and the close's sweep leaves the note that named it. Naming only done ones, a blocked item says so and any
-    other waits on nothing, None; a reason that names no item first is `why` as it is."""
-    match = _WAITS_ON_ITEMS.match(why) if why else None
-    if why is None or match is None:
+    """`why` as its items stand now (sd:15362): a done blocker holds nothing, and the close leaves the note that
+    named it. The recorded set line (`_SET_WAITS`) drops each done item; naming only done ones, a blocked item
+    says so and any other waits on nothing, None. A handwritten wait may name more than its ids, so it keeps
+    every word and marks each done item; any other reason is `why` as it is."""
+    if not why or not _WAITING.match(why):
         return why
-    named = [int(number) for number in re.findall(r"\d+", match.group(1))]
+    named = [int(number) for number in _NAMED_ITEM.findall(why)]
     done = {row[0] for row in connection.execute(
-        f"SELECT id FROM item WHERE status = 'done' AND id IN ({', '.join('?' for _ in named)})", named)}
+        "SELECT id FROM item WHERE status = 'done' AND id IN (SELECT value FROM json_each(?))", (json.dumps(named),))}
     if not done:
         return why
-    still = ", ".join(f"sd:{number}" for number in named if number not in done)
-    if still:
-        return f"{why[:match.start(1)]}{still}{why[match.end(1):]}"
-    return f"Blocker done: {', '.join(f'sd:{number}' for number in named)}" if status == "blocked" else None
+    recorded = _SET_WAITS.fullmatch(why)
+    if recorded is None:
+        return _NAMED_ITEM.sub(lambda item: f"{item[0]} (done)" if int(item[1]) in done else item[0], why)
+    if still := ", ".join(f"sd:{number}" for number in named if number not in done):
+        return f"Waits on {still}{recorded[2]}"
+    return f"Blocker done: {recorded[1]}" if status == "blocked" else None
 
 
 def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,
