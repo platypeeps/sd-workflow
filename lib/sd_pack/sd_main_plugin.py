@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import importlib
 import json
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from types import ModuleType
 
 import sd_lib
@@ -247,6 +249,22 @@ def module(prefix: str, name: str) -> ModuleType:
     return importlib.import_module(name)
 
 
+@contextlib.contextmanager
+def config_lock() -> Iterator[None]:
+    """Hold the machine config from its read to `write_config` (sd:15418): `flock` on its folder, as each write
+    replaces the file. Hold it for no question and no read of a plugin's files without a time limit: the next one waits.
+    """
+
+    folder = sd_lib.machine_config_path().parent
+    folder.mkdir(parents=True, exist_ok=True)
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(handle)
+
+
 def write_config(config: dict[str, object], path: pathlib.Path) -> None:
     """Replace `path` atomically, keeping every key this command did not touch.
 
@@ -268,15 +286,9 @@ def add(args: argparse.Namespace) -> int:
     manifest_path = root / MANIFEST_NAME if root.is_dir() else root
     manifest = read_manifest(manifest_path)
 
-    config_path = sd_lib.machine_config_path()
-    config = sd_lib.machine_config(config_path)
-    roots = registry(config)
-
     plugin_root = str(manifest_path.parent)
-    if plugin_root in roots:
-        raise Refusal(f"{plugin_root} is already registered")
     validate_manifest_keys(manifest)
-    prefix = validate_prefix(manifest, known=registered(roots))
+    validate_prefix(manifest, known={})
     validate_description(manifest)
     validate_pages(manifest, manifest_path.parent)
     validate_actions(manifest)
@@ -288,14 +300,21 @@ def add(args: argparse.Namespace) -> int:
     store = validate_store(manifest, kinds, registering=True)
     validate_workflow(manifest, kinds, store)
 
-    config["plugins"] = sorted({*roots, plugin_root})
-    config[PREFIXES_KEY] = {**recorded_prefixes(config), plugin_root: prefix}
-    # A key already filed under the prefix was written by an earlier registration: this one does not own it,
-    # and a record that names this root is an earlier registration's too, as the root was not registered.
-    disown(config, plugin_root)
-    owners = setting_owners(config, prefix)
-    set_owners(config, prefix, {**{k: "" for k in settings(config, prefix)}, **owners})
-    write_config(config, config_path)
+    with config_lock():
+        config_path = sd_lib.machine_config_path()
+        config = sd_lib.machine_config(config_path)
+        roots = registry(config)
+        if plugin_root in roots:
+            raise Refusal(f"{plugin_root} is already registered")
+        prefix = validate_prefix(manifest, known=registered(roots))
+        config["plugins"] = sorted({*roots, plugin_root})
+        config[PREFIXES_KEY] = {**recorded_prefixes(config), plugin_root: prefix}
+        # A key already filed under the prefix was written by an earlier registration: this one does not own it,
+        # and a record that names this root is an earlier registration's too, as the root was not registered.
+        disown(config, plugin_root)
+        owners = setting_owners(config, prefix)
+        set_owners(config, prefix, {**{k: "" for k in settings(config, prefix)}, **owners})
+        write_config(config, config_path)
     print(f"registered {prefix} from {plugin_root}")
     return 0
 
@@ -1121,9 +1140,10 @@ def plugin_remove(args: argparse.Namespace) -> int:
     prefix = owned or entry.get("prefix")
     count = len(filed)
     delete = bool(count) and asked(f"delete {count} settings for {prefix} from this machine's config?")
-    config = sd_lib.machine_config(config_path)
-    dropped(config, root, owned, filed, delete=delete)
-    write_config(config, config_path)
+    with config_lock():
+        config = sd_lib.machine_config(config_path)
+        dropped(config, root, owned, filed, delete=delete)
+        write_config(config, config_path)
     print(f"removed {prefix or root} ({root}); its checkout stays on disk")
     removed_settings(root, prefix, count=count, delete=delete, owned=owned is not None)
     print(RESTART)

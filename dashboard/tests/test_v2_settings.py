@@ -20,8 +20,10 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -439,6 +441,22 @@ class ThePluginLifecycle(BrowserSession):
         self.assertEqual(sorted(offered), [str(top / "demo"), str(stalled)])
         self.assertEqual(offered[str(stalled)]["why"], "Not installable: its checkout did not answer within 0.5s")
         self.assertEqual(offered[str(top / "demo")]["why"], "")
+
+    def test_two_plugin_verbs_at_once_run_one_after_the_other(self):
+        """Review of build/sd-4749: two Installs at once ran two sd processes, and one registration was lost."""
+        both, met = threading.Barrier(2), []
+
+        def ran(argv, **_):
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both.wait(1)  # passes only while the other verb's sd runs too
+                met.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        calls = [settings_screen.request_plugins({"verb": "add", "name": f"/example/{name}"}) for name in ("one", "two")]
+        with mock.patch.object(settings_screen.subprocess, "run", ran), ThreadPoolExecutor(2) as pool:
+            answers = list(pool.map(lambda call: call(None), calls))
+        self.assertEqual([a["name"] for a in answers], ["/example/one", "/example/two"])
+        self.assertEqual(met, [])
 
     def test_another_verb_or_a_name_that_is_not_a_folder_is_refused_before_sd_runs(self):
         for payload in ({"verb": "lock", "name": "aa"}, {"verb": "add", "name": "aa"}, {"verb": "add", "name": "-h"},

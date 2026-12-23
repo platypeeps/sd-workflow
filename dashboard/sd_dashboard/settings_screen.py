@@ -57,6 +57,9 @@ VERB_SECONDS = 300.0
 #: The plugin verbs Settings runs (sd:15418).
 VERBS = ("add", "update", "remove")
 
+#: One verb at a time: two updates of one checkout would each move it and put it back under the other.
+VERB_LOCK = threading.Lock()
+
 #: How long the Install list waits on one checkout (`available`): its files on a stalled volume are one row, not a
 #: stalled page (lead review of build/sd-4697).
 CHECKOUT_SECONDS = 5.0
@@ -334,8 +337,9 @@ def _verb(verb: str, name: str):
     """`sd plugin <verb>` as a child process with its own bound: an update's git steps can hang, which `pack_call` leaves
     out (sd:15112). Nothing on stdin: `sd plugin remove` reads its question's answer there, and no answer is no."""
     try:
-        done = subprocess.run([sys.executable, str(pack_library().parent / "bin" / "sd"), "plugin", verb, name],
-                              capture_output=True, text=True, timeout=VERB_SECONDS, check=False, stdin=subprocess.DEVNULL)
+        with VERB_LOCK:
+            done = subprocess.run([sys.executable, str(pack_library().parent / "bin" / "sd"), "plugin", verb, name],
+                                  capture_output=True, text=True, timeout=VERB_SECONDS, check=False, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return 504, {"error": f"sd plugin {verb} ran past its {VERB_SECONDS:g} seconds, so whether {name} changed is "
                               "unknown; read it again", "unknown": True}

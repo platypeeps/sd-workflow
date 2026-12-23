@@ -2314,6 +2314,54 @@ class ModuleTests(PluginFixture):
         self.assertEqual(failed, [])
         self.assertIn(json.loads(path.read_text(encoding="utf-8"))["value"], (1, 2))
 
+    def test_two_commands_that_write_the_config_at_once_keep_both_changes(self):
+        """sd:15418: each command read the config, then replaced the file from that copy, so of two Installs at once
+        the later write dropped the plugin the earlier one had registered, and both said registered."""
+        load_sd()
+        plugin, config = (importlib.import_module(name) for name in ("sd_main_plugin", "sd_main_config"))
+        declared = {"config": {"city": {"description": "Where."}, "zone": {"description": "When."}}}
+        roots = {name: str(self.plugin(name, prefix=name, **declared)) for name in ("aa", "bb", "cc")}
+        first = (plugin.add, {"path": roots["aa"]})
+        cases = {
+            "add": (plugin.add, {"path": roots["bb"]}, lambda held: roots["bb"] in held["plugins"]),
+            "remove": (plugin.plugin_remove, {"name": roots["cc"]}, lambda held: roots["cc"] not in held["plugins"]),
+            "config set": (config.config_set, {"key": "cc.zone", "value": "UTC"},
+                           lambda held: held["config"]["cc"]["zone"] == "UTC"),
+            "config unset": (config.config_unset, {"key": "cc.city", "shared": False, "local": True},
+                             lambda held: "city" not in held.get("config", {}).get("cc", {})),
+        }
+        real = plugin.write_config
+        for name, (verb, args, landed) in cases.items():
+            self.write_config({"plugins": [roots["cc"]], "plugin_prefixes": {roots["cc"]: "cc"},
+                               "config": {"cc": {"city": "Oslo"}}})
+            both, failed = threading.Barrier(2), []
+
+            def held_write(body, path, both=both):
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    both.wait(1)  # passes only when the other command also read its copy already
+                real(body, path)
+
+            def run(call, given, failed=failed):
+                try:
+                    call(argparse.Namespace(**given))
+                except Exception as error:  # noqa: BLE001 - the main thread asserts there is none
+                    failed.append(error)
+
+            environ = {"HOME": str(self.tmp / "home"), "XDG_CONFIG_HOME": str(self.config_home)}
+            with self.subTest(name), mock.patch.dict(os.environ, environ), \
+                    mock.patch.object(plugin, "write_config", held_write), \
+                    mock.patch.object(config, "write_config", held_write), \
+                    mock.patch.object(plugin, "asked", return_value=False), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                threads = [threading.Thread(target=run, args=one) for one in (first, (verb, args))]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+                self.assertEqual(failed, [])
+                self.assertIn(roots["aa"], self.config()["plugins"])
+                self.assertTrue(landed(self.config()), self.config())
+
 
 if __name__ == "__main__":
     unittest.main()
