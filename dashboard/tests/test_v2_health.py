@@ -1772,7 +1772,7 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         super().setUp()
         root = Path(self.tmp.name)
         self.here = str(root / "here")
-        Path(self.here).mkdir()
+        (Path(self.here) / ".git").mkdir(parents=True)
         self.sat, self.gone, self.held = (str(root / name) for name in ("on-sat", "gone", "held"))
         for key in (self.here, self.sat, self.gone, self.held):
             upsert_repo(self.connection, key)
@@ -1800,6 +1800,8 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.assertEqual(rows[self.gone]["id"], f"missing:{self.gone}")
         self.assertNotIn("disabled", rows[self.gone])
         self.assertIn("open item #1 name it", rows[self.held]["disabled"])
+        # sd:15158: the page's default view hides `ok` and `queued` rows, so an open item must not make it one.
+        self.assertEqual([rows[key]["state"] for key in (self.gone, self.held)], ["caution", "caution"])
         self.assertEqual(rows[self.gone]["facts"]["Hosts"], "hub-a, sat-a")
 
     def test_each_command_line_a_row_gives_parses_as_its_command_does(self):
@@ -1881,8 +1883,8 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
                                 (self.gone,))
         self.connection.commit()
-        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
-        self.assertEqual(held[self.gone], ["sat-a"])
+        held, unsure, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
+        self.assertEqual((held[self.gone], unsure[self.gone]), ([], ["sat-a"]))
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
         self.reading("sat-a", [self.sat], at="2026-09-06T11:50:00Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
@@ -1905,8 +1907,8 @@ class TheMissingCheckouts(Collectors, ScreenCase):
                 patch.object(health_collectors, "this_host", lambda: "sat-a"):
             health_collectors.record_reading(self.connection, disk=DISK, services=SERVICES)
         self.connection.commit()
-        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
-        self.assertEqual(held[self.gone], ["sat-a"])
+        held, unsure, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
+        self.assertEqual((held[self.gone], unsure[self.gone]), ([], ["sat-a"]))
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
 
     def test_a_reading_in_the_second_of_a_registration_cannot_call_it_missing(self):
@@ -1916,8 +1918,8 @@ class TheMissingCheckouts(Collectors, ScreenCase):
         self.connection.execute("UPDATE repo SET updated_at = '2026-09-06T11:45:00+00:00' WHERE path = ?",
                                 (self.gone,))
         self.connection.commit()
-        held, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
-        self.assertEqual(held[self.gone], ["sat-a"])
+        held, unsure, _, _ = checkouts.checkout_hosts(self.connection, "hub-a")
+        self.assertEqual((held[self.gone], unsure[self.gone]), ([], ["sat-a"]))
         self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
         self.reading("sat-a", [self.sat], at="2026-09-06T11:45:01Z")
         self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
@@ -2050,10 +2052,40 @@ class TheMissingCheckouts(Collectors, ScreenCase):
             found = health_screen.summary(self.connection, now=NOW, fleet=fleet_of(TREES))
             return next(lamp for lamp in found["lamps"] if lamp["id"] == "gone")
         before = lamp()
-        self.assertEqual((before["error"], before["state"], before["n"]), ("", "caution", 1))
+        self.assertEqual((before["error"], before["state"], before["n"]), ("", "caution", 2))
         self.rows()
-        Path(self.gone).mkdir()
+        (Path(self.gone) / ".git").mkdir(parents=True)
+        self.assertEqual((lamp()["n"], lamp()["state"]), (1, "caution"))
+        (Path(self.held) / ".git").mkdir(parents=True)
         self.assertEqual((lamp()["n"], lamp()["state"]), (0, "ok"))
+
+    def test_an_ordinary_directory_is_no_checkout_and_a_git_file_is_one(self):
+        """sd:15011: a directory left at a registered path hid the missing repository; a linked worktree's `.git` is
+        a file and still counts."""
+        self.reading("sat-a", [self.sat])
+        Path(self.gone).mkdir()
+        self.assertIn(self.gone, [row.get("repo_path") for row in self.rows()])
+        (Path(self.gone) / ".git").write_text("gitdir: /elsewhere/.git/worktrees/gone\n")
+        self.assertNotIn(self.gone, [row.get("repo_path") for row in self.rows()])
+
+    def test_a_checkout_read_before_its_registration_is_not_confirmed_never_present(self):
+        """sd:15020: a reading that lists a checkout but did not read the repo's current registration read as
+        holding it, so the area said every checkout is on a host. A newer reading that lists it confirms it, and
+        so does this machine's own disk."""
+        for key in (self.gone, self.held):
+            (Path(key) / ".git").mkdir(parents=True)
+        for column in ("created_at", "updated_at"):
+            self.reading("sat-a", [self.sat])
+            self.assertEqual([row["id"] for row in self.rows()], ["missing:ok"], column)
+            self.connection.execute(f"UPDATE repo SET {column} = '2026-09-06T11:45:00+00:00' WHERE path = ?", (self.sat,))
+            self.connection.commit()
+            row, = self.rows()
+            self.assertEqual((row["id"], row["state"]), ("missing:unconfirmed", "unknown"), column)
+            self.assertEqual((row["list"], row["facts"]["Hosts"]), (["on-sat: not confirmed on sat-a"], "sat-a"))
+            self.reading("sat-a", [self.sat])
+            self.assertEqual([row["id"] for row in self.rows()], ["missing:ok"], column)
+        self.registered_at("2026-09-06T11:50:00+00:00")
+        self.assertEqual([row["id"] for row in self.rows()], ["missing:ok"], "this disk holds it")
 
     def test_the_reading_lists_this_machines_registered_checkouts(self):
         with patch.object(health_collectors, "this_host", lambda: "sat-a"):
@@ -2384,7 +2416,7 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
         area["rows"] = [{"id": "missing:/c/alpha", "state": "caution", "type": "missing checkout", "repo_path": "/c/alpha",
                          "what": "alpha: no checkout on any host", "detail": "read on hub-a", "kind": "Missing checkouts",
                          "facts": {"Repo": "/c/alpha"}, "cli": line},
-                        {"id": "missing:/c/beta", "state": "queued", "type": "missing checkout", "repo_path": "/c/beta",
+                        {"id": "missing:/c/beta", "state": "caution", "type": "missing checkout", "repo_path": "/c/beta",
                          "what": "beta: no checkout on any host", "detail": "read on hub-a", "kind": "Missing checkouts",
                          "facts": {"Repo": "/c/beta"}, "cli": line, "disabled": "open item #7 names it: close it first"}]
         out = self.run_page("const on = x => REG.filter(c => c.on === x.type).map(c => [c.id, c.when ? c.when(x) : true, c.cli ? c.cli(x) : null]);\n"

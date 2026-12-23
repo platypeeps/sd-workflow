@@ -292,6 +292,18 @@ decline(cmd('today.lane.approve'), o); await flush(); R.said = (cmd('today.lane.
         self.assertEqual(out["R"]["said"], "The entry is queued again at head aaaaaaaaaaaa, and the runner may merge it to"
                                            " the default branch. A merge is not taken back.")
 
+    def test_an_entry_held_at_the_merge_names_the_head_it_merges(self):
+        """sd:15387: the details and Approve named the queued head, not the pull request's, which the retry merges."""
+        held = {**blocked(5780, step="merge"), "head": "e" * 12}
+        self.doc["needs"] = self.needs(held)
+        entry = f"lane:system:5780:{held['head']}"
+        out = self.run_page(self.DECLINE + f"""const o = C.get('{entry}'), c = cmd('today.lane.approve');
+ROWS_EL.listeners.click[0]({{ target: {{ closest: s => s === 'tr[data-id]' ? {{ dataset: {{ id: '{entry}' }} }} : null }} }});
+R.details = ELS.details.html; R.said = c.consequence(o); R.cli = c.cli(o);""")
+        self.assertIn(f"<dt>Head</dt><dd>{held['head']}</dd>", out["R"]["details"])
+        self.assertIn(f"queued again at head {held['head']},", out["R"]["said"])
+        self.assertIn(f"--expected-head {held['expected_head']} ", out["R"]["cli"])
+
     def test_retry_runs_at_once_as_on_queue(self):
         out = self.run_page(self.DECLINE + f"decline(cmd('today.lane.retry'), C.get('{self.ENTRY}')); await flush();")
         self.assertEqual(out["confirms"], [])
