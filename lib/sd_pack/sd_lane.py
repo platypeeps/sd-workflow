@@ -419,6 +419,7 @@ from sd_lane_process import draw_shots as draw_shots
 from sd_lane_process import merge_step as merge_step
 from sd_lane_process import only_shots as only_shots
 from sd_lane_process import origin_tip as origin_tip
+from sd_lane_process import prepared_by as prepared_by
 from sd_lane_process import process as process
 from sd_lane_process import ship_process as ship_process
 from sd_lane_process import transient_github as transient_github

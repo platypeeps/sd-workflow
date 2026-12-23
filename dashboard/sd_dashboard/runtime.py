@@ -425,7 +425,7 @@ PASSED_THROUGH = ("REPO_ROOT", "SYSTEM_TOOLS_LABEL_PREFIX", "SYSTEM_TOOLS_CONFIG
 
 def _launch_environment():
     environment = {"PATH": LAUNCH_PATH, "SD_DASHBOARD_PYTHON": sys.executable}
-    # Notes runs `sd store` (sd:2549): the installing shell's `sd` directory joins the agent's PATH.
+    # The Queue, Health and Run actions run `sd` verbs: the installing shell's `sd` directory joins the agent's PATH.
     sd = shutil.which("sd")
     if sd and str(Path(sd).parent) not in LAUNCH_PATH.split(":"):
         environment["PATH"] = f"{LAUNCH_PATH}:{Path(sd).parent}"
