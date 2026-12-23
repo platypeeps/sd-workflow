@@ -65,6 +65,8 @@ CHECK_FILES = (
     "sd_gate_fix.py",
     # sd:13645: the flock pool's mirror and re-exports; `sd_gate_slots` and `sd_review_slots` reach it.
     "sd_slot_pool.py",
+    # sd:15245: the Makefile target reader `sd_lib` picks the check entrypoint with.
+    "sd_makefile.py",
     # sd:14565: which store every declaration read asks.
     "sd_store.py",
 )
