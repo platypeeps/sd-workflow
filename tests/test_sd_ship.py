@@ -5211,6 +5211,25 @@ roles:
         self.assertEqual(self.merge()["phase"], "merged")
         self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 2)
 
+    def test_a_4xx_worded_like_a_passing_fault_leaves_merge_dispatch_on_the_next_prepare(self):
+        """sd:15344 review: a 4xx whose text names a dropped connection, a timeout or a rate limit raised before
+        `merge_refused` was recorded, so the receipt stayed at `merge_dispatch` and no prepare got it out."""
+        import sd_ship_workflow
+        self.prepare()
+        for fault, transient in ((RemoteRefusal(422, "upstream said connection reset"), False),
+                                 (RemoteRefusal(422, "a required check timed out"), False),
+                                 (RemoteRefusal(403, "API rate limit exceeded"), True)):
+            with self.subTest(fault=str(fault)), contextlib.redirect_stderr(io.StringIO()):
+                self.double.fail_merge = fault
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.merge()
+                self.assertEqual(sd_ship_workflow.transient_github(
+                    {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}), transient)
+                self.assertEqual(self.operation().state.get("merge_refused"), _git(self.root, "rev-parse", "HEAD"))
+                self.double.fail_merge = None
+                self.assertNotEqual(self.prepare()["phase"], "merge_dispatch")
+        self.assertEqual(self.merge()["phase"], "merged")
+
     def test_a_stale_read_after_a_lost_merge_response_keeps_merge_dispatch(self):
         """sd:14616 lane review: the `PUT` lands, its answer is lost, and GitHub still reads the pull request
         open and unmerged. Only a refusal GitHub gave decides "not landed"; an ambiguous send reconciles."""

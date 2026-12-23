@@ -15542,6 +15542,9 @@ class FailureNotes(SharedQueue):
                 (answer("review_threads_unread", "the review threads on #502 could not be read: GitHub answered "
                                                  "without them"), False),
                 (answer("command_failed", "gh: Pull Request is not mergeable (HTTP 405)"), False),
+                # A 4xx is GitHub's answer, whatever fault its text names (sd:15344).
+                (answer("command_failed", "gh: upstream said connection reset (HTTP 422)"), False),
+                (answer("command_failed", "gh: a required check timed out (HTTP 422)"), False),
                 (answer("command_failed", "pull request #500 has 503 changed lines"), False),
                 # A gate that timed out ran: its rerun is the operator's call (`NOT_PUT_BACK`).
                 (answer("gate_failed", "the gate timed out after 3600 seconds"), False),
