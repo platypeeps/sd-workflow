@@ -21,8 +21,7 @@ class SkillStates(BrowserSession):
     """The library files intent only, so the pack checkout is a real git
     repository whose skill commit carries the `Authored-with:` trailer
     `skills_catalog._authorship` reads; `skills/sd-onpath` is on the `build`
-    path, `contrib/sd-trial` is put on trial through the route, and
-    `contrib/sd-contrib` is neither."""
+    path, and `contrib/sd-candidate` and `contrib/sd-contrib` are in contrib."""
 
     SKILL = "---\nname: {name}\ndescription: A fixture skill.\n---\n## When to use\nFor a bounded fixture.\n"
 
@@ -36,7 +35,7 @@ class SkillStates(BrowserSession):
         replacement.start()
         self.addCleanup(replacement.stop)
         self.pack = root / "pack"
-        for name, source in (("sd-onpath", "skills"), ("sd-trial", "contrib"), ("sd-contrib", "contrib")):
+        for name, source in (("sd-onpath", "skills"), ("sd-candidate", "contrib"), ("sd-contrib", "contrib")):
             (self.pack / source / name).mkdir(parents=True)
             (self.pack / source / name / "SKILL.md").write_text(self.SKILL.format(name=name))
         (self.pack / "skills/paths.json").write_text(json.dumps({"paths": {"build": {"skills": ["sd-onpath"]}}}))
@@ -49,9 +48,10 @@ class SkillStates(BrowserSession):
         replacement = patch.object(skills_catalog, "location", return_value=(self.pack, {}))
         replacement.start()
         self.addCleanup(replacement.stop)
-        self.assertEqual(self.post("/api/skills/sd-trial/try", {"revision": self.skill("sd-trial")["revision"]})[0], 200)
-        self.assertEqual({name: self.skill(name)["status"] for name in ("sd-onpath", "sd-trial", "sd-contrib")},
-                         {"sd-onpath": "path", "sd-trial": "trial", "sd-contrib": "contrib"})
+        # sd:13637: the trial route is gone; a skill is on a path or in contrib.
+        self.assertEqual(self.post("/api/skills/sd-candidate/try", {"revision": self.skill("sd-candidate")["revision"]})[0], 404)
+        self.assertEqual({name: self.skill(name)["status"] for name in ("sd-onpath", "sd-candidate", "sd-contrib")},
+                         {"sd-onpath": "path", "sd-candidate": "contrib", "sd-contrib": "contrib"})
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.pack), *args], check=True, capture_output=True, text=True).stdout.strip()
@@ -85,7 +85,7 @@ class SkillStates(BrowserSession):
 
     def test_a_review_files_one_ready_item_and_queues_no_build_in_every_skill_state(self):
         before_git = self.git("status", "--porcelain")
-        for name in ("sd-onpath", "sd-trial", "sd-contrib"):
+        for name in ("sd-onpath", "sd-candidate", "sd-contrib"):
             status, _, state = self.act(name, "review")
             self.assertEqual(status, 200, state)
             self.assertEqual(state["item"]["kind"], "task", name)
@@ -101,7 +101,7 @@ class SkillStates(BrowserSession):
     def test_details_list_the_open_proposals_and_their_apply_queues_one_build(self):
         """sd:13654 review: the item page's Apply form went with the page, so Details' Apply proposals is the control. It
         reads the proposals from the Details read and posts the same route; a second apply finds none open."""
-        item, build, proposals, _ = self.reviewed("sd-trial")
+        item, build, proposals, _ = self.reviewed("sd-candidate")
         self.connection.execute("UPDATE build SET status='done' WHERE id=?", (build,))
         self.connection.commit()
         details = json.loads(self.request(f"/api/tasks/{item}", headers={"Cookie": self.cookie})[2])
@@ -148,12 +148,12 @@ class SkillStates(BrowserSession):
         before = self.snapshot()
         status, _, result = self.act("sd-onpath", "promote", path_name="build")
         self.assertEqual((status, result.get("error")), (400, "choose a declared path for a contrib skill"))
-        status, _, result = self.act("sd-trial", "demote")
+        status, _, result = self.act("sd-candidate", "demote")
         self.assertEqual((status, result.get("error")), (400, "only a skill on a path can be demoted"))
         self.assertEqual(before, self.snapshot())
-        status, _, result = self.act("sd-trial", "promote", path_name="build")
+        status, _, result = self.act("sd-candidate", "promote", path_name="build")
         self.assertEqual(status, 200, result)
-        self.assertEqual((result["item"]["kind"], result["item"]["title"]), ("task", "Promote sd-trial"))
+        self.assertEqual((result["item"]["kind"], result["item"]["title"]), ("task", "Promote sd-candidate"))
         self.assertNotIn("builds", result)
         status, _, result = self.act("sd-onpath", "demote")
         self.assertEqual(status, 200, result)
@@ -167,7 +167,7 @@ class SkillStates(BrowserSession):
         the mutation surfaces. The arms are the handlers the route tables
         give the two skill addresses (sd:13600), so a moved route still lands."""
         arms = [inspect.getsource(routes.route_for("POST", path)[0].handler)
-                for path in ("/api/skills/sd-review/try", "/api/skill-reviews/1/apply")]
+                for path in ("/api/skills/sd-review/review", "/api/skill-reviews/1/apply")]
         self.assertEqual(len(set(arms)), 2, arms)
         banned = re.compile(r"--method|git push|pr create|subprocess")
         for text in [inspect.getsource(skills_screen), *arms]:

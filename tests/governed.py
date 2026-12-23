@@ -5,7 +5,7 @@ Criterion 4 of sd:10 calls it "what runs or governs", and the denylist in
 each used to declare its own ten-name tuple. The two were identical, nothing
 compared them, and neither named `contrib/`, `hooks/` or `actions/` -- all
 three tracked, all three things that run. `contrib/` holds `SKILL.md` files
-that `sd skill try` installs and a model then executes; `hooks/pre-commit`
+that `sd skill promote` puts on a path and a model then executes; `hooks/pre-commit`
 gates every commit. A cut symbol in either was invisible to both greps while
 the comment above the tuple said the pathspec was what runs or governs.
 

@@ -490,18 +490,21 @@ class OperationsCLI(unittest.TestCase):
             self.addCleanup(patcher.stop)
         return run
 
-    def test_builds_dispatch_reads_the_load_and_the_log_folder_before_the_tick(self):
-        """pack sd:6094: an unread load is None, never room; an unset bulk root is a reason for no claim."""
+    def test_builds_dispatch_with_no_bulk_root_claims_and_keeps_the_logs_in_the_state_folder(self):
+        """sd:15151: a fresh machine's dispatch claimed nothing until `sd.bulk_storage_root` was set. pack sd:6094:
+        an unread load is None, never room."""
         run = self.builds()
+        sd_lib = importlib.import_module("sd_lib")
         with patch.object(cli, "gate_load", return_value=(None, None)), \
                 patch.object(cli, "interactive_builders", return_value=([], "")), \
-                patch.object(cli, "log_root", return_value=None):
+                patch.object(sd_lib, "core_setting", return_value=None):
             code, output = self.call("builds", "dispatch")
         self.assertEqual(code, 0)
         kwargs = run.dispatch.call_args.kwargs
         self.assertEqual((kwargs["load"], kwargs["load_cap"], kwargs["interactive"]), (None, None, []))
-        self.assertIn("bulk_storage_root is unset", kwargs["why"])
+        self.assertEqual(kwargs["why"], "")
         run.archive.assert_not_called()  # no bulk root: an ended run's logs stay local
+        self.assertNotIn("no archive", output)
         self.assertIn("claimed 1, drafted 0, spawned 1", output)
         from sd_db import hub, remote
         kept = (remote.HubUnreachable, remote.BuildMismatch, hub.Fenced, sqlite3.OperationalError)  # sd:9574
@@ -999,7 +1002,7 @@ class OperationsCLI(unittest.TestCase):
             config.parent.mkdir(parents=True)
             with patch.dict("os.environ", {"XDG_CONFIG_HOME": home}):
                 config.write_text(json.dumps({"config": {"sd": {"bulk_storage_root": home}}}))
-                self.assertEqual(cli.log_root(), Path(home))
+                self.assertEqual(cli.log_root(self.builds()), Path(home))
                 config.write_text(json.dumps({"config": {"sd": {"bulk_storage_root": "relative/path"}}}))
                 run = self.builds()
                 with patch.object(cli, "gate_load", return_value=(1.0, 0.0)), \
