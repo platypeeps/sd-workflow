@@ -1078,6 +1078,35 @@ class Stacked(Case):
         self.assertIn(f"check the commits since {head} and the body", prompt)
         self.assertEqual(supervisor.unfinished(), "", "the parent's commits count as before, listed or not")
 
+    def test_a_resumed_builder_gets_the_current_base_and_cut_rule(self):
+        """sd:15381: a branch stacked after its first brief kept that brief's base and cut pass on a resume,
+        so the pass could cut the parent branch's changes, with the pull request listing failed or not."""
+        self.stack()
+        listing = self.tools
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
+        self.press()
+        supervisor = self.supervisor()
+        supervisor.logs.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(supervisor.worktree(), "building")
+        topic = (self.plans / "stack.txt").read_text()
+        support.git(Path(self.bundle["work_path"]), "reset", "-q", "--hard", topic)
+        self.assertTrue(build.write(self.db, self.bundle["id"], session_id="session-fixture"))
+
+        def resumed() -> str:
+            with mock.patch.object(supervisor, "claude", return_value="reviewing") as claude:
+                supervisor.building()
+            self.assertEqual(claude.call_args.kwargs["session"], "session-fixture")
+            return " ".join(claude.call_args.args[0].split())
+
+        prompt = resumed()
+        self.assertIn("Run no `ponytail:ponytail-review` pass", prompt)
+        self.assertIn(f"check the commits since {topic}", prompt)
+        self.assertNotIn("skill on the diff against", prompt)
+        supervisor.tools = listing
+        prompt = resumed()
+        self.assertIn("skill on the diff against origin/feature/x,", prompt)
+        self.assertIn("check the commits since origin/feature/x", prompt)
+
     def test_a_stacked_branchs_own_gate_scopes_from_the_fetched_feature_base(self):
         """sd:15025: `sd gate check --base` takes a branch and reads `refs/remotes/origin/<branch>` itself, so
         the bare name `own_checks` passes finds the base `stacked` fetched, with no local branch of that name."""
