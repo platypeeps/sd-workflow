@@ -84,6 +84,20 @@ class GateError(RuntimeError):
     """`git` could not set up or read the gate's worktree; the check did not run."""
 
 
+def local_policy_text(block: dict[str, str]) -> str:
+    """`block` as a marked block of quoted scalars, keys sorted: all of `CLAUDE.local.md` a gate's check tree gets.
+
+    The digest covers the parsed block only, so the check reads nothing more
+    (sd:2854 review). Refused when it would not parse back to `block`.
+    """
+    def quoted(value: str) -> str:
+        return f"'{value}'" if "'" not in value else '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    text = "\n".join([sd_lib.LOCAL_BLOCK_START, *(f"{key}: {quoted(value)}" for key, value in sorted(block.items())), sd_lib.LOCAL_BLOCK_END, ""])
+    if sd_lib.parse_local_block(text) != block:
+        raise sd_lib.ConfigError(f"{sd_lib.LOCAL_FILE_NAME}: the block does not survive a rewrite for the gate's check tree")
+    return text
+
+
 def gate_git(root: pathlib.Path, *args: str) -> str:
     """`git <args>` in `root`, stripped; `GateError` on any failure, since a gate must not guess. No fsmonitor (sd:2993)."""
     try:
@@ -197,7 +211,7 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int | None = No
         gate_git(root, "worktree", "add", "--detach", str(tree), head)
         try:
             if not os.path.lexists(tree / LOCAL_BLOCK):  # the digested block only, an empty one for no file; a tracked copy, even a link, is the tree's
-                (tree / LOCAL_BLOCK).write_text(sd_lib.local_policy_text(sd_lib.read_local_block(local) if (local := untracked_local_block(root)) else {}), encoding="utf-8")
+                (tree / LOCAL_BLOCK).write_text(local_policy_text(sd_lib.read_local_block(local) if (local := untracked_local_block(root)) else {}), encoding="utf-8")
             env = gate_environment(root, None if environ is None else dict(environ))
             try:
                 content, fork = sd_gate_receipts.tree_key(tree, base)
