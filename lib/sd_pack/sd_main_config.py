@@ -13,6 +13,7 @@ from sd_main_base import Refusal, UsageError
 from sd_main_manifest import validate_config, validate_kinds, validate_store
 from sd_main_plugin import (
     SETTINGS_KEY,
+    config_lock,
     recorded_prefixes,
     registry,
     scan,
@@ -153,22 +154,24 @@ def replace_setting(dotted: str, value: str) -> tuple[object, bool]:
             # settings read the row, then their old variable, never this file (sd:5141).
             raise Refusal(f"{dotted} lives in the workflow database, and this machine has none; "
                           "set it on the hub or on a satellite")
-    config_path = sd_lib.machine_config_path()
-    config = sd_lib.machine_config(config_path)
-    stored = config.get(SETTINGS_KEY)
-    if stored is not None and not isinstance(stored, dict):
-        raise Refusal(f"machine config `{SETTINGS_KEY}` is not an object")
-    mine = dict(settings(config, prefix))
-    was = mine.get(key)
-    mine[key] = value
-    config[SETTINGS_KEY] = {**(stored or {}), prefix: mine}
-    holder = next((r for r, p in recorded_prefixes(config).items() if p == prefix and r in registry(config)), None)
-    if holder is not None:
-        set_owners(config, prefix, {**setting_owners(config, prefix), key: holder})
-    write_config(config, config_path)
+    with config_lock():
+        config_path = sd_lib.machine_config_path()
+        config = sd_lib.machine_config(config_path)
+        stored = config.get(SETTINGS_KEY)
+        if stored is not None and not isinstance(stored, dict):
+            raise Refusal(f"machine config `{SETTINGS_KEY}` is not an object")
+        mine = dict(settings(config, prefix))
+        was = mine.get(key)
+        mine[key] = value
+        config[SETTINGS_KEY] = {**(stored or {}), prefix: mine}
+        holder = next((r for r, p in recorded_prefixes(config).items() if p == prefix and r in registry(config)), None)
+        if holder is not None:
+            set_owners(config, prefix, {**setting_owners(config, prefix), key: holder})
+        write_config(config, config_path)
     return was, False
 
 
+@config_lock()
 def config_unset(args: argparse.Namespace) -> int:
     prefix, key = split_setting(args.key)
     declared_config(prefix)

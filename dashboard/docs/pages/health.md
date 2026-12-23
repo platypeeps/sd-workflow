@@ -14,11 +14,21 @@ with one column per repository and a table carrying the same cells; an unread
 repository shows no cell).
 
 The page shows one view at a time, each its own read, `GET /api/health/<view>`
-(`health_screen.part`): Checkouts (Worktrees, Branches), Machine (Disk,
+(`health_screen.part`): Checkouts (Worktrees, Branches, Missing
+checkouts), Machine (Disk,
 Services, Ports, Containers, Doctor, AWS), Jobs (Credentials)
 and Service status. Machine also draws `GET /api/health/toolbox`, this Mac's
 launchd jobs, other agents and drift (Management's Machine view until
-sd:11202), less its Containers table. Protection and Security moved to the
+sd:11202), less its Containers table. Missing checkouts (sd:13614) lists a
+registered repo no host holds: this Mac read live, each other host from the
+`checkouts` list in its `machine-health:<host>` reading. The other hosts are
+every host the database names: a repo's lane host, and a host with a machine
+reading, a build dispatcher's beat or a slot mirror. One with no reading, or
+whose reading lists none or is older than its interval, makes the area
+unknown. Its row's
+Prune registration copies `sd db repo remove ... --who --reason`, which
+previews first and refuses an open item (P3) and a host that holds the
+checkout or has no fresh reading (P8); an open item withholds the line. Protection and Security moved to the
 GitHub page's Protection view (sd:11202); an old `#view=github` link opens it. A view whose read fails marks its own areas unknown
 with the reason; no other view is touched. The lamps on top come from
 `GET /api/health/summary` (`health_screen.summary`), which is also the rail

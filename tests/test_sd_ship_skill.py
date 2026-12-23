@@ -62,7 +62,7 @@ if str(REPO_ROOT / "bin") not in sys.path:
 
 import sd_registry  # noqa: E402
 
-SKILL = REPO_ROOT / "skills/sd-ship/SKILL.md"
+SKILL = REPO_ROOT / "skills/sd-ship/references/procedure.md"
 #: The workflow rules in full; WORKFLOW.md summarizes them (sd:11290).
 WORKFLOW = REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md"
 RULE = REPO_ROOT / ".claude/rules/sd-planning-adversarial-review.md"

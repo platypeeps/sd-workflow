@@ -81,7 +81,7 @@ def row(identifier: str, scope: str, state: str = sd_rules.LIVE) -> sd_rules.Rul
         checker=None if state == sd_rules.REPEALED else "lib/sd_pack/sd_lib.py::repo_root",
         proof=None if state == sd_rules.REPEALED else "a proof",
         scope=scope,
-        teaches=f"skills/sd-check/SKILL.md#{identifier} section",
+        teaches=f"skills/sd-check/references/procedure.md#{identifier} section",
         state=state,
     )
 
@@ -198,13 +198,13 @@ class TheBlock(unittest.TestCase):
                 lines = block.splitlines()
                 self.assertTrue(lines[0].startswith(identifier), lines[0])
                 self.assertIn(f"the subject of {identifier}", block)
-                self.assertIn(f"skills/sd-check/SKILL.md#{identifier} section",
+                self.assertIn(f"skills/sd-check/references/procedure.md#{identifier} section",
                               block)
 
     def test_the_teaching_section_is_the_row_field_verbatim(self) -> None:
         # The section is the row's `teaches` field and nothing derived from it:
         # a heading with spaces and backticks, as `R10-D4`'s has, prints whole.
-        section = "skills/sd-review/SKILL.md#The `codex-json` entry (heading)"
+        section = "skills/sd-review/references/procedure.md#The `codex-json` entry (heading)"
         fixture = (sd_rules.Rule("R10-D6", "s", "lib/sd_pack/sd_lib.py::repo_root",
                                  "p", "code", section),)
         with mock.patch.object(sd_rules, "RULES", fixture):
@@ -228,7 +228,7 @@ class TheBlock(unittest.TestCase):
         rows = json.loads(out)
         self.assertEqual([r["id"] for r in rows], ids_in(text))
         self.assertEqual(sorted(rows[0]), ["id", "scope", "subject", "teaches"])
-        self.assertEqual(rows[0]["teaches"], "skills/sd-check/SKILL.md#R10-D5 section")
+        self.assertEqual(rows[0]["teaches"], "skills/sd-check/references/procedure.md#R10-D5 section")
 
     def test_json_with_no_row_in_scope_is_an_empty_list(self) -> None:
         with mock.patch.object(sd_rules, "RULES", (row("R10-D6", "code"),)):

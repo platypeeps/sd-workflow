@@ -412,7 +412,7 @@ class EnumerationTests(unittest.TestCase):
 # present throughout. A concurrent run that straddled a second boundary found
 # it; the test never could.
 #
-# The heuristic that catches this by eye is in `skills/sd-review/SKILL.md`:
+# The heuristic that catches this by eye is in `skills/sd-review/references/procedure.md`:
 # for any assertion that two things are equal, name what would have to differ
 # for it to fail. If the answer is "a clock tick", "a filesystem ordering" or
 # "nothing", the test is decorative.
@@ -809,7 +809,7 @@ class AssertionsCanFail(unittest.TestCase):
     it and nor would a careful reader.
 
     So what these three checks are is the cheap sweep that runs on every
-    change, not the instrument. `skills/sd-review/SKILL.md` carries the
+    change, not the instrument. `skills/sd-review/references/procedure.md` carries the
     instrument: when a test exists to catch a specific defect, put that defect
     in and watch it go red.
     """

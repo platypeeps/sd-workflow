@@ -43,8 +43,8 @@ CODE = (*GOVERNED, ":(exclude)lib/sd_db", ":(exclude)lib/_build.py", ":(exclude)
 #: The live prose: the design pages, skills and top-level documents, less history.
 PROSE = ("docs", "skills", "*.md", ":(exclude)docs/work", ":(exclude)CHANGELOG.md")
 #: The pages that once prescribed a gate run before review (sd:5800, sd:8843).
-GATE_PAGES = ("WORKFLOW.md", "skills/sd-review/SKILL.md",
-              "skills/sd-ship/SKILL.md", "skills/sd-check/SKILL.md")
+GATE_PAGES = ("WORKFLOW.md", "skills/sd-review/references/procedure.md",
+              "skills/sd-ship/references/procedure.md", "skills/sd-check/references/procedure.md")
 
 #: Skills retired in sd:8286, sd:9062 and sd:10156; git history keeps them.
 RETIRED_SKILLS = (
@@ -135,6 +135,11 @@ DENIED = (
     ("the bash test runner and its bash 3.2 lint (sd:13610)",
      r"run-tests\.sh|check-installer-coverage\.sh|check-bash32-syntax|SD_AI_COMMAND_PACK_BASH32",
      ALL, "@bash .github/scripts/check-bash32-syntax.sh"),
+    # The skill trial (sd:13637): its table leaves in migration 066.
+    ("the skill trial (sd:13637)",
+     r"expire_trials|active_trials|start_trial|end_trial|skill_use_since"
+     r"|skill_try|skills_catalog\.trial|sd skill try|FROM trial\b|'skill\.try'",
+     (*ALL, ":(exclude)lib/sd_db/schema"), "sd skill try sd-example"),
 )
 
 #: Paths that must not exist, tracked or on disk.
@@ -184,6 +189,9 @@ ALLOWED = frozenset({
     # A repealed rule keeps the sentence it was ruled in, so a citation of its id still resolves.
     ("lib/sd_pack/sd_rules.py",
      'subject="the bash 3.2 gate, `check-bash32-syntax.sh`, runs in CI",'),
+    # Migration 062's reverse brings the table back empty (sd:13637).
+    ("tests/sd_db/test_schema.py",
+     'self.assertIsNone(raw.execute("SELECT * FROM trial").fetchone())'),
 })
 
 

@@ -330,8 +330,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(skill["status"], "contrib"); self.assertIn("bounded fixture", skill["when"])
         self.assertEqual(skill["uses"], [{"surface": "codex", "mode": "direct", "count": 1}])
         self.assertEqual(before, self.snapshot())
-        started = skills_catalog.trial(self.db, "sd-test", expected_revision=skill["revision"], root=self.repo, home=self.root)
-        self.assertEqual(started["status"], "trial"); self.assertTrue(self.skill.exists())
+        self.assertNotIn("trial", skill); self.assertTrue(self.skill.exists())
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_catalog_reads_block_descriptions_without_consuming_other_metadata(self):

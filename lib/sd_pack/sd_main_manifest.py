@@ -49,11 +49,36 @@ def read_manifest(path: pathlib.Path) -> dict[str, object]:
 #: the same: a key added to one without the other either refuses a manifest
 #: that works or accepts one nothing reads. `workflow` is the ninth, by the
 #: decision recorded on sd:1425; `skills` and `agents` the tenth and eleventh
-#: (sd:15129), `bin` the twelfth (sd:15130).
+#: (sd:15129), `bin` the twelfth (sd:15130), `description` the thirteenth (sd:15418).
 MANIFEST_KEYS = frozenset(
     {"prefix", "interface", "kinds", "store", "config", "issues", "dashboard", "vendor",
-     "workflow", "skills", "agents", "bin"}
+     "workflow", "skills", "agents", "bin", "description"}
 )
+
+#: The most characters a plugin's `description` may hold: one or two plain sentences (sd:15418).
+DESCRIPTION_LIMIT = 300
+
+
+def validate_description(manifest: dict[str, object]) -> str | None:
+    """`description`: what the plugin adds and who it is for, shown by `sd plugin list` and Settings (sd:15418).
+
+    Optional, so an older manifest still loads; one present is a non-empty
+    line of at most DESCRIPTION_LIMIT characters, with no line break or other
+    control character, as Settings draws it on one row.
+    """
+
+    value = manifest.get("description")
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise Refusal(f"`description` is a {type(value).__name__}, not a string")
+    if not value.strip():
+        raise Refusal("`description` is empty; leave it out instead")
+    if len(value) > DESCRIPTION_LIMIT:
+        raise Refusal(f"`description` is {len(value)} characters, longer than {DESCRIPTION_LIMIT}")
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise Refusal("`description` holds a line break or control character; write it as one line")
+    return value.strip()
 
 
 def validate_manifest_keys(manifest: dict[str, object]) -> None:

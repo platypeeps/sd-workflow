@@ -70,9 +70,8 @@ What renders is what a path names. `skills/paths.json` describes three
 pipelines — **research**, claims to a verdict ledger; **development**, check to
 review to ship; **act**, brief to draft to send — and the installer writes
 exactly the skills those paths name. Every other skill lives in `contrib/`: in
-this repository, versioned, documented, and not installed. `sd skill try
-<name>` installs one for thirty days and writes down when it started; if
-nothing used it by then, the next install run removes it and says so.
+this repository, versioned, documented, and not installed. `sd skill promote
+<name> --path <path>` files the task that moves one onto a path.
 
 A repository can extend the framework from the other side. `sd plugin add`
 registers a **domain pack** — its own manifest, its own `<prefix>-*` skills, its

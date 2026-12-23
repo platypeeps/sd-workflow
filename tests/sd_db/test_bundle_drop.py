@@ -2198,10 +2198,10 @@ class RoundCapSplit(Repo):
         """The split `FixSteps.capped_end` leaves for the dispatch tick, then the tick's split; the runs split."""
         asked = asked or self.db.execute("SELECT MAX(id) FROM note WHERE item = ? AND kind = 'question'",
                                          (items[0],)).fetchone()[0]
-        uncapped = [item for item in items if item not in capped]
-        if uncapped:
-            record_state(self.db, "checkpoint", key=f"{build_run_dispatch.CAP_SPLIT}{run['id']}",
-                         body={"question": asked, "items": uncapped})
+        # Always recorded: that an all-capped bundle leaves none is `capped_end`'s own decision, which
+        # `test_build_run`'s `test_all_capped_drops_nothing` runs (sd:15367).
+        record_state(self.db, "checkpoint", key=f"{build_run_dispatch.CAP_SPLIT}{run['id']}",
+                     body={"question": asked, "items": [item for item in items if item not in capped]})
         return build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db))
 
     def open_splits(self):
