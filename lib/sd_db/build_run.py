@@ -638,7 +638,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             problem = self.unfinished()
             left = self.left_over()
             head = self.read_head()
-            if problem.startswith(DIRTY) and left and head and not any(mark.startswith(TIDIED) for mark in self.marks):
+            if (problem.startswith(DIRTY) and left and head and self.all_cited()
+                    and not any(mark.startswith(TIDIED) for mark in self.marks)):
                 # sd:15443: one round on the builder's own session commits or cleans what it left, rather
                 # than blocking the bundle; marked first, so a replay of that round runs no third.
                 self.marks.add(f"{TIDIED}{head}")
@@ -748,9 +749,18 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         now = self.status_lines()
         return [] if now is None or self.dirt is None else [line for line in now if line not in self.dirt]
 
+    def all_cited(self) -> bool:
+        """Whether a commit cites each member of the bundle: else what is left may be a skipped member's unfinished
+        edits, which a tidy commit would ship under another's trailer (sd:15465). False when the commits do not read."""
+        try:
+            cited = _ship_body().cited_ids("", self.commits(f"{self.base()}..HEAD"))
+        except Unread:
+            return False
+        return {self.lead, *self.others} <= set(cited)
+
     def tidy_closed(self) -> str:
         """Why the tidy round's commits may not ship: they close an item no commit before them closed (review of
-        sd:15443), a skipped member's unfinished work passed off as delivered; "" otherwise or with no tidy round.
+        sd:15443), so one outside the bundle (`all_cited`); "" otherwise or with no tidy round.
         Asked once, at the tidy round's own pass: a later round's commits, a fix's or a merge of main's, are not
         the tidy round's (round 2 review)."""
         start = next((mark[len(TIDIED):] for mark in self.marks if mark.startswith(TIDIED)), "")

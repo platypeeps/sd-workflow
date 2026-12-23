@@ -357,7 +357,8 @@ no word of it but its headings and what a ruling changes.
 
 #: sd:15443: the one round a passing builder gets when it left its worktree dirty, on its own session, before the
 #: run blocks the whole bundle for a hand Retry. It names only what the builder's child left, never a file dirty
-#: before it, and may close no item no earlier commit closed (`tidy_closed`).
+#: before it, and may close no item no earlier commit closed (`tidy_closed`). None runs while a member has no
+#: citation (`all_cited`, sd:15465).
 TIDY = """Your worktree {worktree} is not clean. Your run left these `git status --porcelain` lines:
 {status}
 For each: commit it only when it is finished work of an item one of your earlier commits already closes,
