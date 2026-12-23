@@ -285,6 +285,8 @@ RULINGS_APPLIED = "build-rulings-applied:"
 #: The rulings `RULING` asks for, and the longest reason kept.
 RULINGS = ("fix", "reject", "file", "ask")
 REASON_MAX = 500
+#: What opens the lapse in a ruling's note, after its reason (`rule`): `older_cap_answers` reads it there.
+NOT_APPLIED = "; not applied: "
 #: The longest evidence the ruling brief quotes per blocker.
 EVIDENCE_MAX = 1500
 
