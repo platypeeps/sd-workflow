@@ -95,6 +95,8 @@ function sections(S) {
     put(document.getElementById('plugin-restart'), changes.length ? html`<p class="note">Restart pending: ${changes.map(c => `${c.name} ${c.change}`).join(', ')}.
       The dashboard reads its plugins when it starts.</p><button class="btn" type="button" data-restart>Restart dashboard</button>` : html``);
   }
+  // As in save: only a 4xx says nothing changed; no answer or a 5xx leaves the outcome unknown.
+  const failed = (done, err) => err.status && err.status < 500 ? `Not ${done}: ${err.message}` : `Outcome unknown: ${err.message}`;
   const DONE = { add: 'Installed', update: 'Updated', remove: 'Removed' };
   // A row names its plugin by folder: two folders can hold one prefix (sd:2540), and sd takes a prefix as the earlier.
   async function verb(v, name, label = name) {
@@ -104,10 +106,8 @@ function sections(S) {
     out.textContent = `${{ add: 'Installing', update: 'Updating', remove: 'Removing' }[v]} ${label}…`;
     try {
       await S.post('/api/settings/plugins', { verb: v, name });
-      out.textContent = `${DONE[v]} ${label}. Restart the dashboard to serve the change.`;
-    } catch (err) {
-      out.textContent = err.status === 504 ? `Outcome unknown: ${err.message}` : `Not ${DONE[v].toLowerCase()}: ${err.message}`;
-    }
+      out.textContent = `${DONE[v]} ${label}.`;
+    } catch (err) { out.textContent = failed(DONE[v].toLowerCase(), err); }
     await read({}, ['plugins']);
   }
   // The names of the fields whose text differs from what the page drew: a list not saved, or a value sd refused.
@@ -122,7 +122,7 @@ function sections(S) {
       body: 'Open pages lose the dashboard for a few seconds while it starts again with the plugins registered now.' })) return;
     let was;
     out.textContent = 'Checking that the dashboard can start again…';
-    try { was = await S.post('/api/settings/restart', {}); } catch (err) { out.textContent = `Not restarted: ${err.message}`; return; }
+    try { was = await S.post('/api/settings/restart', {}); } catch (err) { out.textContent = failed('restarted', err); return; }
     out.textContent = 'Restarting the dashboard…';
     for (let i = 0; i < 90; i++) {
       await new Promise(done => setTimeout(done, 1000));

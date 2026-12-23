@@ -1090,7 +1090,7 @@ class ThePluginControls(unittest.TestCase):
         self.assertEqual(out["gets"], ["/api/settings"] * 2)
         self.assertIn("Restart pending: dm added.", out["R"]["after"])
         self.assertIn("data-restart", out["R"]["after"])
-        self.assertEqual(out["out"], "Installed /example/plugins/demo. Restart the dashboard to serve the change.")
+        self.assertEqual(out["out"], "Installed /example/plugins/demo.")  # the pending note names the restart, when one is due
 
     def test_update_posts_its_verb_and_a_refusal_says_why(self):
         out = self.run_page(self.click("plugin-list", {"update": "/example/alpha", "label": "aa"}),
@@ -1151,6 +1151,17 @@ class ThePluginControls(unittest.TestCase):
 
     def test_restart_reloads_when_every_field_holds_its_drawn_value(self):
         self.assertTrue(self.restart_with("").get("reloaded"))
+
+    def test_a_plugin_write_with_no_answer_or_a_server_error_is_an_unknown_outcome(self):
+        """A dropped connection read as `Not updated`, though sd may have run."""
+        for answer in ("[200, new Error('cut off')]", "[500, { error: 'cut off' }]"):
+            for click, path in ((self.click("plugin-list", {"update": "/example/alpha", "label": "aa"}), "plugins"),
+                                (self.click("plugin-restart", {"restart": ""}), "restart")):
+                with self.subTest(answer=answer, path=path):
+                    out = self.run_page(click, self.answer(answer))
+                    self.assertEqual(out["posts"][0][0], f"/api/settings/{path}")
+                    self.assertRegex(out["out"], "^Outcome unknown: ")
+                    self.assertFalse(out.get("reloaded"))
 
     def test_a_refused_restart_says_why_and_does_not_reload(self):
         doc = {**PLUGINS_DOC, "restart": [{"name": "bb", "root": "/example/beta", "change": "removed"}]}
