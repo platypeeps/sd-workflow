@@ -39,6 +39,7 @@ sd-check
 
 `--repo` creates the workflow database, registers the checkout and asks which reviewers may see the code.
 It asks before it turns on branch protection, and ends with one list of what review and ship still lack, each with its fix.
+On macOS it also offers to run unattended builders in the sandbox, which is off by default.
 Supply what it lists, then run it again: a second run changes nothing that is already set.
 `--user` links each command into `~/.local/bin`; add the `export` line to your shell profile to keep them on `PATH`.
 

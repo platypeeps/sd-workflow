@@ -42,3 +42,16 @@ The rules for picking, building, reviewing, enqueueing and merging lane work.
 - Run mechanical builder work on Sonnet; design, review fixes and concurrency work on Opus.
 - Run a suite as the gate does, `make test SUITE=<name>` against the pinned pack in `.ci/pack`.
 - Pause a scheduled job, or hold its merge, while an approval it depends on is pending.
+
+## Accepted risks of unattended runs
+
+What `sd-ship` and its lane do with no person watching, the risk each leaves, and why it is accepted.
+File names in the last column are under `skills/sd-ship/references/`.
+
+| Power | Risk | Why it is accepted | Rests on |
+| --- | --- | --- | --- |
+| Enqueue: push the branch and queue it | The branch is on `origin`, and in line for a merge, before a person reads the diff. | It merges nothing: the lane's prepare still reviews and gates the head. It refuses a moved head or a conflict, and `sd-ship lane cancel` takes a pending entry back. | `procedure.md`, The sequence, step 8 |
+| Merge into the default branch | A defect that both the review and the gate miss lands; a gate pass reused within 30 minutes does not see a change outside the repository. | Only `repo.runner_merge` `auto`, or an entry queued with `--manual`, permits it, at the exact reviewed head with required checks passed. A squash merge is one commit to revert. | `procedure.md`, Standing permission; `interface.md`, the `sd-ship merge` entries |
+| Remove a merged branch, local and on `origin` | A commit that no other branch holds is lost once Git collects it. | A local branch goes only when its content is proven landed, a remote one only at the merged head, with a lease. The recorded tip restores either until then. | `post-merge-closeout.md`, Automatic cleanup |
+| Remove a merged builder worktree | A file Git ignores, or a write from a process the check did not see, is lost for good. | `sd-ship lane run` leaves it in place. `lane watch`, `lane prune` and `sd builds prune` remove it only once its builder stopped, no process works in it and it holds only committed files and build output, never forced. | `procedure.md`, Standing permission; `post-merge-closeout.md`, Stale worktrees |
+| Reject or park a blocking finding (`sd-ship adjudicate`) | A real defect lands behind a wrong reason. | The reason is one a reader can check, a test it names must pass at that head, and the raw finding stays on record. It waives no failed check and no missing review, and it binds that head only. | Review findings, above; `adjudication.md` |

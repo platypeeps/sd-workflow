@@ -750,6 +750,18 @@ class EntrypointTests(Fixture):
                                      "package.json": scripts}, "makefile"),
             "a prerequisite on its own line": ({"Makefile": delegating + "test: verify\n", "package.json": scripts},
                                                "makefile"),
+            # sd:15506: a handoff that names another target runs work no script of this name runs.
+            "two targets": ({"Makefile": "test:\n\tmake -f ci-buildtools/Makefile test lint\n",
+                             "package.json": json.dumps({"scripts": {"test": "jest"}})}, "makefile"),
+            "another target": ({"Makefile": "test:\n\tmake -f ci-buildtools/Makefile coverage\n",
+                                "package.json": scripts}, "makefile"),
+            "a target in a variable": ({"Makefile": "test:\n\tmake -f ci-buildtools/Makefile test $(MORE)\n",
+                                        "package.json": scripts}, "makefile"),
+            "no target": ({"Makefile": "test:\n\tmake -f ci-buildtools/Makefile\n", "package.json": scripts},
+                          "makefile"),
+            "its own name, options and a setting": (
+                {"Makefile": "test lint:\n\t@$(MAKE) -f ci-buildtools/Makefile -s $@ CI=1\n",
+                 "package.json": scripts}, "package.json"),
             "a Taskfile of its own": ({"Makefile": delegating, "package.json": scripts,
                                        "Taskfile.yml": "tasks:\n  lint:\n    cmds:\n      - echo l\n"},
                                       "package.json"),  # sd:15494
