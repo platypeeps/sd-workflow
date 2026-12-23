@@ -3200,6 +3200,20 @@ class Supervise(Case):
         ended = self.supervisor().run()
         self.assertEqual((ended.get("step"), len(self.calls("claude"))), ("enqueued", 1), ended)
 
+    def test_a_jira_key_inside_a_longer_identifier_does_not_open_the_body(self):
+        """sd:15331: `xEX-12` and `EX-12b` name another thing, and passed as the item's key."""
+        self.press()
+        self.db.execute("UPDATE item SET external_id = 'jira:EX-12' WHERE id = ?", (self.items[0],))
+        supervisor = self.supervisor()
+        with mock.patch.object(supervisor, "cited", return_value={self.items[0]}):
+            for first in ("xEX-12", "éEX-12", "A_EX-12", "A-EX-12", "EX-123", "EX-12b", "EX-12_b", "EX-12-b", "EX-12é"):
+                with self.subTest(first=first):
+                    self.assertEqual(len(supervisor.unkeyed("HEAD", f"Half of {first} (step 2)\n")), 1)
+            for first in ("EX-12", "(EX-12)", "[EX-12](https://example.test/browse/EX-12)", "EX-12, EX-13", "EX-12's",
+                          "EX-12.", "EX-12: a", "EX-12-", "EX-12b of EX-12"):
+                with self.subTest(first=first):
+                    self.assertEqual(supervisor.unkeyed("HEAD", f"{first}\n"), [])
+
     def test_a_brief_with_no_jira_key_asks_for_no_opening_line(self):
         self.press()
         self.assertEqual(self.supervisor().brief()["jira"], "")
