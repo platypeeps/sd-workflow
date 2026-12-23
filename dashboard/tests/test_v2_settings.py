@@ -1017,6 +1017,16 @@ class TheFleetSection(unittest.TestCase):
         self.assertEqual(out["R"]["out"], "Not saved: dashboard.realms was not saved: line 1: not realm|<id>|<label>|<glob>: x.")
         self.assertEqual(out["gets"], ["/api/settings"])
 
+    def test_a_list_kept_through_another_settings_save_still_posts_the_digest_it_was_drawn_with(self):
+        """A kept text saved with the digest of a newer read would write over a change it never showed."""
+        doc = {**FLEET_DOC, "dashboard": [self.LIST], "dashboard_reason": ""}
+        newer = {**doc, "dashboard": [{**self.LIST, "value": "changed elsewhere", "digest": "e" * 64}]}
+        body = ("document.getElementById('f-dashboard.realms').value = 'typed'; " + self.CHANGE
+                + " await ELS.dashboard.listeners.click[0]({ target: { closest: () => ({ dataset: { save: 'dashboard.realms' } }) } }); await flush();")
+        out = self.run_page(body, f"(path, body) => path === '/api/settings' ? [200, OUT.gets.length < 2 ? {json.dumps(doc)} : {json.dumps(newer)}]"
+                                  " : path === '/api/settings/list' ? [409, { error: 'changed' }] : [200, { was: 'deep' }]")
+        self.assertEqual(out["posts"][1], ["/api/settings/list", {"key": "dashboard.realms", "text": "typed", "before": "d" * 64}, 64])
+
     def test_a_failed_read_names_its_reason_and_draws_no_row(self):
         out = self.run_page("", self.answer("[500, {}]", {"read": "x", "fleet": None, "reason": "sd config list sd exited 1: hub refused"}))
         self.assertEqual(out["note"], "Not read: sd config list sd exited 1: hub refused.")
@@ -1111,6 +1121,80 @@ class ThePluginControls(unittest.TestCase):
         self.assertEqual((out["R"]["dashboard"], out["R"]["fleet"]), ("UNSAVED EDIT", "FLEET AS SHOWN"))
         self.assertNotEqual(out["R"]["keys"], "OLD KEYS")
         self.assertEqual(out["gets"], ["/api/settings"] * 2)
+
+    def redraw(self, body, answers, *, folder="old"):
+        """The page over one plugin field, `aa.folder`, whose element is a new one on each draw, as in a browser: a draw
+        reads each field's id and value from the markup. `answers` is the script's answer to every call but the first read."""
+        doc = {**PLUGINS_DOC, "plugins": [{"key": "aa.folder", "prefix": "aa", "value": folder, "source": "database",
+                                           "description": "Where alpha writes.", "choices": None}]}
+        fields = ("ELS.plugins = El('plugins'); ELS.plugins.replaceChildren = f => { ELS.plugins.html = f.parsed;\n"
+                  "  for (const id of Object.keys(ELS)) if (id.startsWith('f-aa.')) delete ELS[id];\n"
+                  "  for (const [, id, value] of f.parsed.matchAll(/<input class=\"fld\" id=\"([^\"]+)\".*? value=\"([^\"]*)\"/g)) {\n"
+                  "    const e = ELS[id] = El(id); e.value = e.defaultValue = value; e.focus = () => { document.activeElement = e; };\n"
+                  "    e.setSelectionRange = (a, b) => { e.caret = [a, b]; };\n"
+                  "    e.dispatchEvent = ev => ELS.plugins.listeners[ev.type].forEach(f => f({ target: { dataset: { key: 'aa.folder' }, value: e.value } })); } };\n"
+                  "const FIELD = () => ELS['f-aa.folder'], SAID = () => document.getElementById('f-aa.folder-out').textContent;\n"
+                  "const type = text => { FIELD().value = text; };\n"
+                  "const change = async () => { ELS.plugins.listeners.change[0]({ target: { dataset: { key: 'aa.folder' }, value: FIELD().value } }); await flush(); };\n")
+        answer = (f"(path, body) => {{ const DOC = {json.dumps(doc)}; if (path === '/api/settings' && OUT.gets.length < 2) return [200, DOC];\n{answers} }}")
+        with mock.patch(f"{__name__}.PAGE_JS", fields + PAGE_JS):
+            return self.run_page(body + " R.value = FIELD()?.value ?? null; R.said = SAID() ?? null;", answer)
+
+    UPDATE_REFUSED = "if (path === '/api/settings/plugins') return [400, { error: 'not in a git checkout' }];\n"
+    SET_REFUSED = "if (path === '/api/settings/plugin') return [400, { error: 'New1 does not match [a-z]+' }];\n"
+
+    def update(self):
+        return self.click("plugin-list", {"update": "/example/beta", "label": "bb"})
+
+    def test_a_refused_plugin_setting_keeps_its_text_and_its_reason_when_an_update_fails(self):
+        """Review of build/sd-4749: a plugin action drew the plugin settings again, so a value sd had refused, still
+        in its field, went back to the stored one, even when the action failed."""
+        out = self.redraw("type('New1'); await change();" + self.update(), self.UPDATE_REFUSED + self.SET_REFUSED + "return [200, DOC];")
+        self.assertEqual(out["out"], "Not updated: not in a git checkout")
+        self.assertEqual(out["gets"], ["/api/settings"] * 2)
+        self.assertEqual((out["R"]["value"], out["R"]["said"]), ("New1", "Not saved: New1 does not match [a-z]+"))
+
+    def test_a_plugin_setting_typed_while_an_update_runs_keeps_its_text_and_focus_and_saves_on_leaving(self):
+        """No change event follows a value the script put back, so leaving the field posts it, once."""
+        body = ("type('typed'); FIELD().selectionStart = FIELD().selectionEnd = 3; FIELD().focus();" + self.update()
+                + " R.held = FIELD().value; R.mark = SAID(); R.focus = document.activeElement === FIELD(); R.caret = FIELD().caret;"
+                + " FIELD().listeners.blur.forEach(f => f()); await flush();")
+        out = self.redraw(body, self.UPDATE_REFUSED + "if (path === '/api/settings/plugin') return [200, { key: body.key, value: body.value, was: 'old' }];\n"
+                          "return [200, { ...DOC, plugins: [{ ...DOC.plugins[0], value: OUT.posts.length > 1 ? 'typed' : 'old' }] }];")
+        self.assertEqual((out["R"]["held"], out["R"]["mark"], out["R"]["focus"], out["R"]["caret"]), ("typed", "Not saved yet", True, [3, 3]))
+        self.assertEqual([p[:2] for p in out["posts"]][1:], [["/api/settings/plugin", {"key": "aa.folder", "value": "typed"}]])
+        self.assertEqual((out["R"]["value"], out["R"]["said"]), ("typed", "Saved"))
+
+    def test_a_refused_value_still_focused_keeps_its_reason_and_is_not_sent_again_on_leaving(self):
+        body = ("type('New1'); FIELD().focus(); await change();" + self.update()
+                + " (FIELD().listeners.blur || []).forEach(f => f()); await flush();")
+        out = self.redraw(body, self.UPDATE_REFUSED + self.SET_REFUSED + "return [200, DOC];")
+        self.assertEqual([p[0] for p in out["posts"]], ["/api/settings/plugin", "/api/settings/plugins"])
+        self.assertEqual((out["R"]["value"], out["R"]["said"]), ("New1", "Not saved: New1 does not match [a-z]+"))
+
+    def test_a_save_that_ends_after_a_redraw_writes_its_answer_in_the_row_shown(self):
+        """Leaving a field for Update starts its save; the redraw replaced the status the save then wrote to."""
+        body = ("type('New1'); ELS.plugins.listeners.change[0]({ target: { dataset: { key: 'aa.folder' }, value: 'New1' } });"
+                + self.update() + " R.during = SAID() ?? null; LATER([400, { error: 'no' }]); await flush();")
+        out = self.redraw(body, self.UPDATE_REFUSED + "if (path === '/api/settings/plugin') return new Promise(r => { globalThis.LATER = r; });\nreturn [200, DOC];")
+        self.assertEqual((out["R"]["during"], out["R"]["value"], out["R"]["said"]), ("Saving…", "New1", "Not saved: no"))
+
+    def test_an_unsaved_plugin_setting_stays_when_the_read_after_an_action_fails(self):
+        for read in ("[500, {}]", "[200, { ...DOC, plugins: [], plugins_reason: 'aa: did not answer' }]"):
+            with self.subTest(read=read):
+                out = self.redraw("type('New1'); await change();" + self.update(), self.UPDATE_REFUSED + self.SET_REFUSED + f"return {read};")
+                self.assertEqual((out["R"]["value"], out["R"]["said"]), ("New1", "Not saved: New1 does not match [a-z]+"))
+
+    def test_a_kept_field_still_names_a_value_changed_elsewhere_and_a_saved_one_shows_the_new_value(self):
+        """The kept row holds the value it was drawn with, so the save after it says what it replaced."""
+        answers = (self.UPDATE_REFUSED + "if (path === '/api/settings/plugin') return body.value === 'New1' ? [400, { error: 'no' }] : [200, { value: 'new', was: 'other' }];\n"
+                   "return [200, { ...DOC, plugins: [{ ...DOC.plugins[0], value: OUT.posts.length > 2 ? 'new' : 'other' }] }];")
+        out = self.redraw("type('New1'); await change();" + self.update() + " type('new'); await change();", answers)
+        self.assertEqual((out["R"]["value"], out["R"]["said"]), ("new", "Saved · it held other, not old as shown"))
+
+    def test_an_unedited_plugin_setting_shows_the_value_read_after_an_action(self):
+        out = self.redraw(self.update(), self.UPDATE_REFUSED + "return [200, { ...DOC, plugins: [{ ...DOC.plugins[0], value: 'other' }] }];")
+        self.assertEqual((out["R"]["value"], out["R"]["said"]), ("other", None))
 
     def test_remove_asks_first_and_a_no_posts_nothing(self):
         out = self.run_page(self.click("plugin-list", {"remove": "/example/beta", "label": "bb"}), self.answer("[200, {}]"), confirm="false")

@@ -59,19 +59,42 @@ function sections(S) {
       <span class="src">${SOURCE[k.source] || k.source}</span>
       <span class="saved" id="f-${k.key}-out" role="status"></span>
     </div></li>`;
+  const say = (key, text) => { const out = document.getElementById(`f-${key}-out`); if (out) out.textContent = text; };
+  // What a draw would drop: each field whose text is not what its row drew, and what its status says. A key in `said`
+  // has its answer, so its field shows the value read.
+  const edits = (id, said) => (KEYS[id] || []).filter(k => !(k.key in said)).map(k => ({ k, f: document.getElementById(`f-${k.key}`) }))
+    .filter(({ k, f }) => f.value !== k.drawn)
+    .map(({ k, f }) => ({ k, text: f.value, status: document.getElementById(`f-${k.key}-out`).textContent,
+                          at: document.activeElement === f && [f.selectionStart, f.selectionEnd] }));
+  function putBack({ k, text, status, at }) {
+    const f = document.getElementById(`f-${k.key}`), typing = at && text !== k.sent;
+    f.value = text;
+    say(k.key, typing ? 'Not saved yet' : status);
+    if (!at) return;
+    f.focus();
+    f.setSelectionRange?.(...at);
+    // The browser fires no change for text a script put back, so leaving the field sends it, unless a change just did.
+    if (typing) f.addEventListener('blur', () => { if (f.value !== k.sent) f.dispatchEvent(new Event('change', { bubbles: true })); }, { once: true });
+  }
   // `only` names the sections to draw again: a plugin action draws the plugin parts alone, so a list typed and not
-  // saved in another section stays as typed (review of build/sd-4700).
+  // saved in another section stays as typed (review of build/sd-4700). A section drawn keeps its unsaved fields.
   async function read(said = {}, only = Object.keys(SECTIONS)) {
     let doc;
     try { doc = await S.getJSON('/api/settings'); } catch (err) { doc = { reason: `the page did not read it: ${err.message}` }; }
     for (const [id, section] of Object.entries(SECTIONS).filter(([id]) => only.includes(id))) {
-      KEYS[id] = doc[id] || [];
+      // An unsaved row stays as it was drawn, with its value and digest, so its save still finds a change made elsewhere.
+      // A key the read skipped keeps such a row; a key a whole read leaves out is gone, with its plugin or its manifest.
+      const now = doc[id] || [], part = !doc[id] || doc[`${id}_reason`];
+      const held = edits(id, said).filter(h => part || now.some(k => k.key === h.k.key)), keys = held.map(h => h.k);
+      KEYS[id] = [...now.map(k => keys.find(o => o.key === k.key) || k), ...keys.filter(o => !now.some(k => k.key === o.key))];
       put(document.getElementById(id), html`${KEYS[id].map(k => row(k, section.name(k)))}`);
+      for (const k of KEYS[id]) k.drawn = document.getElementById(`f-${k.key}`).value;
+      held.forEach(putBack);
       // A read section can still name a part it skipped (one plugin's keys): the note says both.
       document.getElementById(`${id}-note`).textContent = doc[id] ? section.ok + (doc[`${id}_reason`] ? ` Not read: ${doc[`${id}_reason`]}.` : '')
         : `Not read: ${doc[`${id}_reason`] || doc.reason}.`;
     }
-    for (const [key, text] of Object.entries(said)) { const out = document.getElementById(`f-${key}-out`); if (out) out.textContent = text; }
+    for (const [key, text] of Object.entries(said)) say(key, text);
     drawPlugins(doc);
   }
   // sd:15418: each registered plugin, its description and the commit the dashboard loaded; the Install list; and, while
@@ -147,13 +170,14 @@ function sections(S) {
   on('plugin-restart', e => { if (e.target.closest?.('[data-restart]')) restart(); });
   on('plugin-path-add', () => { const path = document.getElementById('plugin-path').value.trim(); if (path) verb('add', path); });
   // One answer for every write: a 409 reads again, another refusal keeps what was typed, a failure past the bound is unknown.
-  async function save(key, shown, out, post) {
-    out.textContent = 'Saving…';
+  // A draw can replace the row while the write runs, so its status is found again each time.
+  async function save(key, shown, post) {
+    say(key, 'Saving…');
     let set;
     try { set = await post(); }
     catch (err) {
       if (err.status === 409) return read({ [key]: `Not saved: ${err.message}. The value shown is the one read now.` });
-      if (err.status && err.status < 500) { out.textContent = `Not saved: ${err.message}`; return; }
+      if (err.status && err.status < 500) return say(key, `Not saved: ${err.message}`);
       return read({ [key]: `Outcome unknown: ${err.message}. The value shown is the one read after.` });
     }
     await read({ [key]: set.was === shown ? 'Saved' : `Saved · it held ${set.was ?? 'unset'}, not ${shown ?? 'unset'} as shown` });
@@ -163,7 +187,8 @@ function sections(S) {
     list.addEventListener('change', e => {
       const key = e.target.dataset?.key, shown = KEYS[id].find(k => k.key === key);
       if (!shown || shown.lines) return;
-      save(key, section.before ? shown.row : shown.value, document.getElementById(`f-${key}-out`),
+      shown.sent = e.target.value;
+      save(key, section.before ? shown.row : shown.value,
            () => S.post(section.post, section.before ? { key, value: e.target.value, before: shown.row } : { key, value: e.target.value }));
     });
     list.addEventListener('click', e => {
@@ -171,7 +196,7 @@ function sections(S) {
       if (!shown) return;
       const text = document.getElementById(`f-${key}`).value;
       // The list's `was` is its row; an unset list had none, so Saved compares with the row shown.
-      save(key, shown.source === 'database' ? shown.value : null, document.getElementById(`f-${key}-out`),
+      save(key, shown.source === 'database' ? shown.value : null,
            () => S.post('/api/settings/list', { key, text, before: shown.digest }));
     });
   }
