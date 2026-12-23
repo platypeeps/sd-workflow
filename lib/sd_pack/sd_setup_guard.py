@@ -125,16 +125,16 @@ DEPENDENCY = dependency_name(DEFAULT_ACTION)
 DEPENDENCIES = tuple(dependency_name(action) for action in ACTIONS)
 
 # The guard: a comment and one list item in the consumer's `ignore:` list. It
-# names no incident, pull request or SHA on purpose. The reason it exists is
-# in that action's own README.md and is cited by path, so this text has
-# nothing in it that the next pin move can make false.
+# names no incident, pull request or SHA on purpose. The reason a shipped
+# action's guard exists is in that action's own README.md and is cited by path,
+# so this text has nothing in it that the next pin move can make false.
 #
 # One wording per action, because the two differ in more than a name:
-# `setup-github` installs the review-route workflow and never the docs-gate
-# one, so telling a docs-gate consumer to bump with `setup-github --pin` would
-# be telling it to install a workflow it does not use. The shared sentences
-# are wrapped by hand, and the tests hold the two apart: each comment cites
-# its own README and no other action's.
+# `setup-github` installs the review-route workflow, and the docs-gate action
+# left the pack (sd:13594), so its guard cites no README and says what replaces
+# the action instead of how to bump it (sd:15371). The shared sentences are
+# wrapped by hand, and the tests hold the two apart: no comment cites a path
+# the pack does not ship, or another action's README.
 _PROSE: dict[str, tuple[str, ...]] = {
     "review-route": (
         "# The {repo} pin is set by hand, not by Dependabot. The action",
@@ -149,12 +149,11 @@ _PROSE: dict[str, tuple[str, ...]] = {
     "docs-gate": (
         "# The {repo} pin is set by hand, not by Dependabot. The action",
         "# runs the pack's own code out of the pinned checkout, so a bump is a",
-        "# behaviour change across the whole pack, not a version number. Bump it",
-        "# deliberately, in its own commit; `sd-review setup-github` installs the",
-        "# review-route workflow and does not manage this one. Why the guard",
-        "# exists is recorded in the pack at actions/docs-gate/README.md; this",
-        "# comment names no incident, pull request or SHA on purpose, so that it",
-        "# does not go stale the next time the pin moves.",
+        "# behaviour change across the whole pack, not a version number. Do not",
+        "# bump it: the pack no longer ships this action, so a newer commit has",
+        "# nothing to run. To move off the pin, remove the step and run",
+        "# `sd-research-kit review` and `sd-research-kit checklinks` from the",
+        "# research plugin, which replaces the action.",
     ),
 }
 
