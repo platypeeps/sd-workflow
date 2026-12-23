@@ -135,6 +135,80 @@ class AnAnswerThatCitesNothingReviewedIsNotAdvice(ReviewRunFixture):
         self.assertIs(sd_review.unlocated(outcome, cited, "medium"), outcome)
 
 
+class ACitationOfNothingBlocksNothing(ReviewRunFixture):
+    """sd:15485. A finding that cites no existing file, or a line past its end, posts as an invalid citation."""
+
+    reviewing_depth = 1
+
+    def review(self, *rows: dict, scope: str = "worktree") -> dict:
+        self.root = root = self.make_repo(f"repo-{len(list(self.tmp.iterdir()))}")
+        git = lambda *argv: subprocess.run(["git", *argv], cwd=root, check=True, capture_output=True, env=clean_environment())  # noqa: E731
+        (root / "gone.py").write_text("one\ntwo\nthree\n")
+        (root / "real").mkdir()
+        (root / "real" / "kept.py").write_text("one\ntwo\n")
+        (root / "linked").symlink_to("real")
+        (root / "alias.py").symlink_to("real/kept.py")
+        git("add", "-A")
+        git("commit", "-m", "the old side")
+        (root / "gone.py").unlink()
+        (root / "src.py").write_text("one\ntwo\n")
+        self.stub_policy({"default_tier": "cheap"})
+        if scope == "branch":
+            git("checkout", "-b", "change")
+            git("add", "-A")
+            git("commit", "-m", "change")
+        return self.run_review(root, FakeRunner({**CHECK, "codex": answer(*rows)}, default=CLEAN), scope=scope)
+
+    def at(self, path: str, line: int | None, *instances: str, severity: str = "high") -> dict:
+        return {**row(path, severity, f"{path} at {line}", REPRO), "line": line, "instances": list(instances) or [f"{path}:{line}"]}
+
+    def test_a_blocker_on_a_missing_file_or_a_line_past_its_end_is_an_invalid_citation(self) -> None:
+        located = row("src.py", "low", "located advice")
+        for scope in ("worktree", "branch"):
+            for found in (self.at("missing.py", 1), self.at("missing.py", None, "missing.py"), self.at("src.py", 3),
+                          self.at("src.py", 9999, "src.py"), self.at("gone.py", 4), self.at("linked/kept.py", 3),
+                          self.at("src.py:3", None, "src.py:3"), self.at("../outside.py", 1)):
+                with self.subTest(scope=scope, path=found["path"], line=found["line"]):
+                    result = self.review(located, found, scope=scope)
+                    self.assertEqual((result["status"], result["reviewed_by"]), ("advisory", ["codex"]))
+                    self.assertEqual({f["summary"]: f["disposition"] for f in result["findings"]},
+                                     {"located advice": "advisory",
+                                      f"{found['summary']} {sd_review.CITATION_NOTE}": "advisory"})
+
+    def test_a_blocker_on_an_existing_place_still_blocks(self) -> None:
+        """The last line, no line, a deleted file's old line, a path through a link, a line in the path, and a wrong
+        line beside an instance that exists."""
+        for scope in ("worktree", "branch"):
+            for found in (self.at("src.py", 2), self.at("src.py", None), self.at("gone.py", 3), self.at("alias.py", 2),
+                          self.at("linked/kept.py", 2), self.at("src.py:2", None), self.at("src.py", 3, "src.py:1")):
+                with self.subTest(scope=scope, path=found["path"], line=found["line"]):
+                    result = self.review(row("src.py", "low", "located advice"), found, scope=scope)
+                    self.assertEqual(result["status"], "blocking")
+                    self.assertIn((found["summary"], "blocking"), {(f["summary"], f["disposition"]) for f in result["findings"]})
+
+    def test_a_path_spelled_another_way_is_not_an_invalid_citation(self) -> None:
+        """Only a plain path can be known to be wrong: a range, a diff prefix, a mark or a word beside it still blocks."""
+        self.review(row("src.py", "low"), scope="branch")
+        check = sd_review.sd_review_material.cites_nothing(self.root, sd_review.Subject("branch", "HEAD~1", "HEAD", ("src.py",), 1, ""))
+        for path in ("src.py:1-2", "src.py#L2", "`src.py`", "src.py (main)", "src.py, real/kept.py", "src.py:main", "b/src.py",
+                     "a/gone.py", "src.py\nmain", "x" * 1025):
+            with self.subTest(path=path):
+                self.assertFalse(check(self.at(path, 2)))
+        self.assertFalse(check(self.at("missing.py", 1, "src.py:1-2")))
+        self.assertTrue(check(self.at("b/src.py", 3)))
+        self.assertTrue(check(self.at("b/missing.py", 1)))
+
+    def test_a_citation_git_cannot_answer_for_still_blocks(self) -> None:
+        """Only a citation known to be wrong is one: a failed git read clears no blocker."""
+        self.review(row("src.py", "low"))
+        check = sd_review.sd_review_material.cites_nothing(self.root, sd_review.Subject("branch", "HEAD", "HEAD", ("src.py",), 1, ""))
+        self.assertTrue(check(self.at("missing.py", 1)))
+        with mock.patch.object(sd_review.sd_lib, "git_output", return_value=None):
+            self.assertFalse(check(self.at("missing.py", 1)))
+        with mock.patch.object(sd_review.sd_review_material, "read_blobs", side_effect=ValueError("no answer")):
+            self.assertFalse(check(self.at("README.md", 9999)))
+
+
 class AFileTheRepositoryHoldsIsLocated(ReviewRunFixture):
     """sd:9536. A finding on a tracked file outside the diff is advice."""
 
