@@ -1,4 +1,4 @@
-"""The runtime catalog, trials and review requests.
+"""The runtime catalog and review requests.
 
 `document` is what the v2 Skills page (sd:2123) reads, `/api/skills`: the catalog `skills_catalog.catalog` reads, each
 skill's use in the last three Monday-start weeks from `skill_use`, and the use records no catalog skill explains. It
@@ -90,13 +90,11 @@ def document(connection, *, now: str) -> dict:
             per.setdefault(row["skill"], [0] * WEEKS)[at] += 1
     skills = []
     for skill in inventory["skills"]:
-        trial = skill["trial"]
         skills.append({
             "name": skill["name"], "status": skill["status"], "paths": skill["paths"],
             "description": skill["description"], "when": skill["when"], "source": skill["path"],
             "installed": sorted({entry["surface"] for entry in skill["installed"] if entry["state"] == "current"}),
             "changed": sorted({entry["surface"] for entry in skill["installed"] if entry["state"] != "current"}),
-            "trial": [trial["started"], trial["expires"]] if trial else None,
             "weeks": per.get(skill["name"], [0] * WEEKS),
             "modes": _modes(skill["uses"]),
             "last": last.get(skill["name"]), "revision": skill["revision"],

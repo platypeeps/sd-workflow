@@ -6,7 +6,7 @@ A blocking review runs no gate, so its `check.status` is `not_run`.
 It records rebuttals and parked risks; neither needs operator acceptance.
 It waives no missing depth, incomplete transport, failed check, or source change.
 A fix needs verification on its new head.
-Record a rejection that survives one review pass here before the next fix is pushed (`skills/sd-ship/SKILL.md`, Recorded rebuttals).
+Record a rejection that survives one review pass here before the next fix is pushed (`skills/sd-ship/SKILL.md`, its procedure's Recorded rebuttals).
 For itemless records, replace `--item ID` below with `--no-item --review-id ID`.
 
 1. Run `sd-ship adjudicate --item ID --expected-head SHA --json`.

@@ -5,15 +5,14 @@ import json
 import re
 import subprocess
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import pack, paths, registry, runner, workflow
 from .database import transaction
 from .sources.frontmatter import split
-from .writes import add_note, create_item, resolve_note, set_item_fields, start_trial
+from .writes import add_note, create_item, resolve_note, set_item_fields
 
-TRIAL_DAYS = 30
 MAX_TEXT = 2 * 1024 * 1024
 
 
@@ -144,9 +143,8 @@ def _scan(*, root=None, home=None):
 
 
 def _composed(connection, scanned, now=None):
-    """The catalog from a `_scan` and the database's trial and use rows."""
+    """The catalog from a `_scan` and the database's use rows."""
     paths = scanned["paths"]
-    trials = {row["skill"]: dict(row) for row in connection.execute("SELECT * FROM trial")}
     use = {}
     for row in connection.execute("SELECT skill,surface,mode,count(*) AS count FROM skill_use GROUP BY skill,surface,mode"):
         use.setdefault(row["skill"], []).append({"surface": row["surface"] or "unknown", "mode": row["mode"] or "unknown", "count": row["count"]})
@@ -156,11 +154,10 @@ def _composed(connection, scanned, now=None):
     skills = []
     for found in scanned["skills"]:
         name = found["name"]
-        trial = trials.get(name)
         membership = [key for key, value in paths.items() if name in value["skills"]]
-        status = "path" if membership else "trial" if trial and trial["expires"] > moment else "contrib"
+        status = "path" if membership else "contrib"
         value = {"name": name, "description": found["description"], "when": found["when"], "path": found["path"],
-                 "paths": membership, "status": status, "trial": trial, "uses": use.get(name, []),
+                 "paths": membership, "status": status, "uses": use.get(name, []),
                  "last": last.get(name),
                  "installed": found["installed"], "source_sha256": _hash(found["files"]), "files": dict(found["files"])}
         value["revision"] = _hash(value)
@@ -185,21 +182,8 @@ def _selected(connection, scanned, name, expected_revision=None):
         raise workflow.WorkflowError(f"no catalog skill {name}; available: {', '.join(skill['name'] for skill in inventory['skills'])}")
     skill = matches[0]
     if expected_revision is not None and expected_revision != skill["revision"]:
-        raise workflow.StaleItem("skill, trial or usage changed; reload before continuing")
+        raise workflow.StaleItem("skill or usage changed; reload before continuing")
     return Path(inventory["root"]), skill, inventory
-
-
-def trial(connection, name, *, expected_revision=None, root=None, home=None):
-    scanned = _scan(root=root, home=home)
-    with transaction(connection):
-        _, skill, _ = _selected(connection, scanned, name, expected_revision)
-        if skill["paths"]:
-            raise workflow.WorkflowError("this skill is already on a path")
-        if skill["status"] == "trial":
-            return skill
-        expires = (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(timespec="seconds")
-        start_trial(connection, name, expires)
-        return _selected(connection, scanned, name)[1]
 
 
 def _later(read, *args):

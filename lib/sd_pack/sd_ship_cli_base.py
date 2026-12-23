@@ -40,8 +40,8 @@ from sd_ship_remote import (
     GitHub,
     Refusal,
     git,
+    origin_slug,
     run,
-    slug,
 )
 from sd_ship_review import (
     RAW_CAPTURE_ENV,
@@ -983,7 +983,7 @@ def lane_host_refusal(root, connection, database) -> str | None:
     """
     sd_lib.import_sd_db()  # the gateway's order: resolve the library before importing from it
     from sd_db.workflow import WorkflowError
-    repository = slug(git(root, "config", "--get", "remote.origin.url"))
+    repository = origin_slug(root)
     try:
         return sd_lib.lane_elsewhere(connection, database, repository)
     except WorkflowError as error:

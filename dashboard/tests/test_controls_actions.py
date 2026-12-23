@@ -49,7 +49,7 @@ class WorkflowControls(BrowserSession):
 
     def test_every_new_route_refuses_bad_session_before_work(self):
         before = self.snapshot()
-        for path in ("/api/providers/configure", "/api/bills/c/cap", "/api/skills/sd-fixture/try", "/api/skill-reviews/1/apply", "/api/reports/1/acknowledge"):
+        for path in ("/api/providers/configure", "/api/bills/c/cap", "/api/skills/sd-fixture/review", "/api/skill-reviews/1/apply", "/api/reports/1/acknowledge"):
             self.assertEqual(self.post(path, {}, **{"X-SD-CSRF": "0" * 64})[0], 403, path)
             self.assertEqual(self.request(path)[0], 404, path)
         self.assertEqual(before, self.snapshot())
@@ -183,10 +183,8 @@ class WorkflowControls(BrowserSession):
         self.assertEqual(self.request("/static/icon.svg")[0], 200)
         self.assertEqual(before, self.snapshot())
         skill = skills_catalog.catalog(self.connection)["skills"][0]
-        status, _, _ = self.post("/api/skills/sd-fixture/try", {"revision": skill["revision"]})
-        self.assertEqual(status, 200)
-        before = self.snapshot()
-        self.assertEqual(self.post("/api/skills/sd-fixture/try", {"revision": skill["revision"]})[0], 409)
+        # sd:13637: the trial route is gone and writes nothing.
+        self.assertEqual(self.post("/api/skills/sd-fixture/try", {"revision": skill["revision"]})[0], 404)
         self.assertEqual(before, self.snapshot())
 
     def test_report_followups_gate_acknowledgement(self):
