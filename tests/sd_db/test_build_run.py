@@ -10,6 +10,7 @@ refuse fails here too.
 """
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import importlib
 import io
@@ -8453,6 +8454,28 @@ class ItemCap(Case):
         parked = f"{self.RULED}; a.py:2 pin check"
         prompt = self.held_split_apart_brief(parked=parked, between=applied)
         self.assertIn(f"- sd:{self.items[1]}: The last review round left these blockers: {parked}", prompt)
+
+    def test_a_ruling_not_applied_hides_no_parked_blocker(self):
+        """Sd:15410, from the review of build/sd-4668: a ruling its own note says was not applied bounded its
+        blocker, so the split member's brief left out one the round had left unresolved. A note cut in the
+        blocker, or before it, hides none either; a lapse on another blocker keeps a ruled one hidden."""
+        def applied(rulings):
+            [question] = self.questions()
+            [asker] = re.findall(r"\ABuild run ([0-9a-f]{32}): ", question["body"])
+            for number, said in enumerate(rulings, 1):
+                add_note(self.db, self.items[0], "comment", f"Build run {asker} ruling {number} at {'b' * 12}: {said}")
+        lapse = "REJECT, covered; not applied: the round changed work.txt"
+        cases = {"whole": ([f"{lapse}. Blocker: {self.RULED}"], True),
+                 "cut in the blocker": ([f"{lapse}. Blocker: {self.RULED[:20]}"], True),
+                 "cut before it": ([f"{lapse}, {'a.py, ' * 9}"], True),
+                 "another's": ([f"FIX, pin. Blocker: {self.RULED}", f"{lapse}. Blocker: c.py:3 another"], False)}
+        for brief in (self.held_split_brief, self.held_split_apart_brief):
+            for case, (rulings, shown) in cases.items():
+                with self.subTest(brief=brief.__name__, case=case):
+                    self.setUp()
+                    prompt = brief(parked=self.RULED, between=functools.partial(applied, rulings))
+                    parked = f"- sd:{self.items[1]}: The last review round left these blockers: {self.RULED}"
+                    (self.assertIn if shown else self.assertNotIn)(parked, prompt)
 
     def test_a_held_split_member_carries_no_other_bundles_cap_answer(self):
         """Review of sd:14933: the member read the newest cap question of any run it rode in, so a newer
