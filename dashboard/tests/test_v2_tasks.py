@@ -1287,6 +1287,18 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
         out = self.run_page("R.board = ELS['view-board'].html;")
         self.assertIn("A run filed this", out["R"]["board"])
 
+    def test_an_open_writing_piece_stays_on_the_tasks_board(self):
+        """Review of build/sd-4665 (sd:15336): Decide's Ideas leaves a writing piece out, and TD.shape dropped the
+        row's `piece`, so the page's onDecide still sent it to Ideas: an accepted piece sat on no page."""
+        self.doc = self.read()
+        row = self.doc["rows"][0]
+        self.doc["rows"] = [*self.doc["rows"], {**row, "id": 909, "title": "An accepted piece", "kind": "idea",
+                                                "piece": "2026/a-post"},
+                            {**row, "id": 910, "title": "An open idea", "kind": "idea", "piece": None}]
+        out = self.run_page("R.board = ELS['view-board'].html;")
+        self.assertIn("An accepted piece", out["R"]["board"])
+        self.assertNotIn("An open idea", out["R"]["board"])
+
     def test_a_parked_or_done_idea_or_followup_is_tasks_again(self):
         """Class pass of sd:11216: Park on Decide's Ideas left the idea on no page, since Tasks dropped every idea.
         Tasks lists a parked idea under Parked, where Unpark is, and a done followup under Open and done."""

@@ -60,8 +60,9 @@
   // tasks_screen.on_decide, asked in the page because a row moves here before the next read (Park, Done, Unpark).
   // Tasks and Decide both ask this one copy, and tests/test_v2_decide_queue.py holds it to the server's over every
   // kind, status, park and schedule: three copies of the rule let a parked idea fall between pages.
+  // A writing piece keeps kind idea but is decided (sd:15336): Tasks lists it.
   const onDecide = (t, ideas) => t.status === 'done' || t.parked || t.scheduled ? null
-    : ideas.has(t.kind) ? 'ideas' : t.kind === 'followup' && !t.machine ? 'followups' : null;
+    : ideas.has(t.kind) ? (t.piece == null ? 'ideas' : null) : t.kind === 'followup' && !t.machine ? 'followups' : null;
   // item:end
   const GROUPS = [
     // sd:11203: Designs sits in Knowledge, after Studio (operator 2026-11-30).
