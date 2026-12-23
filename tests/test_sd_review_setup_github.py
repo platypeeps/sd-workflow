@@ -19,6 +19,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -754,16 +755,25 @@ class BothActionsTests(SetupFixture):
         for action in guard.ACTIONS:
             with self.subTest(action=action):
                 block = guard.guard_block("", action)
-                self.assertIn(f"actions/{action}/README.md", block)
+                # A guard cites only a path the pack still ships (sd:15371).
+                for cited in re.findall(r"actions/[\w./-]*\w", block.partition("- dependency-name:")[0]):
+                    self.assertTrue((REPO_ROOT / cited).exists(), cited)
                 self.assertIn(f'- dependency-name: "{guard.dependency_name(action)}"', block)
                 for other in guard.ACTIONS:
                     if other != action:
                         self.assertNotIn(f"actions/{other}/README.md", block)
 
+    def test_the_docs_gate_guard_says_what_replaces_the_action(self) -> None:
+        """sd:15371: it told a consumer to bump the pin, and a commit past sd:13594 has no such action."""
+        text = " ".join(guard.guard_block("", "docs-gate").replace("#", "").split())
+        self.assertIn("Do not bump it", text)
+        self.assertIn("`sd-research-kit review` and `sd-research-kit checklinks`", text)
+
     def test_the_review_route_guard_is_unchanged(self) -> None:
         """Eight consumers carry these bytes today and must keep reading `same`."""
         self.assertEqual(guard.guard_block(""), guard.guard_block("", "review-route"))
         self.assertIn("`sd-review setup-github --pin <sha> --force`", guard.guard_block(""))
+        self.assertIn("actions/review-route/README.md", guard.guard_block(""))
 
     def test_a_docs_gate_guard_reads_as_present(self) -> None:
         text = self.guarded("docs-gate")
@@ -788,11 +798,9 @@ class BothActionsTests(SetupFixture):
         self.assertEqual(guard.rendered(both), both)
 
     def test_the_hand_adapted_wording_differs_rather_than_vanishing(self) -> None:
-        """The live defect, in one assertion: the shipped file cites the wrong
-        README, and the reader must say so instead of `absent`."""
-        hand = self.guarded("docs-gate").replace(
-            "actions/docs-gate/README.md", "actions/review-route/README.md"
-        )
+        """The live defect, in one assertion: the shipped file's wording is not
+        the pack's, and the reader must say so instead of `absent`."""
+        hand = self.guarded("docs-gate").replace("# The sd-workflow pin", "# Our pin")
         self.assertEqual(guard.guard_state(hand), "differs")
         self.assertEqual(guard.rendered(hand, "docs-gate"), self.guarded("docs-gate"))
 
@@ -879,9 +887,7 @@ class GuardActionTests(SetupFixture):
         by naming a review-route guard the file does not carry.
         """
         root = self.make_repo()
-        stale = guard.guard_block("      ", "docs-gate").replace(
-            "actions/docs-gate/README.md", "actions/review-route/README.md"
-        )
+        stale = guard.guard_block("      ", "docs-gate").replace("# The sd-workflow pin", "# Our pin")
         self.seed_dependabot(root, consumer(stale))
         result = install(root)
         self.assertEqual(result["guard"], "absent")
