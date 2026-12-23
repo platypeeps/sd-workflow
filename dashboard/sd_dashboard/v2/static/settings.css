@@ -32,3 +32,6 @@
   font: 400 var(--text-xs)/1.5 var(--font-data); white-space: pre; overflow-wrap: normal; tab-size: 2; }
 .settings textarea.fld:disabled { opacity: .6; cursor: not-allowed; }
 .settings .act { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
+/* Plugins (sd:15418): the restart note beside its control, and the status line a verb writes, as the section's note. */
+#plugin-restart { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
+#plugin-restart .note, #plugins-out { margin: var(--space-3xs) 0 var(--space-sm); font-size: var(--text-sm); color: var(--color-ink-2); }

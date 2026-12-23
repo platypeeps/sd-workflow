@@ -8,7 +8,14 @@ import re
 TARGET_RE = re.compile(r"^(?P<names>[^\t#=:]+):(?!=)")
 #: A recipe line that only hands its target to the Makefile a downloaded ci-buildtools ships (sd:15245): a second
 #: command, a pipe or a continued line is work of its own (sd:15501).
-CI_BUILDTOOLS_RE = re.compile(r"\t[@+-]*\s*(?:make|\$\(MAKE\))\s+-f\s*ci-buildtools/Makefile(?:\s[^;&|<>`\\]*)?")
+CI_BUILDTOOLS_RE = re.compile(r"\t[@+-]*\s*(?:make|\$\(MAKE\))\s+-f\s*ci-buildtools/Makefile(?P<words>\s[^;&|<>`\\]*)")
+
+
+def _only_names(words: list[str], name: str) -> bool:
+    """Whether a handoff's words name target `name` and no other: a second one is work npm would skip (sd:15506)."""
+    own = {name, "$@", "$(@)"}
+    return bool(own.intersection(words)) and all(
+        word in own or word == "$(MAKEOVERRIDES)" or word.startswith("-") or "=" in word for word in words)
 
 
 def _lines(path: pathlib.Path) -> list[str]:
@@ -50,4 +57,5 @@ def hands_off(path: pathlib.Path, name: str) -> bool:
             inside = match is not None and name in match.group("names").split()
             if match and inside and re.split(r"[|#]", line[match.end():])[0].strip(": \t\r"):
                 return False
-    return bool(recipe) and all(CI_BUILDTOOLS_RE.fullmatch(line.rstrip()) for line in recipe)
+    handoffs = [CI_BUILDTOOLS_RE.fullmatch(line.rstrip()) for line in recipe]
+    return bool(handoffs) and all(found and _only_names(found["words"].split(), name) for found in handoffs)

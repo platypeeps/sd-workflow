@@ -37,11 +37,11 @@
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
 - [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. Cost and attention adds a waste line: what the last 30 days spent on cancelled builds and on items cancelled after they were built, with the repeat rounds and the lane retries; a run with no recorded cost reads as unknown. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
 - [Management](/management): the repository table and each repository's settings.
-- [Health](/health): the fleet's lamps, by area; Checkouts' Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
+- [Health](/health): the fleet's lamps, by area; Checkouts' Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it, and a checkout a host's last reading cannot confirm; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
-- [Settings](/settings): the `sd.*` keys, each plugin's declared keys under Plugins, the sweeps, and each GitHub owner's policy preset.
+- [Settings](/settings): the `sd.*` keys; under Plugins each plugin with its description, Update and Remove, its declared keys, and the plugins you can install; the sweeps; and each GitHub owner's policy preset.
 - Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail's Plugins group and the command palette. Health lists one it skipped, with why. A static `.html` it ships, such as a diagram, opens at `/ui/<prefix>/<name>.html` and runs only the pinned diagram scripts. `sd plugin api /api/<prefix>/...` prints a page's read as JSON on the hub, with no browser.
 - [Help](/help): this page.
 
@@ -88,6 +88,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - A plugin page also declares the commands Activity records for it, its uploads' file types and size limit, and the rows Settings lists for it under Dashboard. It can also add its own Run actions, and links under `/<prefix>/` that open or download something, such as Home's link to Home Assistant. With the plugin gone, its rows leave Settings but keep their values.
 - The Writing, Watches and Studio pages come from the sdw plugin, under `/sdw`: the core holds no copy, so their rail entries open a page only once `sd plugin add` registered it (sd:11262).
 - Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
+- Settings, under Plugins, does the same from the page: Install lists each `sd-plugin.json` in a repository checkout, or one folder below it, that is not registered yet, and takes any other folder by its path; each plugin row has Update and Remove, which act on that row's folder, so two plugins that share a prefix stay apart. A change shows Restart pending and a Restart dashboard control, which asks first, runs the start check a changed build runs, and reloads the page once the new dashboard answers; when that check fails, the dashboard keeps serving and Restart says why. Save an edited list first: Restart refuses while one is unsaved, as the reload would drop it. A plugin or checkout on a volume that does not answer, such as an ejected disk, is one row that says so; the others and Restart still work.
+- A manifest's `description` says in one line what the plugin adds and for whom; Settings and `sd plugin list` show it, or No description.
 
 ## Pack design
 
@@ -1223,6 +1225,7 @@ The merge lane:
   It refuses `head_moved` for a branch that moved past the head, as enqueue does: enqueue the new head instead.
 - An entry that stopped at its merge resumes there: the retry merges the pull request's head and runs no prepare,
   so an approval keeps its head. It prepares again only when that head cannot merge as it is, such as a moved base.
+  Queue and Today show that head; `--expected-head` still takes the queued head, as `sd-ship lane list` prints it.
 - `waits on PR`: the merge waits on an approval or on a check that still runs. It did not fail; retry once it is done.
 - Enqueue a parked build whose blockers a lead decision note rejected, each one, at the reviewed head, not retry it:
   a retry reruns review at the same head and pays a full round. A blocker a moved head left open still needs a fix.
