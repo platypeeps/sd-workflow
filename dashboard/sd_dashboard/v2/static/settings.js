@@ -110,9 +110,14 @@ function sections(S) {
     }
     await read({}, ['plugins']);
   }
+  // The names of the fields whose text differs from what the page drew: a list not saved, or a value sd refused.
+  const unsaved = () => [...document.querySelectorAll('[data-list], input[data-key]')].filter(f => f.value !== f.defaultValue)
+    .map(f => document.getElementById(`${f.id}-h`).textContent).join(', ');
   // The restart drops open pages for a few seconds: it asks first, then waits for /health to answer from a new process.
+  // The reload would drop an unsaved edit, and the new process refuses this page's token, so an edit is saved first.
   async function restart() {
-    const out = document.getElementById('plugins-out');
+    const out = document.getElementById('plugins-out'), held = unsaved();
+    if (held) { out.textContent = `Not restarted: ${held} holds an unsaved edit. Save it, or reload the page to drop it.`; return; }
     if (!await S.confirm({ title: 'Restart the dashboard?', ok: 'Restart',
       body: 'Open pages lose the dashboard for a few seconds while it starts again with the plugins registered now.' })) return;
     let was;
@@ -123,7 +128,12 @@ function sections(S) {
       await new Promise(done => setTimeout(done, 1000));
       try {
         const health = await (await fetch('/health', { cache: 'no-store' })).json();
-        if (health.pid && health.pid !== was.pid) { location.reload(); return; }
+        if (health.pid && health.pid !== was.pid) {
+          const typed = unsaved();
+          if (typed) out.textContent = `Restarted. ${typed} holds an unsaved edit: copy it, then reload the page to save.`;
+          else location.reload();
+          return;
+        }
       } catch (err) { /* down while it restarts */ }
     }
     out.textContent = 'The dashboard did not answer within 90 seconds. Health names its kickstart line.';

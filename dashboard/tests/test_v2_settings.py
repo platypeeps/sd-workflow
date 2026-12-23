@@ -1126,6 +1126,32 @@ class ThePluginControls(unittest.TestCase):
         self.assertIn("/health", out["gets"])
         self.assertTrue(out.get("reloaded"))
 
+    def restart_with(self, before, health="[200, { pid: 2 }]"):
+        """A Restart click while a Dashboard list's text is what `before` left: `LIST`, drawn as `drawn`."""
+        doc = {**PLUGINS_DOC, "restart": [{"name": "bb", "root": "/example/beta", "change": "removed"}]}
+        fields = ("globalThis.LIST = { id: 'f-dashboard.realms', value: 'drawn', defaultValue: 'drawn' };\n"
+                  "document.querySelectorAll = s => s.includes('[data-list]') ? [LIST] : [];\n"
+                  "ELS['f-dashboard.realms-h'] = { textContent: 'dashboard.realms' };\n")
+        answer = (f"(path, body) => path === '/api/settings' ? [200, {json.dumps(doc)}] : path === '/health' ? {health}"
+                  " : [202, { restarting: true, pid: 1, changes: [] }]")
+        return self.run_page(fields + before + self.click("plugin-restart", {"restart": ""}), answer)
+
+    def test_restart_waits_for_an_unsaved_list_edit_and_posts_nothing(self):
+        """Review of build/sd-4716: the restart's reload dropped a list typed and not saved. The new process also
+        refuses this page's token, so the edit has to be saved before the restart, not after."""
+        out = self.restart_with("LIST.value = 'typed';\n")
+        self.assertEqual((out["posts"], out["confirms"], out.get("reloaded")), ([], [], None))
+        self.assertEqual(out["out"], "Not restarted: dashboard.realms holds an unsaved edit. Save it, or reload the page to drop it.")
+
+    def test_an_edit_typed_while_the_dashboard_restarts_stops_the_reload(self):
+        out = self.restart_with("", health="(LIST.value = 'typed', [200, { pid: 2 }])")
+        self.assertEqual(len(out["posts"]), 1)
+        self.assertIsNone(out.get("reloaded"))
+        self.assertEqual(out["out"], "Restarted. dashboard.realms holds an unsaved edit: copy it, then reload the page to save.")
+
+    def test_restart_reloads_when_every_field_holds_its_drawn_value(self):
+        self.assertTrue(self.restart_with("").get("reloaded"))
+
     def test_a_refused_restart_says_why_and_does_not_reload(self):
         doc = {**PLUGINS_DOC, "restart": [{"name": "bb", "root": "/example/beta", "change": "removed"}]}
         out = self.run_page(self.click("plugin-restart", {"restart": ""}),
