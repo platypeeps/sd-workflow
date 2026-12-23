@@ -1550,8 +1550,13 @@ until acknowledged; a lifecycle change (open, closed, merged) ends the dismissal
 Nothing dismisses a row automatically. A row with an item closes through its task.
 
 A comment stays on you after you reply, and its reason then ends in "you replied
-after this". sd does not guess which comment a reply answers: press Acknowledge
-on the row, or run `ack` with its event, to close it.
+after this". sd does not guess which comment a reply answers. Acknowledge on the
+row clears every attention event of that row, not only the comment; to close one
+comment alone, run `ack` with its event.
+
+A closed pull request leaves Awaiting you: only its "Closed without merge" event
+stays, when someone else closed it. A comment, label or draft change on it is
+no longer owed.
 
 Use `edit` to attach metadata to an existing Task. Use `sd store item 42 --json`
 for its current item revision. A changes file is a UTF-8 JSON object, limited

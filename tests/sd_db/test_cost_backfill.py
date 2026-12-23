@@ -56,6 +56,7 @@ class Backfill(unittest.TestCase):
                         return_value=[m for m in schema_module.migrations() if m[0] <= VERSION]):
             self.assertEqual(migrate(self.path).applied, [VERSION])
         self.db = sqlite3.connect(self.path)
+        self.addCleanup(self.db.close)  # sd:15138: the replacement connection is closed too
         self.db.row_factory = sqlite3.Row
         self.assertEqual(self.left(), 0)
         self.assertEqual(self.db.execute("SELECT COUNT(*), SUM(usd) FROM cost").fetchone()[:], rows)
@@ -79,6 +80,7 @@ class Backfill(unittest.TestCase):
                         return_value=[m for m in schema_module.migrations() if m[0] <= VERSION]):
             migrate(self.path)
         self.db = sqlite3.connect(self.path)
+        self.addCleanup(self.db.close)
         later = self.db.execute("INSERT INTO cost (timestamp, provider, bill, role, usd, source) "
                                 "VALUES (?, NULL, 'anthropic', 'author', 5.0, 'run')", (STAMP,)).lastrowid
         self.db.commit()
@@ -89,6 +91,18 @@ class Backfill(unittest.TestCase):
         self.assertEqual([tuple(row) for row in self.db.execute("SELECT * FROM cost ORDER BY id")], migrated)
         self.assertEqual([self.db.execute("SELECT bill FROM cost WHERE id = ?", (row,)).fetchone()[0]
                           for row in (named, later)], ["anthropic", "anthropic"])
+
+    def test_the_dry_run_counts_only_the_rows_the_migration_changes(self):
+        # sd:15138: with no anthropic bill row, 065 tags nothing (the bill's foreign key needs it), and the dry
+        # run still counted 4.
+        self.db.execute("DELETE FROM bill WHERE name = 'anthropic'")
+        self.db.commit()
+        before = list(self.db.iterdump())
+        counted = self.left()
+        self.db.executescript((schema_module.SCHEMA_DIR / "065_cost_backfill_anthropic.sql").read_text())
+        self.assertEqual(list(self.db.iterdump()), before)
+        self.assertEqual(counted, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
