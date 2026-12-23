@@ -26,6 +26,7 @@ sys.path[:0] = [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack")]
 
 import sd_install  # noqa: E402
 import sd_lib  # noqa: E402
+import sd_repo_setup  # noqa: E402
 
 SLUG = "operator/project"
 MISSING = ("a reviewer that can run", "a reviewer allowed to see this code", "a check entrypoint", "gh login", "a github.com origin",
@@ -96,6 +97,7 @@ class RepoSetup(unittest.TestCase):
         self.state = self.base / "github.json"
         self.answers: Any = []  # the lines typed, or a function that types one
         self.enterContext(mock.patch.object(sys, "stdin", io.StringIO()))  # a question never waits for a real terminal
+        self.on_macos(False)
 
     def git(self, *args: str) -> None:
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, env=clean_environment(), capture_output=True)
@@ -107,6 +109,15 @@ class RepoSetup(unittest.TestCase):
         shim = self.bin / "gh"
         shim.write_text(GH.format(python=sys.executable, state=str(self.state)))
         shim.chmod(0o755)
+
+    def on_macos(self, value: bool) -> None:
+        """Whether the setup reads this machine as macOS, where alone it offers the sandbox."""
+        patched = mock.patch.object(sd_repo_setup, "MACOS", value)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def sandbox_setting(self) -> str | None:
+        return sd_lib.core_setting("builder_sandbox", {"HOME": str(self.home)})
 
     def ready(self) -> None:
         """All that review needs, and an origin: what is left is GitHub's."""
@@ -410,6 +421,49 @@ class RepoSetup(unittest.TestCase):
         self.assertNotIn("turn on branch protection", output)
         self.assertEqual((code, self.writes(), self.row_settings()), (1, [], before), output)
         self.assertIn("branch protection", self.missing(output))
+
+    def test_the_sandbox_is_offered_once_and_a_yes_turns_it_on(self) -> None:
+        """sd:15156: asked while the setting is unset; the answer is the setting."""
+        self.on_macos(True)
+        self.answers = ["y\n"]
+        code, output = self.run_setup("--reviewers", "codex", terminal=True)
+        self.assertEqual((code, self.sandbox_setting()), (0, "on"), output)
+        self.assertIn("Run unattended builders in the macOS sandbox? [y/N]\n", output)
+        self.assertNotIn("sd config set sd.builder_sandbox on`", output)
+        self.answers = []
+        code, output = self.run_setup(terminal=True)
+        self.assertEqual((code, self.sandbox_setting()), (0, "on"), output)
+        self.assertNotIn("[y/N]", output)
+
+    def test_any_other_answer_leaves_the_sandbox_off_and_is_not_asked_again(self) -> None:
+        self.on_macos(True)
+        for typed in ("\n", "n\n", "maybe\n"):
+            with self.subTest(typed=typed):
+                (self.home / ".config/sd-ai-command-pack/config.json").unlink(missing_ok=True)
+                self.answers = [typed]
+                code, output = self.run_setup("--reviewers", "codex", terminal=True)
+                self.assertEqual((code, self.sandbox_setting()), (0, "off"), output)
+                self.assertIn("run `sd config set sd.builder_sandbox on`", output)
+                self.answers = []
+                self.assertNotIn("[y/N]", self.run_setup(terminal=True)[1])
+
+    def test_no_terminal_and_no_answer_leave_the_sandbox_unset(self) -> None:
+        """Unset is off, and the next run on a terminal still asks."""
+        self.on_macos(True)
+        for terminal, answers in ((False, []), (True, [""])):
+            with self.subTest(terminal=terminal):
+                self.answers = answers
+                code, output = self.run_setup("--reviewers", "codex", terminal=terminal)
+                self.assertEqual((code, self.sandbox_setting()), (0, None), output)
+                self.assertIn("run `sd config set sd.builder_sandbox on`", output)
+
+    def test_the_sandbox_is_not_offered_off_macos_or_in_a_dry_run(self) -> None:
+        for macos, args in ((False, ()), (True, ("--dry-run",))):
+            with self.subTest(macos=macos):
+                self.on_macos(macos)
+                code, output = self.run_setup("--reviewers", "codex", *args, terminal=True)
+                self.assertEqual((code, self.sandbox_setting()), (0, None), output)
+                self.assertNotIn("[y/N]", output)
 
     def test_protection_that_exists_is_never_rewritten(self) -> None:
         self.ready()

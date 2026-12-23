@@ -21,7 +21,17 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Callable
 
-from . import build, contributions, draft, paths, reads, remote, repos, runner_journal
+from . import (
+    build,
+    contributions,
+    draft,
+    hub,
+    paths,
+    reads,
+    remote,
+    repos,
+    runner_journal,
+)
 from .build import Probe
 from .build_run_judge import (
     Unread,
@@ -31,7 +41,8 @@ from .build_run_judge import (
     put_back,
     remove_unheld,
 )
-from .database import transaction
+from .database import local_path, transaction
+from .errors import SdDbError
 from .workflow import WorkflowError
 from .writes import add_note, record_state, resolve_state
 
@@ -639,6 +650,55 @@ def builder_environment(env: dict) -> dict[str, str]:
     """`env` cut to what a builder's child needs, by the filter each reviewer's child passes through (sd:15148)."""
     registry = _pack_module("sd_registry")
     return registry.provider_environment(registry.Provider("claude", "", "", env=tuple(BUILDER_ENV)), env)
+
+
+#: What a sandboxed builder reads beside its brief, so its report, a note on the item, names what was blocked.
+SANDBOX_BRIEF = ("Your Bash commands run in a sandbox. A command it blocked says `Operation not permitted`, or "
+                 "`deny network-outbound` and the host. In your report, list each command the sandbox blocked and the "
+                 "file, host or program it needed, or say that it blocked none.")
+#: How Claude Code says, before its first stream line, that `failIfUnavailable` stopped it.
+SANDBOX_DOWN = "sandbox required but unavailable"
+
+
+class SandboxUnread(Exception):
+    """A setting the builder's sandbox needs did not read: unknown, never off."""
+
+
+def sandbox_argv(env: dict) -> list[str]:
+    """The `claude` flags that sandbox a builder's shell commands while `sd.builder_sandbox` is on, else none (sd:15156).
+
+    Past the worktree and the temp folder, a command writes only what the builder's own steps need: the workflow
+    database (`sd task note`), the gate's slot locks, without which its test runs ignore the machine's cap, and the
+    RAM disk tests use. A satellite reaches its hub. The `standard` preset hides the SSH and AWS keys.
+    """
+    lib = _pack_module("sd_lib")
+    try:
+        if lib.core_setting("builder_sandbox", env) != "on":
+            return []
+        secrets, ram = lib.core_setting("secrets_file", env), lib.core_setting("tmp_disk", env)
+        named = hub.read(env.get("HOME"))
+    except (lib.ConfigError, SdDbError) as error:
+        raise SandboxUnread(f"the builder sandbox setting: {error}") from error
+    store = str(local_path(env.get("HOME")))
+    writes = [store, f"{store}-wal", f"{store}-shm", str(_gate_slots().directory(env)), *([ram] if ram else [])]
+    # A link's target: the sandbox judges a file by its real path.
+    hidden = [{"path": os.path.realpath(os.path.expanduser(secrets)), "mode": "deny"}] if secrets else []
+    box = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+           "filesystem": {"allowWrite": writes},
+           "credentials": {"preset": "standard", "files": hidden},
+           "network": {"allowedDomains": [host for host in (named.host, named.address) if host] if named else []}}
+    return ["--settings", json.dumps({"sandbox": box}), "--append-system-prompt", SANDBOX_BRIEF]
+
+
+def sandbox_down(errors: Path) -> str:
+    """Claude Code's own line in a builder's stderr file saying its sandbox could not start, and the way on; else ""."""
+    try:
+        said = errors.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    at = said.find(SANDBOX_DOWN)
+    return "" if at < 0 else (f": {said[at:].splitlines()[0][:300]}; repair it, or run "
+                              "`sd config set sd.builder_sandbox off`")
 
 
 #: The checkpoint key prefix of a round-cap split a run left for the dispatch tick, by run (sd:15113): its body
