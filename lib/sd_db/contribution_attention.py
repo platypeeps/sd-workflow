@@ -49,15 +49,16 @@ def gate_checks(observation: dict) -> list[str]:
 
 
 def gate_kept(before: dict | None, value: dict) -> dict:
-    """`value`, a checked pull reading about to replace `before`, its gate saying `since` when it waits on
-    `gate_checks`: an approval changes no lane, so no lane note holds when the reviewers' wait ended.
+    """`value`, a checked pull reading about to replace `before`, its gate saying `since` when it needs no review:
+    an approval changes no lane, so no lane note holds when the reviewers' wait ended.
 
-    A reading that still finds only checks left keeps the `since` it had, so a later approval moves nothing. The
-    first one after a reading that needed a review takes its newest approval, else its own time. Any other has
-    None: no reading saw the pull wait on reviewers, so an approval nobody asked for ends no wait."""
-    if gate_checks(value):
+    A reading that still needs none keeps the `since` it had, checks left or not, so a later approval or a check
+    run again moves nothing. The first one after a reading that needed a review takes its newest approval, else its
+    own time. Any other has None: no reading saw the pull wait on reviewers, so an approval nobody asked for ends no
+    wait."""
+    if (value.get("merge_gate") or {}).get("review_required") is False:
         held = (before or {}).get("merge_gate") or {}
-        since = held.get("since") if gate_checks(before or {}) else None
+        since = held.get("since")
         if held.get("review_required") is True:
             approved = [stamp(review["at"]) for review in value["reviews"] if review["state"] == "APPROVED"]
             since = max(approved, default=stamp(value["observed_at"]))

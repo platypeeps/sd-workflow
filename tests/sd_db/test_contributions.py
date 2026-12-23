@@ -1673,6 +1673,14 @@ class LaneNoteTests(ContributionCase):
         self.assertEqual(wait(("APPROVED", T0), ("APPROVED", T2), ("COMMENTED", T3)), ("checks", 60, T2, 60))
         self.assertEqual(wait(("APPROVED", T0), ("APPROVED", T2), ("APPROVED", T3)), ("checks", 60, T2, 60))
 
+    def test_a_check_run_again_after_the_approval_keeps_the_reviewers_span(self):
+        """Lead review of build/sd-4750: the approval came with every check green, so no reading kept when, and the
+        rerun took the reviewers' whole span."""
+        wait = self.check_wait(needed_review=True)
+        self.observe(observed_at=T3, merge_gate={"review_required": False, "checks": []},
+                     reviews=[{"id": "review:1", "actor_id": "2", "state": "APPROVED", "at": T2}])
+        self.assertEqual(wait(("APPROVED", T2)), ("checks", 60, T2, 60))
+
     def test_an_approval_no_branch_asked_for_gives_the_reviewers_no_time(self):
         wait = self.check_wait(needed_review=False)
         self.assertEqual(wait(("APPROVED", T2)), ("checks", 0, T1, 120))

@@ -365,10 +365,11 @@ def _gate(client, owner, repo, number, head):
                 or rollup and rollup["contexts"]["pageInfo"]["hasNextPage"] is not False:
             return None
         # A finished check passed or failed; a failure is the operator's (checks failing), not a wait.
-        finished = {node["name"] if node["__typename"] == "CheckRun" else node["context"]
-                    for node in nodes if node["__typename"] in ("CheckRun", "StatusContext")
-                    and (node.get("conclusion") if node["__typename"] == "CheckRun"
-                         else node["state"] not in ("PENDING", "EXPECTED"))}
+        # Two jobs may share a name, so a name is finished once each of its runs is.
+        ran = [(node["name"], bool(node.get("conclusion"))) if node["__typename"] == "CheckRun"
+               else (node["context"], node["state"] not in ("PENDING", "EXPECTED"))
+               for node in nodes if node["__typename"] in ("CheckRun", "StatusContext")]
+        finished = {name for name, _done in ran} - {name for name, done in ran if not done}
     except (KeyError, IndexError, TypeError, AttributeError):
         return None
     return {"review_required": found["reviewDecision"] not in (None, "APPROVED"),
