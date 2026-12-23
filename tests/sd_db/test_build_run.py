@@ -133,6 +133,8 @@ FAKE = textwrap.dedent('''
     def line(record):
         print(json.dumps(record), flush=True)
     if role == "claude":
+        if mode == "no_sandbox":  # sd:15156: how Claude Code 2.1.355 refuses to start
+            sys.exit("\\nError: sandbox required but unavailable: a fixture reason\\n  Refusing to start")
         session = "session-fixture"
         if "--resume" in sys.argv:
             session = sys.argv[sys.argv.index("--resume") + 1]
@@ -1079,6 +1081,35 @@ class Stacked(Case):
         self.assertIn(f"check the commits since {head} and the body", prompt)
         self.assertEqual(supervisor.unfinished(), "", "the parent's commits count as before, listed or not")
 
+    def test_a_resumed_builder_gets_the_current_base_and_cut_rule(self):
+        """sd:15381: a branch stacked after its first brief kept that brief's base and cut pass on a resume,
+        so the pass could cut the parent branch's changes, with the pull request listing failed or not."""
+        self.stack()
+        listing = self.tools
+        self.tools = dataclasses.replace(self.tools, gh=[sys.executable, "-c", "import sys; sys.exit(1)"])
+        self.press()
+        supervisor = self.supervisor()
+        supervisor.logs.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(supervisor.worktree(), "building")
+        topic = (self.plans / "stack.txt").read_text()
+        support.git(Path(self.bundle["work_path"]), "reset", "-q", "--hard", topic)
+        self.assertTrue(build.write(self.db, self.bundle["id"], session_id="session-fixture"))
+
+        def resumed() -> str:
+            with mock.patch.object(supervisor, "claude", return_value="reviewing") as claude:
+                supervisor.building()
+            self.assertEqual(claude.call_args.kwargs["session"], "session-fixture")
+            return " ".join(claude.call_args.args[0].split())
+
+        prompt = resumed()
+        self.assertIn("Run no `ponytail:ponytail-review` pass", prompt)
+        self.assertIn(f"check the commits since {topic}", prompt)
+        self.assertNotIn("skill on the diff against", prompt)
+        supervisor.tools = listing
+        prompt = resumed()
+        self.assertIn("skill on the diff against origin/feature/x,", prompt)
+        self.assertIn("check the commits since origin/feature/x", prompt)
+
     def test_a_stacked_branchs_own_gate_scopes_from_the_fetched_feature_base(self):
         """sd:15025: `sd gate check --base` takes a branch and reads `refs/remotes/origin/<branch>` itself, so
         the bare name `own_checks` passes finds the base `stacked` fetched, with no local branch of that name."""
@@ -1191,6 +1222,85 @@ class Supervise(Case):
             for call in calls:
                 self.assertLessEqual(set(supervisor.env), set(call["names"]), role)
         self.assertLessEqual(secrets, set(supervisor.env))
+
+    def settings_file(self, text):
+        """This machine's `sd.*` settings, as `config.json` holds them, under this case's own config folder."""
+        path = self.root / "config" / "sd-ai-command-pack" / "config.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text if isinstance(text, str) else json.dumps({"config": {"sd": text}}), encoding="utf-8")
+        self.env.update(XDG_CONFIG_HOME=str(self.root / "config"), HOME=str(self.root))
+
+    def built_and_fixed(self):
+        """A build, a review that refuses it, and its fix: every tool's calls."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1"], sd_review=["gate_failed", "clean"])
+        self.supervisor().run()
+        self.assertEqual(len(self.calls("claude")), 2, "a build and a fix")
+        return self.calls()
+
+    def test_a_builder_gets_no_sandbox_settings_while_the_setting_is_off(self):
+        """sd:15156: unset and `off` start the builder as before."""
+        self.settings_file({"builder_sandbox": "off", "secrets_file": "/example/keys.sh"})
+        self.assertEqual([call["role"] for call in self.built_and_fixed() if "--settings" in call["argv"]], [])
+        self.settings_file({})
+        self.assertEqual(build_run_dispatch.sandbox_argv(self.env), [])
+
+    def test_the_sandbox_setting_reaches_the_builders_child_alone(self):
+        """sd:15156: the build and its fix run sandboxed, in the one form that cannot fall back to unsandboxed;
+        the review, the lane and every other child get no such settings."""
+        (self.root / "keys.sh").write_text("")
+        (self.root / "linked.sh").symlink_to(self.root / "keys.sh")
+        self.settings_file({"builder_sandbox": "on", "secrets_file": str(self.root / "linked.sh"), "tmp_disk": "/example/ram"})
+        self.env["SD_GATE_SLOTS_DIR"] = str(self.root / "slots")
+        calls = self.built_and_fixed()
+        self.assertEqual({call["role"] for call in calls if "--settings" in call["argv"]}, {"claude"})
+        self.assertLessEqual({"sd-review", "sd-ship"}, {call["role"] for call in calls})
+        for call in self.calls("claude"):
+            argv = call["argv"]
+            box = json.loads(argv[argv.index("--settings") + 1])["sandbox"]
+            self.assertEqual((box["enabled"], box["failIfUnavailable"], box["allowUnsandboxedCommands"]),
+                             (True, True, False))
+            store = str(self.root / ".local/share/sd/sd.db")
+            self.assertEqual(box["filesystem"]["allowWrite"],
+                             [store, f"{store}-wal", f"{store}-shm", str(self.root / "slots"), "/example/ram"])
+            self.assertEqual(box["credentials"], {"preset": "standard",
+                                                  "files": [{"path": str(self.root / "keys.sh"), "mode": "deny"}]})
+            self.assertEqual(box["network"]["allowedDomains"], [])
+            self.assertIn("sandbox blocked", argv[argv.index("--append-system-prompt") + 1])
+
+    def test_a_sandboxed_builder_on_a_satellite_may_reach_the_hub(self):
+        """sd:15156: its `sd task show` and `sd task note` are network calls there."""
+        self.settings_file({"builder_sandbox": "on"})
+        hub = self.root / ".config" / "sd" / "hub.json"
+        hub.parent.mkdir(parents=True)
+        hub.write_text(json.dumps({"hub": "hub.example.test", "address": "100.64.0.1"}), encoding="utf-8")
+        argv = build_run_dispatch.sandbox_argv(self.env)
+        box = json.loads(argv[argv.index("--settings") + 1])["sandbox"]
+        self.assertEqual(box["network"]["allowedDomains"], ["hub.example.test", "100.64.0.1"])
+        self.assertEqual(box["credentials"]["files"], [], "no secrets file is named, so none is guessed")
+
+    def test_a_setting_that_does_not_read_starts_no_builder(self):
+        """sd:15156: an unread setting is not `off`: a builder the operator sandboxed would run without it."""
+        self.settings_file({"builder_sandbox": "yes"})
+        self.press()
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertIn("the builder sandbox setting: invalid sd.builder_sandbox policy",
+                      build.run(self.db, self.bundle["id"])["detail"])
+        self.assertEqual(self.calls("claude"), [])
+        self.settings_file("{not json")
+        with self.assertRaisesRegex(build_run_dispatch.SandboxUnread, "is not valid JSON"):
+            build_run_dispatch.sandbox_argv(self.env)
+
+    def test_a_sandbox_that_cannot_start_blocks_the_run_with_its_reason(self):
+        """sd:15156: Claude Code exits before its first line, which read as `wrote no stream line` alone."""
+        self.settings_file({"builder_sandbox": "on"})
+        self.press()
+        self.plan(claude=["no_sandbox"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        detail = build.run(self.db, self.bundle["id"])["detail"]
+        self.assertIn("sandbox required but unavailable: a fixture reason", detail)
+        self.assertIn("sd config set sd.builder_sandbox off", detail)
 
     def test_the_supervisor_env_drops_a_hooks_git_location(self):
         """pack sd:9709 round 26: the supervisor's git calls and the builder start from this env; a hook's

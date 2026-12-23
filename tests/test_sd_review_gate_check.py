@@ -285,6 +285,20 @@ class GateCheck(GateRepo):
                 contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
             return sd_main_gate.gate_check(argparse.Namespace(base="main", database=database)), said.getvalue()
 
+    def test_a_named_database_answers_for_the_gate_checks_recipe(self) -> None:
+        """Advisory 2026-12-21: `sd gate check --database` kept its receipt there and read the row from the machine's."""
+        from sd_db import connect
+        from sd_db.repos import set_declaration
+        from sd_db.writes import upsert_repo
+
+        root, database = self.repo()
+        with contextlib.closing(connect(database)) as connection:
+            upsert_repo(connection, str(root), managed=1)
+            set_declaration(connection, str(root), "policy", {"test": {"setup": f"echo copy >> {self.tmp / 'runs'}"}})
+        code, said = self.builder_check(root, database, None)
+        self.assertEqual(code, 0, said[:2000])
+        self.assertEqual((self.tmp / "runs").read_text().split(), ["copy", "run"])
+
     def test_a_stale_build_satellite_is_refused_before_any_check_runs(self) -> None:
         """Lane review at 767e5afaa (ruling #138208): a satellite one build behind reads on the relaxed
         handshake (sd:13608), so `sd gate check` ran its checks and met the refusal only at its receipt
@@ -677,11 +691,14 @@ class TreeReceipt(BuilderFixture):
     """
 
     def declared(self) -> tuple[pathlib.Path, pathlib.Path]:
-        root, database = self.repo()
+        """The repository and the store its row is in, the machine's: a builder's `--database` reads its row there."""
+        import sd_db
+
+        root, _ = self.repo()
         self.declare(root, "gate_reuse", {"schema_version": 1, "key": "tree",
                                           "reason": "the check reads no commit message, range or tag"})
         git(root, "commit", "-q", "--allow-empty", "-m", "declare tree reuse")
-        return root, database
+        return root, sd_db.default_path(self.registry_home)
 
     def test_a_declared_tree_reuses_the_pass_at_a_new_head_with_the_same_tree(self) -> None:
         root, database = self.declared()

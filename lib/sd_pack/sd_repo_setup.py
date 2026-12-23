@@ -21,6 +21,9 @@ from typing import Any, NamedTuple, TextIO
 
 import sd_lib
 
+#: Whether this machine has the macOS sandbox to offer.
+MACOS = sys.platform == "darwin"
+
 
 class SetupError(Exception):
     """A step that could not finish; the message names why."""
@@ -381,6 +384,34 @@ def offer_protection(repo: pathlib.Path, slug: str, branch: str, call: Callable[
     return ""
 
 
+# --- the builder sandbox ---------------------------------------------------------
+
+SANDBOX_QUESTION = """\
+Run unattended builders in the macOS sandbox? [y/N]
+A builder is an AI agent that writes code while you are away.
+On:  its shell commands can change files only in the project, temporary
+     folders and sd's own records, and cannot read your SSH or AWS keys.
+Off: its shell commands can do anything your account can do.
+Cost: a build can fail if it needs a blocked file or program. gh is
+      one of them.
+Limit: this catches mistakes. It does not stop a determined attacker.
+Your own Claude sessions do not change.
+Change it later: sd config set sd.builder_sandbox on|off"""
+
+
+def offer_sandbox(out: TextIO, dry_run: bool) -> bool:
+    """Whether `sd.builder_sandbox` is on, asked first while unset: a typed line sets it, only a yes to on (sd:15156)."""
+    import sd_main_config  # noqa: PLC0415
+
+    chosen = sd_lib.core_setting("builder_sandbox")
+    if chosen is None and not dry_run and sys.stdin.isatty():
+        print(SANDBOX_QUESTION, file=out)
+        if answer := sys.stdin.readline():  # an ended input typed no answer
+            chosen = "on" if answer.strip().lower() in ("y", "yes") else "off"
+            sd_main_config.replace_setting("sd.builder_sandbox", chosen)
+    return chosen == "on"
+
+
 # --- the run ---------------------------------------------------------------------
 
 
@@ -415,10 +446,14 @@ def finish(start: pathlib.Path, consent: str | None, environ: Mapping[str, str],
         if sd_lib.unmanaged(repo, warn=False):  # read last: a yes above marks it managed
             gaps.append(Gap("ship", "a managed repository row, without which `sd-ship prepare` reviews and opens nothing",
                             f"run `sd fleet standard` in {repo}, which previews what it would set"))
+        boxed = attempt("the builder sandbox", lambda: offer_sandbox(out, dry_run), None) if MACOS else None
     if gaps:
         print("still missing (ship needs the review entries too):", file=out)
         for gap in gaps:
             print(f"  {gap.need:<6}  {gap.what}\n          fix: {gap.fix}", file=out)
     elif not failed:
         print("nothing is missing for review or for ship", file=out)
+    if boxed is False:  # None: not macOS, or the setting did not read
+        print("unattended builders run outside the macOS sandbox; to turn it on, run "
+              "`sd config set sd.builder_sandbox on`", file=out)
     return 1 if failed else 0

@@ -375,9 +375,12 @@ TIDY_CHECKED = "tidy-checked"
 #: The most status lines the tidy brief lists.
 TIDY_LINES = 40
 
+#: Carries the base and cut rule anew: the branch may have become stacked since the session's brief (sd:15381).
 RESUME = """Your run was interrupted. Continue the brief in {worktree}: finish the items, commit, write the
 title to {title} and the body to {body}, and leave the worktree clean. Your final message is your report.
-{denied}"""
+From here on these two rules replace the brief's:
+- Before your report, check the commits since {base} for the line lengths and names the brief sets.
+{cut}{denied}"""
 
 
 def exec_in_place(state: dict) -> None:
