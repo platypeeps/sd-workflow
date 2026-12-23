@@ -160,7 +160,8 @@ class ACitationOfNothingBlocksNothing(ReviewRunFixture):
         return self.run_review(root, FakeRunner({**CHECK, "codex": answer(*rows)}, default=CLEAN), scope=scope)
 
     def at(self, path: str, line: int | None, *instances: str, severity: str = "high") -> dict:
-        return {**row(path, severity, f"{path} at {line}", REPRO), "line": line, "instances": list(instances) or [f"{path}:{line}"]}
+        return {**row(path, severity, f"{path} at {line}", REPRO), "line": line, "instances": list(instances) or [f"{path}:{line}"],
+                "trigger": "caller"}
 
     def test_a_blocker_on_a_missing_file_or_a_line_past_its_end_is_an_invalid_citation(self) -> None:
         located = row("src.py", "low", "located advice")
@@ -188,11 +189,15 @@ class ACitationOfNothingBlocksNothing(ReviewRunFixture):
                     self.assertIn((found["summary"], "blocking"), {(f["summary"], f["disposition"]) for f in result["findings"]})
 
     def test_a_data_loss_or_leak_on_a_wrong_line_still_blocks(self) -> None:
-        """Lane review of sd:15365: a reproduced leak cited one line past the file's end posted as advisory."""
-        found = {**self.at("src.py", 3), "trigger": "loss_or_leak"}
-        result = self.review(row("src.py", "low", "located advice"), found)
-        self.assertEqual(result["status"], "blocking")
-        self.assertIn((found["summary"], "blocking"), {(f["summary"], f["disposition"]) for f in result["findings"]})
+        """Lane review of sd:15365: a reproduced leak cited one line past the file's end posted as advisory. So does
+        one that names no trigger, which a provider may omit: what it can lose is not known."""
+        leak, unnamed = ({**self.at("src.py", 3), "trigger": trigger} for trigger in ("loss_or_leak", ""))
+        del unnamed["trigger"]
+        for found in (leak, unnamed):
+            with self.subTest(trigger=found.get("trigger")):
+                result = self.review(row("src.py", "low", "located advice"), found)
+                self.assertEqual(result["status"], "blocking")
+                self.assertIn((found["summary"], "blocking"), {(f["summary"], f["disposition"]) for f in result["findings"]})
 
     def test_a_path_spelled_another_way_is_not_an_invalid_citation(self) -> None:
         """Only a plain path can be known to be wrong: a range, a diff prefix, a mark or a word beside it still blocks."""

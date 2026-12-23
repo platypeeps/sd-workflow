@@ -291,7 +291,7 @@ def cites_nothing(root: pathlib.Path, subject: Any) -> Callable[[Mapping[str, An
     A place holds on either side of the reviewed change: a finding on a deleted file or line cites the old one. A path
     through a linked folder, or under a diff's `a/` or `b/`, holds as the file it leads to. The root itself is no file
     cited. What git cannot answer holds, as does a path not spelled plainly: only a citation known to be wrong is one,
-    and none on a finding that can lose data or leak a secret, which blocks wherever it points."""
+    and none on a finding that can lose data or leak a secret, or that names no trigger: it blocks wherever it points."""
     real_root = os.path.realpath(root)
 
     def _missing(path: str, line: int | None) -> bool:
@@ -307,7 +307,7 @@ def cites_nothing(root: pathlib.Path, subject: Any) -> Callable[[Mapping[str, An
         path, line = instance_place(row["path"]) or ("", None)
         cited = [place for place in map(instance_place, row.get("instances") or ())
                  if place and (place[1] or place[0] != path or not PLAIN_PATH.fullmatch(place[0]))]
-        return row.get("trigger") != "loss_or_leak" and all(_missing(*place) for place in [(path, line or row.get("line")), *cited])
+        return row.get("trigger", "loss_or_leak") != "loss_or_leak" and all(_missing(*place) for place in [(path, line or row.get("line")), *cited])
     return _nothing
 
 
