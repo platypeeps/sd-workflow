@@ -61,6 +61,15 @@ ISSUE_TIMELINE = """query($owner:String!,$repo:String!,$number:Int!,$after:Strin
   } }
 }""".replace("ACTOR", ACTOR)
 TIMELINES = {"pullRequest": TIMELINE, "issue": ISSUE_TIMELINE}
+# A pull's merge gate (sd:15449): whether its branch still needs an approval, and the required checks its head has
+# not finished. shortcut: classic branch protection only, a ruleset's checks are not read; add `baseRef.rules`
+# when a managed repository moves to rulesets.
+GATE = """query($owner:String!,$repo:String!,$number:Int!) { repository(owner:$owner,name:$repo) {
+  pullRequest(number:$number) { reviewDecision baseRef { branchProtectionRule { requiredStatusCheckContexts } }
+    commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage }
+      nodes { __typename ... on CheckRun { name conclusion } ... on StatusContext { context state } } } } } } } } } }"""
+#: A review decision GitHub gives; null means the branch needs no review.
+DECISIONS = (None, "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED")
 # One page of the pull requests that reference an issue, for the `issue`
 # dependency: a merged one resolves the issue even when nobody closed it.
 ISSUE_REFERENCES = """query($owner:String!,$repo:String!,$number:Int!) {
@@ -335,6 +344,38 @@ def _ci(client, prefix, head):
     return state, sorted(ids)
 
 
+def _gate(client, owner, repo, number, head):
+    """`{review_required, checks}` of the pull's head (`GATE`), or None when the answer does not say: an
+    enrichment, so its failure leaves the wait on reviewers as before and the read stands; the budget's does not."""
+    try:
+        payload, _ = client.request("graphql", fields={"query": GATE, "owner": owner, "repo": repo, "number": number})
+    except Exhausted:
+        raise
+    except Unavailable:
+        return None
+    try:
+        found = payload["data"]["repository"]["pullRequest"]
+        rule = (found["baseRef"] or {}).get("branchProtectionRule")
+        required = rule["requiredStatusCheckContexts"] if rule else []
+        commit = found["commits"]["nodes"][-1]["commit"]
+        rollup = commit["statusCheckRollup"]
+        nodes = rollup["contexts"]["nodes"] if rollup else []
+        if found["reviewDecision"] not in DECISIONS or commit["oid"] != head or not isinstance(required, list) \
+                or not all(isinstance(name, str) and name for name in required) \
+                or rollup and rollup["contexts"]["pageInfo"]["hasNextPage"] is not False:
+            return None
+        # A finished check passed or failed; a failure is the operator's (checks failing), not a wait.
+        # Two jobs may share a name, so a name is finished once each of its runs is.
+        ran = [(node["name"], bool(node.get("conclusion"))) if node["__typename"] == "CheckRun"
+               else (node["context"], node["state"] not in ("PENDING", "EXPECTED"))
+               for node in nodes if node["__typename"] in ("CheckRun", "StatusContext")]
+        finished = {name for name, _done in ran} - {name for name, done in ran if not done}
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return None
+    return {"review_required": found["reviewDecision"] not in (None, "APPROVED"),
+            "checks": [name for name in dict.fromkeys(required) if name not in finished]}
+
+
 def automation_logins(connection):
     """The lower-cased logins of `AUTOMATION_KEY`; a row that does not read is unknown, not none (sd:8148)."""
     try:
@@ -447,6 +488,7 @@ def pull(client, url, operator, *, observed_at, why=(), blocking_labels=(), auto
             event["reviewer_id"] = str(reviewer) if reviewer is not None else None
         events.append(event)
     ci, ci_ids = _ci(client, prefix, head)
+    gate = _gate(client, owner, repo, number, head) if before.get("state") == "open" and not before.get("merged") else None
     after = client.get(path)
     if any(before.get(field) != after.get(field) for field in ("head", "base", "updated_at", "state", "draft", "merged")):
         raise Unavailable("pull changed while collecting details")
@@ -472,7 +514,7 @@ def pull(client, url, operator, *, observed_at, why=(), blocking_labels=(), auto
             "state": "merged" if before["merged"] else before["state"], "merge_commit": commit, "closes": closes,
             "opened_at": before.get("created_at"), "draft": before["draft"],
             "head": head, "base": base, "mergeable": "unknown" if mergeable is None else "mergeable" if mergeable is True else "conflicting",
-            "ci": ci, "ci_head": head, "ci_ids": ci_ids, "why": list(why),
+            "ci": ci, "ci_head": head, "ci_ids": ci_ids, "merge_gate": gate, "why": list(why),
             "blocking_labels": list(blocking_labels), "labels": labels,
             "reviews": reviews, "events": events}
 

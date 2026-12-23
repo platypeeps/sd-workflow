@@ -17,10 +17,10 @@ NOW = datetime(2026, 10, 29, 15, 0, tzinfo=timezone.utc)
 
 
 def pull(number, *, decision=None, mergeable="MERGEABLE", rollup="SUCCESS", repo="example/widget", draft=False,
-         created="2026-10-29T14:00:00Z", reviews=0):
+         created="2026-10-29T14:00:00Z", reviews=0, merge_state="CLEAN"):
     return {"url": f"https://github.com/{repo}/pull/{number}", "number": number, "title": f"Pull {number}",
             "repository": {"nameWithOwner": repo}, "reviewDecision": decision, "mergeable": mergeable,
-            "isDraft": draft, "createdAt": created, "reviews": {"totalCount": reviews},
+            "isDraft": draft, "createdAt": created, "reviews": {"totalCount": reviews}, "mergeStateStatus": merge_state,
             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": rollup} if rollup else None}}]}}
 
 
@@ -337,6 +337,18 @@ class Alerts(unittest.TestCase):
         self.assertEqual(self.reports()[-1][0], "pr-attention: example/widget#5: waiting on reviewers, no review in 24 h")
         done, _ = self.run_(Gh(author=[pull(5, created=day, reviews=1)]))
         self.assertEqual(done["cleared"], [f"waiting_on_reviewers {url}"])
+
+    def test_a_pull_blocked_with_no_review_required_does_not_wait_on_reviewers(self):
+        """sd:15449: BLOCKED by a required check that never posted, on a branch that needs no approval: a missing
+        review blocks nothing, so it is no reviewers alert. One that needs a review still is."""
+        day = "2026-10-28T15:00:00Z"
+        done, _ = self.run_(Gh(author=[pull(5, created=day, rollup=None, merge_state="BLOCKED")]))
+        self.assertEqual(done["filed"], [])
+        done, _ = self.run_(Gh(author=[pull(5, created=day, rollup=None, merge_state="BEHIND")]))
+        self.assertEqual(done["filed"], [], "GitHub says BEHIND, not BLOCKED, once the base moved on")
+        done, _ = self.run_(Gh(author=[pull(5, created=day, rollup=None, merge_state="BLOCKED",
+                                            decision="REVIEW_REQUIRED")]))
+        self.assertEqual(done["filed"], ["waiting_on_reviewers https://github.com/example/widget/pull/5"])
 
     def test_the_sync_reports_its_alerts_and_an_alert_failure_never_fails_it(self):
         result = _sync(self.db, now=NOW, runner=Gh(requested=[pull(7)]), alerts=True)

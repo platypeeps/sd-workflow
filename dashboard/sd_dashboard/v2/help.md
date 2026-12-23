@@ -1352,7 +1352,7 @@ bless a changed draft. Publication is not a generic dashboard action.
   - Building: a builder holds a slot and writes the code in its own worktree.
   - Next: the branch is built and reviewed. Its lane entry waits its turn, and the row shows its position.
   - Merging: the lane runner holds the entry. It merges main, runs the gate and the review, then pushes and merges.
-  - Review: the pull request waits on a person: on you (changes asked for, a failing check, a comment to answer) or on reviewers.
+  - Review: the pull request waits on a person: on you (changes asked for, a failing check, a comment to answer) or on reviewers. One whose branch needs no approval and that waits only on a required check, such as a gate status that never posted, names that check and counts on checks, not on reviewers.
   - Blocked: a build, a review or a lane entry failed, or the build waits on another item. The row says why and who acts.
     A row that says `waits on PR` did not fail: its merge waits on an approval or on a check that still runs.
   - Advisory: a review filed the item for a later fix. Show advisories lists these rows.

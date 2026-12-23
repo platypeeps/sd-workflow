@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from .writes import MARKED
+
 #: The question the mail plugin's realm sweep asks about an answered wait (sd:13023), and its two options;
 #: `sd_mail_realm_sweep` writes the question from this template.
 SWEEP_CLOSE, SWEEP_KEEP = "Close it", "Keep waiting"
@@ -20,9 +22,9 @@ _SWEEP_FIRST_LINE = re.compile(re.escape(SWEEP_WAIT_QUESTION.split("\n", 1)[0]).
 
 
 def picks(label: str, ruling: str) -> bool:
-    """Whether `ruling` picks option `label`: the label, its `(Recommended)` mark and the CLI's `label: words`
-    form, case aside."""
-    return re.fullmatch(re.escape(label) + r"(?: \(recommended\))?(?:: .*)?", ruling.strip(),
+    """Whether `ruling` picks option `label`: the label, a mark `writes.MARKED` reads on either side of it and the
+    CLI's `label: words` form, case aside."""
+    return re.fullmatch(re.escape(label) + r"(?: \(recommended\))?(?:: .*)?", MARKED.sub("", ruling.strip()).strip(),
                         re.IGNORECASE | re.DOTALL) is not None
 
 

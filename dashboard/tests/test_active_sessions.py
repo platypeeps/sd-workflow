@@ -545,7 +545,7 @@ class TodayDraws(ScreenCase):
                             " R.said = ELS['queue-said'].textContent;",
                             search="?show=", after="")
         self.assertRegex(out["R"]["line"], r'^<button [^>]*data-pickup="on" aria-pressed="false" title="Auto-pickup is off\.')
-        self.assertTrue(out["R"]["line"].endswith(">Auto-pickup off</button>"))
+        self.assertTrue(out["R"]["line"].endswith(">Auto-pickup: off</button>"))
         self.assertNotIn("until", out["R"]["line"], "On has no end")
         self.assertEqual(out["R"]["said"], "", "the button's state says it; no status line")
         self.assertEqual([(path, body) for path, body, _ in out["posts"] if "pickup" in path],
@@ -619,7 +619,7 @@ class TodayDraws(ScreenCase):
         out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after="")
         self.assertIn('title="Auto-pickup is on:', out["R"]["line"])
         self.assertIn('data-pickup="off" aria-pressed="true"', out["R"]["line"])
-        self.assertIn(">Auto-pickup on</button>", out["R"]["line"])
+        self.assertIn(">Auto-pickup: on</button>", out["R"]["line"])
         self.assertNotIn("until", out["R"]["line"], "On has no end")
 
     def test_auto_pickup_names_who_turned_it_and_why(self):
