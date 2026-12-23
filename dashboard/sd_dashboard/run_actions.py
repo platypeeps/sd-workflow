@@ -384,18 +384,34 @@ def skill_scan(connection, values, jobs=None) -> Step:
 
 # ---------- Local writes (sd:5887) ----------
 
-def idea_capture(connection, values, jobs=None) -> Step:
-    """A blog idea in the vault's inbox, through `sd store add`, as Notes keeps a quick note."""
+def _store_add(kind: str, title: str, fields: list[str], sections: tuple[str, ...] = ()) -> Step:
+    """The `sd store add` its line names, made by the pack's own function in this process (sd:15112)."""
     import shlex
 
+    from . import pack_call
+
+    def call():
+        try:
+            row = pack_call("sd_main_store", "added", kind, title, [(False, pair) for pair in fields],
+                            [(False, pair) for pair in sections])
+        except ValueError as error:
+            return 1, str(error)
+        return 0, f"added item {row['id']} at {row['path']}"
+
+    args = [kind, title, *(part for pair in fields for part in ("--field", pair)),
+            *(part for pair in sections for part in ("--section", pair))]
+    return Step(line="sd store add " + " ".join(shlex.quote(a) for a in args), call=call)
+
+
+def idea_capture(connection, values, jobs=None) -> Step:
+    """A blog idea in the vault's inbox, through `sd store add`, as Notes keeps a quick note."""
     from .notes_screen import quick_text
 
     text = quick_text(_fields(values, {"text"})["text"])
     if text.startswith("-"):
         # The idea is the note's title, a positional argument: a leading dash would read as an option.
         raise ValueError("An idea starts with a letter or digit, not a dash; nothing ran.")
-    argv = (_command("sd"), "store", "add", "sdw.blog-idea", text, "--field", "status=inbox")
-    return Step(line=f"sd store add sdw.blog-idea {shlex.quote(text)} --field status=inbox", argv=argv)
+    return _store_add("sdw.blog-idea", text, ["status=inbox"])
 
 
 def declaration_write(connection, values, jobs=None):
@@ -665,7 +681,6 @@ def _watch_title(url: str, name: str) -> str:
 def watch_add(connection, values, jobs=None) -> Step:
     """Add watch: a candidate market row for a URL, through `sd store add`, as Capture idea files a blog idea. The URL is
     its first source; the operator activates it, after which the routine writes its profile."""
-    import shlex
     from datetime import date
 
     given = _fields(values, {"url", "name"})
@@ -682,10 +697,8 @@ def watch_add(connection, values, jobs=None) -> Step:
         raise ValueError("Name the watch with at least one letter or digit; nothing ran.")
     kind = "repository" if parts.hostname in ("github.com", "gitlab.com") else "company"
     today = date.today().isoformat()
-    args = ["sdw.market", title, "--field", f"content-type={kind}", "--field", f"slug={slug}",
-            "--field", f"dateCreated={today}", "--field", "tags+=market-watch",
-            "--section", f"Sources=- {url}", "--section", f"Provenance=Added on the dashboard's Watches page, {today}."]
-    return Step(line="sd store add " + " ".join(shlex.quote(a) for a in args), argv=(_command("sd"), "store", "add", *args))
+    return _store_add("sdw.market", title, [f"content-type={kind}", f"slug={slug}", f"dateCreated={today}", "tags+=market-watch"],
+                      (f"Sources=- {url}", f"Provenance=Added on the dashboard's Watches page, {today}."))
 
 
 def topic_add(connection, values, jobs=None) -> Step:
@@ -699,9 +712,8 @@ def topic_add(connection, values, jobs=None) -> Step:
     if not slug or title.startswith("-") or len(title) > 120:
         raise ValueError("Name the topic: a title starts with a letter or digit and has at most 120 characters; nothing ran.")
     today = date.today().isoformat()
-    args = ["sdw.topic", title, "--field", f"slug={slug}", "--field", f"dateCreated={today}",
-            "--section", f"Provenance=Added on the dashboard's Briefs page, {today}."]
-    return Step(line="sd store add " + " ".join(shlex.quote(a) for a in args), argv=(_command("sd"), "store", "add", *args))
+    return _store_add("sdw.topic", title, [f"slug={slug}", f"dateCreated={today}"],
+                      (f"Provenance=Added on the dashboard's Briefs page, {today}.",))
 
 
 #: Add book and Add video (pack sd:7081): each view's content type for a new row, and the hosts a video is youtube on.
@@ -713,7 +725,6 @@ def learning_add(connection, values, jobs=None) -> Step:
     """Add book or Add video: a to-read or to-watch learning row for a URL, through `sd store add`, as Add watch files a
     market row. The title is the one typed, else the page's `<title>` through the source intake's bounded fetch; a URL
     a learning row already holds is refused by that row's number."""
-    import shlex
     import time
     from datetime import date
 
@@ -739,9 +750,7 @@ def learning_add(connection, values, jobs=None) -> Step:
     if not title or title.startswith((".", "-")) or len(title) > 120:
         raise ValueError("Name the row: a title starts with a letter or digit and has at most 120 characters; nothing ran.")
     kind = "youtube" if given["view"] == "videos" and parts.hostname in YOUTUBE_HOSTS else LEARNING_KINDS[given["view"]]
-    args = ["sdw.learning", title, "--field", f"content-type={kind}", "--field", f"url={url}",
-            "--field", f"dateCreated={date.today().isoformat()}"]
-    return Step(line="sd store add " + " ".join(shlex.quote(a) for a in args), argv=(_command("sd"), "store", "add", *args))
+    return _store_add("sdw.learning", title, [f"content-type={kind}", f"url={url}", f"dateCreated={date.today().isoformat()}"])
 
 
 # ---------- Remove and Delete (sd:6703) ----------

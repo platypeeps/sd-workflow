@@ -421,7 +421,8 @@ def refresh(connection, planned, issues, *, client, observed_at, search_complete
                     complete = observation["complete"] and saved["revision"] != snapshots[key]["revision"]
                     reason = observation.get("reason", "")
                     if complete and observation["state"] in {"closed", "merged"} and not any(
-                            notice["status"] == "pending" for notice in saved["notifications"].values()):
+                            (saved["notifications"].get(event["id"]) or {}).get("status") == "pending"
+                            for event in saved["attention"]):  # a notice whose event left is never claimed
                         terminal.add(key)
                 else:
                     observations = [github.dependency(client, dependency) for dependency in entry["depends_on"]

@@ -68,11 +68,21 @@ class Run(BrowserSession):
         checkout = patch.object(run_actions, "CHECKOUT", self.checkout)
         checkout.start()
         self.addCleanup(checkout.stop)
+        # `sd store add` runs in this process (sd:15112): each row it is asked for, and no database but the served one.
+        self.added: list[tuple] = []
+        added = patch("sd_dashboard.pack_call", self.pack_call)
+        added.start()
+        self.addCleanup(added.stop)
         self.store = root / "store"
         (self.store / "captures").mkdir(parents=True)
         storage = patch.object(health_collectors, "storage_list", lambda connection: (f"storage|{self.store}", "file", ""))
         storage.start()
         self.addCleanup(storage.stop)
+
+    def pack_call(self, module, name, *args):
+        self.assertEqual((module, name), ("sd_main_store", "added"))
+        self.added.append(args)
+        return {"id": 7, "path": f"kind/{args[1]}.md"}
 
     def stub(self, name, body):
         path = self.bin / name
@@ -331,11 +341,20 @@ class TheWrites(Run):
                       ({"action": "build.get", "build": n + 99}, 400, "is not a build"),
                       ({"action": "build.get"}, 400, "takes build")])
 
-    def test_capture_idea_runs_sd_store_add_with_the_idea_as_one_argument(self):
+    def test_capture_idea_adds_the_row_in_this_process_and_names_the_command(self):
         status, body = self.run_("idea.capture", text="Gates; and $(why) they wait\n")
         self.assertEqual((status, body["exit"]), (200, 0))
-        self.assertEqual(self.ran(), ["sd store add sdw.blog-idea Gates; and $(why) they wait --field status=inbox"])
+        self.assertEqual(self.added, [("sdw.blog-idea", "Gates; and $(why) they wait", [(False, "status=inbox")], [])])
+        self.assertEqual(body["line"], "sd store add sdw.blog-idea 'Gates; and $(why) they wait' --field status=inbox")
+        self.assertEqual(body["output"], "added item 7 at kind/Gates; and $(why) they wait.md")
+        self.assertEqual(self.ran(), [])
         self.assertEqual(self.journalled()[-1], ("Run · idea.capture", 0))
+
+    def test_an_add_the_store_refuses_exits_1_with_its_reason(self):
+        with patch("sd_dashboard.pack_call", side_effect=ValueError("item 3 already has the file name 'a.md'")):
+            status, body = self.run_("idea.capture", text="a")
+        self.assertEqual((status, body["exit"], body["output"]), (200, 1, "item 3 already has the file name 'a.md'"), body)
+        self.assertEqual(self.journalled()[-1], ("Run · idea.capture", 1))
 
     def test_capture_idea_refuses_what_sd_store_would_misread(self):
         self.refused([({"action": "idea.capture", "text": "--force"}, 400, "not a dash"),

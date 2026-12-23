@@ -1100,10 +1100,10 @@ class TheDroppedPiecesSource(SchemaCase):
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
 
 class TheDroppedTrial(SchemaCase):
-    """Migration 66 (sd:13637). The skill trial's `trial` table leaves;
+    """Migration 67 (sd:13637). The skill trial's `trial` table leaves;
     a store or snapshot from before still counts it while it holds it."""
 
-    VERSION = 66
+    VERSION = 67
 
     def _body(self):
         return dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")

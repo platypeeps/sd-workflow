@@ -98,7 +98,6 @@ KNOWN = {
     "SD_REVIEW_SLOTS": "the review slot cap (lib/sd_pack/sd_review_slots.py)",
     "SD_REVIEW_SLOTS_DIR": "the review slot folder (lib/sd_pack/sd_review_slots.py)",
     "SD_RUN_LOCK_FD": "the lock a spawned dashboard run inherits (dashboard)",
-    "SD_SECONDS": CONSTANT,
     "SD_SESSION": "the session `sd jobs` records (lib/sd_db/jobs/cli.py)",
     "SD_SHARD_PID_FILE": "a test shard's pid file (.github/scripts/run-tests.sh)",
     "SD_SKILL_USE": "turns the skill-use hook off (bin/sd-skill-use)",

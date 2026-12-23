@@ -648,7 +648,7 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
             reason = "Maintainer converted pull request to draft"
         elif kind == "closed" and current_state == "closed":
             reason = "Closed without merge"
-        if reason and current_state != "merged":
+        if reason and (current_state == "open" or kind == "closed"):  # a closed pull owes its close alone (sd:14395)
             attention.append(_event("event:" + str(event["id"]), reason, url=event.get("url")))
     baseline = previous.get("ci_baseline")
     if current_state == "open":
