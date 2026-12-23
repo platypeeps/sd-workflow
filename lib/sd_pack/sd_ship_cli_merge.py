@@ -239,9 +239,8 @@ class MergeSteps(ShipState):
         # Under `repo.ci = local` no remote check is coming, and `gh pr checks
         # --watch` fails on a pull request that has none; the local gate
         # below runs to completion in this process, so it is the wait (sd:1875).
-        if self.args.watch and not self.state.get("watch_started") and self.api.ci != "local" and not self.jenkins_ci():
-            self.save(watch_started=True)
-            self.watch_checks(observed["number"])
+        if self.args.watch and self.api.ci != "local" and not self.jenkins_ci():
+            self.watch_checks(observed["number"], head)
         metadata = self.merge_ownership()
         base = self.base_branch(metadata)
         method = self.merge_method()
@@ -293,14 +292,25 @@ class MergeSteps(ShipState):
         self.dispatch_merge(observed["number"], head, method, body)
         return self.reconcile()
 
-    def watch_checks(self, number: int) -> None:
-        """Wait on the pull request's checks; a wait that ran out is `ci_pending`: they still run (sd:15119)."""
+    def watch_checks(self, number: int, head: str) -> None:
+        """Wait on the pull request's checks; a wait that ran out is `ci_pending`: they still run (sd:15119).
+
+        Every merge waits, a retry too. A watch that ends on a failed check refuses once at `head`: from then on
+        readiness judges the checks, so a red one that protection does not require holds no retry.
+        """
         try:
             run(self.root, ["gh", "pr", "checks", str(number), "--repo", self.repository, "--watch", "--fail-fast"],
                 timeout=self.args.wait_seconds)
         except Refusal as refusal:
             if not isinstance(refusal.__context__, subprocess.TimeoutExpired):
-                raise
+                if transient_github({"error": str(refusal), "workflow": refusal.workflow}):
+                    raise  # GitHub gave no answer on the checks
+                if self.state.get("watch_failed") != head:
+                    self.save(watch_failed=head)
+                    raise
+                print(f"sd-ship: the watch of #{number} failed again at {head[:12]}; readiness decides: {refusal}",
+                      file=sys.stderr)
+                return
             raise Refusal(f"the checks of pull request #{number} still run after {self.args.wait_seconds}s",
                           code="ci_pending", boundary="ci", state="retryable_failure",
                           next_action="Wait for the pull request's checks, then retry merge.") from None
