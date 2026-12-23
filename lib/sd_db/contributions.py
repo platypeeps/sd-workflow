@@ -71,7 +71,7 @@ ISSUE_EVENTS = EVENTS - {"converted_to_draft", "ready_for_review", "review_reque
 # An issue observation carries none of these; one that does was read as a pull.
 #: The reason an item's open draft pull request reads `awaiting_you` (pack sd:7868).
 DRAFTED = "Draft pull request: mark it ready for review"
-PULL_ONLY = frozenset({"reviews", "ci", "ci_head", "ci_ids", "head", "base", "mergeable", "draft"})
+PULL_ONLY = frozenset({"reviews", "ci", "ci_head", "ci_ids", "head", "base", "mergeable", "draft", "merge_gate"})
 #: Who writes the attention followups and the lane notes.
 OBSERVER = "contribution-observer"
 #: How `configure`'s note names the pull request a change linked (sd:7939).
@@ -648,7 +648,7 @@ def _pull_attention(observation: dict, previous: dict, contexts: dict[str, str])
             reason = "Maintainer converted pull request to draft"
         elif kind == "closed" and current_state == "closed":
             reason = "Closed without merge"
-        if reason and current_state != "merged":
+        if reason and (current_state == "open" or kind == "closed"):  # a closed pull owes its close alone (sd:14395)
             attention.append(_event("event:" + str(event["id"]), reason, url=event.get("url")))
     baseline = previous.get("ci_baseline")
     if current_state == "open":
@@ -745,8 +745,9 @@ def observe_pull(connection, url, observation, *, expected_revision) -> dict:
         if value.get("state") not in {"open", "closed", "merged"} or type(value.get("draft")) is not bool:
             raise WorkflowError("invalid pull-request lifecycle observation")
         if value.get("mergeable") not in {"mergeable", "conflicting", "unknown"} \
-                or value.get("ci") not in {"success", "failure", "pending", "unknown"}:
-            raise WorkflowError("invalid mergeability or CI observation")
+                or value.get("ci") not in {"success", "failure", "pending", "unknown"} \
+                or not contribution_attention.valid_gate(value.get("merge_gate")):  # sd:15449
+            raise WorkflowError("invalid mergeability, CI or merge-gate observation")
         _strings(value.get("ci_ids"), "ci_ids")
         if value.get("ci_head") != value["head"]:
             raise WorkflowError("CI observation does not describe the current pull-request head")
@@ -782,7 +783,7 @@ def observe_pull(connection, url, observation, *, expected_revision) -> dict:
         attention, baseline = _pull_attention(value, state, contexts)
         state["context_events"] = contexts
         _undismiss(state, value)
-        state["observation"] = value
+        state["observation"] = contribution_attention.gate_kept(state["observation"], value)  # sd:15449
         state["ci_baseline"] = baseline
         if value["mergeable"] != "unknown":
             state["mergeability_baseline"] = value["mergeable"]
@@ -1382,12 +1383,13 @@ def _seconds(start, end) -> int:
 def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[dict]:
     """Each item's pull-request wait, from its lane notes (sd:7859), newest-noted first.
 
-    `on_you` and `on_reviewers` are seconds: the span after each note of an open pull request goes to its lane
-    (`ON_YOU`, `ON_REVIEWERS`), and the last one runs to `now`; a span after the pull request closed or merged is no
+    `on_you`, `on_reviewers` and `on_checks` are seconds: the span after each note of an open pull request goes to its lane
+    (`ON_YOU`, `ON_REVIEWERS`), and the last one runs to `now`, on `checks` from `since`; a span after the pull request closed or merged is no
     wait, whatever attention its lane still shows. `to_merge` is the first `open` note to the first `merged` one
     after it, or None: a pull request first seen merged has no time to merge (sd:7908). `open` is a pull request still
-    open in a waiting lane, `on` who it waits on (`you`, `reviewers`) and `since` when that lane began. With
-    `errors`, an item whose metadata is malformed is said there and skipped (sd:7863); without, it fails the read.
+    open in a waiting lane, `on` who it waits on (`you`, `reviewers`, `checks`, sd:15449), `since` when that lane began,
+    or the wait on checks (`gate_since`).
+    With `errors`, an item whose metadata is malformed is said there and skipped (sd:7863); without, it fails the read.
     `mine` is `operator_pull` of the pull request's observation: True, False, or None when not known (sd:8084).
 
     `stale` is a waiting pull request whose newest reading is over a day old (sd:8116): no current wait (`open` False,
@@ -1397,31 +1399,30 @@ def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[d
     found = []
     for row, metadata in _registered(connection, errors):
         url = metadata.get("pull_url")
-        if not url:
-            continue
-        notes = lane_notes(connection, row["id"], url)
+        notes = lane_notes(connection, row["id"], url) if url else []
         if not notes:
             continue
         last = notes[-1]
-        observation = snapshot(connection, "github:" + url)["observation"]
+        observation = snapshot(connection, f"github:{url}")["observation"]
         current = last["state"] == "open" and (last["lane"] in ON_YOU or last["lane"] in ON_REVIEWERS)
         stale = current and _stale(observation or {}, end)
         cap = _reading_end(observation or {}, last["at"]) if stale else end
-        spans = {"you": 0, "reviewers": 0}
+        checks = contribution_attention.gate_checks(observation or {}) if current and not stale and last["lane"] in ON_REVIEWERS else []
+        since = contribution_attention.gate_since(observation or {}, last["at"]) if checks else last["at"]
+        spans = {"you": 0, "reviewers": 0, "checks": _seconds(since, end) if checks else 0}
         for note, after in zip(notes, [*notes[1:], None], strict=True):
             who = "you" if note["lane"] in ON_YOU else "reviewers" if note["lane"] in ON_REVIEWERS else None
             if who and note["state"] == "open":  # a closed or merged pull request waits on no one
-                spans[who] += _seconds(note["at"], after["at"] if after else cap)
+                spans[who] += _seconds(note["at"], after["at"] if after else since if checks else cap)
         opened = next((index for index, note in enumerate(notes) if note["state"] == "open"), len(notes))
         merged = next((note for note in notes[opened:] if note["lane"] == "merged" or note["state"] == "merged"), None)
         waiting = current and not stale
         found.append({"item": row["id"], "title": row["title"], "repo": row["repo"], "status": row["status"],
                       "url": url, "lane": last["lane"], "state": last["state"], "open": waiting,
-                      "on": ("you" if last["lane"] in ON_YOU else "reviewers") if waiting else None,
-                      "since": last["at"], "waited": _seconds(last["at"], end) if waiting else None,
-                      "on_you": spans["you"], "on_reviewers": spans["reviewers"],
-                      "to_merge": _seconds(notes[opened]["at"], merged["at"]) if merged else None,
-                      "mine": operator_pull(observation), "approximate": False,
+                      "on": ("you" if last["lane"] in ON_YOU else "checks" if checks else "reviewers") if waiting else None,
+                      "checks": checks, "since": since, "waited": _seconds(since, end) if waiting else None,
+                      **{f"on_{who}": span for who, span in spans.items()}, "mine": operator_pull(observation),
+                      "to_merge": _seconds(notes[opened]["at"], merged["at"]) if merged else None, "approximate": False,
                       "draft": last["state"] == "open" and _drafted(observation or {}), "stale": stale})
     return sorted(found, key=lambda value: (value["since"], value["item"]), reverse=True)
 
@@ -1448,14 +1449,13 @@ def _reading_end(observation: dict, floor: str) -> str:
 def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
     """Each open pull request no item links that names the operator (sd:8142), as `pr_waits` rows with `item` None.
 
-    The contribution observations hold every pull `contribution_sync.refresh` admits (`OBSERVED_WHY`): the
-    operator's, and another's the review-requested or mentioned sweep found, an item's or not. The operator's own
-    waits on them when its lane is `ON_YOU`, else on reviewers. Another's waits on them when it asks their review
-    by name now (`_asked_by_name`) or @mentions them (`why` holds `mentioned`) and they have not reviewed it; a
-    team-only request, or one they already answered with a review, is no row. No lane note holds its history, so
-    the wait is one span, `approximate`: `since` is the newest event its reading shows (sd:8116), else when GitHub
-    opened it, as the shadow read it, else when it was observed. `mine` says whether Metrics counts it. A `stale`
-    reading is no current wait, and its span ends at the reading.
+    The contribution observations hold every pull `contribution_sync.refresh` admits (`OBSERVED_WHY`): the operator's,
+    and another's the review-requested or mentioned sweep found, an item's or not. The operator's own waits on them
+    when its lane is `ON_YOU`, else on `checks` or reviewers. Another's waits on them when it asks their review by name
+    now (`_asked_by_name`) or @mentions them (`why` holds `mentioned`) and they have not reviewed it; a team-only
+    request, or one they already reviewed, is no row. No lane note holds its history, so the wait is one span,
+    `approximate`: `since` is the newest event its reading shows (sd:8116), else when GitHub opened it (the shadow),
+    else when observed. `mine`: Metrics counts it. A `stale` reading is no current wait; its span ends there.
     """
     end = now or datetime.now(timezone.utc).isoformat(timespec="seconds")
     linked = {metadata.get("pull_url") for _row, metadata in _registered(connection, [])}
@@ -1474,10 +1474,12 @@ def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
         observation = source.get("observation") or {}
         if url in linked or source.get("moved_to") or source.get("dismissed") or observation.get("state") != "open":
             continue
+        stale = _stale(observation, end)
+        checks = [] if stale else contribution_attention.gate_checks(observation)
         operator = str((observation.get("operator") or {}).get("id") or "")
         if operator and str((observation.get("author") or {}).get("id") or "") == operator:
             lane, _needs = _lane([source], observation, url, False, None, _drafted(observation))
-            on = "you" if lane in ON_YOU else "reviewers"
+            on = "you" if lane in ON_YOU else "checks" if checks else "reviewers"
         elif _asked_by_name(observation) or ("mentioned" in (observation.get("why") or [])
                                               and not _reviewed_by(observation, operator)):
             on = "you"
@@ -1486,15 +1488,13 @@ def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
         times = [entry["at"] for name in ("reviews", "events") for entry in observation.get(name) or [] if entry.get("at")]
         since = max(times, key=_moment) if times else _shadow_times(connection, url).get("created_at") \
             or observation.get("observed_at") or end
-        stale = _stale(observation, end)
         span = _seconds(since, _reading_end(observation, since) if stale else end)
         found.append({"item": None, "title": observation.get("title") or url, "repo": observation.get("repo") or "",
-                      "status": None, "state": "open", "url": url,
-                      "lane": "awaiting_you" if on == "you" else "awaiting_them", "open": not stale,
-                      "on": None if stale else on, "since": stamp(since), "waited": None if stale else span,
-                      "on_you": span if on == "you" else 0, "on_reviewers": span if on == "reviewers" else 0,
-                      "to_merge": None, "mine": operator_pull(observation), "approximate": True,
-                      "draft": _drafted(observation), "stale": stale})
+                      "status": None, "state": "open", "url": url, "lane": "awaiting_you" if on == "you" else "awaiting_them",
+                      "open": not stale, "on": None if stale else on, "since": stamp(since), "waited": None if stale else span,
+                      "checks": checks if on == "checks" else [], "to_merge": None,
+                      **{f"on_{who}": span if on == who else 0 for who in ("you", "reviewers", "checks")},
+                      "mine": operator_pull(observation), "approximate": True, "draft": _drafted(observation), "stale": stale})
     return sorted(found, key=lambda value: (value["since"], value["url"]), reverse=True)
 
 

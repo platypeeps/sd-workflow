@@ -9,7 +9,7 @@ one that @mentions them (sd:8142). Each pull's attention states:
 | ----------------- | ---------- | ------------------------------------------ |
 | review requested  | another's  | the `user-review-requested:@me` search     |
 | mentioned         | another's  | `mentions:@me`, not asked, not reviewed    |
-| waiting on review | yours      | not draft, no review 24 h after it opened  |
+| waiting on review | yours      | no review 24 h in, and a review can block  |
 | changes requested | yours      | `reviewDecision` CHANGES_REQUESTED         |
 | checks failing    | yours      | red rollup unless every red is optional    |
 | merge conflict    | yours      | `mergeable` CONFLICTING                    |
@@ -90,7 +90,7 @@ APPROVAL_REFUSED = "approval_required"
 PAGE = 100
 QUERY = """query($q: String!, $n: Int!) { search(query: $q, type: ISSUE, first: $n) { issueCount nodes {
   ... on PullRequest { url number title author { login } repository { nameWithOwner } reviewDecision mergeable
-    isDraft createdAt headRefName headRefOid
+    mergeStateStatus isDraft createdAt headRefName headRefOid
     reviews(first: 1) { totalCount }
     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } }"""
 #: One red rollup's head contexts and which are required, per pull: aliased `p<i>` in one query.
@@ -137,8 +137,11 @@ def states(pull: dict, why: str, optional_red: bool = False, now: datetime | Non
         found.append("conflict")
     if decision == "APPROVED" and mergeable == "MERGEABLE" and rollup in ("SUCCESS", None):
         found.append("ready")
+    # sd:15449: held with no review decision is a branch that needs no approval held by something else, as a required
+    # status that never posted: it waits on no reviewer. GitHub says BEHIND over BLOCKED once the base moved on.
+    unasked = decision is None and pull.get("mergeStateStatus") in ("BLOCKED", "BEHIND")
     if now is not None and pull.get("isDraft") is False and (pull.get("reviews") or {}).get("totalCount") == 0 \
-            and now - datetime.fromisoformat(pull["createdAt"].replace("Z", "+00:00")) >= REVIEW_WAIT:
+            and not unasked and now - datetime.fromisoformat(pull["createdAt"].replace("Z", "+00:00")) >= REVIEW_WAIT:
         found.append("waiting_on_reviewers")
     return found
 
@@ -157,6 +160,7 @@ def _well_formed(node) -> bool:
     """
     if not (_has(node, "url", str) and node["url"] and _has(node, "number", int) and _has(node, "title", str)
             and _has(node, "reviewDecision", str, null=True) and _has(node, "mergeable", str)
+            and _has(node, "mergeStateStatus", str)
             and _has(node, "repository", dict) and _has(node["repository"], "nameWithOwner", str)
             and isinstance(node.get("isDraft"), bool) and _has(node, "createdAt", str) and _moment(node["createdAt"])
             and _has(node, "reviews", dict) and _has(node["reviews"], "totalCount", int)

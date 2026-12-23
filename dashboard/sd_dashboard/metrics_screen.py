@@ -527,22 +527,26 @@ def _prs(connection, now) -> dict:
     waits = contributions.pr_waits(connection, now=now, errors=unknown)
     unknown += [f"sd:{wait['item']}: no reading of its author and requested reviewers" for wait in waits if wait["mine"] is None]
     waits += [wait for wait in contributions.unlinked_pr_waits(connection, now=now) if wait["mine"]]
-    keys = ("item", "title", "url", "open", "on", "on_you", "on_reviewers", "to_merge", "approximate", "draft", "stale")
+    keys = ("item", "title", "url", "open", "on", *WAITED, "to_merge", "approximate", "draft", "stale")
     groups: dict[str, list[dict]] = {}
     for wait in (wait for wait in waits if wait["mine"]):
         groups.setdefault("/".join(wait["url"].split("/")[3:5]).lower(), []).append(wait)
     repos = sorted(({"repo": repo, **_wait_totals(rows), "prs": [{key: wait[key] for key in keys} for wait in sorted(
-        rows, key=lambda wait: (-(wait["on_you"] + wait["on_reviewers"]), wait["item"] or 0, wait["url"]))]}
+        rows, key=lambda wait: (-sum(wait[key] for key in WAITED), wait["item"] or 0, wait["url"]))]}
         for repo, rows in groups.items()),
-        key=lambda group: (-(group["on_you"] + group["on_reviewers"]), group["repo"]))
+        key=lambda group: (-sum(group[key] for key in WAITED), group["repo"]))
     return {"error": "", **_wait_totals([wait for rows in groups.values() for wait in rows]), "unknown": unknown,
             "repos": repos}
+
+
+#: The seconds of a PR wait by who it waited on; together, its whole wait (sd:15449).
+WAITED = ("on_you", "on_reviewers", "on_checks")
 
 
 def _wait_totals(waits: list[dict]) -> dict:
     merged = [wait["to_merge"] for wait in waits if wait["to_merge"] is not None]
     return {"items": len(waits), "open": sum(1 for wait in waits if wait["open"]),
-            "on_you": sum(wait["on_you"] for wait in waits), "on_reviewers": sum(wait["on_reviewers"] for wait in waits),
+            **{key: sum(wait[key] for wait in waits) for key in WAITED},
             "merged": len(merged), "to_merge": statistics.median(merged) if merged else None}
 
 
