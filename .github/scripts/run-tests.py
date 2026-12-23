@@ -153,9 +153,10 @@ def _named(result, test):
 
 
 def _timed(result, test, elapsed):
+    # `type(test).id`: a fixture may store its own value on `self.id`.
     try:
         with open(_pid_file + ".seconds", "a", encoding="utf-8", errors="replace") as seconds:
-            seconds.write(f"{elapsed:.3f} {test.id()}\\n")
+            seconds.write(f"{elapsed:.3f} {type(test).id(test)}\\n")
     except OSError:
         pass  # a timing is a hint; losing one fails no test
     return _duration(result, test, elapsed)

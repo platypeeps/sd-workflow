@@ -76,10 +76,14 @@ class Slow(unittest.TestCase):
 # {padding}
 '''
 
+#: Its `self.id` holds a value over the method, as three dashboard test modules do with an item's number.
 FAST_MODULE = """import unittest
 
 
 class Fast(unittest.TestCase):
+    def setUp(self):
+        self.id = 7
+
     def test_fast(self):
         self.assertTrue(True)
 """
