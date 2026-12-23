@@ -6492,6 +6492,54 @@ roles:
             self.doCleanups()
             self.setUp()
 
+    def test_a_create_is_not_sent_again_over_a_list_that_proves_nothing(self):
+        """Review of sd:15344: after a create GitHub answered 503, a listed pull request with a null head crashed
+        prepare, and one that named no head repository read as "none open", so a second create went out."""
+        head = {"ref": "topic", "sha": "a" * 40, "repo": {"full_name": self.remote.slug}}
+        route = self.double._route
+        for name, row, said in (
+                ("null head", {"head": None}, "leaves out"), ("head no object", {"head": "odd"}, "leaves out"),
+                ("ref no string", {"head": {**head, "ref": 5}}, "leaves out"),
+                ("no sha", {"head": {"ref": "topic", "repo": head["repo"]}}, "leaves out"),
+                ("no head repository", {"head": {"ref": "topic", "sha": "a" * 40}}, "leaves out"),
+                ("null head repository", {"head": {**head, "repo": None}}, "leaves out"),
+                ("null base", {"base": None}, "leaves out"),
+                ("retargeted", {"base": {"ref": "release"}}, "#9 targets release, not main"),
+                ("another branch", {"head": {**head, "ref": "other"}}, "stop")):  # proves none is open: sent again
+            with self.subTest(name):
+                creates = []
+
+                def failing(method, path, body, row=row, creates=creates):
+                    if urlsplit(path).path.endswith("/pulls"):
+                        if method == "POST":
+                            creates.append(body["head"])
+                            raise RemoteRefusal(503, "create failed") if len(creates) == 1 else RemoteRefusal(403, "stop")
+                        if creates:
+                            return 200, [{"number": 9, "head": head, "base": {"ref": "main"}, **row}]
+                    return route(method, path, body)
+                with patch.object(self.double, "_route", failing), \
+                        patch.object(sd_ship_remote, "GITHUB_RETRY_PAUSES", (0,)), \
+                        self.assertRaisesRegex(ship.Refusal, said):
+                    self.prepare()
+                self.assertEqual(len(creates), 2 if said == "stop" else 1)
+
+    def test_an_incomplete_answer_refuses_prepare_and_never_crashes_it(self):
+        """Review of sd:15344: a null where GitHub sends an object crashed prepare: in the list it reads before the
+        review, in the create's own answer, and in the pull request it reads after."""
+        route = self.double._route
+        for name, method, suffix, answer, said in (
+                ("list", "GET", "/pulls", [{"number": 9, "head": None}], "leaves out"),
+                ("create", "POST", "/pulls", None, "did not return a pull-request number"),
+                ("pull", "GET", "/pulls/1", {"number": 1, "head": None}, "PR head changed after push")):
+            with self.subTest(name):
+                def odd(sent, path, body, method=method, suffix=suffix, answer=answer):
+                    if sent == method and urlsplit(path).path.endswith(suffix):
+                        return 200, answer
+                    return route(sent, path, body)
+                with patch.object(self.double, "_route", odd), patch.object(ship.time, "sleep"), \
+                        self.assertRaisesRegex(ship.Refusal, said):
+                    self.prepare()
+
     def test_a_create_whose_pr_was_closed_since_still_refuses(self):
         # The uncertain create did make one, and someone closed it: that is
         # an operator's act, so no second pull request is made.

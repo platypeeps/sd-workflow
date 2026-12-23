@@ -131,6 +131,13 @@ def repeated(call: Callable[[], Any], failed: Callable[[Any], bool] = lambda ans
     return call()
 
 
+def field(answer: Any, *keys: str) -> str | None:
+    """The text at `keys` of a GitHub answer, or None for any shape that holds no text there (sd:15344)."""
+    for key in keys:
+        answer = answer.get(key) if isinstance(answer, dict) else None
+    return answer if isinstance(answer, str) else None
+
+
 def unread_threads(number: int, reason: str) -> Refusal:
     return Refusal(f"the review threads on #{number} could not be read: {reason}", code="review_threads_unread",
                    boundary="runtime", state="retryable_failure",
