@@ -2098,41 +2098,49 @@ class Supervise(Case):
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("claude")), 3)
 
-    def test_a_tidy_round_names_only_what_the_builder_left(self):
-        """sd:15443 review: a file in the worktree before the builder ran is not its leftover: the tidy brief
-        lists only the builder's, and a worktree dirty with older files alone gets no tidy round."""
+    def dirty_first(self, before, after=lambda work: None, mode="pass"):
+        """A passing builder in a worktree `before` made dirty blocks with no tidy round; `after` runs once it passed."""
         self.press()
-        self.plan(claude=["dirty", "unchanged", "pass"], sd_review=["clean"])
+        self.plan(claude=[mode, "unchanged"], sd_review=["clean"])
         supervisor = self.supervisor()
-        real = supervisor.claude
+        building, unfinished, work = supervisor.building, supervisor.unfinished, Path(self.bundle["work_path"])
 
-        def older_first(*args, **kwargs):
-            old = Path(self.bundle["work_path"]) / "older.txt"
-            if not old.exists():
-                old.write_text("before the builder\n")
-            return real(*args, **kwargs)
+        def started():
+            before(work)
+            return building()
 
-        supervisor.claude = older_first
-        self.assertEqual(supervisor.run()["outcome"], "blocked")
-        tidy = self.calls("claude")[1]["argv"]
-        brief = tidy[tidy.index("-p") + 1]
-        self.assertIn("partial.txt", brief)
-        self.assertNotIn("older.txt", brief)
+        def ended():
+            after(work)
+            return unfinished()
 
-    def test_a_worktree_dirty_before_the_builder_gets_no_tidy_round(self):
-        self.press()
-        self.plan(claude=["pass", "unchanged"], sd_review=["clean"])
-        supervisor = self.supervisor()
-        real = supervisor.claude
-
-        def older_first(*args, **kwargs):
-            (Path(self.bundle["work_path"]) / "older.txt").write_text("before the builder\n")
-            return real(*args, **kwargs)
-
-        supervisor.claude = older_first
+        supervisor.building, supervisor.unfinished = started, ended
         self.assertEqual(supervisor.run()["outcome"], "blocked")
         self.assertIn("dirty", self.latest()["detail"])
         self.assertEqual(len(self.calls("claude")), 1)
+
+    def test_a_worktree_dirty_before_the_builder_gets_no_tidy_round(self):
+        """sd:15464: with older edits there, no status line proves a change is the builder's, so none is offered."""
+        self.dirty_first(lambda work: (work / "older.txt").write_text("before the builder\n"), mode="dirty")
+
+    def test_an_older_edit_the_builder_staged_gets_no_tidy_round(self):
+        """sd:15464: staging turned ` M` into `M `, which read as the builder's own leftover to commit or delete."""
+        def edited(work):
+            (work / "kept.txt").write_text("base\n")
+            support.git(work, "add", "kept.txt")
+            support.git(work, "commit", "-q", "-m", "chore: a tracked file")
+            (work / "kept.txt").write_text("the operator's edit\n")
+
+        self.dirty_first(edited, lambda work: support.git(work, "add", "kept.txt"))
+
+    def test_an_older_ignored_file_the_builder_exposed_gets_no_tidy_round(self):
+        """sd:15464: a plain status hides an ignored file, which a forced add then shows as the builder's."""
+        def ignored(work):
+            (work / ".gitignore").write_text("local.cfg\n")
+            support.git(work, "add", ".gitignore")
+            support.git(work, "commit", "-q", "-m", "chore: ignore")
+            (work / "local.cfg").write_text("the operator's\n")
+
+        self.dirty_first(ignored, lambda work: support.git(work, "add", "-f", "local.cfg"))
 
     def test_timeout_kills_group(self):
         """Failure table, Building: a hung builder's group is ended at the timeout; a fresh row retries once."""
