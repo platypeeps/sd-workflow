@@ -1587,15 +1587,15 @@ def train_pull(api: Any, branch: str, base: str, title: str) -> int:
 
     One retargeted off `base` is refused: the gate ran against `base` alone (review of sd:9923)."""
     import sd_ship_remote  # noqa: PLC0415
+    def side_ref(pull: Any, side: str) -> str | None:  # None for any shape GitHub does not send
+        ref = pull[side].get("ref") if isinstance(pull, dict) and isinstance(pull.get(side), dict) else None
+        return ref if isinstance(ref, str) else None
     def ours(pull: Any) -> bool:
-        return isinstance(pull, dict) and isinstance(pull.get("number"), int) and \
-            (pull.get("head") or {}).get("ref") == branch and (pull.get("base") or {}).get("ref") == base
+        return side_ref(pull, "head") == branch and side_ref(pull, "base") == base and isinstance(pull.get("number"), int)
     def open_train_pull() -> dict[str, Any] | None:
         found = api.api(f"{api.prefix}/pulls?head={api.repository.split('/')[0]}:{branch}&state=open")
-        maybe = [pull for pull in found if not isinstance(pull, dict) or (pull.get("head") or {}).get("ref")
-                 in (None, branch)] if isinstance(found, list) else [None]
-        pulls = [pull for pull in maybe if ours(pull)]
-        return pulls[0] if len(pulls) == 1 else {} if maybe else None  # None, proven absent, is sent again
+        maybe = [pull for pull in found if side_ref(pull, "head") in (None, branch)] if isinstance(found, list) else [None]
+        return maybe[0] if len(maybe) == 1 and ours(maybe[0]) else {} if maybe else None  # None: proven absent, sent again
     try:
         made = api.api(f"{api.prefix}/pulls", method="POST", landed=open_train_pull, body={
             "title": title, "head": branch, "base": base,

@@ -13173,8 +13173,15 @@ roles:
         tip = self.joined_tip()
         self.remote.commit_on("release", "release\n\nAuthored-with: human", files={"release.txt": "r\n"})
         route = self.double._route
-        for name, listed, sent in (("no list", {"message": "odd"}, 1), ("no head", [{"number": 9}], 1),
-                                   ("null", None, 1), ("retargeted", "release", 1), ("none", [], 2)):
+        for name, listed, sent in (
+                ("no list", lambda head: {"message": "odd"}, 1), ("no head", lambda head: [{"number": 9}], 1),
+                ("null", lambda head: None, 1),
+                ("retargeted", lambda head: [{"number": 9, "head": {"ref": head}, "base": {"ref": "release"}}], 1),
+                # Review of sd:15344, second pass: a shape GitHub does not send crashed the read, or read as "none".
+                ("head no object", lambda head: [{"number": 9, "head": "odd"}], 1),
+                ("ref no string", lambda head: [{"number": 9, "head": {"ref": 5}}], 1),
+                ("base no object", lambda head: [{"number": 9, "head": {"ref": head}, "base": "odd"}], 1),
+                ("none", lambda head: [], 2)):
             with self.subTest(name):
                 creates = []
 
@@ -13183,8 +13190,7 @@ roles:
                         creates.append(body["head"])
                         raise RemoteRefusal(503, "create failed") if len(creates) == 1 else RemoteRefusal(403, "stop")
                     if method == "GET" and "sd-train/" in path and creates:
-                        return 200, ([{"number": 9, "head": {"ref": creates[0]}, "base": {"ref": listed}}]
-                                     if isinstance(listed, str) else listed)
+                        return 200, listed(creates[0])
                     return route(method, path, body)
                 with patch.object(self.double, "_route", failing), \
                         patch.object(sd_ship_remote, "GITHUB_RETRY_PAUSES", (0, 0)):
