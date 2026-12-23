@@ -55,9 +55,12 @@ def gate_kept(before: dict | None, value: dict) -> dict:
     A reading that still needs none keeps the `since` it had, checks left or not, so a later approval or a check
     run again moves nothing. The first one after a reading that needed a review takes its newest approval, else its
     own time. Any other has None: no reading saw the pull wait on reviewers, so an approval nobody asked for ends no
-    wait."""
-    if (value.get("merge_gate") or {}).get("review_required") is False:
-        held = (before or {}).get("merge_gate") or {}
+    wait. A failed gate read says nothing, so it carries the last gate read as `last_gate` (sd:15512)."""
+    held = (before or {}).get("merge_gate") or (before or {}).get("last_gate") or {}
+    gate = value.get("merge_gate")
+    if gate is None and held:
+        value["last_gate"] = held
+    elif gate and gate["review_required"] is False:
         since = held.get("since")
         if held.get("review_required") is True:
             approved = [stamp(review["at"]) for review in value["reviews"] if review["state"] == "APPROVED"]

@@ -1681,6 +1681,14 @@ class LaneNoteTests(ContributionCase):
                      reviews=[{"id": "review:1", "actor_id": "2", "state": "APPROVED", "at": T2}])
         self.assertEqual(wait(("APPROVED", T2)), ("checks", 60, T2, 60))
 
+    def test_a_gate_read_that_fails_loses_neither_wait(self):
+        """sd:15512: a failed read says nothing, so the last gate read stands, before the approval was seen or after."""
+        wait = self.check_wait(needed_review=True)
+        for _ in range(2):
+            self.observe(observed_at=T3, merge_gate=None)
+            self.observe(observed_at=T3, merge_gate=None)
+            self.assertEqual(wait(("APPROVED", T2)), ("checks", 60, T2, 60))
+
     def test_an_approval_no_branch_asked_for_gives_the_reviewers_no_time(self):
         wait = self.check_wait(needed_review=False)
         self.assertEqual(wait(("APPROVED", T2)), ("checks", 0, T1, 120))
