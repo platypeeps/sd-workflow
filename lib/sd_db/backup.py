@@ -81,6 +81,7 @@ from .schema import (
     BELOW_BASELINE,
     SCHEMA_VERSION,
     TABLES,
+    dropped,
     migrations,
     renames,
 )
@@ -735,13 +736,12 @@ def _dated_directory(root: Path, when: datetime) -> Path:
 
 
 def _counts(connection: sqlite3.Connection) -> dict[str, int]:
-    # A store a rename has not reached yet counts its table by the name it has, so the counts a
-    # backup of it recorded under that name still agree (pack sd:11274).
+    # A store a rename has not reached yet counts its table by the name it has, as its backup did
+    # (pack sd:11274); a table a later migration drops counts while the store still has it (sd:13637).
     present = set(tables(connection))
     return {
         name: int(connection.execute(f"SELECT count(*) FROM {name}").fetchone()[0])
-        for name in dict.fromkeys((*TABLES, *renames()[0]))
-        if name in present
+        for name in dict.fromkeys((*TABLES, *renames()[0], *sorted(dropped()))) if name in present
     }
 
 
@@ -2156,8 +2156,8 @@ def _upgrade_restore_candidate(candidate: Path) -> None:
     connection = connect(candidate, write=False)
     try:
         after = _check_restore(connection)
-        moved = renames(after=version)[0]
-        if any(after.get(table, after.get(moved.get(table, table))) != count for table, count in before.items()):
+        moved, gone = renames(after=version)[0], dropped(after=version)
+        if any(after.get(table, after.get(moved.get(table, table))) != count for table, count in before.items() if table not in gone):
             raise BackupError("restore migration changed existing table counts; keep the original snapshot and inspect the migration")
     finally:
         connection.close()

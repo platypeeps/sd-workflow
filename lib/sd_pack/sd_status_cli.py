@@ -3029,7 +3029,7 @@ def _marker_rows(root: pathlib.Path) -> list[dict[str, Any]]:
 
 
 #: The two roots that hold a skill. `skills/` is what a path names and the
-#: installer renders; `contrib/` is everything `sd skill try` can still reach.
+#: installer renders; `contrib/` is everything `sd skill promote` can still reach.
 #: A skill in either is a skill in this pack, which is the same sentence
 #: `tests/test_skill_frontmatter.py` writes over its own `ROOTS`, and the two
 #: are pinned equal by a test rather than left to agree by coincidence.

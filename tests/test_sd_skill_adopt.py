@@ -220,8 +220,8 @@ class InstalledTreeTests(unittest.TestCase):
 
     def test_every_shipped_skill_passes_the_lint(self) -> None:
         # Both roots. Requirement 10 decides what *installs*; it decides
-        # nothing about what is well formed, and `sd skill try` puts any
-        # `contrib/` skill on a reader's machine in one command.
+        # nothing about what is well formed, and `sd skill promote` puts any
+        # `contrib/` skill on a path.
         paths = adopt.skill_files(REPO_ROOT / "skills")
         paths += adopt.skill_files(REPO_ROOT / "contrib")
         self.assertGreater(len(paths), 8, "the skills tree enumerated to almost nothing")

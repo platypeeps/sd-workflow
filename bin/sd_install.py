@@ -373,26 +373,16 @@ def missing_skills(checkout: Path) -> list[str]:
     )
 
 
-def discover_surfaces(
-    checkout: Path, trials: Iterable[str] | None = None
-) -> list[Surface]:
-    """The union of what the paths name and what is on trial.
+def discover_surfaces(checkout: Path) -> list[Surface]:
+    """What the paths name: a skill installs because a path names it.
 
-    Requirement 10: a skill installs because a path names it, or because it
-    was used. `trials` is the second half -- the skills with an unexpired
-    trial row, read from the library by the caller, because this function
-    knows about files and the database is not one of its concerns.
-
-    A trial's skill lives in `contrib/`, so both directories are searched and
-    `skills/` wins when a name is in both. The order is not arbitrary: a
-    promotion moves the directory from `contrib/` to `skills/` and a stale
-    trial row for the promoted skill would otherwise keep rendering the copy
-    that is no longer the one under review.
+    A path may name a skill that still lives in `contrib/`, so both
+    directories are searched and `skills/` wins when a name is in both.
     """
     root = checkout / "skills"
     if not root.is_dir():
         return []
-    wanted = named_skills(checkout) | set(trials or ())
+    wanted = named_skills(checkout)
     shared = shared_references(checkout)
     surfaces: list[Surface] = []
     for name in sorted(wanted):
@@ -1089,9 +1079,8 @@ def link_plan(checkout: Path, bin_dir: Path, recorded: dict[str, str] | None = N
     retarget it. Other checkouts than the serving tree pass only their own (sd:3141, sd:13594). Anything
     else at the path -- a regular file, a dangling link, a link into another
     checkout no row names -- is foreign, and one foreign entry refuses the
-    whole run. The plan runs first thing in `cmd_user`, before the library is
-    opened, because `expire_trials` writes to the shared database and a
-    refusal must leave nothing changed.
+    whole run. The plan runs first thing in `cmd_user`, before anything is
+    written, so a refusal leaves nothing changed.
     """
     recorded = recorded or {}
     plans: list[Link] = []
@@ -1379,19 +1368,9 @@ def local_block_text(
 def path_is_tracked(repo: Path, relative: str) -> bool:
     """Whether git reports `relative` as tracked in `repo`.
 
-    The two ways this can fail to get an answer are not the same answer.
-
-    **No git at all is `False`.** `--repo` is about the local config file and
-    not about git; a machine without the binary, like a directory that is not
-    a repository, has nothing tracked, so the caller's refusal cannot fire and
-    should not.
-
-    **A git that will not finish is neither.** The bound exists so a hung read
-    cannot hang an install, and the install still has to not act on what the
-    read never said: the one caller writes a file unless this says tracked, so
-    a timeout read as `False` would let it overwrite a tracked
-    `CLAUDE.local.md` -- the exact edit the check is there to prevent. It
-    stops instead, and says which read it could not finish.
+    No git at all is `False`: with no binary, or no repository, nothing is tracked.
+    A git that will not finish is no answer: the one caller writes unless this says
+    tracked, so it stops and names the read it could not finish.
     """
     try:
         done = subprocess.run(  # nosec B603 - fixed argv, no shell
@@ -1620,8 +1599,7 @@ def repo_consent(ctx: Context, repo: Path, answer: str | None, out) -> str | Non
     if answer is not None and not answer.strip():
         print("this repository consents to nobody; explicit empty denial written", file=out)
         return ""
-    env = dict(ctx.environ, HOME=str(ctx.home), XDG_CONFIG_HOME=str(config_home(ctx.home, ctx.environ)))
-    if answer is None and sibling("sd_lib").core_setting("external_reviews", env) is not None:
+    if answer is None and sibling("sd_lib").core_setting("external_reviews", home_environ(ctx)) is not None:
         print("repository inherits the operator's external review policy", file=out)
         return None
     offers, reason = consent_offers(ctx)
@@ -1704,58 +1682,6 @@ def registry_drift(ctx: Context) -> list[str]:
     return lines
 
 
-def open_library(ctx: Context):
-    """The pack's connection to the one database, or None with a reason.
-
-    Imported here rather than at module scope, so the installer still renders
-    skills on a machine where the import fails.
-
-    Through `sd_lib.import_sd_db`, loaded as a sibling like every other
-    `sd_lib` read here, so the render under a PATH `python3` reads the
-    checkout's `lib/` (sd:746, sd:3280). Its sentence says which of the two
-    faults it was: nothing to import, or a `lib/` copy that would not.
-    """
-    imported = sibling("sd_lib").import_sd_db()
-    if imported.module is None:
-        return None, f"{imported.problem}; trials unavailable"
-    sd_db = imported.module
-    path = sd_db.default_path(ctx.home)
-    if not path.exists():
-        return None, f"no database at {path}; run `bin/sd db init` for trials"
-    try:
-        return sd_db.connect(path), ""
-    except Exception as problem:  # pragma: no cover - a corrupt file
-        return None, f"sd_db could not open {path}: {problem}"
-
-
-def expire_trials(connection, out, *, dry_run: bool = False) -> list[str]:
-    """Remove every expired trial that earned no use, and say which.
-
-    Criterion 25's second half. The window is the trial's own `started`, not
-    all of history: a use from before the trial began is not evidence the
-    trial earned anything, and counting it would keep a skill installed on the
-    strength of the very usage that made somebody trial it in the first place.
-    """
-    import sd_db  # noqa: PLC0415 - only reached when the import already worked
-
-    removed: list[str] = []
-    now = sd_db.writes.now()
-    for row in sd_db.trials(connection):
-        if row["expires"] > now:
-            continue
-        if sd_db.skill_use_since(connection, row["skill"], row["started"]):
-            continue
-        if not dry_run:
-            sd_db.end_trial(connection, row["skill"])
-        removed.append(row["skill"])
-        print(
-            f"{'would remove' if dry_run else 'removed'} {row['skill']}: "
-            f"trial expired {row['expires'][:10]} with no use",
-            file=out,
-        )
-    return removed
-
-
 # ------------------------------------------------------------------- commands
 
 
@@ -1801,6 +1727,15 @@ class Context:
         return self.home / ".claude" / "settings.json"
 
 
+def home_environ(ctx: Context) -> dict[str, str]:
+    """The environment a process under `ctx.home` has: `--home DIR` keeps no config root outside DIR."""
+    env = dict(ctx.environ, HOME=str(ctx.home), XDG_CONFIG_HOME=str(config_home(ctx.home, ctx.environ)),
+               XDG_STATE_HOME=str(state_home(ctx.home, ctx.environ)))
+    if ctx.sandboxed and not _is_within(Path(env.get("SYSTEM_TOOLS_CONFIG", "")), ctx.home):
+        env.pop("SYSTEM_TOOLS_CONFIG", None)
+    return env
+
+
 def link_directory(ctx: Context, receipt: dict) -> Path:
     """Where `--user` links the `bin/` commands.
 
@@ -1820,7 +1755,7 @@ def link_directory(ctx: Context, receipt: dict) -> Path:
 
 
 def cmd_user(ctx: Context, out) -> int:
-    """Render what the paths name plus what is on trial, and converge.
+    """Render what the paths name, and converge.
 
     This reads the library from the checkout's `lib/`; it never installs
     one (sd:3280). A render that ran `pip` once replaced `sd_db` underneath a
@@ -1828,7 +1763,7 @@ def cmd_user(ctx: Context, out) -> int:
     'sd_db.testing.home'`. A machine whose library will not import is told so
     and gets its skills.
     """
-    # Before the library: `expire_trials` writes, and a refusal writes nothing.
+    # Before any write: a refusal writes nothing.
     recorded = read_receipt(ctx.receipt)
     bin_dir = link_directory(ctx, recorded)
     # The serving tree takes over the links an earlier install recorded, such
@@ -1856,17 +1791,8 @@ def cmd_user(ctx: Context, out) -> int:
             )
             return 1
 
-    connection, reason = open_library(ctx)
-    if reason:
-        print(f"warning: {reason}", file=out)
-    trials: list[str] = []
-    if connection is not None:
-        import sd_db  # noqa: PLC0415 - only reached when the import worked
-
-        trials = [row["skill"] for row in sd_db.active_trials(connection)]
-
     try:
-        surfaces = discover_surfaces(ctx.checkout, trials)
+        surfaces = discover_surfaces(ctx.checkout)
         unnamed = unnamed_directories(ctx.checkout)
         absent = missing_skills(ctx.checkout)
     except PathsRefused as problem:
@@ -1931,12 +1857,6 @@ def cmd_user(ctx: Context, out) -> int:
     except (MetadataRefused, OSError) as problem:
         print(f"error: {problem}", file=out)
         return 1
-    if connection is not None:
-        expired = set(expire_trials(connection, out, dry_run=ctx.dry_run))
-        expired -= named_skills(ctx.checkout)
-        surfaces = [surface for surface in surfaces if surface.name not in expired]
-        render_files = render_plan(surfaces, ctx.homes, "skill")
-        render_files += render_plan(agents, ctx.agents, "agent")
     with ExitStack() as recovery:
         if not ctx.dry_run:
             backups = [(path, data, path.read_bytes() if path.exists() else None)
@@ -2196,19 +2116,12 @@ def verify_receipt(ctx: Context, receipt: dict) -> dict:
     return verify_result("receipt", path=str(ctx.receipt))
 
 
-def verification_payload(ctx: Context, receipt: dict) -> list:
-    """Include installed trials without opening or migrating the live database."""
-    root = ctx.home / ".claude" / "skills"
+def verification_payload(ctx: Context) -> list:
+    """What `--user` renders from this checkout, without opening the live database."""
     plugins = plugin_payload(ctx)
-    theirs = {surface.name for surface in plugins.skills}
-    trials = []
-    for row in receipt["owned"]:
-        path = Path(row["path"])
-        if row["kind"] == "skill:claude" and path.parent.parent == root and path.parent.name not in theirs:
-            trials.append(path.parent.name)
-    surfaces = discover_surfaces(ctx.checkout, trials)
+    surfaces = discover_surfaces(ctx.checkout)
     found = {surface.name for surface in surfaces}
-    missing = (named_skills(ctx.checkout) | set(trials)) - found
+    missing = named_skills(ctx.checkout) - found
     if missing:
         raise MetadataRefused("missing source skills: " + ", ".join(sorted(missing)))
     surfaces += plugins.skills
@@ -2220,7 +2133,7 @@ def verification_payload(ctx: Context, receipt: dict) -> list:
 
 def verify_rendered(ctx: Context, receipt: dict) -> list[dict]:
     try:
-        payload = verification_payload(ctx, receipt)
+        payload = verification_payload(ctx)
     except (OSError, MetadataRefused, PathsRefused) as error:
         return [verify_result("renders", "source_payload_invalid", detail=str(error))]
     recorded = {row["path"]: row for row in receipt["owned"] if row["kind"] not in ("link", "hook")}
@@ -2418,10 +2331,10 @@ def cmd_status(ctx: Context, out) -> int:
 
     surfaces = discover_surfaces(ctx.checkout)
     try:
-        # What `--user` renders: agents too, and installed trials once the
-        # receipt is this checkout's (sd:3494).
+        # What `--user` renders, agents too, once the receipt is this
+        # checkout's (sd:3494).
         if verify_receipt(ctx, receipt)["status"] == "passed":
-            planned = verification_payload(ctx, receipt)
+            planned = verification_payload(ctx)
         else:
             planned = (render_plan(surfaces, ctx.homes, "skill")
                        + render_plan(discover_agents(ctx.checkout), ctx.agents, "agent"))
@@ -2684,16 +2597,16 @@ def cmd_uninstall(ctx: Context, out) -> int:
 
 
 def cmd_repo(ctx: Context, repo: Path, out, reviewers: str | None = None) -> int:
-    repo = sibling("sd_lib").main_worktree_root(repo)
-    try:
+    lib = sibling("sd_lib")
+    try:  # a folder in a checkout means the checkout, whose file review reads; a mistyped one stays an error
+        repo = lib.main_worktree_root((lib.repo_root(repo) if repo.is_dir() else None) or repo)
         consent = repo_consent(ctx, repo, reviewers, out)
-    except (OSError, sibling("sd_lib").ConfigError, sibling("sd_registry").ConsentRefusal) as error:
+    except (OSError, lib.ConfigError, sibling("sd_registry").ConsentRefusal) as error:
         print(f"error: {error}", file=out)
         return 2
     action = write_local_block(repo, dry_run=ctx.dry_run, consent=consent)
-    prefix = "would have " if ctx.dry_run else ""
-    print(f"{prefix}{action} the sd block in {repo / LOCAL_BLOCK_FILE}", file=out)
-    return 0
+    print(f"{'would have ' if ctx.dry_run else ''}{action} the sd block in {repo / LOCAL_BLOCK_FILE}", file=out)
+    return sibling("sd_repo_setup").finish(repo, consent, home_environ(ctx), out, dry_run=ctx.dry_run)
 
 
 # ------------------------------------------------------------------------ CLI
@@ -2713,7 +2626,9 @@ usage: python3 bin/sd_install.py (--user | --status | --verify | --pull | --serv
                    missing, detach it at this checkout's HEAD and run its
                    `make setup`; `make setup` runs this last
   --uninstall      remove exactly what the receipt records having written
-  --repo [PATH]    write the marked block into PATH/CLAUDE.local.md (default: .)
+  --repo [PATH]    set PATH (default: .) up: its CLAUDE.local.md block, the workflow
+                   database and its row there, the privacy patterns and, if you say
+                   yes, branch protection; then list what review and ship still lack
 
   --reviewers NAMES
                    with --repo, the registry entries this repo consents to

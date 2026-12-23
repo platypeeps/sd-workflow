@@ -37,11 +37,11 @@
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
 - [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. Cost and attention adds a waste line: what the last 30 days spent on cancelled builds and on items cancelled after they were built, with the repeat rounds and the lane retries; a run with no recorded cost reads as unknown. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
 - [Management](/management): the repository table and each repository's settings.
-- [Health](/health): the fleet's lamps, by area; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
+- [Health](/health): the fleet's lamps, by area; Checkouts' Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
-- [Settings](/settings): the `sd.*` keys, each plugin's declared keys under Plugins, the sweeps, and each GitHub owner's policy preset.
+- [Settings](/settings): the `sd.*` keys; under Plugins each plugin with its description, Update and Remove, its declared keys, and the plugins you can install; the sweeps; and each GitHub owner's policy preset.
 - Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail's Plugins group and the command palette. Health lists one it skipped, with why. A static `.html` it ships, such as a diagram, opens at `/ui/<prefix>/<name>.html` and runs only the pinned diagram scripts. `sd plugin api /api/<prefix>/...` prints a page's read as JSON on the hub, with no browser.
 - [Help](/help): this page.
 
@@ -88,6 +88,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - A plugin page also declares the commands Activity records for it, its uploads' file types and size limit, and the rows Settings lists for it under Dashboard. It can also add its own Run actions, and links under `/<prefix>/` that open or download something, such as Home's link to Home Assistant. With the plugin gone, its rows leave Settings but keep their values.
 - The Writing, Watches and Studio pages come from the sdw plugin, under `/sdw`: the core holds no copy, so their rail entries open a page only once `sd plugin add` registered it (sd:11262).
 - Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
+- Settings, under Plugins, does the same from the page: Install lists each `sd-plugin.json` in a repository checkout, or one folder below it, that is not registered yet, and takes any other folder by its path; each plugin row has Update and Remove, which act on that row's folder, so two plugins that share a prefix stay apart. A change shows Restart pending and a Restart dashboard control, which asks first, runs the start check a changed build runs, and reloads the page once the new dashboard answers; when that check fails, the dashboard keeps serving and Restart says why. Save an edited list first: Restart refuses while one is unsaved, as the reload would drop it. A plugin or checkout on a volume that does not answer, such as an ejected disk, is one row that says so; the others and Restart still work.
+- A manifest's `description` says in one line what the plugin adds and for whom; Settings and `sd plugin list` show it, or No description.
 
 ## Pack design
 
@@ -176,6 +178,7 @@ below is written by something you invoke against that repository, and nothing
 else is. Its executables write these paths, and no others:
 
 - `CLAUDE.local.md` — per-repo configuration, from `python3 bin/sd_install.py --repo`.
+  The same command writes the database row and the privacy patterns, outside the repository; see Installer modes.
   Untracked by way of that one excludes line, and that command refuses outright
   if `CLAUDE.local.md` turns out to be tracked, rather than edit a file under
   version control.
@@ -229,7 +232,15 @@ because P1 has not passed and there is no all half to check yet.
 - `python3 bin/sd_install.py --pull`: Fast-forward the clean serving checkout on `main`, then render
 - `python3 bin/sd_install.py --serve`: In the serving tree, render it; elsewhere, clone the tree if it is missing, detach it at this checkout's `HEAD` and run its `make setup`; `make setup` runs this
 - `python3 bin/sd_install.py --uninstall`: Remove receipt-owned renders, hooks, and command links; preserve modified files and retargeted links
-- `python3 bin/sd_install.py --repo [PATH]`: Write the marked block into `PATH/CLAUDE.local.md`
+- `python3 bin/sd_install.py --repo [PATH]`: Set one repository up, in order; a second run changes nothing:
+  - Write the marked block into `CLAUDE.local.md` of the checkout `PATH` is in, and ask which reviewers may see the code.
+  - Create the workflow database if there is none, and register the checkout or refresh its row's remote. It never migrates an existing database.
+    An origin that now names another repository leaves the row as it is, and the run names the command that re-registers it.
+  - Start the privacy-pattern file with your home directory, if it is absent or holds no pattern.
+  - Offer to protect the branch pull requests target, `policy.base` or else GitHub's default, if nothing protects it. A yes sets the row's `ci` to local, creates the rule and marks the row managed.
+    No terminal or any other answer changes nothing, and a rule that exists is never rewritten.
+    It makes no offer where `sd-ship merge` would refuse the repository, and a rule GitHub refuses puts the row's `ci` back.
+  - List all that review and ship still lack, each with its fix. It exits 1 only when a step failed.
 
 `--verify` runs no provider, meter, database migration, or installation operation.
 It resolves every executable through the current `PATH` and rejects commands from another checkout.
@@ -312,7 +323,7 @@ relevant rather than invoked. They are not listed here: `sd skill list`
 reads both roots, which are the only two inventories that cannot go stale.
 
 `sd-handoff` is the named surface in `contrib/`.
-It installs with `sd skill try` instead of the default installer.
+The default installer skips it until `sd skill promote` puts it on a path.
 It remains a command because it authorizes side effects.
 Each of the five commands sets `disable-model-invocation`.
 Every other surface omits that marker.
@@ -888,11 +899,11 @@ The reserved `sd` namespace declares these settings:
   Absence reads `$XDG_STATE_HOME/sd/lanes`. `SD_LANE_ROOT` overrides it. It grants nothing.
 - `sd.bulk_storage_root`: the folder for large uncommitted data, as `<root>/<repository>/`; see
   Parallel work. A bare `sd db backup` writes under `<root>/sd-workflow/backups`.
-  Absence is no bulk root. It grants nothing.
+  Absence is no bulk root: an ended build's logs then stay in `$XDG_STATE_HOME/sd/builds`. It grants nothing.
 - `sd.privacy_patterns`: the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one
   extended regular expression per line. Absence reads `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in
   `${XDG_CONFIG_HOME:-~/.config}/system`. A missing file, or one with no pattern, fails, so no body publishes unscanned;
-  no setup step writes it: the operator does, as the README's quick start shows. It grants nothing.
+  `python3 bin/sd_install.py --repo` starts it with the home directory; the operator adds the rest. It grants nothing.
 - `sd.notion_private_folder` and `sd.notion_team_folder`: the Notion page id, or page URL, of the folder a `notion=` mirror goes to;
   `notion=dict(team=True)` takes the team one. `sd.notion_experiments` and `sd.notion_experiment_tasks`: the data source ids
   `sd-research-kit project` writes item rows to. While the database holds no row for one, its old variable answers
