@@ -1002,18 +1002,19 @@ def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
     by its title (`follow_up_item`): each merge of the base is reviewed again, and a reader repeats itself. An item
     this merge closes takes none: the blocker would close with it."""
     sd_lib.import_sd_db()
+    from sd_db import paths  # noqa: PLC0415
     from sd_db.build_run_review import follow_up_item  # noqa: PLC0415
     from sd_db.writes import add_note  # noqa: PLC0415
 
     db, item = operation.connection, where["item"]
-    closes = {item, *operation.co_delivered()}
+    closes, probe = {item, *operation.co_delivered()}, paths.keys(where["repo"])
     for row in rows:
         [raw] = blocking_findings({"findings": [row["raw_finding"]]})
         # A lone surrogate a reader wrote does not store.
         raw = json.loads(json.dumps(raw, ensure_ascii=False).encode("utf-8", "replace"))
         start = f"Review follow-up from build {operation.branch}: {raw.get('path')}:{raw.get('line')} "[:200]
-        found = db.execute("SELECT id FROM item WHERE repo = ? AND status != 'done' AND substr(title, 1, ?) = ? ORDER BY id",
-                           (where["repo"], len(start), start))
+        found = db.execute(f"SELECT id FROM item WHERE repo IN ({paths.placeholders(probe)}) AND status != 'done' "  # nosec B608 - only ? placeholders are interpolated
+                           "AND substr(title, 1, ?) = ? ORDER BY id", (*probe, len(start), start))
         filed = next((row_id for row_id, in found if row_id not in closes), None) or follow_up_item(db, where["repo"], operation.branch, dict(raw, summary=raw["text"]))
         add_note(db, filed, "comment",
                  f"The lane's review of sd:{item} at {head[:12]} filed this blocker, not fixed: {where['why']}. "
