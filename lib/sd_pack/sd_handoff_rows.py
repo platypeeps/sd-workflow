@@ -103,6 +103,14 @@ def connect(sd_db, *, write: bool = False, keep: tuple[type[BaseException], ...]
         raise RowsRefusal(str(error)) from None
 
 
+def patient(sd_db, *, write: bool = False):
+    """`connect` in `sd_db.database.Patient`, as sd-ship and the shadow sync open theirs: a statement a locked
+    database refused outside a transaction waits about a minute, not one busy timeout (sd:15239)."""
+    from sd_db.database import Patient  # noqa: PLC0415 - `library()` made it importable
+
+    return Patient(connect(sd_db, write=write))
+
+
 def item_for(connection, sd_db, root, item_dir):
     """The row one work-item directory names, or None when there is none.
 

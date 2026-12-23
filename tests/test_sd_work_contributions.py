@@ -56,6 +56,10 @@ class ContributionAdapter(unittest.TestCase):
         patch = mock.patch.object(sd_work.sd_handoff_rows, "connect", return_value=self.connection)
         self.connect = patch.start()
         self.addCleanup(patch.stop)
+        # The verbs open their connection through `Patient` (sd:15239); these assert the one `connect` gave.
+        patch = mock.patch("sd_db.database.Patient", side_effect=lambda connection: connection)
+        patch.start()
+        self.addCleanup(patch.stop)
         patch = mock.patch.object(sd_work.getpass, "getuser", return_value="operator")
         patch.start()
         self.addCleanup(patch.stop)

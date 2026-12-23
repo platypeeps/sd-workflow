@@ -4295,6 +4295,34 @@ class TrainLanding(Trees):
         # Each member ends at the commit its landing reconcile named, with no second prepare (sd:10105).
         self.assertEqual([entries[index]["merge_commit"] for index in (1, 2)], ["merged-2", "merged-3"])
 
+    def test_the_runner_vouches_for_the_member_its_train_prepares(self) -> None:
+        """sd:15334: `sd-ship prepare` checks a claim renewed by hand against the body of the entry its runner
+        prepares. A train's member is pending, held by no claim, so no entry was found and the train dropped it."""
+        found: dict[int, list[int]] = {}
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            item = int(argv[argv.index("--item") + 1])
+            if argv[2] == "prepare":
+                rows, host = self.entries(), sd_lane.this_host()
+                found[item] = [row["item"] for row in sd_lane.prepared_by(rows, host, os.getpid(), item)]
+                self.assertEqual(sd_lane.prepared_by(rows, host, os.getpid() + 1, item), [])
+            return self.ship(argv, log)
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertEqual(found, {1: [1], 2: [2], 3: [3]})
+        self.assertEqual([entry["status"] for entry in self.entries()], ["merged"] * 3)
+
+    def test_a_member_whose_renewed_claim_refuses_its_body_ends_failed(self) -> None:
+        """sd:15334: such a member drops from the train and fails at its own claim in the same run, so its
+        watcher ends; it is left neither pending nor running."""
+        self.answers[(2, "prepare")] = {"ok": False, "error": "renewed by hand; enqueued with another body",
+                                        "workflow": {"blocker": {"code": "delivery_claim_renewed", "retryable": False}}}
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        entry = self.entries()[1]
+        self.assertEqual((entry["status"], entry["code"]), ("failed", "delivery_claim_renewed"))
+        self.assertEqual(entry["train"]["status"], "dropped")
+
     def test_a_refresh_waiting_during_a_train_prepares_no_further_member(self) -> None:
         """sd:13983: a train prepared every member while a refresh waited, so the refresh waited a whole queue."""
         self.root.mkdir(parents=True, exist_ok=True)

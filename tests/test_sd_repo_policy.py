@@ -652,7 +652,7 @@ class JenkinsWait(unittest.TestCase):
         other = {"builds": [build("SUCCESS", sha="b" * 40)]}
         with self.assertRaises(sd_ship_jenkins.Refusal) as caught:
             sd_ship_jenkins.wait_green(JENKINS, 1, HEAD, wait_seconds=0, opener=answering(other))
-        self.assertEqual(caught.exception.workflow["blocker"]["code"], "ci_pending")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "ci_missing")
         green = {"builds": [build("SUCCESS", sha="b" * 40), build("SUCCESS")]}
         self.assertEqual(sd_ship_jenkins.wait_green(JENKINS, 1, HEAD, wait_seconds=0, opener=answering(green))["number"], 7)
 
@@ -673,11 +673,18 @@ class JenkinsWait(unittest.TestCase):
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "ci_not_passing")
         self.assertEqual((len(opener.calls), slept), (2, [sd_ship_jenkins.POLL_SECONDS]))
 
-    def test_a_job_not_indexed_yet_is_pending_not_unreachable(self):
+    def test_a_build_still_running_at_the_end_of_the_wait_is_pending(self):
+        with self.assertRaises(sd_ship_jenkins.Refusal) as caught:
+            sd_ship_jenkins.wait_green(JENKINS, 1, HEAD, wait_seconds=0,
+                                       opener=answering({"builds": [build(None, building=True)]}))
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "ci_pending")
+
+    def test_a_job_not_indexed_yet_is_missing_not_running_or_unreachable(self):
+        """sd:15330: `ci_pending` made the lane row read `waits on PR`, checks running, with no build to wait for."""
         with self.assertRaises(sd_ship_jenkins.Refusal) as caught:
             sd_ship_jenkins.wait_green(JENKINS, 1, HEAD, wait_seconds=0,
                                        opener=answering(urllib.error.HTTPError("u", 404, "x", {}, None)))
-        self.assertEqual(caught.exception.workflow["blocker"]["code"], "ci_pending")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "ci_missing")
 
 
 class MergeAndCiKeys(unittest.TestCase):

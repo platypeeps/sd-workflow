@@ -244,12 +244,10 @@ def _title(url: str, deadline: float) -> str:
 
 
 def _bulk_root() -> Path | None:
-    from .queue_screen import command
+    from . import pack_call
 
-    done = subprocess.run([command("sd"), "config", "get", "sd.bulk_storage_root"], capture_output=True, text=True,
-                          timeout=30, check=False)
-    value = done.stdout.strip()
-    return Path(value).expanduser() if done.returncode == 0 and value else None
+    value = pack_call("sd_lib", "core_setting", "bulk_storage_root")
+    return Path(value).expanduser() if value else None
 
 
 def _table(work: Path):

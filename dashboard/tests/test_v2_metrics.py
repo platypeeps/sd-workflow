@@ -426,6 +426,23 @@ class ThePrWaits(Fixture):
                           for r in repos],
                          [("example/other", 2, 1, 0, 3600 + 7200, 1, 3600), ("example/system", 1, 1, 3600, 0, 0, None)])
 
+    def test_a_wait_on_required_checks_counts_in_the_total_and_in_neither_column(self):
+        """sd:15449: a linked and an unlinked pull, each held by a gate status alone, waited on no one's column and
+        left the total short."""
+        from sd_db.contributions import snapshot
+        from sd_db.writes import record_state
+
+        self.pr(1, ("2026-09-06T10:00:00Z", "awaiting_them", "open"))
+        mine = self.unlinked(5, events=[{"id": "c1", "actor_id": "1", "kind": "comment", "at": "2026-09-06T11:00:00Z"}])
+        for url in ("https://github.com/example/system/pull/1", mine):
+            seen = snapshot(self.connection, f"github:{url}")["observation"]
+            record_state(self.connection, "checkpoint", key="contribution:github:" + url, body={"observation": {
+                **seen, "merge_gate": {"review_required": False, "checks": ["sd/local-gate"]}}})
+        self.connection.commit()
+        prs = self.doc()["prs"]
+        self.assertEqual((prs["on_you"], prs["on_reviewers"], prs["on_checks"]), (0, 0, 7200 + 3600))
+        self.assertEqual([(w["on"], w["on_checks"]) for w in prs["repos"][0]["prs"]], [("checks", 7200), ("checks", 3600)])
+
     def unlinked(self, n, *, author="1", requested=(), draft=False, events=(), why=()):
         """sd:8116: a pull request observed with no item naming it."""
         from sd_db.writes import record_state
@@ -3209,7 +3226,7 @@ class TheScript(Controlled):
         doc = self.doc()
         doc["lanes"] = {"lanes": [{"repo": "alpha", "path": "/x/alpha",
                                    "times": {"error": "OSError: no journal"}}]}
-        doc["prs"] = {"items": 0, "open": 0, "on_you": 0, "on_reviewers": 0,
+        doc["prs"] = {"items": 0, "open": 0, "on_you": 0, "on_reviewers": 0, "on_checks": 0,
                       "repos": [], "unknown": ["example/alpha#3: no author"]}
         out = self.run_page("R.l = ELS['lane-line'].textContent; R.p = ELS['pr-line'].textContent;", doc)
         lanes, prs = out["R"]["l"], out["R"]["p"]
@@ -3420,7 +3437,7 @@ C.run(cmd('bill.cap'), OBJ.get('bill:capped')); await flush();""")
         self.assertIn("<b>▨ Not read.</b> OperationalError: database is locked", out["R"]["body"])
         self.assertIn("lanes: OperationalError: database is locked", out["states"][-1]["text"])
 
-    PRS = {"error": "", "items": 3, "open": 1, "on_you": 9000, "on_reviewers": 4200, "merged": 1, "to_merge": 5400,
+    PRS = {"error": "", "items": 3, "open": 1, "on_you": 9000, "on_reviewers": 4200, "on_checks": 1200, "merged": 1, "to_merge": 5400,
            "unknown": [], "repos": [
                {"repo": "example/system", "items": 2, "open": 1, "on_you": 9000, "on_reviewers": 3600, "merged": 1,
                 "to_merge": 5400, "prs": [
@@ -3452,7 +3469,7 @@ await flush();"""
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', rows[1]), ["2h 30m", "1h 0m", "median 1h 30m"])
         self.assertIn('data-open="example/other"', rows[2])
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', rows[2]), ["0m 0s", "10m 0s", "none merged"])
-        self.assertEqual(out["R"]["note"], "1 pull request open now; waiting in all: 3h 40m.")
+        self.assertEqual(out["R"]["note"], "1 pull request open now; waiting in all: 4h 0m, 20m 0s of it on required checks.")
 
     def test_review_rounds_lists_each_item_with_its_rounds_and_cost(self):
         """sd:10401: one row per item, its title escaped; a cut list says how many it leaves out."""
