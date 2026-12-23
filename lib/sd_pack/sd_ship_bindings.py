@@ -53,6 +53,8 @@ GATE_FILES = (
     "sd_repo_policy.py",
     # sd:14037: the review kind a branch asks for, split out of sd_ship_review.py; reuse and merge read it live.
     "sd_ship_kind.py",
+    # sd:15444: sd_ship_dispositions counts the lane's rounds through it, live, to file a blocker past the breaker.
+    "sd_lane_base.py",
 )
 CHECK_FILES = (
     "sd-check", "sd_check_receipts.py", "sd_gate_slots.py",

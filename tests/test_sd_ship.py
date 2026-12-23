@@ -10279,6 +10279,106 @@ roles:
             with self.subTest(name):
                 self.assertFalse(stands(changed, **row))
 
+    #: A blocker on the branch's own src.py, which a lane round blocks on again past the breaker (sd:15444).
+    RECURRING = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness", "instances": ["src.py:1"],
+                 "summary": "value breaks its caller", "evidence": "python3 src.py: Traceback", "trigger": "caller"}
+
+    def lane_rounds(self, count: int, last: dict) -> None:
+        """`count` lane entries of the item in the fixture's lane, its round as the breaker counts it, the newest
+        with the fields of `last`."""
+        from sd_db.lane_rows import lane_store
+        for number in range(count):
+            lane_store(self.connection, "fixture/repo", {"id": f"entry-{number}", "item": self.item,
+                                                         "branch": "tiered", "status": "failed", "position": number,
+                                                         **(last if number == count - 1 else {})})
+
+    #: The lane runs an entry the operator released past the breaker.
+    RELEASED = {"status": "running", "released_trip": {"round": 6}}
+
+    def blocked_twice(self, rounds: int, *findings: dict, last: dict = RELEASED) -> None:
+        """A lane prepare blocks on `RECURRING`; the item reaches lane round `rounds`, its newest entry `last`; a
+        fix commit's prepare then blocks on `findings`."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        self.reader_reports(calls, self.RECURRING)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.lane_rounds(rounds, last)
+        self.commit_files({"src.py": "value = 3\n"})
+        self.reader_reports(calls, *findings)
+
+    def test_a_blocker_past_the_breaker_on_a_file_an_earlier_round_blocked_is_filed(self):
+        """sd:15444: sd:13614 reached lane round 12 on one finding class. Past the breaker's round, a blocker
+        on a file an earlier round also blocked becomes a follow-up item, and the rest of the item lands."""
+        self.blocked_twice(6, {**self.RECURRING, "line": 2, "summary": "value is stale"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["phase"], "ready_to_send", said.getvalue())
+        filed = {row["title"]: row for row in self.follow_ups()}
+        self.assertIn("Review follow-up from build tiered: src.py:2 value is stale", filed)
+        stale = filed["Review follow-up from build tiered: src.py:2 value is stale"]
+        self.assertIn(f"filed as follow-up sd:{stale['id']}: lane round 6 of sd:{self.item}", said.getvalue())
+        [note] = self.connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment'", (stale["id"],)).fetchall()
+        self.assertIn("python3 src.py: Traceback", note[0])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(len(self.follow_ups()), len(filed), "a second prepare filed the blockers again")
+
+    def test_a_blocker_past_the_breaker_with_an_instance_in_a_new_file_still_blocks(self):
+        """Review of build/sd-4713: only the blocker's own path was compared, so one on src.py whose instances
+        name other.py, a file no earlier round blocked, was filed."""
+        self.blocked_twice(6, {**self.RECURRING, "instances": ["src.py:1", "other.py:1"]})
+        self.assert_still_blocks()
+
+    def test_an_earlier_blocker_s_instances_count_as_blocked_files(self):
+        """Review of build/sd-4713: every file an earlier blocker cited was blocked, by `path` or `instances`;
+        the pass under review, the last, and a finding that does not block cite none."""
+        earlier = {"findings": [{**self.RECURRING, "instances": ["src.py:1", "other.py:1"], "disposition": "blocking"},
+                                {**self.RECURRING, "path": "advice.py", "instances": [], "disposition": "advisory"}]}
+        current = {"findings": [{**self.RECURRING, "path": "now.py", "instances": [], "disposition": "blocking"}]}
+        self.assertEqual(ship.sd_ship_dispositions.blocked_paths([{"report": earlier}, {"report": current}]),
+                         {"src.py", "other.py"})
+        for odd in (None, "passes", [7, {"report": 7}, {"report": {"findings": 7}}, {}]):
+            with self.subTest(odd=odd):
+                self.assertEqual(ship.sd_ship_dispositions.blocked_paths(odd), set())
+
+    def test_a_recurring_blocker_with_no_released_entry_running_still_blocks(self):
+        """Lane review of build/sd-4713: six entries filed blockers with no release, as in a prepare by hand."""
+        for name, last in (("tripped", {"status": "tripped"}), ("running", {"status": "running"}),
+                           ("an ended release", {**self.RELEASED, "status": "failed"})):
+            with self.subTest(name):
+                self.assertIsNone(self.filed_with(last))
+        self.assertIsNotNone(self.filed_with(self.RELEASED))
+
+    def filed_with(self, last: dict) -> dict | None:
+        """What `filed_past_breaker` says of `RECURRING` in lane round 6 whose newest entry is `last`."""
+        self.lane_rounds(6, last)
+        operation = unittest.mock.Mock(connection=self.connection, repository="fixture/repo", state={"passes": [
+            {"report": {"findings": [{**self.RECURRING, "disposition": "blocking"}]}}, {}]})
+        operation.identity.item = self.item
+        return ship.sd_ship_dispositions.filed_past_breaker(operation, [{"raw_finding": self.RECURRING}])
+
+    def test_a_recurring_blocker_before_the_breaker_still_blocks(self):
+        self.blocked_twice(5, self.RECURRING)
+        self.assert_still_blocks()
+
+    def test_a_lane_row_that_does_not_read_still_blocks(self):
+        """sd:15444: with no round known, nothing is filed and the review blocks as before."""
+        self.blocked_twice(6, self.RECURRING)
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, '', ?)",
+                                ("lane:v1:fixture/repo:broken", "not json"))
+        self.assert_still_blocks()
+
+    def test_a_recurring_data_loss_blocker_past_the_breaker_still_blocks(self):
+        """sd:15444: a loss or leak blocker still goes to the lead (fleet sd:14514)."""
+        self.blocked_twice(6, {**self.RECURRING, "trigger": "loss_or_leak"})
+        self.assert_still_blocks()
+
+    def test_a_blocker_past_the_breaker_on_a_new_file_still_blocks(self):
+        """sd:15444: no earlier round blocked other.py, so this is no recurring class; all or none files."""
+        self.blocked_twice(6, self.RECURRING, {**self.RECURRING, "path": "other.py", "instances": ["other.py:1"]})
+        self.commit_files({"other.py": "other = 1\n"})
+        self.assert_still_blocks()
+
     def predicted_landing(self) -> tuple[str, str]:
         """sd:13935. The speculation's commits: L, origin/main's tree on the fork as a landing the lane
         predicts, and P, the branch's catch-up onto L. Neither is a commit prepare will make."""
