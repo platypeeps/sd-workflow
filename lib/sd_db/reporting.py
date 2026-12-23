@@ -425,7 +425,9 @@ def _supersede_clean(connection, *, job, host, ended, by):
     holds the job's current counts: seven nightly prune reports stacked open
     until retention settled each a week later. A late run supersedes nothing
     newer. A report with any open note stays: somebody owes work on it, or
-    a question waits. A finding or failure report is never one of these.
+    a question waits. So does one a queued or running build holds, which
+    `change_status` would refuse to move (sd:15138). A finding or failure
+    report is never one of these.
     """
     for row in connection.execute(
             "SELECT id FROM item WHERE kind='report' AND source='cron-report' AND status != 'done' AND id != ?"
@@ -436,6 +438,8 @@ def _supersede_clean(connection, *, job, host, ended, by):
             "      AND json_extract(fields, '$.report.ended') <= ? END"
             " AND NOT EXISTS (SELECT 1 FROM note WHERE note.item = item.id AND note.resolved_at IS NULL"
             "      AND note.kind IN ('action', 'question'))"
+            " AND NOT EXISTS (SELECT 1 FROM build WHERE build.item = item.id"
+            "      AND build.status IN ('queued', 'running'))"
             " ORDER BY id", (by, job, host, ended)).fetchall():
         transition(connection, row["id"], "done", who=INGEST_SESSION, reason=f"{SUPERSEDED}{by}")
 

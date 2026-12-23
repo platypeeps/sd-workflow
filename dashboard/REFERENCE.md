@@ -167,7 +167,7 @@ The shared library supplies this order to both the dashboard and `sd-status`.
 Each acknowledgement binds exact event IDs and the displayed revision; stale submissions refuse.
 Acknowledgement leaves notification delivery history and local task status separate.
 
-**Settings** at `/settings` holds the Fleet keys first: `sd.fleet_owners` and `sd.copilot_review`, read with `sd config list sd --json` and set with `sd config set`.
+**Settings** at `/settings` holds the Fleet keys first: `sd.fleet_owners` and `sd.copilot_review`, read and set through the pack's own `sd config` functions in the server's process.
 Then what each browser keeps for the dashboard: the theme and the sections width; the rail's right edge also drags the width, and both stay in browser storage.
 
 Today's **Queue** view shows each managed repository's `sd-ship lane` queue, with the host that runs it.
@@ -313,9 +313,9 @@ SameSite=Strict session cookie and matching CSRF token, plus an exact same
 Origin. Invalid input, stale revisions, unknown actions and untrusted hosts
 are refused. No command or arbitrary file path is accepted by these routes.
 `/api/queue/move` accepts a repository only when it is registered, and an action from a fixed list of nine.
-`POST /api/notes/quick/add` writes outside the database: it runs `sd store add
-sdw.quick-note` from the service's PATH as an argv list, once the text passes
-the Notes rules in `notes_screen.quick_text`.
+`POST /api/notes/quick/add` writes outside the database: it calls the pack's
+`sd store add` function for `sdw.quick-note` in the server's process, once the
+text passes the Notes rules in `notes_screen.quick_text`.
 `GET /api/items/ID/capture-context` returns only the selected parent's identity,
 status and current revision through the same authenticated boundary. Selection
 loads that revision; submitting does not silently refresh it. A stale or deleted

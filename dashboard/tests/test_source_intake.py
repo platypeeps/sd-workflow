@@ -21,7 +21,7 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import source_intake
+from sd_dashboard import pack_module, source_intake
 from sd_dashboard.v2.pages import Upload
 from sd_db import workflow, writes
 from sd_db.testing import patience
@@ -43,10 +43,6 @@ IDS = """# Sources
 | --- | --- | --- | --- |
 | S1 | [One](https://example.test/one) | 2026-10-01 | A |
 | S3 | [Three](https://example.test/three) | 2026-10-02 | B |
-"""
-SD = """#!/bin/sh
-[ "$1 $2 $3" = "config get sd.bulk_storage_root" ] && [ -n "$FIXTURE_BULK" ] && { echo "$FIXTURE_BULK"; exit 0; }
-exit 1
 """
 SD_SHIP = """#!/bin/sh
 printf '%s\\n' "$@" > "$FIXTURE_SHIP_ARGV"
@@ -72,19 +68,19 @@ class SourceIntake(BrowserSession):
         self.root, self.home, bin_ = root, root / "home", root / "bin"
         for folder in (self.home, bin_):
             folder.mkdir()
-        for name, text in (("sd", SD), ("sd-ship", SD_SHIP)):
+        for name, text in (("sd", "#!/bin/sh\nexit 1\n"), ("sd-ship", SD_SHIP)):
             (bin_ / name).write_text(text)
             (bin_ / name).chmod(0o755)
         self.ship = root / "ship.argv"
         environment = patch.dict(os.environ, {
             "PATH": f"{bin_}{os.pathsep}{os.environ.get('PATH', '')}", "HOME": str(self.home),
-            "REPO_ROOT": str(root / "repos"), "XDG_STATE_HOME": str(root / "state"), "FIXTURE_SHIP_ARGV": str(self.ship),
+            "REPO_ROOT": str(root / "repos"), "XDG_STATE_HOME": str(root / "state"), "XDG_CONFIG_HOME": str(root / "config"),
+            "FIXTURE_SHIP_ARGV": str(self.ship),
             "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.test", "GIT_COMMITTER_NAME": "Fixture",
             "GIT_COMMITTER_EMAIL": "fixture@example.test", "GIT_CONFIG_GLOBAL": os.devnull})
         environment.start()
         self.addCleanup(environment.stop)
-        for name in ("FIXTURE_BULK", "FIXTURE_SHIP_FAIL"):
-            os.environ.pop(name, None)
+        os.environ.pop("FIXTURE_SHIP_FAIL", None)
         fetch = patch("sd_dashboard.adversarial._fetch", return_value=TITLED)
         self.fetch = fetch.start()
         self.addCleanup(fetch.stop)
@@ -110,6 +106,13 @@ class SourceIntake(BrowserSession):
         git(self.reading, "commit", "-q", "-m", "ledger")
         git(self.reading, "push", "-q", "origin", "main")
         self.before = (git(self.reading, "rev-parse", "HEAD"), (self.reading / "10-sources" / "registry.md").read_text())
+
+    def bulk_root(self) -> Path:
+        """`sd.bulk_storage_root` as this machine's config holds it."""
+        config = pack_module("sd_lib").machine_config_path()
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"config": {"sd": {"bulk_storage_root": str(self.root / "bulk")}}}))
+        return self.root / "bulk"
 
     def assertCheckoutUntouched(self):
         self.assertEqual(git(self.reading, "status", "--porcelain"), "")
@@ -240,8 +243,7 @@ class SourceIntake(BrowserSession):
         self.assertCheckoutUntouched()
 
     def test_a_large_dropped_file_goes_under_the_bulk_root_and_the_row_links_it(self):
-        bulk = self.root / "bulk"
-        os.environ["FIXTURE_BULK"] = str(bulk)
+        bulk = self.bulk_root()
         with patch("sd_dashboard.source_intake.FILE_BYTES", 8):
             status, staged = self.drop("big.txt", b"more than eight bytes")
             status, _, answer = self.intake(files=[staged])
@@ -263,8 +265,7 @@ class SourceIntake(BrowserSession):
         self.assertCheckoutUntouched()
 
     def test_a_failure_after_the_bulk_copy_and_commit_undoes_both(self):
-        bulk = self.root / "bulk"
-        os.environ["FIXTURE_BULK"] = str(bulk)
+        bulk = self.bulk_root()
         with patch("sd_dashboard.source_intake.FILE_BYTES", 8), \
                 patch("sd_dashboard.server.capture_ref", side_effect=workflow.WorkflowError("the item was not filed")):
             _, staged = self.drop("big.txt", b"more than eight bytes")
@@ -300,8 +301,7 @@ class SourceIntake(BrowserSession):
 
     def test_sources_in_one_batch_that_repeat_each_other_are_refused_before_any_write(self):
         # Round 1 class: each source was checked against the checkout, not against the others in its batch.
-        bulk = self.root / "bulk"
-        os.environ["FIXTURE_BULK"] = str(bulk)
+        bulk = self.bulk_root()
         with patch("sd_dashboard.source_intake.FILE_BYTES", 8):
             first, second = self.drop("report?.txt", b"one"), self.drop("report!.txt", b"two")
             self.assertEqual((first[1]["name"], second[1]["name"]), ("report.txt", "report.txt"))
@@ -489,6 +489,12 @@ class TheStoredSource(BrowserSession):
         self.assertNotIn("attachment", headers.get("Content-Disposition") or "")
         status, _, body = self.get("research/alpha", str(self.bulk / "alpha" / "sources" / "big.pdf"))
         self.assertEqual((status, body), (200, "%PDF-1.4 big"))
+
+    def test_a_config_that_does_not_read_is_a_503_with_its_reason(self):
+        with patch("sd_dashboard.source_intake._bulk_root", side_effect=ValueError("config.json is not valid JSON")):
+            status, _, body = self.get("research/alpha", str(self.bulk / "alpha" / "sources" / "big.pdf"))
+        self.assertEqual(status, 503)
+        self.assertIn("config.json is not valid JSON", body)
 
     def test_a_stored_page_runs_sandboxed(self):
         status, headers, _ = self.get("research/alpha", "10-sources/files/page.html")

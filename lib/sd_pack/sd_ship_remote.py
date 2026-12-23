@@ -155,9 +155,13 @@ def raise_worst(refusals: list[Refusal]) -> None:
         raise refusal
 
 
+#: The statuses GitHub documents for a check run that has not ended; no status, or another one, is no wait (sd:15330).
+RUNNING = ("queued", "in_progress", "waiting", "requested", "pending")
+
+
 def run_code(runs: list[dict], head: str) -> str:
     """`ci_pending` when each of the check `runs` that has not passed is still running at `head`, else `ci_not_passing`."""
-    waits = all(entry.get("head_sha") == head and entry.get("status") != "completed" for entry in runs)
+    waits = all(entry.get("head_sha") == head and entry.get("status") in RUNNING for entry in runs)
     return "ci_pending" if waits else "ci_not_passing"
 
 

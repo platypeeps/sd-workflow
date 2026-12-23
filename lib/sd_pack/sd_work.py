@@ -1545,7 +1545,7 @@ def run_today(args: argparse.Namespace) -> int:
 def run(args: argparse.Namespace) -> int:
     sd_db, workflow = _library()
     write = args.work_action not in {"items", "item"}
-    connection = sd_handoff_rows.connect(sd_db, write=write)
+    connection = sd_handoff_rows.patient(sd_db, write=write)
     try:
         action = args.work_action
         who = getpass.getuser()
@@ -1766,7 +1766,7 @@ def run_contribution_ack(args: argparse.Namespace) -> int:
     if args.key or args.event or args.if_revision:
         _usage("ack --note takes no key, --event or --if-revision")
     sd_db, contributions = _contribution_library()
-    connection = sd_handoff_rows.connect(sd_db, write=True)
+    connection = sd_handoff_rows.patient(sd_db, write=True)
     try:
         answered = contributions.answer_note(connection, args.note, who=getpass.getuser())
     except sd_db.SdDbError as error:
@@ -1787,7 +1787,7 @@ def run_contribution(args: argparse.Namespace) -> int:
     sd_db, contributions = _contribution_library()
     connection = None
     try:
-        connection = sd_handoff_rows.connect(sd_db, write=args.verb not in {"list", "show"})
+        connection = sd_handoff_rows.patient(sd_db, write=args.verb not in {"list", "show"})
         who = getpass.getuser()
         result: Any
         if args.verb == "add":
