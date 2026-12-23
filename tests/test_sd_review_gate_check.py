@@ -691,11 +691,14 @@ class TreeReceipt(BuilderFixture):
     """
 
     def declared(self) -> tuple[pathlib.Path, pathlib.Path]:
-        root, database = self.repo()
+        """The repository and the store its row is in, the machine's: a builder's `--database` reads its row there."""
+        import sd_db
+
+        root, _ = self.repo()
         self.declare(root, "gate_reuse", {"schema_version": 1, "key": "tree",
                                           "reason": "the check reads no commit message, range or tag"})
         git(root, "commit", "-q", "--allow-empty", "-m", "declare tree reuse")
-        return root, database
+        return root, sd_db.default_path(self.registry_home)
 
     def test_a_declared_tree_reuses_the_pass_at_a_new_head_with_the_same_tree(self) -> None:
         root, database = self.declared()
