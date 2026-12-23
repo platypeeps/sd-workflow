@@ -30,8 +30,8 @@ so a failed read never looks like a quiet day. The document writes nothing.
 
 Quick notes (sd:2549) are `sdw.quick-note` items in the vault, a kind
 the writing pack declares (sd:2196). `quick_notes` lists them through `sd store
-list`, and `quick_add` keeps one through `sd store add`, each `sd` from PATH
-with an argv list and no shell. sd does not enforce the kind's rules, so
+list`, and `quick_add` keeps one through `sd store add`, each the pack's own
+function in this process (`pack_call`). sd does not enforce the kind's rules, so
 `quick_text` does (operator ruling on sd:2549): non-empty, one line, no other
 control character, no double quote, at most `QUICK_MAX` characters. The title
 is the local time, `YYYY-MM-DD HHMMSS`; sd refuses a title taken anywhere in
@@ -46,7 +46,6 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
 import sys
 import unicodedata
 import urllib.request
@@ -57,7 +56,7 @@ from sd_db import reads
 from sd_db.config import system_checkout
 from sd_db.errors import SdDbError
 
-from . import activity_screen
+from . import activity_screen, pack_call
 
 __all__ = ["DAILY_MAX", "DAYS", "QUICK_KIND", "QUICK_MAX", "KindMissing", "daily_notes",
            "document", "quick_add", "quick_notes", "quick_text", "workspace"]
@@ -83,8 +82,6 @@ FAILURES = (SdDbError, sqlite3.Error, OSError, ValueError)
 QUICK_KIND = "sdw.quick-note"
 #: The longest quick note, in characters, once newlines are spaces: a thought, a link or a name, not a page.
 QUICK_MAX = 1000
-#: One `sd store` call's ceiling; `add` walks the whole vault for a title collision.
-SD_SECONDS = 30
 #: Titles one keep tries: the timestamp, then the suffixes ` 2` to ` 9` for notes kept in the same second.
 QUICK_TRIES = 9
 #: What sd says when the plugin or its kind is not installed here.
@@ -95,20 +92,14 @@ class KindMissing(ValueError):
     """`sdw.quick-note` is not installed on this machine; the page says so instead of failing."""
 
 
-def _sd(*arguments: str) -> str:
-    """`sd store <arguments>`'s stdout; a failure is a ValueError carrying sd's own last line."""
+def _store(verb: str, *arguments):
+    """The pack's `sd store` function `verb` for the quick-note kind; a refusal is a ValueError carrying its reason."""
     try:
-        done = subprocess.run(["sd", "store", *arguments], capture_output=True, text=True, timeout=SD_SECONDS, check=False)
-    except FileNotFoundError:
-        raise ValueError("sd is not on the dashboard's PATH, so quick notes cannot be read or kept") from None
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise ValueError(f"sd store could not finish: {error}") from None
-    if done.returncode:
-        said = (done.stderr.strip().splitlines() or [f"sd store exited {done.returncode}"])[-1]
-        if _NO_KIND.search(said):
-            raise KindMissing(f"{QUICK_KIND} is not installed on this machine: {said}")
-        raise ValueError(said)
-    return done.stdout
+        return pack_call("sd_main_store", verb, QUICK_KIND, *arguments)
+    except ValueError as error:
+        if _NO_KIND.search(str(error)):
+            raise KindMissing(f"{QUICK_KIND} is not installed on this machine: {error}") from None
+        raise
 
 
 def quick_text(raw) -> str:
@@ -129,19 +120,8 @@ def quick_text(raw) -> str:
 
 def quick_notes() -> list[dict]:
     """Every `sdw.quick-note`, newest title first; KindMissing when the kind is not installed."""
-    try:
-        out = _sd("list", QUICK_KIND, "--json")
-    except KindMissing:
-        raise
-    except ValueError as error:
-        # `sd store add` makes the kind's folder; until the first note is kept, `list` refuses the folder as missing.
-        if "the vault does not hold this kind" in str(error):
-            return []
-        raise
-    rows = json.loads(out)
-    if not isinstance(rows, list):
-        raise ValueError(f"sd store list {QUICK_KIND} did not return a list")
-    notes = [{"text": str(row.get("text") or ""), "title": str(row.get("title") or "")} for row in rows if isinstance(row, dict)]
+    _, _, rows = _store("listing")
+    notes = [{"text": str(row.get("text") or ""), "title": row["title"]} for row in rows]
     return sorted(notes, key=lambda note: note["title"], reverse=True)
 
 
@@ -151,11 +131,9 @@ def quick_add(text: str) -> dict:
     for n in range(1, QUICK_TRIES + 1):
         title = stamp if n == 1 else f"{stamp} {n}"
         try:
-            _sd("add", QUICK_KIND, title, "--field", f"text={text}")
-        except KindMissing:
-            raise
+            _store("added", title, [(False, f"text={text}")], [])
         except ValueError as error:
-            if "already exists" in str(error):
+            if "already has the file name" in str(error):  # `sd_db.records` refuses a taken title so
                 continue
             raise
         return {"title": title, "text": text}

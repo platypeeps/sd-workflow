@@ -711,6 +711,55 @@ class EntrypointTests(Fixture):
         self.assertEqual(detection.source, "package.json")
         self.assertEqual(detection.commands, {"test": ["npm", "run", "test"]})
 
+    def test_a_makefile_that_hands_test_to_ci_buildtools_yields_to_package_json(self) -> None:
+        """sd:15245: a Node repo's Makefile that downloads ci-buildtools and hands `test` to it fails on a
+        laptop, where `npm test` passes; a Makefile with a recipe of its own still wins."""
+        delegating = ("ci-buildtools:\n\tcurl -sLo ci-buildtools.tar.gz https://example.test/ci.tgz\n\n"
+                      ".PHONY: test\ntest: | ci-buildtools\n\tmake -f ci-buildtools/Makefile test $(MAKEOVERRIDES)\n\n"
+                      "%: | ci-buildtools\n\tmake -f ci-buildtools/Makefile $(*) $(MAKEOVERRIDES)\n")
+        scripts = json.dumps({"scripts": {"test": "jest", "lint": "eslint ."}})
+        cases = {
+            "delegating": ({"Makefile": delegating, "package.json": scripts}, "package.json"),
+            "delegating, no scripts": ({"Makefile": delegating, "package.json": "{}"}, "makefile"),
+            "a real recipe": ({"Makefile": "test:\n\tnpx jest\n", "package.json": scripts}, "makefile"),
+            "one real of two": ({"Makefile": delegating + "lint:\n\tnpx eslint .\n", "package.json": scripts},
+                                "makefile"),
+            # Review of build/sd-4670: npm must run every check make would, and a precheck has no npm script.
+            "a check with no script": ({"Makefile": delegating + "lint:\n\tmake -f ci-buildtools/Makefile lint\n",
+                                        "package.json": json.dumps({"scripts": {"test": "jest"}})}, "makefile"),
+            "a script for each check": ({"Makefile": delegating + "lint:\n\tmake -f ci-buildtools/Makefile lint\n",
+                                         "package.json": scripts}, "package.json"),
+            # sd:15398: `sd-check` runs an aggregate `check` alone, and this one runs no lint.
+            "an aggregate script": ({"Makefile": delegating + "lint:\n\tmake -f ci-buildtools/Makefile lint\n",
+                                     "package.json": json.dumps({"scripts": {"check": "npm t"}})}, "makefile"),
+            "an aggregate beside each script": (
+                {"Makefile": delegating + "lint:\n\tmake -f ci-buildtools/Makefile lint\n",
+                 "package.json": json.dumps({"scripts": {"check": "npm t", "test": "jest", "lint": "eslint ."}})},
+                "makefile"),
+            "an aggregate make has too": (
+                {"Makefile": delegating + "check:\n\tmake -f ci-buildtools/Makefile check\n",
+                 "package.json": json.dumps({"scripts": {"check": "npm t", "test": "jest"}})}, "package.json"),
+            "a precheck of its own": ({"Makefile": delegating + "precheck:\n\tnpx eslint .\n",
+                                       "package.json": scripts}, "makefile"),
+            "a precheck handed off": ({"Makefile": delegating + "precheck:\n\tmake -f ci-buildtools/Makefile lint\n",
+                                       "package.json": scripts}, "makefile"),  # sd:15399
+            # sd:15501: work beside the handoff stays with make.
+            "a compound recipe": ({"Makefile": "test: | ci-buildtools\n\tmake -f ci-buildtools/Makefile test && node v.js\n",
+                                   "package.json": scripts}, "makefile"),
+            "a real prerequisite": ({"Makefile": "test: verify\n\tmake -f ci-buildtools/Makefile test\n",
+                                     "package.json": scripts}, "makefile"),
+            "a prerequisite on its own line": ({"Makefile": delegating + "test: verify\n", "package.json": scripts},
+                                               "makefile"),
+            "a Taskfile of its own": ({"Makefile": delegating, "package.json": scripts,
+                                       "Taskfile.yml": "tasks:\n  lint:\n    cmds:\n      - echo l\n"},
+                                      "package.json"),  # sd:15494
+        }
+        for label, (files, source) in cases.items():
+            with self.subTest(label):
+                found = sd_lib.detect_entrypoints(self.repo_with(files))
+                self.assertEqual(found.source, source)
+                self.assertEqual(found.precheck, ["make", "precheck"] if "\nprecheck:" in files["Makefile"] else None)
+
     def test_the_local_block_wins(self) -> None:
         root = self.make_repo()
         (root / "Makefile").write_text("check:\n\techo c\n", encoding="utf-8")

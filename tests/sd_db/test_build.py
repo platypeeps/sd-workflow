@@ -40,6 +40,7 @@ from sd_db.writes import (
     add_note,
     create_build,
     create_item,
+    park,
     park_record,
     read_settings,
     record_state,
@@ -2838,6 +2839,20 @@ class Reap(Case):
         self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", self.bundle["build"]),
                          "blocked")
 
+    def test_setting_ready_does_not_make_the_press_fresh(self):
+        """sd:15204: an item whose cancelled build ran is set planning, then ready; its press still resumes
+        that build and its worktree, and a --finding goes to that build's builder, as the triage reference says."""
+        build.write(self.db, self.bundle["id"], step="building")
+        row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
+        build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
+        transition(self.db, self.items[1], "ready", who="operator")
+        newer = build.queue(self.db, [self.items[1]], who="operator")[0]["id"]
+        build.end(self.db, self.claim()["id"], "cancelled", "the operator cancelled it")
+        for status in ("planning", "ready"):
+            transition(self.db, self.items[1], status, who="operator")
+        queued = build.queue_again(self.db, [self.items[1]], who="operator", finding="drop the old work")
+        self.assertEqual([entry["id"] for entry in queued], [newer], "Retry of the cancelled build, not fresh")
+
     def test_build_by_item_resumes_the_newest_bundle_that_ran_past_a_cancel_that_never_ran(self):
         """Review round 3 of sd:9788: bundle A ends blocked; item X builds as bundle B, cancelled after it ran; a
         third build C of X is cancelled before it ran. Build of X skips C and resumes B, whose worktree is the
@@ -4763,6 +4778,74 @@ class CancelParks(Case):
             build.queue_again(self.db, [items[0]], who="operator")
         self.assertEqual(self.count("SELECT COUNT(*) FROM build"), before)
         self.assertEqual(self.parked(items)[1], True)
+
+    def park_question(self, item):
+        return workflow.add_item_note(self.db, item, kind="question", who="build",
+                                      body="Build it?\nOption: Park it (Recommended)\nOption: Build it")["note"]["id"]
+
+    def test_a_park_it_answer_on_an_item_its_build_parked_is_a_park_by_hand(self):
+        """sd:15493: an ended build parked the item with no hand line, and a `Park it` answer then changed nothing,
+        so Retry lifted the park and built the item. The answer parks it by hand; only Unpark ends that, and it
+        returns the status the build's park kept."""
+        for ending, left in (("cancelled", "ready"), ("blocked", "blocked")):
+            with self.subTest(ending):
+                item = self.item()
+                build.queue(self.db, [item], who="operator")
+                run = self.claim()
+                build.write(self.db, run["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START,
+                            builder_pgid=777, builder_start=START)
+                build.end(self.db, run["id"], ending, "fixture")
+                build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+                self.assertEqual((self.parked([item]), build.hand_park(self.db, item)), ([True], ""))
+                asked = self.park_question(item)
+                workflow.rule_question(self.db, item, asked, "Park it", who="operator")
+                with self.assertRaisesRegex(build.BuildRefused, f"is parked: Parked by operator: .*question #{asked}"):
+                    build.queue_again(self.db, [item], who="operator")
+                self.assertEqual(self.parked([item]), [True])
+                workflow.edit_item(self.db, item, {"parked": False}, who="operator")
+                self.assertEqual(item_state(self.db, item)["item"]["status"], left)
+
+    def test_a_park_it_answer_keeps_an_earlier_park_by_hand(self):
+        item = self.item()
+        workflow.edit_item(self.db, item, {"parked": True}, who="operator", park_reason="hold")
+        workflow.rule_question(self.db, item, self.park_question(item), "Park it", who="operator")
+        self.assertEqual(build.hand_park(self.db, item), "Parked by operator: hold")
+
+    def test_a_reversed_park_it_answer_lifts_its_own_park_alone(self):
+        """Decisions hides a hand-parked item's questions, so the reopened question would never ask again."""
+        for by_hand in (False, True):
+            with self.subTest(by_hand=by_hand):
+                item = self.item()
+                asked = self.park_question(item)
+                state = workflow.rule_question(self.db, item, asked, "Park it", who="operator")
+                self.assertEqual(self.parked([item]), [True])
+                ruling, revision = state["ruling"]["id"], state["revision"]
+                if by_hand:  # the operator parks it again for a reason of their own
+                    for park_it in (False, True):
+                        revision = workflow.edit_item(self.db, item, {"parked": park_it}, who="operator",
+                                                      expected_revision=revision)["revision"]
+                workflow.reverse_ruling(self.db, item, ruling, expected_revision=revision, who="operator")
+                self.assertEqual(self.parked([item]), [by_hand])
+
+    def test_a_park_it_answer_on_an_active_writing_piece_is_recorded(self):
+        """`edit_item` refuses to park a piece, whose own control moves its file: the answer must not go with it."""
+        item = self.item()
+        with self.db:
+            self.db.execute("UPDATE item SET piece = 'a-piece' WHERE id = ?", (item,))
+        state = workflow.rule_question(self.db, item, self.park_question(item), "Park it", who="operator")
+        self.assertIsNotNone(state["note"]["resolved_at"])
+        self.assertEqual(self.parked([item]), [False])
+
+    def test_a_park_it_answer_on_a_set_aside_writing_piece_is_recorded(self):
+        """A piece's own control parks it with no hand line, and `edit_item` refuses to move that park: the answer
+        has nothing to do, so it records and resolves the question."""
+        item = self.item()
+        with self.db:
+            self.db.execute("UPDATE item SET piece = 'a-piece' WHERE id = ?", (item,))
+        park(self.db, item, who="operator")
+        state = workflow.rule_question(self.db, item, self.park_question(item), "Park it", who="operator")
+        self.assertIsNotNone(state["note"]["resolved_at"])
+        self.assertEqual(self.parked([item]), [True])
 
     def test_a_runner_requeue_refuses_a_member_cancelled_on_its_own(self):
         """sd:9269: `runner.requeue` (the palette's requeue) rewrote the result and dropped the ALONE marker, so

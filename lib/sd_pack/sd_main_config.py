@@ -117,15 +117,22 @@ def config_get(args: argparse.Namespace) -> int:
 
 
 def config_set(args: argparse.Namespace) -> int:
-    prefix, key = split_setting(args.key)
+    was, database = replace_setting(args.key, args.value)
+    print(f"{args.key}: {was or '(unset)'} -> {args.value.strip()}{' (workflow database)' if database else ''}")
+    return 0
+
+
+def replace_setting(dotted: str, value: str) -> tuple[object, bool]:
+    """`config set`, for the dashboard's process too (sd:15112): the value replaced, and whether a row was written."""
+    prefix, key = split_setting(dotted)
     declared, manifest_path = declared_config(prefix)
     if key not in declared:
         raise Refusal(
             f"{prefix} declares no config key {key!r}"
             f" -- declared: {', '.join(sorted(declared))}")
-    value = args.value.strip()
+    value = value.strip()
     if not value:
-        raise Refusal(f"{args.key} cannot be set to an empty value; use `sd config unset`")
+        raise Refusal(f"{dotted} cannot be set to an empty value; use `sd config unset`")
     pattern = declared[key].get("pattern")
     if pattern is not None and not re.fullmatch(pattern, value):
         # Anchored by `fullmatch` rather than by asking the manifest to write
@@ -138,14 +145,13 @@ def config_set(args: argparse.Namespace) -> int:
         # The row, never the file; a machine with no database keeps the file (sd:3989).
         written, replaced = write_row(prefix, key, value)
         if written:
-            print(f"{args.key}: {replaced or '(unset)'} -> {value} (workflow database)")
-            return 0
+            return replaced, True
         if key in ("hub_name", "status_companions", "notion_private_folder", "notion_team_folder",
                    "notion_experiments", "notion_experiment_tasks"):
             # The fence reads the row alone (sd:4044): a file value would show here and fence nothing.
             # Non-secret fleet configuration lives in the database, not a file (sd:5109); the publish
             # settings read the row, then their old variable, never this file (sd:5141).
-            raise Refusal(f"{args.key} lives in the workflow database, and this machine has none; "
+            raise Refusal(f"{dotted} lives in the workflow database, and this machine has none; "
                           "set it on the hub or on a satellite")
     config_path = sd_lib.machine_config_path()
     config = sd_lib.machine_config(config_path)
@@ -160,8 +166,7 @@ def config_set(args: argparse.Namespace) -> int:
     if holder is not None:
         set_owners(config, prefix, {**setting_owners(config, prefix), key: holder})
     write_config(config, config_path)
-    print(f"{args.key}: {was or '(unset)'} -> {value}")
-    return 0
+    return was, False
 
 
 def config_unset(args: argparse.Namespace) -> int:
@@ -224,6 +229,14 @@ def unset_row(dotted: str, prefix: str, key: str) -> int:
     return 0
 
 
+def config_values(prefix: str) -> dict[str, dict[str, object]]:
+    """Every declared key of `prefix`, each its declaration with `value` and `source`: what `config list --json` prints."""
+    declared, _ = declared_config(prefix)
+    # Each key with its source, so a fleet key's row and an ignored file line are told apart (sd:3989).
+    found = {key: sourced_value(prefix, key, declared[key].get("pattern")) for key in sorted(declared)}
+    return {key: {**declared[key], "value": value, "source": source} for key, (value, source) in found.items()}
+
+
 def config_list(args: argparse.Namespace) -> int:
     """Every declared key of one plugin, set or not, with what it is for.
 
@@ -232,20 +245,15 @@ def config_list(args: argparse.Namespace) -> int:
     cannot answer it.
     """
 
-    declared, _ = declared_config(args.prefix)
+    declared = config_values(args.prefix)
     stored = settings(sd_lib.machine_config(), args.prefix)
-    # Each key with its source, so a fleet key's row and an ignored file line are told apart (sd:3989).
-    found = {key: sourced_value(args.prefix, key, declared[key].get("pattern")) for key in sorted(declared)}
     if args.json:
-        json.dump(
-            {key: {**spec, "value": found[key][0], "source": found[key][1]} for key, spec in sorted(declared.items())},
-            sys.stdout, indent=2, sort_keys=True)
+        json.dump(declared, sys.stdout, indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return 0
     width = max(len(key) for key in declared)
-    for key, spec in sorted(declared.items()):
-        value, source = found[key]
-        print(f"{key:<{width}}  {value or '(unset)'}  [{source}]")
+    for key, spec in declared.items():
+        print(f"{key:<{width}}  {spec['value'] or '(unset)'}  [{spec['source']}]")
         print(f"{'':<{width}}  {spec['description']}")
     unread = sorted(set(stored) - set(declared))
     if unread:

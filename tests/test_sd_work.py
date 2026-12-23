@@ -717,6 +717,28 @@ class TaskCLI(unittest.TestCase):
         self.call("task", "note", item, "The landlord moved the date", "--kind", "action", env=limited)
         self.assertEqual(self.status(item), "planning")
 
+    def test_a_park_it_answer_parks_the_item_and_the_runs_skip_keeps_the_park(self):
+        """sd:15300: a ruling that kept a building item out of the build queue left it in_progress, the run's
+        skip set it ready, and auto-pickup built it again. `Park it` parks it by hand, in the answer's write."""
+        body = "Keep it out of the build queue?\nOption: Park it (Recommended)\nOption: Build it again"
+        for words in (("Park it",), ("Park it (Recommended)",), ("Standing item", "--option", "Park it")):
+            with self.subTest(words=words):
+                item = json.loads(self.call("task", "add", "--priority", "3", "Standing", "--json").stdout)["item"]["id"]
+                with database(sd_db.default_path(self.home), write=True) as connection:
+                    for status in ("ready", "in_progress"):
+                        workflow.change_status(connection, item, status, who="fixture")
+                asked = self.question(item, body)
+                self.call("task", "note", item, *words, "--kind", "decision", "--answers", asked)
+                self.assertEqual(self.status(item), "parked")
+                with database(sd_db.default_path(self.home), write=True) as connection:
+                    sd_db.writes.transition(connection, item, "ready", who="build", reason="skipped by run r1")
+                    row = connection.execute("SELECT status, fields FROM item WHERE id = ?", (item,)).fetchone()
+                    self.assertEqual((row["status"], sd_db.writes.status_under_park(row)), ("parked", "ready"))
+                    self.assertIn(f" on question #{asked}", sd_db.writes.park_record(row)["hand"])
+        other = json.loads(self.call("task", "add", "--priority", "3", "Builds", "--json").stdout)["item"]["id"]
+        self.call("task", "note", other, "Build it again", "--kind", "decision", "--answers", self.question(other, body))
+        self.assertEqual(self.status(other), "planning")
+
     def test_answers_keep_waiting_and_other_questions_leave_the_followup_open(self):
         item, asked = self.sweep_wait()
         self.call("task", "note", item, "Keep waiting", "--kind", "decision", "--answers", asked)
