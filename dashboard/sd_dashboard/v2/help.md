@@ -37,7 +37,7 @@
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
 - [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. Cost and attention adds a waste line: what the last 30 days spent on cancelled builds and on items cancelled after they were built, with the repeat rounds and the lane retries; a run with no recorded cost reads as unknown. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
 - [Management](/management): the repository table and each repository's settings.
-- [Health](/health): the fleet's lamps, by area; Checkouts' Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
+- [Health](/health): the fleet's lamps, by area; Checkouts' Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it, and a checkout a host's last reading cannot confirm; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
@@ -240,6 +240,7 @@ because P1 has not passed and there is no all half to check yet.
   - Offer to protect the branch pull requests target, `policy.base` or else GitHub's default, if nothing protects it. A yes sets the row's `ci` to local, creates the rule and marks the row managed.
     No terminal or any other answer changes nothing, and a rule that exists is never rewritten.
     It makes no offer where `sd-ship merge` would refuse the repository, and a rule GitHub refuses puts the row's `ci` back.
+  - On macOS, offer the sandbox for unattended builders while `sd.builder_sandbox` is unset; see Builder sandbox. No terminal leaves it unset, which is off.
   - List all that review and ship still lack, each with its fix. It exits 1 only when a step failed.
 
 `--verify` runs no provider, meter, database migration, or installation operation.
@@ -461,6 +462,18 @@ What an agent can still read:
 - Every key the shell cache loads: an agent's shell is your shell.
 - The dev provision password. A command reads the mailed code, so an agent can start an owner session in a dev account: there the code is no second factor.
 - The admin AWS login stays its own profile; the agent runtime's deny rules, not the store, keep an agent off it.
+
+## Builder sandbox
+
+An unattended builder is an AI agent that writes code while you are away. `sd.builder_sandbox` puts its shell commands in Claude Code's sandbox. It is off by default. `sd_install.py --repo` offers it once on macOS; change it later with `sd config set sd.builder_sandbox on|off`. It needs Claude Code 2.1.341 or later, the first version that hides the keys below. Your own sessions, the supervisor, its gate and the lane never run in it.
+
+- A command can write in the project, its shared `.git` folder and the temporary folders. It can also write sd's own records: the workflow database, the gate slots and the `sd.tmp_disk` RAM disk.
+- Blocked: every other write, your SSH and AWS keys, and `gh`, whose sign-in file it cannot read. A bare `mktemp` on macOS fails too; one that uses `$TMPDIR` works. A network host is blocked until the builder names it for a command and the permission check allows it.
+- Your other files stay readable. Name the shell file that exports your keys, such as `sd config set sd.secrets_file ~/.config/example/keys.sh`, and its commands cannot read that one either.
+- The builder lists what was blocked in its report, a note on the item. Look for `Operation not permitted`, or `deny network-outbound` and a host.
+- To allow one more path, add it to `sandbox.filesystem.allowWrite` in `~/.claude/settings.json`; Claude Code joins that list with the builder's. A host goes in `sandbox.network.allowedDomains`. Neither turns the sandbox on for your own sessions.
+- A sandbox that cannot start stops the build: the item is blocked, and the reason says `sandbox required but unavailable`. A setting that does not read stops it too.
+- The limit: only shell commands run in it. Claude's Read, Edit and Write tools, hooks and MCP servers run outside it and follow the permission rules. Anthropic says the sandbox is not a security boundary: it catches mistakes and does not stop a determined attacker.
 
 ## Available controls
 
@@ -870,6 +883,10 @@ The reserved `sd` namespace declares these settings:
   machine, 1 to 16. Absence reads 6; the load guard still holds builds back. It grants nothing.
 - `sd.repo_cap`: how many build bundles may build at once in one repository when this machine claims them,
   1 to 6. Absence reads 1, the one-bundle-per-repository rule. It grants nothing.
+- `sd.builder_sandbox`: `on` runs the shell commands of each unattended builder this machine starts in Claude
+  Code's sandbox; see Builder sandbox. Absence reads `off`. It grants nothing.
+- `sd.secrets_file`: a file of secrets a sandboxed builder's shell commands may not read, such as the shell file
+  that exports your keys. Absence names none. It grants nothing.
 - `sd.overload_fallback`: `1` lets the hub build an overloaded satellite's fresh queued builds of a
   repository checked out there. Absence or `0` leaves them for the satellite. It grants nothing.
 - `sd.gate_load_max`: the gate queue starts a gate only while load1 is below this; `0` is no load condition.
@@ -972,6 +989,7 @@ months ago, for reasons the file does not record.
 - A reviewer can be a model server on this machine: see Local models, under Configuration.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - When main changed a file the branch changes too, the lane reviews the merge in full. A blocker on lines the merge left as the lead's clean review read them becomes a "Review follow-up" item and the branch lands. It still blocks when it can lose data, leak a secret or cross a trust boundary, when the merge changed a cited line, when git cannot compare, or when any other blocker stands. A lead review that rests on rulings, a branch with a newer commit of its own, or no lead review files nothing (sd:15149).
+- Past an item's 3 blocking review rounds, builder and lane together, the lane files each later blocker as a "Review follow-up" item too, and the branch lands. One that can lose data, leak a secret or cross a trust boundary still blocks (sd:15146).
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
 - In a repository that merges by rebase, has local CI and does not require strict checks, main can move after the approval. The lane then pushes nothing, so the approval stays: merge gates the branch merged into the new main and posts `sd/local-gate` on the approved head (sd:13039).
 - While an entry waits, up to two deep, the lane gates its predicted landing and then reviews it. The Queue row shows that verdict as `review`. A passing one stands at the entry's turn when the catch-up holds the same trees; a wrong prediction gets the full review.
@@ -1347,7 +1365,7 @@ bless a changed draft. Publication is not a generic dashboard action.
 
 - Each state, in the order an item passes them:
   - Suggested: the item is ready, due or planned, and no build holds it. It waits for a Build.
-  - Working: its build is queued and waits for a builder slot. A live session on the item shows here too, as does a builder's gate in the lane.
+  - Working: its build is queued and waits for a builder slot. A live session on the item shows here too, as does a builder's gate in the lane. The worktree a cancelled build left does not.
   - Building: a builder holds a slot and writes the code in its own worktree.
   - Next: the branch is built and reviewed. Its lane entry waits its turn, and the row shows its position.
   - Merging: the lane runner holds the entry. It merges main, runs the gate and the review, then pushes and merges.
@@ -1360,7 +1378,7 @@ bless a changed draft. Publication is not a generic dashboard action.
   - Suggested to Working: Build on the row, `sd builds build N`, or auto-pickup queues its build.
   - Working to Building: the dispatcher claims the build once a builder slot is free and the load is under the limit.
   - Building to Next: the builder reports, the review passes, and the item is enqueued in the lane.
-  - Next to Merging: the lane runner claims the first entry. The arrows and Top change the order; Hold skips an entry until Release.
+  - Next to Merging: the lane runner claims the first entry. The arrows and Top change the order; Hold skips an entry until Release. The lane holds an entry itself after repeated hub faults, and it waits for Release too.
   - Merging to merged: the gate and the review pass, and the lane merges. The item is done and leaves the boxes; Ended builds lists its entry as landed.
   - Merging to Review: where merges are by hand (`runner_merge` is `manual`), the lane stops after its gate and review, and the entry waits prepared. A build in a repository with no lane waits in Review too, until you mark its draft pull request ready.
   - Review to merged: Approve queues the entry again with the merge granted, and the lane merges it at its turn.
@@ -1401,7 +1419,7 @@ bless a changed draft. Publication is not a generic dashboard action.
 - Close a task or followup nobody will do: `sd task cancel ID --reason TEXT` — `done` with a `cancelled` receipt, as `sd work cancel` writes; a finding carried to the row reopens
 - Record and resolve an action: The item's notes, or `sd task note ID TEXT --kind action` / `sd note resolve NOTE_ID` — a note on a done item prints an advisory naming its delivery, and still lands
 - Answer a question: Decide, or `sd task note ID TEXT --kind decision --answers NOTE_ID` — records `Ruling on note #NOTE_ID: TEXT` and resolves the question in one write; it refuses a note that is not an open question on that item, and a review batch's question
-- See the same inventory as the dashboard: `sd today` — a one-line summary, then ten tables in one order: attention, operations on this machine (each open report line that names this host, then the gate line), decisions (each with the note id `--answers` takes), landing now (position and the time each entry started or was queued), delivered in the last 24 hours by a merged PR or verified delivery (PR, merge commit, landed time, then a `+N closed by hand` line), planned (due after today), blocked, unscheduled, actions (open action notes), each capped at five rows (`--all` lifts the cap), then all due and active work. An empty table prints its heading with `(0)`. `--only NAME`, repeatable, keeps one repository's rows by short name, or `fleet` for items in none, in every section, count and `--json`. `sd today --json` and `sd store items --json` give the work rows; `sd_db.today` gives every section as plain rows; the `sd-next` skill turns it into the operator's status
+- See the same inventory as the dashboard: `sd today` — a one-line summary, then ten tables in one order: attention, operations on this machine (each open report line that names this host, then the gate line), decisions (each with the note id `--answers` takes), landing now (position, a held entry's `sd-ship lane release ID`, and the time each entry started or was queued), delivered in the last 24 hours by a merged PR or verified delivery (PR, merge commit, landed time, then a `+N closed by hand` line), planned (due after today), blocked, unscheduled, actions (open action notes), each capped at five rows (`--all` lifts the cap), then all due and active work. An empty table prints its heading with `(0)`. `--only NAME`, repeatable, keeps one repository's rows by short name, or `fleet` for items in none, in every section, count and `--json`. `sd today --json` and `sd store items --json` give the work rows; `sd_db.today` gives every section as plain rows; the `sd-next` skill turns it into the operator's status
 - Cancel a writing piece: `sd work cancel ID --reason TEXT`
 - Record verified code delivery: `sd task status ID done --delivered-by FULL_COMMIT_SHA`
 - Close a task or followup whose merge carried `Item:` without `Delivers:`: `sd work deliver ID FULL_COMMIT_SHA --associated --reason TEXT`

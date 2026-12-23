@@ -119,7 +119,7 @@ def columns(section: str, now: datetime.datetime) -> list[tuple[str, Cell]]:
     own: dict[str, list[tuple[str, Cell]]] = {
         "attention": [("Why", lambda row: row.get("why") or "-")],
         "decisions": [("Note", lambda row: f"#{row['note']}")],
-        "landing": [("Position", lambda row: str(row["place"]) if row.get("place") else "-")],
+        "landing": [("Position", _position)],
         "queues": [("Queue", lambda row: row["queue"]), ("Detail", lambda row: str(row.get("detail") or "-"))],
         "delivered": [("PR", lambda row: f"#{row['pr']}" if row.get("pr") else "-"),
                       ("Commit", lambda row: (row.get("commit") or "-")[:9])],
@@ -149,6 +149,12 @@ def _repo(row: dict[str, Any]) -> str:
 
 def _title(row: dict[str, Any]) -> str:
     return str(row.get("title") or "")
+
+
+def _position(row: dict[str, Any]) -> str:
+    """A queued entry's place, and a held one's release command: the runner skips it until then (sd:15382)."""
+    place = str(row["place"]) if row.get("place") else "-"
+    return f"{place} · {row['why']}" if row.get("status") == "held" else place
 
 
 def _lane_state(row: dict[str, Any]) -> str:

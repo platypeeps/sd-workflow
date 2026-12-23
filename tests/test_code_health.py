@@ -1391,7 +1391,7 @@ FILE_CEILING = 1_500
 #: to a pinned file meets its pin on every run; a file that first passes the
 #: ceiling waits for the full run.
 OVERSIZED: dict[str, int] = {
-    "bin/sd-review": 3_578,
+    "bin/sd-review": 3_568,
     "bin/sd_install.py": 2_768,
     "dashboard/sd_dashboard/health_screen.py": 1_592,
     "lib/sd_db/backup.py": 2_529,
@@ -1406,7 +1406,7 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_db/writing.py": 1_599,
     "lib/sd_pack/sd_lane_checks.py": 1_540,
     "lib/sd_pack/sd_lane_train.py": 1_691,
-    "lib/sd_pack/sd_lib.py": 4_516,
+    "lib/sd_pack/sd_lib.py": 4_510,
     "lib/sd_pack/sd_registry.py": 1_970,
     "lib/sd_pack/sd_ship_review.py": 2_917,
     "lib/sd_pack/sd_skill_intake.py": 1_775,

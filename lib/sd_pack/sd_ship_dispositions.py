@@ -817,7 +817,8 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     """sd:12740. Each blocking row a rebutted row of the last accepted proposal answers (`same_finding`)
     on a file that holds the same blob at both heads, rebutted again, by `index`. That proposal
     must answer an earlier pass of this history (`last_rebuttals`), and the branch's diff and what main
-    brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries."""
+    brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries.
+    A filing answers only while its item is open past this merge, as in `file_rows` (sd:15146)."""
     last = last_rebuttals(operation)
     if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
         return {}
@@ -825,7 +826,16 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     if not context_unchanged(operation, old, head, rebutted):
         return {}
     found = ((row, carried_row(operation.root, old, bindings["head"], row, rebutted)) for row in rows)
-    return {row["index"]: carried for row, carried in found if carried is not None}
+    return {row["index"]: carried for row, carried in found if carried is not None and filing_open(operation, carried["reason"])}
+
+
+def filing_open(operation: Any, reason: str) -> bool:
+    """Whether `reason` names no filing (`FILED`), or one on an item neither done nor closed by this merge."""
+    filed = FILED.search(reason)
+    if filed is None:
+        return True
+    found = operation.connection.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (int(filed[1]),)).fetchone()
+    return found is not None and int(filed[1]) not in {getattr(operation.identity, "item", None), *operation.co_delivered()}
 
 
 #: How a filed blocker's reason names its item; a carried one keeps it behind `carried_reason`'s mark.
@@ -967,28 +977,45 @@ def filed_past_breaker(operation: Any, rows: list[dict]) -> dict | None:
                                                   f"round blocked (pack sd:15444)"}
 
 
+def filed_past_cap(operation: Any, rows: list[dict]) -> dict | None:
+    """sd:15146. `filed_since_lead` once an item this merge delivers is past its `ITEM_ROUNDS` blocking rounds,
+    builder and lane together, before this one: every one of `rows` that may be filed (`may_file`) is, as the build files it
+    (`ReviewSteps.file_past_cap`, operator ruling, fleet sd:14514). The review is recorded, so it counts too."""
+    item = getattr(operation.identity, "item", None)
+    if item is None or not all(may_file(row["raw_finding"].get("trigger")) and cited_places(row["raw_finding"])
+                               for row in rows):
+        return None
+    from sd_db import reads  # noqa: PLC0415
+    from sd_db.build_run_base import ITEM_ROUNDS  # noqa: PLC0415
+
+    repo = operation.connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()
+    costs = reads.review_costs(operation.connection, [item, *operation.co_delivered()]).values()
+    if not repo or not repo[0] or max((cost["blocking"] + cost["lane_blocking"] for cost in costs), default=0) <= ITEM_ROUNDS:
+        return None
+    return {"item": item, "repo": repo[0], "why": f"the item is past its {ITEM_ROUNDS} blocking review rounds (pack sd:15146)"}
+
+
 def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
     """File each of `rows` as a follow-up item and name it in the row's reason, in the caller's transaction.
 
-    A finding filed at the same place by an earlier pass of this history goes on that item while it is open:
-    each merge of the base is reviewed again, and a reader repeats itself."""
+    A finding at a place this branch's build or an earlier pass filed goes on that item while it is open, found
+    by its title (`follow_up_item`): each merge of the base is reviewed again, and a reader repeats itself. An item
+    this merge closes takes none: the blocker would close with it."""
     sd_lib.import_sd_db()
+    from sd_db import paths  # noqa: PLC0415
     from sd_db.build_run_review import follow_up_item  # noqa: PLC0415
     from sd_db.writes import add_note  # noqa: PLC0415
 
-    def place_of(raw: dict) -> tuple[Any, Any]:
-        return raw.get("path"), raw.get("line")
-    last = last_rebuttals(operation)
-    earlier = {place_of(row["raw_finding"]): int(match[1]) for row in (last[1] if last else [])
-               if isinstance(row.get("raw_finding"), dict) and (match := FILED.search(row["reason"]))}
     db, item = operation.connection, where["item"]
+    closes, probe = {item, *operation.co_delivered()}, paths.keys(where["repo"])
     for row in rows:
         [raw] = blocking_findings({"findings": [row["raw_finding"]]})
         # A lone surrogate a reader wrote does not store.
         raw = json.loads(json.dumps(raw, ensure_ascii=False).encode("utf-8", "replace"))
-        filed = earlier.get(place_of(raw))
-        if filed is None or not db.execute("SELECT 1 FROM item WHERE id = ? AND status != 'done'", (filed,)).fetchone():
-            filed = follow_up_item(db, where["repo"], operation.branch, dict(raw, summary=raw["text"]))
+        start = f"Review follow-up from build {operation.branch}: {raw.get('path')}:{raw.get('line')} "[:200]
+        found = db.execute(f"SELECT id FROM item WHERE repo IN ({paths.placeholders(probe)}) AND status != 'done' "  # nosec B608 - only ? placeholders are interpolated
+                           "AND substr(title, 1, ?) = ? ORDER BY id", (*probe, len(start), start))
+        filed = next((row_id for row_id, in found if row_id not in closes), None) or follow_up_item(db, where["repo"], operation.branch, dict(raw, summary=raw["text"]))
         add_note(db, filed, "comment",
                  f"The lane's review of sd:{item} at {head[:12]} filed this blocker, not fixed: {where['why']}. "
                  f"sd:{item} lands without it, so this item waits on nothing: {raw['severity']} "
@@ -1005,6 +1032,7 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     cost a lane round. When every blocking finding carries (`carried_rows`),
     or is one to file since the lead's pass (`filed_since_lead`, sd:15149)
     or past the breaker (`filed_past_breaker`, sd:15444),
+    or past the item's round cap (`filed_past_cap`, sd:15146),
     the proposal is recorded at once: (True, its digests). Otherwise nothing
     is recorded and the review blocks on the rest alone (sd:12740): (False,
     the digests that carry), which the refusal leaves out and `adjudicate`
@@ -1020,7 +1048,8 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     digests = frozenset(row["finding_digest"] for row in carried.values())
     filed = [dict(row, response_disposition="rebutted", reason="filed as follow-up", test=[])
              for row in rows if row["index"] not in carried]
-    where = (filed_since_lead(operation, head, filed) or filed_past_breaker(operation, filed)) if filed else {}
+    where = (filed_since_lead(operation, head, filed) or filed_past_breaker(operation, filed)
+             or filed_past_cap(operation, filed)) if filed else {}
     if where is None:
         return False, digests
     proposal = {"schema_version": 1, "bindings": bindings,
