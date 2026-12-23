@@ -186,6 +186,13 @@ class ACitationOfNothingBlocksNothing(ReviewRunFixture):
                     self.assertEqual(result["status"], "blocking")
                     self.assertIn((found["summary"], "blocking"), {(f["summary"], f["disposition"]) for f in result["findings"]})
 
+    def test_a_data_loss_or_leak_on_a_wrong_line_still_blocks(self) -> None:
+        """Lane review of sd:15365: a reproduced leak cited one line past the file's end posted as advisory."""
+        found = {**self.at("src.py", 3), "trigger": "loss_or_leak"}
+        result = self.review(row("src.py", "low", "located advice"), found)
+        self.assertEqual(result["status"], "blocking")
+        self.assertIn((found["summary"], "blocking"), {(f["summary"], f["disposition"]) for f in result["findings"]})
+
     def test_a_path_spelled_another_way_is_not_an_invalid_citation(self) -> None:
         """Only a plain path can be known to be wrong: a range, a diff prefix, a mark or a word beside it still blocks."""
         self.review(row("src.py", "low"), scope="branch")
