@@ -57,6 +57,9 @@ _CODE_DELIVERY = re.compile(r"Code delivery (\S+) at ([0-9a-f]{40,64})\b")
 _PULL = re.compile(r"/pull/([0-9]+)\b")
 _BLOCKED_BECAUSE = re.compile(r"-> blocked by [^:\n]*: *(.*)")
 _WAITING = re.compile(r"\s*(?:waiting|waits)\s+(?:on|for)\b", re.IGNORECASE)
+#: A wait that names items first, `Waits on sd:1, sd:2; set by operator`; 18 digits keep each id an int SQLite binds.
+_WAITS_ON_ITEMS = re.compile(r"\s*(?:waiting|waits)\s+(?:on|for)\s+(sd:\d{1,18}(?:\s*,\s*sd:\d{1,18})*)\b",
+                             re.IGNORECASE)
 #: A weekly grill: the task the KISS audit files under `sd task add --ref grill:<date>` (pack sd:6022).
 GRILL = "(item.source IS 'task-ref' AND substr(item.external_id, 1, 6) IS 'grill:')"
 
@@ -570,7 +573,8 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
                       "title": row["title"] if row is not None else entry.get("title", ""),
                       # A prepared entry waits on its merge: what the item waits on, which Blocked leaves to this
                       # row (sd:12275). A moving entry's older wait is stale.
-                      "why": (_wait_reason(row, after=entry["queued_at"]) or "")
+                      "why": (_open_waits(connection, row["status"],
+                                          _wait_reason(row, after=entry["queued_at"])) or "")
                       if row is not None and entry.get("status") == "prepared"
                       else breaker_hold(entry) or ""})  # a tripped entry waits on the lead (pack sd:13602)
     rank = {status: index for index, status in enumerate(LANE_ORDER)}
@@ -812,6 +816,24 @@ def _wait_reason(row: Any, after: Any = None) -> str | None:
     return _first_line(because.group(1) if because and because.group(1).strip() else waiting)
 
 
+def _open_waits(connection: sqlite3.Connection, status: str, why: str | None) -> str | None:
+    """`why` without the done items its leading `Waits on sd:N` names (sd:15362): a done blocker holds nothing,
+    and the close's sweep leaves the note that named it. Naming only done ones, a blocked item says so and any
+    other waits on nothing, None; a reason that names no item first is `why` as it is."""
+    match = _WAITS_ON_ITEMS.match(why) if why else None
+    if why is None or match is None:
+        return why
+    named = [int(number) for number in re.findall(r"\d+", match.group(1))]
+    done = {row[0] for row in connection.execute(
+        f"SELECT id FROM item WHERE status = 'done' AND id IN ({', '.join('?' for _ in named)})", named)}
+    if not done:
+        return why
+    still = ", ".join(f"sd:{number}" for number in named if number not in done)
+    if still:
+        return f"{why[:match.start(1)]}{still}{why[match.end(1):]}"
+    return f"Blocker done: {', '.join(f'sd:{number}' for number in named)}" if status == "blocked" else None
+
+
 def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,
             landing: bool = False) -> list[dict]:
     """Open work items (`reads.WORK_KIND`) that are blocked or whose newest comment says they wait on someone:
@@ -833,7 +855,7 @@ def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     laned = _laned(connection) if rows and not landing else set()
     found = []
     for row in rows:
-        why = None if row["id"] in laned else _wait_reason(row)
+        why = None if row["id"] in laned else _open_waits(connection, row["status"], _wait_reason(row))
         if why is None:
             continue
         found.append({"id": row["id"], "repo": row["repo"], "status": row["status"], "title": row["title"],

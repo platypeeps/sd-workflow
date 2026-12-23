@@ -428,6 +428,25 @@ class TheSections(TodayCase):
         self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
                          [(vendor, "Waits on the vendor"), (bare, ""), (waiting, "Waiting on Alex for the keys")])
 
+    def test_blocked_names_no_blocker_that_is_done(self):
+        """sd:15362: an item showed `Waits on sd:N` hours after sd:N closed, and a session called it ready. A
+        done blocker leaves the reason, with no sweep between the close and the read; a reason that names only
+        done blockers keeps a blocked item, said so, and drops an item that waits on nothing else."""
+        first, second = self.item("First blocker"), self.item("Second blocker")
+        waiting = self.item("Waits on both")
+        workflow.edit_item(self.connection, waiting, {"blocked_by": [first, second]}, who="operator")
+        freed = self.item("Waits on the first")
+        workflow.edit_item(self.connection, freed, {"blocked_by": [first]}, who="operator")
+        held = self.item("Blocked on the first")
+        transition(self.connection, held, "blocked", who="operator", reason=f"waits on sd:{first} to land")
+        loose = self.item("Waits on no item")
+        add_note(self.connection, loose, "comment", f"Waiting on Alex; sd:{first} only mentioned")
+        workflow.change_status(self.connection, first, "done", who="operator", reason="shipped")
+        self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
+                         [(waiting, f"Waits on sd:{second}; set by operator"),
+                          (held, f"Blocker done: sd:{first}"),
+                          (loose, f"Waiting on Alex; sd:{first} only mentioned")])
+
     def test_a_prepared_entry_waiting_on_a_person_lands_once_with_its_reason(self):
         """sd:12275: a manual-merge repo's prepared entry, its PR waiting on a review, was one item in three
         sections. The lane holds it (sd:12339), so Blocked leaves it out; its lane row keeps `prepared` and
