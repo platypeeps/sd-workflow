@@ -250,20 +250,34 @@ def _bulk_root() -> Path | None:
     return Path(value).expanduser() if value else None
 
 
+def _unfenced(text: str) -> list[str]:
+    """Each line stripped, and a fenced block's lines blank: an example of a table is not the ledger (sd:15370)."""
+    fence, out = "", []
+    for line in map(str.strip, text.splitlines()):
+        mark = re.match(r"`{3,}(?!.*`)|~{3,}", line)
+        out.append("" if fence or mark else line)
+        if not fence and mark:
+            fence = mark.group()
+        elif mark and mark.group() == line and line.startswith(fence):
+            fence = ""
+    return out
+
+
 def _table(work: Path):
     """The ledger file and table rows are added to: `(path, heads, line after its last row, all lines)`."""
     for name in REGISTRIES:
         path = work / name
         if not path.is_file():
             continue
-        lines = path.read_text(encoding="utf-8").splitlines()
+        text = path.read_text(encoding="utf-8")
+        lines, seen = text.splitlines(), _unfenced(text)
         for i in range(len(lines) - 1):
-            head, rule = lines[i].strip(), lines[i + 1].strip()
+            head, rule = seen[i], seen[i + 1]
             if head.startswith("|") and re.fullmatch(r"\|[\s:|-]+\|?", rule):
                 heads = [_cell(h).lower() for h in _row(head)]
                 if "grade" in heads:
                     end = i + 2
-                    while end < len(lines) and lines[end].strip().startswith("|"):
+                    while end < len(lines) and seen[end].startswith("|"):
                         end += 1
                     return path, heads, end, lines
     raise ValueError(f"No ledger in {work.name} has a table with a Grade column ({', '.join(REGISTRIES)}).")
@@ -272,16 +286,9 @@ def _table(work: Path):
 def _table_rows(text: str):
     """The cells of each row under a table's header: no fenced line, and no prose with a pipe (sd:15370). A table may
     leave out its outer pipes (sd:2414); a blank line, a heading or a fence ends it."""
-    fence, table = "", False
-    lines = [line.strip() for line in text.splitlines()]
+    table, lines = False, _unfenced(text)
     for line, below in zip(lines, [*lines[1:], ""], strict=True):
-        mark = re.match(r"`{3,}(?!.*`)|~{3,}", line)
-        if fence:
-            if mark and mark.group() == line and line.startswith(fence):
-                fence = ""
-        elif mark:
-            fence, table = mark.group(), False
-        elif not line or re.match(r"#{1,6}\s", line):
+        if not line or re.match(r"#{1,6}\s", line):
             table = False
         elif "|" in line and table:
             yield _row(line)

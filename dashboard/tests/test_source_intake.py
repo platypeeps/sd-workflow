@@ -313,6 +313,17 @@ class SourceIntake(BrowserSession):
         self.assertEqual(status, 200, answer)
         self.assertEqual(len(answer["added"]), 3)
 
+    def test_a_new_row_goes_under_the_ledger_not_a_fenced_example_of_one(self):
+        """Review of build/sd-4731: the fenced example's URL was accepted, and its row written inside the example."""
+        example = ("# How to add a row\n\n```md\n| Grade | Source |\n| --- | --- |\n"
+                   "| A | [Example](https://example.test/example) |\n```\n\n")
+        self.publish(example + LEDGER)
+        status, _, answer = self.intake(urls=["https://example.test/example"])
+        self.assertEqual(status, 200, answer)
+        text = "\n".join(self.added(answer)[1])
+        self.assertTrue(text.startswith(example), text)
+        self.assertIn("| U | [The Spec - v2](https://example.test/example) | — |", text[len(example):])
+
     def test_sources_in_one_batch_that_repeat_each_other_are_refused_before_any_write(self):
         # Round 1 class: each source was checked against the checkout, not against the others in its batch.
         bulk = self.bulk_root()
