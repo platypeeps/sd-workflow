@@ -1385,25 +1385,56 @@ class DispositionTests(unittest.TestCase):
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
         self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
 
-    def test_a_park_at_the_place_of_a_rebuttal_does_not_answer_for_it(self):
-        """Review of sd:15526: a park and a rebuttal on one path, line and summary match the same repeat, and the
-        park, listed first, carried for both: the rebuttal's test, which fails at the new head, never ran."""
-        same = ({"summary": "fixture disputed finding"}, {"summary": "fixture disputed finding", "family": "security"})
+    #: A row test that passes until main writes far/away.txt.
+    FAILS_AFTER_MAIN = [sys.executable, "-c", "import pathlib, sys; sys.exit(pathlib.Path('far/away.txt').exists())"]
+
+    def two_rulings_then_repeated(self, first, second, cites=("src.py:1",)):
+        """Two blockers on one path, line and summary, the second citing `cites`; the fixture's rebuttal on
+        each, `first` and `second` laid over it; then both raised again after main writes far/away.txt,
+        reworded, so sd-review blocks and the carry decides."""
+        same = ({"summary": "fixture disputed finding"},
+                {"summary": "fixture disputed finding", "family": "security", "instances": list(cites)})
         self.findings_reviewed(*same)
         with self.assertRaises(ship.Refusal):
             self.prepare()
         self.head = fixture._git(self.root, "rev-parse", "HEAD")
         self.proposal_file = self.directory / "dispositions.json"
-        script = "import pathlib, sys; sys.exit(pathlib.Path('far/away.txt').exists())"
-        proposal = self.with_test([sys.executable, "-c", script])
+        proposal = self.filled()
         self.assertEqual(len(proposal["findings"]), 2)
-        proposal["findings"][0].update(response_disposition="parked", test=[])
+        proposal["findings"][0].update(first)
+        proposal["findings"][1].update(second)
         self.accepted(proposal)
-        self.findings_reviewed(*same)
+        self.findings_reviewed(*({**one, "summary": "Fixture  disputed finding."} for one in same))
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+
+    def differing_rulings_answer_no_repeat(self, first, second):
+        """Reviews of sd:15526: two rulings on one path, line and summary match the same repeat. Whichever
+        answered took the other's ruling and skipped its test, so where they differ neither does."""
+        self.two_rulings_then_repeated(first, second)
         with self.assertRaises(ship.Refusal):
             self.prepare("--catch-up")
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_park_at_the_place_of_a_rebuttal_does_not_answer_for_it(self):
+        self.differing_rulings_answer_no_repeat({"response_disposition": "parked"}, {"test": self.FAILS_AFTER_MAIN})
+
+    def test_a_rebuttal_at_the_place_of_a_park_does_not_skip_the_test_of_the_park(self):
+        self.differing_rulings_answer_no_repeat({}, {"response_disposition": "parked", "test": self.FAILS_AFTER_MAIN})
+
+    def test_a_rebuttal_at_the_place_of_a_park_does_not_replace_the_park(self):
+        self.differing_rulings_answer_no_repeat({"response_disposition": "parked"}, {})
+
+    def test_a_rebuttal_at_the_place_of_a_second_one_does_not_skip_its_test(self):
+        self.differing_rulings_answer_no_repeat({"test": [sys.executable, "-c", "pass"]}, {"test": self.FAILS_AFTER_MAIN})
+
+    def test_two_rulings_alike_at_one_place_carry_with_the_files_of_both(self):
+        """Bound of the above: one ruling given twice still carries, and each carried row keeps the file only
+        the second finding cited, which the first match alone dropped."""
+        self.two_rulings_then_repeated({}, {}, cites=("src.py:1", "far/other.txt:1"))
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        for row in self.carried_proposal()["findings"]:
+            self.assertEqual(row["response_disposition"], "rebutted")
+            self.assertIn("far/other.txt", row["cited"])
 
     def test_an_exact_repeat_at_the_rejected_head_blocks(self):
         """An older report stored '    print(1)' stripped; a fresh unindented 'print(1)' then reads as the
