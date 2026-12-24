@@ -1783,6 +1783,35 @@ class LaneNoteTests(ContributionCase):
         [found] = c.pr_waits(self.db, now=T3)
         self.assertEqual((found["on_reviewers"], found["on_checks"]), (120, 60))
 
+    def test_a_kept_gate_of_another_shape_still_reports_and_refreshes(self):
+        """Review of sd:15499: a kept gate with `waits` and no `read`, as this change first wrote, failed `pr_waits`
+        for every pull and each later read of its own. One that does not read falls back to `since` and the reading."""
+        naive, open_wait = "2026-09-10T00:01:00", [[None, None]]
+        shapes: dict[str, tuple[dict, tuple[int, int], tuple[int, int]]] = {
+            "no read": ({"waits": open_wait}, (0, 180), (60, 120)),
+            "no read, a wait of its own": ({"waits": [[T1, None]]}, (60, 120), (120, 60)),
+            "read is no time": ({"waits": open_wait, "read": "soon"}, (0, 180), (60, 120)),
+            "read has no zone": ({"waits": open_wait, "read": naive}, (0, 180), (60, 120)),
+            "waits null": ({"waits": None, "read": T0}, (0, 180), (60, 120)),
+            "waits text": ({"waits": "x", "read": T0}, (0, 180), (60, 120)),
+            "a wait with no end": ({"waits": [[T1]], "read": T0}, (0, 180), (60, 120)),
+            "a wait with no zone": ({"waits": [[naive, None]], "read": T0}, (0, 180), (60, 120)),
+        }
+        self.held_by((T0, ["sd/local-gate"], {}))
+        kept = c.snapshot(self.db, "github:" + URL)
+        for name, (held, reported, refreshed) in shapes.items():
+            with self.subTest(shape=name):
+                state = copy.deepcopy(kept)
+                state["observation"]["merge_gate"] = {"review_required": False, "checks": ["sd/local-gate"], "since": None, **held}
+                c._save(self.db, state)
+                [found] = c.pr_waits(self.db, now=T3)
+                self.assertEqual((found["on_reviewers"], found["on_checks"]), reported)
+                with mock.patch.object(c, "_note_lane"):
+                    self.observe(observed_at=T2, merge_gate={"review_required": False, "checks": []})
+                self.assertEqual(c.snapshot(self.db, "github:" + URL)["observation"]["merge_gate"]["read"], T0)
+                [found] = c.pr_waits(self.db, now=T3)
+                self.assertEqual((found["on_reviewers"], found["on_checks"]), refreshed)
+
     def test_an_approval_no_branch_asked_for_gives_the_reviewers_no_time(self):
         wait = self.check_wait(needed_review=False)
         self.assertEqual(wait(("APPROVED", T2)), ("checks", 0, T1, 120))

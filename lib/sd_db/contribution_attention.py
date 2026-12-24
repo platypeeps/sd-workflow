@@ -89,13 +89,19 @@ def _gate_held(observation: dict | None) -> dict:
 
 
 def _gate_kept(observation: dict | None) -> tuple[list, str | None]:
-    """The `waits` and `read` a reading's gate holds, copied (`gate_kept`). A gate stored before they were kept has one
-    wait while a check is left, from its `since`, and its own reading's time."""
+    """The `waits` and `read` a reading's gate holds, copied (`gate_kept`), each checked before use: a stored gate
+    that fails here fails `pr_waits` for every pull and each later read of its own.
+
+    A gate stored before they were kept, or whose `waits` do not read, has one wait while a check is left, from its
+    `since`. One with no `read` that reads, as this change first wrote, has its own reading's time."""
     held = _gate_held(observation)
-    if "waits" in held:
-        return [list(wait) for wait in held["waits"]], held["read"]
-    waits = [[held.get("since"), None]] if gate_checks({"merge_gate": held}) else []
-    return waits, (observation or {}).get("observed_at") if held else None
+    read = next((at for at in (held.get("read"), (observation or {}).get("observed_at")) if held and parse_iso(at)), None)
+    waits = held.get("waits")
+    if not isinstance(waits, list) or not all(isinstance(wait, list) and len(wait) == 2 and all(
+            at is None or parse_iso(at) for at in wait) for wait in waits):
+        waits = [[held.get("since") if parse_iso(held.get("since")) else None, None]] \
+            if gate_checks({"merge_gate": held}) else []
+    return [list(wait) for wait in waits], read
 
 
 def gate_waits(observation: dict | None, notes: list[dict]) -> list:
