@@ -1385,6 +1385,26 @@ class DispositionTests(unittest.TestCase):
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
         self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
 
+    def test_a_park_at_the_place_of_a_rebuttal_does_not_answer_for_it(self):
+        """Review of sd:15526: a park and a rebuttal on one path, line and summary match the same repeat, and the
+        park, listed first, carried for both: the rebuttal's test, which fails at the new head, never ran."""
+        same = ({"summary": "fixture disputed finding"}, {"summary": "fixture disputed finding", "family": "security"})
+        self.findings_reviewed(*same)
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        script = "import pathlib, sys; sys.exit(pathlib.Path('far/away.txt').exists())"
+        proposal = self.with_test([sys.executable, "-c", script])
+        self.assertEqual(len(proposal["findings"]), 2)
+        proposal["findings"][0].update(response_disposition="parked", test=[])
+        self.accepted(proposal)
+        self.findings_reviewed(*same)
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal):
+            self.prepare("--catch-up")
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
     def test_an_exact_repeat_at_the_rejected_head_blocks(self):
         """An older report stored '    print(1)' stripped; a fresh unindented 'print(1)' then reads as the
         same text though it is another repro, so even an exact repeat takes no rebuttal at that head."""
