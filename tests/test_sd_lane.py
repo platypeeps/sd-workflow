@@ -6085,7 +6085,11 @@ class Landing(Lane):
             f"Cookie: a=1; session={value}": "Cookie ***",
             f"http.extraHeader=Authorization: Basic {value}": "http.extraHeader ***",
             f"the token {value} was refused": "the token ***",
-            f"Authorization:\n\tBasic {value}\nrender by hand": "Authorization *** render by hand",
+            f"Authorization:\n\tBasic {value}\nrender by hand": "Authorization ***",
+            # Round 3: nor does it need an indent to sit on the next line. Nothing after a name is stored.
+            f"password=\n{value}": "password ***",
+            "Authorization:\nBasic dXNlcjpwYXNz": "Authorization ***",
+            f"Enter password for operator:\n\n{value}\nmore": "Enter password ***",
         }
         hook = self.repo / ".git/hooks/post-merge"
         hook.parent.mkdir(exist_ok=True)
@@ -6100,7 +6104,7 @@ class Landing(Lane):
                     said.write_text(f"not rendered: {printed}\n", encoding="utf-8")
                     line = sd_lane_land.fast_forward(self.repo, self.environ, self.root / "none.lock")
                     self.assertTrue(line.startswith("fast-forwarded") and line.endswith(kept), line)
-                    for secret in (token, value, "held-by-the-runner", "yyy"):
+                    for secret in (token, value, "held-by-the-runner", "yyy", "dXNlcjpwYXNz"):
                         self.assertNotIn(secret, line)
             git(self.repo, "reset", "-q", "--hard", before)
             said.write_text(f"token={value}\n", encoding="utf-8")
