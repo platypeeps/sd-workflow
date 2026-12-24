@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator, Mapping
-from typing import Any, TextIO
+from typing import TextIO
 from xml.parsers.expat import ExpatError
 
 import sd_fleet
@@ -37,7 +37,7 @@ JOBS = ((f"{PREFIX}build-dispatch", 120, ("sd", "builds", "dispatch")),
 RUNS = re.compile(r"\bsd\b\W*\s(?:-.*\s)?\w+ dispatch\b|\blane run\b|\b(?:build-dispatch|lane-run)\b")
 #: What a job keeps of the shell that turned it on: where its files are and where its tools are, never a key.
 KEPT = ("PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "SYSTEM_TOOLS_CONFIG", "SYSTEM_TOOLS_ROOT")
-#: The variable that marks a plist as this step's, a digest of the rest; one that does not match is the operator's.
+#: The variable that marks a plist as this step's, a digest of the file's bytes without it; any edit breaks it.
 MARK = "SD_JOBS_STEP"
 LAUNCHCTL_SECONDS = 30
 #: launchd gives a job 20 s after its TERM; an unload is done once its label is gone.
@@ -65,23 +65,20 @@ def installed(home: pathlib.Path) -> bool:
     return any(plist_path(home, label).exists() for label, _, _ in JOBS)
 
 
-def job_digest(job: Mapping[str, Any]) -> str:
-    kept = {name: value for name, value in job["EnvironmentVariables"].items() if name != MARK}
-    return hashlib.sha256(plistlib.dumps({**job, "EnvironmentVariables": kept})).hexdigest()
-
-
 def step_wrote(path: pathlib.Path) -> bool:
     """Whether `path` is free or holds a plist as this step wrote it; an edited one, or any other file, is the operator's."""
     if path.is_symlink():
         return False
     try:
-        job = plistlib.loads(path.read_bytes())
+        body = path.read_bytes()
+        job = plistlib.loads(body)
     except FileNotFoundError:
         return True
     except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
         return False
     kept = job.get("EnvironmentVariables") if isinstance(job, dict) else None
-    return isinstance(kept, dict) and MARK in kept and kept[MARK] == job_digest(job)
+    mark = kept.get(MARK) if isinstance(kept, dict) else None
+    return isinstance(mark, str) and hashlib.sha256(body.replace(mark.encode(), b"", 1)).hexdigest() == mark
 
 
 def launchctl(*arguments: str, environ: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
@@ -142,7 +139,8 @@ def job_plist(label: str, seconds: int, command: tuple[str, ...], checkout: path
         "SoftResourceLimits": {"NumberOfFiles": 65536},
         # shortcut: the log is never rotated, a line a tick; rotate it if one passes some megabytes.
         "StandardOutPath": str(log), "StandardErrorPath": str(log)}
-    kept[MARK] = job_digest(job)
+    kept[MARK] = ""
+    kept[MARK] = hashlib.sha256(plistlib.dumps(job)).hexdigest()
     return plistlib.dumps(job)
 
 
@@ -208,12 +206,15 @@ def turn_on(checkout: pathlib.Path, home: pathlib.Path, state: pathlib.Path, env
 
 def turn_off(home: pathlib.Path, environ: Mapping[str, str], out: TextIO, *, dry_run: bool = False) -> int:
     """Unload both jobs and remove their plists; each is tried, and one that stays loaded keeps its plist.
-    A plist this step did not write stays, and so does its job."""
+    A plist this step did not write stays, and so does its job; one still loaded is an error."""
     code = 0
     for label, _, _ in JOBS:
         path = plist_path(home, label)
         try:
             if not step_wrote(path):
+                if loaded(label, environ):
+                    raise JobError(f"{label} still runs, and {path} is not as this step wrote it; "
+                                   f"run `launchctl bootout gui/{os.getuid()}/{label}`, then this again")
                 print(f"{label}: left alone, {path} is not as this step wrote it", file=out)
                 continue
             if dry_run:

@@ -114,16 +114,23 @@ class TheStep(JobsCase):
                     self.assertIn(str(theirs), said)
 
     def test_a_job_the_operator_edited_stays(self) -> None:
-        """Lane review of build/sd-4818: a changed interval kept the mark, so `on` replaced it and `off` deleted it."""
+        """Lane reviews of build/sd-4818: `on` replaced and `off` deleted an edited job, then `off` passed while it ran."""
         self.install("--jobs", "on")
         theirs = self.agents / f"{LABELS[1]}.plist"
-        edited = plistlib.dumps({**self.plist(LABELS[1]), "StartInterval": 900})
-        theirs.write_bytes(edited)
-        for argv, wanted in ((("--jobs", "on"), 1), (("--jobs", "off"), 0), (("--uninstall",), 0)):
-            with self.subTest(argv=argv):
-                code, said = self.install(*argv)
-                self.assertEqual((code, theirs.exists() and theirs.read_bytes() == edited), (wanted, True), said)
-                self.assertIn(str(theirs), said)
+        ours = theirs.read_bytes()
+        for edited in (plistlib.dumps({**self.plist(LABELS[1]), "StartInterval": 900}),
+                       ours.replace(b"<dict>", b"<!-- keep: my note -->\n<dict>", 1)):
+            theirs.write_bytes(edited)
+            self.stubs.state("launchctl", {"jobs": {LABELS[1]: {"pid": 1}}})
+            for running, argv, wanted in ((True, ("--jobs", "on"), 1), (True, ("--jobs", "off"), 1),
+                                          (True, ("--uninstall",), 1), (False, ("--jobs", "off"), 0)):
+                with self.subTest(argv=argv, running=running, edited=edited[-300:]):
+                    if not running:
+                        self.stubs.state("launchctl", {"jobs": {}})
+                    code, said = self.install(*argv)
+                    self.assertEqual((code, theirs.exists() and theirs.read_bytes() == edited), (wanted, True), said)
+                    self.assertEqual(self.loaded(), [LABELS[1]] if running else [])
+                    self.assertIn(str(theirs), said)
 
     def test_a_link_at_our_label_stays(self) -> None:
         theirs, plist = self.home / "theirs.txt", self.agents / f"{LABELS[0]}.plist"
