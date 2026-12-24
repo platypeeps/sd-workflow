@@ -137,7 +137,8 @@ class Ship(RenewalSteps, CopilotSteps, GateSteps, PrepareSteps, CloseSteps, Merg
             self.branch = git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
             self.checkout_branch = self.branch
         if args.command == "observe":
-            self.key, self.revision, self.state = ship.for_item(connection, self.repository, args.item, self.item.get("branch"))
+            self.key, self.revision, self.state = ship.for_item(connection, self.repository, args.item, self.item.get("branch"),
+                                                                self.checkout_branch)
             self.branch = self.state["branch"]
         sd_ship_body.refuse_other_branch(args.item, self.item.get("branch"), self.branch)
         self.key = ship.receipt_key(self.repository, self.branch, args.item)

@@ -176,8 +176,11 @@ def drop_idle(connection: sqlite3.Connection, key: str, previous: int, *, before
         return True
 
 
-def for_item(connection: sqlite3.Connection, repository: str, item: int, branch: str | None) -> tuple[str, int, dict]:
-    """Resolve a watcher receipt without borrowing the operator's current branch."""
+def for_item(connection: sqlite3.Connection, repository: str, item: int, branch: str | None,
+             checkout: str | None = None) -> tuple[str, int, dict]:
+    """Resolve a watcher receipt without borrowing the operator's current branch.
+
+    `checkout`, the caller's own branch, only chooses among several receipts (sd:15669)."""
     keys = connection.execute(
         "SELECT key FROM state WHERE kind='checkpoint' AND key LIKE 'ship:%' GROUP BY key"
     )
@@ -186,8 +189,14 @@ def for_item(connection: sqlite3.Connection, repository: str, item: int, branch:
         revision, value = read(connection, row["key"])
         if value.get("item") == item and value.get("repository") == repository and (branch is None or value.get("branch") == branch):
             matches.append((row["key"], revision, value))
-    if len(matches) != 1:
-        raise WorkflowError("item has no unique ship receipt; select its branch before observing")
+    if len(matches) > 1:
+        branches = ", ".join(sorted(str(value.get("branch")) for _key, _revision, value in matches))
+        matches = [match for match in matches if checkout and match[2].get("branch") == checkout]
+        if not matches:
+            raise WorkflowError(f"item has no unique ship receipt: {branches} each hold one; run sd-ship observe "
+                                "with -C on a checkout of one of them")
+    if not matches:
+        raise WorkflowError("item has no unique ship receipt: none is recorded")
     return matches[0]
 
 
