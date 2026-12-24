@@ -8,6 +8,8 @@ import re
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import patch
 
 from sd_dashboard import builds
@@ -52,6 +54,27 @@ class Fixture(BrowserSession):
         return self.connection.execute("SELECT COUNT(*) FROM build WHERE item = ? AND scope = 'build'",
                                        (item,)).fetchone()[0]
 
+
+
+class Kickstart(TestCase):
+    def test_it_starts_whichever_dispatcher_job_is_loaded(self):
+        """sd:15638: a machine on `sd_install.py --jobs on` has no local-cron-jobs job, so Build waited for the next tick."""
+        def launchctl(loaded, code=0):
+            def run(argv, **_):
+                calls.append(argv[-1].rpartition("/")[2])
+                return SimpleNamespace(returncode=code if calls[-1] == loaded else 113, stdout="",
+                                       stderr="" if calls[-1] == loaded and not code else "Could not find service")
+            return run
+
+        with patch.object(builds, "label_prefix", lambda: "org.example"):
+            cron, step = "org.example.cron.build-dispatch", "com.sd-workflow.build-dispatch"
+            for loaded, code, ok, tried in ((cron, 0, True, [cron]), (step, 0, True, [cron, step]),
+                                            (None, 0, False, [cron, step]), (cron, 5, False, [cron])):
+                with self.subTest(loaded=loaded, code=code):
+                    calls = []
+                    out = builds.kickstart(runner=launchctl(loaded, code))
+                    self.assertEqual((out["ok"], calls), (ok, tried))
+                    self.assertTrue(out["service"].endswith(tried[-1]))
 
 
 class BuildRoutes(Fixture):

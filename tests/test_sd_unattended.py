@@ -65,6 +65,11 @@ class JobsCase(unittest.TestCase):
     def plist(self, label: str) -> dict:
         return plistlib.loads((self.agents / f"{label}.plist").read_bytes())
 
+    def command(self, label: str) -> list[str]:
+        """What the job runs, past the shell line that reads env.sh."""
+        argv = self.plist(label)["ProgramArguments"]
+        return argv[argv.index(sys.executable):]
+
     def files(self) -> list[str]:
         return sorted(path.name for path in self.agents.iterdir())
 
@@ -81,7 +86,7 @@ class TheStep(JobsCase):
     def test_on_starts_both_jobs_and_off_removes_them(self) -> None:
         code, said = self.install("--jobs", "on")
         self.assertEqual((code, self.loaded()), (0, LABELS), said)
-        self.assertEqual([self.plist(label)["ProgramArguments"] for label in LABELS], [
+        self.assertEqual([self.command(label) for label in LABELS], [
             [sys.executable, str(REPO_ROOT / "bin" / "sd"), "builds", "dispatch"],
             [sys.executable, str(REPO_ROOT / "bin" / "sd-ship"), "lane", "run", "--hosted"]])
         self.assertNotIn("FIXTURE_TOKEN", self.plist(LABELS[0])["EnvironmentVariables"])
@@ -93,6 +98,26 @@ class TheStep(JobsCase):
         code, said = self.install("--jobs", "off")
         self.assertEqual((code, self.loaded(), self.files()), (0, [], []), said)
         self.assertEqual(self.install("--jobs", "off")[0], 0, "off twice is off")
+
+    def test_a_job_reads_the_token_from_env_sh_and_its_plist_holds_none(self) -> None:
+        """sd:15638: nothing gave the dispatcher the token, so a builder started without its login."""
+        self.environ["CUSTOM_CLAUDE_CODE_OAUTH_TOKEN"] = "fixture-token"
+        self.assertEqual(self.install("--jobs", "on")[0], 0)
+        shell = self.home / ".config" / "shell" / "env.sh"
+        shell.parent.mkdir(parents=True)
+        tells = "import os; print(os.environ.get('CUSTOM_CLAUDE_CODE_OAUTH_TOKEN'))"
+        for label in LABELS:
+            self.assertNotIn(b"fixture-token", (self.agents / f"{label}.plist").read_bytes())
+            job = self.plist(label)
+            argv = job["ProgramArguments"][:job["ProgramArguments"].index(sys.executable)]
+            for text, wanted in ((None, "None"), ("echo noise\nexport CUSTOM_CLAUDE_CODE_OAUTH_TOKEN=fixture-token\n", "fixture-token")):
+                with self.subTest(label=label, env_sh=text is not None):
+                    shell.unlink(missing_ok=True)
+                    if text:
+                        shell.write_text(text, encoding="utf-8")
+                    done = subprocess.run([*argv, sys.executable, "-c", tells], env=job["EnvironmentVariables"],
+                                          capture_output=True, text=True, check=False)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, f"{wanted}\n", ""))
 
     def test_on_keeps_a_file_it_did_not_make(self) -> None:
         theirs = self.agents / f"{LABELS[0]}.tmp"
@@ -208,8 +233,9 @@ class TheStep(JobsCase):
         for _ in range(2):  # the second install finds them moved and leaves them running
             code, said = self.install("--user")
             self.assertEqual((code, self.loaded()), (0, LABELS), said)
-            self.assertEqual([self.plist(label)["ProgramArguments"][1] for label in LABELS],
+            self.assertEqual([self.command(label)[1] for label in LABELS],
                              [str(REPO_ROOT / "bin" / "sd"), str(REPO_ROOT / "bin" / "sd-ship")])
+        self.assertNotIn("already on", said, "the second install turned them on again")
         self.assertEqual(self.verbs().count("bootstrap"), 4)
 
     def test_a_moved_job_keeps_the_environment_it_was_turned_on_with(self) -> None:
@@ -268,7 +294,7 @@ class TheTick(JobsCase):
             out = io.StringIO()
             with mock.patch.object(sd_operations, "gate_load", return_value=(1.0, 40.0)), \
                     mock.patch.object(build_run, "spawn") as spawn, mock.patch("sys.stdout", out):
-                code = sd_main.main(job["ProgramArguments"][2:])
+                code = sd_main.main(self.command(LABELS[0])[2:])
         self.assertEqual(code, 0, out.getvalue())
         self.assertIn("claimed 1,", out.getvalue())
         spawn.assert_called_once()
