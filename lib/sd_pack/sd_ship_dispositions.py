@@ -313,7 +313,7 @@ def blocking_refusal(operation: Any, head: str, report: dict, lead: str,
     `state` table by hand. The adjudication template lists each blocking
     finding whole, so `next_action` names it rather than a new reader. The
     message names a finding in `carried` only by count, as `adjudicate`
-    fills in its carried rebuttal (sd:12740); `details` keeps every
+    fills in its carried ruling (sd:12740); `details` keeps every
     blocking finding, as the template does, since the dashboard binds
     Reject and enqueue to the template's rows (review of sd:12740).
     """
@@ -323,7 +323,7 @@ def blocking_refusal(operation: Any, head: str, report: dict, lead: str,
     named = "; ".join(f"{row['severity']} {place(row)} {row['summary']}" for row in new[:NAMED_FINDINGS])
     more = f"; and {len(new) - NAMED_FINDINGS} more" if len(new) > NAMED_FINDINGS else ""
     kept = len(findings) - len(new)
-    more += f"; {kept} carried their earlier rebuttal" if kept else ""
+    more += f"; {kept} carried their earlier ruling" if kept else ""
     args = operation.args
     selector = f"--no-item --review-id {args.review_id}" if getattr(args, "no_item", False) else f"--item {args.item}"
     command = f"sd-ship adjudicate {selector} --expected-head {head} --json"
@@ -626,7 +626,8 @@ def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
 
 
 def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
-    """The head the last accepted proposal bound, and its rebutted rows, when it answered an earlier pass
+    """The head the last accepted proposal bound, and its ruled rows (`DISPOSITIONS`: a park holds as a
+    rebuttal does, sd:15526), when it answered an earlier pass
     of this history: its `passes_digest` is the history up to that pass. The store keeps the newest
     accepted proposal alone, so a pass after it was fixed, not ruled, and its rulings still stand
     (sd:12741). A restart sets the passes it answered aside, so none carries (sd:11974)."""
@@ -643,7 +644,7 @@ def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
     if not isinstance(old, str) or not COMMIT_ID.fullmatch(old):
         return None
     return old, [row for row in proposal["findings"]
-                 if isinstance(row, dict) and row.get("response_disposition") == "rebutted"
+                 if isinstance(row, dict) and row.get("response_disposition") in DISPOSITIONS
                  and isinstance(row.get("reason"), str)]
 
 
@@ -787,24 +788,37 @@ def kept_citations(operation: Any) -> list[dict]:
             for paths in kept for path in (paths if isinstance(paths, list) else [""])]
 
 
+def ruling_reaches(row: dict, matches: list[dict], cited: list[str]) -> bool:
+    """Whether the one ruling of `matches` answers `row`: a park or a filing judged the trigger it was shown
+    (sd:15149, sd:15526), and a filing only the files in `cited` (sd:15510)."""
+    fresh, parked = row["raw_finding"].get("trigger"), matches[0]["response_disposition"] == "parked"
+    filed = bool(FILED.search(matches[0]["reason"]))
+    if (parked or filed) and not may_file(fresh) and any(
+            (fresh is None and not parked) or fresh != one["raw_finding"].get("trigger") for one in matches):
+        return False
+    return not filed or (
+        cited_places(row["raw_finding"]) is not None and set(ruled_files([row]) or [""]) <= set(cited))
+
+
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
-    """`row` rebutted again with the reason and test of its match in `rebutted`, or None for no match.
-    It keeps every file the match cited in `cited`: the fresh finding may drop one the rebuttal
+    """`row` ruled again, with the ruling, reason and test of its match in `rebutted`, or None for no match.
+    Several rows may match one place and summary: they answer only as one ruling, the same disposition, reason
+    and test, since any of them answering for the rest took their ruling and skipped their test (reviews of
+    sd:15526). It keeps every file the matches cited in `cited`: the fresh finding may drop one the rebuttal
     rests on, and the next carry reads only what this row records (sd:13044). A filing (`FILED`) judged the
     trigger, not the finding: it answers only one that may be filed, or the very trigger it ruled (sd:15149),
-    and none that cites a file it did not: no round judged that file (sd:15510)."""
-    match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
-    cited = ruled_files([match]) if match is not None else None
-    if match is None or cited is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
+    and none that cites a file it did not: no round judged that file (sd:15510).
+    A park accepted the risk it was shown, so a trigger that rises past it needs a fresh ruling too (sd:15526)."""
+    matches = [one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])]
+    match = matches[0] if matches else None
+    cited = ruled_files(matches) if matches else None
+    if match is None or cited is None or not same_blob(root, old, new, row["raw_finding"]["path"]) or any(
+            (one["response_disposition"], one["reason"], one.get("test") or [])
+            != (match["response_disposition"], match["reason"], match.get("test") or []) for one in matches):
         return None
-    fresh = row["raw_finding"].get("trigger")
-    if FILED.search(match["reason"]) and not may_file(fresh) and (
-            fresh is None or fresh != match["raw_finding"].get("trigger")):
+    if not ruling_reaches(row, matches, cited):
         return None
-    if FILED.search(match["reason"]) and (
-            cited_places(row["raw_finding"]) is None or not set(ruled_files([row]) or [""]) <= set(cited)):
-        return None
-    return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
+    return dict(row, response_disposition=match["response_disposition"], reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=cited)
 
 
@@ -818,15 +832,18 @@ def carried_reason(old: str, reason: str) -> str:
 
 
 def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) -> dict[int, dict]:
-    """sd:12740. Each blocking row a rebutted row of the last accepted proposal answers (`same_finding`)
-    on a file that holds the same blob at both heads, rebutted again, by `index`. That proposal
+    """sd:12740. Each blocking row a ruled row of the last accepted proposal answers (`same_finding`)
+    on a file that holds the same blob at both heads, ruled the same again, by `index`. That proposal
     must answer an earlier pass of this history (`last_rebuttals`), and the branch's diff and what main
     brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries.
     A filing answers only while its item is open past this merge, as in `file_rows` (sd:15146)."""
     last = last_rebuttals(operation)
     if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
         return {}
-    old, rebutted = last
+    old, ruled = last
+    # A park no fresh finding repeats holds nothing here, so its file's change voids no rebuttal (sd:15526).
+    rebutted = [one for one in ruled if one["response_disposition"] == "rebutted"
+                or any(same_finding(one.get("raw_finding"), row["raw_finding"]) for row in rows)]
     if not context_unchanged(operation, old, head, rebutted):
         return {}
     found = ((row, carried_row(operation.root, old, bindings["head"], row, rebutted)) for row in rows)
@@ -1029,7 +1046,7 @@ def file_rows(operation: Any, head: str, rows: list[dict], where: dict) -> None:
 
 
 def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
-    """sd:11974. Record the last accepted rebuttals again for a new blocking review of `head`.
+    """sd:11974. Record the last accepted rulings, parks too (sd:15526), again for a new blocking review of `head`.
 
     A catch-up merge of main moves the head; the fresh review then blocks on
     the finding the lead already rebutted, with a new digest, and each repeat
@@ -1070,8 +1087,8 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
               "nothing is recorded and the review blocks", file=sys.stderr)
         return False, frozenset()
     if carried:
-        print(f"sd-ship: {len(carried)} blocking finding(s) at {head[:12]} repeat one rebutted earlier on an unchanged "
-              "file; the rebuttals carry forward", file=sys.stderr)
+        print(f"sd-ship: {len(carried)} blocking finding(s) at {head[:12]} repeat one ruled on earlier on an unchanged "
+              "file; the rulings carry forward", file=sys.stderr)
     for row in filed:
         print(f"sd-ship: {row['raw_finding']['path']}:{row['raw_finding'].get('line')} {row['reason']}", file=sys.stderr)
     return True, digests

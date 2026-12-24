@@ -66,7 +66,7 @@ case "$*" in
        *) if [ -n "$QUEUE_TEMPLATE_REFUSE" ]; then printf '{"ok": false, "error": "%s", "workflow": {"blocker": {"code": "%s", "retryable": %s}}}\\n' "$QUEUE_TEMPLATE_REFUSE" "${QUEUE_TEMPLATE_CODE:-prerequisite_failed}" "${QUEUE_TEMPLATE_RETRYABLE:-false}"; exit 3; fi
          if [ -n "$QUEUE_TEMPLATE_CRASH" ]; then echo "Traceback: $QUEUE_TEMPLATE_CRASH" >&2; exit 1; fi
          raw="$QUEUE_RAW"; [ -n "$raw" ] || raw='{"severity": "high", "path": "a.py", "line": 1, "summary": "wrong"}'
-         fs=""; for d in ${QUEUE_DIGEST:-f1}; do fs="$fs${fs:+, }{\\"index\\": 1, \\"finding_digest\\": \\"$d\\", \\"raw_finding\\": $(printf '%s' "$raw" | sed "s/@D/$d/g"), \\"response_disposition\\": \\"$(case " $QUEUE_CARRIED " in (*" $d "*) echo rebutted ;; (*) echo "rebutted|parked" ;; esac)\\", \\"reason\\": \\"$(case " $QUEUE_CARRIED " in (*" $d "*) echo "Carried from the review of abc: an older reason" ;; esac)\\"}"; done
+         fs=""; for d in ${QUEUE_DIGEST:-f1}; do fs="$fs${fs:+, }{\\"index\\": 1, \\"finding_digest\\": \\"$d\\", \\"raw_finding\\": $(printf '%s' "$raw" | sed "s/@D/$d/g"), \\"response_disposition\\": \\"$(case " $QUEUE_CARRIED " in (*" $d "*) echo "${QUEUE_CARRIED_AS:-rebutted}" ;; (*) echo "rebutted|parked" ;; esac)\\", \\"reason\\": \\"$(case " $QUEUE_CARRIED " in (*" $d "*) echo "Carried from the review of abc: an older reason" ;; esac)\\"}"; done
          printf '{"ok": true, "phase": "disposition_template", "proposal": {"schema_version": 1, "bindings": {"head": "h"}, "findings": [%s]}%s}\\n' "$fs" "${QUEUE_OLD_TEMPLATE-, \\"recorded_revision\\": ${QUEUE_RECORDED:-null}}" ;;
      esac ;;
   "gate status --json") printf '{"slots": 4, "holders": [{"slot": 1}], "waiters": [], "load": [1, 2, 3]}\\n' ;;
@@ -1139,8 +1139,15 @@ class TheMove(Lane, BrowserSession):
     def test_reject_keeps_a_carried_rebuttal_and_rebuts_only_the_open_findings(self):
         """Review of sd:12740: adjudicate's template fills in the rebuttal a repeat carries. Reject wrote the
         reason typed for the new blocker over it; the dialog prints, and Reject rebuts, the open rows alone."""
+        self.rejects_beside_a_carried("rebutted")
+
+    def test_reject_keeps_a_carried_park(self):
+        """sd:15526: a park carries too, and Reject typed its reason over it, so the park read as a rebuttal."""
+        self.rejects_beside_a_carried("parked")
+
+    def rejects_beside_a_carried(self, ruling):
         carried = "Carried from the review of abc: an older reason"
-        with mock.patch.dict(os.environ, {"QUEUE_DIGEST": "f1 f2", "QUEUE_CARRIED": "f1",
+        with mock.patch.dict(os.environ, {"QUEUE_DIGEST": "f1 f2", "QUEUE_CARRIED": "f1", "QUEUE_CARRIED_AS": ruling,
                                           "QUEUE_RAW": '{"path": "a.py", "summary": "wrong @D"}'}):
             self.caught_up({"reviewed_head": self.merged, "finding_digests": ["f1", "f2"], "findings": FOUND * 2})
             queue_screen.forget()
@@ -1151,7 +1158,7 @@ class TheMove(Lane, BrowserSession):
         self.assertEqual(status, 200, answer)
         filled = json.loads(Path(f"{self.log}.dispositions").read_text())
         self.assertEqual([(row["response_disposition"], row["reason"]) for row in filled["findings"]],
-                         [("rebutted", carried), ("rebutted", self.REASON)])
+                         [(ruling, carried), ("rebutted", self.REASON)])
 
     def caught_up(self, answer):
         """Item 14's prepare merged main onto the queued head, then its review blocked at that merge."""
