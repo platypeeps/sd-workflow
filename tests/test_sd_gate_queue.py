@@ -824,7 +824,7 @@ class LoadRule(unittest.TestCase):
 
 class Settings(unittest.TestCase):
     def test_the_shell_helper_reads_the_machine_settings(self):
-        """The `wait` helper `run-tests.sh` uses reads `sd.gate_*` from the machine config, stdlib only."""
+        """The `wait` helper `run-tests.py` uses reads `sd.gate_*` from the machine config, stdlib only."""
         with tempfile.TemporaryDirectory() as tmp:
             config = pathlib.Path(tmp) / "sd-ai-command-pack" / "config.json"
             config.parent.mkdir()

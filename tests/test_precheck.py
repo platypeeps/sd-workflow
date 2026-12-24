@@ -1,7 +1,7 @@
 """`make precheck` runs first under `sd-check`, and a failure there stops the gate (sd:2604).
 
 Each case runs the real `bin/sd-check` over a throwaway tree holding the
-repository's own `Makefile`, `run-precheck.py` and `run-tests.sh`. The fixture
+repository's own `Makefile`, `run-precheck.py` and `run-tests.py`. The fixture
 modules are the changed-files fixture's: eight that carry the always-run line
 and eleven that do not, each recording that it ran. The linters, the audit and
 `sd-docs-lint` are stubs behind the fixture venv's `python`, so the cases say
@@ -72,8 +72,7 @@ class PrecheckTree(MakefileTree):
     def setUp(self) -> None:
         super().setUp()
         scripts = self.root / ".github/scripts"
-        for name in ("run-precheck.py", "check-bash32-syntax.sh"):
-            shutil.copy2(SCRIPTS / name, scripts / name)
+        shutil.copy2(SCRIPTS / "run-precheck.py", scripts / "run-precheck.py")
         venv_bin = self.root / "venv/bin"
         (venv_bin / "python").write_text(STUB_PYTHON.replace("{python}", sys.executable))
         (venv_bin / "bandit").write_text('#!/bin/sh\nif [ -e AUDIT_FAILS ]; then echo "B602: shell=True"; exit 1; fi\nexit 0\n')

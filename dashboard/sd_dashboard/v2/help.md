@@ -84,10 +84,11 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - `sd plugin add <path>` registers a plugin; `sd plugin list` shows each one's checkout and commit.
 - `sd plugin update [<prefix>]` fast-forwards the plugin's checkout to its upstream; `--commit SHA` pins it, detached. Every plugin in that checkout moves with it; a bad manifest puts it back.
+- The hub does that update by itself: every 5 minutes, its `repo-sync-follow` job runs it for each registered plugin checkout that is behind its upstream, so a merged change needs no hand step. It leaves alone the `system` and pack checkouts, which the hub pin moves, and one that is dirty, on another branch, detached or locked, which the job's log names. A failure raises a report once per upstream commit.
 - `sd plugin remove <prefix>` drops it and asks before it deletes this machine's settings for it; it keeps the shared database rows, which another machine may read, a key the core reads and a prefix another plugin names.
 - A plugin page also declares the commands Activity records for it, its uploads' file types and size limit, and the rows Settings lists for it under Dashboard. It can also add its own Run actions, and links under `/<prefix>/` that open or download something, such as Home's link to Home Assistant. With the plugin gone, its rows leave Settings but keep their values.
 - The Writing, Watches and Studio pages come from the sdw plugin, under `/sdw`: the core holds no copy, so their rail entries open a page only once `sd plugin add` registered it (sd:11262).
-- Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
+- Restart the dashboard after an add, a remove or an update that changed a manifest or Python, the hub's own updates included, whose log line then says `restart pending`: it reads plugins at its start. Text a page reads on each request, such as a list of sources, needs no restart. Health shows the commit each plugin was read at.
 - Settings, under Plugins, does the same from the page: Install lists each `sd-plugin.json` in a repository checkout, or one folder below it, that is not registered yet, and takes any other folder by its path; each plugin row has Update and Remove, which act on that row's folder, so two plugins that share a prefix stay apart. A change shows Restart pending and a Restart dashboard control, which asks first, runs the start check a changed build runs, and reloads the page once the new dashboard answers; when that check fails, the dashboard keeps serving and Restart says why. Save an edited list first: Restart refuses while one is unsaved, as the reload would drop it. A plugin or checkout on a volume that does not answer, such as an ejected disk, is one row that says so; the others and Restart still work.
 - A manifest's `description` says in one line what the plugin adds and for whom; Settings and `sd plugin list` show it, or No description.
 
@@ -359,17 +360,13 @@ protection; `WORKFLOW.md` describes how the merge gate honours it.
 Installer coverage is gated at 100% line and branch. The gate enumerates its
 subject from git rather than matching a glob, and declares a statement floor, so
 neither adding an unmeasured module nor gutting the measured one can report
-green. See `.github/scripts/check-installer-coverage.sh`, whose comments explain
-why the floor moved from files to statements at step 3e.
+green. See `.github/scripts/check-installer-coverage.py`, whose docstring explains
+why the floor counts statements and not files.
 
-- `PYTHON_BIN=python bash .github/scripts/check-installer-coverage.sh`
+- `.venv/bin/python .github/scripts/check-installer-coverage.py`
 
-The bash 3.2 syntax gate runs in `make lint` and in no CI job. It existed
-because the pack shipped shell that ran on whatever bash a consumer's macOS
-provided, which is 3.2. Nothing is shipped now; what it still protects is this
-repo's own three scripts under `.github/scripts/`, which `make check` runs
-through `/bin/bash` on macOS. The CI job that built bash 3.2 from source to
-run the same gate on Linux was cut for that reason.
+`make test` runs the suite through `.github/scripts/run-tests.py`, one shard per
+module. Its log ends with the ten slowest shards and the ten slowest tests.
 
 # Configuration
 
@@ -1369,7 +1366,7 @@ bless a changed draft. Publication is not a generic dashboard action.
 
 - Each state, in the order an item passes them:
   - Suggested: the item is ready, due or planned, and no build holds it. It waits for a Build.
-  - Working: its build is queued and waits for a builder slot. A live session on the item shows here too, as does a builder's gate in the lane.
+  - Working: its build is queued and waits for a builder slot. A live session on the item shows here too, as does a builder's gate in the lane. The worktree a cancelled build left does not.
   - Building: a builder holds a slot and writes the code in its own worktree.
   - Next: the branch is built and reviewed. Its lane entry waits its turn, and the row shows its position.
   - Merging: the lane runner holds the entry. It merges main, runs the gate and the review, then pushes and merges.
@@ -1382,7 +1379,7 @@ bless a changed draft. Publication is not a generic dashboard action.
   - Suggested to Working: Build on the row, `sd builds build N`, or auto-pickup queues its build.
   - Working to Building: the dispatcher claims the build once a builder slot is free and the load is under the limit.
   - Building to Next: the builder reports, the review passes, and the item is enqueued in the lane.
-  - Next to Merging: the lane runner claims the first entry. The arrows and Top change the order; Hold skips an entry until Release.
+  - Next to Merging: the lane runner claims the first entry. The arrows and Top change the order; Hold skips an entry until Release. The lane holds an entry itself after repeated hub faults, and it waits for Release too.
   - Merging to merged: the gate and the review pass, and the lane merges. The item is done and leaves the boxes; Ended builds lists its entry as landed.
   - Merging to Review: where merges are by hand (`runner_merge` is `manual`), the lane stops after its gate and review, and the entry waits prepared. A build in a repository with no lane waits in Review too, until you mark its draft pull request ready.
   - Review to merged: Approve queues the entry again with the merge granted, and the lane merges it at its turn.
@@ -1423,7 +1420,7 @@ bless a changed draft. Publication is not a generic dashboard action.
 - Close a task or followup nobody will do: `sd task cancel ID --reason TEXT` — `done` with a `cancelled` receipt, as `sd work cancel` writes; a finding carried to the row reopens
 - Record and resolve an action: The item's notes, or `sd task note ID TEXT --kind action` / `sd note resolve NOTE_ID` — a note on a done item prints an advisory naming its delivery, and still lands
 - Answer a question: Decide, or `sd task note ID TEXT --kind decision --answers NOTE_ID` — records `Ruling on note #NOTE_ID: TEXT` and resolves the question in one write; it refuses a note that is not an open question on that item, and a review batch's question
-- See the same inventory as the dashboard: `sd today` — a one-line summary, then ten tables in one order: attention, operations on this machine (each open report line that names this host, then the gate line), decisions (each with the note id `--answers` takes), landing now (position and the time each entry started or was queued), delivered in the last 24 hours by a merged PR or verified delivery (PR, merge commit, landed time, then a `+N closed by hand` line), planned (due after today), blocked, unscheduled, actions (open action notes), each capped at five rows (`--all` lifts the cap), then all due and active work. An empty table prints its heading with `(0)`. `--only NAME`, repeatable, keeps one repository's rows by short name, or `fleet` for items in none, in every section, count and `--json`. `sd today --json` and `sd store items --json` give the work rows; `sd_db.today` gives every section as plain rows; the `sd-next` skill turns it into the operator's status
+- See the same inventory as the dashboard: `sd today` — a one-line summary, then ten tables in one order: attention, operations on this machine (each open report line that names this host, then the gate line), decisions (each with the note id `--answers` takes), landing now (position, a held entry's `sd-ship lane release ID`, and the time each entry started or was queued), delivered in the last 24 hours by a merged PR or verified delivery (PR, merge commit, landed time, then a `+N closed by hand` line), planned (due after today), blocked, unscheduled, actions (open action notes), each capped at five rows (`--all` lifts the cap), then all due and active work. An empty table prints its heading with `(0)`. `--only NAME`, repeatable, keeps one repository's rows by short name, or `fleet` for items in none, in every section, count and `--json`. `sd today --json` and `sd store items --json` give the work rows; `sd_db.today` gives every section as plain rows; the `sd-next` skill turns it into the operator's status
 - Cancel a writing piece: `sd work cancel ID --reason TEXT`
 - Record verified code delivery: `sd task status ID done --delivered-by FULL_COMMIT_SHA`
 - Close a task or followup whose merge carried `Item:` without `Delivers:`: `sd work deliver ID FULL_COMMIT_SHA --associated --reason TEXT`

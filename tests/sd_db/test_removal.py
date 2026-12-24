@@ -32,8 +32,10 @@ from sd_db import (
     contributions,
     removal,
     reporting,
+    repos,
     retention,
     runner_journal,
+    writes,
 )
 from sd_db.contribution_sync import QUEUE
 from sd_db.migrate import initialise
@@ -752,6 +754,23 @@ class RepoRefusals(Store):
         self.assertIn("did not read the repo's current registration", refusal["message"])
         self.reading("sat-a", [])
         self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
+
+    def test_p8_a_write_in_the_readings_own_second_makes_it_blind(self):
+        """sd:15413: the stamps hold whole seconds, so a re-registration in the second of the write before it left the
+        row as the reading had marked it. Two writes: a second one must not bring back a stamp the row has held."""
+        second = writes.now()
+        with mock.patch("sd_db.writes.now", lambda: second):
+            upsert_repo(self.db, self.source, mode="work")
+            self.reading("sat-a", [])
+            self.assertEqual(self.refused(self.plan_repo(self.source, with_items=False), "P8"), [])
+            for write in (lambda: upsert_repo(self.db, self.source, mode="work"),
+                          lambda: repos.set_dependabot(self.db, self.source, "yes")):
+                write()
+                refusal, = self.refused(self.plan_repo(self.source, with_items=False), "P8")
+                self.assertIn("did not read the repo's current registration", refusal["message"])
+        with mock.patch("sd_db.writes.now", lambda: "2099-01-01T00:00:00+00:00"):  # a later second is taken as it is
+            upsert_repo(self.db, self.source, mode="work")
+        self.assertEqual(self.mark()[self.source][2], "2099-01-01T00:00:00+00:00")
 
     def test_p8_reads_the_readings_age_on_the_databases_clock(self):
         """Lane review: the remove read a reading's age on its own machine's clock, so one stamped
