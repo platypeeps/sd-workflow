@@ -268,6 +268,8 @@ def other_lanes_idle(lanes: pathlib.Path, own: pathlib.Path | None = None) -> It
 
 def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.Path) -> str:
     """Bring the main checkout to its merged base, never waiting on another lane."""
+    sd_lib.import_sd_db()
+    from sd_db.untrusted import without_secrets  # noqa: PLC0415 - after the helper, before the merge moves the code
     branch = lane_git(main, "branch", "--show-current")
     try:
         default = lane_base(main)
@@ -298,6 +300,7 @@ def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.
             moved, said = done.returncode == 0, done.stderr
         except (OSError, subprocess.SubprocessError) as error:
             moved, said = False, str(error)
+    said = without_secrets(said, os.environ)  # the entry is stored in the hub database
     said = " ".join("".join(char if char.isprintable() else " " for char in said).split())[-300:]
     return (f"fast-forwarded {main} to {lane_git(main, 'rev-parse', '--short', 'HEAD')}" if moved
             else f"fast-forward skipped: git merge --ff-only origin/{branch} failed") + (f"; git said: {said}" if said else "")

@@ -6066,6 +6066,43 @@ class Landing(Lane):
                          f"fast-forwarded {self.repo} to {git(self.repo, 'rev-parse', '--short', 'HEAD')}; "
                          "git said: not rendered: conf \ufffd changed")
 
+    def test_the_fast_forward_stores_no_secret_the_post_merge_hook_printed(self) -> None:
+        """Review of sd:15670: the lane stored the hook's stderr in the hub database with its secrets in it."""
+        import sd_lane_land
+        tree, head = self.topic()
+        self.advance_origin_main()
+        token, value = "ghp_" + "a1" * 18, "s3cr3tvalue"
+        spelled = {  # what the hook prints, and what the entry keeps of it
+            f"\033[31m{token}\033[0m": "***",
+            f"curl -H 'Authorization: Basic {value}'": "curl -H 'Authorization: ***",
+            f"password = \"{value} {value}\" set": "password = *** set",
+            f"run --api-key {value} now": "run --api-key *** now",
+            f"https://operator:{value}@example.test/x": "https://***@example.test/x",
+            "said held-by-the-runner aloud": "said *** aloud",
+            f"-----BEGIN PRIVATE KEY-----\n{value}\n-----END PRIVATE KEY----- done": "*** done",
+            f"{'x' * 200} token={value}{'y' * 290}": "token=***",  # the 300 kept characters start inside the value
+        }
+        hook = self.repo / ".git/hooks/post-merge"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text('#!/bin/sh\ncat "$0.said" >&2\n', encoding="utf-8")
+        hook.chmod(0o755)
+        said = hook.with_name("post-merge.said")
+        before = git(self.repo, "rev-parse", "HEAD")
+        with mock.patch.dict(os.environ, {"EXAMPLE_API_TOKEN": "held-by-the-runner"}):
+            for printed, kept in spelled.items():
+                with self.subTest(printed=printed[:40]):
+                    git(self.repo, "reset", "-q", "--hard", before)
+                    said.write_text(f"not rendered: {printed}\n", encoding="utf-8")
+                    line = sd_lane_land.fast_forward(self.repo, self.environ, self.root / "none.lock")
+                    self.assertTrue(line.startswith("fast-forwarded") and line.endswith(kept), line)
+                    for secret in (token, value, "held-by-the-runner", "yyy"):
+                        self.assertNotIn(secret, line)
+            git(self.repo, "reset", "-q", "--hard", before)
+            said.write_text(f"token={value}\n", encoding="utf-8")
+            self.merge_lands(tree, 1, head)
+            self.drain()
+        self.assertRegex(self.entries()[0]["fast_forward"], r"; git said: token=\*\*\*$")
+
     def test_a_refused_fast_forward_says_why(self) -> None:
         tree, head = self.topic()
         self.advance_origin_main()

@@ -59,7 +59,7 @@ import unicodedata
 from pathlib import Path
 
 from sd_db.config import system_checkout
-from sd_db.untrusted import wrap
+from sd_db.untrusted import CREDENTIALS, wrap
 
 __all__ = ["BODY_MAX", "PROMPT", "REMOVED", "RULES", "TARGETS", "TITLE_MAX", "check", "confirm", "discard",
            "findings", "request", "run", "sanitize", "scan", "start", "status"]
@@ -113,10 +113,7 @@ _PRIVATE_HOST = r"(?:local|lan|internal|intranet|corp|home\.arpa|localdomain|loc
 #: read once from its start and never from every position inside it (the property test feeds such runs). Each
 #: look-behind is its run's own class, never `\w`: a letter such as `é` glued before a name must not hide it.
 RULES = (
-    ("credential", re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
-                              r"|sk-[A-Za-z0-9_-]{10,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
-                              r"|eyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,})")),
-    ("credential", re.compile(r"(?i)\bbearer\s++\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    *(("credential", pattern) for pattern in CREDENTIALS),
     ("session name", re.compile(r"(?i)claude\.ai/code\S*|session_[A-Za-z0-9]{6,}")),
     ("internal URL", re.compile(r"(?i)(?<![a-z0-9+.-])(?:file|vscode|obsidian|x-[a-z-]++)://\S*")),
     ("internal URL", re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+://(?:[^\s/@]*+@)?(?:"
