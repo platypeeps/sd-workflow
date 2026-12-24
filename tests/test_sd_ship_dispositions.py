@@ -1370,6 +1370,17 @@ class DispositionTests(unittest.TestCase):
             self.prepare("--catch-up")
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
+    def test_a_parked_blocker_repeated_as_data_loss_blocks(self):
+        """Lane review of build/sd-4797: a park cleared a repeat whose trigger rose to data loss, as a filing once did."""
+        self.parked_then_repeated("far/away.txt")
+        provider = self.programs / "review-fixture"
+        text = provider.read_text()
+        self.assertIn('"severity": "high"', text)
+        provider.write_text(text.replace('"severity": "high"', '"severity": "high", "trigger": "loss_or_leak"'))
+        with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding"):
+            self.prepare("--catch-up")
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
     def test_a_parked_blocker_no_reader_repeats_voids_no_rebuttal(self):
         """sd:15526 bound: main changes a file only a park cites, and no finding repeats it; the rebuttal carries."""
         self.findings_reviewed("fixture repeat one", {"summary": "fixture parked", "instances": ["src.py:1", "far/away.txt:1"]})
