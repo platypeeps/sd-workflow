@@ -12,14 +12,18 @@ from collections.abc import Collection
 from typing import Any
 
 from .build_base import (
+    BRIEFED,
     DESIGN_KIND,
     SCOPE,
     SKIPPED_ALONE,
+    _standing_rulings,
+    design_waits,
     open_question,
     rides,
     work_kind,
 )
 from .needs_sweep import CAP_QUESTION, RULING, cap_waits, standing_ruling
+from .writes import add_note
 
 #: An SQL test that a run built row `build`: its own, or its lead's up to the row's `run_count`, which `_open_run`
 #: moves for the rows a run takes alone. Not `rides`: a Fix runs on the branch of a member it left out, but its
@@ -183,3 +187,22 @@ def _asked(connection, members: list[dict], since: str | None) -> dict[int, int]
         return {}
     return {member["item"]: found["id"] for member in members
             if (found := open_question(connection, [member["item"]], since, pending=True))}
+
+
+def note_brief(connection, item: int, ident: str) -> None:
+    """Record the standing rulings a brief sent now carries for the design item `item` (`briefed`)."""
+    carried = " ".join(f"#{ruling['id']}" for ruling in _standing_rulings(connection, item)) or "none"
+    add_note(connection, item, "comment", f"{BRIEFED} {carried} (build run {ident})")
+
+
+def design_rulings(connection, item: int) -> list[str]:
+    """The standing ruling of each question on the design item `item`, oldest question first: the newest ruling
+    that no reversal or withdrawal took back (`needs_sweep.standing_ruling`), never one before it."""
+    return [ruling["body"] for ruling in _standing_rulings(connection, item)]
+
+
+def waits_on_operator(connection, item: int, since: str) -> bool:
+    """Whether `item` waits on the operator at delivery: a question since `since` (`open_question`), or a design
+    whose ruling was taken back, whenever its question was asked, or replaced since its brief (`design_waits`)."""
+    return (open_question(connection, [item], since) is not None
+            or design_waits(connection, item, delivered=True) is not None)
