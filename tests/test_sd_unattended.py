@@ -92,12 +92,24 @@ class TheStep(JobsCase):
         self.assertEqual((code, self.files()), (0, sorted([theirs.name, *(f"{label}.plist" for label in LABELS)])), said)
         self.assertEqual(theirs.read_text(encoding="utf-8"), "not the step's\n")
 
-    def test_on_writes_through_no_link(self) -> None:
+    def test_a_job_of_the_operator_at_our_label_stays(self) -> None:
+        """Lane review of build/sd-4818: `on` replaced, and `off` and `--uninstall` deleted, whatever file held our name."""
+        theirs = self.agents / f"{LABELS[1]}.plist"
+        for body in (plistlib.dumps({"Label": LABELS[1], "ProgramArguments": ["/bin/bash", "mine.sh"]}), b"not a plist\n"):
+            theirs.write_bytes(body)
+            for argv, wanted in ((("--jobs", "on"), 1), (("--jobs", "off"), 0), (("--uninstall",), 0)):
+                with self.subTest(argv=argv, body=body[:12]):
+                    code, said = self.install(*argv)
+                    self.assertEqual((code, self.loaded(), self.files()), (wanted, [], [theirs.name]), said)
+                    self.assertEqual(theirs.read_bytes(), body)
+                    self.assertIn(str(theirs), said)
+
+    def test_a_link_at_our_label_stays(self) -> None:
         theirs, plist = self.home / "theirs.txt", self.agents / f"{LABELS[0]}.plist"
         theirs.write_text("not the step's\n", encoding="utf-8")
         plist.symlink_to(theirs)
         code, said = self.install("--jobs", "on")
-        self.assertEqual((code, self.loaded(), plist.is_symlink()), (0, LABELS, False), said)
+        self.assertEqual((code, self.loaded(), plist.is_symlink()), (1, [], True), said)
         self.assertEqual(theirs.read_text(encoding="utf-8"), "not the step's\n")
 
     def test_another_job_that_runs_either_command_refuses_and_is_named(self) -> None:

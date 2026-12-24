@@ -72,6 +72,7 @@ KNOWN = {
     "SD_GATE_SPECULATIVE": GATE,
     "SD_HANDOFF_RESTORE": "turns the handoff restore hook off (bin/sd-handoff-restore)",
     "SD_ISSUE_GUARD": "turns the issue guard hook off (bin/sd-issue-guard)",
+    "SD_JOBS_STEP": "marks a launchd job the unattended step wrote (lib/sd_pack/sd_unattended.py)",
     "SD_LANE_CHILD": "marks a lane's child process (lib/sd_pack/sd_lane_base.py)",
     "SD_LANE_ROOT": "the lane root before `sd.lane_root` (lib/sd_pack/sd_lane_base.py)",
     "SD_LOCAL_GATE": "marks a run inside the local gate (lib/sd_pack/sd_local_gate.py)",
