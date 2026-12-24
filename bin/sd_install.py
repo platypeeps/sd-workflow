@@ -1979,7 +1979,7 @@ def cmd_user(ctx: Context, out) -> int:
     print(f"  {registry_report}", file=out)
     for path, reason in skipped:
         print(f"  left in place ({reason}): {path}", file=out)
-    return sibling("sd_unattended").follow(ctx, state_home(ctx.home, ctx.environ), out)
+    return sibling("sd_unattended").follow(ctx, out)
 
 
 def command_report(checkout: Path, environ: dict[str, str]) -> str:

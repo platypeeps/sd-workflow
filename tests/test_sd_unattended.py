@@ -212,6 +212,26 @@ class TheStep(JobsCase):
                              [str(REPO_ROOT / "bin" / "sd"), str(REPO_ROOT / "bin" / "sd-ship")])
         self.assertEqual(self.verbs().count("bootstrap"), 4)
 
+    def test_a_moved_job_keeps_the_environment_it_was_turned_on_with(self) -> None:
+        """sd:15747: an install from another shell replaced the jobs' variables with its own, or with none."""
+        old, out = self.home / "old", io.StringIO()
+        (old / "bin").mkdir(parents=True)
+        for name in ("sd", "sd-ship"):
+            (old / "bin" / name).touch()
+        chosen = {**self.environ, "SYSTEM_TOOLS_ROOT": str(self.home / "tools"), "XDG_STATE_HOME": str(self.home / "kept")}
+        self.assertEqual(sd_unattended.turn_on(old, self.home, self.home / "kept", chosen, out), 0, out.getvalue())
+        before = [self.plist(label) for label in LABELS]
+        self.environ["SYSTEM_TOOLS_CONFIG"] = str(self.home / "of-the-installing-shell")
+        code, said = self.install("--user")
+        self.assertEqual(code, 0, said)
+        for label, was in zip(LABELS, before, strict=True):
+            now = self.plist(label)
+            self.assertNotEqual(now["ProgramArguments"], was["ProgramArguments"], "the job did not move")
+            for job in (now, was):
+                del job["EnvironmentVariables"][sd_unattended.MARK]
+            self.assertEqual((now["EnvironmentVariables"], now["StandardOutPath"]),
+                             (was["EnvironmentVariables"], was["StandardOutPath"]))
+
     def test_an_install_turns_no_job_on(self) -> None:
         code, said = self.install("--user")
         self.assertEqual((code, self.loaded(), self.files()), (0, [], []), said)

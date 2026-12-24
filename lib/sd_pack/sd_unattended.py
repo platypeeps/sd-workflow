@@ -204,15 +204,18 @@ def turn_on(checkout: pathlib.Path, home: pathlib.Path, state: pathlib.Path, env
     return 0
 
 
-def follow(ctx: Any, state: pathlib.Path, out: TextIO) -> int:
-    """After an install: jobs this step wrote for another checkout are loaded again from this one."""
+def follow(ctx: Any, out: TextIO) -> int:
+    """After an install: jobs this step wrote for another checkout are loaded again from this one.
+    They keep the variables and the log folder they were turned on with; the installing shell's may differ (sd:15747)."""
     if ctx.sandboxed or ctx.dry_run:
         return 0
     paths = [path for label, _, _ in JOBS if (path := plist_path(ctx.home, label)).exists() and step_wrote(path)]
-    programs = [pathlib.Path(plistlib.loads(path.read_bytes())["ProgramArguments"][1]) for path in paths]
-    if all(program.parent == ctx.checkout / "bin" for program in programs):
+    jobs = [plistlib.loads(path.read_bytes()) for path in paths]
+    if all(pathlib.Path(job["ProgramArguments"][1]).parent == ctx.checkout / "bin" for job in jobs):
         return 0
-    return turn_on(ctx.checkout, ctx.home, state, ctx.environ, out)
+    environ = {name: value for name, value in ctx.environ.items() if name not in KEPT}
+    environ |= {name: value for name, value in jobs[0]["EnvironmentVariables"].items() if name in KEPT}
+    return turn_on(ctx.checkout, ctx.home, pathlib.Path(jobs[0]["StandardOutPath"]).parents[2], environ, out)
 
 
 def turn_off(home: pathlib.Path, environ: Mapping[str, str], out: TextIO, *, dry_run: bool = False) -> int:
