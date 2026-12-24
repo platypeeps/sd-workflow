@@ -1109,6 +1109,17 @@ class TheWatch(TrackedCase):
         self.assertEqual(self.row(), [entry])
         self.assertEqual(self.connection.execute("SELECT count(*) FROM item").fetchone()[0], 1)
 
+    def test_a_watch_item_set_ready_takes_no_build(self) -> None:
+        """sd:15611: the dashboard set five of these ready, and one bundle spent a run and five questions on them."""
+        from sd_db import build  # noqa: PLC0415
+        from sd_db.writes import transition  # noqa: PLC0415
+
+        item = intake.watch_item(self.connection, self.REPO, self.root)
+        transition(self.connection, item, "ready", who="operator")
+        with self.assertRaisesRegex(build.BuildRefused, "only holds the digest notes of a watched repository"):
+            build.queue(self.connection, [item], who="operator")
+        self.assertEqual(self.connection.execute("SELECT count(*) FROM build").fetchone()[0], 0)
+
     def test_a_watch_from_the_serving_copy_files_on_the_working_folders_checkout(self) -> None:
         """sd:14535: the installed sd's root is the serving copy, no registered repository; the watch item goes to
         the registered checkout the operator stands in."""

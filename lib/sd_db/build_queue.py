@@ -92,7 +92,7 @@ from .needs_sweep import cap_waits
 from .runner import (
     ALONE,
     OWNING,
-    RUNNABLE_KINDS,
+    no_build_kind,
     queue_state,
     requeue,
     restoration_pending,
@@ -117,8 +117,8 @@ def _item(connection, item: int, *, lead: int | None = None, riding: Collection[
     row = connection.execute(_REPO, (item,)).fetchone()
     if row is None:
         raise BuildRefused(f"no item {item}")
-    if row["kind"] not in RUNNABLE_KINDS:  # named before the status, as a press of a chore reads it
-        raise BuildRefused(_press_refusal(connection, row))
+    if refused := no_build_kind(row):  # named before the status, as a press of a chore reads it
+        raise BuildRefused(refused)
     status = row["status"]
     if status == writes.PARKED:  # a press lifts a build's park first (`queue`); what is left holds (sd:11275)
         record = writes.park_record(row) if lift and not hand_park(connection, item) else None
@@ -147,9 +147,8 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
     """Why the press refuses the item `row` once it is ready, or None: `_item`'s checks past its status, a read
     only, so Build by item asks it of each member Retry would queue (`_retry_row`, class pass, review of sd:9788)."""
     item = row["id"]
-    if row["kind"] not in RUNNABLE_KINDS:
-        return (f"item {item} is a {row['kind']} item; a build takes only "
-                f"{', '.join(RUNNABLE_KINDS[:-1])} and {RUNNABLE_KINDS[-1]} items")
+    if refused := no_build_kind(row):
+        return refused
     # A design its ride brings into this item's bundle holds it no more: else each waited on the other
     # forever (review of sd:10096).
     here = {other for other in riding if connection.execute(
