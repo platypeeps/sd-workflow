@@ -176,11 +176,11 @@ def screened(patterns: Path, body: str) -> int:
 class UndoUpdateTests(unittest.TestCase):
     def test_the_undo_keeps_uncommitted_work(self) -> None:
         """Review of sd:15325: the README's undo was `git reset --hard`, which wiped an edit made since the update.
-        The page's own commands run here: over a clean checkout they go back, over an edit they stop. A staged edit
-        stops them too: `--keep` drops one that only the index holds (lane review of build/sd-4797)."""
+        The page's own commands run here: over an edit they would lose they stop, else they go back. They keep an edit
+        that only the index holds, and move no branch: `git reset --keep` lost both (reviews of build/sd-4797)."""
         section = README.read_text(encoding="utf-8").split("### Update, and undo an update\n", 1)[1].split("\n## ", 1)[0]
         undo = commands(section)[1]
-        for label, edit in (("clean", None), ("edited", "my work\n"), ("staged", None)):
+        for label, edit in (("clean", None), ("edited", "my work\n"), ("staged", None), ("work", None)):
             with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
                 root = Path(scratch)
 
@@ -198,16 +198,21 @@ class UndoUpdateTests(unittest.TestCase):
                     git("commit", "-qm", "step")
                 git("update-ref", "ORIG_HEAD", "HEAD~1")  # as the fast-forward of `--pull` leaves it
                 before, updated = git("rev-parse", "HEAD~1"), git("rev-parse", "HEAD")
+                if label == "work":  # a commit on a branch of its own, and a reset that rewrites ORIG_HEAD
+                    git("switch", "-qc", "work")
+                    git("commit", "-q", "--allow-empty", "-m", "my work")
+                    git("reset", "-q", "HEAD")
                 if edit:
                     (root / "page.md").write_text(edit, encoding="utf-8")
                 if label == "staged":
                     (root / "other.md").write_text("only the index holds this\n", encoding="utf-8")
                     git("add", "other.md")
                     (root / "other.md").write_text("same\n", encoding="utf-8")
-                stops, staged = label != "clean", git("diff", "--cached")
+                stops, staged, branches = label == "edited", git("diff", "--cached"), git("show-ref", "--heads")
                 done = subprocess.run(["bash", "-c", undo], cwd=root, env=clean_environment(HOME=scratch), check=False,
                                       capture_output=True, text=True)
                 self.assertEqual(git("diff", "--cached"), staged)
+                self.assertEqual(git("show-ref", "--heads"), branches)
                 self.assertEqual((root / "page.md").read_text(encoding="utf-8"), edit or ("new\n" if stops else "old\n"))
                 self.assertEqual(git("rev-parse", "HEAD"), updated if stops else before)
                 self.assertEqual("rendered" in done.stdout, not stops, done.stderr)

@@ -159,17 +159,15 @@ Run these in the serving checkout. Update:
 python3 bin/sd_install.py --pull
 ```
 
-Undo it, back to the commit the checkout stood at before that update:
+Undo it, back to the commit `main` stood at before that update:
 
 ```bash
-git diff --cached --quiet && git reset --keep ORIG_HEAD && python3 bin/sd_install.py --user
+git switch --detach 'main@{1}' && python3 bin/sd_install.py --user
 ```
 
-It stops, and changes nothing, when an edit is staged or when it would overwrite an uncommitted one: move the edit out of the checkout first.
-A commit you made on `main` since the update leaves the branch too, so keep your own work on another branch.
-
-`git reflog` lists the older commits, when you want one from before that; go there with `--keep` too.
-The next `--pull` updates again.
+It moves no branch, so no commit is lost, and it stops when it would overwrite an uncommitted edit.
+Git prints the commit it went to; `git reflog main` lists the older ones, when you want another.
+To update again, run `git switch main`, then the update.
 Undo moves the code, never the workflow database: when the update came with a database migration,
 the older code refuses the newer database and says so.
 Run `sd db backup` before `sd db migrate`, so that `sd db restore` can go back too.
