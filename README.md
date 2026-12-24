@@ -162,10 +162,10 @@ python3 bin/sd_install.py --pull
 Undo it, back to the commit the checkout stood at before that update:
 
 ```bash
-git reset --keep ORIG_HEAD && python3 bin/sd_install.py --user
+git diff --cached --quiet && git reset --keep ORIG_HEAD && python3 bin/sd_install.py --user
 ```
 
-`--keep` stops, and changes nothing, when it would overwrite an uncommitted edit: move the edit out of the checkout first.
+It stops, and changes nothing, when an edit is staged or when it would overwrite an uncommitted one: move the edit out of the checkout first.
 A commit you made on `main` since the update leaves the branch too, so keep your own work on another branch.
 
 `git reflog` lists the older commits, when you want one from before that; go there with `--keep` too.
