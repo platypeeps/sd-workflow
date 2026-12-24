@@ -127,8 +127,9 @@ def builder_busy(connection: Any, tree: pathlib.Path, item: int) -> str:
         build._held(connection, item) or "")
 
 
-def local_data(tree: pathlib.Path) -> str:
-    """'' when no process works in `tree` and it holds only committed files and build output; else why it stays.
+def local_data(tree: pathlib.Path, generated: tuple[str, ...] = ()) -> str:
+    """'' when no process works in `tree` and it holds only committed files, build output and the files the
+    repository declares `generated` (sd:15670); else why it stays.
 
     `git worktree remove` deletes ignored files without --force, so an
     ignored `.env` or run output keeps the tree. `--untracked-files=all`
@@ -140,6 +141,8 @@ def local_data(tree: pathlib.Path) -> str:
     if status is None:
         return "its status was not read"
     try:
+        sd_lib.import_sd_db()
+        from sd_db import build_run_judge  # noqa: PLC0415 - after the helper
         if str(BIN.parent / "dashboard") not in sys.path:
             sys.path.insert(0, str(BIN.parent / "dashboard"))
         collectors = importlib.import_module("sd_dashboard.health_collectors")
@@ -156,8 +159,10 @@ def local_data(tree: pathlib.Path) -> str:
     for entry in filter(None, status.split("\0")):
         if not entry.startswith("!! "):  # the first entry that is not ignored answers, before a rename's second path
             return "it has uncommitted changes"
-        if not disposable(entry[3:]):
-            return f"it holds ignored files that are not build output: {entry[3:]}"
+        name = entry[3:]
+        # A folder git lists whole, a nested repository, is never a declared file, as in `build_run.kept_files`.
+        if not disposable(name) and (name.endswith("/") or not build_run_judge._declared(name, generated)):
+            return f"it holds ignored files that are not build output: {name}"
     return ""
 
 
@@ -176,9 +181,11 @@ def reap_refusal(queue: Queue, entry: dict[str, Any], tree: pathlib.Path, main: 
         return f"it is on {branch}, not the merged branch {merged}"
     if not head or lane_git(tree, "rev-parse", "HEAD") != head:
         return f"its tip is not the merged head {head[:12]}"
-    if kept := local_data(tree):
-        return kept
+    sd_lib.import_sd_db()
+    from sd_db import repos  # noqa: PLC0415 - after the helper
     try:
+        if kept := local_data(tree, on_hub(queue, lambda connection: repos.generated_paths(connection, main), write=False)):
+            return kept
         return on_hub(queue, lambda connection: builder_busy(connection, tree, int(entry["item"])), write=False)
     except LaneError as error:
         return f"the hub was not read: {error}"
@@ -259,8 +266,11 @@ def other_lanes_idle(lanes: pathlib.Path, own: pathlib.Path | None = None) -> It
         yield None
 
 
-def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.Path) -> str:
-    """Bring the main checkout to its merged base, never waiting on another lane."""
+def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.Path, log: pathlib.Path) -> str:
+    """Bring the main checkout to its merged base, never waiting on another lane.
+
+    What git and the checkout's post-merge hook say on stderr goes to `log`, a file of this host, and the answer
+    names it (sd:15670). The answer is stored in the hub database, and a hook can print a secret of any shape."""
     branch = lane_git(main, "branch", "--show-current")
     try:
         default = lane_base(main)
@@ -284,9 +294,24 @@ def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.
     with other_lanes_idle(lane_root(environ), own_lock) if guarded else contextlib.nullcontext() as busy:
         if busy:
             return f"fast-forward skipped: the {busy} lane is running from this checkout; the next landing retries"
-        moved = lane_git(main, "merge", "-q", "--ff-only", f"origin/{branch}")
-    return (f"fast-forwarded {main} to {lane_git(main, 'rev-parse', '--short', 'HEAD')}" if moved is not None
-            else f"fast-forward skipped: git merge --ff-only origin/{branch} failed")
+        try:
+            done = subprocess.run(["git", "merge", "-q", "--ff-only", f"origin/{branch}"], cwd=main, check=False,
+                                  capture_output=True, timeout=sd_lib.GIT_TIMEOUT_SECONDS,
+                                  env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
+            moved, said = done.returncode == 0, done.stderr
+        except (OSError, subprocess.SubprocessError) as error:
+            moved, said = False, getattr(error, "stderr", None) or b""
+    words = ""
+    if said:
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+                file.write(said)
+            words = f"; git's messages: {log}"
+        except OSError as error:  # the merge stands, and so does its cleanup
+            words = f"; git's messages were not kept: {type(error).__name__}"
+    return (f"fast-forwarded {main} to {lane_git(main, 'rev-parse', '--short', 'HEAD')}" if moved
+            else f"fast-forward skipped: git merge --ff-only origin/{branch} failed") + words
 
 
 def land(entry: dict[str, Any], outcome: dict[str, Any], environ: dict[str, str], note: Note,
@@ -370,7 +395,9 @@ def land_note(fields: dict[str, Any], body: str, entry: dict[str, Any], environ:
         fields["note"] = note(entry["item"], body, main)
     except Exception as error:  # the merge stands; the record says the note did not land
         fields["note"] = f"failed: {type(error).__name__}: {error}"[:400]
-    fields["fast_forward"] = fast_forward(main, environ, own_lock)
+    fields["fast_forward"] = fast_forward(
+        main, environ, own_lock, own_lock.parent.parent / "logs" /
+        f"fast-forward-{entry['item']}-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}.log")
     return fields
 
 

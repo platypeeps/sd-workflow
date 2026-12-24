@@ -2987,6 +2987,24 @@ class Runner(Lane):
         prepare = self.calls[0]
         self.assertEqual(prepare[prepare.index("--slot-timeout") + 1], str(sd_lane.sd_lib.GATE_SLOT_SECONDS))
 
+    def test_a_prepare_near_the_runs_end_waits_the_floor_and_does_not_fail_on_its_slot(self) -> None:
+        """sd:15701: four prepares got the 10 to 215 s left as their slot wait, ran out, and ran again later."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        waits: list[int] = []
+
+        def busy(argv: list[str], log: pathlib.Path) -> dict:
+            """A gate slot comes free after 200 s."""
+            if argv[2] == "prepare":
+                waits.append(int(argv[argv.index("--slot-timeout") + 1]))
+                if waits[-1] < 200:
+                    return self.SLOT_WAIT
+            return self.ship(argv, log)
+
+        with patch_family(sd_lane, "clock", lambda: 1000.0):
+            sd_lane.run_lane(self.repo, self.environ, busy, deadline=1010.0)
+        entry = self.entries()[0]
+        self.assertEqual((waits, entry["status"], "slot_waits" in entry), ([300], "merged", False))
+
     #: `sd-ship`'s answer when the gate's slot wait ran out at the bound the lane gave it (pack sd:7412): the review
     #: cleared and its pass is kept, so the answer says one pass was spent.
     SLOT_WAIT = {"ok": False, "phase": "prepare", "passes_spent": 1,
@@ -5907,6 +5925,35 @@ class Landing(Lane):
         self.assertEqual(self.watched(1)[1][:24], "pack sd:1 Removed: workt")  # build output alone goes
         self.assertFalse(tree.exists())
 
+    def test_ignored_files_the_repository_declares_generated_go_with_a_merged_worktree(self) -> None:
+        """sd:15670: the build supervisor honoured the `generated` declaration; the lane kept the worktree."""
+        import sd_db
+        from sd_db.repos import set_declaration
+        self.register_items(0)
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_declaration(connection, str(self.repo), "generated", {"paths": ["pages/index.html", "out/"]})
+        finally:
+            connection.close()
+        (self.repo / ".git/info/exclude").write_text("pages/\nout/\n", encoding="utf-8")
+        for name in ("pages/index.html", "out/a b.html", "pages/mine.html"):
+            (tree / name).parent.mkdir(exist_ok=True)
+            (tree / name).write_text("x\n", encoding="utf-8")
+        self.assertEqual(self.watched(1)[1:], [f"pack sd:1 kept {tree}: it holds ignored files that are not "
+                                               "build output: pages/mine.html"])
+        self.assertTrue((tree / "pages/index.html").exists(), "nothing goes while the tree stays")
+        (tree / "pages/mine.html").unlink()
+        git(self.repo, "init", "-q", str(tree / "out/nested"))  # git lists a nested repository whole: never declared
+        git(tree / "out/nested", "commit", "-q", "--allow-empty", "-m", "nested")
+        self.assertEqual(self.watched(1)[1:], [f"pack sd:1 kept {tree}: it holds ignored files that are not "
+                                               "build output: out/nested/"])
+        shutil.rmtree(tree / "out/nested")
+        self.assertEqual(self.watched(1)[1][:24], "pack sd:1 Removed: workt")
+        self.assertFalse(tree.exists())
+
     def test_ignored_data_keeps_the_worktree_whatever_status_shows_by_default(self) -> None:
         """Review of sd:6727: `status.showUntrackedFiles=no` hides ignored files from a bare status too."""
         tree, head = self.topic()
@@ -6021,6 +6068,50 @@ class Landing(Lane):
         self.drain()
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), landed)
         self.assertIn("fast-forwarded", self.entries()[0]["fast_forward"])
+
+    def said_in(self, line: str) -> str:
+        """What the file a `fast_forward` line names holds, readable by its owner alone."""
+        log = pathlib.Path(line.partition("; git's messages: ")[2])
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        return log.read_text(encoding="utf-8", errors="replace")
+
+    def test_the_fast_forward_keeps_what_the_post_merge_hook_said(self) -> None:
+        """sd:15670: the hook declined to render and said why; the lane dropped it, so nobody saw stale pages. The
+        entry is stored in the hub database, so it names the file and never holds the words, which may be a secret."""
+        tree, head = self.topic()
+        landed = self.advance_origin_main()
+        hook = self.repo / ".git/hooks/post-merge"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nprintf 'not rendered: \\377 curl -u operator:s3cr3tvalue\\n' >&2\nexit 1\n",
+                        encoding="utf-8")
+        hook.chmod(0o755)
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), landed)
+        entry = self.entries()[0]
+        self.assertNotIn("s3cr3tvalue", json.dumps(entry))
+        from sd_db import retention
+        self.assertRegex(entry["fast_forward"].rpartition("/")[2], retention.LANE_LOG)  # removed as the lane's logs are
+        self.assertTrue(entry["fast_forward"].startswith(f"fast-forwarded {self.repo} to "), entry["fast_forward"])
+        self.assertIn("not rendered: \ufffd curl -u operator:s3cr3tvalue", self.said_in(entry["fast_forward"]))
+
+    def test_a_refused_fast_forward_says_why(self) -> None:
+        tree, head = self.topic()
+        self.advance_origin_main()
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "local")
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        line = self.entries()[0]["fast_forward"]
+        self.assertTrue(line.startswith("fast-forward skipped: git merge --ff-only origin/main failed; "), line)
+        self.assertIn("fast-forward", self.said_in(line))
+
+    def test_words_that_are_not_kept_stop_no_landing(self) -> None:
+        import sd_lane_land
+        self.topic()
+        self.advance_origin_main()
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "local")
+        self.assertRegex(sd_lane_land.fast_forward(self.repo, self.environ, self.root / "none.lock", self.repo / ".git/HEAD/a.log"),
+                         "failed; git's messages were not kept: (FileExists|NotADirectory)Error$")
 
     def test_a_checkout_off_the_default_branch_is_not_moved(self) -> None:
         tree, head = self.topic()
@@ -15159,6 +15250,9 @@ class Bounds(unittest.TestCase):
                 budget = sd_lane.run_budget_seconds()
                 self.assertGreater(budget, 0, gate)
                 self.assertLess(budget + sd_lane.entry_seconds() + sd_lane.POST_MERGE_SECONDS, job_limit, gate)
+                # sd:15701: a prepare at the budget's end still waits the floor for its slot.
+                self.assertLessEqual(budget + sd_lane.slot_wait_seconds(0.0, 0.0) + sd_lane.entry_seconds()
+                                     + sd_lane.POST_MERGE_SECONDS, job_limit, gate)
 
     def test_prepare_and_merge_bounds_cover_a_gates_slot_wait(self) -> None:
         """sd:2611: the gate under them queues for up to `GATE_SLOT_SECONDS` before its check starts."""
@@ -15167,13 +15261,15 @@ class Bounds(unittest.TestCase):
 
     def test_the_slot_wait_bound_is_a_whole_second_count_inside_its_limits_at_any_magnitude(self) -> None:
         """pack sd:7412. `sd-check --slot-timeout` takes a whole number of seconds above 0; the bound never passes
-        `GATE_SLOT_SECONDS`, and an unknown time left (NaN) waits the least, since the job TERMs on its own clock."""
-        cap, tiny = sd_lane.sd_lib.GATE_SLOT_SECONDS, 5e-324
-        cases = {(0.0, 0.0): 1, (100.0, 0.0): 100, (100.9, 0.0): 100, (0.0, 100.0): 1, (tiny, 0.0): 1,
-                 (-tiny, 0.0): 1, (math.inf, 0.0): cap, (-math.inf, 0.0): 1, (math.nan, 0.0): 1, (0.0, math.nan): 1,
-                 (math.inf, math.inf): 1, (math.inf, -math.inf): cap, (1e308, -1e308): cap, (-1e308, 1e308): 1,
-                 (float(cap) + 0.5, 0.0): cap, (float(cap) - 0.5, 0.0): cap - 1, (2.0 ** 63, 0.0): cap,
-                 (1e15 + 30.0, 1e15): 30}
+        `GATE_SLOT_SECONDS`, and an unknown time left (NaN) waits the least, since the job TERMs on its own clock.
+        sd:15701: the least is a floor of five minutes, not 1 s."""
+        cap, least, tiny = sd_lane.sd_lib.GATE_SLOT_SECONDS, 300, 5e-324
+        cases = {(0.0, 0.0): least, (100.0, 0.0): least, (299.9, 0.0): least, (300.0, 0.0): 300, (301.9, 0.0): 301,
+                 (0.0, 100.0): least, (tiny, 0.0): least, (-tiny, 0.0): least, (math.inf, 0.0): cap,
+                 (-math.inf, 0.0): least, (math.nan, 0.0): least, (0.0, math.nan): least,
+                 (math.inf, math.inf): least, (math.inf, -math.inf): cap, (1e308, -1e308): cap,
+                 (-1e308, 1e308): least, (float(cap) + 0.5, 0.0): cap, (float(cap) - 0.5, 0.0): cap - 1,
+                 (2.0 ** 63, 0.0): cap, (1e15 + 330.0, 1e15): 330}
         for (deadline, now), expected in cases.items():
             with self.subTest(deadline=deadline, now=now):
                 bound = sd_lane.slot_wait_seconds(deadline, now)
@@ -15183,7 +15279,7 @@ class Bounds(unittest.TestCase):
             for sign in (1.0, -1.0):
                 for now in (0.0, 1e9):
                     bound = sd_lane.slot_wait_seconds(now + sign * 2.0 ** exponent, now)
-                    self.assertTrue(type(bound) is int and 1 <= bound <= cap, (exponent, sign, now, bound))
+                    self.assertTrue(type(bound) is int and least <= bound <= cap, (exponent, sign, now, bound))
 
     def test_the_speculative_gate_queues_as_speculative(self) -> None:
         """sd:13046: its slot ticket stands behind the running entry's prepare, which waited out its budget."""

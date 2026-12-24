@@ -64,6 +64,7 @@ Never allocate another review ID to reset spent passes or discard history.
   A rerun watches again. A watch that fails or runs out refuses once per head; after that, merge readiness judges the checks.
   Under `repo.ci = local` it starts none: the local gate runs inside the merge and is the wait.
 - `sd-ship observe --item ID --json` reads receipt and remote state without changing files, refs, or database.
+  For an item with receipts on several branches and none recorded, it reads the checked-out branch's; `-C DIR` picks the checkout.
   Its `receipt` field holds the last review, a gate failure, and the local gate report; before a PR exists it reads the receipt alone.
 - `sd-ship reconcile --item ID --json` fetches merge evidence in an owned clone.
   Observation alone does not establish ancestry.

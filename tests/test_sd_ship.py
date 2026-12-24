@@ -7111,6 +7111,30 @@ roles:
         self.assertEqual(_git(self.root, "show-ref"), refs)
         self.assertEqual(len(self.remote.calls), calls)
 
+    def test_observe_of_an_item_on_two_branches_reads_the_checked_out_branchs_receipt(self):
+        """sd:15669: with a ship receipt on two branches and none recorded on the item, observe refused
+        from every checkout and named a branch choice no flag offers."""
+        repository = self.operation().repository
+        for branch in ("topic", "earlier"):
+            receipts.save(self.connection, receipts.receipt_key(repository, branch, self.item), 0,
+                          {"item": self.item, "repository": repository, "branch": branch, "phase": f"on-{branch}"})
+        self.connection.execute("UPDATE item SET branch = NULL WHERE id = ?", (self.item,))
+        self.connection.commit()
+        before = list(self.connection.iterdump())
+        self.assertEqual(_git(self.root, "branch", "--show-current"), "topic")
+        result = self.cli("observe")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["phase"], "on-topic")
+        _git(self.root, "switch", "-q", "-c", "third")
+        result = self.cli("observe")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("no unique ship receipt: earlier, topic each hold one; run sd-ship observe with -C on a "
+                      "checkout of one of them", json.loads(result.stdout)["error"])
+        self.assertEqual(list(self.connection.iterdump()), before, "observe writes nothing")
+        _git(self.root, "switch", "-q", "--detach")
+        with self.assertRaisesRegex(ship.Refusal, "name its branch with --branch"):
+            self.operation("merge", "--expected-head", "a" * 40)  # merge still picks none of several
+
     def test_observe_reads_the_checkpoint_of_a_prepare_that_stopped_before_a_pull_request(self):
         """sd:2021. A blocked prepare stores no pull-request reference, and observe
         answered "there is no durable pull-request receipt to observe"."""
