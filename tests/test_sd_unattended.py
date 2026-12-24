@@ -28,7 +28,7 @@ from sd_db.testing.stubs import Stubs  # noqa: E402 - same
 
 from tests.clean_env import clean_environment  # noqa: E402 - same
 
-LABELS = ["com.platypeeps.sd.build-dispatch", "com.platypeeps.sd.lane-run"]
+LABELS = ["com.sd-workflow.build-dispatch", "com.sd-workflow.lane-run"]
 
 
 class JobsCase(unittest.TestCase):
@@ -177,7 +177,7 @@ class TheStep(JobsCase):
         with mock.patch.object(sd_unattended, "launchctl", refuse):
             code, said = self.install("--jobs", "on")
         self.assertEqual((code, self.loaded(), self.files()), (1, [], []), said)
-        self.assertIn("launchd did not load com.platypeeps.sd.lane-run (exit 5)", said)
+        self.assertIn("launchd did not load com.sd-workflow.lane-run (exit 5)", said)
 
     def test_a_job_that_stays_loaded_keeps_its_plist(self) -> None:
         self.install("--jobs", "on")

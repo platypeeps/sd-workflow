@@ -28,7 +28,7 @@ from xml.parsers.expat import ExpatError
 
 import sd_fleet
 
-PREFIX = "com.platypeeps.sd."
+PREFIX = "com.sd-workflow."
 #: Label, seconds between starts, and the command in the checkout's `bin/`.
 JOBS = ((f"{PREFIX}build-dispatch", 120, ("sd", "builds", "dispatch")),
         (f"{PREFIX}lane-run", 300, ("sd-ship", "lane", "run", "--hosted")))
