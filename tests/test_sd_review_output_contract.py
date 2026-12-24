@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import subprocess
 from unittest import mock
@@ -83,6 +84,35 @@ class URLContractTests(ReviewFixture):
                 self.assertIn(key, footer)
         expected = hashlib.sha256(json.dumps(prior, sort_keys=True).encode()).hexdigest()
         self.assertEqual(result["resume_report_digest"], expected)
+
+    def test_a_listed_check_the_answer_names_no_verdict_for_reads_not_looked(self):
+        """sd:15487: a clean answer said nothing of the checks it skipped, so a check no reader made read as clear.
+        Each one is a row: found, clear or n/a with its evidence, else `not looked`; a bad row fails no review."""
+        root, args, _ = self.prepare()
+        args.resume_report = None
+        rows = [{"id": "C1", "verdict": "clear", "evidence": "src.py:1 parses\nno JSON"},
+                {"id": "C2", "verdict": "n/a", "evidence": "no error path"},
+                {"id": "C3", "verdict": "found", "evidence": "src.py:2"}, {"id": "C3", "verdict": "clear", "evidence": "x"},
+                {"id": "C4", "verdict": "clear", "evidence": " "}, {"id": "C5", "verdict": "maybe", "evidence": "x"},
+                {"id": ["C6"], "verdict": "clear", "evidence": "x"}, {"id": "C9", "verdict": "clear", "evidence": "x"}, 7]
+        looked = [("clear", "src.py:1 parses no JSON"), ("n/a", "no error path"), ("found", "src.py:2")]
+        for given, want in (({"checks": rows}, looked), ({}, []), ({"checks": None}, []), ({"checks": {"C1": "clear"}}, [])):
+            with self.subTest(given=given):
+                client = FakeClient(default=chat_answer(json.dumps({"findings": [], **given})))
+                result = self.run_review(root, args, client)
+                self.assertEqual(result["status"], "clean")
+                [outcome, *_] = result["outcomes"]
+                self.assertEqual([(row["verdict"], row["evidence"]) for row in outcome["checks"]],
+                                 [*want, *[("not looked", "")] * (6 - len(want))])
+                self.assertIn(f"C1 {outcome['checks'][0]['check']}", client.sent[0]["prompt"])
+                shown = io.StringIO()
+                sd_review.render(result, shown)
+                self.assertRegex(shown.getvalue(), r"not looked +a test that restates")
+
+    def test_a_planning_review_lists_no_checks(self):
+        done = sd_review.Outcome("first", sd_review.CLEAN, (), "", (), ())
+        result = {"severity_floor": "high", "requested_reviews": 1}
+        self.assertNotIn("checks", sd_review.finish_review(result, [done], ["first"])["outcomes"][0])
 
     def test_selection_timing_and_checks_still_control_dispatch(self):
         root, args, _ = self.prepare()

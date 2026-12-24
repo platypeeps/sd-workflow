@@ -16,7 +16,6 @@ from .build_asked import _asked, asked, bundle_asked, cap_question, own_asked
 from .build_base import (
     _REPO,
     AGAIN,
-    BRIEFED,
     BUDGET_MINUTES,
     DESIGN_KIND,
     DRAFT_PULL,
@@ -60,7 +59,6 @@ from .build_base import (
     _riding,
     _route,
     _send_back_candidates,
-    _standing_rulings,
     _undesigned,
     aboard,
     asked_since,
@@ -294,25 +292,6 @@ def queue_row(connection, item: int, *, who: str, riding: Collection[int] = ()) 
     add_note(connection, item, "comment", f"Build {ident} queued by {who}",
              harness_session=sessions.harness())  # `lane watch --mine` follows it (sd:11249)
     return ident
-
-
-def note_brief(connection, item: int, ident: str) -> None:
-    """Record the standing rulings a brief sent now carries for the design item `item` (`briefed`)."""
-    carried = " ".join(f"#{ruling['id']}" for ruling in _standing_rulings(connection, item)) or "none"
-    add_note(connection, item, "comment", f"{BRIEFED} {carried} (build run {ident})")
-
-
-def design_rulings(connection, item: int) -> list[str]:
-    """The standing ruling of each question on the design item `item`, oldest question first: the newest ruling
-    that no reversal or withdrawal took back (`needs_sweep.standing_ruling`), never one before it."""
-    return [ruling["body"] for ruling in _standing_rulings(connection, item)]
-
-
-def waits_on_operator(connection, item: int, since: str) -> bool:
-    """Whether `item` waits on the operator at delivery: a question since `since` (`open_question`), or a design
-    whose ruling was taken back, whenever its question was asked, or replaced since its brief (`design_waits`)."""
-    return (open_question(connection, [item], since) is not None
-            or design_waits(connection, item, delivered=True) is not None)
 
 
 def _design_first(item: int) -> str:
@@ -755,6 +734,8 @@ def drop_plan(connection, item: int, *, also: tuple[int, ...] = (), asked: int |
     for one in dropped:
         if held_elsewhere(connection, one, last["branch"]):
             raise BuildRefused(f"Drop refused: a lane entry on another branch holds sd:{one}'s work; let it end first")
+        if away := _worked_elsewhere(connection, one, last["branch"]):
+            raise BuildRefused(f"Drop refused: sd:{one} is in progress on {away}; move it to ready first")
         if holder := _held(connection, one):
             raise BuildRefused(f"Drop refused: {holder}")
     members = _members(connection, lead, current["status"])
@@ -783,14 +764,16 @@ def drop_plan(connection, item: int, *, also: tuple[int, ...] = (), asked: int |
     # Each status under its park (sd:11275): a member parked from planning read `parked`, was kept, and the
     # queue refused the drop on its park (class pass of pack sd:12143).
     items = _under_parks(connection, reads.items_by_ids(connection, [member["item"] for member in members]))
-    # Nor is one a lane entry elsewhere holds kept, in any bundle: its commits ship with that entry.
+    # Nor is one a lane entry elsewhere holds kept, in any bundle: its commits ship with that entry. Nor one in
+    # progress on another branch: kept, it would go to ready under the new lead (sd:15480).
     # Nor a member whose question since the run's claim waits: the new lead's claim, reading questions from its own
     # start, delivered it unanswered. Set aside and parked, as Retry (`drop_writes`, sd:13170); taken by id below.
     since, ids = asked_since(connection, lead, last["run"]), [member["item"] for member in members]
     waits = own_asked(connection, ids, since, asked) if asked is not None else set(_asked(connection, members, since))
     kept = [member for member in members if member["id"] not in gone and member["item"] not in waits
             and (member["item"] not in items or items[member["item"]]["status"] not in UNBUILT)
-            and not held_elsewhere(connection, member["item"], last["branch"])]
+            and not held_elsewhere(connection, member["item"], last["branch"])
+            and not _worked_elsewhere(connection, member["item"], last["branch"])]
     # As Retry: a done lead kept as the parent would not lead the claim, which would start a member's own branch
     # and skip the cherry-picked one (round 2). Dropping the lead itself is the way out.
     if lead not in gone and _done(items, current["item"]):
@@ -983,12 +966,14 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
             if row["id"] not in dropped and (not _ours(connection, row["id"], plan["lead"])
                                               or held_elsewhere(connection, row["id"], plan["branch"])):
                 continue
+            # Work in progress on another branch stays as it is, its park too (sd:15480); its build row still leaves.
+            away = _worked_elsewhere(connection, row["id"], plan["branch"])
             # A run's park is lifted to read the status it left, and set again from ready (sd:11275).
-            lifted = unpark(connection, row["id"])
+            lifted = not away and unpark(connection, row["id"])
             # Under a park by hand, which stays, the move lands under it, as `_leave` moves one.
             status = writes.status_under_park(connection.execute(
                 "SELECT status, fields FROM item WHERE id = ?", (row["id"],)).fetchone())
-            by_hand = status == "blocked" and row["branch"] != plan["branch"] and row["id"] not in lifts
+            by_hand = away or (status == "blocked" and row["branch"] != plan["branch"] and row["id"] not in lifts)
             if status in ("in_progress", "blocked") and not by_hand:
                 transition(connection, row["id"], "ready", who=who, reason=how)
             if row["id"] in questions and not by_hand:
@@ -1022,6 +1007,14 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
             connection.execute("UPDATE build SET run_count = 1 WHERE id = ?", (alone[0]["id"],))
             queued += [{"id": row["id"], "item": row["item"], "status": row["status"]} for row in alone]
         return queued
+
+
+def _worked_elsewhere(connection, item: int, branch: str) -> str | None:
+    """The branch other than `branch` that `item` is in progress on, under a park too, or None (sd:15480)."""
+    row = connection.execute("SELECT status, fields, branch FROM item WHERE id = ?", (item,)).fetchone()
+    if row is None or row["branch"] == branch or writes.status_under_park(row) != "in_progress":
+        return None
+    return row["branch"] or None
 
 
 def _ours(connection, item: int, lead: int) -> bool:

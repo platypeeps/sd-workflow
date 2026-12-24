@@ -55,6 +55,11 @@ A code review prompt also names up to 8 blocker classes this repository's ship r
 They come from the 14 days before the reviewed base, grouped by family and path, with the newest summary.
 An unreadable database prints one stderr line, and the review runs without them.
 
+It also names a fixed list of checks.
+Each completed outcome's `checks` has one row per check: `found`, `clear` or `n/a`, with the reader's evidence.
+A check the reader gave no verdict or no evidence for reads `not looked`, never `clear`; it blocks nothing.
+A planning review has no such list.
+
 
 ## The skill-suppression key is measured, not assumed
 
