@@ -379,7 +379,8 @@ def _line(raw: object) -> str | None:
 
 def _carried(row: dict) -> bool:
     """Whether adjudicate's template filled this row in: the ruling a repeat of a rebutted or parked finding
-    carries (pack sd:12740, sd:15526). An open row's disposition is the choice list and its reason empty, so neither reads as one."""
+    carries (pack sd:12740, sd:15526). An open row's disposition is the choice list and its reason empty, so
+    neither reads as one."""
     reason = row.get("reason")
     return row.get("response_disposition") in ("rebutted", "parked") and isinstance(reason, str) and bool(reason.strip())
 
