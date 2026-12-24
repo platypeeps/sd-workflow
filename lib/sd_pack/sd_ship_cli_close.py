@@ -70,7 +70,9 @@ class CloseSteps(ShipState):
         """
         try:
             metadata = self.api.owned()
-        except Refusal:
+        except Refusal as refused:
+            if refused.workflow["state"] == "retryable_failure":
+                raise  # GitHub's fault said nothing about the mode, so it lowers none (sd:15344)
             answer = self.api.answer
             if sd_lib.coownership_only(answer) and self.api.metadata is not None and self.row_merges():
                 self.row_authority = self.row_authority_record(answer)

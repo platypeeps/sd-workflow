@@ -30,7 +30,7 @@ from sd_ship_cli_base import (
     stale_criteria,
 )
 from sd_ship_history import digest
-from sd_ship_remote import Refusal, git, slug
+from sd_ship_remote import Refusal, field, git, slug
 
 
 class RenewalSteps(ShipState):
@@ -654,12 +654,29 @@ class RenewalSteps(ShipState):
 
     def open_pull_number(self) -> int | None:
         """The one open pull request from this branch of the head repository, or None."""
-        fork = self.head_repo()[1]
-        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(fork, self.branch)}")
-        numbers = [pull.get("number") for pull in pulls
-                   if pull.get("state") == "open" and pull.get("head", {}).get("ref") == self.branch
-                   and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork]
+        numbers = [pull.get("number") for pull in self.branch_pulls("open")]
         return numbers[0] if len(numbers) == 1 and type(numbers[0]) is int else None
+
+    def branch_pulls(self, state: str, onto: str | None = None) -> list[dict]:
+        """The pull requests in `state` from this branch of the head repository, onto `onto` when given.
+
+        A row that lacks its head or base is no proof that none is there, so it refuses (sd:15344).
+        """
+        fork, found = self.head_repo()[1], []
+        for pull in self.api.pages(f"{self.api.prefix}/pulls?state={state}&head={quote_branch(fork, self.branch)}"
+                                   + (f"&base={onto}" if onto else "")):
+            ref, base = field(pull, "head", "ref"), field(pull, "base", "ref")
+            holder = field(pull, "head", "repo", "full_name")
+            if ref and ref != self.branch:
+                continue
+            if not (ref and base and holder and field(pull, "head", "sha")):
+                raise Refusal(f"GitHub's list of {state} pull requests from {self.branch} leaves out the head or base "
+                              f"of #{pull.get('number')}, so whether it is this branch's is unknown",
+                              boundary="runtime", state="retryable_failure",
+                              next_action="Run prepare again; if it repeats, read that pull request on GitHub.")
+            if holder.lower() == fork and onto in (None, base):
+                found.append(pull)
+        return found
 
     def publication_claim(self) -> tuple[str, bool, dict | None]:
         if self.args.no_item:

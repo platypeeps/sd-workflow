@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
@@ -13,9 +14,13 @@ import sd_lib
 import sd_protection
 import sd_workflow_files
 from sd_repo_policy import COPILOT_LOGINS
-from sd_ship_workflow import TRANSIENT_GITHUB, blocked
+from sd_ship_workflow import PASSING_FAULT, TRANSIENT_GITHUB, blocked
 
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
+
+#: The pauses before each repeat of a GitHub call that failed on GitHub's side (sd:15344): one 503 failed a lane
+#: entry outright. A real outage shows a minute later; the lane's `MERGE_RETRY_PAUSES` wait out a longer one.
+GITHUB_RETRY_PAUSES = (5, 15, 40)
 
 #: One page of a pull request's review threads, each with its first comment (sd:3098).
 REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -102,6 +107,35 @@ def unobserved_fields(status: int, text: str) -> dict:
     `prerequisite_failed` on any other status, retryable on a 5xx GitHub failed (sd:12215)."""
     return {"code": "protection_required" if status == 404 else "prerequisite_failed",
             **(transient_fields(text) if status >= 500 else {})}
+
+
+def repeated(call: Callable[[], Any], failed: Callable[[Any], bool] = lambda answer: False,
+             landed: Callable[[], Any] = lambda: None) -> Any:
+    """`call()`, sent again after each of `GITHUB_RETRY_PAUSES` while GitHub or the connection fails it (sd:15344).
+
+    `failed` names an answer that is a fault too. `landed` reads, before each repeat of a write, what the
+    lost try left; anything but None is the answer, and the write is not sent again.
+    """
+    for pause in GITHUB_RETRY_PAUSES:
+        try:
+            answer = call()
+            if not failed(answer):
+                return answer
+        except Refusal as fault:
+            if fault.workflow["blocker"]["code"] != "command_failed" or not PASSING_FAULT.match(str(fault)):
+                raise
+        time.sleep(pause)
+        found = landed()
+        if found is not None:
+            return found
+    return call()
+
+
+def field(answer: Any, *keys: str) -> str | None:
+    """The text at `keys` of a GitHub answer, or None for any shape that holds no text there (sd:15344)."""
+    for key in keys:
+        answer = answer.get(key) if isinstance(answer, dict) else None
+    return answer if isinstance(answer, str) else None
 
 
 def unread_threads(number: int, reason: str) -> Refusal:
@@ -272,16 +306,34 @@ class GitHub:
             self.viewer = login
         return self.viewer
 
-    def api(self, path: str, *, method: str = "GET", body: dict | None = None) -> Any:
+    def api(self, path: str, *, method: str = "GET", body: dict | None = None,
+            landed: Callable[[], Any] | None = None) -> Any:
+        """The call's JSON. One GitHub failed is `repeated` when a second try changes nothing: a read, a GraphQL
+        query, or a commit status, whose newest answers. Any other write, a merge first, is sent once, unless
+        the caller can read what a lost try left (`landed`) (sd:15344)."""
         argv = ["gh", "api", path, "--method", method]
         if body is not None:
             argv += ["--input", "-"]
-        try:
-            return json.loads(run(self.root, argv, input=json.dumps(body) if body is not None else None))
-        except ValueError:
-            raise Refusal(f"GitHub returned unreadable JSON for {path}") from None
+
+        def send_once() -> Any:
+            try:
+                return json.loads(run(self.root, argv, input=json.dumps(body) if body is not None else None))
+            except ValueError:
+                raise Refusal(f"GitHub returned unreadable JSON for {path}") from None
+        if landed is not None:
+            return repeated(send_once, landed=landed)
+        harmless = method == "GET" or (method == "POST" and (
+            path.startswith(f"{self.prefix}/statuses/")
+            or (path == "graphql" and str((body or {}).get("query")).startswith("query("))))
+        return repeated(send_once) if harmless else send_once()
 
     def api_status(self, path: str, *, method: str = "GET", body: dict | None = None) -> tuple[int, Any]:
+        """`status_once`; a read GitHub failed is `repeated`, and a write is sent once (sd:15344)."""
+        if method != "GET":
+            return self.status_once(path, method, body)
+        return repeated(lambda: self.status_once(path, method, body), lambda answer: answer[0] >= 500)
+
+    def status_once(self, path: str, method: str, body: dict | None) -> tuple[int, Any]:
         """`(HTTP status, body)` for a call whose non-2xx answer is still an answer.
 
         A train's merge PUT reads it too: a 4xx there is GitHub's word that
@@ -315,6 +367,8 @@ class GitHub:
         try:
             return int(match[1]), json.loads(answer)
         except ValueError:
+            if match[1].startswith("5"):  # a 503's body can be a page, not JSON
+                return int(match[1]), None
             raise Refusal(f"GitHub returned unreadable JSON for {path}") from None
 
     def pages(self, path: str, field: str | None = None) -> list:
@@ -363,7 +417,10 @@ class GitHub:
                                      and (rights.get("admin") is True
                                           or (rights.get("push") is True and sd_lib.push_only(answer)))) else None
         if not answer.full or self.metadata is None:
-            raise Refusal(answer.reason or "GitHub ownership did not match origin", code="ownership_refused",
+            # A question GitHub failed to answer is the lane's to retry in place, not a block (sd:15344).
+            fault = {} if answer.answered else transient_fields(answer.reason)
+            raise Refusal(answer.reason or "GitHub ownership did not match origin",
+                          **{"code": "ownership_refused", **fault},
                           next_action="Resolve repository ownership or use the existing authorized manual workflow.")
         return metadata
 
