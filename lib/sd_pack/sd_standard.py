@@ -617,10 +617,13 @@ def explained_reviewers(root: pathlib.Path, database: pathlib.Path) -> dict[str,
 def reviewers_line(found: dict[str, Any]) -> str:
     if "unknown" in found:
         return f"unknown ({found['unknown']})"
-    readers = ", ".join(f"{row['provider']} ({row['vendor']})" for row in found["chain"] if row["eligible"]) or "none"
-    passed = found["refusal"] or "; ".join(row["reason"] for row in found["chain"] if not row["eligible"])
-    return (readers + (f"; passed over: {passed}" if passed else "")
-            + f"; consent: {found['consent'].get('source')} ({found['consent'].get('path')})")
+    try:
+        readers = ", ".join(f"{row['provider']} ({row['vendor']})" for row in found["chain"] if row["eligible"]) or "none"
+        passed = found["refusal"] or "; ".join(row["reason"] for row in found["chain"] if not row["eligible"])
+        return (readers + (f"; passed over: {passed}" if passed else "")
+                + f"; consent: {found['consent'].get('source')} ({found['consent'].get('path')})")
+    except (KeyError, TypeError, AttributeError) as error:  # information only: another shape never fails the plan
+        return f"unknown ({type(error).__name__}: {error})"
 
 
 def live_sources(root: pathlib.Path, connection: Any, database: pathlib.Path) -> Sources:

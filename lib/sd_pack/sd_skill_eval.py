@@ -77,7 +77,8 @@ def load_eval(path: pathlib.Path, skill: str) -> dict[str, Any]:
     rows = found.get("prompts") if isinstance(found, dict) else None
     if not isinstance(rows, list) or not isinstance(found.get("model"), str) or not found["model"].strip():
         raise EvalError(f"{path} needs `model`, a name, and `prompts`, a list")
-    named = re.compile(r"[-_\s]*".join(map(re.escape, skill.split("-"))), re.IGNORECASE)
+    # A letter or digit on either side makes it another word; a markdown `_` does not.
+    named = re.compile(r"(?<![^\W_])" + r"[-_\s]*".join(map(re.escape, skill.split("-"))) + r"(?![^\W_])", re.IGNORECASE)
     prompts = [eval_prompt(number, row, named, skill) for number, row in enumerate(rows, 1)]
     distinct = len({folded_prompt(row["prompt"]) for row in prompts})
     if distinct < MIN_PROMPTS or distinct != len(prompts):
@@ -155,7 +156,7 @@ def eval_skill(path: pathlib.Path, skill: str, root: pathlib.Path, max_runs: int
         raise EvalError(f"{kept} holds something other than recorded answers; move it away to ask again")
     asked = [(row["prompt"], arm, eval_key(found["model"], row["prompt"], arm))
              for row in found["prompts"] for arm in (text, "")]
-    missing = [each for each in asked if each[2] not in answers]
+    missing = [each for each in asked if not answers.get(each[2], {"answer": ""})["answer"].strip()]
     if len(missing) > max_runs:
         raise EvalError(f"{len(missing)} of {len(asked)} answers are not recorded, and each is one paid model run; "
                         f"--max-runs {len(missing)} asks for them")

@@ -68,6 +68,17 @@ class SkillEval(unittest.TestCase):
                     self.evaluate()
         self.assertEqual(self.asked, [])
 
+    def test_a_prompt_that_holds_the_name_inside_a_word_is_taken(self) -> None:
+        def prompts(last: str) -> None:
+            self.write([{"prompt": text, "must": ["good"]} for text in ("a", "b", "c", "d", last)])
+        prompts("list the USD shipments")
+        self.assertEqual(len(sd_skill_eval.load_eval(self.path, "sd-ship")["prompts"]), 5)
+        for named in ("run sd ship now", "_sd-ship_"):
+            with self.subTest(named=named):
+                prompts(named)
+                with self.assertRaisesRegex(EvalError, "prompt 5 names sd-ship"):
+                    sd_skill_eval.load_eval(self.path, "sd-ship")
+
     def test_fewer_than_five_distinct_prompts_is_refused(self) -> None:
         same = [{"prompt": text, "must": ["good"]} for text in ("a", "b", "c", "d", " A ")]
         for prompts in (same[:4], same, [*same, {"prompt": "e", "must": ["good"]}]):
@@ -99,6 +110,15 @@ class SkillEval(unittest.TestCase):
         (self.root / "skills" / "sd-example" / "references" / "more.md").write_text("changed\n", encoding="utf-8")
         self.assertRaisesRegex(EvalError, "5 of 10 answers", self.evaluate, 0)
         self.assertEqual(len(self.asked), 10)
+
+    def test_a_blank_recorded_answer_is_asked_for_again(self) -> None:
+        self.evaluate()
+        kept = self.path.with_suffix(".answers.json")
+        answers = json.loads(kept.read_text(encoding="utf-8"))
+        next(iter(answers.values()))["answer"] = " \n"
+        kept.write_text(json.dumps(answers), encoding="utf-8")
+        self.assertRaisesRegex(EvalError, "1 of 10 answers are not recorded", self.evaluate, 0)
+        self.assertEqual(self.evaluate(max_runs=1)["runs"], 1)
 
     def test_a_run_that_fails_halfway_keeps_the_answers_before_it(self) -> None:
         answer, calls = self.runner(), []

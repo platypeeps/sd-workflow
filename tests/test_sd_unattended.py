@@ -137,6 +137,7 @@ class TheStep(JobsCase):
         others = {
             "example.cron.build-dispatch": ["/bin/bash", "wrapper.sh", "run"],
             "example.dispatcher": ["/bin/bash", "-c", '"$HOME/pack/bin/sd" builds dispatch'],
+            "example.elsewhere": ["/opt/pack/bin/sd", "-C", "/opt/my pack", "builds", "dispatch"],
             "example.merges": ["/opt/pack/bin/sd-ship", "-C", "/opt/pack", "lane", "run"],
         }
         for label, argv in others.items():
