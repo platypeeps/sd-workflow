@@ -120,6 +120,14 @@ class SkillEval(unittest.TestCase):
         self.assertEqual(theirs.read_text(encoding="utf-8"), "not the eval's\n")
         self.assertEqual(sorted(self.path.parent.iterdir()), sorted([*before, self.path.with_suffix(".answers.json")]))
 
+    def test_recording_an_answer_writes_through_no_link(self) -> None:
+        kept, theirs = self.path.with_suffix(".answers.json"), self.path.with_name("theirs.json")
+        theirs.write_text("{}\n", encoding="utf-8")
+        kept.symlink_to(theirs)
+        self.assertEqual(self.evaluate()["runs"], 10)
+        self.assertEqual((theirs.read_text(encoding="utf-8"), kept.is_symlink()), ("{}\n", False))
+        self.assertEqual(self.evaluate(max_runs=0)["runs"], 0)
+
     def test_a_record_of_another_shape_is_neither_read_nor_replaced(self) -> None:
         kept = self.path.with_suffix(".answers.json")
         for text in ("[]", '{"k": 3}', '{"k": {"answer": 1, "tokens": {}}}', '{"k": {"answer": "a", "tokens": {"n": "1"}}}', "{"):

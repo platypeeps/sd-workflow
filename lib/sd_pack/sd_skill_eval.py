@@ -162,7 +162,7 @@ def eval_skill(path: pathlib.Path, skill: str, root: pathlib.Path, max_runs: int
     for prompt, arm, name in missing:
         answers[name] = runner(found["model"], prompt, arm)
         # Kept after each run: one that stops halfway pays for none twice.
-        sd_fleet.replace_whole(kept, json.dumps(answers, indent=1, sort_keys=True) + "\n")
+        sd_fleet.replace_whole(kept, json.dumps(answers, indent=1, sort_keys=True) + "\n", through=False)
     used = [answers[name] for _, _, name in asked]
     pairs = [(used[at]["answer"], used[at + 1]["answer"]) for at in range(0, len(used), 2)]
     return {"skill": skill, "model": found["model"], "runs": len(missing), **score_pairs(found["prompts"], pairs),
