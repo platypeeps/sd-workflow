@@ -96,7 +96,7 @@ A worktree is stale and safe to remove only when every condition holds:
 
 - Its HEAD is the merged PR's branch or a detached commit that the PR head contains.
 - `git status --porcelain` is empty: no tracked change and no untracked file.
-- Its ignored files are only build output or caches, such as `target/`, `node_modules/`, `.venv/` or `__pycache__/`,
+- Its ignored files are only files the `generated` declaration names, build output or caches, such as `target/`, `node_modules/`, `.venv/` or `__pycache__/`,
   or copies the main checkout holds byte for byte.
 - No process runs in it or holds a file in it, and `git worktree list` shows no lock.
 - It is not a primary checkout, not in the folder that holds the primary checkouts, and no service, LaunchAgent or installed link points into it.

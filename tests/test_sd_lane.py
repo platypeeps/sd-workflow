@@ -5907,6 +5907,35 @@ class Landing(Lane):
         self.assertEqual(self.watched(1)[1][:24], "pack sd:1 Removed: workt")  # build output alone goes
         self.assertFalse(tree.exists())
 
+    def test_ignored_files_the_repository_declares_generated_go_with_a_merged_worktree(self) -> None:
+        """sd:15670: the build supervisor honoured the `generated` declaration; the lane kept the worktree."""
+        import sd_db
+        from sd_db.repos import set_declaration
+        self.register_items(0)
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_declaration(connection, str(self.repo), "generated", {"paths": ["pages/index.html", "out/"]})
+        finally:
+            connection.close()
+        (self.repo / ".git/info/exclude").write_text("pages/\nout/\n", encoding="utf-8")
+        for name in ("pages/index.html", "out/a b.html", "pages/mine.html"):
+            (tree / name).parent.mkdir(exist_ok=True)
+            (tree / name).write_text("x\n", encoding="utf-8")
+        self.assertEqual(self.watched(1)[1:], [f"pack sd:1 kept {tree}: it holds ignored files that are not "
+                                               "build output: pages/mine.html"])
+        self.assertTrue((tree / "pages/index.html").exists(), "nothing goes while the tree stays")
+        (tree / "pages/mine.html").unlink()
+        git(self.repo, "init", "-q", str(tree / "out/nested"))  # git lists a nested repository whole: never declared
+        git(tree / "out/nested", "commit", "-q", "--allow-empty", "-m", "nested")
+        self.assertEqual(self.watched(1)[1:], [f"pack sd:1 kept {tree}: it holds ignored files that are not "
+                                               "build output: out/nested/"])
+        shutil.rmtree(tree / "out/nested")
+        self.assertEqual(self.watched(1)[1][:24], "pack sd:1 Removed: workt")
+        self.assertFalse(tree.exists())
+
     def test_ignored_data_keeps_the_worktree_whatever_status_shows_by_default(self) -> None:
         """Review of sd:6727: `status.showUntrackedFiles=no` hides ignored files from a bare status too."""
         tree, head = self.topic()
@@ -6021,6 +6050,30 @@ class Landing(Lane):
         self.drain()
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), landed)
         self.assertIn("fast-forwarded", self.entries()[0]["fast_forward"])
+
+    def test_the_fast_forward_keeps_what_the_post_merge_hook_said(self) -> None:
+        """sd:15670: the hook declined to render and said why; the lane dropped it, so nobody saw stale pages."""
+        tree, head = self.topic()
+        landed = self.advance_origin_main()
+        hook = self.repo / ".git/hooks/post-merge"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nprintf 'not rendered:\\n\\033 conf \\377 changed\\n' >&2\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), landed)
+        self.assertEqual(self.entries()[0]["fast_forward"],
+                         f"fast-forwarded {self.repo} to {git(self.repo, 'rev-parse', '--short', 'HEAD')}; "
+                         "git said: not rendered: conf \ufffd changed")
+
+    def test_a_refused_fast_forward_says_why(self) -> None:
+        tree, head = self.topic()
+        self.advance_origin_main()
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "local")
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        self.assertRegex(self.entries()[0]["fast_forward"],
+                         "^fast-forward skipped: git merge --ff-only origin/main failed; git said: .*fast-forward")
 
     def test_a_checkout_off_the_default_branch_is_not_moved(self) -> None:
         tree, head = self.topic()
