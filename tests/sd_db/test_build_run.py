@@ -191,7 +191,7 @@ FAKE = textwrap.dedent('''
         if mode == "tidy":  # sd:15443: the tidy round removes its stray files and commits nothing
             git("clean", "-fdq")
             mode = "unchanged"
-        if mode == "tidy-close":  # sd:15443 review: a tidy round that commits the skipped item's work as delivered
+        if mode == "tidy-close":  # sd:15443 review: a tidy round that commits the leftover under close.txt's item
             git("add", "-A")
             closes = (plans / "close.txt").read_text().strip()
             git("-c", "commit.gpgsign=false", "commit", "-qm", f"fix: the rest\\n\\nCloses: sd:{closes}")
@@ -2103,16 +2103,38 @@ class Supervise(Case):
         self.assertIn("dirty", self.latest()["detail"])
         self.assertEqual(len(self.calls("claude")), 2)
 
-    def test_a_tidy_round_closes_no_item_the_builder_left_open(self):
-        """sd:15443 review: the tidy round committed the skipped member's unfinished edits with its trailer, so
-        enqueue would deliver it. A tidy commit closing an item no earlier commit closed blocks the run."""
+    def test_no_tidy_round_runs_while_a_member_has_no_citation(self):
+        """sd:15465: the leftover may be the skipped member's unfinished edits. A tidy commit shipped them under
+        the lead's own trailer, which no citation check can tell apart, so the run blocks as a dirty one does."""
         self.press(2)
         self.write_pr()
-        (self.plans / "close.txt").write_text(str(self.items[1]))
+        (self.plans / "close.txt").write_text(str(self.items[0]))
         self.plan(claude=["skip-dirty", "tidy-close"], sd_review=["clean"])
         ended = self.supervisor().run()
-        self.assertEqual(ended["outcome"], "blocked", ended)
-        self.assertIn(f"tidy round closed sd:{self.items[1]}", self.latest()["detail"])
+        self.assertEqual(ended.get("outcome"), "blocked", ended)
+        self.assertIn("dirty", self.latest()["detail"])
+        self.assertEqual(len(self.calls("claude")), 1)
+        self.assertTrue((Path(self.bundle["work_path"]) / "partial.txt").exists())
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
+    def test_a_bundle_whose_members_are_all_cited_gets_its_tidy_round(self):
+        """sd:15465: the guard asks for each member's citation, not for a bundle of one."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["dirty", "tidy"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("claude")), 2)
+
+    def test_a_tidy_round_closes_no_item_the_builder_did_not_close(self):
+        """sd:15443 review: a tidy commit closing an item no earlier commit closed blocks the run."""
+        self.press()
+        self.write_pr()
+        (self.plans / "close.txt").write_text("424242")
+        self.plan(claude=["dirty", "tidy-close"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("outcome"), "blocked", ended)
+        self.assertIn("tidy round closed sd:424242", self.latest()["detail"])
 
     def test_a_later_round_that_merges_main_is_not_read_as_the_tidy_round(self):
         """sd:15443 review round 2: the tidy check ran after every later builder call, so a fix round that
