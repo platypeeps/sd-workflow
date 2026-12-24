@@ -605,13 +605,13 @@ def explained_reviewers(root: pathlib.Path, database: pathlib.Path) -> dict[str,
     try:
         done = sd_lib.run_group(argv, cwd=root, env=dict(os.environ), timeout=EXPLAIN_SECONDS)
         if done.returncode:
-            raise StandardRefusal(" ".join(done.stderr.split())[-400:] or f"sd-review exited {done.returncode}")
+            raise StandardRefusal(done.stderr[-400:] or f"sd-review exited {done.returncode}")
         said = json.loads(done.stdout)
         if said["registry_refusal"]:
             raise StandardRefusal(said["registry_refusal"])
         return {"chain": said["chain"], "consent": said["authorization"], "refusal": said["consent_refusal"]}
     except Exception as error:  # noqa: BLE001 - see the docstring
-        return {"unknown": f"{type(error).__name__}: {error}"}
+        return {"unknown": " ".join(f"{type(error).__name__}: {error}".split())}
 
 
 def reviewers_line(found: dict[str, Any]) -> str:

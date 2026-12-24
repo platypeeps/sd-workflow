@@ -242,11 +242,12 @@ class Standard(unittest.TestCase):
                                  "refusal": said["consent_refusal"]})
         answers = (dict(returncode=2, stdout="", stderr="sd-review: error: no database\n"),
                    dict(returncode=0, stdout="[]", stderr=""), dict(returncode=0, stdout="", stderr=""),
-                   dict(returncode=0, stdout=json.dumps({**said, "registry_refusal": "torn"}), stderr=""))
+                   dict(returncode=0, stdout=json.dumps({**said, "registry_refusal": "torn\nat line 3"}), stderr=""))
         for answer in answers:
             with self.subTest(answer=answer["stdout"][:20]), mock.patch.object(
                     sd_standard.sd_lib, "run_group", return_value=subprocess.CompletedProcess([], **answer)):
-                self.assertEqual(list(sd_standard.explained_reviewers(self.root, self.database)), ["unknown"])
+                unknown = sd_standard.explained_reviewers(self.root, self.database)
+                self.assertEqual((list(unknown), len(unknown["unknown"].splitlines())), (["unknown"], 1))
 
     def test_apply_reaches_the_standard_and_a_second_plan_finds_nothing(self) -> None:
         code, out = self.run_verb(apply=True)
