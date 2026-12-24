@@ -27,7 +27,7 @@ from typing import Any
 
 import sd_handoff_rows
 import sd_lib
-from sd_notes import ITEM_HELP, item_id, note_id, note_kind
+from sd_notes import ITEM_HELP, claim_session, is_claim, item_id, note_id, note_kind
 
 
 class WorkRefusal(Exception):
@@ -526,7 +526,8 @@ def _print_notes(value: dict[str, Any], audited: Any) -> None:
         if note in folded:
             continue
         resolved = " · resolved" if note.get("resolved_at") else ""
-        print(f"  note #{note['id']} · {note['kind']}{resolved}: {note['body']}")
+        session = claim_session(note)
+        print(f"  note #{note['id']} · {note['kind']}{resolved}{session and f' · {session}'}: {note['body']}")
     if folded:
         print(f"  {len(folded)} field {'edit' if len(folded) == 1 else 'edits'} hidden; "
               f"sd task show {value['item']['id']} --audit shows them")
@@ -1297,8 +1298,7 @@ def _session(who: str) -> str:
     return _harness() or who
 
 
-#: A claim note's prefix, `sd task note N "claimed: triaging"`, and how long it holds (sd:11059).
-CLAIM_PREFIX = "claimed:"
+#: How long a claim note (`sd_notes.is_claim`) holds its item (sd:11059).
 CLAIM_HOURS = 24
 
 
@@ -1317,7 +1317,7 @@ def _held_claim(connection: Any, item: int, session: str) -> str | None:
                               "ORDER BY id DESC",
                               (item,)).fetchall()
     for row in rows:
-        if not str(row["body"] or "").lstrip().casefold().startswith(CLAIM_PREFIX):
+        if not is_claim(row["body"]):
             continue
         if base(row["session"]) == base(session):
             continue
@@ -1357,7 +1357,7 @@ def _note(workflow: Any, connection: Any, args: argparse.Namespace, who: str, re
     if args.answers is not None:
         return _answer(workflow, connection, args, body, who, revision)
     session = _session(who)
-    if not body.lstrip().casefold().startswith(CLAIM_PREFIX):
+    if not is_claim(body):
         return workflow.add_item_note(connection, args.item, body=body, kind=args.kind, who=who,
                                       expected_revision=revision, session=session)
     # The check and the write in one transaction: two claims cannot both pass it (sd:11059).

@@ -67,6 +67,18 @@ def note_id(text: str) -> int:
     return value
 
 
+def is_claim(body: Any) -> bool:
+    """Whether a note is a claim, `sd task note N "claimed: triaging"` (sd:11059)."""
+    return str(body or "").lstrip().casefold().startswith("claimed:")
+
+
+def claim_session(note) -> str:
+    """`session <id>` on a claim note, so a reader sees who holds the item (sd:15718); "" on any other note or with
+    no session. Its whitespace is folded: the id comes from the environment and must stay on the note's line."""
+    session = " ".join(str(note["session"] or "").split()) if is_claim(note["body"]) else ""
+    return f"session {session}" if session else ""
+
+
 def note_lines(note) -> list[str]:
     """One note as the brief draws one, plus when it was resolved.
 
@@ -77,6 +89,8 @@ def note_lines(note) -> list[str]:
     head = f"- [{note['kind']} #{note['id']} {str(note['timestamp'])[:10]}"
     if note["resolved_at"]:
         head += f", resolved {str(note['resolved_at'])[:10]}"
+    if session := claim_session(note):
+        head += f", {session}"
     first, _, rest = str(note["body"]).strip().partition("\n")
     return [f"{head}] {first}", *(f"  {line}" for line in rest.splitlines())]
 

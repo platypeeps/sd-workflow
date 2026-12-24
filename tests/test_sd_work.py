@@ -557,6 +557,26 @@ class TaskCLI(unittest.TestCase):
         self.call("note", "resolve", claim, env=first)
         self.call("task", "note", item, "claimed: released, taking it", env=second)
 
+    def test_a_claim_note_prints_the_session_that_holds_it(self):
+        """sd:15718: `sd task show` and `sd note list` name a claim's stored session; a claim with none and every
+        other note print as before, and a session's line break cannot start a line of its own."""
+        first = self.harness("session-first")
+        item = json.loads(self.call("task", "add", "--priority", "3", "Alert", "--json", env=first).stdout)["item"]["id"]
+        self.call("task", "note", item, "plain", env=first)
+        with database(home=self.home) as connection:
+            for body, session in ((" Claimed: triaging", "session-first"), ("claimed: nobody", None),
+                                  ("claimed: broken", "one\ntwo")):
+                sd_db.add_note(connection, item, "comment", body, session=session)
+            notes = {row["body"]: (row["id"], row["timestamp"][:10]) for row in sd_db.item_notes(connection, item)}
+        shown = self.call("task", "show", item).stdout.splitlines()
+        listed = self.call("note", "list", item).stdout.splitlines()
+        for body, said in (("plain", ""), (" Claimed: triaging", "session session-first"), ("claimed: nobody", ""),
+                           ("claimed: broken", "session one two")):
+            with self.subTest(body=body):
+                note, day = notes[body]
+                self.assertIn(f"  note #{note} · comment{said and f' · {said}'}: {body}", shown)
+                self.assertIn(f"- [comment #{note} {day}{said and f', {said}'}] {body.strip()}", listed)
+
     def test_a_status_move_records_the_harness_session_id(self):
         """pack sd:6046: `sd task status` recorded the user where add and note record the session."""
         item = json.loads(self.call("task", "add", "--priority", "3", "Moved by a session", "--json", env=self.harness()).stdout)
