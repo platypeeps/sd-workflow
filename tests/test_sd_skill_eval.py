@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import importlib
 import io
@@ -138,6 +139,7 @@ class SkillEval(unittest.TestCase):
             self.assertNotIn("--append-system-prompt", ran.call_args.args[0])
         for stdout, code in (("not json", 0), ("[]", 0), (json.dumps({**good, "is_error": True}), 0),
                              (json.dumps({**good, "result": " "}), 0), (json.dumps({**good, "usage": {}}), 0),
+                             (json.dumps({**good, "usage": {**usage, "output_tokens": None}}), 0),
                              (json.dumps(good), 1)):
             with self.subTest(stdout=stdout, code=code), reply(stdout, code), \
                     self.assertRaisesRegex(EvalError, "no answer"):
@@ -145,7 +147,7 @@ class SkillEval(unittest.TestCase):
 
     def test_the_verb_scores_the_shipped_eval_from_its_record(self) -> None:
         """The committed answers score with no model run, so the printed result is one a reader can repeat."""
-        parser = __import__("argparse").ArgumentParser()
+        parser = argparse.ArgumentParser()
         sd_skill.register_extra(parser.add_subparsers())
         out = io.StringIO()
         args = parser.parse_args(["review", "sd-humanizer", "--eval", str(SHIPPED)])

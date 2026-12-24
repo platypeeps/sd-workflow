@@ -134,7 +134,8 @@ def ask_model(model: str, prompt: str, text: str) -> dict[str, Any]:
         answer, usage = reply["result"], reply["usage"]
         tokens = {name: usage[name] for name in ("input_tokens", "cache_creation_input_tokens",
                                                  "cache_read_input_tokens", "output_tokens")}
-        good = not reply.get("is_error") and done.returncode == 0 and isinstance(answer, str) and answer.strip()
+        good = not reply.get("is_error") and done.returncode == 0 and isinstance(answer, str) and answer.strip() \
+            and all(type(count) is int for count in tokens.values())
     except (ValueError, KeyError, TypeError):
         good = False
     if not good:
@@ -160,7 +161,7 @@ def eval_skill(path: pathlib.Path, skill: str, root: pathlib.Path, max_runs: int
     for prompt, arm, name in missing:
         answers[name] = runner(found["model"], prompt, arm)
         fresh = kept.with_suffix(".tmp")  # kept after each run: one that stops halfway pays for none twice
-        fresh.write_text(json.dumps(answers, indent=1, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+        fresh.write_text(json.dumps(answers, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         fresh.replace(kept)
     used = [answers[name] for _, _, name in asked]
     pairs = [(used[at]["answer"], used[at + 1]["answer"]) for at in range(0, len(used), 2)]
