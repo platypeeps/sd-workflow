@@ -2,14 +2,7 @@
 
 `sd_db.brief`'s cut trailer tells a resuming session to run `sd note list
 <item>`, and the dashboard's control prints `sd note resolve <id>`. Both are
-`bin/sd` verbs, so both have to live where `bin/sd` can import them, and a
-suffixless `bin/sd-note` cannot be imported. The handlers are here once;
-`bin/sd-note` keeps its own parser, its `add`, and calls these for the other
-two, so the two spellings cannot drift.
-
-The module is `sd_notes` and not `sd_note` on purpose: the tests load
-`bin/sd-note` under the name `sd_note`, and a module of that name imported
-from inside it would be handed the half-executed caller.
+`sd note` verbs; `sd_note_cli` holds their parser and `add`.
 
 `list` prints one item's whole history, every kind, resolved or not, in
 `sd_db.item_notes`'s order. It filters nothing, which is what keeps it from
@@ -57,7 +50,7 @@ def note_kind(text: str) -> str:
 
 
 def note_id(text: str) -> int:
-    """A note id as `sd-note add` printed it."""
+    """A note id as `sd note add` printed it."""
     try:
         value = int(text)
     except ValueError:
@@ -129,7 +122,7 @@ def cmd_list(args, out=None, err=None) -> int:
 
 
 def add_verbs(verbs: Any) -> None:
-    """`resolve` and `list` on a subparser set, for `bin/sd` and `bin/sd-note` alike."""
+    """`resolve` and `list` on `sd note`'s subparser set."""
     close = verbs.add_parser("resolve", help="close a followup by its id")
     close.add_argument("note", type=note_id, help="the id the write printed")
     close.set_defaults(handler=cmd_resolve)

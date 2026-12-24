@@ -19,7 +19,7 @@ from tests.clean_env import clean_environment
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 #: The tools the ruling named, the longest helps when it was made; `sd-research-kit` is the research plugin's.
-TOOLS = ("sd-review", "sd-note", "sd", "sd-ship")
+TOOLS = (("sd-review",), ("sd", "note"), ("sd",), ("sd-ship",))
 #: Lines one help may take at 80 columns.
 LIMIT = 40
 
@@ -28,7 +28,7 @@ class TrimmedHelp(unittest.TestCase):
     def test_each_help_is_short_and_names_its_exit_codes(self) -> None:
         for tool in TOOLS:
             with self.subTest(tool=tool):
-                done = subprocess.run([sys.executable, str(BIN / tool), "--help"], capture_output=True, text=True,
+                done = subprocess.run([sys.executable, str(BIN / tool[0]), *tool[1:], "--help"], capture_output=True, text=True,
                                       env=clean_environment(COLUMNS="80"), timeout=60, check=False)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 lines = done.stdout.splitlines()

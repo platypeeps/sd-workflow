@@ -526,7 +526,7 @@ def database_verb(directory: str | None, argv: list[str]) -> int:
 
 #: The verbs that were commands of their own, ahead of the parser as `db` is
 #: (sd:13597): each module's entry parses its own arguments and prints what
-#: the old `bin/sd-<verb>` printed. The old names are shims that run these.
+#: the old `bin/sd-<verb>` printed. The old names but `note`'s are shims that run these.
 #: Each import names its module in a literal: the test selector reads no
 #: name held in a variable, and skipped the verbs' tests (lane review of build/sd-3780).
 FOLDED_VERBS = {
@@ -574,7 +574,7 @@ def folded_verb(directory: str | None, verb: str, argv: list[str], *, from_line:
     """
     if verb in FOLLOWS:
         if from_line:
-            # `sd-note -C DIR` arrives as `sd note -C DIR`: the verb's own DIR is dropped too.
+            # `sd note -C DIR`: the verb's own DIR is dropped too.
             sys.argv[1:] = [verb, *leading_directory(argv)[1]]
         sd_lib.on_mismatch = follow_and_rerun
     if directory is not None:

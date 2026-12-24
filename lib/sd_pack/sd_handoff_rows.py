@@ -14,7 +14,7 @@ which is why the row is a continuity source in name only until this module
 reads it back.
 
 **This module exists because a suffixless file cannot be imported.**
-`bin/sd-handoff-restore` and `bin/sd-note` both need the same two answers --
+`bin/sd-handoff-restore` and `sd note` both need the same two answers --
 which item a directory means, and what is still open under it -- and Python
 cannot import either from the other. Putting the pair here is one header paid
 once instead of the same reader written twice and drifting.
@@ -36,7 +36,7 @@ reader went.
 `sd_db` is imported inside the functions, not at module import, for
 `lib/sd_pack/sd_restore.py`'s reason -- the library reaches this virtualenv through the
 pack's installer, and before that has run every other verb and hook must keep
-working. Callers differ in what they may say about its absence: `bin/sd-note`
+working. Callers differ in what they may say about its absence: `sd note`
 prints the remedy, and a `SessionStart` hook must print nothing at all, so this
 module raises and lets each caller decide.
 """
@@ -46,7 +46,7 @@ from __future__ import annotations
 import pathlib
 
 #: Why the reader cannot run yet on a machine that has no library at all.
-#: Printed by `bin/sd-note`; swallowed by the hooks, which exit 0 silently
+#: Printed by `sd note`; swallowed by the hooks, which exit 0 silently
 #: rather than break a session. Not the only reason the reader cannot run:
 #: `library` below picks this sentence for one of the two faults and
 #: `sd_lib`'s own for the other, which is a provisioned copy that will not
@@ -56,7 +56,7 @@ NOT_INSTALLED = (
     "pack's bin/ from its checkout, whose lib/ holds sd_db, then run this again."
 )
 
-#: The kind `sd-note add` writes by default. `add_note` accepts six more and
+#: The kind `sd note add` writes by default. `add_note` accepts six more and
 #: `transition` owns the seventh; which kinds a resuming session is handed is
 #: `sd_db.note_brief`'s decision (`followup` and `question`), not this one's.
 FOLLOWUP = "action"
@@ -87,7 +87,7 @@ def library():
         # its second, and it swallows the only thing that would let anybody
         # fix it -- what the copy actually raised. The helper's own sentence
         # names the copy and quotes the error, so for that fault it *is* the
-        # refusal. `bin/sd-note` and `bin/sd` print whichever one arrives
+        # refusal. `bin/sd` prints whichever one arrives
         # verbatim, which is why the choice has to be made here.
         raise RowsRefusal(imported.problem if imported.provisioned else NOT_INSTALLED) from None
     return imported.module

@@ -122,6 +122,7 @@ DENIED = (
      ("lib/sd_db/schema",), "-- stopped, after `bin/sd-db backup`."),
     # Never typed in the recorded sessions and called by nothing (sd:12589); `sd task add` files an item.
     ("the `sd suggest` group (sd:12589)", r"\bsd[ -]suggest\b|\bsd_suggest\b", ALL, "run `sd suggest add`"),
+    ("the old `sd-note` name (sd:12589)", r"\bsd-note\b", ALL, "run `sd-note list 1`"),
     # Merge permission is one setting, `repo.runner_merge` (sd:13545 review).
     ("a retired merge setting", r"merge_authorization|merge_policy", PROSE,
      "- **`repo.merge_policy`** is the runner's switch"),
