@@ -106,13 +106,8 @@ def _gate_kept(observation: dict | None) -> tuple[list, str | None]:
 
 def gate_waits(observation: dict | None, notes: list[dict]) -> list:
     """Each wait on `gate_checks` a reading keeps, one with no start from the start of the lane its first gate reading
-    fell in: the last of the pull's lane `notes` (one or more) at or before it, else that reading.
-
-    An open pull whose gate read failed gives no wait still open, as `gate_checks` names none: its time reads as the
-    reviewers' until a gate read finds the wait again (sd:15641). A closed or merged pull is read with no gate."""
+    fell in: the last of the pull's lane `notes` (one or more) at or before it, else that reading."""
     waits, read = _gate_kept(observation)
-    if observation and observation.get("state") == "open" and not observation.get("merge_gate"):
-        waits = [wait for wait in waits if wait[1] is not None]
     instant = datetime.fromisoformat
     began = next((note["at"] for note in reversed(notes) if read is None or instant(note["at"]) <= instant(read)), read)
     return [[start or began, end] for start, end in waits]
