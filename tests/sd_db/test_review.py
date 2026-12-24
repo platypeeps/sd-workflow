@@ -948,6 +948,19 @@ class ApprovalFiles(ReviewCase):
             # The second: two registered checkouts are named system, so neither is the one.
             self.assertIsNone(self.filed(self.note(item))["repo"], source)
 
+    def test_a_subject_naming_a_registered_repo_files_the_task_there(self):
+        """sd:15623: an approval on a pack subject filed its task in the batch's repo, where no builder of the
+        named one met it. A name no one registered repo answers, or a subject with no colon, keeps the batch's."""
+        tools, batch_repo, *_ = [writes.upsert_repo(self.db, str(self.root / path))
+                                 for path in ("repos/tools", "repos/system", "repos/twice", "other/twice")]
+        for day, (subject, want) in enumerate((
+                ("tools: cap-retries", tools), ("tools:cap-retries", tools), ("twice: cap-retries", batch_repo), ("elsewhere: cap-retries", batch_repo), ("tools", batch_repo),
+                (": cap-retries", batch_repo)), 10):
+            with self.subTest(subject=subject):
+                item = self.file(nightly(f"2026-11-{day}", [subject], repo=batch_repo))
+                self.rule(item, 0, "Approve")
+                self.assertEqual(self.filed(self.note(item))["repo"], want)
+
     def test_a_question_with_other_options_files_nothing_on_approve(self):
         item = self.file(batch(queue="labels", questions=[
             {"subject": self.SUBJECT, "text": "Keep this label?", "options": ["Approve", "Hold"]}]))

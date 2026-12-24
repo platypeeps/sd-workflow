@@ -1066,7 +1066,7 @@ class SharedReview:
         keeps in `cited` the files the finding first ruled cited, which its `raw_finding` may drop (sd:13044,
         sd:13323); each is a blocker too, and an entry or a list of another type reads as unmatched."""
         last = sd_ship_dispositions.last_rebuttals(self)
-        rows = last[1] if last else []
+        rows = [row for row in last[1] if row["response_disposition"] == "rebutted"] if last else []  # no clean pass rests on a park (sd:15526)
         answered = [row["raw_finding"] for row in rows if isinstance(row.get("raw_finding"), dict)]
         cited = [row.get("cited", []) for row in rows]
         kept = [{"path": path if isinstance(path, str) else ""}

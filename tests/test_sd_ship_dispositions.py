@@ -1344,6 +1344,109 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(self.carried_proposal()["bindings"]["passes_digest"], ship.digest(self.raw),
                          "a repeat at the rejected head recorded a ruling")
 
+    def parked_then_repeated(self, name):
+        """The fixture's blocker parked at its head, then raised again after main writes the file `name`."""
+        self.blocked()
+        proposal = self.filled()
+        proposal["findings"][0].update(response_disposition="parked", reason="revisit when the parser changes")
+        self.accepted(proposal)
+        self.remote.commit_on("main", "main moves\n\nAuthored-with: human", files={name: "print('main')\n"})
+
+    def test_a_parked_blocker_carries_across_a_main_merge_and_stays_parked(self):
+        """sd:15526: three parked blockers of sd:15146 blocked again, same path, line and summary, after a
+        merge of main that touched no cited file: only a rejection carried. The park does too, as a park."""
+        self.parked_then_repeated("far/away.txt")
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        rows = self.carried_proposal()["findings"]  # the reader's repeat, and the prior blocker it did not clear
+        self.assertEqual({row["response_disposition"] for row in rows}, {"parked"})
+        for row in rows:
+            self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
+            self.assertIn("revisit when the parser changes", row["reason"])
+
+    def test_a_parked_blocker_blocks_again_once_its_cited_file_changes(self):
+        """sd:15526 bound: a park answers the file it was given on; main changing that file voids it."""
+        self.parked_then_repeated("src.py")
+        with self.assertRaises(ship.Refusal):
+            self.prepare("--catch-up")
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_parked_blocker_repeated_as_data_loss_blocks(self):
+        """Lane review of build/sd-4797: a park cleared a repeat whose trigger rose to data loss, as a filing once did."""
+        self.parked_then_repeated("far/away.txt")
+        provider = self.programs / "review-fixture"
+        text = provider.read_text()
+        self.assertIn('"severity": "high"', text)
+        provider.write_text(text.replace('"severity": "high"', '"severity": "high", "trigger": "loss_or_leak"'))
+        with self.assertRaisesRegex(ship.Refusal, "fixture disputed finding"):
+            self.prepare("--catch-up")
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_parked_blocker_no_reader_repeats_voids_no_rebuttal(self):
+        """sd:15526 bound: main changes a file only a park cites, and no finding repeats it; the rebuttal carries."""
+        self.findings_reviewed("fixture repeat one", {"summary": "fixture parked", "instances": ["src.py:1", "far/away.txt:1"]})
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        proposal = self.filled()
+        proposal["findings"][1]["response_disposition"] = "parked"
+        self.accepted(proposal)
+        self.findings_reviewed("fixture repeat one", verdicts=[
+            {"id": "B2", "verdict": "fixed", "evidence": "far/away.txt:1 now guards it"}])
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+
+    #: A row test that passes until main writes far/away.txt.
+    FAILS_AFTER_MAIN = [sys.executable, "-c", "import pathlib, sys; sys.exit(pathlib.Path('far/away.txt').exists())"]
+
+    def two_rulings_then_repeated(self, first, second, cites=("src.py:1",)):
+        """Two blockers on one path, line and summary, the second citing `cites`; the fixture's rebuttal on
+        each, `first` and `second` laid over it; then both raised again after main writes far/away.txt,
+        reworded, so sd-review blocks and the carry decides."""
+        same = ({"summary": "fixture disputed finding"},
+                {"summary": "fixture disputed finding", "family": "security", "instances": list(cites)})
+        self.findings_reviewed(*same)
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        proposal = self.filled()
+        self.assertEqual(len(proposal["findings"]), 2)
+        proposal["findings"][0].update(first)
+        proposal["findings"][1].update(second)
+        self.accepted(proposal)
+        self.findings_reviewed(*({**one, "summary": "Fixture  disputed finding."} for one in same))
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+
+    def differing_rulings_answer_no_repeat(self, first, second):
+        """Reviews of sd:15526: two rulings on one path, line and summary match the same repeat. Whichever
+        answered took the other's ruling and skipped its test, so where they differ neither does."""
+        self.two_rulings_then_repeated(first, second)
+        with self.assertRaises(ship.Refusal):
+            self.prepare("--catch-up")
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_park_at_the_place_of_a_rebuttal_does_not_answer_for_it(self):
+        self.differing_rulings_answer_no_repeat({"response_disposition": "parked"}, {"test": self.FAILS_AFTER_MAIN})
+
+    def test_a_rebuttal_at_the_place_of_a_park_does_not_skip_the_test_of_the_park(self):
+        self.differing_rulings_answer_no_repeat({}, {"response_disposition": "parked", "test": self.FAILS_AFTER_MAIN})
+
+    def test_a_rebuttal_at_the_place_of_a_park_does_not_replace_the_park(self):
+        self.differing_rulings_answer_no_repeat({"response_disposition": "parked"}, {})
+
+    def test_a_rebuttal_at_the_place_of_a_second_one_does_not_skip_its_test(self):
+        self.differing_rulings_answer_no_repeat({"test": [sys.executable, "-c", "pass"]}, {"test": self.FAILS_AFTER_MAIN})
+
+    def test_two_rulings_alike_at_one_place_carry_with_the_files_of_both(self):
+        """Bound of the above: one ruling given twice still carries, and each carried row keeps the file only
+        the second finding cited, which the first match alone dropped."""
+        self.two_rulings_then_repeated({}, {}, cites=("src.py:1", "far/other.txt:1"))
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        for row in self.carried_proposal()["findings"]:
+            self.assertEqual(row["response_disposition"], "rebutted")
+            self.assertIn("far/other.txt", row["cited"])
+
     def test_an_exact_repeat_at_the_rejected_head_blocks(self):
         """An older report stored '    print(1)' stripped; a fresh unindented 'print(1)' then reads as the
         same text though it is another repro, so even an exact repeat takes no rebuttal at that head."""
@@ -1384,11 +1487,13 @@ class DispositionTests(unittest.TestCase):
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
 
     def findings_reviewed(self, *summaries, verdicts=(), instances=("src.py:1",)):
-        """The fixture reviewer reports the fixture's blocker on src.py once per summary, and `verdicts`."""
+        """The fixture reviewer reports the fixture's blocker on src.py once per summary, a dict over the
+        blocker's fields, and `verdicts`."""
         one = {"path": "src.py", "line": 1, "severity": "high", "instances": list(instances),
                "family": "correctness", "evidence": "python3 src.py: Traceback"}
         found = {"type": "result", "subtype": "success",
-                 "structured_output": {"findings": [{**one, "summary": text} for text in summaries],
+                 "structured_output": {"findings": [{**one, **(text if isinstance(text, dict) else {"summary": text})}
+                                                    for text in summaries],
                                        "verdicts": list(verdicts)}}
         (self.programs / "review-fixture").write_text(
             "#!/usr/bin/env python3\nprint(" + repr(json.dumps(found)) + ")\n")

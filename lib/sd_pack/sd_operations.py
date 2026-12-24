@@ -8,7 +8,6 @@ import importlib
 import json
 import math
 import os
-import re
 import shutil
 import signal
 import sqlite3
@@ -990,22 +989,6 @@ def build_dispatcher(args: argparse.Namespace) -> int:
     return dispatch_builds(args)
 
 
-def retired_group() -> str | None:
-    """`builds`' name before migration 054, read from its RENAME line, the one place the old word is written
-    (pack sd:11274); None when the file is unreadable. An installed build-dispatch job runs it until
-    machine-setup copies the new command (system sd:11401)."""
-    try:
-        text = (BIN.parent / "lib" / "sd_db" / "schema" / "054_build.sql").read_text(encoding="utf-8")
-    except OSError:
-        return None
-    found = re.search(r"^ALTER TABLE (\w+) RENAME TO build;$", text, re.M)
-    return f"{found[1]}s" if found else None
-
-
-#: `builds`' old name, kept as an alias: drop it once every installed job runs `builds` (system sd:11401).
-RETIRED_GROUP = retired_group()
-
-
 def add_watch(verbs: Any) -> None:
     """`sd builds watch` (sd:11279)."""
     parser = verbs.add_parser("watch", help="wait until each build ends, a line per state change, then one "
@@ -1040,8 +1023,7 @@ def builds_controls(verbs: Any) -> None:
 
 def register(groups: Any) -> None:
     for name in ("jobs", "builds", "services"):
-        group = groups.add_parser(name, aliases=[RETIRED_GROUP] if name == "builds" and RETIRED_GROUP else [],
-                                  help=f"inspect {name} and request supported controls")
+        group = groups.add_parser(name, help=f"inspect {name} and request supported controls")
         verbs = group.add_subparsers(dest="verb", required=True)
         actions = {"jobs": ("list", "get", "retry", "cancel"),
                    "builds": ("list", "get", "cancel"),

@@ -506,6 +506,22 @@ class RepoSetup(unittest.TestCase):
         code, output = self.run_setup(terminal=True)
         self.assertEqual((code, self.missing(output)), (0, ["a managed repository row"]), output)
 
+    def test_no_merge_right_is_advised_for_a_row_of_another_repository(self) -> None:
+        """sd:15632: the advised command grants by path, so after an origin change it would reach the old repository's row."""
+        for ownership in ({"admin": False}, {"others": ["colleague"]}):
+            with self.subTest(ownership=ownership):
+                self.setUp()
+                self.git("remote", "add", "origin", "https://github.com/operator/before.git")
+                self.github(**ownership)
+                self.run_setup("--reviewers", "codex")
+                self.git("remote", "remove", "origin")
+                self.ready()
+                _, output = self.run_setup()
+                self.assertIn("names another repository than the row", output)
+                self.assertIn(SLUG, output.split("still missing", 1)[1])
+                self.assertNotIn("runner-merge", output)
+                self.assertIn("ask an owner for the admin role" if "admin" in ownership else "colleague push too", output)
+
     def test_a_login_that_only_pushes_is_offered_no_protection_it_cannot_write(self) -> None:
         self.ready()
         self.github(admin=False)

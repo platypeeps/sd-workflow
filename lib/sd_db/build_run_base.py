@@ -134,6 +134,9 @@ PRECEDES = {"worktree": {"worktree"}, "checking-health": {"checking-sync"}, "rev
 #: The test selector's marker for a whole-tree rule module the gate runs on every change (sd:13937).
 ALWAYS_RUN_MARKER = "# select-tests: always-run"
 
+#: A Makefile's `precheck` rule whose recipe runs each module that carries that line (sd:15612).
+PRECHECK_RUNNER = re.compile(r"^precheck[ \t]*:(?!=).*\n(?:\t.*\n)*?\t[^#\n]*run-precheck\.py", re.M)
+
 #: The child waits for one byte on its pipe, written once its group is recorded, then execs the command.
 GATE = ("import os, sys\n"
         "fd = int(sys.argv[1])\n"

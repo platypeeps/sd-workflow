@@ -13,6 +13,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from typing import Any
+from unittest import mock
 from urllib.parse import unquote
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -161,9 +163,11 @@ class Standard(unittest.TestCase):
         self.stamp = Stamp()
         self.branch = ("main", "main")
         self.owners: tuple[str, ...] = ("example",)
+        self.reviewers: Any = lambda root: {"chain": [], "consent": {}, "refusal": ""}
 
     def sources(self) -> sd_standard.Sources:
-        return sd_standard.Sources(self.github, self.connection, self.owners, self.stamp, lambda root: self.branch)
+        return sd_standard.Sources(self.github, self.connection, self.owners, self.stamp, lambda root: self.branch,
+                                   self.reviewers)
 
     def row(self) -> dict:
         return dict(self.connection.execute("SELECT * FROM repo").fetchone())
@@ -196,6 +200,54 @@ class Standard(unittest.TestCase):
         self.assertEqual(changed, {"G1", "G2", "G3", "G4", "G5", "G6", "G9", "D1", "D2", "D3", "D4", "D5"})
         self.assertFalse(out["managed"])
         self.assertFalse(out["used_before"])
+
+    def printed(self, **reviewers: Any) -> str:
+        self.reviewers = lambda root: reviewers
+        stream = io.StringIO()
+        sd_standard.standard(argparse.Namespace(apply=False, digest=None, json=False, database=self.database),
+                             sources=self.sources(), stream=stream, root=self.root)
+        return stream.getvalue()
+
+    def test_the_dry_run_names_the_reviewers_and_what_allows_them(self) -> None:
+        """sd:15627: a repository turned managed with no word of who then reads its private diff."""
+        consent = {"source": "machine-configured", "path": "/config.json", "policy": "configured"}
+        chain = [{"provider": "one", "vendor": "acme", "eligible": True, "reason": ""},
+                 {"provider": "two", "vendor": "other", "eligible": False, "reason": "two is capped"}]
+        out = self.printed(chain=chain, consent=consent, refusal="")
+        self.assertIn("reviewers of its diff: one (acme); passed over: two is capped; "
+                      "consent: machine-configured (/config.json)\n", out)
+        self.assertIn("reviewers of its diff: none; passed over: no standing authorization; consent: none (/config.json)\n",
+                      self.printed(chain=[], consent={**consent, "source": "none"}, refusal="no standing authorization"))
+        self.assertIn("reviewers of its diff: unknown (no answer)\n", self.printed(unknown="no answer"))
+        digests = {line for text in (out, self.printed(unknown="no answer")) for line in text.splitlines()
+                   if line.startswith("digest ")}
+        self.assertEqual(digests, {f"digest {self.plan().plan_digest}"})
+        self.assertEqual(self.github.writes, [])
+        self.assertEqual(self.run_verb()[1]["reviewers"], {"unknown": "no answer"})
+
+    def test_an_apply_asks_for_no_reviewers(self) -> None:
+        self.reviewers = lambda root: self.fail("information of the dry run alone")
+        self.assertEqual(self.run_verb(apply=True)[0], 0)
+
+    def test_the_reviewers_are_the_ones_sd_review_explains(self) -> None:
+        git = ["git", "-C", str(self.root), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "first"], check=True, env=clean_environment())
+        found = sd_standard.explained_reviewers(self.root, self.database)
+        said = json.loads(subprocess.run(
+            [sys.executable, str(REPO_ROOT / "bin/sd-review"), "--explain", "--json", "--database", str(self.database)],
+            cwd=self.root, capture_output=True, text=True, check=True,
+            env=clean_environment(HOME=os.environ["HOME"], XDG_CONFIG_HOME=os.environ["XDG_CONFIG_HOME"])).stdout)
+        self.assertTrue(found["chain"])
+        self.assertEqual(found, {"chain": said["chain"], "consent": said["authorization"],
+                                 "refusal": said["consent_refusal"]})
+        answers = (dict(returncode=2, stdout="", stderr="sd-review: error: no database\n"),
+                   dict(returncode=0, stdout="[]", stderr=""), dict(returncode=0, stdout="", stderr=""),
+                   dict(returncode=0, stdout=json.dumps({**said, "registry_refusal": "torn\nat line 3"}), stderr=""))
+        for answer in answers:
+            with self.subTest(answer=answer["stdout"][:20]), mock.patch.object(
+                    sd_standard.sd_lib, "run_group", return_value=subprocess.CompletedProcess([], **answer)):
+                unknown = sd_standard.explained_reviewers(self.root, self.database)
+                self.assertEqual((list(unknown), len(unknown["unknown"].splitlines())), (["unknown"], 1))
 
     def test_apply_reaches_the_standard_and_a_second_plan_finds_nothing(self) -> None:
         code, out = self.run_verb(apply=True)

@@ -860,13 +860,8 @@ def reviews(lines: list[dict]) -> list[dict]:
 # ---------------------------------------------------------------- apply
 
 
-def _source_repo(connection: sqlite3.Connection, source: str) -> str | None:
-    """The registered checkout a batch's `Source: <name>@<commit>` names, or None.
-
-    The name is matched against each registered path's last part; none, or
-    more than one, is None, and the task is filed with no repo.
-    """
-    name = source.partition("@")[0]
+def _named_repo(connection: sqlite3.Connection, name: str) -> str | None:
+    """The registered checkout whose path's last part is `name`; none, or more than one, is None."""
     found = [row["path"] for row in repos.registered(connection) if Path(row["path"]).name == name]
     return found[0] if len(found) == 1 else None
 
@@ -881,9 +876,12 @@ def _approval_task(connection: sqlite3.Connection, batch: dict, question: dict, 
                    session: str | None = None) -> int:
     """File an approval's task under `review-approved:<note>`; the caller checked the ref is free.
 
-    Its repo is the batch's, else the one the header's Source names (`_source_repo`).
+    Its repo is the one the Subject names before its first colon (sd:15623), else the batch's, else the one the
+    header's `Source: <name>@<commit>` names, else none (`_named_repo`).
     """
-    repo = batch["item"]["repo"] or _source_repo(connection, batch["header"]["source"])
+    named, colon, _ = (question["subject"] or "").partition(":")
+    repo = ((colon and _named_repo(connection, named.strip())) or batch["item"]["repo"]
+            or _named_repo(connection, batch["header"]["source"].partition("@")[0]))
     # P3, the usual rank: an automated filer names one (sd:6726); the operator moves it from there.
     task = workflow.capture_task(connection, title=question["text"].splitlines()[0], body=body, priority=3,
                                  repo=repo, who=who, session=session)["item"]["id"]

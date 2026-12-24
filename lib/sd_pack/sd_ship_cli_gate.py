@@ -150,7 +150,7 @@ class GateSteps(ShipState):
         elif doubtful := [path for path in paths if path.startswith(DESIGN_RECORDS)
                           or steers_agents(path)] or sorted(
                               set(paths) - self.repository_skippable(paths)):
-            tier, reason = "code", f"{doubtful[0]} is not prose the review may skip"
+            tier, reason = "code", f"{doubtful[0]!r} is not prose the review may skip"
         elif (declared := declared_lens(self.root))[1] is None:
             # sd:14037: a declaration that read for the skip lists and not for the lens is unknown, never one
             # that names no lens: the branch is reviewed, and the review names the fault.
@@ -161,6 +161,16 @@ class GateSteps(ShipState):
             # what it covers (`branch_lens`), the plain review the rest (round 3 of build/sd-3728).
             tier, reason = "code", f"the repository declares the {lens} lens, so its prose is read"
         return {"tier": tier, "reason": reason, "base": fork}
+
+    def refuse_no_check(self) -> None:
+        """sd:15626. Refuse a repository whose ci is local and where `sd-check` finds no entrypoint: its gate passes
+        no head, and it said so only after a review pass was spent."""
+        if self.gate_check_base() and not sd_lib.detect_entrypoints(self.root).commands:
+            raise Refusal("no check entrypoint: this repository's ci is local, and sd-check finds nothing to run, so "
+                          "its gate passes no head; no reviewer was called", code="no_check_entrypoint",
+                          boundary="input", state="operator_decision",
+                          next_action="Commit a Makefile with a `check` target that runs this repository's tests, "
+                                      "then prepare again.")
 
     def gate_only(self, head: str) -> bool:
         """Run the gate alone for a branch `review_tier` calls docs-only or a pin bump (sd:2998),
@@ -309,7 +319,7 @@ class GateSteps(ShipState):
         record, why = lead_review(self.connection, self.root, self.repository, self.branch, head,
                                   self.state["base"], sd_lib.lead_review_binding(self.root), hot=self.hot())
         if record is None:
-            print(f"sd-ship: lead review not reused: {why}; full review", file=sys.stderr)
+            print(f"sd-ship: lead review not reused: {why}; full review: {tiered['reason']}", file=sys.stderr)
             return {}
         if (record.get("carry_forward") or {}).get("hotfix"):
             print(f"sd-ship: {HOTFIX_REUSED}", file=sys.stderr)

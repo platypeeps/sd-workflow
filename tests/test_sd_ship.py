@@ -9316,6 +9316,33 @@ roles:
         self.double.statuses = [{"context": "check", "state": "success"}]
         self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_a_local_repository_with_no_check_entrypoint_is_refused_before_any_review(self):
+        """sd:15626: a new managed repository had no entrypoint, and its first lane entry failed after the review."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        _git(self.root, "rm", "-q", "Makefile")
+        _git(self.root, "commit", "-q", "-m", "no check\n\nAuthored-with: human")
+        set_ci(self.connection, str(self.operator), "local")
+        with contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(ship.Refusal, "no check entrypoint") as caught:
+            self.prepare()
+        self.assertFalse(calls.exists(), "a reader was called for a head no gate can pass")
+        self.assertEqual(caught.exception.details["passes_spent"], 0)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "no_check_entrypoint")
+        self.assertIn("Makefile with a `check` target", caught.exception.workflow["next_action"])
+        self.assertEqual(self.operation().state.get("passes") or [], [])
+        set_ci(self.connection, str(self.operator), "github")  # its pull request's checks gate the head
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_prose_outside_the_skip_list_names_the_path_that_kept_its_review(self):
+        """sd:15625: `docs_skip` names docs/** and a top-level *.md alone, and a branch of other prose was reviewed
+        in full with no word of why. The path is quoted: a name may hold a newline."""
+        calls = self.tiered_branch({"README.md": "words\n", "00-over\nview/brief.md": "A claim.\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertNotIn("review_skipped", self.prepare())
+        self.assertTrue(calls.exists())
+        self.assertIn("full review: '00-over\\nview/brief.md' is not prose the review may skip", said.getvalue())
+
     def test_a_code_commit_after_a_skipped_review_reviews_the_whole_branch(self):
         calls = self.tiered_branch({"README.md": "words\n"})
         with contextlib.redirect_stderr(io.StringIO()):
@@ -10538,7 +10565,7 @@ roles:
         self.repeat_of_an_uncleared_filing("recorded")
         with contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
-        self.assertIn("the rebuttals carry forward", said.getvalue())
+        self.assertIn("the rulings carry forward", said.getvalue())
         self.assertEqual(len(self.follow_ups()), 1, "a carried filing was filed again")
 
     def test_a_filing_whose_follow_up_closed_is_filed_anew(self):
@@ -10564,7 +10591,7 @@ roles:
             with self.subTest(reason=reason, ruled=ruled, fresh=fresh):
                 row = ship.sd_ship_dispositions.carried_row(
                     self.root, head, head, {"raw_finding": {**self.UNMOVED, "trigger": fresh}},
-                    [{"raw_finding": {**self.UNMOVED, "trigger": ruled}, "reason": reason}])
+                    [{"raw_finding": {**self.UNMOVED, "trigger": ruled}, "reason": reason, "response_disposition": "rebutted"}])
                 self.assertEqual(row is not None, holds)
 
     def test_a_finding_on_a_line_the_merge_changed_still_blocks(self):
