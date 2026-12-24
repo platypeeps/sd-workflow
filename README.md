@@ -162,11 +162,13 @@ python3 bin/sd_install.py --pull
 Undo it, back to the commit the checkout stood at before that update:
 
 ```bash
-git reset --hard ORIG_HEAD
-python3 bin/sd_install.py --user
+git reset --keep ORIG_HEAD && python3 bin/sd_install.py --user
 ```
 
-`git reflog` lists the older commits, when you want one from before that.
+`--keep` stops, and changes nothing, when it would overwrite an uncommitted edit: move the edit out of the checkout first.
+A commit you made on `main` since the update leaves the branch too, so keep your own work on another branch.
+
+`git reflog` lists the older commits, when you want one from before that; go there with `--keep` too.
 The next `--pull` updates again.
 Undo moves the code, never the workflow database: when the update came with a database migration,
 the older code refuses the newer database and says so.
