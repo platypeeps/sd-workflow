@@ -1174,7 +1174,7 @@ class PriorVerdictTests(unittest.TestCase):
 
     def test_the_schema_asks_for_verdicts(self) -> None:
         schema = sd_review.CODEX_OUTPUT_SCHEMA
-        self.assertEqual(schema["required"], ["findings", "verdicts"])
+        self.assertEqual(schema["required"], ["findings", "verdicts", "checks"])
         self.assertEqual(schema["properties"]["verdicts"]["items"]["properties"]["verdict"]["enum"], ["fixed", "open"])
         self.assertIn("verdicts", sd_review.URL_OUTPUT_CONTRACT)
 
