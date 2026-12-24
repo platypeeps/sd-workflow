@@ -10594,6 +10594,25 @@ roles:
                     [{"raw_finding": {**self.UNMOVED, "trigger": ruled}, "reason": reason, "response_disposition": "rebutted"}])
                 self.assertEqual(row is not None, holds)
 
+    def test_a_filing_carries_to_no_repeat_that_cites_a_new_file(self):
+        """sd:15510. A filing judged the files its finding cited, so a repeat that adds other.py blocks; one that
+        only rewords carries, as does a rebuttal that is no filing (sd:12836)."""
+        self.shared_reviewed_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        filed, kept = "filed as follow-up sd:9: why", {"cited": ["shared.py", "kept.py"]}
+        for reason, ruled, change, holds in (
+                (filed, {}, {"evidence": "reworded", "severity": "critical"}, True),
+                (filed, {}, {"instances": ["shared.py:1", "shared.py:7"]}, True), (filed, {}, {"instances": []}, True),
+                (filed, {}, {"instances": ["shared.py:1", "other.py:1"]}, False),
+                (filed, {}, {"instances": ["/abs.py:1"]}, False), (filed, {}, {"instances": "other.py"}, False),
+                (filed, kept, {"instances": ["kept.py:3"]}, True), (filed, kept, {"instances": ["other.py:1"]}, False),
+                ("it cannot happen", {}, {"instances": ["other.py:1"]}, True)):
+            with self.subTest(reason=reason, ruled=ruled, change=change):
+                row = ship.sd_ship_dispositions.carried_row(
+                    self.root, head, head, {"raw_finding": {**self.UNMOVED, **change}},
+                    [{"raw_finding": self.UNMOVED, "reason": reason, "response_disposition": "rebutted", **ruled}])
+                self.assertEqual(row is not None, holds)
+
     def test_a_finding_on_a_line_the_merge_changed_still_blocks(self):
         """sd:15149: main's edit is the line the finding cites; one unmoved finding beside it files nothing."""
         moved = {**self.UNMOVED, "line": 10, "instances": ["shared.py:10"], "summary": "bottom is wrong"}

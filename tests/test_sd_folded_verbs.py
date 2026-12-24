@@ -1,9 +1,9 @@
 """The utility commands are `sd` verbs; the old `sd-*` names are thin shims (sd:13597).
 
 `sd note`, `sd rules`, `sd size-report`, `sd pr-state`, `sd skill-adopt` and
-`sd status` print what `sd-note`, `sd-rules`, `sd-size-report`,
-`sd-pr-state`, `sd-skill-adopt` and `sd-status` print; each old name only
-runs `sd` with its verb, until every caller moves.
+`sd status` print what `sd-rules`, `sd-size-report`, `sd-pr-state`,
+`sd-skill-adopt` and `sd-status` print; each old name only runs `sd` with
+its verb, until every caller moves. `note`'s old name is gone (sd:12589).
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ BIN = REPO_ROOT / "bin"
 #: The entry of each verb's module that is not `main`.
 ENTRIES = {"rules": "run_rules_for", "size-report": "run_size_report"}
 FOLDED = ("note", "rules", "size-report", "pr-state", "skill-adopt", "status")
+#: The verbs whose old name is still a command.
+SHIMS = FOLDED[1:]
 
 
 def run(*argv: str) -> subprocess.CompletedProcess:
@@ -34,7 +36,7 @@ def run(*argv: str) -> subprocess.CompletedProcess:
 
 class TheFoldedVerbs(unittest.TestCase):
     def test_each_verb_prints_the_old_commands_help(self) -> None:
-        for verb in FOLDED:
+        for verb in SHIMS:
             with self.subTest(verb=verb):
                 folded = run(str(BIN / "sd"), verb, "--help")
                 old = run(str(BIN / f"sd-{verb}"), "--help")
@@ -43,7 +45,7 @@ class TheFoldedVerbs(unittest.TestCase):
                 self.assertTrue(folded.stdout.startswith(f"usage: sd-{verb}"), folded.stdout[:80])
 
     def test_each_old_name_is_a_shim_that_runs_sd(self) -> None:
-        for verb in FOLDED:
+        for verb in SHIMS:
             with self.subTest(verb=verb):
                 text = (BIN / f"sd-{verb}").read_text()
                 self.assertLess(len(text.splitlines()), 15, f"bin/sd-{verb} holds code, not a shim")
@@ -66,9 +68,9 @@ class TheDirectory(unittest.TestCase):
     def test_a_second_directory_is_refused_for_every_verb(self) -> None:
         with tempfile.TemporaryDirectory() as other:
             for verb in FOLDED:
+                old = [(str(BIN / f"sd-{verb}"), "-C", str(REPO_ROOT), "-C", other)] if verb in SHIMS else []
                 for argv in ((str(BIN / "sd"), "-C", str(REPO_ROOT), verb, "-C", other),
-                             (str(BIN / "sd"), f"-C{REPO_ROOT}", verb, "-C", other),
-                             (str(BIN / f"sd-{verb}"), "-C", str(REPO_ROOT), "-C", other)):
+                             (str(BIN / "sd"), f"-C{REPO_ROOT}", verb, "-C", other), *old):
                     with self.subTest(argv=argv[1:]):
                         done = run(*argv)
                         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
@@ -117,7 +119,7 @@ class TheFollow(unittest.TestCase):
                                                 verb, "--json"])
 
     def test_the_rerun_resolves_from_the_directory_the_first_run_entered(self) -> None:
-        """Lane review of build/sd-3780: a relative DIR after `note`, where the `sd-note` shim puts it,
+        """Lane review of build/sd-3780: a relative DIR after `note`
         stayed in `sys.argv`, so the re-run looked for DIR/DIR. `bin/sd` by a relative path did too."""
         sd_main = _sd_main()
         import sd_lib

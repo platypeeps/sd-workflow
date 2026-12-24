@@ -67,6 +67,8 @@ def queue_state(connection, build: int) -> dict:
 #: to `followup` keeps both. `delivery_candidates` delivers these less a
 #: skill review, a `task` since sd:7004 (`skills_catalog.is_review`).
 RUNNABLE_KINDS = ("task", "report")
+#: The source of a watched repository's digest item, as `sd_skill_intake.watch_item` files it.
+WATCH_SOURCE = "skill-intake-watch"
 #: A teammate run's build status (pack sd:7221): a lead's in-session builder holds the item.
 IN_SESSION = "in_session"
 #: The statuses that own an item against a second writer: the runner's, plus a teammate's.
@@ -85,6 +87,18 @@ def supervised(scope: str) -> str:
     `UNSUPERVISED_SCOPES`. A run with no build (NULL) is a runner's."""
     named = ", ".join(f"'{name}'" for name in UNSUPERVISED_SCOPES)
     return f"COALESCE({scope}, '') NOT IN ({named})"
+
+
+def no_build_kind(row) -> str | None:
+    """Why no build ever takes the item `row`, whatever its status, or None: its kind, or a watched
+    repository's digest item, which holds notes and no change to build (sd:15611)."""
+    if row["kind"] not in RUNNABLE_KINDS:
+        return (f"item {row['id']} is a {row['kind']} item; a build takes only "
+                f"{', '.join(RUNNABLE_KINDS[:-1])} and {RUNNABLE_KINDS[-1]} items")
+    if row["source"] == WATCH_SOURCE:
+        return (f"item {row['id']} only holds the digest notes of a watched repository; file the change to build "
+                "as its own item")
+    return None
 
 
 def _item(connection, item: int, *, delivery=False) -> dict:

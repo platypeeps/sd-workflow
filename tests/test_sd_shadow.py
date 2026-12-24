@@ -1,22 +1,9 @@
-"""Criterion 28: a suggestion is a row first, and an sd item only when asked.
-
-The criterion's own test is `TheCriterion` below: a proposal row written in
-each of `sd_lib.MODES` with `gh` never asked about an issue, a `publish` that
-refuses with no destination, a `publish` that files exactly one sd item after
-the dedup read the skill requires and asks `gh` nothing (sd:2002), and a
-`sd shadow sync` that writes the tracker's open work as rows without closing
-anything.
+"""`sd shadow sync` writes the tracker's open work as rows and closes nothing.
 
 `gh` here is a recorder on `PATH` rather than `sd_db.testing`'s
-`GitHubDouble`: the double routes `/repos`, `/branches`, `/collaborators` and
-`/pulls`, and this criterion is about issues, which it does not serve. The
-recorder logs one argv per line, so "the fixture saw no close call" and "it
-filed exactly one" are both assertions about a list rather than about a mock's
-call count.
-
-Two clauses of the criterion are not claimed here, and the omission is
-deliberate rather than an oversight: `commands.yaml` belongs to item B, and
-the writing manifest belongs to another repository.
+`GitHubDouble`: the double serves no issues. The recorder logs one argv per
+line, so "the fixture saw no close call" is an assertion about a list rather
+than about a mock's call count.
 """
 
 import contextlib
@@ -134,7 +121,6 @@ if str(REPO_ROOT / "bin") not in sys.path:
 
 sd_lib = load("sd_lib")
 sd_handoff_rows = load("sd_handoff_rows")
-sd_suggest = load("sd_suggest")
 sd_shadow = load("sd_shadow")
 
 import sd_db  # noqa: E402 - after the path juggling above
@@ -149,7 +135,7 @@ class Args:
         self.__dict__.update(fields)
 
 
-class SuggestCase(unittest.TestCase):
+class ShadowCase(unittest.TestCase):
     """A scratch home with a real database, a checkout, and a recording `gh`."""
 
     def setUp(self) -> None:
@@ -223,12 +209,6 @@ class SuggestCase(unittest.TestCase):
             if was is not None:
                 self.addCleanup(os.environ.__setitem__, key, was)
 
-    def local_block(self, *lines: str) -> None:
-        (self.root / sd_lib.LOCAL_FILE_NAME).write_text(
-            f"{sd_lib.LOCAL_BLOCK_START}\n" + "\n".join(lines) + f"\n{sd_lib.LOCAL_BLOCK_END}\n",
-            encoding="utf-8",
-        )
-
     def run_verb(self, handler, **fields) -> tuple[int, str]:
         """One verb, with its printed lines captured."""
         buffer = io.StringIO()
@@ -241,25 +221,6 @@ class SuggestCase(unittest.TestCase):
             return []
         return [json.loads(line) for line in self.calls.read_text().splitlines()]
 
-    def issue_calls(self) -> list[list[str]]:
-        """Every recorded call that names an issues endpoint."""
-        return [call for call in self.gh_calls()
-                if any("issues" in part for part in call)]
-
-    def proposals(self) -> list[str]:
-        rows = self.connection.execute(
-            "SELECT body FROM note WHERE kind = ? ORDER BY id", (sd_suggest.PROPOSAL,)
-        )
-        return [row["body"] for row in rows]
-
-    def items(self) -> list[dict]:
-        rows = self.connection.execute("SELECT id, kind, title, repo, body FROM item ORDER BY id")
-        return [dict(row) for row in rows]
-
-    def note_id(self, body: str = "the installer leaves a stale lock") -> int:
-        """One recorded proposal, written the way the verb writes it."""
-        return sd_db.add_note(self.connection, self.item, sd_suggest.PROPOSAL, body)
-
     def shadow_rows(self) -> list[dict]:
         rows = self.connection.execute(
             "SELECT url, kind, state, title, repo FROM shadow ORDER BY url")
@@ -271,67 +232,16 @@ class EnvironmentHelperTests(unittest.TestCase):
     """sd:1002: the fixture's own environment helpers put back exactly what was there."""
 
     def test_a_value_that_was_empty_comes_back_empty_and_an_absent_one_absent(self) -> None:
-        with patch.dict(os.environ, {"SD_SUGGEST_PROBE_EMPTY": ""}):
-            os.environ.pop("SD_SUGGEST_PROBE_ABSENT", None)
-            probe = SuggestCase("environment")  # setUp is not run, so only the helper's cleanups are registered
-            probe.environment(SD_SUGGEST_PROBE_EMPTY="x", SD_SUGGEST_PROBE_ABSENT="y")
+        with patch.dict(os.environ, {"SD_SHADOW_PROBE_EMPTY": ""}):
+            os.environ.pop("SD_SHADOW_PROBE_ABSENT", None)
+            probe = ShadowCase("environment")  # setUp is not run, so only the helper's cleanups are registered
+            probe.environment(SD_SHADOW_PROBE_EMPTY="x", SD_SHADOW_PROBE_ABSENT="y")
             probe.doCleanups()
-            self.assertEqual(os.environ.get("SD_SUGGEST_PROBE_EMPTY"), "")
-            self.assertNotIn("SD_SUGGEST_PROBE_ABSENT", os.environ)
+            self.assertEqual(os.environ.get("SD_SHADOW_PROBE_EMPTY"), "")
+            self.assertNotIn("SD_SHADOW_PROBE_ABSENT", os.environ)
 
-class TheCriterion(SuggestCase):
-    """The four clauses, each as one assertion about what actually happened."""
-
-    def test_the_row_is_written_in_every_mode_and_reaches_no_tracker(self):
-        """`add` writes locally in `full`, `minimal` and `guest` alike.
-
-        `full` is the checkout with no origin: `remote_permits_full` answers
-        yes for a repository there is nobody to expose anything to, so the
-        case needs no remote and asks `gh` nothing. The other two are written
-        into the local block, which detection may lower but never raise.
-        """
-        seen = []
-        for expected in sd_lib.MODES:
-            if expected == "full":
-                (self.root / sd_lib.LOCAL_FILE_NAME).unlink(missing_ok=True)
-            else:
-                self.local_block(f"mode: {expected}")
-            code, out = self.run_verb(
-                sd_suggest.suggest_add, item="an-item", body=f"friction in {expected}")
-            self.assertEqual(0, code)
-            self.assertIn(f"in {expected} mode; filed nowhere", out)
-            seen.append(expected)
-
-        self.assertEqual(list(sd_lib.MODES), seen)
-        self.assertEqual(
-            [f"[{mode}] friction in {mode}" for mode in sd_lib.MODES], self.proposals())
-        self.assertEqual([], self.issue_calls())
-
-    def test_publish_refuses_without_a_destination(self):
-        """No `--belongs-to`, no filing -- and the refusal names the reason, not a default."""
-        note = self.note_id()
-        before = self.items()
-        with self.assertRaises(sd_handoff_rows.RowsRefusal) as raised:
-            self.run_verb(sd_suggest.suggest_publish, note=note, belongs_to="", to="")
-        self.assertIn("--belongs-to PATH", str(raised.exception))
-        self.assertEqual(before, self.items())
-        self.assertEqual([], self.gh_calls())
-
-    def test_publish_files_exactly_one_sd_item_and_no_issue(self):
-        """One new item in the named checkout, and `gh` asked nothing (sd:2002)."""
-        note = self.note_id()
-        before = self.items()
-        code, out = self.run_verb(
-            sd_suggest.suggest_publish, note=note, belongs_to=str(self.root), to="")
-
-        self.assertEqual(0, code)
-        added = [row for row in self.items() if row not in before]
-        self.assertEqual(1, len(added), added)
-        self.assertEqual(("task", "the installer leaves a stale lock"),
-                         (added[0]["kind"], added[0]["title"]))
-        self.assertTrue(sd_lib.same_repo(self.root, added[0]["repo"]), added[0]["repo"])
-        self.assertIn(f"filed {self.root.name} sd:{added[0]['id']} in ", out)
-        self.assertEqual([], self.gh_calls())
+class TheRows(ShadowCase):
+    """What one sync writes, and what it never asks for."""
 
     def test_shadow_sync_writes_the_open_issues_and_closes_nothing(self):
         """Two open issues in, two rows out, and no call that would close one."""
@@ -349,141 +259,6 @@ class TheCriterion(SuggestCase):
         for call in self.gh_calls():
             self.assertNotIn("--method", call, call)
             self.assertNotIn("close", call, call)
-
-
-class WhatTheRowRecords(SuggestCase):
-    """The body, the mode and the item the row is keyed to."""
-
-    def test_the_mode_is_recorded_on_the_row_and_not_consulted_for_permission(self):
-        """`guest` writes the row too; the mode is a fact, not a gate."""
-        self.local_block("mode: guest")
-        self.run_verb(sd_suggest.suggest_add, item="an-item", body="a thing")
-        self.assertEqual(["[guest] a thing"], self.proposals())
-
-    def test_the_row_hangs_off_the_item_the_flag_names(self):
-        self.run_verb(sd_suggest.suggest_add, item="an-item", body="a thing")
-        row = self.connection.execute(
-            "SELECT item FROM note WHERE kind = ?", (sd_suggest.PROPOSAL,)).fetchone()
-        self.assertEqual(self.item, row["item"])
-
-    def test_the_write_prints_the_publish_line_that_would_file_it(self):
-        """The id is only useful if the run that made it says how to use it."""
-        _, out = self.run_verb(sd_suggest.suggest_add, item="an-item", body="a thing")
-        note = self.connection.execute(
-            "SELECT id FROM note WHERE kind = ?", (sd_suggest.PROPOSAL,)).fetchone()["id"]
-        self.assertIn(f"--note {note}", out)
-
-
-class WhatItRefuses(SuggestCase):
-    """The states where writing or filing would be worse than stopping."""
-
-    def test_add_refuses_an_item_directory_that_is_not_there(self):
-        with self.assertRaises(sd_handoff_rows.RowsRefusal) as raised:
-            self.run_verb(sd_suggest.suggest_add, item="no-such-item", body="a thing")
-        self.assertIn("no work item at", str(raised.exception))
-        self.assertEqual([], self.proposals())
-
-    def test_add_refuses_an_item_the_database_has_never_seen(self):
-        """Missing import refuses capture; running a read-only report cannot repair it."""
-        (self.root / sd_lib.WORK_DIR / "unseen").mkdir()
-        items_before = list(self.connection.execute("SELECT id FROM item"))
-        with self.assertRaises(sd_handoff_rows.RowsRefusal) as raised:
-            self.run_verb(sd_suggest.suggest_add, item="unseen", body="a thing")
-        self.assertIn("Import the work item before recording a proposal", str(raised.exception))
-        self.assertIn("`sd-status` only reports", str(raised.exception))
-        self.assertEqual(items_before, list(self.connection.execute("SELECT id FROM item")))
-        self.assertEqual([], self.proposals())
-        self.assertEqual([], self.issue_calls())
-
-    def test_publish_refuses_a_note_id_that_is_not_a_proposal(self):
-        """A followup id is not a suggestion, and filing one would be a surprise."""
-        followup = sd_db.add_note(self.connection, self.item, "action", "not a proposal")
-        with self.assertRaises(sd_handoff_rows.RowsRefusal) as raised:
-            self.run_verb(sd_suggest.suggest_publish, note=followup,
-                          belongs_to=str(self.root), to="")
-        self.assertIn(f"no proposal note with id {followup}", str(raised.exception))
-        self.assertEqual([], self.issue_calls())
-
-    def test_publish_refuses_a_checkout_the_database_does_not_carry(self):
-        """`capture_task` would refuse it too; this names the flag that was wrong."""
-        note = self.note_id()
-        elsewhere = self.home / "elsewhere"
-        elsewhere.mkdir()
-        before = self.items()
-        with self.assertRaises(sd_handoff_rows.RowsRefusal) as raised:
-            self.run_verb(sd_suggest.suggest_publish, note=note,
-                          belongs_to=str(elsewhere), to="")
-        self.assertIn("is not a registered repository", str(raised.exception))
-        self.assertEqual(before, self.items())
-
-
-class TheDedupRead(SuggestCase):
-    """The dedup read, actually made, before filing."""
-
-    def publish(self, note: int) -> tuple[int, str]:
-        return self.run_verb(sd_suggest.suggest_publish, note=note,
-                             belongs_to=str(self.root), to="")
-
-    def open_item(self, title: str) -> int:
-        return sd_db.writes.create_item(
-            self.connection, kind="task", title=title, status="planning",
-            repo=self.repo)
-
-    def test_a_title_already_open_files_nothing_and_says_where_it_is(self):
-        note = self.note_id("the installer leaves a stale lock")
-        existing = self.open_item("the installer leaves a stale lock")
-        before = self.items()
-
-        code, out = self.publish(note)
-
-        self.assertEqual(0, code)
-        self.assertIn(f"already open as {self.root.name} sd:{existing}; filed nothing", out)
-        self.assertEqual(before, self.items())
-
-    def test_the_match_ignores_case_and_surrounding_space(self):
-        """Two people naming the same friction do not type the same capitals."""
-        note = self.note_id("The Installer Leaves A Stale Lock")
-        self.open_item("  the installer leaves a stale lock  ")
-        before = self.items()
-        code, out = self.publish(note)
-        self.assertEqual(0, code)
-        self.assertIn("already open as", out)
-        self.assertEqual(before, self.items())
-
-    def test_the_same_title_in_another_checkout_does_not_hold_it_back(self):
-        """The read is scoped to the checkout `--belongs-to` names."""
-        note = self.note_id("the installer leaves a stale lock")
-        other = sd_lib.stored_repo(self.home / "other")
-        sd_db.writes.upsert_repo(self.connection, other)
-        sd_db.writes.create_item(
-            self.connection, kind="task", title="the installer leaves a stale lock",
-            status="planning", repo=other)
-        before = self.items()
-        _, out = self.publish(note)
-        self.assertEqual(len(before) + 1, len(self.items()))
-        self.assertRegex(out, r"filed \S+ sd:\d+ in ")
-
-    def test_a_done_item_with_the_title_does_not_hold_a_new_one_back(self):
-        """A closed item is history; the friction came back, so it files again."""
-        note = self.note_id("the installer leaves a stale lock")
-        done = self.open_item("the installer leaves a stale lock")
-        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (done,))
-        self.connection.commit()
-        before = self.items()
-        _, out = self.publish(note)
-        self.assertEqual(len(before) + 1, len(self.items()))
-        self.assertRegex(out, r"filed \S+ sd:\d+ in ")
-
-    def test_the_title_is_the_first_line_of_the_body(self):
-        """A body is a paragraph; an item title is one line, and a bounded one."""
-        note = self.note_id("a short first line\nand a second paragraph")
-        before = self.items()
-        self.publish(note)
-        added = [row for row in self.items() if row not in before][0]
-        self.assertEqual("a short first line", added["title"])
-        body = json.loads(added["body"])["text"]
-        self.assertTrue(body.startswith("a short first line\nand a second paragraph"), body)
-        self.assertIn(f"From proposal note {note}.", body)
 
 
 class TheMentionWindow(unittest.TestCase):
@@ -510,7 +285,7 @@ class TheMentionWindow(unittest.TestCase):
                                      ["absent", days])
 
 
-class TheShadowSync(SuggestCase):
+class TheShadowSync(ShadowCase):
     """The verb over `sd_db.sync_shadow`: what it reports and what it returns."""
 
     def test_a_held_cursor_is_reported_and_the_rows_are_still_written(self):
@@ -845,7 +620,7 @@ class TheShadowSyncRefusals(unittest.TestCase):
         self.assertIn(f"{sd_shadow.EXIT_BUSY} while another shadow sync holds the lock", text)
 
 
-class TheShadowSyncLock(SuggestCase):
+class TheShadowSyncLock(ShadowCase):
     """CONTROL for the refusals above, on the real library: a held lock reaches the CLI as exit 4."""
 
     def test_a_sync_under_a_held_lock_is_refused_in_one_line(self):
@@ -862,7 +637,7 @@ class TheShadowSyncLock(SuggestCase):
         self.assertEqual([], self.shadow_rows())
 
 
-class TheShadowRecoveryWindow(SuggestCase):
+class TheShadowRecoveryWindow(ShadowCase):
     """The real collector receives explicit controls and preserves its cursor contract."""
 
     @classmethod
@@ -1119,73 +894,6 @@ class TheShadowRecoveryWindow(SuggestCase):
         self.assertEqual(0, code, output)
         self.assertIn("existing cursor retained", output)
         self.assertEqual(previous, read_watermark(self.connection))
-
-
-class TheRefusalReachesTheOperator(SuggestCase):
-    """`bin/sd` had never caught `RowsRefusal`, and these two verbs raise it.
-
-    The handler is nine lines and the rest of the file has no test that would
-    notice if it went away: every other `RowsRefusal` reader is
-    `bin/sd-handoff-restore`, a hook that swallows everything by design. So
-    the verb is run as `bin/sd` actually runs it, in a subprocess, and what is
-    asserted is what an operator sees.
-    """
-
-    def run_cli(self, *argv: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [sys.executable, str(REPO_ROOT / "bin" / "sd"), *argv],
-            cwd=self.root, capture_output=True, text=True, check=False,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-
-    def test_a_bad_item_is_one_sentence_and_not_a_traceback(self):
-        done = self.run_cli("suggest", "add", "a thing", "--item", "no-such-item")
-        self.assertEqual(1, done.returncode, done.stderr)
-        self.assertTrue(done.stderr.startswith("sd: "), done.stderr)
-        self.assertNotIn("Traceback", done.stderr)
-
-    def test_publish_with_no_destination_refuses_through_the_same_handler(self):
-        note = self.note_id()
-        done = self.run_cli("suggest", "publish", "--note", str(note))
-        self.assertEqual(1, done.returncode, done.stderr)
-        self.assertIn("--belongs-to PATH", done.stderr)
-        self.assertNotIn("Traceback", done.stderr)
-
-    def test_publish_through_the_group_files_an_sd_item(self):
-        """`--belongs-to .` from inside the checkout, end to end, and no `gh` call."""
-        note = self.note_id()
-        before = len(self.items())
-        done = self.run_cli("suggest", "publish", "--note", str(note), "--belongs-to", ".")
-        self.assertEqual(0, done.returncode, done.stderr)
-        self.assertRegex(done.stdout, r"filed \S+ sd:\d+ in ")
-        self.assertEqual(before + 1, len(self.items()))
-        self.assertEqual([], self.gh_calls())
-
-    def test_the_row_the_group_writes_is_the_row_the_library_writes(self):
-        """The wiring end to end, so the group is not a parser with no verb."""
-        done = self.run_cli("suggest", "add", "a thing", "--item", "an-item")
-        self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual(["[full] a thing"], self.proposals())
-
-
-class WhatIsNotAPaletteEntry(unittest.TestCase):
-    """Criterion 28 says filing must not be an installed entrypoint."""
-
-    def test_there_is_no_sd_suggest_executable_in_bin(self):
-        """A verb under `sd` is reachable; a `bin/sd-suggest` is *installed*.
-
-        `lib/sd_pack/sd_suggest.py` is a module the group imports, and the suffix is
-        the distinction the installer reads -- so the check is for the
-        suffixless name, which is what would appear on a palette.
-        """
-        self.assertFalse((REPO_ROOT / "bin" / "sd-suggest").exists())
-        self.assertTrue((REPO_ROOT / "lib" / "sd_pack" / "sd_suggest.py").exists())
-
-    def test_the_two_verbs_are_reachable_only_through_the_group(self):
-        """`sd suggest add` and `sd suggest publish`, and nothing else wires them."""
-        text = (REPO_ROOT / "lib" / "sd_pack" / "sd_main.py").read_text(encoding="utf-8")  # sd:11310
-        self.assertIn("sd_suggest.suggest_add", text)
-        self.assertIn("sd_suggest.suggest_publish", text)
-        self.assertEqual(1, text.count('groups.add_parser(\n        "suggest"'))
 
 
 class TheModuleLoader(unittest.TestCase):

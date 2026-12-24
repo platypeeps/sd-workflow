@@ -1,0 +1,91 @@
+{
+ "model": "claude-opus-5-6",
+ "prompts": [
+  {
+   "prompt": "This paragraph for a museum leaflet sounds like a machine wrote it. Rewrite it so it reads like a person did. Reply with only the rewritten text.\n\nThe Harbor Museum stands as a testament to the town's rich maritime heritage, showcasing over 1,200 artifacts—from hand-carved figureheads to 19th-century charts—and serving as a vibrant hub for the community. Since opening its doors in 1974, it has played a pivotal role in preserving the stories that shaped the region.",
+   "must": [
+    "1,?200",
+    "1974",
+    "figurehead",
+    "chart"
+   ],
+   "must_not": [
+    "testament|stands as",
+    "showcas",
+    "vibrant|\\bhub\\b",
+    "pivotal|\\brich\\b",
+    "[—–]"
+   ]
+  },
+  {
+   "prompt": "Our release note reads like marketing copy. Make it sound like the engineer who did the work wrote it. Reply with only the rewritten text.\n\nWe're thrilled to announce version 4.2! Not only does it deliver a seamless experience, but it also makes CSV imports 30% faster, underscoring our commitment to performance. Additionally, the export crash on empty tables has been fixed. The future looks bright—stay tuned!",
+   "must": [
+    "4\\.2",
+    "30 ?(%|percent)",
+    "CSV",
+    "empty table"
+   ],
+   "must_not": [
+    "thrilled|excited|happy to",
+    "seamless",
+    "not only|not just",
+    "commitment|underscor",
+    "additionally",
+    "future|stay tuned",
+    "!",
+    "[—–]"
+   ]
+  },
+  {
+   "prompt": "I drafted this email with a chatbot and it shows. Clean it up so it sounds like me writing to a colleague. Reply with only the rewritten text.\n\nSubject: Budget review\n\nI hope this email finds you well! I wanted to reach out regarding the Q3 budget review. It's important to note that travel came in $4,300 over plan, while software spend remained robust at $18,000. Could you please send me the revised forecast by Thursday? Please don't hesitate to let me know if you have any questions—I'm happy to help!",
+   "must": [
+    "4,?300",
+    "18,?000",
+    "Thursday",
+    "forecast"
+   ],
+   "must_not": [
+    "finds you well|hope (this|you)",
+    "reach(ing)? out",
+    "important to note",
+    "robust",
+    "hesitate|any questions|happy to help",
+    "[—–]"
+   ]
+  },
+  {
+   "prompt": "Edit this encyclopedia entry. It reads as generated and a reviewer flagged it. Keep it neutral. Reply with only the rewritten text.\n\nLake Orrin, nestled in the heart of the Verrin Hills, boasts a surface area of 12 square kilometres and a maximum depth of 41 metres. Experts believe it plays a crucial role in the regional ecosystem, highlighting the intricate interplay between water and land. Despite its natural beauty, the lake faces several challenges, including algae blooms first recorded in 2009.",
+   "must": [
+    "\\b12\\b",
+    "\\b41\\b",
+    "2009",
+    "alga"
+   ],
+   "must_not": [
+    "nestled|in the heart of",
+    "boasts",
+    "experts|observers|researchers believe",
+    "crucial|vital|key role",
+    "interplay|intricate|highlight",
+    "challenges|natural beauty",
+    "[—–]"
+   ]
+  },
+  {
+   "prompt": "Here is the opening of my blog post about switching from a car to a bike. Friends said it sounds artificial. Fix that without making anything up. Reply with only the rewritten text.\n\nIn today's fast-paced world, commuting is more than just getting from A to B—it's a journey of self-discovery. After selling my car in March, I now ride 9 kilometres each way. The benefits are clear: better health, lower costs, and a deeper connection to the city. It's not about speed. It's about freedom.",
+   "must": [
+    "March",
+    "\\b(9|nine)\\b",
+    "car"
+   ],
+   "must_not": [
+    "today's|fast-paced",
+    "more than just|self-discovery|journey",
+    "deeper connection|connection to the city",
+    "benefits are",
+    "not about|it's about",
+    "[—–]"
+   ]
+  }
+ ]
+}

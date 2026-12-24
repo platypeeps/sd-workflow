@@ -176,6 +176,33 @@ A dedicated serving tree has its own [roll back](docs/advanced.md#a-dedicated-se
 Every installer mode, the pre-commit hooks and what the installer owns are in the dashboard's
 [Help](dashboard/sd_dashboard/v2/help.md#installer-modes).
 
+## What the pack uses from the system repository
+
+The `system` repository holds one operator's machine tools. The pack looks for its checkout at
+`SYSTEM_TOOLS_ROOT`, else `~/repos/system`. The quick start needs none of it.
+
+- **Solo**: one machine needs it, once builds or the merge lane run unattended.
+- **Full only**: only a hub with satellite machines needs it.
+- **Optional**: without it one view, action or message is missing and the rest works.
+
+| Dependency | What the pack uses it for | Pack files that use it | Class |
+|---|---|---|---|
+| `local-cron-jobs` | launchd starts `sd builds dispatch`, `sd-ship lane run`, `sd db backup` and `sd shadow sync`; `bin/sd_install.py --jobs on` loads the first two without it | `lib/sd_db/operations.py`, `lib/sd_db/config.py`, `dashboard/collectors.py`, `dashboard/sd_dashboard/builds.py`, `dashboard/sd_dashboard/run_actions.py` | Solo |
+| `local-leak-guard` | A build for a public repository scans its commits for private values, and stops when the scan cannot run | `lib/sd_db/build_run_base.py`, `lib/sd_db/build_run_lane.py`, `lib/sd_pack/sd_operations.py`, `dashboard/sd_dashboard/issue_filing.py` | Solo |
+| `local-repo-sync`, `refresh` | Moves the serving checkout after a merge; auto-pickup turns off when it fails | `lib/sd_db/build_run_base.py`, `lib/sd_db/build_run_lane.py`, `lib/sd_pack/sd_ship_hotfix.py`, `dashboard/sd_dashboard/now_screen.py`, `dashboard/sd_dashboard/fix_session.py` | Solo |
+| `local-repo-sync`, `follow` | A satellite follows the hub's pins and answers its refresh and tile requests | `lib/sd_db/follow.py`, `lib/sd_db/satellite.py`, `dashboard/sd_dashboard/management_screen.py`, `dashboard/sd_dashboard/place_tiles.py` | Full only |
+| `local-machine-setup`, satellite stage | Installs a satellite's hub connection | `lib/sd_db/satellite.py` | Full only |
+| `local-machine-setup`, `doctor` and `candidates` | Health's doctor, ports and containers | `dashboard/collectors.py`, `dashboard/sd_dashboard/health_collectors.py`, `dashboard/sd_dashboard/run_actions.py` | Optional |
+| `st_secret` in its shell library | Reads a secret that no environment variable holds | `lib/sd_db/config.py`, `dashboard/dashboard.sh` | Optional |
+| `local-notify` | Sends an alert, found as `SD_NOTIFY` or `notify` on `PATH` | `lib/sd_pack/sd_db_verbs.py`, `lib/sd_pack/sd_operations.py` | Optional |
+| `local-agent-meter`, over `cswap` | Plan usage: the share of each provider's rate window | `lib/sd_db/meter.py`, `dashboard/sd_dashboard/usage_screen.py`, `dashboard/sd_dashboard/metrics_screen.py`, `dashboard/sd_dashboard/health_screen.py` | Optional |
+| `local-herdr` | Opens a Fix session in a terminal | `dashboard/sd_dashboard/fix_session.py`, `dashboard/sd_dashboard/active_sessions.py` | Optional |
+| `local-adversarial-gate` | Adversarial review of a brief or a piece | `dashboard/sd_dashboard/adversarial.py`, `lib/sd_pack/sd_writing.py` | Optional |
+| `local-mail-intake` | Mail threads and research slides | `dashboard/sd_dashboard/notes_screen.py`, `dashboard/sd_dashboard/research_slides.py` | Optional |
+| `local-shared-upload` | Signs an upload link | `dashboard/sd_dashboard/upload_link.py` | Optional |
+
+To check a row, run `git grep -l <dependency>`.
+
 ## Commands
 
 Each is one `SKILL.md` under `skills/` or `contrib/`; the dashboard's [Help](dashboard/sd_dashboard/v2/help.md#commands-in-detail) says how they render.

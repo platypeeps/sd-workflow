@@ -752,7 +752,7 @@ class RuleTwoReadsTheRow(Fixture):
         stays so this class keeps asserting the thing it is about whichever
         way a fixture is written.
         """
-        report = lint.run(self.root, "docs/work", "docs/spec", "docs/decisions", None)
+        report = lint.run(self.root, None)
         return [f for f in report.failures if "is not one of" not in f]
 
     def test_the_three_checks_survive_the_retire(self) -> None:
@@ -793,7 +793,7 @@ class RuleTwoComparesTheBranchLine(Fixture):
     """
 
     def notes(self) -> tuple[list[str], list[str]]:
-        report = lint.run(self.root, "docs/work", "docs/spec", "docs/decisions", None)
+        report = lint.run(self.root, None)
         # A skip ("not compared") is a warning since sd:3491; the comparisons are notes.
         found = [n for n in report.notes + report.warnings if n.startswith("rule 2 branch line")]
         return found, report.failures

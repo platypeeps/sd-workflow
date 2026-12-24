@@ -225,6 +225,13 @@ class Standard(unittest.TestCase):
         self.assertEqual(self.github.writes, [])
         self.assertEqual(self.run_verb()[1]["reviewers"], {"unknown": "no answer"})
 
+    def test_a_reviewer_answer_of_another_shape_is_unknown(self) -> None:
+        good = {"chain": [], "consent": {}, "refusal": ""}
+        for other in ({"chain": [{"vendor": "acme", "eligible": True}]}, {"chain": None}, {"consent": None}):
+            with self.subTest(other=other):
+                self.assertRegex(self.printed(**{**good, **other}),
+                                 r"reviewers of its diff: unknown \((KeyError|TypeError|AttributeError): .+\)\n")
+
     def test_an_apply_asks_for_no_reviewers(self) -> None:
         self.reviewers = lambda root: self.fail("information of the dry run alone")
         self.assertEqual(self.run_verb(apply=True)[0], 0)

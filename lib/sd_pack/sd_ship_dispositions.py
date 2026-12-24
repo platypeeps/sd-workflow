@@ -788,13 +788,26 @@ def kept_citations(operation: Any) -> list[dict]:
             for paths in kept for path in (paths if isinstance(paths, list) else [""])]
 
 
+def ruling_reaches(row: dict, matches: list[dict], cited: list[str]) -> bool:
+    """Whether the one ruling of `matches` answers `row`: a park or a filing judged the trigger it was shown
+    (sd:15149, sd:15526), and a filing only the files in `cited` (sd:15510)."""
+    fresh, parked = row["raw_finding"].get("trigger"), matches[0]["response_disposition"] == "parked"
+    filed = bool(FILED.search(matches[0]["reason"]))
+    if (parked or filed) and not may_file(fresh) and any(
+            (fresh is None and not parked) or fresh != one["raw_finding"].get("trigger") for one in matches):
+        return False
+    return not filed or (
+        cited_places(row["raw_finding"]) is not None and set(ruled_files([row]) or [""]) <= set(cited))
+
+
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
     """`row` ruled again, with the ruling, reason and test of its match in `rebutted`, or None for no match.
     Several rows may match one place and summary: they answer only as one ruling, the same disposition, reason
     and test, since any of them answering for the rest took their ruling and skipped their test (reviews of
     sd:15526). It keeps every file the matches cited in `cited`: the fresh finding may drop one the rebuttal
     rests on, and the next carry reads only what this row records (sd:13044). A filing (`FILED`) judged the
-    trigger, not the finding: it answers only one that may be filed, or the very trigger it ruled (sd:15149).
+    trigger, not the finding: it answers only one that may be filed, or the very trigger it ruled (sd:15149),
+    and none that cites a file it did not: no round judged that file (sd:15510).
     A park accepted the risk it was shown, so a trigger that rises past it needs a fresh ruling too (sd:15526)."""
     matches = [one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])]
     match = matches[0] if matches else None
@@ -803,10 +816,7 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
             (one["response_disposition"], one["reason"], one.get("test") or [])
             != (match["response_disposition"], match["reason"], match.get("test") or []) for one in matches):
         return None
-    fresh = row["raw_finding"].get("trigger")
-    parked = match["response_disposition"] == "parked"
-    if (parked or FILED.search(match["reason"])) and not may_file(fresh) and any(
-            (fresh is None and not parked) or fresh != one["raw_finding"].get("trigger") for one in matches):
+    if not ruling_reaches(row, matches, cited):
         return None
     return dict(row, response_disposition=match["response_disposition"], reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=cited)

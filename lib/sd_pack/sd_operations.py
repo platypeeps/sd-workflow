@@ -49,8 +49,6 @@ def service_result(connection: Any, args: argparse.Namespace) -> Any:
             record_machine(connection, args.record, inventory)
         return inventory["services"]
     state = services.service_state(connection, args.identity)
-    if args.operation == "get":
-        return state
     operation = {"start": services.start_service, "stop": services.stop_service,
                  "restart": services.restart_service}[args.operation]
     return operation(connection, args.identity,
@@ -1027,7 +1025,7 @@ def register(groups: Any) -> None:
         verbs = group.add_subparsers(dest="verb", required=True)
         actions = {"jobs": ("list", "get", "retry", "cancel"),
                    "builds": ("list", "get", "cancel"),
-                   "services": ("list", "get", "start", "stop", "restart")}[name]
+                   "services": ("list", "start", "stop", "restart")}[name]
         for action in actions:
             parser = verbs.add_parser(action)
             parser.set_defaults(handler=run, operation_group=name, operation=action)
@@ -1041,7 +1039,7 @@ def register(groups: Any) -> None:
                                          "every SECONDS, and a reading older than that is stale (sd:9757)")
             elif action != "list":
                 parser.add_argument("identity", help={"jobs": "registered job name",
-                    "builds": "build ID", "services": "launchd label (get also accepts system:LABEL)"}[name])
+                    "builds": "build ID", "services": "launchd label"}[name])
             if action in {"retry", "cancel", "start", "stop", "restart"}:
                 parser.add_argument("--if-revision", help="require the exact revision you inspected")
         if name == "builds":

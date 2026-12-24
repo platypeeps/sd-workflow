@@ -96,7 +96,6 @@ import sd_repo_policy as sd_repo_policy
 import sd_restore
 import sd_shadow
 import sd_skill
-import sd_suggest
 import sd_votes
 import sd_work
 import sd_writing
@@ -355,30 +354,6 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("--json", action="store_true", help="machine-readable")
     listing.set_defaults(handler=config_list)
 
-    # A suggestion is a row first. `publish` is the separate, explicit act, and
-    # it lives under a group rather than as a `bin/sd-suggest` executable
-    # because criterion 28 says filing must be no palette entry.
-    suggest = groups.add_parser(
-        "suggest",
-        help="record a framework suggestion as a row; file it only on request")
-    suggesting = suggest.add_subparsers(dest="verb", required=True)
-
-    adder = suggesting.add_parser(
-        "add", help="write a proposal row against a work item, and file nothing")
-    adder.add_argument("body", help="what went wrong and the smallest fix, in one line")
-    adder.add_argument("--item", required=True, help="work-item directory name")
-    adder.set_defaults(handler=sd_suggest.suggest_add)
-
-    # `--belongs-to` and not `--repo`, for the reason `sd task edit` gives in
-    # `sd_work._belongs_to`. `--to` filed a GitHub issue and now only refuses
-    # (sd:2002), so it stays out of the help.
-    publisher = suggesting.add_parser(
-        "publish", help="file one recorded proposal as an sd item, after a dedup read")
-    publisher.add_argument("--note", type=int, required=True, help="the id the write printed")
-    publisher.add_argument("--belongs-to", default="", metavar="PATH",
-                           help="the registered checkout the item belongs to")
-    publisher.set_defaults(handler=sd_suggest.suggest_publish)
-
     shadow = groups.add_parser(
         "shadow",
         help="the tracker's open work, mirrored as local rows")
@@ -551,7 +526,7 @@ def database_verb(directory: str | None, argv: list[str]) -> int:
 
 #: The verbs that were commands of their own, ahead of the parser as `db` is
 #: (sd:13597): each module's entry parses its own arguments and prints what
-#: the old `bin/sd-<verb>` printed. The old names are shims that run these.
+#: the old `bin/sd-<verb>` printed. The old names but `note`'s are shims that run these.
 #: Each import names its module in a literal: the test selector reads no
 #: name held in a variable, and skipped the verbs' tests (lane review of build/sd-3780).
 FOLDED_VERBS = {
@@ -599,7 +574,7 @@ def folded_verb(directory: str | None, verb: str, argv: list[str], *, from_line:
     """
     if verb in FOLLOWS:
         if from_line:
-            # `sd-note -C DIR` arrives as `sd note -C DIR`: the verb's own DIR is dropped too.
+            # `sd note -C DIR`: the verb's own DIR is dropped too.
             sys.argv[1:] = [verb, *leading_directory(argv)[1]]
         sd_lib.on_mismatch = follow_and_rerun
     if directory is not None:

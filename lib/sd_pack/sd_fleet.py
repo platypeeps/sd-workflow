@@ -1165,15 +1165,17 @@ def apply(plan: Plan, root: pathlib.Path) -> None:
         replace_whole(target, change.after, like=moved if moved and moved.is_file() else None)
 
 
-def replace_whole(target: pathlib.Path, text: str, *, like: pathlib.Path | None = None) -> None:
+def replace_whole(target: pathlib.Path, text: str, *, like: pathlib.Path | None = None, through: bool = True) -> None:
     """Write `text` to a synced scratch file beside `target`, then rename it over `target`.
 
     The mode is `target`'s own when it exists, else `like`'s, else the default under the process umask. A
     link is written through, as `write_text` did: renaming over it would leave a regular file holding its
-    target's text, `env` values included, at a tracked path (lead review of sd:11731).
+    target's text, `env` values included, at a tracked path (lead review of sd:11731). `through=False` renames
+    over a link instead, for a file that is the caller's by its name: what the link names is never written.
     """
-    target = pathlib.Path(os.path.realpath(target))
-    source = target if target.is_file() else like
+    if through:
+        target = pathlib.Path(os.path.realpath(target))
+    source = target if target.is_file() and not target.is_symlink() else like
     mode = source.stat().st_mode & 0o777 if source is not None else new_file_mode()
     handle, scratch = tempfile.mkstemp(prefix=".sd-stamp-", dir=target.parent)
     try:

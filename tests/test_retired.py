@@ -122,6 +122,13 @@ DENIED = (
     # CODE leaves lib/sd_db out; the schema's comments are prose a reader runs (sd:15136).
     ("the `sd-db` command in a schema comment (sd:15136)", r"(?:bin/|`)sd-db(?=[ `])",
      ("lib/sd_db/schema",), "-- stopped, after `bin/sd-db backup`."),
+    # Never typed in the recorded sessions and called by nothing (sd:12589); `sd task add` files an item.
+    ("the `sd suggest` group (sd:12589)", r"\bsd[ -]suggest\b|\bsd_suggest\b", ALL, "run `sd suggest add`"),
+    ("the old `sd-note` name (sd:12589)", r"\bsd-note\b", ALL, "run `sd-note list 1`"),
+    ("the `sd reports reopen` and `sd services get` verbs (sd:12589)",
+     f"{phrase('sd reports reopen')}|{phrase('sd services get')}", ALL, "run `sd services get x`"),
+    ("a directory flag of `sd-docs-lint` (sd:12589)", r"--(?:work|spec|decisions)-dir\b", ALL,
+     "sd-docs-lint --work-dir docs/work"),
     # Merge permission is one setting, `repo.runner_merge` (sd:13545 review).
     ("a retired merge setting", r"merge_authorization|merge_policy", PROSE,
      "- **`repo.merge_policy`** is the runner's switch"),

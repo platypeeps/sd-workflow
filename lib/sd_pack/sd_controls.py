@@ -220,11 +220,6 @@ def run(args: argparse.Namespace) -> int:
                 print(bulk_preview(result, connection) if before is not None and not args.apply
                       else acknowledged_line(result))
                 return 0
-        elif args.control_action == "reopen":
-            # The dashboard's Undo (sd:3504): `done` back to the status it was acknowledged from.
-            revision = args.if_revision or workflow.item_state(connection, args.item)["revision"]
-            result = reporting.reopen(connection, args.item, expected_revision=revision, who=getpass.getuser(),
-                                      reason=args.reason)
         else:
             result = reporting.ingest_log(connection, job=args.job, run_id=args.run_id, started=args.started,
                 ended=args.ended, exit_code=args.exit_code, log_path=args.log, offset=args.offset)
@@ -452,7 +447,7 @@ def register(groups: Any) -> None:
         group = groups.add_parser(name, help=f"inspect and control {name} in the database")
         verbs = group.add_subparsers(dest="verb", required=True)
         for action in (("list", "configure") if name == "providers"
-                       else ("list", "ingest", "acknowledge", "reopen", "sweep")):
+                       else ("list", "ingest", "acknowledge", "sweep")):
             command = verbs.add_parser(action)
             command.set_defaults(handler=sweep_reports if action == "sweep" else run, control_group=name,
                                  control_action=action)
@@ -487,10 +482,6 @@ def register(groups: Any) -> None:
                 command.help = ("close what Needs you lists but no longer needs you, each with a note naming why "
                                 "(sd:9759); a row it cannot prove stays open")
                 command.add_argument("--dry-run", action="store_true", help="list what would close; write nothing")
-            if action == "reopen":
-                command.add_argument("item", type=item_id, help=ITEM_HELP)
-                command.add_argument("--if-revision")
-                command.add_argument("--reason", help="recorded on the transition after 'reopened: '")
             if action == "ingest":
                 command.add_argument("job")
                 for option in ("run-id", "started", "ended", "log"):

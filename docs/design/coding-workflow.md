@@ -78,7 +78,7 @@ What it runs is each repository's own. In the system checkout it runs
 macOS-only suites on a Mac; the first failed job stops the others. The
 preflight runs once, before any leg:
 
-1. `sd-docs-lint`, from the repository root with no `--work-dir`
+1. `sd-docs-lint`, from the repository root
 2. the system checkout's `tests/test_jev_contract.py`
 3. its `tests/test_product_name.py`, which fails naming each tracked line that
    names an employer's product outside the folders kept for it

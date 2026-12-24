@@ -127,7 +127,7 @@ class TheCriterion(RowCase):
 
     def test_three_followups_survive_a_session_that_wrote_no_packet(self):
         item = self.item()
-        named = ["rebase onto main", "answer the review on sd-note", "delete the pyc"]
+        named = ["rebase onto main", "answer the review", "delete the pyc"]
         for body in named:
             self.followup(item, body)
 
@@ -268,7 +268,7 @@ class TheBriefIsTheLibrarys(RowCase):
 
     def test_the_cut_names_the_list_verb(self):
         """Past the bound the trailer names `sd note list <item>`, which is
-        why `bin/sd-note` grew `list` in the same change."""
+        why the note verbs grew `list` in the same change."""
         item = self.item()
         for index in range(12):
             self.followup(item, f"{index:02d} " + "x" * 900)
@@ -351,7 +351,7 @@ class TheBriefIsTheLibrarys(RowCase):
 class TheRefusalNamesTheFault(unittest.TestCase):
     """Two ways `sd_db` can be unreachable, and two things to tell the reader.
 
-    `bin/sd-note` and `bin/sd` print a `RowsRefusal` verbatim to a human, so
+    `bin/sd` prints a `RowsRefusal` verbatim to a human, so
     the sentence this module chooses is the whole of what that person gets.
     `NOT_INSTALLED` is right for one of the two faults and misleading for the
     other: a `lib/` holding an `sd_db` that raises on import is not a
@@ -540,7 +540,7 @@ class TheDeltaToTheRestoreHook(RowCase):
 
 
 class TheWriter(RowCase):
-    """`bin/sd-note`, end to end, through its own `main`."""
+    """`sd note`, end to end, through its own `main`."""
 
     def note(self, argv: list[str]) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -631,7 +631,7 @@ class TheRowIsFoundFromAClone(RowCase):
 
 
 class TheLister(RowCase):
-    """`sd-note list <item>`: one item's whole history, through `sd_db.item_notes`."""
+    """`sd note list <item>`: one item's whole history, through `sd_db.item_notes`."""
 
     def note(self, argv: list[str]) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -694,7 +694,7 @@ def run_sd(argv: list[str]) -> tuple[int, str, str]:
 
 class TheNoteGroup(RowCase):
     """`sd note list <item>` and `sd note resolve <id>`, the verbs the brief and
-    the dashboard name, through `bin/sd` rather than `bin/sd-note`."""
+    the dashboard name, through `bin/sd`."""
 
     def test_sd_note_list_prints_the_items_history(self):
         item = self.item()

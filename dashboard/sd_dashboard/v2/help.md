@@ -111,6 +111,13 @@ sequence somebody actually runs, and that is what these three say.
 adds its recorded uses; the weekly KISS audit lists the unused ones. A
 skill in `contrib/` is one command away, and use is what moves it.
 
+`sd skill review <name> --eval FILE` asks whether a skill's text beats the
+bare model. FILE names a model and at least five distinct prompts, each with
+patterns the answer must hold and must not. A script checks both answers; a tie
+counts against the skill, and five prompts pass only when the skill wins all
+five. It scores the answers recorded beside FILE and runs no model, unless
+`--max-runs N` allows N paid runs for the missing ones.
+
 `sd skill intake <GitHub URL>` judges an outside skill against the installed
 set: its risk, its overlap with installed skills and its value, then a verdict
 of install, fold or decline. It installs nothing until `--approve` names the
@@ -233,6 +240,8 @@ because P1 has not passed and there is no all half to check yet.
 - `python3 bin/sd_install.py --pull`: Fast-forward the clean serving checkout on `main`, then render
 - `python3 bin/sd_install.py --serve`: In the serving tree, render it; elsewhere, clone the tree if it is missing, detach it at this checkout's `HEAD` and run its `make setup`; `make setup` runs this
 - `python3 bin/sd_install.py --uninstall`: Remove receipt-owned renders, hooks, and command links; preserve modified files and retargeted links
+- `python3 bin/sd_install.py --jobs on|off`: Remove, or on macOS load, two launchd jobs: `sd builds dispatch` every 2 minutes and `sd-ship lane run` every 5.
+  They need no other repository, and log to `~/.local/state/sd/jobs/`. They hold no token: sign in with `gh auth login` and in the builder's CLI first. `on` refuses, naming the job, while another launchd job runs either command; `--uninstall` turns them off first.
 - `python3 bin/sd_install.py --repo [PATH]`: Set one repository up, in order; a second run changes nothing:
   - Write the marked block into `CLAUDE.local.md` of the checkout `PATH` is in, and ask which reviewers may see the code.
   - Create the workflow database if there is none, and register the checkout or refresh its row's remote. It never migrates an existing database.
@@ -1321,9 +1330,7 @@ In a shared repository:
   ruleset must say this token can never bypass it. Classic protection alone counts only when the
   branch read names a required check it enforces; then every check at the head must pass on a
   fresh base. GitHub enforces the rules it hides.
-- No issue filed. `sd suggest add` writes a row everywhere; `sd suggest publish`
-  files it as an sd item when you run it, in the checkout you name with
-  `--belongs-to`. No pack surface files a GitHub issue.
+- No issue filed. `sd task add` files an sd item; no pack surface files a GitHub issue.
 
 ## Authority and review
 
@@ -1442,7 +1449,7 @@ bless a changed draft. Publication is not a generic dashboard action.
 - Start a build: the one verb (sd:9063): `sd builds build ID [ID ...]`; a planning item is set ready first; an item whose bundle ended blocked or cancelled is retried, worktree kept; one whose lane entry failed is Fix, the lane's reason its finding; `--finding TEXT` is Send to builder, on a fresh build too, and sets an in_progress item no build holds ready in the same write (sd:12051), refused where it would start a design run; one refusal refuses the selection
 - Take one item out of an ended bundle, lead included (pack sd:9709): `sd builds build ID --drop`, on the host that built it: the kept items' commits are cherry-picked onto a fresh branch and worktree from the base under a kept lead, the item builds alone, and its old commits and files stay in the old branch and worktree; a commit that cites both sides, or one that cites no item, refuses the drop; a bundle whose lane entry failed drops too, and its entry is handed back as Fix does (sd:12294), one a done lead's close cancelled too; it keeps the members Fix would send back, and a member set aside whose question waits stays parked
 - At the round cap, the members the cap does not name leave the bundle in one drop and each builds alone (sd:15113): the dispatch tick drops them once the reap releases the run; the capped members build on a new lead, whose run asks the round-cap question again past its review. A refused split leaves the question for the whole bundle, its reason noted on the lead
-- Run one build-dispatch tick: reap, lane watch, claim, spawn: `sd builds dispatch`; the hub's job runs it
+- Run one build-dispatch tick: reap, lane watch, claim, spawn: `sd builds dispatch`; the hub's job runs it, or `sd_install.py --jobs on`'s
 - Supervise one build run, or list the live sessions: `sd builds dispatch --supervise RUN`, `sd builds dispatch --sessions`
 - Cancel a queued build or a running build: `sd builds cancel ID`; a queued or running build's items are parked, so auto-pickup skips them until Unpark (sd:9222); a running build's answer names the pending request in `cancel_requested`, and a repeat refuses until the run stops (pack sd:9375); a blocked row's cancel parks nothing; a queued lead takes its queued members with it, and the answer lists each member's row under `members` (pack sd:9266); a blocked lead takes its blocked members with it the same way, none left out of the bundle, so its branch still enqueues (sd:11049); a member cancelled on its own leaves its bundle, and once the bundle ran, its next run holds the branch before a builder starts if the branch carries earlier work, as after a subset Retry (pack sd:9709); a lane entry on the bundle's branch drops a citation of it and lists it under `## Left open`, and refuses it as the entry's item, an `--item` or a retried saved close (`member_cancelled_alone`); the run checks again before prepare and before the merge, and fails the entry with that code; `sd-ship merge` enforces it right before it publishes, on every path
 

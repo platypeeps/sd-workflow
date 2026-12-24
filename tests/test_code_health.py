@@ -1408,7 +1408,7 @@ FILE_CEILING = 1_500
 #: ceiling waits for the full run.
 OVERSIZED: dict[str, int] = {
     "bin/sd-review": 3_567,
-    "bin/sd_install.py": 2_768,
+    "bin/sd_install.py": 2_767,
     "dashboard/sd_dashboard/health_screen.py": 1_592,
     "lib/sd_db/backup.py": 2_529,
     "lib/sd_db/build_base.py": 1_633,
@@ -1422,11 +1422,11 @@ OVERSIZED: dict[str, int] = {
     "lib/sd_db/writing.py": 1_599,
     "lib/sd_pack/sd_lane_checks.py": 1_540,
     "lib/sd_pack/sd_lane_train.py": 1_689,
-    "lib/sd_pack/sd_lib.py": 4_510,
+    "lib/sd_pack/sd_lib.py": 4_509,
     "lib/sd_pack/sd_registry.py": 1_970,
     "lib/sd_pack/sd_ship_review.py": 2_917,
     "lib/sd_pack/sd_skill_intake.py": 1_775,
-    "lib/sd_pack/sd_status_cli.py": 3_857,
+    "lib/sd_pack/sd_status_cli.py": 3_843,
     "lib/sd_pack/sd_work.py": 2_083,
 }
 
@@ -1774,6 +1774,7 @@ UNSHIELDED = {
     "test_sd_review_ship.py": 12,
     "test_sd_review_slots.py": 2,
     "test_sd_rules_for.py": 1,
+    "test_sd_shadow.py": 1,
     "test_sd_ship_body.py": 1,
     "test_sd_ship_dispositions.py": 1,
     "test_sd_ship_lane.py": 2,
@@ -1784,7 +1785,6 @@ UNSHIELDED = {
     "test_sd_skill_promotion.py": 1,
     "test_sd_skill_use.py": 2,
     "test_sd_store.py": 1,
-    "test_sd_suggest.py": 2,
     "test_sd_work.py": 8,
     "test_sd_work_contributions.py": 5,
     "test_sd_workflow_state.py": 1,

@@ -3331,8 +3331,8 @@ class LowYieldProducerTests(InventoryFixture):
         """A hyphenated tool is not built by an underscored module beside it.
 
         The regression guard. An earlier revision of `_tool_candidates` also
-        tried `-` respelled `_`, on the theory that `lib/sd_pack/sd_suggest.py` builds
-        `bin/sd-suggest`. It does not: such a module is an implementation
+        tried `-` respelled `_`, on the theory that an underscored module builds
+        the hyphenated command. It does not: such a module is an implementation
         detail `bin/sd` imports, and the command is a `sd <verb>` subcommand.
         The transform therefore gave two identically-worded disclosures
         opposite verdicts -- one silenced by a module that shares its stem, the

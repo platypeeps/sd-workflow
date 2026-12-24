@@ -416,12 +416,12 @@ class TheDemotionAnswer(Fixture):
                 continue
             if "sd_lib.mode(" in path.read_text(encoding="utf-8", errors="replace"):
                 callers.add(path.name)
-        self.assertEqual(callers, {"sd_suggest.py", "sd_setup_github.py"}, sorted(callers))
+        self.assertEqual(callers, {"sd_setup_github.py"}, sorted(callers))
         status = (REPO_ROOT / "lib" / "sd_pack" / "sd_status_cli.py").read_text(encoding="utf-8")
         self.assertIn("sd_lib.mode_answer(", status)
         self.assertNotIn("sd_lib.mode(", status)
         doc = sd_lib.mode.__doc__ or ""
-        for named in ("sd-suggest", "GitHub setup", "guest_artifact_refusal"):
+        for named in ("GitHub setup", "guest_artifact_refusal"):
             self.assertIn(named, doc, f"{named} reads `mode` and the docstring does not say so")
         self.assertIn("Not `sd-status`", doc, "sd-status reads `mode_answer` now; the docstring says which")
 

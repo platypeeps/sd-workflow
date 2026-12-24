@@ -80,7 +80,7 @@ def cmd_write(args, out, err) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="sd-note", description=__doc__.splitlines()[0],
+    parser = argparse.ArgumentParser(prog="sd note", description=__doc__.splitlines()[0],
                                      epilog="Exit codes: 0 done, 1 refused, 2 usage.")
     verbs = parser.add_subparsers(dest="verb", required=True)
     add = verbs.add_parser("add", help="write an action note against a work item")
