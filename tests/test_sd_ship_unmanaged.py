@@ -228,7 +228,7 @@ class ARefusedMerge(Unmanaged):
         self.assert_refused("no_pull_request", result, exit_code)
 
     def test_an_unread_readiness_refuses_as_unknown(self) -> None:
-        self.github(routes={"POST graphql": {"fail": "gh: Bad Gateway (HTTP 502)"}})
+        self.github(routes={"POST graphql": {"fail": "gh: Forbidden (HTTP 403)"}})
         exit_code, result = self.merge()
         self.assertEqual(exit_code, 3, result)
         self.assertEqual(self.puts(), [])

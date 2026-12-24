@@ -337,11 +337,11 @@ class MergeSteps(ShipState):
         except Refusal as lost:
             # The lane log keeps why GitHub merged nothing; reconcile's refusal names no cause (sd:14616).
             print(f"sd-ship: GitHub answered the merge of #{number} at {head[:12]}: {lost}", file=sys.stderr)
+            if re.search(r"\(HTTP 4\d\d\)", str(lost)):  # GitHub's word it merged nothing: prepare may reset
+                self.save(merge_refused=head)
             answer = {"ok": False, "error": str(lost), "workflow": lost.workflow}
             if transient_github(answer) and self.api.pull(number).get("merged") is not True:
                 raise lost from None
-            if re.search(r"\(HTTP 4\d\d\)", str(lost)):  # GitHub's word it merged nothing: prepare may reset
-                self.save(merge_refused=head)
 
     def merge_ready(self, observed: dict, head: str, base: str, protection: dict, train: str | None) -> dict:
         """The pull request once ready to land: alone, after its own gate; in a train, open at `head`.
