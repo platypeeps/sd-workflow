@@ -37,6 +37,8 @@ JOBS = ((f"{PREFIX}build-dispatch", 120, ("sd", "builds", "dispatch")),
 RUNS = re.compile(r"\bsd\b\W*\s(?:-.*\s)?\w+ dispatch\b|\blane run\b|\b(?:build-dispatch|lane-run)\b")
 #: What a job keeps of the shell that turned it on: where its files are and where its tools are, never a key.
 KEPT = ("PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "SYSTEM_TOOLS_CONFIG", "SYSTEM_TOOLS_ROOT")
+#: Each start reads the builders' login from env.sh, so no plist holds it (sd:15638). A machine without the file runs on.
+SHELL_ENV = 'f="$HOME/.config/shell/env.sh"; [ ! -f "$f" ] || . "$f" >/dev/null 2>&1; exec "$@"'
 #: The variable that marks a plist as this step's, a digest of the file's bytes without it; any edit breaks it.
 MARK = "SD_JOBS_STEP"
 LAUNCHCTL_SECONDS = 30
@@ -128,7 +130,8 @@ def job_plist(label: str, seconds: int, command: tuple[str, ...], checkout: path
     kept = {"HOME": str(home), **{name: environ[name] for name in KEPT if environ.get(name)}}
     job = {
         "Label": label,
-        "ProgramArguments": [sys.executable, str(checkout / "bin" / command[0]), *command[1:]],
+        "ProgramArguments": ["/bin/bash", "-c", SHELL_ENV, label,
+                             sys.executable, str(checkout / "bin" / command[0]), *command[1:]],
         "WorkingDirectory": str(home),
         "EnvironmentVariables": kept,
         "StartInterval": seconds,
@@ -211,7 +214,7 @@ def follow(ctx: Any, out: TextIO) -> int:
         return 0
     paths = [path for label, _, _ in JOBS if (path := plist_path(ctx.home, label)).exists() and step_wrote(path)]
     jobs = [plistlib.loads(path.read_bytes()) for path in paths]
-    if all(pathlib.Path(job["ProgramArguments"][1]).parent == ctx.checkout / "bin" for job in jobs):
+    if all(any(pathlib.Path(word).parent == ctx.checkout / "bin" for word in job["ProgramArguments"]) for job in jobs):
         return 0
     environ = {name: value for name, value in ctx.environ.items() if name not in KEPT}
     environ |= {name: value for name, value in jobs[0]["EnvironmentVariables"].items() if name in KEPT}

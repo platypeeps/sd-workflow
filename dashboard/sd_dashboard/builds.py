@@ -40,6 +40,10 @@ __all__ = ["ENDED_MAX", "JOB", "QUIET_SECONDS", "answer", "file_and_build", "fix
 
 #: The local-cron-jobs job that runs `sd builds dispatch` (system, build-dispatch.job).
 JOB = "build-dispatch"
+#: The same dispatcher as `bin/sd_install.py --jobs on` loads it (`lib/sd_pack/sd_unattended.py`, sd:15638).
+STEP_LABEL = "com.sd-workflow.build-dispatch"
+#: What launchctl exits with for a label that is not loaded.
+NOT_LOADED = 113
 #: A builder whose log has not grown this long is stalled: shown, never acted on (design, Dashboard).
 QUIET_SECONDS = 15 * 60
 #: The most ended runs Show All lists, newest first.
@@ -200,13 +204,16 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
 
 
 def kickstart(*, runner=subprocess.run) -> dict:
-    """Start the dispatcher's tick now: `{ok, why}`. A failure only waits for the next two-minute slot."""
-    service = f"gui/{os.getuid()}/{label_prefix()}.cron.{JOB}"
-    try:
-        done = runner(["/bin/launchctl", "kickstart", service], capture_output=True, text=True,
-                      timeout=KICKSTART_SECONDS, check=False, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as failure:
-        return {"ok": False, "service": service, "why": f"launchctl kickstart did not run: {failure}"}
+    """Start the loaded dispatcher job's tick now: `{ok, why}`. A failure only waits for the next two-minute slot."""
+    for label in (f"{label_prefix()}.cron.{JOB}", STEP_LABEL):
+        service = f"gui/{os.getuid()}/{label}"
+        try:
+            done = runner(["/bin/launchctl", "kickstart", service], capture_output=True, text=True,
+                          timeout=KICKSTART_SECONDS, check=False, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as failure:
+            return {"ok": False, "service": service, "why": f"launchctl kickstart did not run: {failure}"}
+        if done.returncode != NOT_LOADED:
+            break
     if done.returncode != 0:
         why = (done.stderr or done.stdout or "").strip().splitlines()
         return {"ok": False, "service": service,
