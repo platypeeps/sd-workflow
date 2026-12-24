@@ -113,6 +113,18 @@ class TheStep(JobsCase):
                     self.assertEqual(theirs.read_bytes(), body)
                     self.assertIn(str(theirs), said)
 
+    def test_a_job_the_operator_edited_stays(self) -> None:
+        """Lane review of build/sd-4818: a changed interval kept the mark, so `on` replaced it and `off` deleted it."""
+        self.install("--jobs", "on")
+        theirs = self.agents / f"{LABELS[1]}.plist"
+        edited = plistlib.dumps({**self.plist(LABELS[1]), "StartInterval": 900})
+        theirs.write_bytes(edited)
+        for argv, wanted in ((("--jobs", "on"), 1), (("--jobs", "off"), 0), (("--uninstall",), 0)):
+            with self.subTest(argv=argv):
+                code, said = self.install(*argv)
+                self.assertEqual((code, theirs.exists() and theirs.read_bytes() == edited), (wanted, True), said)
+                self.assertIn(str(theirs), said)
+
     def test_a_link_at_our_label_stays(self) -> None:
         theirs, plist = self.home / "theirs.txt", self.agents / f"{LABELS[0]}.plist"
         theirs.write_text("not the step's\n", encoding="utf-8")

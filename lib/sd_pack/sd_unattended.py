@@ -13,6 +13,7 @@ the one on disk, and a run cut short is finished by the next `on` or `off`.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import pathlib
 import plistlib
@@ -22,7 +23,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator, Mapping
-from typing import TextIO
+from typing import Any, TextIO
 from xml.parsers.expat import ExpatError
 
 import sd_fleet
@@ -36,7 +37,7 @@ JOBS = ((f"{PREFIX}build-dispatch", 120, ("sd", "builds", "dispatch")),
 RUNS = re.compile(r"\bsd\b\W*\s\w+ dispatch\b|\blane run\b|\b(?:build-dispatch|lane-run)\b")
 #: What a job keeps of the shell that turned it on: where its files are and where its tools are, never a key.
 KEPT = ("PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "SYSTEM_TOOLS_CONFIG", "SYSTEM_TOOLS_ROOT")
-#: The variable that marks a plist as this step's; one without it is the operator's own.
+#: The variable that marks a plist as this step's, a digest of the rest; one that does not match is the operator's.
 MARK = "SD_JOBS_STEP"
 LAUNCHCTL_SECONDS = 30
 #: launchd gives a job 20 s after its TERM; an unload is done once its label is gone.
@@ -64,8 +65,13 @@ def installed(home: pathlib.Path) -> bool:
     return any(plist_path(home, label).exists() for label, _, _ in JOBS)
 
 
+def job_digest(job: Mapping[str, Any]) -> str:
+    kept = {name: value for name, value in job["EnvironmentVariables"].items() if name != MARK}
+    return hashlib.sha256(plistlib.dumps({**job, "EnvironmentVariables": kept})).hexdigest()
+
+
 def step_wrote(path: pathlib.Path) -> bool:
-    """Whether `path` is free or holds a plist this step wrote; any other file there, or a link, is the operator's."""
+    """Whether `path` is free or holds a plist as this step wrote it; an edited one, or any other file, is the operator's."""
     if path.is_symlink():
         return False
     try:
@@ -75,7 +81,7 @@ def step_wrote(path: pathlib.Path) -> bool:
     except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
         return False
     kept = job.get("EnvironmentVariables") if isinstance(job, dict) else None
-    return isinstance(kept, dict) and MARK in kept
+    return isinstance(kept, dict) and MARK in kept and kept[MARK] == job_digest(job)
 
 
 def launchctl(*arguments: str, environ: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
@@ -122,11 +128,12 @@ def others(home: pathlib.Path, environ: Mapping[str, str]) -> Iterator[str]:
 
 def job_plist(label: str, seconds: int, command: tuple[str, ...], checkout: pathlib.Path, home: pathlib.Path,
              environ: Mapping[str, str], log: pathlib.Path) -> bytes:
-    return plistlib.dumps({
+    kept = {"HOME": str(home), **{name: environ[name] for name in KEPT if environ.get(name)}}
+    job = {
         "Label": label,
         "ProgramArguments": [sys.executable, str(checkout / "bin" / command[0]), *command[1:]],
         "WorkingDirectory": str(home),
-        "EnvironmentVariables": {"HOME": str(home), MARK: "1", **{name: environ[name] for name in KEPT if environ.get(name)}},
+        "EnvironmentVariables": kept,
         "StartInterval": seconds,
         "RunAtLoad": True,
         # The default type throttles the job, and a gate in it ran about 8 times slower.
@@ -134,7 +141,9 @@ def job_plist(label: str, seconds: int, command: tuple[str, ...], checkout: path
         # launchd's 256 open files end Claude Code at its start.
         "SoftResourceLimits": {"NumberOfFiles": 65536},
         # shortcut: the log is never rotated, a line a tick; rotate it if one passes some megabytes.
-        "StandardOutPath": str(log), "StandardErrorPath": str(log)})
+        "StandardOutPath": str(log), "StandardErrorPath": str(log)}
+    kept[MARK] = job_digest(job)
+    return plistlib.dumps(job)
 
 
 def unload(label: str, environ: Mapping[str, str]) -> None:
@@ -173,7 +182,7 @@ def turn_on(checkout: pathlib.Path, home: pathlib.Path, state: pathlib.Path, env
                   "Remove it first; nothing was changed", file=out)
             return 1
         if theirs := [str(path) for label, _, _ in JOBS if not step_wrote(path := plist_path(home, label))]:
-            print(f"error: this step did not write {', '.join(theirs)}; move it away first; nothing was changed", file=out)
+            print(f"error: {', '.join(theirs)} is not as this step wrote it; move it away first; nothing was changed", file=out)
             return 1
         for _, _, command in JOBS:
             program = checkout / "bin" / command[0]
@@ -205,7 +214,7 @@ def turn_off(home: pathlib.Path, environ: Mapping[str, str], out: TextIO, *, dry
         path = plist_path(home, label)
         try:
             if not step_wrote(path):
-                print(f"{label}: left alone, this step did not write {path}", file=out)
+                print(f"{label}: left alone, {path} is not as this step wrote it", file=out)
                 continue
             if dry_run:
                 print(f"would unload {label} and remove {path}", file=out)
