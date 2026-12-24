@@ -294,18 +294,22 @@ def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.
     with other_lanes_idle(lane_root(environ), own_lock) if guarded else contextlib.nullcontext() as busy:
         if busy:
             return f"fast-forward skipped: the {busy} lane is running from this checkout; the next landing retries"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.unlink(missing_ok=True)
-        with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as said:
-            try:
-                moved = subprocess.run(["git", "merge", "-q", "--ff-only", f"origin/{branch}"], cwd=main, check=False,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=said,
-                                       timeout=sd_lib.GIT_TIMEOUT_SECONDS,
-                                       env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"},
-                                       ).returncode == 0
-            except (OSError, subprocess.SubprocessError):
-                moved = False
-    words = f"; git's messages: {log}" if log.stat().st_size else ""
+        try:
+            done = subprocess.run(["git", "merge", "-q", "--ff-only", f"origin/{branch}"], cwd=main, check=False,
+                                  capture_output=True, timeout=sd_lib.GIT_TIMEOUT_SECONDS,
+                                  env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
+            moved, said = done.returncode == 0, done.stderr
+        except (OSError, subprocess.SubprocessError) as error:
+            moved, said = False, getattr(error, "stderr", None) or b""
+    words = ""
+    if said:
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+                file.write(said)
+            words = f"; git's messages: {log}"
+        except OSError as error:  # the merge stands, and so does its cleanup
+            words = f"; git's messages were not kept: {type(error).__name__}"
     return (f"fast-forwarded {main} to {lane_git(main, 'rev-parse', '--short', 'HEAD')}" if moved
             else f"fast-forward skipped: git merge --ff-only origin/{branch} failed") + words
 
@@ -392,7 +396,8 @@ def land_note(fields: dict[str, Any], body: str, entry: dict[str, Any], environ:
     except Exception as error:  # the merge stands; the record says the note did not land
         fields["note"] = f"failed: {type(error).__name__}: {error}"[:400]
     fields["fast_forward"] = fast_forward(
-        main, environ, own_lock, own_lock.parent.parent / "logs" / f"fast-forward-{entry['item']}.log")
+        main, environ, own_lock, own_lock.parent.parent / "logs" /
+        f"fast-forward-{entry['item']}-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}.log")
     return fields
 
 
