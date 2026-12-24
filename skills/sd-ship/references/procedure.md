@@ -62,6 +62,7 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    Before the review, `sd-ship prepare` warns about open PRs and origin branches that name the item or change the same files.
    The warning refuses nothing; read it before the review spends a pass.
    Use `sd-review --scope branch --challenge` for the *code, before merge* point.
+   Under local CI, `sd-ship prepare` refuses `no_check_entrypoint` before any review when `sd-check` finds nothing to run; commit a Makefile with a `check` target.
    A branch of only plain prose (not `skills/`, `bin/`, `tests/`, hooks, `docs/work/`, any dot-path or agent-instruction file such as `AGENTS.md`) or only `.sd-pack-rev` gets the gate alone; prepare says `review skipped: docs-only` or `pin-bump`.
    A code branch whose head a clean or advisory plain `sd-review --scope branch` passed, or a build's verify round after it, or the fix verification a later plain review runs, or reached since by clean far merges of `origin/main`, gets the gate alone; prepare says `lead review reused` or why not. When only clean merges of main followed that pass, the full review still runs, and a blocker on lines the merges left alone is filed as a follow-up item; a data-loss, secret-leak or trust-boundary one blocks.
    Read its cap on that row in the sd-workflow checkout's `.claude/rules/sd-planning-adversarial-review.md`.

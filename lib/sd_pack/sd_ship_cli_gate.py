@@ -162,6 +162,16 @@ class GateSteps(ShipState):
             tier, reason = "code", f"the repository declares the {lens} lens, so its prose is read"
         return {"tier": tier, "reason": reason, "base": fork}
 
+    def refuse_no_check(self) -> None:
+        """sd:15626. Refuse a repository whose ci is local and where `sd-check` finds no entrypoint: its gate passes
+        no head, and it said so only after a review pass was spent."""
+        if self.gate_check_base() and not sd_lib.detect_entrypoints(self.root).commands:
+            raise Refusal("no check entrypoint: this repository's ci is local, and sd-check finds nothing to run, so "
+                          "its gate passes no head; no reviewer was called", code="no_check_entrypoint",
+                          boundary="input", state="operator_decision",
+                          next_action="Commit a Makefile with a `check` target that runs this repository's tests, "
+                                      "then prepare again.")
+
     def gate_only(self, head: str) -> bool:
         """Run the gate alone for a branch `review_tier` calls docs-only or a pin bump (sd:2998),
         or one the lead's recorded passing branch review covers (`lead_reviewed`, sd:5988).

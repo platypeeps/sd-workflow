@@ -9292,6 +9292,24 @@ roles:
         self.double.statuses = [{"context": "check", "state": "success"}]
         self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_a_local_repository_with_no_check_entrypoint_is_refused_before_any_review(self):
+        """sd:15626: a new managed repository had no entrypoint, and its first lane entry failed after the review."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        _git(self.root, "rm", "-q", "Makefile")
+        _git(self.root, "commit", "-q", "-m", "no check\n\nAuthored-with: human")
+        set_ci(self.connection, str(self.operator), "local")
+        with contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(ship.Refusal, "no check entrypoint") as caught:
+            self.prepare()
+        self.assertFalse(calls.exists(), "a reader was called for a head no gate can pass")
+        self.assertEqual(caught.exception.details["passes_spent"], 0)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "no_check_entrypoint")
+        self.assertIn("Makefile with a `check` target", caught.exception.workflow["next_action"])
+        self.assertEqual(self.operation().state.get("passes") or [], [])
+        set_ci(self.connection, str(self.operator), "github")  # its pull request's checks gate the head
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
     def test_a_code_commit_after_a_skipped_review_reviews_the_whole_branch(self):
         calls = self.tiered_branch({"README.md": "words\n"})
         with contextlib.redirect_stderr(io.StringIO()):

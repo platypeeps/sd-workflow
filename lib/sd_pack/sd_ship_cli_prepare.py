@@ -272,6 +272,7 @@ class PrepareSteps(ShipState):
         claims = [] if self.args.no_item else self.claim_lines(base, head)
         for line in claims:
             print(f"sd-ship: {line}", file=sys.stderr)
+        self.refuse_no_check()
         # sd:2998. A docs-only or pin-bump branch gets the gate alone; any other gets the review.
         if not self.gate_only(head):
             self.review(head)
