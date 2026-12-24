@@ -3101,24 +3101,10 @@ def _tool_candidates(tool: str) -> tuple[str, ...]:
     `bin/sd-*` glob, either of which would also swallow a disclosure no file
     answers. A second suffix in `bin/` is a change to `_MODULE_SUFFIX` alone.
 
-    **Respelling `-` as `_` is deliberately *not* done here**, and an earlier
-    revision of this function that did it was wrong. The reasoning was that
-    `bin/` holds both executables and the modules they import, so a disclosure
-    of `bin/sd-suggest` could be answered by `lib/sd_pack/sd_suggest.py`. It cannot.
-    `lib/sd_pack/sd_suggest.py` is an implementation module `bin/sd` imports; the
-    command is `sd suggest`, and nothing named `bin/sd-suggest` exists. The
-    skill disclosing it said so in the very line the regex matched -- *"There
-    is no `bin/sd-suggest` yet"* -- which is word for word what a retired skill
-    said about `bin/sd-help`. The transform gave those two identical sentences
-    opposite verdicts, and silenced the one whose stem a module happened to
-    share.
-
-    Measured over this repository: of the thirteen disclosures in `skills/`,
-    the respelling changed exactly one verdict, and that one was a true
-    finding. It rescued nothing, because both paths it was meant to rescue --
-    `lib/sd_pack/sd_handoff_rows.py` and `lib/sd_pack/sd_setup_github.py` -- are already
-    written with underscores by the skills that disclose them, and are
-    resolved by the suffix candidate alone.
+    **Respelling `-` as `_` is deliberately *not* done here.** `bin/` commands
+    import underscored modules, so a disclosure of an absent `bin/sd-tool`
+    would be answered by an unrelated `lib/sd_pack/sd_tool.py`, and a true
+    finding would go silent.
 
     The deeper reason it cannot come back: under it, whether a roadmap note is
     reported turns on whether an unrelated module happens to share a stem.

@@ -53,7 +53,7 @@ ROOTS = (SKILLS, CONTRIB)
 # inventory is a CI-tested invariant, so a thirteenth surface fails here until
 # the design record grows to justify it. The dependency-triage command left
 # the roster when sd:10 requirement 13 cut its `contrib/` skill. The suggest
-# skill left it in sd:3040; the `sd suggest` verb stays.
+# skill left it in sd:3040.
 COMMANDS = frozenset({
     "sd-check", "sd-review", "sd-ship", "sd-status", "sd-handoff",
 })

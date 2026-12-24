@@ -1324,9 +1324,7 @@ In a shared repository:
   ruleset must say this token can never bypass it. Classic protection alone counts only when the
   branch read names a required check it enforces; then every check at the head must pass on a
   fresh base. GitHub enforces the rules it hides.
-- No issue filed. `sd suggest add` writes a row everywhere; `sd suggest publish`
-  files it as an sd item when you run it, in the checkout you name with
-  `--belongs-to`. No pack surface files a GitHub issue.
+- No issue filed. `sd task add` files an sd item; no pack surface files a GitHub issue.
 
 ## Authority and review
 
