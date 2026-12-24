@@ -1159,7 +1159,7 @@ _BODY_LINE = re.compile(r"pull request body: line \d+ is \d+ characters \(limit 
 def docs_lint(root: pathlib.Path, body: str, base: str, foreign: bool = False) -> list[str]:
     """Prepare's `sd-docs-lint` of `root`, with `body` as `--pr-body`; the warnings it leaves.
 
-    Run from the repository root with no `--work-dir`, and with Jev off.
+    Run from the repository root, with Jev off.
     A failure is judged against `origin/<base>` (`lint_against_base`), so
     only what the branch introduces refuses. Lane enqueue runs the same
     lint, so a lint failure refuses in seconds there (sd:5989).

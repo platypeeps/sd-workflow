@@ -1412,7 +1412,7 @@ def check_docs(worktree: pathlib.Path, body: str, base: str) -> None:
     """Refuse what prepare's docs lint refuses, before anything is pushed or queued (sd:5989).
 
     The lint prepare runs (`sd_ship_body.docs_lint`): `sd-docs-lint` from
-    the worktree's root, with no `--work-dir` and the body as `--pr-body`,
+    the worktree's root, with the body as `--pr-body`,
     so only a failure the branch introduces refuses. A lint that cannot
     finish is an unknown answer, not a pass: nothing is queued.
     """

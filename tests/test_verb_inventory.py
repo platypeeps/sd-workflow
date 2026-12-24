@@ -38,7 +38,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 BIN = REPO_ROOT / "bin"
 
 # Option names that hand a command a repository other than the one the caller is
-# standing in. `--work-dir` and friends are repo-relative and stay.
+# standing in.
 REPO_PATH_OPTIONS = frozenset({"--repo", "--repo-path", "--root", "--checkout", "--directory"})
 
 # The lane commands R10-D6 names declare `-C` literally. `sd_lib.py` declares

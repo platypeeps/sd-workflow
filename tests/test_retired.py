@@ -125,6 +125,8 @@ DENIED = (
     ("the old `sd-note` name (sd:12589)", r"\bsd-note\b", ALL, "run `sd-note list 1`"),
     ("the `sd reports reopen` and `sd services get` verbs (sd:12589)",
      f"{phrase('sd reports reopen')}|{phrase('sd services get')}", ALL, "run `sd services get x`"),
+    ("a directory flag of `sd-docs-lint` (sd:12589)", r"--(?:work|spec|decisions)-dir\b", ALL,
+     "sd-docs-lint --work-dir docs/work"),
     # Merge permission is one setting, `repo.runner_merge` (sd:13545 review).
     ("a retired merge setting", r"merge_authorization|merge_policy", PROSE,
      "- **`repo.merge_policy`** is the runner's switch"),

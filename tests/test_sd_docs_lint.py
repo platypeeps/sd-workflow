@@ -176,7 +176,7 @@ class LintFixture(unittest.TestCase):
         # here writes its fixture immediately before asking for a verdict.
         self.git("add", "-A")
         mode = {"body_only": True} if body_only else {}
-        return lint.run(self.repo, "docs/work", "docs/spec", "docs/decisions", pr_body, **mode)
+        return lint.run(self.repo, pr_body, **mode)
 
     def assert_clean(self) -> None:
         report = self.run_lint()
@@ -479,12 +479,6 @@ class SkipsAndRemediesTests(LintFixture):
             lint.check_prose(self.repo, elsewhere)
         self.assertEqual(elsewhere.warnings, [])
 
-    def test_red_a_named_work_directory_that_is_missing_names_the_flag(self) -> None:
-        shutil.rmtree(self.work)
-        report = self.run_lint()
-        self.assertEqual(len(report.failures), 1, report.failures)
-        self.assertIn("pass --work-dir the repo-relative root", report.failures[0])
-
     def test_red_rule_7_without_git_names_the_fix(self) -> None:
         report = lint.Report()
         with mock.patch.object(lint.sd_lib, "git_output", return_value=None):
@@ -612,13 +606,6 @@ class BodyOnlyTests(LintFixture):
         self.assertIn("rules 1-4, 7: --body-only, not run", "\n".join(report.warnings))
         for tree_rule in ("rules 1-2 work items", "rule 3 decision", "rule 4 spec", "rule 7 work"):
             self.assertNotIn(tree_rule, notes)
-
-    def test_without_the_flag_no_work_root_is_still_the_failure_it_was(self) -> None:
-        # The mode is opt-in. A mistyped `--work-dir` on a full run stays a
-        # failure by name rather than a body-only run nobody asked for.
-        report = self.run_lint("## Summary\n")
-        self.assertEqual(len(report.failures), 1, report.failures)
-        self.assertTrue(report.failures[0].startswith(f"{self.work.resolve()}: the work directory does not exist"))
 
     def test_the_flag_without_a_body_is_a_failure_in_the_library_and_an_argument_error_at_the_cli(self) -> None:
         report = self.run_lint(None, body_only=True)
@@ -927,8 +914,7 @@ class NoDefaultWorkRootTests(LintFixture):
 
     From the root of traces-poc the linter printed `FAIL <repo>/docs/work:
     the work directory does not exist` and exited 1, so a valid repository
-    failed. The default root missing is a skip; a root named with
-    `--work-dir` and missing is still the failure it was.
+    failed. The missing root is a skip.
     """
 
     def setUp(self) -> None:
@@ -973,11 +959,6 @@ class NoDefaultWorkRootTests(LintFixture):
         self.assertEqual(code, 0, said)
         self.assertIn("PR privacy: 1 pattern(s) from", printed)
         self.assertIn("rule 3 decision shape", said)
-
-    def test_an_explicit_work_dir_that_is_missing_still_fails(self) -> None:
-        code, _, said = self.cli("--work-dir", "docs/work")
-        self.assertEqual(code, 1)
-        self.assertIn("the work directory does not exist", said)
 
 
 class MinimalModeTests(LintFixture):
@@ -1030,16 +1011,8 @@ class RepositoryTests(unittest.TestCase):
     def test_this_repository_is_clean(self) -> None:
         # No history, as `make check` lints it: this runs inside the gate too,
         # and with history it fetches the remote once per item (sd:2606).
-        report = lint.run(REPO_ROOT, "docs/work", "docs/spec", "docs/decisions", None, history=False)
+        report = lint.run(REPO_ROOT, None, history=False)
         self.assertEqual(report.failures, [])
-
-    def test_missing_work_directory_is_a_failure(self) -> None:
-        with tempfile.TemporaryDirectory() as name:
-            report = lint.run(
-                pathlib.Path(name), "docs/work", "docs/spec", "docs/decisions", None
-            )
-            self.assertEqual(len(report.failures), 1)
-            self.assertIn("does not exist", report.failures[0])
 
     def test_frontmatter_reads_quoted_scalars(self) -> None:
         fields = lint.parse_frontmatter('---\ntitle: "PARKED: do a thing"\nstatus: planning\n---\n')
@@ -1086,8 +1059,7 @@ class InheritedGitEnvironmentTests(unittest.TestCase):
                     subprocess.run(command, cwd=repo, env=clean_environment(), check=True,
                                    capture_output=True)
             result = subprocess.run(
-                [sys.executable, str(LINT_PATH), "--no-history",
-                 "--work-dir", "docs/work"],
+                [sys.executable, str(LINT_PATH), "--no-history"],
                 cwd=here, capture_output=True, text=True, timeout=120,
                 env=clean_environment(GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1229,7 +1201,7 @@ class Rule7WorkReferenceTests(LintFixture):
         # No `git add` here, so `ls-files` does not see the page and the rule
         # does not read it. Deliberate: a scratch file beside a checkout is not
         # something the repository says.
-        report = lint.run(self.repo, "docs/work", "docs/spec", "docs/decisions", None)
+        report = lint.run(self.repo, None)
         self.assertEqual(report.failures, [])
 
     def test_a_directory_git_cannot_enumerate_fails_rather_than_passes(self) -> None:
@@ -1242,7 +1214,7 @@ class Rule7WorkReferenceTests(LintFixture):
         with tempfile.TemporaryDirectory() as scratch:
             outside = pathlib.Path(scratch)
             (outside / "docs" / "work").mkdir(parents=True)
-            report = lint.run(outside, "docs/work", "docs/spec", "docs/decisions", None)
+            report = lint.run(outside, None)
         joined = "\n".join(report.failures)
         self.assertIn("rule 7 read nothing", joined)
 
@@ -1334,7 +1306,7 @@ class Rule7UnmergedIndexTests(unittest.TestCase):
         print the same three lines.
         """
         self.assert_the_index_is_unmerged()
-        report = lint.run(self.repo, "docs/work", "docs/spec", "docs/decisions", None)
+        report = lint.run(self.repo, None)
         self.assertEqual(
             [f for f in report.failures if "names nothing in the checkout" in f],
             [f"NOTES.md: {BAD_REFERENCE} names nothing in the checkout"],
@@ -1355,171 +1327,12 @@ class Rule7UnmergedIndexTests(unittest.TestCase):
         still pinned exactly.
         """
         self.assert_the_index_is_unmerged()
-        report = lint.run(self.repo, "docs/work", "docs/spec", "docs/decisions", None)
+        report = lint.run(self.repo, None)
         self.assertIn(
             "rule 7 work references: read 1 reference(s) across 2 file(s)",
             "\n".join(report.notes),
             f"inflated totals: {report.notes}",
         )
-
-
-class WorkDirSpellingTests(LintFixture):
-    """A spelling that opens a root is read as that root, or is refused.
-
-    `--work-dir` is a path to rules 1, 2, 5 and 6 and a *literal prefix* to
-    rule 7, which matches it against the text of tracked markdown where a
-    `docs/work/` reference is written repo-relative and nothing else. Before
-    sd:374 every spelling but the plain relative one made those two meanings
-    disagree without saying so: `./docs/work`, `docs/work/`,
-    `docs/../docs/work` and the tree's own absolute path each left rule 7
-    matching nothing, reporting `read 0 reference(s)`, and passing over the
-    dangling reference the relative spelling catches. A rule that reads
-    nothing has checked nothing, which is the failure the rule's own
-    `git could not list tracked markdown` branch already refuses to commit.
-
-    This class first claimed the general form -- one root however it is
-    spelled -- and the review of #833 showed that claim false on this
-    platform, which is the reason for the hedged sentence above. `resolve()`
-    canonicalises `..`, symlinks and separators but not *case*, so on APFS
-    `--work-dir DOCS/WORK` opened the real tree for rules 1, 2, 5 and 6 and
-    survived as `DOCS/WORK` into rule 7: 77 references across 143 files
-    became 0 across 1096, and the command still exited 0. The canonical
-    spelling now comes from the directory entry, so the claim holds where the
-    filesystem folds case; where it does not fold case, a mis-cased root
-    opens nothing and is reported missing. Both are answers. Neither is the
-    silent pass.
-    """
-
-    def case_folds(self) -> bool:
-        """Whether this filesystem opens `DOCS` and `docs` as one directory."""
-        return (self.repo / "DOCS" / "WORK").is_dir()
-
-    def setUp(self) -> None:
-        super().setUp()
-        (self.repo / "NOTES.md").write_text(
-            "See `docs/work/2026-01-01-never-created/prd.md`.\n", encoding="utf-8"
-        )
-
-    def report_for(self, work_dir: str) -> lint.Report:
-        self.git("add", "-A")
-        return lint.run(self.repo, work_dir, "docs/spec", "docs/decisions", None)
-
-    def rule_7_note(self, report: lint.Report) -> str:
-        notes = [note for note in report.notes if note.startswith("rule 7")]
-        self.assertEqual(len(notes), 1, report.notes)
-        return notes[0]
-
-    def test_the_relative_spelling_is_the_baseline_and_catches_the_reference(self) -> None:
-        report = self.report_for("docs/work")
-        self.assertIn("read 1 reference(s)", self.rule_7_note(report))
-        self.assertIn("names nothing in the checkout", "\n".join(report.failures))
-
-    def test_an_absolute_root_inside_the_repository_reads_the_same_tree(self) -> None:
-        """The same directory, spelled the long way, is the same directory."""
-        baseline = self.report_for("docs/work")
-        absolute = self.report_for(str(self.work))
-        self.assertEqual(self.rule_7_note(absolute), self.rule_7_note(baseline))
-        self.assertEqual(absolute.failures, baseline.failures)
-
-    def test_every_accepted_spelling_reads_the_same_references(self) -> None:
-        baseline = self.rule_7_note(self.report_for("docs/work"))
-        for spelling in ("./docs/work", "docs/work/", "docs/../docs/work", "docs//work"):
-            with self.subTest(spelling=spelling):
-                self.assertEqual(self.rule_7_note(self.report_for(spelling)), baseline)
-
-    def test_a_root_outside_the_repository_refuses_rather_than_half_applies(self) -> None:
-        """The recorded case: rules 1-2-6 read there, rule 7 read here.
-
-        Rule 7's enumeration and rule 2's row database are rooted at the
-        checkout the caller stands in, so a foreign work root is not a root
-        this run can honour. It says so.
-        """
-        with tempfile.TemporaryDirectory() as elsewhere:
-            outside = pathlib.Path(elsewhere) / "docs" / "work"
-            outside.mkdir(parents=True)
-            report = self.report_for(str(outside))
-        self.assertEqual(len(report.failures), 1, report.failures)
-        self.assertIn("is outside", report.failures[0])
-        self.assertEqual([note for note in report.notes if note.startswith("rule 7")], [])
-
-    def test_the_repository_root_is_not_a_work_directory(self) -> None:
-        report = self.report_for(".")
-        self.assertEqual(len(report.failures), 1, report.failures)
-        self.assertIn("itself, not a directory inside it", report.failures[0])
-
-    def test_cli_refuses_a_work_dir_outside_the_repository(self) -> None:
-        with tempfile.TemporaryDirectory() as elsewhere, in_directory(self.repo):
-            outside = pathlib.Path(elsewhere) / "docs" / "work"
-            outside.mkdir(parents=True)
-            self.assertEqual(lint.main(["--work-dir", str(outside)]), 2)
-
-    def test_cli_refuses_a_spec_dir_outside_the_repository(self) -> None:
-        """No second meaning, but a verdict over a mixture is still wrong."""
-        with tempfile.TemporaryDirectory() as elsewhere, in_directory(self.repo):
-            outside = pathlib.Path(elsewhere) / "docs" / "spec"
-            outside.mkdir(parents=True)
-            self.assertEqual(lint.main(["--spec-dir", str(outside)]), 2)
-
-    def test_a_case_only_misspelling_is_not_a_second_work_root(self) -> None:
-        """The #833 finding: `resolve()` does not canonicalise case.
-
-        On a case-folding filesystem `DOCS/WORK` is the same directory, so it
-        has to read the same; on one that does not fold, it is no directory at
-        all, so it has to be reported missing. The outcome this refuses is the
-        third one, which is what the tool did: open the right tree, keep the
-        typed string, read nothing with it, and exit 0.
-        """
-        baseline = self.report_for("docs/work")
-        shouted = self.report_for("DOCS/WORK")
-        if self.case_folds():
-            self.assertEqual(self.rule_7_note(shouted), self.rule_7_note(baseline))
-            self.assertEqual(shouted.failures, baseline.failures)
-        else:
-            self.assertEqual(len(shouted.failures), 1, shouted.failures)
-            self.assertIn("does not exist", shouted.failures[0])
-
-    def test_the_canonical_spelling_comes_from_the_directory_entry(self) -> None:
-        self.assertEqual(lint.spelled_on_disk(self.repo, "docs"), "docs")
-        # Left as typed, so the caller reports the directory that is not there
-        # rather than this inventing one that is.
-        self.assertEqual(lint.spelled_on_disk(self.repo, "not-a-directory"), "not-a-directory")
-        if self.case_folds():
-            self.assertEqual(lint.spelled_on_disk(self.repo, "DOCS"), "docs")
-
-    def test_run_guards_every_root_and_not_only_the_work_dir(self) -> None:
-        """An absolute right-hand operand wins in pathlib, for all three.
-
-        The foreign tree here is deliberately *valid*, so that a `run` which
-        only guards `work_dir` reports no failures at all -- which is what it
-        did: rules 3 and 4 lint one repository while the rest lint another,
-        and the verdict over that mixture is a clean one.
-        """
-        for flag, relative in (("--spec-dir", "docs/spec"), ("--decisions-dir", "docs/decisions")):
-            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as elsewhere:
-                outside = pathlib.Path(elsewhere) / relative
-                outside.mkdir(parents=True)
-                (outside / "page.md").write_text("# page\n", encoding="utf-8")
-                (outside / "index.md").write_text(
-                    "# index\n\n- [page](./page.md)\n", encoding="utf-8"
-                )
-                self.git("add", "-A")
-                report = lint.run(
-                    self.repo,
-                    "docs/work",
-                    str(outside) if flag == "--spec-dir" else "docs/spec",
-                    str(outside) if flag == "--decisions-dir" else "docs/decisions",
-                    None,
-                )
-                self.assertEqual(len(report.failures), 1, report.failures)
-                self.assertIn(flag, report.failures[0])
-                self.assertIn("is outside", report.failures[0])
-
-    def test_cli_accepts_an_absolute_work_dir_inside_the_repository(self) -> None:
-        self.git("add", "-A")
-        (self.repo / "NOTES.md").unlink()
-        self.git("add", "-A")
-        with in_directory(self.repo):
-            self.assertEqual(lint.main(["--work-dir", str(self.work)]), 0)
 
 
 class ArchiveIsBelowTheWorkRootTests(unittest.TestCase):
