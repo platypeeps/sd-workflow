@@ -25,6 +25,8 @@ from collections.abc import Iterator, Mapping
 from typing import TextIO
 from xml.parsers.expat import ExpatError
 
+import sd_fleet
+
 PREFIX = "com.platypeeps.sd."
 #: Label, seconds between starts, and the command in the checkout's `bin/`.
 JOBS = ((f"{PREFIX}build-dispatch", 120, ("sd", "builds", "dispatch")),
@@ -137,9 +139,7 @@ def load(label: str, body: bytes, home: pathlib.Path, environ: Mapping[str, str]
         return False
     unload(label, environ)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fresh = path.with_suffix(".tmp")
-    fresh.write_bytes(body)
-    os.replace(fresh, path)
+    sd_fleet.replace_whole(path, body.decode("utf-8"))
     domain = f"gui/{os.getuid()}"
     launchctl("enable", f"{domain}/{label}", environ=environ)  # a label once disabled does not bootstrap
     done = launchctl("bootstrap", domain, str(path), environ=environ)
