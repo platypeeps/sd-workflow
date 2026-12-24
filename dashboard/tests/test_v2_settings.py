@@ -417,6 +417,21 @@ class ThePluginLifecycle(BrowserSession):
         self.assertEqual(status, 202, answer)
         self.assertEqual(answer["changes"], [{"name": "bb", "root": str(self.tmp / "beta"), "change": "removed"}])
 
+    def test_ten_requests_against_a_stalled_plugin_folder_leave_one_thread_on_it(self):
+        """sd:15541: each request left its blocked readers behind, so repeated ones could exhaust the server's threads."""
+        manifest = self.tmp / "alpha" / "sd-plugin.json"
+        manifest.unlink()
+        os.mkfifo(manifest)
+        self.addCleanup(lambda: os.close(os.open(manifest, os.O_RDWR | os.O_NONBLOCK)))
+        plugin = pack_module("sd_main_plugin")
+        self.enterContext(mock.patch.object(plugin, "root_read_seconds", lambda: 0.3))
+        for _ in range(10):
+            rows = {Path(p["root"]).name: p for p in self.read()["installed"] or []}
+            self.assertIn("did not answer within", rows["alpha"]["problem"])
+            self.assertEqual((rows["beta"]["prefix"], rows["beta"]["problem"]), ("bb", ""))
+        held = [thread.name for thread in threading.enumerate() if str(self.tmp / "alpha") in thread.name]
+        self.assertEqual(len(held), 1, held)
+
     def test_a_checkout_that_hangs_past_its_bound_is_one_row_and_the_others_list(self):
         """The Install list reads each checkout on its own bound: a stalled one is a row that says so, the rest list."""
         top = self.checkout(("demo", {"prefix": "dm"}))
