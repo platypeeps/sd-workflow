@@ -343,7 +343,7 @@ class Admission(unittest.TestCase):
     def test_a_lane_ticket_does_not_carry_the_key_the_previous_version_put_first(self):
         """Older state: a waiter still on sd:5078's code orders tickets by `lane: true` first.
         A ticket that said so would make it and this version each wait for the other."""
-        plain = self.queue.enter("run-tests.sh", "/")
+        plain = self.queue.enter("run-tests.py", "/")
         lane = self.queue.enter("sd-check lane-a", "/", lane=True)
         written = json.loads(lane.path.read_text(encoding="utf-8"))
         self.assertNotIn("lane", written)

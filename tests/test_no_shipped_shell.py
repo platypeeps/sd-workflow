@@ -15,13 +15,12 @@ lane's removal has quietly become wrong and this fails with the reason.
 The two checks are deliberately different in kind. The render-surface check is
 absolute: `skills/` is what gets copied onto a machine, and a shell file there
 is shipped shell by definition. The location check is an allow-list, because
-this repository legitimately runs shell on itself -- `make check` drives three
-scripts under `.github/scripts/`, which is also exactly the set the bash 3.2
-gate still covers. Adding a fourth there is ordinary work; adding one anywhere
-else is the change that needs a decision record. `dashboard/dashboard.sh` is
-one: the operator moved the workflow dashboard here from the system checkout
+this repository may run shell on itself. A script under `.github/scripts/` is
+ordinary work, though none is there since the test runner moved to Python
+(sd:13610); adding one anywhere else is the change that needs a decision
+record. `dashboard/dashboard.sh` is one: the operator moved the workflow dashboard here from the system checkout
 (sd:5987), and its entrypoint runs on the operator's machine, never through the
-installer. The bash 3.2 gate reads every tracked `*.sh`, so it covers it.
+installer.
 `dashboard/tests/fake_system/` is another (sd:6044): the dashboard's tests run
 small fakes of the system checkout's tools there, and none is ever installed.
 """
@@ -86,7 +85,7 @@ def tracked_files(root=REPO_ROOT):
 def looks_like_shell(path):
     """Extension or shebang. Neither alone is enough.
 
-    `run-tests.sh` announces itself by name; a hook or helper checked in
+    `dashboard.sh` announces itself by name; a hook or helper checked in
     without an extension announces itself only on its first line. Enumerating
     from git and testing both is what makes this a sweep rather than a search
     for the spelling already known about.
@@ -161,21 +160,6 @@ class NoShippedShellTests(unittest.TestCase):
             "shipped shell was removed at step 3e (R11-D6) on the premise that "
             "none exists. Restore the lane or move the script",
         )
-
-    def test_the_bash_gate_and_the_allow_list_describe_the_same_set(self):
-        """Two statements of one fact drift; catch it while it is cheap.
-
-        CONTRIBUTING says the bash 3.2 gate's remaining subject is this
-        repository's own scripts. That is true only while the allow-list above
-        and the gate's enumeration agree.
-        """
-        shell = [p for p in tracked_files() if looks_like_shell(p)]
-        self.assertTrue(shell, "expected this repository to run some shell on itself")
-        for path in shell:
-            self.assertTrue(
-                path.startswith(TOOLING_PREFIXES),
-                f"{path} is shell the bash 3.2 gate does not cover",
-            )
 
 
 def _repo_with_a_script_being_merged(root):

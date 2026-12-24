@@ -1823,7 +1823,7 @@ class Supervise(Case):
 
     def test_the_builders_cap_does_not_reach_the_gate_the_supervisor_runs(self):
         """sd:11403: under load the builder's child got TEST_WORKERS=1, and the supervisor's own gate ran with it,
-        so `run-tests.sh` split tests.test_sd_ship into one part, which a load cut at exit 143."""
+        so `run-tests.py` split tests.test_sd_ship into one part, which a load cut at exit 143."""
         gate = build_run._gate_slots()
         for name in (*gate.CPU_VARIABLES, *build_run.THREAD_VARIABLES, "CI", "GITHUB_ACTIONS"):
             self.env.pop(name, None)
@@ -2128,41 +2128,49 @@ class Supervise(Case):
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("claude")), 3)
 
-    def test_a_tidy_round_names_only_what_the_builder_left(self):
-        """sd:15443 review: a file in the worktree before the builder ran is not its leftover: the tidy brief
-        lists only the builder's, and a worktree dirty with older files alone gets no tidy round."""
+    def dirty_first(self, before, after=lambda work: None, mode="pass"):
+        """A passing builder in a worktree `before` made dirty blocks with no tidy round; `after` runs once it passed."""
         self.press()
-        self.plan(claude=["dirty", "unchanged", "pass"], sd_review=["clean"])
+        self.plan(claude=[mode, "unchanged"], sd_review=["clean"])
         supervisor = self.supervisor()
-        real = supervisor.claude
+        building, unfinished, work = supervisor.building, supervisor.unfinished, Path(self.bundle["work_path"])
 
-        def older_first(*args, **kwargs):
-            old = Path(self.bundle["work_path"]) / "older.txt"
-            if not old.exists():
-                old.write_text("before the builder\n")
-            return real(*args, **kwargs)
+        def started():
+            before(work)
+            return building()
 
-        supervisor.claude = older_first
-        self.assertEqual(supervisor.run()["outcome"], "blocked")
-        tidy = self.calls("claude")[1]["argv"]
-        brief = tidy[tidy.index("-p") + 1]
-        self.assertIn("partial.txt", brief)
-        self.assertNotIn("older.txt", brief)
+        def ended():
+            after(work)
+            return unfinished()
 
-    def test_a_worktree_dirty_before_the_builder_gets_no_tidy_round(self):
-        self.press()
-        self.plan(claude=["pass", "unchanged"], sd_review=["clean"])
-        supervisor = self.supervisor()
-        real = supervisor.claude
-
-        def older_first(*args, **kwargs):
-            (Path(self.bundle["work_path"]) / "older.txt").write_text("before the builder\n")
-            return real(*args, **kwargs)
-
-        supervisor.claude = older_first
+        supervisor.building, supervisor.unfinished = started, ended
         self.assertEqual(supervisor.run()["outcome"], "blocked")
         self.assertIn("dirty", self.latest()["detail"])
         self.assertEqual(len(self.calls("claude")), 1)
+
+    def test_a_worktree_dirty_before_the_builder_gets_no_tidy_round(self):
+        """sd:15464: with older edits there, no status line proves a change is the builder's, so none is offered."""
+        self.dirty_first(lambda work: (work / "older.txt").write_text("before the builder\n"), mode="dirty")
+
+    def test_an_older_edit_the_builder_staged_gets_no_tidy_round(self):
+        """sd:15464: staging turned ` M` into `M `, which read as the builder's own leftover to commit or delete."""
+        def edited(work):
+            (work / "kept.txt").write_text("base\n")
+            support.git(work, "add", "kept.txt")
+            support.git(work, "commit", "-q", "-m", "chore: a tracked file")
+            (work / "kept.txt").write_text("the operator's edit\n")
+
+        self.dirty_first(edited, lambda work: support.git(work, "add", "kept.txt"))
+
+    def test_an_older_ignored_file_the_builder_exposed_gets_no_tidy_round(self):
+        """sd:15464: a plain status hides an ignored file, which a forced add then shows as the builder's."""
+        def ignored(work):
+            (work / ".gitignore").write_text("local.cfg\n")
+            support.git(work, "add", ".gitignore")
+            support.git(work, "commit", "-q", "-m", "chore: ignore")
+            (work / "local.cfg").write_text("the operator's\n")
+
+        self.dirty_first(ignored, lambda work: support.git(work, "add", "-f", "local.cfg"))
 
     def test_timeout_kills_group(self):
         """Failure table, Building: a hung builder's group is ended at the timeout; a fresh row retries once."""
@@ -3860,9 +3868,9 @@ class Supervise(Case):
 
     TOO_NEW = "SchemaTooNew: the store is at schema 65, this library at 63"
 
-    def refusing_gate(self, stderr: str, *, main_moves=False, conflicts=False):
+    def refusing_gate(self, stderr: str, *, main_moves=False, conflicts=False, main_goes=False):
         """A managed gate whose `sd-check` ran no check: exit 2, no report, its reason on stderr (sd:15203).
-        With `main_moves`, a later check runs and passes."""
+        With `main_moves`, a later check runs and passes; with `main_goes`, origin loses main, so a fetch fails."""
         said = json.dumps({"exit_code": 2, "status": "failure", "summary": "sd-check error (exit 2)",
                            "report": None, "stderr": stderr})
         tools = self.root / "tools"
@@ -3881,7 +3889,10 @@ class Supervise(Case):
                 " 'commit-tree', tree.strip(), '-p', 'main', '-m', 'chore: main moves on'], capture_output=True,"
                 " text=True).stdout\n"
                 "    subprocess.run([*git, 'update-ref', 'refs/heads/main', new.strip()], check=True)\n")
-        (tools / "check.py").write_text(f"import sys\n{move if main_moves else ''}print({said!r})\nsys.exit(1)\n",
+        if main_goes:
+            move = ("import subprocess\nsubprocess.run(['git', '--git-dir', "
+                    f"{origin!r}, 'update-ref', '-d', 'refs/heads/main'], check=True)\n")
+        (tools / "check.py").write_text(f"import sys\n{move if main_moves or main_goes else ''}print({said!r})\nsys.exit(1)\n",
                                         encoding="utf-8")
         (tools / "gate.py").write_text(FAKE, encoding="utf-8")
         self.tools = dataclasses.replace(self.tools, gate=[sys.executable, str(tools / "gate.py")],
@@ -3924,6 +3935,17 @@ class Supervise(Case):
         work = self.supervisor().work
         self.assertEqual(support.git(work, "status", "--porcelain"), "")
         self.assertEqual(support.git(work, "rev-list", "--merges", "--count", "HEAD"), "0")
+
+    def test_schema_too_new_whose_fetch_fails_names_the_fetch_and_its_stderr_log(self):
+        """sd:15540: a fetch that exited 128 read as a merge that did not complete, and named the empty stdout log."""
+        ended = self.gate_check_refuses(self.TOO_NEW, main_goes=True)
+        detail, errors = self.latest()["detail"], self.supervisor().out("worktree.err")
+        self.assertEqual((ended.get("outcome"), self.asked()), ("blocked", 0), ended)
+        self.assertIn(f"SchemaTooNew: the store is at schema 65, this library at 63; fetching origin/main failed, see {errors}",
+                      detail)
+        said = errors.read_text(encoding="utf-8")
+        self.assertIn("couldn't find remote ref refs/heads/main", said)
+        self.assertNotIn("no merge to abort", said)
 
     def test_a_replay_past_the_schema_merge_mark_merges_no_second_time(self):
         ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63",
@@ -10846,6 +10868,24 @@ class Tick(Case):
                 self.assertEqual(self.statuses()[1:], ["ready", "in_progress"])
                 self.assertTrue(any(f"waits on sd:{self.items[1]}" in note for note in self.notes(self.items[2])),
                                 self.notes(self.items[2]))
+
+    def test_a_press_carries_nothing_across_repositories(self):
+        """Lane review of build/sd-4686: once the entry was cancelled, an item it carried moved to another repository.
+        The old bundle still named it, so the press queued a build no one asked for: of a moved member 3 in its new
+        repository, or of 3 in the old one beside a moved pressed item 2. Each press builds only the item it names."""
+        for moved, finding in itertools.product((1, 2), ("merge origin/main", "")):
+            with self.subTest(moved=moved, finding=finding):
+                self.cancelled_entry_bundle(True)
+                other = str(self.repo) + "-moved"
+                upsert_repo(self.db, other, remote="https://github.com/fixture/moved.git", managed=1)
+                with self.db:
+                    self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (other, self.items[moved]))
+                if not finding:
+                    writes.transition(self.db, self.items[1], "ready", who="operator")
+                build.queue_again(self.db, [self.items[1]], who="operator", finding=finding)
+                self.assertEqual(self.builds()[1:], [1, 0])
+                self.assertEqual(self.statuses()[1:], ["ready", "in_progress"])
+                self.assertFalse(any(note.startswith(build.FINDING) for note in self.notes(self.items[2])))
 
     def test_a_carried_member_builds_with_the_design_it_waits_on_when_that_rides_the_press(self):
         """Review of build/sd-4686: the bundle carried written design 1 and code 3, which waits on it. A press

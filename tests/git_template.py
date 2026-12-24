@@ -5,7 +5,7 @@ for every test spends most of its fixture time there. `template` builds them
 once per process, on first use, and `copy_template` gives each test its own
 copy, so nothing one test does reaches another or the template.
 
-Lazy, not `setUpModule` or `setUpClass`: `.github/scripts/run-tests.sh`
+Lazy, not `setUpModule` or `setUpClass`: `.github/scripts/run-tests.py`
 refuses those in a module it splits by test id, and each shard process
 builds its own template on its first test.
 """

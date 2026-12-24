@@ -18,7 +18,8 @@ read by `sd_db.sessions.item_of`: an item number (`sd3456-fix-action`, `sessions
 the item of build n's row. A process names its item through `--item N`, else
 through `-C <dir>` inside a worktree that named one. A herdr agent names its item through its pane's launch note, else
 through a cwd inside a worktree that named one. Each row's `via` says which tie made it, so a reader can check it. A row
-is kept only when its item exists and is not done: a worktree left after its merge is cleanup, not work.
+is kept only when its item exists and is not done: a worktree left after its merge is cleanup, not work. So is one a
+cancelled build left, unless an open run holds it (sd:15365); a process or an agent at work in it keeps its own row.
 A worktree row, and a process or agent tied through a worktree, carries `run`: the open build run whose worktree it is,
 when the row's item is one of that run's items, else None. That session is the run's builder, so the Queue view draws
 the run's row alone (sd:11165); a session for another item in the same worktree keeps its own row.
@@ -44,7 +45,7 @@ from pathlib import Path
 
 from sd_db import paths, reads
 from sd_db.errors import SdDbError
-from sd_db.sessions import item_of
+from sd_db.sessions import cancelled_build, item_of
 
 from . import fix_session
 
@@ -171,6 +172,7 @@ def _lane(connection) -> list[dict]:
                 and isinstance(entry.get("holder"), (dict, type(None))), f"lane entry {key} is not a lane entry")
         holder = entry.get("holder") or {}
         entries.append({"id": entry.get("id"), "item": entry["item"], "status": entry.get("status"),
+                        "held": bool(entry.get("held")),
                         "real": _real(entry.get("worktree")), "enqueued": str(entry.get("enqueued_at") or ""),
                         "session": f"Lane {entry.get('step') or 'run'} on {holder.get('host') or 'an unnamed host'}",
                         "started": _when(entry.get("started_at")), "queued": _when(entry.get("enqueued_at"))})
@@ -265,7 +267,8 @@ def _fleet(sessions: dict, now: datetime, connection) -> tuple[list[dict], list[
         if tree["live"]:
             # `build/sd-<n>` names build n, so its item is that build row's (pack sd:15116).
             parsed.append({"real": _real(tree["path"]), "name": Path(tree["path"]).name, "branch": tree["branch"],
-                           "item": _item_id(item_of(tree["branch"], connection)), "at": _when(tree.get("created"))})
+                           "item": _item_id(item_of(tree["branch"], connection)), "at": _when(tree.get("created")),
+                           "cancelled": cancelled_build(tree["branch"], connection)})
     error = sessions.get("processes_error")
     if not isinstance(error, (str, type(None))):
         error = "it answered a reason that is not text"
@@ -344,7 +347,7 @@ def _sessions(entries, launches, trees, procs, agents, now: datetime) -> list[di
         if entry["status"] == "running":
             add(entry["item"], "lane", entry["session"], entry["started"], f"lane entry {entry['id']}")
         elif entry["status"] == "pending":
-            add(entry["item"], "lane", "Lane queue (pending)", entry["queued"], f"lane entry {entry['id']}")
+            add(entry["item"], "lane", f"Lane queue ({'held' if entry['held'] else 'pending'})", entry["queued"], f"lane entry {entry['id']}")
     for proc in procs:
         tree = _inside(proc["real"], joined)
         if proc["item"] is not None:
@@ -473,9 +476,11 @@ def document(connection, *, now: str, sessions: dict, sessions_error: str = "", 
     landed = read("fleet", lambda: _landed(connection, found), set())
     # A run not read ties no session to it: each session keeps its own row, and `sources` says why (sd:11165).
     held = read("builds", lambda: _runs(connection), {})
+    # By item too: a lane entry of another item in that worktree is that item's work (sd:15365).
+    left = {(tree["real"], tree["item"]) for tree in trees if tree["cancelled"] and tree["real"] not in held}
     rows = []
     for row in found:
-        if row["kind"] == "worktree" and row["real"] in landed:
+        if row["kind"] == "worktree" and (row["real"] in landed or (row["real"], row["item"]) in left):
             continue
         item = items[row["item"]]
         seconds = int((clock - row["at"]).total_seconds()) if row["at"] else None

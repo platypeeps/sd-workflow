@@ -1,13 +1,13 @@
-"""A module `run-tests.sh` splits by test id may not hold a fixture that runs once.
+"""A module `run-tests.py` splits by test id may not hold a fixture that runs once.
 
-`SPLIT_MODULES` in `.github/scripts/run-tests.sh` names the modules the runner
+`SPLIT_MODULES` in `.github/scripts/run-tests.py` names the modules the runner
 splits into shards by test id. A split runs a class or module fixture once per
 shard that holds one of its tests: with three workers a `setUpClass` ran three
 times (review of #913, N2). The runner used to state that the listed modules
 have no such fixture; it now checks every module it is about to split and stops
 the run, naming the fixture, when one has any.
 
-The harness derives its root from `BASH_SOURCE`, so a copy under a throwaway
+The harness derives its root from `__file__`, so a copy under a throwaway
 `<root>/.github/scripts/` runs against the fixture modules written here. They
 take the real split names, which is the only way into the split path.
 """
@@ -18,6 +18,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -25,13 +26,13 @@ import tempfile
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-HARNESS = REPO_ROOT / ".github/scripts/run-tests.sh"
+HARNESS = REPO_ROOT / ".github/scripts/run-tests.py"
 
 # Dropped from the fixture run. `PYTHONPATH` would point the copy below at the
 # outer run's path; `TEST_CHANGED_FILES` is the changed-files fast path
 # (sd:10 criterion 16), which `make check CHANGED=...` exports to this process
 # and which that copy reads. It is inert only while this harness copies
-# `run-tests.sh` alone and not `select-tests.py`, so an outer narrowed run
+# `run-tests.py` alone and not `select-tests.py`, so an outer narrowed run
 # would start narrowing its own nested runs the day a fixture copies
 # `.github/scripts` whole. Drop it, and `CHANGED` with it. `SD_GATE_POOL_SIZE`
 # is the outer gate's cap (sd:2607), which would set a fixture's worker count.
@@ -158,7 +159,7 @@ class Probe(unittest.TestCase):
         print(f"shard env={found!r}", flush=True)
 """
 
-#: The header and footer `run-tests.sh` writes on stderr around a run (sd:1407, sd:2080).
+#: The header and footer `run-tests.py` writes on stderr around a run (sd:1407, sd:2080).
 START_LINE = r"run-tests: start head=(\S+) dirty=\S+ content=(\S+) pid=(\d+) at=\S+"
 END_LINE = r"run-tests: end head=(\S+) content=(\S+) pid=(\d+) exit=\d+ at=\S+"
 
@@ -181,7 +182,7 @@ class SplitModuleFixtures(unittest.TestCase):
         self.root = pathlib.Path(scratch.name).resolve()
         scripts = self.root / ".github/scripts"
         scripts.mkdir(parents=True)
-        shutil.copy2(HARNESS, scripts / "run-tests.sh")
+        shutil.copy2(HARNESS, scripts / "run-tests.py")
         (self.root / "tests").mkdir()
         (self.root / ".coveragerc").write_text(COVERAGERC)
         self.counter = self.root / "setupclass-runs"
@@ -206,7 +207,7 @@ class SplitModuleFixtures(unittest.TestCase):
         if workers is not None:
             env["TEST_WORKERS"] = workers
         env.update(environment or {})
-        return subprocess.run(["bash", str(self.root / ".github/scripts/run-tests.sh")], cwd=self.root,
+        return subprocess.run([sys.executable, str(self.root / ".github/scripts/run-tests.py")], cwd=self.root,
                               env=env, text=True, capture_output=True, timeout=300)
 
     def test_ci_uses_all_cores_and_local_uses_half(self) -> None:
@@ -345,11 +346,10 @@ class SplitModuleFixtures(unittest.TestCase):
     def test_a_capped_module_splits_past_the_worker_count(self) -> None:
         """sd:13238. Five parts of tests.test_sd_ship ran 936-1176 s each, one per worker.
 
-        `name:N` in SPLIT_MODULES caps a part at N test ids, so the module takes as many
+        A number in SPLIT_MODULES caps a part at that many test ids, so the module takes as many
         parts as that needs, more than the workers; the queue runs them as workers free up.
         """
-        script = HARNESS.read_text()
-        cap = int(re.search(r"tests\.test_sd_ship:(\d+)\b", script).group(1))
+        cap = runpy.run_path(str(HARNESS))["SPLIT_MODULES"]["tests.test_sd_ship"]
         self.assertLessEqual(cap, 36, "about 8 s a test: a cap over 36 lets a part pass 300 s")
         tests = "".join(f"\n    def test_extra_{index}(self):\n        pass\n" for index in range(2 * cap + 1))
         result = self.run_harness(workers="1", test_sd_ship=PLAIN + tests)
@@ -362,9 +362,9 @@ class SplitModuleFixtures(unittest.TestCase):
         # An uncapped module keeps one part per worker.
         self.assertRegex(result.stdout, r"(?m)^shard tests\.test_sd_ship_dispositions\.part1of1: \d+s exit=0$")
 
-    def test_the_run_ends_with_its_ten_slowest_shards(self) -> None:
-        """sd:3487. The gate's own log says which shards dominate, slowest first,
-        indented so no `^shard` parse reads them as a shard's own end line.
+    def test_the_run_ends_with_its_ten_slowest_shards_and_tests(self) -> None:
+        """sd:3487, sd:13610. The gate's own log says which shards and which tests dominate, slowest
+        first, indented so no `^shard` parse reads them as a shard's own end line.
 
         Under load a plain shard measured slower than the 2 s sleep and came first (sd:5789),
         so `test_extra_0` sleeps 3 s to stand for it: the check is the order, not which shard leads.
@@ -378,7 +378,14 @@ class SplitModuleFixtures(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("test runner: workers=2 shards=16", result.stdout)
         self.assertIn("\nslowest shards:\n", result.stdout)
-        tail = result.stdout.rsplit("\nslowest shards:\n", 1)[1].splitlines()
+        shards, _, tests = result.stdout.rsplit("\nslowest shards:\n", 1)[1].partition("\n\nslowest tests:\n")
+        named = [re.fullmatch(r"  (\d+\.\d)s (\S+)", line) for line in tests.splitlines()]
+        self.assertEqual((len(named), all(named)), (10, True), tests)
+        # Under load another test may outlast the sleeps, so the order is the check, not which one leads.
+        self.assertEqual([float(row[1]) for row in named], sorted((float(row[1]) for row in named), reverse=True))
+        self.assertLessEqual({"tests.test_extra_0.Slow.test_sleeps", "tests.test_slow.Slow.test_sleeps"},
+                             {row[2] for row in named}, tests)
+        tail = shards.splitlines()
         timed = [re.fullmatch(r"  shard (\S+): (\d+)s exit=(\d+)", line) for line in tail]
         self.assertTrue(all(timed), tail)
         self.assertEqual(len(timed), 10, tail)
@@ -504,6 +511,9 @@ class SplitModuleFixtures(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("FAILED (failures=1)", result.stdout)
         self.assertRegex(result.stdout, r"shard tests\.test_sd_ship\.part1of2: \d+s exit=1")
+        # The failing shard's own block opens and closes with the lines `sd_ship_review` and `sd_gate_fix` match.
+        self.assertRegex(result.stdout, r"(?s)\nshard tests\.test_sd_ship\.part1of2: start\n(?:(?!\nshard ).)*"
+                                        r"\nFAILED \(failures=1\)\n(?:(?!\nshard ).)*\n\nshard tests\.test_sd_ship\.part1of2: \d+s exit=1\n")
         self.assertEqual((self.root / "unittest-output.log").read_text(), result.stdout)
 
     def test_an_inherited_set_up_class_is_refused_before_anything_runs(self) -> None:

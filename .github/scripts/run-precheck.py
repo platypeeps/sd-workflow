@@ -45,7 +45,7 @@ def always_run_modules(root: pathlib.Path) -> list[str]:
 
 def run_module(name: str) -> tuple[str, int, float, str]:
     started = time.monotonic()
-    # No test reaches the real Jev; run-tests.sh says why (sd:2136).
+    # No test reaches the real Jev; run-tests.py says why (sd:2136).
     environment = {**os.environ, "JEV_ENABLED": "0"}
     result = subprocess.run([sys.executable, "-m", "unittest", name], cwd=ROOT, env=environment,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

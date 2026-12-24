@@ -7,11 +7,12 @@ import codecs
 import difflib
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
 import subprocess
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 import sd_lib
 
@@ -244,6 +245,70 @@ def read_blobs(root: pathlib.Path, oids: list[str]) -> dict[str, tuple[str, byte
             size = int(rest[1])
             blobs[oid], out = (full, out[:size]), out[size + 1:]
     return blobs
+
+
+def count_lines(path: pathlib.Path) -> int:
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            return sum(1 for _ in handle)
+    except OSError:
+        return 0
+
+
+def line_total(root: pathlib.Path, side: str, name: str) -> float:
+    """How many lines the file `name` has at `side`, a commit or `worktree`: -1 when nothing is there, infinite when
+    that cannot be told (git failed, or it is a folder, a link or a submodule)."""
+    if side == "worktree":
+        place = root / name
+        return count_lines(place) if place.is_file() and os.access(place, os.R_OK) else math.inf if os.path.lexists(place) else -1
+    entry = sd_lib.git_output(["ls-tree", side, "--", f":(literal){name}"], root)
+    if entry == "":
+        return -1
+    if entry is None or not re.match(r"100[0-7]{3} blob ", entry):
+        return math.inf
+    try:
+        return len(read_blobs(root, [oid := entry.split()[2]])[oid][1].splitlines())
+    except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+        return math.inf
+
+
+def instance_place(entry: Any) -> tuple[str, int | None] | None:
+    """A `path:line` instance as the file `sd_lib.instance_files` reads from it and its line; None for no place.
+    A line past 9 digits is no line: int() refuses 4301 (build/sd-1623 review)."""
+    [path] = sd_lib.instance_files([entry])[:1] or [""]
+    digits = entry.strip()[len(path) + 1:] if path else ""
+    return (path, int(digits) if 0 < len(digits) < 10 else None) if path else None
+
+
+#: A path spelled plainly: a range, a diff mark, a quote or a word beside it may still name a real place.
+PLAIN_PATH = re.compile(r"[\w./@+-]{1,1024}")
+
+
+def cites_nothing(root: pathlib.Path, subject: Any) -> Callable[[Mapping[str, Any]], bool]:
+    """Whether every place a finding cites, spelled from `root`, names no file, or a line past its end (sd:15485): its
+    path and line, and each instance that names a line or another file. A path written `file:line` cites that line.
+
+    A place holds on either side of the reviewed change: a finding on a deleted file or line cites the old one. A path
+    through a linked folder, or under a diff's `a/` or `b/`, holds as the file it leads to. The root itself is no file
+    cited. What git cannot answer holds, as does a path not spelled plainly: only a citation known to be wrong is one,
+    and none on a finding that can lose data or leak a secret, or that names no trigger: it blocks wherever it points."""
+    real_root = os.path.realpath(root)
+
+    def _missing(path: str, line: int | None) -> bool:
+        if not path.strip("/.") or not PLAIN_PATH.fullmatch(path):
+            return False
+        names = {name for one in (path, re.sub("^[ab]/", "", path))
+                 for name in (one, os.path.relpath(os.path.realpath(os.path.join(real_root, one)), real_root))}
+        total = max((line_total(root, side, name) for name in names if not name.startswith(("/", "../"))
+                     for side in {subject.base, subject.head}), default=-1)
+        return total < 0 or line is not None and line > max(total, 1)
+
+    def _nothing(row: Mapping[str, Any]) -> bool:
+        path, line = instance_place(row["path"]) or ("", None)
+        cited = [place for place in map(instance_place, row.get("instances") or ())
+                 if place and (place[1] or place[0] != path or not PLAIN_PATH.fullmatch(place[0]))]
+        return row.get("trigger", "loss_or_leak") != "loss_or_leak" and all(_missing(*place) for place in [(path, line or row.get("line")), *cited])
+    return _nothing
 
 
 Side = tuple[bytes | None, str]

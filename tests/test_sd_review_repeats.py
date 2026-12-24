@@ -40,6 +40,9 @@ class RepeatFixture(ReviewFixture):
             self.root = self.make_repo()
         subprocess.run(["git", "remote", "add", "origin", f"https://github.com/{REPOSITORY}.git"],
                        cwd=str(self.root), check=True, capture_output=True, env=clean_environment())
+        (self.root / "bin").mkdir()  # the file the findings cite: a place that is not there blocks nothing
+        (self.root / "bin" / "tool.py").write_text("pass\n" * 40, encoding="utf-8")
+        self.commit("add", "bin/tool.py")
         # main's tip is the base; `feature` holds two commits, `first` and the reviewed head.
         self.base, _, self.first, self.head = (self.commit(*args) for args in (
             ("base",), ("checkout", "--quiet", "-b", BRANCH), ("first",), ("anchor",)))
@@ -1870,7 +1873,6 @@ class RebuttalScopeTests(RepeatFixture):
         self.commit("add", "other.py")
         self.commit("another file")
         self.assertEqual(self.review_answering(self.repeat("lane claim"))["lane claim"][0], "advisory")
-        (self.root / "bin").mkdir()
         (self.root / "bin/tool.py").write_text("check = False\n", encoding="utf-8")
         self.assertEqual(self.review_answering(self.repeat("lane claim"))["lane claim"][0], "blocking")
         self.assertNotIn("lane claim Rebuttal", self.prompts()[0][0])
@@ -1887,7 +1889,6 @@ class RebuttalScopeTests(RepeatFixture):
         next round re-blocked them. The rebuttal now moves with its line; an edit within `SHIFT_LINES`
         of it, committed or not, still lapses it."""
         tool = self.root / "bin" / "tool.py"
-        tool.parent.mkdir()
         lines = [f"v{index} = {index}\n" for index in range(1, 41)]
         tool.write_text("".join(lines), encoding="utf-8")
         self.commit("add", "bin/tool.py")
