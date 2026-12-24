@@ -67,12 +67,9 @@ def note_id(text: str) -> int:
     return value
 
 
-#: A claim note's prefix, `sd task note N "claimed: triaging"` (sd:11059).
-CLAIM_PREFIX = "claimed:"
-
-
 def is_claim(body: Any) -> bool:
-    return str(body or "").lstrip().casefold().startswith(CLAIM_PREFIX)
+    """Whether a note is a claim, `sd task note N "claimed: triaging"` (sd:11059)."""
+    return str(body or "").lstrip().casefold().startswith("claimed:")
 
 
 def claim_session(note) -> str:
