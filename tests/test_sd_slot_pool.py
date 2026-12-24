@@ -74,7 +74,7 @@ class OnePool(Case):
 
 
 class StandsAlone(Case):
-    """Review of build/sd-3793: `sd_gate_slots.py` is stdlib only; `run-tests.sh` fixtures copy it alone."""
+    """Review of build/sd-3793: `sd_gate_slots.py` is stdlib only; `run-tests.py` fixtures copy it alone."""
 
     def test_the_gate_module_imports_with_no_sibling(self):
         folder = self.tmp / "alone"

@@ -203,7 +203,7 @@ hooks:
 # tell a partial run from a green one.
 #
 # 2 rather than 1 is for whoever reads this recipe: 1 is already the
-# skipped-test gate below and a failing shard inside run-tests.sh. It buys
+# skipped-test gate below and a failing shard inside run-tests.py. It buys
 # nothing at the call site, and the number is not a signal a caller can read.
 # `make` reports 2 for any failed recipe whatever the recipe exited -- a 1
 # here would reach a caller of `make check` as 2 as well -- so the recipe's
@@ -271,7 +271,7 @@ SD_GATE_SLOTS ?= $(shell "$(PYTHON)" lib/sd_pack/sd_gate_slots.py count 2>/dev/n
 # sd:14781. `make test SUITE=<module>` runs that module alone, as the system
 # repo's does; SUITE counts only from the command line.
 test:
-	PYTHON_BIN="$(VENV_PYTHON)" SD_GATE_SLOTS="$(SD_GATE_SLOTS)" SD_REVIEW_SLOTS=0 $(TEST_RUNNER_ENV) TEST_SUITE="$(if $(filter command line,$(origin SUITE)),$(SUITE))" bash .github/scripts/run-tests.sh
+	PYTHON_BIN="$(VENV_PYTHON)" SD_GATE_SLOTS="$(SD_GATE_SLOTS)" SD_REVIEW_SLOTS=0 $(TEST_RUNNER_ENV) TEST_SUITE="$(if $(filter command line,$(origin SUITE)),$(SUITE))" "$(VENV_PYTHON)" .github/scripts/run-tests.py
 	@if grep -Eq 'skipped=[1-9][0-9]*' unittest-output.log; then printf '%s\n' "Tests skipped locally; install required tools or make the skip explicit."; exit 1; fi
 	@if head -n 1 unittest-output.log | grep -q '^test selection: suite '; then \
 		printf '%s\n' "One suite ran: coverage combine and the installer gate were not run; make check runs them."; \
@@ -288,7 +288,7 @@ test:
 		fi; \
 	else \
 		"$(VENV_PYTHON)" -m coverage combine && \
-		PYTHON_BIN="$(VENV_PYTHON)" bash .github/scripts/check-installer-coverage.sh; \
+		PYTHON_BIN="$(VENV_PYTHON)" "$(VENV_PYTHON)" .github/scripts/check-installer-coverage.py; \
 	fi
 
 # The one definition of what the Python linters cover. Readers use
@@ -330,18 +330,6 @@ lint-mypy-paths:
 # tests/test_code_health.py holds it (sd:3485), and lint runs that check, so a
 # new type error there fails lint (sd:11367). The installer
 # package and the shipped payload that step 3e removed are not in either.
-#
-# The bash 3.2 lane survives 3e on a narrower rationale than it had, and the
-# narrowing is worth stating. It existed because the pack shipped shell scripts
-# that ran on whatever bash a consumer's macOS had, which is 3.2. Nothing is
-# shipped now. What it still protects is this repo's own three scripts under
-# .github/scripts/, which `make check` runs through /bin/bash on the
-# maintainer's machine -- a real subject, just a smaller one. This is the only
-# place the lane runs: the CI job that built bash 3.2 from source to run it on
-# Linux was cut by sd:10 criterion 17, because a from-source interpreter build
-# was guarding three scripts the local run already executes under the real
-# thing. A platform without bash 3.2 prints a skip line; STRICT=1 makes it
-# fatal, so do not pass STRICT=1 on Linux and expect this target to pass.
 lint:
 	"$(VENV_PYTHON)" -m ruff check $(LINT_RUFF_PATHS)
 	"$(VENV_PYTHON)" -m mypy $(LINT_MYPY_PATHS)
@@ -354,7 +342,6 @@ lint:
 	else \
 		printf '%s\n' "warning: shellcheck not found; skipping shell lint."; \
 	fi
-	@STRICT="$(STRICT)" bash .github/scripts/check-bash32-syntax.sh
 
 # `precheck` is `lint`, `audit` and `docs-lint` plus the always-run test
 # modules, about a minute (sd:2604). `sd-check` runs it before it waits for a
@@ -414,9 +401,7 @@ docs-lint:
 
 # `full-check` is gone with step 3e: it ran a shipped script that no longer
 # exists, and every lane it wrapped that still has a subject is already a target
-# here. `check` is the four gates `sd-check` runs for `sd/local-gate`. The
-# bash 3.2 parse inside `lint` runs only where a bash 3.2 exists, which is
-# this machine when it is a Mac.
+# here. `check` is the four gates `sd-check` runs for `sd/local-gate`.
 #
 # `test` runs last, and the order is load-bearing twice over (sd:840). `make`
 # stops at the first prerequisite that fails, and a narrowed `test` now fails

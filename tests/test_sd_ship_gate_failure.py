@@ -16,7 +16,9 @@ import io
 import json
 import os
 import pathlib
+import runpy
 import sys
+import tempfile
 import time
 import unittest
 import unittest.mock
@@ -1029,7 +1031,7 @@ class AFlakyGateTestIsRerunAlone(unittest.TestCase):
         self.assertEqual(rerun.call_count, 0)
 
     def test_a_gate_whose_runner_also_failed_is_no_flake(self):
-        """`run-tests.sh` failing to publish its results gives the same shard and step lines as a failed test:
+        """`run-tests.py` failing to publish its results gives the same shard and step lines as a failed test:
         the test passing alone must not clear that second fault."""
         log = pathlib.Path(self.row["output_path"])
         log.write_text(OUTPUT + "error: could not publish this run's results to example; the files there are "
@@ -1137,9 +1139,9 @@ class TheRerunRunsAtTheReviewedHead(unittest.TestCase):
         git("config", "user.name", "operator")
         (root / "example.py").write_text("BROKEN = True\n", encoding="utf-8")
         (root / ".github/scripts").mkdir(parents=True)
-        (root / ".github/scripts/run-tests.sh").write_text(
-            "export JEV_ENABLED=0\nexport JEV_METER=0\nexport JEV_CORPUS=0\n", encoding="utf-8")
-        git("add", "example.py", "Makefile", ".github/scripts/run-tests.sh")
+        (root / ".github/scripts/run-tests.py").write_text(
+            'RUNNER_GUARD = {"JEV_ENABLED": "0", "JEV_METER": "0", "JEV_CORPUS": "0"}\n', encoding="utf-8")
+        git("add", "example.py", "Makefile", ".github/scripts/run-tests.py")
         git("commit", "-q", "-m", "head")
         head = git("rev-parse", "HEAD")
         (root / "example.py").write_text("BROKEN = False\n", encoding="utf-8")  # an uncommitted fix
@@ -1316,15 +1318,32 @@ class TheRerunRunsAtTheReviewedHead(unittest.TestCase):
         self.assertFalse(alive, "the probe's provisioning child outlived its deadline")
 
     def test_the_shard_rules_still_match_the_runner(self):
-        """The rerun copies the shard rules `run-tests.sh` and `make test` give: this fails when either moves."""
+        """The rerun copies the shard rules `run-tests.py` and `make test` give: this fails when either moves."""
         root = pathlib.Path(__file__).resolve().parents[1]
-        runner = (root / ".github/scripts/run-tests.sh").read_text(encoding="utf-8")
-        self.assertIn('export PYTHONPATH="$5/dashboard:$5/lib:$5/dashboard/tests${4:+:$4}"', runner)
-        self.assertIn("export SD_GATE_SLOTS=0", runner)
-        self.assertIn('export SD_AI_COMMAND_PACK_PYTHON="$toolchain_python"', runner)
+        script = root / ".github/scripts/run-tests.py"
+        runner = runpy.run_path(str(script))
+        self.assertEqual(sd_ship_review.SHARD_PATHS, runner["SHARD_PATHS"])
+        self.assertEqual(sd_ship_review.runner_guards(root), runner["RUNNER_GUARD"])
+        text = script.read_text(encoding="utf-8")
+        self.assertIn('env["SD_GATE_SLOTS"] = "0"', text)
+        self.assertIn('env["SD_AI_COMMAND_PACK_PYTHON"] =', text)
         self.assertIn("SD_REVIEW_SLOTS=0", (root / "Makefile").read_text(encoding="utf-8"))
-        self.assertEqual(sd_ship_review.SHARD_PATHS["dashboard.tests."],
-                         ("dashboard", "lib", "dashboard/tests"))
+
+    def test_the_runners_guards_are_read_and_never_run(self):
+        """sd:13610: a tree's runner is parsed; a file that cannot be read as one keeps Jev off."""
+        with tempfile.TemporaryDirectory() as scratch:
+            tree = pathlib.Path(scratch)
+            script = tree / ".github/scripts/run-tests.py"
+            script.parent.mkdir(parents=True)
+            self.assertEqual(sd_ship_review.runner_guards(tree), {"JEV_ENABLED": "0"})
+            for text, guards in (
+                    ("raise SystemExit(9)\nRUNNER_GUARD = {'JEV_METER': '0'}\n", {"JEV_METER": "0"}),
+                    ("RUNNER_GUARD = {'JEV_ENABLED': 0, 'GIT_CONFIG_COUNT': 3}\n", {"GIT_CONFIG_COUNT": "3"}),
+                    ("RUNNER_GUARD = dict(JEV_METER='0')\n", {}), ("RUNNER_GUARD = ['JEV_METER']\n", {}),
+                    ("RUNNER_GUARD = {\n", {}), ("\0", {})):
+                with self.subTest(text=text):
+                    script.write_text(text, encoding="utf-8")
+                    self.assertEqual(sd_ship_review.runner_guards(tree), {"JEV_ENABLED": "0", **guards})
 
 
 class ReviewKindSwitch(unittest.TestCase):
@@ -1526,9 +1545,9 @@ from tests import test_sd_local_gate as local_gate_tests  # noqa: E402 -- after 
 
 #: The failed gate's output: shard tests.test_other passed, tests.test_example failed in one test (sd:14153).
 FIX_BASE = "refs/remotes/origin/main"
-#: The failed run's whole output once `run-tests.sh` assembled its log, as a real failed gate leaves it.
+#: The failed run's whole output once `run-tests.py` assembled its log, as a real failed gate leaves it.
 ASSEMBLED_OUTPUT = OUTPUT.replace("make: ***", "\nslowest shards:\n  shard tests.test_example: 4s exit=1\n\nmake: ***")
-#: Every guard `run-tests.sh` and `make test` write outside a shard when they fail the run (sd:14153 round 3).
+#: Every guard `run-tests.py` and `make test` write outside a shard when they fail the run (sd:14153 round 3).
 RUNNER_GUARDS = {
     "PYTHON_BIN": "error: PYTHON_BIN must resolve to an executable (got 'x')",
     "TEST_WORKERS": "error: TEST_WORKERS must be a positive integer (got 'x')",
@@ -1549,7 +1568,7 @@ RUNNER_GUARDS = {
 #: What `make test`'s post-test checks read (coverage combine, the installer gate) and what the selector runs in
 #: full for, each changed anywhere in the branch before the failed head.
 FULL_INPUTS = {"bin/sd_install.py": "I = 1\n", ".coveragerc": "[run]\n",
-               ".github/scripts/check-installer-coverage.sh": "exit 0\n",
+               ".github/scripts/check-installer-coverage.py": "X = 1\n",
                ".github/scripts/check-coverage-include.py": "X = 1\n", "tests/test_sd_install_more.py": "I = 1\n",
                "Makefile": "check:\n\t@true\ntest:\n\t@true\n# moved\n"}
 
@@ -1626,7 +1645,7 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
         self.assertEqual((self.full, len(self.tests)), (0, 1))
 
     def test_the_scoped_tests_run_through_make_test_and_its_selection(self) -> None:
-        """Lead review of sd:14153 (3): `sd-check --only test`, so `run-tests.sh` runs them with its split-module
+        """Lead review of sd:14153 (3): `sd-check --only test`, so `run-tests.py` runs them with its split-module
         fixture checks and skip gate, `CHANGED` and `GATE_SCOPED=1` as make's command line."""
         fixed = self.write({"tests/test_near.py": "D = 2\n"})
         self.scoped(fixed)
@@ -1711,7 +1730,7 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
 
     def test_a_failed_run_with_any_runner_guard_takes_the_full_gate(self) -> None:
         """Lead review of sd:14153 round 3 (a): a guard outside the shards failed the run too, so its tests alone
-        passing proves nothing. One case per guard `run-tests.sh` and `make test` write."""
+        passing proves nothing. One case per guard `run-tests.py` and `make test` write."""
         for name, line in {**RUNNER_GUARDS, "skipped test": None, "unassembled log": ""}.items():
             with self.subTest(name):
                 if line is None:

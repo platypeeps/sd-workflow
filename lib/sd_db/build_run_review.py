@@ -25,6 +25,7 @@ from .build_run_base import (
     GATE_NOT_STARTED,
     HELD_NOTES,
     ITEM_ROUNDS,
+    NOT_APPLIED,
     PRIOR_REPORT_BYTES,
     RATE_LIMIT_WAIT_SECONDS,
     RATE_LIMIT_WAITS,
@@ -1093,14 +1094,14 @@ class ReviewSteps:
                           | callable_words(finding_words(row)) & set(functions) | set(reached))
                    if moved is not None and functions is not None else None)
         lapsed = ("" if ruling not in ("reject", "file") or not finding else
-                  "; not applied: the review gate's own blocker, no code it judged" if not ruleable(row) else
+                  f"{NOT_APPLIED}the review gate's own blocker, no code it judged" if not ruleable(row) else
                   # One rule with the lane (class pass 4): `settled` clears only what the rebuttal below holds
                   # back there, so no rebuttal (no GitHub origin, an unread branch, no words) is no ruling.
-                  "; not applied: no rebuttal the lane's review reads" if not (
+                  f"{NOT_APPLIED}no rebuttal the lane's review reads" if not (
                       repository and changed is not None and str(row.get("summary") or "").strip()) else
                   "" if touched == [] else
-                  "; not applied: the round changed " + ", ".join(touched) if touched else
-                  "; not applied: the round's own changes did not read")
+                  f"{NOT_APPLIED}the round changed " + ", ".join(touched) if touched else
+                  f"{NOT_APPLIED}the round's own changes did not read")
         # A lapse skips the clearing and the rebuttal, never the follow-up: a review that omits the blocker
         # delivers the build, and the item is the one record of the ruling's defect (sd:10914 review).
         follow_up = ruling == "file" and finding
@@ -1222,11 +1223,12 @@ class ReviewSteps:
         self.once(f"{SCHEMA_MERGE}{head}", lambda: self.note(self.lead, f"Build run {self.ident}: {reason}; merging {base} and "
                                                      f"checking again, once"))
         git = [*self.tools.git, "-C", str(self.work)]
-        fetched = self.child([*git, "fetch", "-q", "--no-tags", "origin",
-                              f"+refs/heads/{base.removeprefix('origin/')}:refs/remotes/{base}"],
-                             cwd=self.work, name="worktree") == 0
-        if not fetched or self.child([*git, "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit",
-                                      "--no-overwrite-ignore", base], cwd=self.work, name="worktree") != 0:
+        if self.child([*git, "fetch", "-q", "--no-tags", "origin",
+                       f"+refs/heads/{base.removeprefix('origin/')}:refs/remotes/{base}"],
+                      cwd=self.work, name="worktree") != 0:  # no merge ran, so none to abort (sd:15540)
+            return self.finish("blocked", f"{reason}; fetching {base} failed, see {self.out('worktree.err')}")
+        if self.child([*git, "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit",
+                       "--no-overwrite-ignore", base], cwd=self.work, name="worktree") != 0:
             self.child([*git, "merge", "--abort"], cwd=self.work, name="worktree")
             return self.finish("blocked", f"{reason}; merging {base} did not complete, see {self.out('worktree')}")
         if self.head() == head:
