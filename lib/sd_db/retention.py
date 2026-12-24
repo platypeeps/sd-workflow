@@ -371,8 +371,9 @@ DENIED_NAMED, DENIED_CHARS = 3, 200
 #: A file a build writes: `<run id>.<what>` or `sd-<build>.<what>`; its stem is what a citation names.
 BUILD_FILE = re.compile(r"(?:[0-9a-f]{32}|sd-[0-9]+)\.[A-Za-z0-9_.-]+")
 #: A log the lane writes, each step by its writer's name: `sd_lane_process` (prepare, merge and its
-#: `-retry<N>`), `sd_lane_train` (speculate, train-*, a prepare's `-retry`); `<step>-<item>-<UTC stamp>`.
-LANE_LOG = re.compile(r"(?:prepare|merge|speculate|train-join|train-prepare|train-merge)-([0-9]+)"
+#: `-retry<N>`), `sd_lane_land` (fast-forward), `sd_lane_train` (speculate, train-*, a prepare's `-retry`);
+#: `<step>-<item>-<UTC stamp>`.
+LANE_LOG = re.compile(r"(?:prepare|merge|fast-forward|speculate|train-join|train-prepare|train-merge)-([0-9]+)"
                       r"-[0-9]{8}T[0-9]{6}(?:-retry[0-9]*)?\.log")
 #: The folder `draw_shots` fills for one prepare, and a file `dashboard.sh shots` writes in it:
 #: `<page>-<light|dark>-<N>.png`.
@@ -383,7 +384,7 @@ SHOT_FILE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-(?:light|dark)-[0-9]+\.png")
 #: A run id is read at every offset, so one inside a longer hex string counts: a doubt keeps the file.
 CITED_RUN = re.compile(r"(?=([0-9a-f]{32}))")
 CITED_STEM = re.compile(r"sd-[0-9]+")
-CITED_LANE = re.compile(r"((?:prepare|merge|speculate|train-join|train-prepare|train-merge|shots)-[0-9]+"
+CITED_LANE = re.compile(r"((?:prepare|merge|fast-forward|speculate|train-join|train-prepare|train-merge|shots)-[0-9]+"
                         r"-[0-9]{8}t[0-9]{6})(?:-retry[0-9]*)?")
 #: The end of a shot's stem; its page is the name characters before it, at most `NAME_CHARS`.
 CITED_SHOT = re.compile(r"-(?:light|dark)-[0-9]+")
