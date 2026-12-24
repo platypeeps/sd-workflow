@@ -2987,6 +2987,24 @@ class Runner(Lane):
         prepare = self.calls[0]
         self.assertEqual(prepare[prepare.index("--slot-timeout") + 1], str(sd_lane.sd_lib.GATE_SLOT_SECONDS))
 
+    def test_a_prepare_near_the_runs_end_waits_the_floor_and_does_not_fail_on_its_slot(self) -> None:
+        """sd:15701: four prepares got the 10 to 215 s left as their slot wait, ran out, and ran again later."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        waits: list[int] = []
+
+        def busy(argv: list[str], log: pathlib.Path) -> dict:
+            """A gate slot comes free after 200 s."""
+            if argv[2] == "prepare":
+                waits.append(int(argv[argv.index("--slot-timeout") + 1]))
+                if waits[-1] < 200:
+                    return self.SLOT_WAIT
+            return self.ship(argv, log)
+
+        with patch_family(sd_lane, "clock", lambda: 1000.0):
+            sd_lane.run_lane(self.repo, self.environ, busy, deadline=1010.0)
+        entry = self.entries()[0]
+        self.assertEqual((waits, entry["status"], "slot_waits" in entry), ([300], "merged", False))
+
     #: `sd-ship`'s answer when the gate's slot wait ran out at the bound the lane gave it (pack sd:7412): the review
     #: cleared and its pass is kept, so the answer says one pass was spent.
     SLOT_WAIT = {"ok": False, "phase": "prepare", "passes_spent": 1,
@@ -15232,6 +15250,9 @@ class Bounds(unittest.TestCase):
                 budget = sd_lane.run_budget_seconds()
                 self.assertGreater(budget, 0, gate)
                 self.assertLess(budget + sd_lane.entry_seconds() + sd_lane.POST_MERGE_SECONDS, job_limit, gate)
+                # sd:15701: a prepare at the budget's end still waits the floor for its slot.
+                self.assertLessEqual(budget + sd_lane.slot_wait_seconds(0.0, 0.0) + sd_lane.entry_seconds()
+                                     + sd_lane.POST_MERGE_SECONDS, job_limit, gate)
 
     def test_prepare_and_merge_bounds_cover_a_gates_slot_wait(self) -> None:
         """sd:2611: the gate under them queues for up to `GATE_SLOT_SECONDS` before its check starts."""
@@ -15240,13 +15261,15 @@ class Bounds(unittest.TestCase):
 
     def test_the_slot_wait_bound_is_a_whole_second_count_inside_its_limits_at_any_magnitude(self) -> None:
         """pack sd:7412. `sd-check --slot-timeout` takes a whole number of seconds above 0; the bound never passes
-        `GATE_SLOT_SECONDS`, and an unknown time left (NaN) waits the least, since the job TERMs on its own clock."""
-        cap, tiny = sd_lane.sd_lib.GATE_SLOT_SECONDS, 5e-324
-        cases = {(0.0, 0.0): 1, (100.0, 0.0): 100, (100.9, 0.0): 100, (0.0, 100.0): 1, (tiny, 0.0): 1,
-                 (-tiny, 0.0): 1, (math.inf, 0.0): cap, (-math.inf, 0.0): 1, (math.nan, 0.0): 1, (0.0, math.nan): 1,
-                 (math.inf, math.inf): 1, (math.inf, -math.inf): cap, (1e308, -1e308): cap, (-1e308, 1e308): 1,
-                 (float(cap) + 0.5, 0.0): cap, (float(cap) - 0.5, 0.0): cap - 1, (2.0 ** 63, 0.0): cap,
-                 (1e15 + 30.0, 1e15): 30}
+        `GATE_SLOT_SECONDS`, and an unknown time left (NaN) waits the least, since the job TERMs on its own clock.
+        sd:15701: the least is a floor of five minutes, not 1 s."""
+        cap, least, tiny = sd_lane.sd_lib.GATE_SLOT_SECONDS, 300, 5e-324
+        cases = {(0.0, 0.0): least, (100.0, 0.0): least, (299.9, 0.0): least, (300.0, 0.0): 300, (301.9, 0.0): 301,
+                 (0.0, 100.0): least, (tiny, 0.0): least, (-tiny, 0.0): least, (math.inf, 0.0): cap,
+                 (-math.inf, 0.0): least, (math.nan, 0.0): least, (0.0, math.nan): least,
+                 (math.inf, math.inf): least, (math.inf, -math.inf): cap, (1e308, -1e308): cap,
+                 (-1e308, 1e308): least, (float(cap) + 0.5, 0.0): cap, (float(cap) - 0.5, 0.0): cap - 1,
+                 (2.0 ** 63, 0.0): cap, (1e15 + 330.0, 1e15): 330}
         for (deadline, now), expected in cases.items():
             with self.subTest(deadline=deadline, now=now):
                 bound = sd_lane.slot_wait_seconds(deadline, now)
@@ -15256,7 +15279,7 @@ class Bounds(unittest.TestCase):
             for sign in (1.0, -1.0):
                 for now in (0.0, 1e9):
                     bound = sd_lane.slot_wait_seconds(now + sign * 2.0 ** exponent, now)
-                    self.assertTrue(type(bound) is int and 1 <= bound <= cap, (exponent, sign, now, bound))
+                    self.assertTrue(type(bound) is int and least <= bound <= cap, (exponent, sign, now, bound))
 
     def test_the_speculative_gate_queues_as_speculative(self) -> None:
         """sd:13046: its slot ticket stands behind the running entry's prepare, which waited out its budget."""

@@ -90,7 +90,7 @@ SHEBANG_LIMIT = 4096
 
 #: How many public functions the dead-code check cannot speak for, because
 #: another function in the corpus carries the same name. Downward only.
-AMBIGUOUS_CEILING = 95  # measured; lower it with the count
+AMBIGUOUS_CEILING = 95  # a count under it passes; a sweep lowers it, not a feature branch (sd:15700)
 
 
 def tracked(*pathspecs: str, root: pathlib.Path = REPO_ROOT) -> list[pathlib.Path]:
@@ -873,18 +873,34 @@ class CodeHealth(unittest.TestCase):
             unit.key for unit in units()
             if not unit.name.startswith("_") and unit.name in _ambiguous()
         )
-        # Exactly, not at most. The docstring calls this downward-only, and
-        # `assertLessEqual` did not enforce that half: a cleanup that renamed
-        # a duplicate could shrink the population while the constant stayed at
-        # its old value forever, which is the stale-record shape
-        # `test_every_baseline_entry_still_earns_its_place` exists to stop for
-        # the other baselines. Equality makes the record move with the thing
-        # it records, in the same change.
-        self.assertEqual(len(blind), AMBIGUOUS_CEILING, _explain(
+        # At most, not exactly: equality had each branch that moved the count
+        # edit this one constant, and they conflicted in the lane (sd:15700).
+        self.assertLessEqual(len(blind), AMBIGUOUS_CEILING, _explain(
             "unreachable by the dead-code check, against a ceiling of",
             AMBIGUOUS_CEILING,
             [(key, "shares its name", key.split("::")[0]) for key in blind],
-            "Lower AMBIGUOUS_CEILING to the new count in the same change."))
+            "Give the new function a name nothing else in the corpus uses."))
+
+    def test_a_count_under_its_ceiling_passes_and_one_over_it_fails(self):
+        """sd:15700. An exact match had each branch edit one line, so branches conflicted in the lane."""
+
+        module, shared = sys.modules[__name__], "test_the_shared_name_blind_spot_only_shrinks"
+        blind = sum(not unit.name.startswith("_") and unit.name in _ambiguous() for unit in units())
+        name = "test_sd_lane.py"
+        starts = len(unshielded_lines((REPO_ROOT / "tests" / name).read_text(encoding="utf-8")))
+        children = "test_no_test_module_starts_an_unshielded_child_beyond_its_entry"
+        for spare, passes in ((1, True), (0, True), (-1, False)):
+            for case, patched, named in (
+                (CodeHealth(shared), mock.patch.object(module, "AMBIGUOUS_CEILING", blind + spare), "bin/"),
+                (CleanEnvironment(children), mock.patch.dict(UNSHIELDED, {name: starts + spare}), name),
+            ):
+                result = unittest.TestResult()
+                with self.subTest(case=case.id(), spare=spare), patched:
+                    case.run(result)
+                    self.assertEqual(result.wasSuccessful(), passes, result.failures)
+                    self.assertEqual(result.errors, [])
+                    if not passes:
+                        self.assertIn(named, result.failures[0][1])
 
     def test_every_path_text_read_and_write_names_its_encoding(self):
         """`read_text()` and `write_text()` with no `encoding=` use the locale's.
@@ -1384,9 +1400,9 @@ class Enumeration(unittest.TestCase):
 FILE_CEILING = 1_500
 
 #: Every governed file already past `FILE_CEILING`, at its measured count.
-#: A pin only falls: a file that shrinks lowers its pin in the same change,
-#: and leaves the table once it is at or under the ceiling. Never raise one;
-#: split the file instead. A path named here selects this module on a
+#: A pin is a limit: a file under its pin passes, and a sweep lowers the pin,
+#: not the branch that shrank the file (sd:15700). Never raise one; split the
+#: file instead. A path named here selects this module on a
 #: narrowed gate (`select-tests.py` matches the path as a token), so a change
 #: to a pinned file meets its pin on every run; a file that first passes the
 #: ceiling waits for the full run.
@@ -1437,39 +1453,33 @@ def governed_files(root: pathlib.Path = REPO_ROOT) -> dict[str, int]:
 
 def file_ceiling_problems(counts: dict[str, int], pinned: dict[str, int],
                           ceiling: int = FILE_CEILING) -> list[str]:
-    """Each way `counts` breaks the ceiling or `pinned` is out of date."""
+    """Each file in `counts` over its limit, and each pin that names no governed file."""
 
     problems = []
     for name, count in sorted(counts.items()):
         limit = pinned.get(name, ceiling)
         if count > limit:
             problems.append(f"{name}: {count} lines, over its limit of {limit}; split it")
-    for name, limit in sorted(pinned.items()):
-        count = counts.get(name)
-        if count is None:
+    for name in sorted(pinned):
+        if name not in counts:
             problems.append(f"{name}: pinned but not governed; drop its OVERSIZED entry")
-        elif count <= ceiling:
-            problems.append(f"{name}: {count} lines, under the ceiling; drop its OVERSIZED entry")
-        elif count < limit:
-            problems.append(f"{name}: {count} lines, pinned at {limit}; lower the pin to {count}")
     return problems
 
 
 class FileCeiling(unittest.TestCase):
-    """sd:13625: no governed file passes 1,500 lines, and the old ones only shrink."""
+    """sd:13625: no governed file passes 1,500 lines, and no old one passes its pin."""
 
-    def test_no_file_passes_its_ceiling_and_every_pin_is_current(self) -> None:
+    def test_no_file_passes_its_ceiling_and_every_pin_names_a_file(self) -> None:
         self.assertEqual([], file_ceiling_problems(governed_files(), OVERSIZED))
 
     def test_each_kind_of_breach_is_named(self) -> None:
+        """sd:15700: `shrunk.py` and `fixed.py`, under their pins, are no breach."""
         pinned = {"big.py": 20, "shrunk.py": 20, "fixed.py": 20, "gone.py": 20}
         counts = {"new.py": 11, "ok.py": 10, "big.py": 21, "shrunk.py": 15, "fixed.py": 10}
         self.assertEqual(file_ceiling_problems(counts, pinned, ceiling=10), [
             "big.py: 21 lines, over its limit of 20; split it",
             "new.py: 11 lines, over its limit of 10; split it",
-            "fixed.py: 10 lines, under the ceiling; drop its OVERSIZED entry",
             "gone.py: pinned but not governed; drop its OVERSIZED entry",
-            "shrunk.py: 15 lines, pinned at 20; lower the pin to 15",
         ])
 
     def test_a_python_entry_point_is_governed_and_a_shell_one_is_not(self) -> None:
@@ -1593,13 +1603,13 @@ class LintPaths(unittest.TestCase):
 #: error count (sd:3485): the `sd_db` library and its suite, copied from the
 #: system checkout (sd:3278) with its type errors, and the dashboard (sd:11367).
 #: `make lint` runs `MypyRatchet`, so a new error fails lint, not only the
-#: suite. A rise fails; a fall passes and prints a notice, so a builder who
-#: fixes errors is not failed for it. Groups run apart: `lib/` and
+#: suite. A rise fails; a fall passes and prints a notice for the sweep that
+#: lowers the entry, not for the branch that fixed errors (sd:15700). Groups run apart: `lib/` and
 #: `dashboard/` hold modules of one name, which one mypy run refuses.
 MYPY_RATCHETS = {
     # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
-    ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,  # measured; lower it with the count
-    ("dashboard",): 1141,  # measured; lower it with the count
+    ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,
+    ("dashboard",): 1141,
 }
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"
@@ -1648,8 +1658,8 @@ class MypyRatchet(unittest.TestCase):
                     f"mypy finds {count} errors over {named}, above the {ceiling} recorded. "
                     f"Fix the new ones; `python -m mypy` over the .py files in {named} lists them all."))
                 if count < ceiling:
-                    print(f"mypy finds {count} errors over {named}, {ceiling} recorded: lower its "
-                          f"MYPY_RATCHETS entry to {count} in tests/test_code_health.py.", file=sys.stderr)
+                    print(f"mypy finds {count} errors over {named}, {ceiling} recorded: a sweep may lower its "
+                          f"MYPY_RATCHETS entry to {count}; leave it in this change (sd:15700).", file=sys.stderr)
 
     def test_make_lint_runs_the_ratchet_over_lib_and_dashboard(self):
         """sd:11367. Plain mypy in `make lint` saw bin/ only: a type error in
@@ -1706,9 +1716,8 @@ SUBPROCESS_CALLS = frozenset({"run", "Popen", "check_output", "check_call", "cal
 #: that inherits `GIT_DIR`, the operator's git config or `$HOME` reads the live
 #: checkout instead of its fixture. The reason is one for every entry: the call
 #: predates the shared helper, and rewriting them all is a change of its own.
-#: The table is a ratchet. A module not named here may start none; a count
-#: here may fall and never rise. Lower the number, or delete the entry at
-#: zero, in the change that adds `env=clean_environment()`.
+#: A module not named here may start none, and one named here no more than its
+#: count. Never raise a count; a module under it passes, and a sweep lowers it (sd:15700).
 UNSHIELDED = {
     "test_archive_untouched.py": 8,
     "test_delivered.py": 1,
@@ -1835,19 +1844,16 @@ class CleanEnvironment(unittest.TestCase):
         # `tests/sd_db/` suite (sd:3323); it stays out here until it is held to
         # the pack's rules, and its names would collide.
         modules = {path.name: path for path in tracked("tests/test_*.py") if re.fullmatch(r"test_\w+\.py", path.name)}
-        for name in sorted(set(modules) | set(UNSHIELDED)):
+        self.assertLessEqual(set(UNSHIELDED), set(modules), "UNSHIELDED names a module that is gone; delete its entry")
+        for name in sorted(modules):
             with self.subTest(module=name):
-                found = len(unshielded_lines(modules[name].read_text(encoding="utf-8"))) if name in modules else 0
+                found = len(unshielded_lines(modules[name].read_text(encoding="utf-8")))
                 allowed = UNSHIELDED.get(name, 0)
                 self.assertLessEqual(
                     found, allowed,
                     f"{name} starts {found} git or bin/ child(ren) with no "
                     f"env=clean_environment(...) from tests/clean_env.py, {allowed} allowed. "
                     f"Pass it, so the child cannot read the live checkout or HOME (sd:3133).")
-                self.assertGreaterEqual(
-                    found, allowed,
-                    f"{name} now has {found} unshielded child(ren), and UNSHIELDED allows "
-                    f"{allowed}. Lower the entry, or delete it at zero.")
 
     def test_a_shielded_git_child_runs_no_automatic_maintenance(self):
         # The runner turns maintenance off by GIT_CONFIG_*, which the clean
