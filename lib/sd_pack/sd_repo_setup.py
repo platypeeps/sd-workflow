@@ -281,9 +281,13 @@ def merge_right_gaps(repo: pathlib.Path, slug: str, found: dict[str, Any]) -> li
         fix = error.workflow["next_action"]
         pushes = sd_lib.push_only(github.answer)
         if (pushes or sd_lib.coownership_only(github.answer)) and github.metadata is not None:
-            with contextlib.suppress(LaneError):  # a row that does not read grants nothing
+            try:
                 if sd_lane_train.default_runner_merge(repo) == "auto":
                     return []
+            except LaneError:  # no row of this origin: the command below, which goes by path, could grant another repository
+                return [Gap("ship", f"merge rights on {slug} ({error}; no row of this origin reads)",
+                            "run this again once the workflow database holds a row of this origin"
+                            + (", or ask an owner for the admin role" if pushes else ""))]
             row = f"run `sd db repo runner-merge {shlex.quote(str(repo))} auto`"
             if pushes:
                 return [Gap("ship", f"admin rights on {slug}, or a row that merges with your push right",

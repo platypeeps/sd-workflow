@@ -591,6 +591,9 @@ It previews an unmanaged row too, and sets `managed` and `runner_merge` last, af
 It writes no ruleset, never turns Dependabot alerts on (off is a kept choice), and changes no GitHub setting outside `sd.fleet_owners`.
 A checkout that tracks a `Jenkinsfile`, or a policy that declares jenkins checks, keeps its `ci`.
 There it requires no `sd/local-gate`, leaves the workflows on, and stamps for the `ci` the row keeps: no merge posts that status.
+It writes no check: with `ci` local, `sd-ship prepare` refuses, before any review, a repository where `sd-check` finds nothing to run.
+Commit a Makefile with a `check` target first.
+Its dry run also names the reviewers that would read the repository's diff and what allows them, as `sd-review --explain` answers.
 
 Switch a repository with `sd ci local`, run from its checkout.
 It is a dry run; `--apply` makes the changes, and a second run finds none.
