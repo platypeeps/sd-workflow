@@ -10382,7 +10382,7 @@ roles:
         self.repeat_of_an_uncleared_filing("recorded")
         with contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
-        self.assertIn("the rebuttals carry forward", said.getvalue())
+        self.assertIn("the rulings carry forward", said.getvalue())
         self.assertEqual(len(self.follow_ups()), 1, "a carried filing was filed again")
 
     def test_a_filing_whose_follow_up_closed_is_filed_anew(self):
@@ -10408,7 +10408,7 @@ roles:
             with self.subTest(reason=reason, ruled=ruled, fresh=fresh):
                 row = ship.sd_ship_dispositions.carried_row(
                     self.root, head, head, {"raw_finding": {**self.UNMOVED, "trigger": fresh}},
-                    [{"raw_finding": {**self.UNMOVED, "trigger": ruled}, "reason": reason}])
+                    [{"raw_finding": {**self.UNMOVED, "trigger": ruled}, "reason": reason, "response_disposition": "rebutted"}])
                 self.assertEqual(row is not None, holds)
 
     def test_a_finding_on_a_line_the_merge_changed_still_blocks(self):

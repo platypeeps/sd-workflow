@@ -140,6 +140,28 @@ off `main` or over uncommitted changes.
 A second checkout can serve the commands while you work in the first:
 see [Advanced: a dedicated serving tree](docs/advanced.md#a-dedicated-serving-tree).
 
+### Update, and undo an update
+
+Run these in the serving checkout. Update:
+
+```bash
+python3 bin/sd_install.py --pull
+```
+
+Undo it, back to the commit the checkout stood at before that update:
+
+```bash
+git reset --hard ORIG_HEAD
+python3 bin/sd_install.py --user
+```
+
+`git reflog` lists the older commits, when you want one from before that.
+The next `--pull` updates again.
+Undo moves the code, never the workflow database: when the update came with a database migration,
+the older code refuses the newer database and says so.
+Run `sd db backup` before `sd db migrate`, so that `sd db restore` can go back too.
+A dedicated serving tree has its own [roll back](docs/advanced.md#a-dedicated-serving-tree).
+
 Every installer mode, the pre-commit hooks and what the installer owns are in the dashboard's
 [Help](dashboard/sd_dashboard/v2/help.md#installer-modes).
 
