@@ -927,6 +927,8 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
         if plan["lane_entry"]:
             _hand_back(connection, *_failed_entry(connection, run(connection, plan["run"])), plan["run"], who=who,
                        by="Drop", stamp=stamp)
+        # Off the branch only a dropped item's block or its run's lifts, read before its row is cancelled (sd:15479).
+        lifts = {one for one in plan["aside"] if one in dropped or _build_blocked(connection, one) is not None}
         for gone in {*plan["builds"], plan["lead"]}:  # a lead set aside ends the old bundle too (sd:13170)
             connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                                (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", gone))
@@ -985,9 +987,7 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
             # Under a park by hand, which stays, the move lands under it, as `_leave` moves one.
             status = writes.status_under_park(connection.execute(
                 "SELECT status, fields FROM item WHERE id = ?", (row["id"],)).fetchone())
-            # Off the branch only its run's block lifts (`_build_blocked`, before its row is cancelled below).
-            by_hand = (status == "blocked" and row["branch"] != plan["branch"] and row["id"] not in dropped
-                       and _build_blocked(connection, row["id"]) is None)
+            by_hand = status == "blocked" and row["branch"] != plan["branch"] and row["id"] not in lifts
             if status in ("in_progress", "blocked") and not by_hand:
                 transition(connection, row["id"], "ready", who=who, reason=how)
             if row["id"] in questions and not by_hand:

@@ -297,8 +297,8 @@ def upsert_repo(
             f"its key {paths.key(path)!r}. Convert with `sd_db.paths.key` before "
             f"calling upsert_repo"
         )
-    stamp = now()
     with transaction(connection):
+        stamp = paths.repo_stamp(connection, now(), path)
         connection.execute(
             "INSERT INTO repo (path, remote, mode, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT(path) DO NOTHING",
