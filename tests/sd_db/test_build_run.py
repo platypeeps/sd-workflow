@@ -3860,9 +3860,9 @@ class Supervise(Case):
 
     TOO_NEW = "SchemaTooNew: the store is at schema 65, this library at 63"
 
-    def refusing_gate(self, stderr: str, *, main_moves=False, conflicts=False):
+    def refusing_gate(self, stderr: str, *, main_moves=False, conflicts=False, main_goes=False):
         """A managed gate whose `sd-check` ran no check: exit 2, no report, its reason on stderr (sd:15203).
-        With `main_moves`, a later check runs and passes."""
+        With `main_moves`, a later check runs and passes; with `main_goes`, origin loses main, so a fetch fails."""
         said = json.dumps({"exit_code": 2, "status": "failure", "summary": "sd-check error (exit 2)",
                            "report": None, "stderr": stderr})
         tools = self.root / "tools"
@@ -3881,7 +3881,10 @@ class Supervise(Case):
                 " 'commit-tree', tree.strip(), '-p', 'main', '-m', 'chore: main moves on'], capture_output=True,"
                 " text=True).stdout\n"
                 "    subprocess.run([*git, 'update-ref', 'refs/heads/main', new.strip()], check=True)\n")
-        (tools / "check.py").write_text(f"import sys\n{move if main_moves else ''}print({said!r})\nsys.exit(1)\n",
+        if main_goes:
+            move = ("import subprocess\nsubprocess.run(['git', '--git-dir', "
+                    f"{origin!r}, 'update-ref', '-d', 'refs/heads/main'], check=True)\n")
+        (tools / "check.py").write_text(f"import sys\n{move if main_moves or main_goes else ''}print({said!r})\nsys.exit(1)\n",
                                         encoding="utf-8")
         (tools / "gate.py").write_text(FAKE, encoding="utf-8")
         self.tools = dataclasses.replace(self.tools, gate=[sys.executable, str(tools / "gate.py")],
@@ -3924,6 +3927,17 @@ class Supervise(Case):
         work = self.supervisor().work
         self.assertEqual(support.git(work, "status", "--porcelain"), "")
         self.assertEqual(support.git(work, "rev-list", "--merges", "--count", "HEAD"), "0")
+
+    def test_schema_too_new_whose_fetch_fails_names_the_fetch_and_its_stderr_log(self):
+        """sd:15540: a fetch that exited 128 read as a merge that did not complete, and named the empty stdout log."""
+        ended = self.gate_check_refuses(self.TOO_NEW, main_goes=True)
+        detail, errors = self.latest()["detail"], self.supervisor().out("worktree.err")
+        self.assertEqual((ended.get("outcome"), self.asked()), ("blocked", 0), ended)
+        self.assertIn(f"SchemaTooNew: the store is at schema 65, this library at 63; fetching origin/main failed, see {errors}",
+                      detail)
+        said = errors.read_text(encoding="utf-8")
+        self.assertIn("couldn't find remote ref refs/heads/main", said)
+        self.assertNotIn("no merge to abort", said)
 
     def test_a_replay_past_the_schema_merge_mark_merges_no_second_time(self):
         ended = self.gate_check_refuses("SchemaTooNew: the store is at schema 65, this library at 63",
