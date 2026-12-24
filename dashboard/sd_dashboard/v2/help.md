@@ -241,7 +241,7 @@ because P1 has not passed and there is no all half to check yet.
 - `python3 bin/sd_install.py --serve`: In the serving tree, render it; elsewhere, clone the tree if it is missing, detach it at this checkout's `HEAD` and run its `make setup`; `make setup` runs this
 - `python3 bin/sd_install.py --uninstall`: Remove receipt-owned renders, hooks, and command links; preserve modified files and retargeted links
 - `python3 bin/sd_install.py --jobs on|off`: Remove, or on macOS load, two launchd jobs: `sd builds dispatch` every 2 minutes and `sd-ship lane run` every 5.
-  They need no other repository, and log to `~/.local/state/sd/jobs/`. `on` refuses, naming the job, while another launchd job runs either command; `--uninstall` turns them off first.
+  They need no other repository, and log to `~/.local/state/sd/jobs/`. They hold no token: sign in with `gh auth login` and in the builder's CLI first. `on` refuses, naming the job, while another launchd job runs either command; `--uninstall` turns them off first.
 - `python3 bin/sd_install.py --repo [PATH]`: Set one repository up, in order; a second run changes nothing:
   - Write the marked block into `CLAUDE.local.md` of the checkout `PATH` is in, and ask which reviewers may see the code.
   - Create the workflow database if there is none, and register the checkout or refresh its row's remote. It never migrates an existing database.
