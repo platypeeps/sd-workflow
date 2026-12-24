@@ -7,6 +7,8 @@ whether it waits on a required check, not reviewers (sd:15449).
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from .shadow_sync import parse_iso
 from .writes import stamp
 
@@ -48,28 +50,61 @@ def gate_checks(observation: dict) -> list[str]:
     return [] if gate.get("review_required") is not False else list(gate.get("checks") or [])
 
 
-def gate_kept(before: dict | None, value: dict) -> dict:
-    """`value`, a checked pull reading about to replace `before`, its gate saying `since` when it needs no review:
-    an approval changes no lane, so no lane note holds when the reviewers' wait ended.
+def gate_kept(before: dict | None, value: dict, notes: list[dict]) -> dict:
+    """`value`, a checked pull reading about to replace `before`, its gate saying `since` when it needs no review,
+    and `waits`, each wait on `gate_checks` as `[start, end]`, `end` None while it lasts (sd:15499): neither an
+    approval nor a check changes a lane, so no lane note holds when one ended a wait.
 
-    A reading that still needs none keeps the `since` it had, checks left or not, so a later approval or a check
-    run again moves nothing. The first one after a reading that needed a review takes its newest approval, else its
-    own time. Any other has None: no reading saw the pull wait on reviewers, so an approval nobody asked for ends no
-    wait. A failed gate read says nothing, so it carries the last gate read as `last_gate` (sd:15512)."""
-    held = (before or {}).get("merge_gate") or (before or {}).get("last_gate") or {}
+    A reading that still needs none keeps the `since` it had, checks left or not, so a later approval moves
+    nothing. The first one after a reading that needed a review takes its newest approval, else its own time.
+    A check wait starts at that `since`, once, else at the reading that first finds the check pending; the first
+    gate read starts it with the last of the pull's lane `notes` (None before the first), as no reading saw the pull
+    wait on reviewers. It ends at the reading that finds no check left, or a review needed again. A failed gate read
+    says nothing, so it carries the last gate read as `last_gate` (sd:15512)."""
+    held = _gate_held(before)
     gate = value.get("merge_gate")
-    if gate is None and held:
-        value["last_gate"] = held
-    elif gate and gate["review_required"] is False:
-        since = held.get("since")
-        if held.get("review_required") is True:
-            approved = [stamp(review["at"]) for review in value["reviews"] if review["state"] == "APPROVED"]
-            since = max(approved, default=stamp(value["observed_at"]))
-        value["merge_gate"] = {**value["merge_gate"], "since": since}
+    if gate is None:
+        if held:
+            value["last_gate"] = held
+        return value
+    began = stamp(notes[-1]["at"]) if notes else None
+    at, waits = stamp(value["observed_at"]), [list(wait) for wait in gate_waits(before, began)]
+    since = held.get("since") if gate["review_required"] is False else None
+    if gate["review_required"] is False and held.get("review_required") is True:
+        approved = [stamp(review["at"]) for review in value["reviews"] if review["state"] == "APPROVED"]
+        since = max(approved, default=at)
+    pending = bool(waits) and waits[-1][1] is None
+    if gate_checks(value) and not pending:
+        # Never before the last wait's end, which an older approval can precede: that time would count twice.
+        waits.append([max([since or at, *(end for _, end in waits)]) if held else began, None])
+    elif pending and not gate_checks(value):
+        waits[-1][1], since = at, None
+    value["merge_gate"] = {**gate, "since": since, "waits": waits}
     return value
 
 
-def gate_since(observation: dict, began: str) -> str:
-    """When a pull that waits on `gate_checks` stopped waiting on reviewers: `gate_kept`'s `since`, or `began`,
-    its lane's start, when that is later or no reading saw it wait on them."""
-    return max(began, (observation.get("merge_gate") or {}).get("since") or began)
+def _gate_held(observation: dict | None) -> dict:
+    """The last merge gate a reading of the pull gave, its own or the one it carries; {} for none."""
+    return (observation or {}).get("merge_gate") or (observation or {}).get("last_gate") or {}
+
+
+def gate_waits(observation: dict | None, began: str | None) -> list:
+    """Each wait on `gate_checks` a reading keeps (`gate_kept`). A gate stored before they were kept has one while a
+    check is left: from its `since`, else from `began`."""
+    held = _gate_held(observation)
+    if "waits" in held:
+        return held["waits"]
+    return [[held.get("since") or began, None]] if gate_checks({"merge_gate": held}) else []
+
+
+def on_checks(waits: list, start: str, end: str) -> int:
+    """The seconds from `start` to `end` that `waits` (`gate_waits`) cover; one with no start or end is open there."""
+    instant = datetime.fromisoformat
+    first, last = instant(start), instant(end)
+    return sum(max(0, int((min(last, instant(ended or end)) - max(first, instant(began or start))).total_seconds()))
+               for began, ended in waits)
+
+
+def reviewed_by(observation: dict, operator: str) -> bool:
+    """Whether `operator` has reviewed the pull: that answers an @mention, which GitHub keeps for the pull's life."""
+    return bool(operator) and any(str(review.get("actor_id")) == operator for review in observation.get("reviews") or [])
