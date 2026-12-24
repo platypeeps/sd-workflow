@@ -71,6 +71,8 @@ class InstallerHarness(unittest.TestCase):
         (stubs / "gh").write_text("#!/bin/sh\necho 'gh stub: not logged in' >&2\nexit 1\n", encoding="utf-8")
         (stubs / "gh").chmod(0o755)
         self.enterContext(unittest.mock.patch.dict(os.environ, {"PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}"}))
+        # `--repo` asks who may read the diff (sd:15539): on a developer's terminal the question waited for an answer.
+        self.enterContext(unittest.mock.patch.object(sys, "stdin", io.StringIO()))
 
     def write_paths(self, checkout: Path, *names: str) -> Path:
         """The paths file a real checkout has, for a checkout a test built.
