@@ -791,7 +791,8 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
     """`row` rebutted again with the reason and test of its match in `rebutted`, or None for no match.
     It keeps every file the match cited in `cited`: the fresh finding may drop one the rebuttal
     rests on, and the next carry reads only what this row records (sd:13044). A filing (`FILED`) judged the
-    trigger, not the finding: it answers only one that may be filed, or the very trigger it ruled (sd:15149)."""
+    trigger, not the finding: it answers only one that may be filed, or the very trigger it ruled (sd:15149),
+    and none that cites a file it did not: no round judged that file (sd:15510)."""
     match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
     cited = ruled_files([match]) if match is not None else None
     if match is None or cited is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
@@ -799,6 +800,9 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
     fresh = row["raw_finding"].get("trigger")
     if FILED.search(match["reason"]) and not may_file(fresh) and (
             fresh is None or fresh != match["raw_finding"].get("trigger")):
+        return None
+    if FILED.search(match["reason"]) and (
+            cited_places(row["raw_finding"]) is None or not set(ruled_files([row]) or [""]) <= set(cited)):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=cited)
