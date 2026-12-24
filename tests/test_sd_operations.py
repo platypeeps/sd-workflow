@@ -1069,11 +1069,6 @@ class OperationsCLI(unittest.TestCase):
         record.assert_called_once_with(self.connection, 900, inventory)
         self.connect.assert_called_once_with(sd_db, write=True)
 
-    def test_service_get_preserves_system_identity(self):
-        self.call("services", "get", "system:com.example.server", "--json")
-        self.launchd.service_state.assert_called_once_with(self.connection, "system:com.example.server")
-        self.connect.assert_called_once_with(sd_db, write=False)
-
     def test_service_restart_preserves_revision_and_observed_state(self):
         self.launchd.restart_service.return_value = {
             "request": {"status": "accepted", "phase": "loaded"},

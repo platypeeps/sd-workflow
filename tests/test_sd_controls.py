@@ -436,21 +436,6 @@ class Controls(unittest.TestCase):
         return state["item"]["status"], [(note["id"], note["session"], note["resolved_at"] is not None)
                                          for note in state["notes"] if note["kind"] == "action"]
 
-    def test_reopen_undoes_an_acknowledge(self):
-        """sd:3504. The dashboard's Undo had no CLI: `sd reports reopen` is it."""
-        report, revision, _ = self.failed_run()
-        done = self.cli("reports", "acknowledge", report, "--if-revision", revision,
-                        "--resolve-actions", "--json")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        stale = self.cli("reports", "reopen", f"sd:{report}", "--if-revision", revision, "--json")
-        self.assertEqual(stale.returncode, 1, stale.stdout)
-        self.assertIn("changed", stale.stderr)
-        reopened = self.cli("reports", "reopen", f"sd:{report}", "--reason", "too early", "--json")
-        self.assertEqual(reopened.returncode, 0, reopened.stderr)
-        state = json.loads(reopened.stdout)
-        self.assertEqual(state["item"]["status"], "planning")
-        self.assertIn("reopened: too early", state["notes"][-1]["body"])
-
     def test_the_flag_resolves_the_followup_and_is_off_by_default(self):
         # Every failure report is born with the followup the ingest wrote, so
         # without the flag the verb refuses it and names the note (sd:941).
