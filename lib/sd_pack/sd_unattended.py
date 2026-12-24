@@ -139,7 +139,7 @@ def load(label: str, body: bytes, home: pathlib.Path, environ: Mapping[str, str]
         return False
     unload(label, environ)
     path.parent.mkdir(parents=True, exist_ok=True)
-    sd_fleet.replace_whole(path, body.decode("utf-8"))
+    sd_fleet.replace_whole(path, body.decode("utf-8"), through=False)
     domain = f"gui/{os.getuid()}"
     launchctl("enable", f"{domain}/{label}", environ=environ)  # a label once disabled does not bootstrap
     done = launchctl("bootstrap", domain, str(path), environ=environ)

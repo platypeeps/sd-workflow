@@ -92,6 +92,14 @@ class TheStep(JobsCase):
         self.assertEqual((code, self.files()), (0, sorted([theirs.name, *(f"{label}.plist" for label in LABELS)])), said)
         self.assertEqual(theirs.read_text(encoding="utf-8"), "not the step's\n")
 
+    def test_on_writes_through_no_link(self) -> None:
+        theirs, plist = self.home / "theirs.txt", self.agents / f"{LABELS[0]}.plist"
+        theirs.write_text("not the step's\n", encoding="utf-8")
+        plist.symlink_to(theirs)
+        code, said = self.install("--jobs", "on")
+        self.assertEqual((code, self.loaded(), plist.is_symlink()), (0, LABELS, False), said)
+        self.assertEqual(theirs.read_text(encoding="utf-8"), "not the step's\n")
+
     def test_another_job_that_runs_either_command_refuses_and_is_named(self) -> None:
         others = {
             "example.cron.build-dispatch": ["/bin/bash", "wrapper.sh", "run"],
