@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator, Mapping
-from typing import TextIO
+from typing import Any, TextIO
 from xml.parsers.expat import ExpatError
 
 import sd_fleet
@@ -101,7 +101,7 @@ def loaded(label: str, environ: Mapping[str, str]) -> bool:
 
 def others(home: pathlib.Path, environ: Mapping[str, str]) -> Iterator[str]:
     """Each launchd job but ours that runs the dispatcher or the lane, by its plist, or its label once loaded."""
-    ours = {label for label, _, _ in JOBS}
+    ours = [label for label, _, _ in JOBS]  # a list: a broken plist's label may not hash
     for folder in (launch_agents(home), *SHARED):
         for path in sorted(folder.glob("*.plist")):
             try:
@@ -198,10 +198,21 @@ def turn_on(checkout: pathlib.Path, home: pathlib.Path, state: pathlib.Path, env
     except (JobError, OSError) as error:
         print(f"error: {error}", file=out)
         if began:  # one job without the other builds what nothing merges
-            print("neither job stays on:", file=out)
+            print("turning both jobs off:", file=out)
             turn_off(home, environ, out)
         return 1
     return 0
+
+
+def follow(ctx: Any, state: pathlib.Path, out: TextIO) -> int:
+    """After an install: jobs this step wrote for another checkout are loaded again from this one."""
+    if ctx.sandboxed or ctx.dry_run:
+        return 0
+    paths = [path for label, _, _ in JOBS if (path := plist_path(ctx.home, label)).exists() and step_wrote(path)]
+    programs = [pathlib.Path(plistlib.loads(path.read_bytes())["ProgramArguments"][1]) for path in paths]
+    if all(program.parent == ctx.checkout / "bin" for program in programs):
+        return 0
+    return turn_on(ctx.checkout, ctx.home, state, ctx.environ, out)
 
 
 def turn_off(home: pathlib.Path, environ: Mapping[str, str], out: TextIO, *, dry_run: bool = False) -> int:

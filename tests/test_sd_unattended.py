@@ -163,6 +163,7 @@ class TheStep(JobsCase):
     def test_an_unrelated_job_does_not_refuse(self) -> None:
         (self.agents / "example.backup.plist").write_bytes(
             plistlib.dumps({"Label": "example.backup", "ProgramArguments": ["/opt/pack/bin/sd", "db", "backup"]}))
+        (self.agents / "example.broken.plist").write_bytes(plistlib.dumps({"Label": ["not", "a", "name"]}))
         self.assertEqual(self.install("--jobs", "on")[0], 0)
 
     def test_a_job_launchd_refuses_leaves_neither_on(self) -> None:
@@ -194,6 +195,25 @@ class TheStep(JobsCase):
     def test_uninstall_turns_the_jobs_off(self) -> None:
         self.install("--jobs", "on")
         code, said = self.install("--uninstall")
+        self.assertEqual((code, self.loaded(), self.files()), (0, [], []), said)
+
+    def test_an_install_from_another_checkout_moves_the_jobs(self) -> None:
+        """Review of build/sd-4818: after a move to the serving tree the jobs kept running the working checkout."""
+        old, out = self.home / "old", io.StringIO()
+        (old / "bin").mkdir(parents=True)
+        for name in ("sd", "sd-ship"):
+            (old / "bin" / name).touch()
+        state = sd_install.state_home(self.home, self.environ)
+        self.assertEqual(sd_unattended.turn_on(old, self.home, state, self.environ, out), 0, out.getvalue())
+        for _ in range(2):  # the second install finds them moved and leaves them running
+            code, said = self.install("--user")
+            self.assertEqual((code, self.loaded()), (0, LABELS), said)
+            self.assertEqual([self.plist(label)["ProgramArguments"][1] for label in LABELS],
+                             [str(REPO_ROOT / "bin" / "sd"), str(REPO_ROOT / "bin" / "sd-ship")])
+        self.assertEqual(self.verbs().count("bootstrap"), 4)
+
+    def test_an_install_turns_no_job_on(self) -> None:
+        code, said = self.install("--user")
         self.assertEqual((code, self.loaded(), self.files()), (0, [], []), said)
 
     def test_a_dry_run_and_a_wrong_word_change_nothing(self) -> None:

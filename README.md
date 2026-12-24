@@ -188,7 +188,7 @@ The `system` repository holds one operator's machine tools. The pack looks for i
 | Dependency | What the pack uses it for | Pack files that use it | Class |
 |---|---|---|---|
 | `local-cron-jobs` | launchd starts `sd builds dispatch`, `sd-ship lane run`, `sd db backup` and `sd shadow sync`; `bin/sd_install.py --jobs on` loads the first two without it | `lib/sd_db/operations.py`, `lib/sd_db/config.py`, `dashboard/collectors.py`, `dashboard/sd_dashboard/builds.py`, `dashboard/sd_dashboard/run_actions.py` | Solo |
-| `local-leak-guard` | A build scans its commits for private values, and stops when the scan cannot run | `lib/sd_db/build_run_base.py`, `lib/sd_db/build_run_lane.py`, `lib/sd_pack/sd_operations.py`, `dashboard/sd_dashboard/issue_filing.py` | Solo |
+| `local-leak-guard` | A build for a public repository scans its commits for private values, and stops when the scan cannot run | `lib/sd_db/build_run_base.py`, `lib/sd_db/build_run_lane.py`, `lib/sd_pack/sd_operations.py`, `dashboard/sd_dashboard/issue_filing.py` | Solo |
 | `local-repo-sync`, `refresh` | Moves the serving checkout after a merge; auto-pickup turns off when it fails | `lib/sd_db/build_run_base.py`, `lib/sd_db/build_run_lane.py`, `lib/sd_pack/sd_ship_hotfix.py`, `dashboard/sd_dashboard/now_screen.py`, `dashboard/sd_dashboard/fix_session.py` | Solo |
 | `local-repo-sync`, `follow` | A satellite follows the hub's pins and answers its refresh and tile requests | `lib/sd_db/follow.py`, `lib/sd_db/satellite.py`, `dashboard/sd_dashboard/management_screen.py`, `dashboard/sd_dashboard/place_tiles.py` | Full only |
 | `local-machine-setup`, satellite stage | Installs a satellite's hub connection | `lib/sd_db/satellite.py` | Full only |
