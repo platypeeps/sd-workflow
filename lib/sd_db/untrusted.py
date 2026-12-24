@@ -36,22 +36,23 @@ CREDENTIALS = (
                r"|eyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,})"),
     re.compile(r"(?i)\bbearer\s++\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 )
-_NAMED = r"(?:token|key|secret|passw|pwd|credential|auth|header|cookie)"
+_NAMED = r"(?:token|key|secret|passw|passphrase|passcode|pwd|credential|auth|header|cookie|session|signature)"
 SECRET_NAME = re.compile(_NAMED, re.IGNORECASE)
 _KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.DOTALL)
 _USERINFO = re.compile(r"://[^\s/@]{1,512}@")
-#: `password = x`, `"token": "x"`, `Authorization: Basic x`, `--api-key x`; bounded, so a long run stays linear.
-_NAMED_VALUE = re.compile(rf"""(?i)({_NAMED}[\w.-]{{0,64}}["']?\s*+[=:]\s*+|--[\w-]{{0,64}}?{_NAMED}[\w-]{{0,64}}\s++)"""
-                          r"""(?:(?:basic|bearer|token)\s++)?(?:"[^"\n]{0,4096}"|'[^'\n]{0,4096}'|\S+)""")
+#: A secret's name, then the rest of its line and each indented line after it: a value does not end at a space
+#: (`Cookie: a=1; b=2`, `extraHeader=Authorization: Basic x`) and may sit on the next line. Possessive, so linear.
+_NAMED_LINE = re.compile(rf"(?i)({_NAMED}[\w-]*+)[^\n]*+(?:\n[ \t]++[^\n]*+)*+")
 _COLOUR = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 def without_secrets(text: str, environ: Mapping[str, str]) -> str:
     """A program's output with each secret shown as `***`, for a line that is stored (sd:15670).
 
-    Gone are the values `environ`, the one the program ran with, holds under a secret's name, and what reads as a
-    credential by its shape or its name. A secret of no known shape, name or variable stays: shorten the text only
-    after this, as a cut secret matches nothing.
+    Gone are the values `environ`, the one the program ran with, holds under a secret's name, what reads as a
+    credential by its shape, and every line from a secret's name on: it hides too much before it hides too little.
+    A secret of no known shape, on a line that names none, stays. Shorten the text only after this, as a cut
+    secret matches nothing.
     """
     text = _COLOUR.sub("", text)
     for value in sorted({value for name, value in environ.items() if len(value) >= 6 and SECRET_NAME.search(name)},
@@ -60,7 +61,7 @@ def without_secrets(text: str, environ: Mapping[str, str]) -> str:
     text = _USERINFO.sub("://***@", _KEY_BLOCK.sub("***", text))
     for pattern in CREDENTIALS:
         text = pattern.sub("***", text)
-    return _NAMED_VALUE.sub(r"\1***", text)
+    return _NAMED_LINE.sub(r"\1 ***", text)
 
 
 def wrap(source: str, text: str) -> str:

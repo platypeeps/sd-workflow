@@ -6074,13 +6074,18 @@ class Landing(Lane):
         token, value = "ghp_" + "a1" * 18, "s3cr3tvalue"
         spelled = {  # what the hook prints, and what the entry keeps of it
             f"\033[31m{token}\033[0m": "***",
-            f"curl -H 'Authorization: Basic {value}'": "curl -H 'Authorization: ***",
-            f"password = \"{value} {value}\" set": "password = *** set",
-            f"run --api-key {value} now": "run --api-key *** now",
+            f"curl -H 'Authorization: Basic {value}'": "curl -H 'Authorization ***",
+            f"password = \"{value} {value}\" set": "password ***",
+            f"run --api-key {value} now": "run --api-key ***",
             f"https://operator:{value}@example.test/x": "https://***@example.test/x",
             "said held-by-the-runner aloud": "said *** aloud",
             f"-----BEGIN PRIVATE KEY-----\n{value}\n-----END PRIVATE KEY----- done": "*** done",
-            f"{'x' * 200} token={value}{'y' * 290}": "token=***",  # the 300 kept characters start inside the value
+            f"{'x' * 200} token={value}{'y' * 290}": "token ***",  # the 300 kept characters start inside the value
+            # Review of sd:15670, round 2: a value does not end at its first space.
+            f"Cookie: a=1; session={value}": "Cookie ***",
+            f"http.extraHeader=Authorization: Basic {value}": "http.extraHeader ***",
+            f"the token {value} was refused": "the token ***",
+            f"Authorization:\n\tBasic {value}\nrender by hand": "Authorization *** render by hand",
         }
         hook = self.repo / ".git/hooks/post-merge"
         hook.parent.mkdir(exist_ok=True)
@@ -6101,7 +6106,7 @@ class Landing(Lane):
             said.write_text(f"token={value}\n", encoding="utf-8")
             self.merge_lands(tree, 1, head)
             self.drain()
-        self.assertRegex(self.entries()[0]["fast_forward"], r"; git said: token=\*\*\*$")
+        self.assertRegex(self.entries()[0]["fast_forward"], r"; git said: token \*\*\*$")
 
     def test_a_refused_fast_forward_says_why(self) -> None:
         tree, head = self.topic()
