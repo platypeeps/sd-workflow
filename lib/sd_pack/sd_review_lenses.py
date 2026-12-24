@@ -71,6 +71,42 @@ READER_PROMPTS: dict[str, str] = {
 }
 
 
+#: Generic defect classes for a code subject: a retired pre-PR checklist's (sd:1635), M-TAUTOLOGICAL-TESTS (sd:15099).
+DEFECT_CLASSES = (
+    "external JSON used before its type is narrowed", "an error that reports a stage other than the one that failed",
+    "identifiers matched by substring rather than at token boundaries", "tests that touch files, network or environment without isolating them",
+    "a test that restates a constant or mirrors the code's branches, so it passes by construction",
+    "output that breaks on empty, very long, non-ASCII or markup-bearing input")
+#: sd:15487. A reader's word on each listed check, by the id the prompt gives it; a check with none reads `NOT_LOOKED`.
+CHECKS = {f"C{number}": text for number, text in enumerate(DEFECT_CLASSES, 1)}
+CHECK_VERDICTS = ("found", "clear", "n/a")
+NOT_LOOKED = "not looked"
+CHECK_PROPERTIES: dict[str, Any] = {"id": {"enum": list(CHECKS)}, "verdict": {"enum": list(CHECK_VERDICTS)},
+                                    "evidence": {"type": "string"}}
+CHECKS_SCHEMA: dict[str, Any] = {"type": "array", "items": {
+    "type": "object", "additionalProperties": False, "required": list(CHECK_PROPERTIES), "properties": CHECK_PROPERTIES}}
+CHECKS_ASK = (f" Check in particular for {'; '.join(f'{name} {text}' for name, text in CHECKS.items())}. "
+              "checks holds one row per check you looked at: its id, found, clear or n/a, and evidence, the path:line "
+              "or code that shows it, in at most 12 words. Leave out a check you did not look at.")
+#: How much of one check's evidence the report keeps.
+CHECK_EVIDENCE_CHARS = 200
+
+
+def check_rows(given: Any) -> tuple[dict[str, str], ...]:
+    """Each listed check with the reader's verdict and evidence, `NOT_LOOKED` where `given` holds no valid row for
+    it: a row of another shape, id or verdict, or with no evidence, says nothing. A `found` outranks another row."""
+    said: dict[str, tuple[str, str]] = {}
+    for row in given if isinstance(given, list) else ():
+        name, verdict, evidence = (row.get(key) for key in CHECK_PROPERTIES) if isinstance(row, dict) else (None,) * 3
+        if not (isinstance(name, str) and name in CHECKS and verdict in CHECK_VERDICTS and isinstance(evidence, str)):
+            continue
+        shown = " ".join(evidence.encode("utf-8", "replace").decode("utf-8").split())[:CHECK_EVIDENCE_CHARS]
+        if shown and (name not in said or verdict == "found"):
+            said[name] = (verdict, shown)
+    return tuple({"check": text, "verdict": said.get(name, (NOT_LOOKED, ""))[0], "evidence": said.get(name, ("", ""))[1]}
+                 for name, text in CHECKS.items())
+
+
 def reader_prompt(prompt: str, reader: str | None) -> str:
     """The shared review prompt plus what this reader alone is asked."""
     return prompt + READER_PROMPTS.get(reader or "", "")

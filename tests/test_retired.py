@@ -117,6 +117,8 @@ DENIED = (
     # `sd db VERB` is the command; the shim is gone (sd:13764). Output prefixes (`sd-db: `) and the
     # distribution name stay: system's machine-setup parses the first.
     ("the `sd-db` command (sd:13764)", r"(?:bin/|`)sd-db(?=[ `])", (*PROSE, *CODE), "run `sd-db repo list`"),
+    # The old name of `sd builds`, an alias until every caller moved (sd:11274, sd:15639).
+    ("the `sd assignments` command (sd:15639)", r"\bsd assignments\b", ALL, "sd assignments list --json"),
     # CODE leaves lib/sd_db out; the schema's comments are prose a reader runs (sd:15136).
     ("the `sd-db` command in a schema comment (sd:15136)", r"(?:bin/|`)sd-db(?=[ `])",
      ("lib/sd_db/schema",), "-- stopped, after `bin/sd-db backup`."),

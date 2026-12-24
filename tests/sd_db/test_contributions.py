@@ -1738,6 +1738,19 @@ class LaneNoteTests(ContributionCase):
         self.assertEqual(self.held_by((T0, [], {}), (T1, ["sd/local-gate"], {}), (T2, None, {}),
                                       (T3, None, {"state": "merged"}), lanes=((T2, "merged"),))[1:3], (60, 60))
 
+    def test_a_failed_gate_read_leaves_the_open_wait_on_the_reviewers_it_names(self):
+        """sd:15641: the wait read as on reviewers, and its seconds as on checks. The next good read has both back."""
+        gate = ["sd/local-gate"]
+        self.assertEqual(self.held_by((T0, gate, {}), (T1, None, {})), ("reviewers", 180, 0, T0))
+        with mock.patch.object(c, "_note_lane"):
+            self.observe(observed_at=T2, merge_gate={"review_required": False, "checks": gate})
+        [found] = c.pr_waits(self.db, now=T3)
+        self.assertEqual((found["on"], found["on_reviewers"], found["on_checks"]), ("checks", 0, 180))
+
+    def test_a_failed_gate_read_keeps_a_check_wait_that_ended(self):
+        gate = ["sd/local-gate"]
+        self.assertEqual(self.held_by((T0, gate, {}), (T1, [], {}), (T2, None, {})), ("reviewers", 120, 60, T0))
+
     def test_a_check_wait_counts_in_no_lane_of_the_operator(self):
         """The pull went to the operator at T1 and back to the reviewers at T2 while one check stayed pending."""
         self.assertEqual(self.held_by((T0, ["sd/local-gate"], {}), lanes=((T1, "awaiting_you"), (T2, "awaiting_them"))),
