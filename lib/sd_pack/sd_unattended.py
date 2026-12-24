@@ -35,7 +35,7 @@ JOBS = ((f"{PREFIX}build-dispatch", 120, ("sd", "builds", "dispatch")),
 #: shortcut: a wrapper that names neither passes; match its script's text if one turns up.
 RUNS = re.compile(r"\bsd\b\W*\s\w+ dispatch\b|\blane run\b|\b(?:build-dispatch|lane-run)\b")
 #: What a job keeps of the shell that turned it on: where its files are and where its tools are, never a key.
-KEPT = ("PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "SYSTEM_TOOLS_CONFIG")
+KEPT = ("PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "SYSTEM_TOOLS_CONFIG", "SYSTEM_TOOLS_ROOT")
 #: The variable that marks a plist as this step's; one without it is the operator's own.
 MARK = "SD_JOBS_STEP"
 LAUNCHCTL_SECONDS = 30

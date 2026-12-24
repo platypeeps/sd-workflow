@@ -42,7 +42,8 @@ class JobsCase(unittest.TestCase):
         self.environ = clean_environment(
             HOME=str(self.home), SD_FIXTURE_STUBS=str(self.stubs.data), FIXTURE_TOKEN="not-for-a-job",
             PATH=f"{self.stubs.bin}{os.pathsep}{os.environ['PATH']}")
-        for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "SYSTEM_TOOLS_CONFIG"):
+        for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "SYSTEM_TOOLS_CONFIG",
+                     "SYSTEM_TOOLS_ROOT"):
             self.environ.pop(name, None)  # nothing of this home may lie outside it
         found = shutil.which("launchctl", path=self.environ["PATH"])
         self.assertEqual(found, str(self.stubs.bin / "launchctl"), "a real launchctl would load these jobs")
@@ -69,6 +70,14 @@ class JobsCase(unittest.TestCase):
 
 
 class TheStep(JobsCase):
+    def test_a_job_keeps_the_system_checkout_of_its_shell(self) -> None:
+        """Lead review of build/sd-4818: without it a job read ~/repos/system, and its refresh and leak scan failed."""
+        self.environ["SYSTEM_TOOLS_ROOT"] = str(self.home / "tools")
+        code, said = self.install("--jobs", "on")
+        self.assertEqual(code, 0, said)
+        for label in LABELS:
+            self.assertEqual(self.plist(label)["EnvironmentVariables"].get("SYSTEM_TOOLS_ROOT"), str(self.home / "tools"))
+
     def test_on_starts_both_jobs_and_off_removes_them(self) -> None:
         code, said = self.install("--jobs", "on")
         self.assertEqual((code, self.loaded()), (0, LABELS), said)
