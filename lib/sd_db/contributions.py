@@ -1384,11 +1384,12 @@ def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[d
     """Each item's pull-request wait, from its lane notes (sd:7859), newest-noted first.
 
     `on_you`, `on_reviewers` and `on_checks` are seconds: the span after each note of an open pull request goes to its lane
-    (`ON_YOU`, `ON_REVIEWERS`), and the last one runs to `now`, on `checks` from `since`; a span after the pull request closed or merged is no
+    (`ON_YOU`, `ON_REVIEWERS`), and the last one runs to `now`; what a wait on checks covers of the reviewers' spans
+    (`gate_waits`) goes to `on_checks`, for good (sd:15499). A span after the pull request closed or merged is no
     wait, whatever attention its lane still shows. `to_merge` is the first `open` note to the first `merged` one
     after it, or None: a pull request first seen merged has no time to merge (sd:7908). `open` is a pull request still
     open in a waiting lane, `on` who it waits on (`you`, `reviewers`, `checks`, sd:15449), `since` when that lane began,
-    or the wait on checks (`gate_since`).
+    or the wait on checks when that is later.
     With `errors`, an item whose metadata is malformed is said there and skipped (sd:7863); without, it fails the read.
     `mine` is `operator_pull` of the pull request's observation: True, False, or None when not known (sd:8084).
 
@@ -1408,12 +1409,16 @@ def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[d
         stale = current and _stale(observation or {}, end)
         cap = _reading_end(observation or {}, last["at"]) if stale else end
         checks = contribution_attention.gate_checks(observation or {}) if current and not stale and last["lane"] in ON_REVIEWERS else []
-        since = contribution_attention.gate_since(observation or {}, last["at"]) if checks else last["at"]
-        spans = {"you": 0, "reviewers": 0, "checks": _seconds(since, end) if checks else 0}
+        waits = contribution_attention.gate_waits(observation, notes)
+        since = max(last["at"], waits[-1][0], key=_moment) if checks else last["at"]
+        spans = {"you": 0, "reviewers": 0, "checks": 0}
         for note, after in zip(notes, [*notes[1:], None], strict=True):
             who = "you" if note["lane"] in ON_YOU else "reviewers" if note["lane"] in ON_REVIEWERS else None
             if who and note["state"] == "open":  # a closed or merged pull request waits on no one
-                spans[who] += _seconds(note["at"], after["at"] if after else since if checks else cap)
+                until = after["at"] if after else cap
+                held = contribution_attention.on_checks(waits, note["at"], until) if who == "reviewers" else 0
+                spans["checks"] += held
+                spans[who] += _seconds(note["at"], until) - held
         opened = next((index for index, note in enumerate(notes) if note["state"] == "open"), len(notes))
         merged = next((note for note in notes[opened:] if note["lane"] == "merged" or note["state"] == "merged"), None)
         waiting = current and not stale
@@ -1481,7 +1486,7 @@ def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
             lane, _needs = _lane([source], observation, url, False, None, _drafted(observation))
             on = "you" if lane in ON_YOU else "checks" if checks else "reviewers"
         elif _asked_by_name(observation) or ("mentioned" in (observation.get("why") or [])
-                                              and not _reviewed_by(observation, operator)):
+                                              and not contribution_attention.reviewed_by(observation, operator)):
             on = "you"
         else:
             continue
@@ -1496,11 +1501,6 @@ def unlinked_pr_waits(connection, *, now=None) -> list[dict]:
                       **{f"on_{who}": span if on == who else 0 for who in ("you", "reviewers", "checks")},
                       "mine": operator_pull(observation), "approximate": True, "draft": _drafted(observation), "stale": stale})
     return sorted(found, key=lambda value: (value["since"], value["url"]), reverse=True)
-
-
-def _reviewed_by(observation: dict, operator: str) -> bool:
-    """Whether `operator` has reviewed the pull: that answers an @mention, which GitHub keeps for the pull's life."""
-    return bool(operator) and any(str(review.get("actor_id")) == operator for review in observation.get("reviews") or [])
 
 
 def _asked_by_name(observation: dict) -> bool:

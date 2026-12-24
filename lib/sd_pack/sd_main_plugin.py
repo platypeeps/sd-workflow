@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import functools
 import hashlib
 import importlib
 import json
@@ -17,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from types import ModuleType
 
 import sd_lib
@@ -126,6 +127,41 @@ def root_read_seconds() -> float:
     return ROOT_READ_SECONDS * min(3.0, max(1.0, load))
 
 
+#: Root -> the reads its one live thread has yet to make, each with the time its caller stops waiting.
+_ROOT_READS: dict[str, list[tuple[float, Callable[[], None]]]] = {}
+_ROOT_READS_LOCK = threading.Lock()
+
+
+def _read_in_turn(root: str, deadline: float, read: Callable[[], None]) -> None:
+    """Run `read`, which must not raise, on `root`'s one daemon thread, unless `deadline` passes first (sd:15541).
+
+    The dashboard calls `scan` and `described` in its own process, so a thread per call left one more blocked on a
+    stalled root each time. A read waits its turn instead of sharing the answer of one begun before it was asked
+    for, which could be older than the caller's own write. A thread whose open() never returns holds its root
+    unanswered until the process ends.
+    """
+    with _ROOT_READS_LOCK:
+        waiting = _ROOT_READS.get(root)
+        if waiting is None:
+            # The thread takes the lock first, so it finds the read below; a start that fails leaves no entry.
+            threading.Thread(target=_serve_root, args=(root,), daemon=True, name=f"sd plugin root {root}").start()
+            waiting = _ROOT_READS[root] = []
+        now = time.monotonic()
+        waiting[:] = [*(held for held in waiting if held[0] > now), (deadline, read)]
+
+
+def _serve_root(root: str) -> None:
+    while True:
+        with _ROOT_READS_LOCK:
+            waiting = _ROOT_READS[root]
+            if not waiting:
+                del _ROOT_READS[root]
+                return
+            deadline, read = waiting.pop(0)
+        if time.monotonic() < deadline:
+            read()
+
+
 def scan(roots: list[str], wanted: str | None = None, *,
          complete: bool = False) -> dict[str, tuple[pathlib.Path, dict[str, object]]]:
     """Prefix -> (manifest path, manifest), for every root that answered in time.
@@ -134,7 +170,7 @@ def scan(roots: list[str], wanted: str | None = None, *,
     the owning root before it reads. On 2026-10-01 one root on an external
     volume waited on an open() under launchd for 16 hours, and every
     `sd config get` for any plugin prefix waited behind it (sd:2537). So each
-    root reads in its own daemon thread: a lookup for `wanted` returns once its
+    root reads in its own daemon thread (`_read_in_turn`): a lookup for `wanted` returns once its
     owner answers, and a root still silent after ROOT_READ_SECONDS is skipped
     with a warning. A daemon thread does not hold the process open at exit.
     A root without a readable manifest is skipped too: it must not stop an
@@ -159,13 +195,16 @@ def scan(roots: list[str], wanted: str | None = None, *,
             manifest = read_manifest(path)
         except Refusal:
             pass
-        finally:
-            answers.put((root, path, manifest))
+        except Exception as error:  # noqa: BLE001 - the thread serves the next read too
+            print(f"warning: plugin root {root}: its {MANIFEST_NAME} does not read: {error!r}", file=sys.stderr)
+        answers.put((root, path, manifest))
 
     order = list(dict.fromkeys(roots))
     pending = list(order)
+    bound = root_read_seconds()
+    deadline = time.monotonic() + bound
     for root in pending:
-        threading.Thread(target=read_plugin_root, args=(root,), daemon=True, name=f"sd plugin root {root}").start()
+        _read_in_turn(root, deadline, functools.partial(read_plugin_root, root))
     answered: dict[str, tuple[pathlib.Path, dict[str, object]]] = {}
 
     def owner_in_registry_order() -> dict[str, tuple[pathlib.Path, dict[str, object]]] | None:
@@ -176,8 +215,6 @@ def scan(roots: list[str], wanted: str | None = None, *,
                 return {wanted: answered[root]} if wanted is not None else None
         return None
 
-    bound = root_read_seconds()
-    deadline = time.monotonic() + bound
     while pending:
         if wanted is not None and (owner := owner_in_registry_order()) is not None:
             return owner
@@ -390,7 +427,7 @@ def describe(root: str) -> dict[str, object]:
 
 
 def described(roots: list[str]) -> list[dict[str, object]]:
-    """`describe` for every root, each in its own daemon thread, as `scan` reads (sd:2555).
+    """`describe` for every root, each on its own daemon thread, as `scan` reads (sd:2555).
 
     A root still silent after ROOT_READ_SECONDS is listed unreadable, with a
     warning, instead of holding the whole list behind one stalled open().
@@ -404,11 +441,11 @@ def described(roots: list[str]) -> list[dict[str, object]]:
         except BaseException as error:  # noqa: BLE001 - raised again on the caller's thread
             answers.put((index, error))
 
-    for index, root in enumerate(roots):
-        threading.Thread(target=describe_root, args=(index, root), daemon=True, name=f"sd plugin root {root}").start()
-    entries: dict[int, dict[str, object]] = {}
     bound = root_read_seconds()
     deadline = time.monotonic() + bound
+    for index, root in enumerate(roots):
+        _read_in_turn(root, deadline, functools.partial(describe_root, index, root))
+    entries: dict[int, dict[str, object]] = {}
     while len(entries) < len(roots):
         try:
             index, entry = answers.get(timeout=max(0.0, deadline - time.monotonic()))
