@@ -22,7 +22,7 @@ archived: `sd-github-review`, archived by step 4 on 2026-08-31, and
 `surface-partition.json` (schema version 1, 4,529 lines) partitioned the
 `manifest.json` payload of release 0.72.0 into machine, repo-native and
 consumer-config scopes across eighteen platforms. It carried
-`"manifestVersion": "0.72.0"`, the terminal release. `manifest.json` itself was
+`"manifestVersion": "0.72.0"`, the last release that shipped a manifest. `manifest.json` itself was
 deleted at step 3e, and so was `.github/scripts/partition-surfaces.py`, which
 generated this file. Of the 740 target paths it listed, 731 did not exist in
 the tree, and its 562 `repo-native` rows named targets inside consumer

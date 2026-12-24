@@ -118,7 +118,7 @@ Treat gate results as evidence from the tested machine only.
 
 ## Payload Rules
 
-- `v0.72.0` is the terminal release; main is the release. Do not add release tags or a changelog.
+- `main` is the supported version. Cut a release tag and its GitHub release only when the operator asks; keep no changelog.
 - `skills/sd-*/SKILL.md` holds the payload. Edit that source directly.
 - `python3 bin/sd_install.py --user` renders the skills during installation. The repository has no generated platform copies.
 - `python3 bin/sd_install.py --status` reports the serving checkout's commit; in the serving tree it also counts the commits behind `origin/main`.
