@@ -2083,6 +2083,55 @@ class DropHeldElsewhere(LaneFailedRepo):
         self.assertEqual(self.files(new), ["README", "a.txt"])
         self.assertEqual(self.state(items[2]), held)
 
+    def works_by_hand(self, item):
+        """The operator works `item` on a branch of its own; the status and branch the drop must leave."""
+        if self.state(item)[0] != "in_progress":
+            writes.transition(self.db, item, "in_progress", who="operator", reason="taken by hand")
+        with self.db:
+            self.db.execute("UPDATE item SET branch = 'hand/work' WHERE id = ?", (item,))
+        return "in_progress", "hand/work"
+
+    def test_a_member_set_aside_in_progress_on_another_branch_keeps_its_state(self):
+        """sd:15480: off the branch only a block by hand was left alone, so work in progress there went to ready,
+        open to auto-pickup. Its blocked build row still leaves the bundle (sd:12977)."""
+        items, run = self.lane_failed_bundle(cited=2, asked=True)
+        held = self.works_by_hand(items[2])
+        self.drop(run, items[1])
+        self.assertEqual(self.state(items[2]), held)
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE item = ? AND parent = ?",
+                                         (items[2], run["build"])).fetchone()[0], "cancelled")
+
+    def test_a_member_in_progress_on_another_branch_keeps_a_runs_park(self):
+        """sd:15480: the drop lifted a run's park to read the status under it, and parked the item from ready."""
+        items, run = self.lane_failed_bundle(cited=2, asked=True)
+        self.works_by_hand(items[2])
+        with self.db:
+            self.assertTrue(build.park(self.db, items[2], ("in_progress",), build.clock()))
+        self.drop(run, items[1])
+        self.assertEqual(self.state(items[2]), ("parked", "hand/work"))
+        self.assertEqual(self.db.execute("SELECT json_extract(fields, '$.park.from') FROM item WHERE id = ?",
+                                         (items[2],)).fetchone()[0], "in_progress")
+
+    def test_a_kept_item_in_progress_on_another_branch_is_set_aside_as_it_is(self):
+        """sd:15480 class pass: kept, a lane-failed bundle's member or lead went to ready and its old commits were
+        replayed under the new lead, beside the work on its own branch."""
+        for index, files in ((0, ["README", "c.txt"]), (2, ["README", "a.txt"])):
+            with self.subTest(index=index):
+                self.setUp()
+                items, run = self.lane_failed_bundle()
+                held = self.works_by_hand(items[index])
+                self.assertEqual(self.files(self.drop(run, items[1])), files)
+                self.assertEqual(self.state(items[index]), held)
+
+    def test_dropping_an_item_in_progress_on_another_branch_refuses(self):
+        """sd:15480 class pass: dropped, it went to ready and queued alone beside the work on its own branch."""
+        items, run = self.lane_failed_bundle()
+        held = self.works_by_hand(items[1])
+        with self.assertRaisesRegex(DROP.DropRefused, "in progress on hand/work"):
+            DROP.drop_item(self.db, build, items[1], who="operator")
+        self.unmade(run)
+        self.assertEqual(self.state(items[1]), held)
+
     def test_dropping_an_item_a_hand_split_entry_holds_refuses(self):
         items, run = self.lane_failed_bundle()
         self.hand_split(items[1])
