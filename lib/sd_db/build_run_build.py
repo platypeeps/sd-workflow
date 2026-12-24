@@ -30,6 +30,7 @@ from .build_run_base import (
     DESIGNS,
     NO_CUT,
     NOT_APPLIED,
+    PRECHECK_RUNNER,
     RESUME,
     TITLE_MAX,
     Cancelled,
@@ -360,7 +361,8 @@ class BuildSteps:
         """The brief's line naming the test modules the worktree marks always-run; "" for none (sd:13937).
 
         The lane gate runs them on every change, and 15 of 24 gate failures after a clean review named one a
-        builder never ran. A module joins by the marker line the test selector reads, matched whole.
+        builder never ran. A module joins by the marker line the test selector reads, matched whole. A `make
+        precheck` that runs them (`PRECHECK_RUNNER`) needs no second run, only the one after a merge (sd:15612).
         """
         try:
             found = sorted(f"{folder.replace('/', '.')}.{path.stem}" for folder in ("tests", "tests/sd_db")
@@ -370,6 +372,13 @@ class BuildSteps:
             return ""
         if not found:
             return ""
+        try:
+            prechecked = PRECHECK_RUNNER.search((self.work / "Makefile").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            prechecked = None
+        if prechecked:
+            return ("- Run `make precheck` again after each merge of main: it runs the rule tests the lane gate runs on\n"
+                    "  every change, and main can tighten one (sd:13937, sd:15149).\n")
         return ("- Before your report, and after each merge of main, run the rule tests the lane gate runs on\n"
                 "  every change, about a minute (sd:13937, sd:15149): "
                 + " ".join(["python3 -m unittest", *found]) + "\n")

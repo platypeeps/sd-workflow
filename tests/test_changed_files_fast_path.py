@@ -60,9 +60,10 @@ def load_selector() -> types.ModuleType:
 # fixture keeps them, and two shape modules, as ordinary modules naming nothing.
 # The import gateway, the citation-free docs and the killpg sweep joined
 # with sd:12838: each takes under 5 s, walks the tree, and failed ~20 lane
-# gates its builder's narrowed run had skipped.
+# gates its builder's narrowed run had skipped. `test_home_relative` joined
+# with sd:15607: about 1 s, and no narrowed run picked it for a new path.
 ALWAYS_RUN_NAMES = (
-    "test_governed_pathspec", "test_live_docs_cite_no_items",
+    "test_governed_pathspec", "test_home_relative", "test_live_docs_cite_no_items",
     "test_ls_files_form", "test_no_shipped_shell", "test_process_groups",
     "test_retired", "test_sd_db_import_gateway", "test_sd_env_names",
     "test_verb_inventory", "test_workflow_policy",

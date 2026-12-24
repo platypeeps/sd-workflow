@@ -16,6 +16,9 @@ The last test is design.md's grep gate for the pack: a raw `repo WHERE path`
 probe under `bin/` bypasses every stored form but one.
 """
 
+# The changed-files fast path runs this module on every change (sd:15607).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import json
