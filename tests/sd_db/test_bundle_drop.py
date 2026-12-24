@@ -2011,6 +2011,31 @@ class DropMemberReads(LaneFailedRepo):
         self.assertEqual(self.files(new), ["README", "a.txt"])
         self.assertEqual(self.park_from(items[2]), ("blocked", None))
 
+    def off_branch_lead_waits(self, *moves):
+        """A blocked bundle whose lead, moved by hand through `moves`, waits on a question off the branch, then a drop."""
+        items, _, run = self.bundle()
+        for status in moves:
+            writes.transition(self.db, items[0], status, who="operator", reason="waits on a vendor")
+        asked = add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        with self.db:
+            self.db.execute("UPDATE item SET branch = NULL WHERE id = ?", (items[0],))
+        self.assertEqual(self.files(self.drop(run, items[1])), ["README", "c.txt"])
+        return items[0], asked
+
+    def test_a_lead_its_run_blocked_off_the_bundle_branch_parks_on_its_question(self):
+        """sd:15479: the drop cancelled the lead's build row before it read whether that build caused the block, so
+        a lead off the branch read as blocked by hand and stayed blocked, its own build cancelled."""
+        lead, asked = self.off_branch_lead_waits()
+        self.assertEqual(self.park_from(lead), ("parked", "ready"))
+        add_note(self.db, lead, "decision", f"Ruling on note #{asked}: A")
+        writes.transition(self.db, lead, "ready", who="operator", unpark=True, reason="answered")
+        self.assertEqual([entry["item"] for entry in build.queue_again(self.db, [lead], who="operator")], [lead])
+
+    def test_a_lead_blocked_by_hand_off_the_bundle_branch_stays_blocked(self):
+        """sd:15479: a block the operator wrote after the run's is theirs, and the drop leaves it."""
+        lead, _ = self.off_branch_lead_waits("ready", "blocked")
+        self.assertEqual(self.park_from(lead), ("blocked", None))
+
     def test_a_dropped_item_whose_question_waits_parks_and_does_not_queue(self):
         """sd:13170: the dropped item queued alone past its own open question. It parks with the question's note,
         and the kept items still split off."""

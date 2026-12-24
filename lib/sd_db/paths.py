@@ -29,6 +29,9 @@ registers two string functions on the connection `migrate` uses.
 from __future__ import annotations
 
 import os
+import shutil
+import sqlite3
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .errors import SdDbError
@@ -197,6 +200,27 @@ def same(left: os.PathLike[str] | str | None, right: os.PathLike[str] | str | No
 def placeholders(values: tuple[str, ...] | list[str]) -> str:
     """`?, ?` for an `IN (...)` probe of `keys`."""
     return ", ".join("?" for _ in values)
+
+
+def repo_stamp(connection: sqlite3.Connection, now: str, *keys: str) -> str:
+    """The `updated_at` a write to the `repo` rows `keys` gives them: `now`, or a microsecond past the newest one
+    they hold when that is no earlier.
+
+    Every such write takes its stamp here, inside its transaction, so none repeats one a row has held: a machine
+    reading compares them for equality (`checkouts.uncovered`), and two writes may share a second.
+    """
+    held = connection.execute(f"SELECT MAX(updated_at) FROM repo WHERE path IN ({placeholders(keys)})", keys).fetchone()[0]
+    if held is None or now > held:
+        return now
+    return (datetime.fromisoformat(held) + timedelta(microseconds=1)).isoformat()
+
+
+def sd_command() -> str:
+    """The word that runs this pack's `sd` from any directory: `sd` where that resolves here, as `--user` links it,
+    else the checkout's `bin/sd` in full. `sd` too in a packaged copy, which has no `bin/`."""
+    entry = Path(__file__).resolve().parents[2] / "bin" / "sd"
+    found = shutil.which("sd")
+    return str(entry) if entry.is_file() and not (found and Path(found).resolve() == entry) else "sd"
 
 
 def same_key(stored: str | None, column: str | None) -> bool:

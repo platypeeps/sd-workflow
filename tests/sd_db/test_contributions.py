@@ -1706,6 +1706,112 @@ class LaneNoteTests(ContributionCase):
             self.observe(observed_at=T3, merge_gate=None)
             self.assertEqual(wait(("APPROVED", T2)), ("checks", 60, T2, 60))
 
+    def held_by(self, *readings, lanes=()):
+        """`pr_waits` at T3 of an item's pull whose lanes began at T0 and as `lanes` say, read at each
+        `(at, checks, changes)` with its branch needing no review."""
+        task = create_item(self.db, kind="task", title="task", status="in_progress", priority=3)
+        c.configure(self.db, task, {"pull_url": URL}, who="operator")
+        with mock.patch.object(c, "_note_lane"):  # its notes carry the clock's time, not the reading's
+            for at, checks, changes in readings:
+                gate = None if checks is None else {"review_required": False, "checks": checks}
+                self.observe(observed_at=at, merge_gate=gate, **changes)
+        for at, lane in ((T0, "awaiting_them"), *lanes):
+            add_note(self.db, task, "comment", f"{c.LANE_NOTE}{lane} · open · {URL}", session=c.OBSERVER, timestamp=at)
+        [found] = c.pr_waits(self.db, now=T3)
+        return found["on"], found["on_reviewers"], found["on_checks"], found["since"]
+
+    def test_a_check_that_turns_pending_after_a_reviewer_wait_starts_its_own_wait(self):
+        """sd:15499: it took the whole lane, so the reviewers' time so far was erased."""
+        self.assertEqual(self.held_by((T0, [], {}), (T2, ["sd/local-gate"], {})), ("checks", 120, 60, T2))
+
+    def test_a_finished_check_keeps_its_wait(self):
+        """sd:15499: once the check ended, its whole wait went back to the reviewers."""
+        gate = ["sd/local-gate"]
+        self.assertEqual(self.held_by((T0, gate, {}), (T1, [], {})), ("reviewers", 120, 60, T0))
+
+    def test_a_check_run_again_keeps_the_time_between_on_reviewers(self):
+        gate = ["sd/local-gate"]
+        self.assertEqual(self.held_by((T0, gate, {}), (T1, [], {}), (T2, gate, {})), ("checks", 60, 120, T2))
+
+    def test_a_check_wait_stands_after_a_failed_read_and_after_the_merge(self):
+        """sd:15499: a merged pull is read with no gate, so its last gate's waits count up to the merge note."""
+        self.assertEqual(self.held_by((T0, [], {}), (T1, ["sd/local-gate"], {}), (T2, None, {}),
+                                      (T3, None, {"state": "merged"}), lanes=((T2, "merged"),))[1:3], (60, 60))
+
+    def test_a_check_wait_counts_in_no_lane_of_the_operator(self):
+        """The pull went to the operator at T1 and back to the reviewers at T2 while one check stayed pending."""
+        self.assertEqual(self.held_by((T0, ["sd/local-gate"], {}), lanes=((T1, "awaiting_you"), (T2, "awaiting_them"))),
+                         ("checks", 0, 120, T2))
+
+    def test_a_first_reading_leaves_the_backfilled_lanes_before_it_to_the_reviewers(self):
+        """Review of sd:15499: no lane note stood at the first reading, so its check took each backfilled lane."""
+        now, item = "2026-09-10T00:04:00+00:00", self.item()
+        self.history(item)
+        self.db.execute("UPDATE shadow SET state='open', merged_at=NULL")
+        self.observe(observed_at=T3, merge_gate={"review_required": False, "checks": ["sd/local-gate"]})
+        self.assertEqual([(n["at"], n["lane"]) for n in c.lane_notes(self.db, item)],
+                         [(T0, "awaiting_them"), (T1, "awaiting_you"), (T2, "awaiting_them")])
+        [found] = c.pr_waits(self.db, now=now)
+        self.assertEqual((found["on_reviewers"], found["on_you"], found["on_checks"], found["since"]), (60, 60, 120, T2))
+
+    def test_a_pull_linked_after_its_first_reading_keeps_the_lanes_before_it(self):
+        self.assertEqual(self.held_by((T2, ["sd/local-gate"], {}), lanes=((T1, "awaiting_you"), (T2, "awaiting_them"))),
+                         ("checks", 60, 60, T2))
+
+    def test_a_review_asked_for_again_ends_the_check_wait_and_an_older_approval_counts_none_twice(self):
+        approved = {"reviews": [{"id": "review:1", "actor_id": "2", "state": "APPROVED", "at": T0}]}
+        gate = ["sd/local-gate"]
+        task = create_item(self.db, kind="task", title="task", status="in_progress", priority=3)
+        c.configure(self.db, task, {"pull_url": URL}, who="operator")
+        self.observe(observed_at=T0, merge_gate={"review_required": False, "checks": gate})
+        self.db.execute("UPDATE note SET timestamp=? WHERE id=?", (T0, c.lane_notes(self.db, task, URL)[0]["id"]))
+        self.observe(observed_at=T1, merge_gate={"review_required": True, "checks": gate})
+        self.observe(observed_at=T2, merge_gate={"review_required": False, "checks": gate}, **approved)
+        [found] = c.pr_waits(self.db, now=T3)
+        self.assertEqual((found["on_reviewers"], found["on_checks"]), (0, 180))
+
+    def test_a_reading_kept_before_check_waits_were_starts_its_wait_at_its_lane(self):
+        """A stored gate with no `waits` (before sd:15499) reads as before, and its wait carries over once it ends."""
+        self.held_by((T0, ["sd/local-gate"], {}))
+        state = c.snapshot(self.db, "github:" + URL)
+        state["observation"]["merge_gate"] = {"review_required": False, "checks": ["sd/local-gate"], "since": T1}
+        c._save(self.db, state)
+        [found] = c.pr_waits(self.db, now=T3)
+        self.assertEqual((found["on_reviewers"], found["on_checks"], found["since"]), (60, 120, T1))
+        with mock.patch.object(c, "_note_lane"):
+            self.observe(observed_at=T2, merge_gate={"review_required": False, "checks": []})
+        [found] = c.pr_waits(self.db, now=T3)
+        self.assertEqual((found["on_reviewers"], found["on_checks"]), (120, 60))
+
+    def test_a_kept_gate_of_another_shape_still_reports_and_refreshes(self):
+        """Review of sd:15499: a kept gate with `waits` and no `read`, as this change first wrote, failed `pr_waits`
+        for every pull and each later read of its own. One that does not read falls back to `since` and the reading."""
+        naive, open_wait = "2026-09-10T00:01:00", [[None, None]]
+        shapes: dict[str, tuple[dict, tuple[int, int], tuple[int, int]]] = {
+            "no read": ({"waits": open_wait}, (0, 180), (60, 120)),
+            "no read, a wait of its own": ({"waits": [[T1, None]]}, (60, 120), (120, 60)),
+            "read is no time": ({"waits": open_wait, "read": "soon"}, (0, 180), (60, 120)),
+            "read has no zone": ({"waits": open_wait, "read": naive}, (0, 180), (60, 120)),
+            "waits null": ({"waits": None, "read": T0}, (0, 180), (60, 120)),
+            "waits text": ({"waits": "x", "read": T0}, (0, 180), (60, 120)),
+            "a wait with no end": ({"waits": [[T1]], "read": T0}, (0, 180), (60, 120)),
+            "a wait with no zone": ({"waits": [[naive, None]], "read": T0}, (0, 180), (60, 120)),
+        }
+        self.held_by((T0, ["sd/local-gate"], {}))
+        kept = c.snapshot(self.db, "github:" + URL)
+        for name, (held, reported, refreshed) in shapes.items():
+            with self.subTest(shape=name):
+                state = copy.deepcopy(kept)
+                state["observation"]["merge_gate"] = {"review_required": False, "checks": ["sd/local-gate"], "since": None, **held}
+                c._save(self.db, state)
+                [found] = c.pr_waits(self.db, now=T3)
+                self.assertEqual((found["on_reviewers"], found["on_checks"]), reported)
+                with mock.patch.object(c, "_note_lane"):
+                    self.observe(observed_at=T2, merge_gate={"review_required": False, "checks": []})
+                self.assertEqual(c.snapshot(self.db, "github:" + URL)["observation"]["merge_gate"]["read"], T0)
+                [found] = c.pr_waits(self.db, now=T3)
+                self.assertEqual((found["on_reviewers"], found["on_checks"]), refreshed)
+
     def test_an_approval_no_branch_asked_for_gives_the_reviewers_no_time(self):
         wait = self.check_wait(needed_review=False)
         self.assertEqual(wait(("APPROVED", T2)), ("checks", 0, T1, 120))

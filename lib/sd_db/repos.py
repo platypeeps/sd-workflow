@@ -404,7 +404,7 @@ def seed_clones(
                 result.held.append(path)
                 continue
             connection.execute("UPDATE repo SET clone_profiles = ?, updated_at = ? WHERE path = ?",
-                               (value, now(), path))
+                               (value, paths.repo_stamp(connection, now(), path), path))
             result.added.append(path)
     return result
 
@@ -981,7 +981,7 @@ def set_clones(connection: sqlite3.Connection, path: Path | str, words: str) -> 
                 f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         value = clone_profiles(words, row["clone_profiles"])
         connection.execute("UPDATE repo SET clone_profiles = ?, updated_at = ? WHERE path = ?",
-                           (value, now(), row["path"]))
+                           (value, paths.repo_stamp(connection, now(), row["path"]), row["path"]))
     return row["path"], row["clone_profiles"] or "none", value or "none"
 
 
@@ -1058,7 +1058,7 @@ def set_dependabot(connection: sqlite3.Connection, path: Path | str, value: str)
             raise RepoRefusal(
                 f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         connection.execute("UPDATE repo SET dependabot = ?, updated_at = ? WHERE path = ?",
-                           (MANAGED_VALUES[value], now(), row["path"]))
+                           (MANAGED_VALUES[value], paths.repo_stamp(connection, now(), row["path"]), row["path"]))
     return row["path"], "yes" if row["dependabot"] else "no"
 
 
@@ -1105,7 +1105,7 @@ def _set_policy_word(connection: sqlite3.Connection, path: Path | str, key: str,
             policy[key] = value
         held = {**held, "policy": policy} if policy else {k: v for k, v in held.items() if k != "policy"}
         connection.execute("UPDATE repo SET declarations = ?, updated_at = ? WHERE path = ?",
-                           (_declarations_text(held) if held else None, now(), row["path"]))
+                           (_declarations_text(held) if held else None, paths.repo_stamp(connection, now(), row["path"]), row["path"]))
     return row["path"], before
 
 
@@ -1173,7 +1173,7 @@ def set_jira_project(connection: sqlite3.Connection, path: Path | str, value: st
             raise RepoRefusal(
                 f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         connection.execute("UPDATE repo SET jira_project = ?, updated_at = ? WHERE path = ?",
-                           (None if value == JIRA_OFF else value, now(), row["path"]))
+                           (None if value == JIRA_OFF else value, paths.repo_stamp(connection, now(), row["path"]), row["path"]))
     return row["path"], row["jira_project"] or JIRA_OFF
 
 
@@ -1329,8 +1329,8 @@ def set_declaration(connection: sqlite3.Connection, path: Path | str, kind: str,
             raise RepoRefusal(f"the declarations would take more than {DECLARATION_BYTES} bytes")
         # pack sd:7366: the columns follow the policy in the same statement, so the two agree until slice 2.
         connection.execute("UPDATE repo SET declarations = ?, runner_merge = ?, ci = ?, updated_at = ? WHERE path = ?",
-                           (text, policy_merge(text), "local" if policy_ci(text) == "local" else "github", now(),
-                            row["path"]))
+                           (text, policy_merge(text), "local" if policy_ci(text) == "local" else "github",
+                            paths.repo_stamp(connection, now(), row["path"]), row["path"]))
     return row["path"], before
 
 
@@ -1538,7 +1538,7 @@ def set_channels(
                     f"would lose the keys it does not name; clear it with `none`, then set it again") from error
         text = None if value is None else channels.dumps(channels.kept(value, row["channels"]))
         connection.execute("UPDATE repo SET channels = ?, updated_at = ? WHERE path = ?",
-                           (text, now(), row["path"]))
+                           (text, paths.repo_stamp(connection, now(), row["path"]), row["path"]))
     return row["path"], was
 
 
@@ -1669,5 +1669,5 @@ def set_lane_host(
         paths_of = [clone["path"] for clone in clones]
         connection.execute(
             f"UPDATE repo SET lane_host = ?, updated_at = ? WHERE path IN ({paths.placeholders(paths_of)})",
-            (None if value == LANE_HUB else value, now(), *paths_of))
+            (None if value == LANE_HUB else value, paths.repo_stamp(connection, now(), *paths_of), *paths_of))
     return row["path"], was
