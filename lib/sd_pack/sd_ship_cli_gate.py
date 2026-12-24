@@ -150,7 +150,7 @@ class GateSteps(ShipState):
         elif doubtful := [path for path in paths if path.startswith(DESIGN_RECORDS)
                           or steers_agents(path)] or sorted(
                               set(paths) - self.repository_skippable(paths)):
-            tier, reason = "code", f"{doubtful[0]} is not prose the review may skip"
+            tier, reason = "code", f"{doubtful[0]!r} is not prose the review may skip"
         elif (declared := declared_lens(self.root))[1] is None:
             # sd:14037: a declaration that read for the skip lists and not for the lens is unknown, never one
             # that names no lens: the branch is reviewed, and the review names the fault.
@@ -319,7 +319,7 @@ class GateSteps(ShipState):
         record, why = lead_review(self.connection, self.root, self.repository, self.branch, head,
                                   self.state["base"], sd_lib.lead_review_binding(self.root), hot=self.hot())
         if record is None:
-            print(f"sd-ship: lead review not reused: {why}; full review", file=sys.stderr)
+            print(f"sd-ship: lead review not reused: {why}; full review: {tiered['reason']}", file=sys.stderr)
             return {}
         if (record.get("carry_forward") or {}).get("hotfix"):
             print(f"sd-ship: {HOTFIX_REUSED}", file=sys.stderr)

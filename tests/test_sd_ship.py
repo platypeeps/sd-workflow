@@ -9310,6 +9310,15 @@ roles:
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
+    def test_prose_outside_the_skip_list_names_the_path_that_kept_its_review(self):
+        """sd:15625: `docs_skip` names docs/** and a top-level *.md alone, and a branch of other prose was reviewed
+        in full with no word of why. The path is quoted: a name may hold a newline."""
+        calls = self.tiered_branch({"README.md": "words\n", "00-over\nview/brief.md": "A claim.\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertNotIn("review_skipped", self.prepare())
+        self.assertTrue(calls.exists())
+        self.assertIn("full review: '00-over\\nview/brief.md' is not prose the review may skip", said.getvalue())
+
     def test_a_code_commit_after_a_skipped_review_reviews_the_whole_branch(self):
         calls = self.tiered_branch({"README.md": "words\n"})
         with contextlib.redirect_stderr(io.StringIO()):
