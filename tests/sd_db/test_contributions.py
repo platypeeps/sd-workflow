@@ -1743,6 +1743,21 @@ class LaneNoteTests(ContributionCase):
         self.assertEqual(self.held_by((T0, ["sd/local-gate"], {}), lanes=((T1, "awaiting_you"), (T2, "awaiting_them"))),
                          ("checks", 0, 120, T2))
 
+    def test_a_first_reading_leaves_the_backfilled_lanes_before_it_to_the_reviewers(self):
+        """Review of sd:15499: no lane note stood at the first reading, so its check took each backfilled lane."""
+        now, item = "2026-09-10T00:04:00+00:00", self.item()
+        self.history(item)
+        self.db.execute("UPDATE shadow SET state='open', merged_at=NULL")
+        self.observe(observed_at=T3, merge_gate={"review_required": False, "checks": ["sd/local-gate"]})
+        self.assertEqual([(n["at"], n["lane"]) for n in c.lane_notes(self.db, item)],
+                         [(T0, "awaiting_them"), (T1, "awaiting_you"), (T2, "awaiting_them")])
+        [found] = c.pr_waits(self.db, now=now)
+        self.assertEqual((found["on_reviewers"], found["on_you"], found["on_checks"], found["since"]), (60, 60, 120, T2))
+
+    def test_a_pull_linked_after_its_first_reading_keeps_the_lanes_before_it(self):
+        self.assertEqual(self.held_by((T2, ["sd/local-gate"], {}), lanes=((T1, "awaiting_you"), (T2, "awaiting_them"))),
+                         ("checks", 60, 60, T2))
+
     def test_a_review_asked_for_again_ends_the_check_wait_and_an_older_approval_counts_none_twice(self):
         approved = {"reviews": [{"id": "review:1", "actor_id": "2", "state": "APPROVED", "at": T0}]}
         gate = ["sd/local-gate"]

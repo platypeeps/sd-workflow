@@ -783,7 +783,7 @@ def observe_pull(connection, url, observation, *, expected_revision) -> dict:
         attention, baseline = _pull_attention(value, state, contexts)
         state["context_events"] = contexts
         _undismiss(state, value)
-        state["observation"] = contribution_attention.gate_kept(state["observation"], value, lane_notes(connection, item, url))  # sd:15449
+        state["observation"] = contribution_attention.gate_kept(state["observation"], value)  # sd:15449
         state["ci_baseline"] = baseline
         if value["mergeable"] != "unknown":
             state["mergeability_baseline"] = value["mergeable"]
@@ -1409,8 +1409,8 @@ def pr_waits(connection, *, now=None, errors: list[str] | None = None) -> list[d
         stale = current and _stale(observation or {}, end)
         cap = _reading_end(observation or {}, last["at"]) if stale else end
         checks = contribution_attention.gate_checks(observation or {}) if current and not stale and last["lane"] in ON_REVIEWERS else []
-        waits = contribution_attention.gate_waits(observation, last["at"])
-        since = max(last["at"], waits[-1][0] or last["at"], key=_moment) if checks else last["at"]
+        waits = contribution_attention.gate_waits(observation, notes)
+        since = max(last["at"], waits[-1][0], key=_moment) if checks else last["at"]
         spans = {"you": 0, "reviewers": 0, "checks": 0}
         for note, after in zip(notes, [*notes[1:], None], strict=True):
             who = "you" if note["lane"] in ON_YOU else "reviewers" if note["lane"] in ON_REVIEWERS else None
