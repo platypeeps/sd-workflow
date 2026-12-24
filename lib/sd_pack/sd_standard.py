@@ -49,6 +49,7 @@ import dataclasses
 import functools
 import hashlib
 import json
+import os
 import pathlib
 import sys
 from typing import Any, Callable
@@ -69,6 +70,8 @@ CONTEXT = sd_lib.LOCAL_GATE_CONTEXT
 #: The title of the one sd item that carries a repository's tracked fleet files.
 STAMP_TITLE = "Stamp the fleet files"
 WHO = "sd fleet standard"
+#: What the dry run waits for `sd-review --explain`, which takes about 4 s; Management waits 180 s for the whole preview.
+EXPLAIN_SECONDS = 60
 #: The squash commit fields the standard sets (sd:1669).
 SQUASH = {"squash_merge_commit_title": "PR_TITLE", "squash_merge_commit_message": "PR_BODY"}
 ISSUE_PAGE = 100
@@ -119,6 +122,8 @@ class Plan:
     used_before: bool
     identity: dict[str, str]
     steps: list[Step]
+    #: `Sources.reviewers`' answer, on a dry run alone; information, so the digest leaves it out.
+    reviewers: dict[str, Any] | None = None
 
     @property
     def plan_digest(self) -> str:
@@ -129,7 +134,8 @@ class Plan:
     def plan_json(self, *, applied: bool = False) -> dict[str, Any]:
         return {"path": self.path, "slug": self.slug, "branch": self.branch, "private": self.private,
                 "owned": self.owned, "managed": self.managed, "used_before": self.used_before,
-                "digest": self.plan_digest, "applied": applied, "steps": [step.step_json() for step in self.steps]}
+                "digest": self.plan_digest, "applied": applied, "reviewers": self.reviewers,
+                "steps": [step.step_json() for step in self.steps]}
 
 
 @dataclasses.dataclass
@@ -144,6 +150,8 @@ class Sources:
     stamp: Callable[[pathlib.Path, str | None, str], Any]
     #: The checkout's branch, and its default branch's name.
     branches: Callable[[pathlib.Path], tuple[str | None, str | None]]
+    #: Who would read the checkout's diff, for the dry run to show (`explained_reviewers`).
+    reviewers: Callable[[pathlib.Path], dict[str, Any]]
 
 
 def _said(status: int, body: Any) -> str:
@@ -589,7 +597,33 @@ def _branches(root: pathlib.Path) -> tuple[str | None, str | None]:
     return branch or None, named.removeprefix("origin/") if named else None
 
 
-def live_sources(root: pathlib.Path, connection: Any) -> Sources:
+def explained_reviewers(root: pathlib.Path, database: pathlib.Path) -> dict[str, Any]:
+    """The reviewer chain and its consent as `sd-review --explain` answers them for `root` (sd:15627).
+
+    Information only: a read that fails is `unknown`, with the reason, and never the plan's failure."""
+    argv = [sys.executable, str(sd_lib.pack_file("sd-review")), "--explain", "--json", "--database", str(database.absolute())]
+    try:
+        done = sd_lib.run_group(argv, cwd=root, env=dict(os.environ), timeout=EXPLAIN_SECONDS)
+        if done.returncode:
+            raise StandardRefusal(" ".join(done.stderr.split())[-400:] or f"sd-review exited {done.returncode}")
+        said = json.loads(done.stdout)
+        if said["registry_refusal"]:
+            raise StandardRefusal(said["registry_refusal"])
+        return {"chain": said["chain"], "consent": said["authorization"], "refusal": said["consent_refusal"]}
+    except Exception as error:  # noqa: BLE001 - see the docstring
+        return {"unknown": f"{type(error).__name__}: {error}"}
+
+
+def reviewers_line(found: dict[str, Any]) -> str:
+    if "unknown" in found:
+        return f"unknown ({found['unknown']})"
+    readers = ", ".join(f"{row['provider']} ({row['vendor']})" for row in found["chain"] if row["eligible"]) or "none"
+    passed = found["refusal"] or "; ".join(row["reason"] for row in found["chain"] if not row["eligible"])
+    return (readers + (f"; passed over: {passed}" if passed else "")
+            + f"; consent: {found['consent'].get('source')} ({found['consent'].get('path')})")
+
+
+def live_sources(root: pathlib.Path, connection: Any, database: pathlib.Path) -> Sources:
     installer = sd_fleet._installer()
     pin = sd_fleet.pack_pin(None)
     owners = sd_fleet.configured_owners()
@@ -599,7 +633,8 @@ def live_sources(root: pathlib.Path, connection: Any) -> Sources:
                                   local_block=lambda text: installer.local_block_text(text)[0],
                                   tracked=installer.path_is_tracked, ci=ci, owners=owners)
 
-    return Sources(sd_ci.gh_call(root), connection, owners, stamp_checkout, _branches)
+    return Sources(sd_ci.gh_call(root), connection, owners, stamp_checkout, _branches,
+                   lambda checkout: explained_reviewers(checkout, database))
 
 
 def print_plan(plan: Plan, stream: Any, *, applied: bool) -> None:
@@ -608,6 +643,8 @@ def print_plan(plan: Plan, stream: Any, *, applied: bool) -> None:
     for step in plan.steps:
         word = step.result or step.state
         stream.write(f"  {word:<8} {step.key:<3} {step.subject}: {step.detail}\n")
+    if plan.reviewers is not None:
+        stream.write(f"reviewers of its diff: {reviewers_line(plan.reviewers)}\n")
     stream.write(f"digest {plan.plan_digest}\n")
 
 
@@ -629,7 +666,7 @@ def standard(args: argparse.Namespace, *, sources: Sources | None = None, stream
     owned_connection = sources is None
     connection = connect(database) if sources is None else sources.connection
     try:
-        sources = sources or live_sources(root, connection)
+        sources = sources or live_sources(root, connection, database)
         plan = build_plan(root, sources)
         failed = 0
         if args.apply:
@@ -646,6 +683,8 @@ def standard(args: argparse.Namespace, *, sources: Sources | None = None, stream
                 failed = run_steps(plan)
                 if failed:
                     reread(plan, build_plan(root, sources))
+        else:
+            plan.reviewers = sources.reviewers(root)
         if args.json:
             stream.write(json.dumps(plan.plan_json(applied=bool(args.apply)), indent=2) + "\n")
         else:
