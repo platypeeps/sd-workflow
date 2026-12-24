@@ -14,7 +14,7 @@ import time
 from collections.abc import Collection
 from pathlib import Path
 
-from .build_asked import bundle_asked, run_cap_question
+from .build_asked import bundle_asked, run_cap_question, waits_on_operator
 from .build_base import (
     _SAME,
     ASKED,
@@ -56,7 +56,6 @@ from .build_base import (
 )
 from .build_claim import hold_key, hold_until
 from .build_lane import _skip
-from .build_queue import waits_on_operator
 from .database import transaction
 from .runner import restoration_pending
 from .ship import this_host

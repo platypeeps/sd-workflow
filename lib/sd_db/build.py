@@ -39,7 +39,10 @@ from .build_asked import cap_asked as cap_asked
 from .build_asked import cap_question as cap_question
 from .build_asked import carried_rulings as carried_rulings
 from .build_asked import delivered_since as delivered_since
+from .build_asked import design_rulings as design_rulings
+from .build_asked import note_brief as note_brief
 from .build_asked import own_asked as own_asked
+from .build_asked import waits_on_operator as waits_on_operator
 from .build_base import _REPO as _REPO
 from .build_base import ACTIVE as ACTIVE
 from .build_base import ASKED as ASKED
@@ -242,7 +245,6 @@ from .build_queue import _retry_takes as _retry_takes
 from .build_queue import _send_back as _send_back
 from .build_queue import _split_holds as _split_holds
 from .build_queue import blocked_members as blocked_members
-from .build_queue import design_rulings as design_rulings
 from .build_queue import drop_committed as drop_committed
 from .build_queue import drop_plan as drop_plan
 from .build_queue import drop_release as drop_release
@@ -252,7 +254,6 @@ from .build_queue import lane_said as lane_said
 from .build_queue import left as left
 from .build_queue import left_mark as left_mark
 from .build_queue import left_out as left_out
-from .build_queue import note_brief as note_brief
 from .build_queue import parked_finding as parked_finding
 from .build_queue import queue as queue
 from .build_queue import queue_row as queue_row
@@ -262,7 +263,6 @@ from .build_queue import retry_state as retry_state
 from .build_queue import split as split
 from .build_queue import split_held as split_held
 from .build_queue import split_left as split_left
-from .build_queue import waits_on_operator as waits_on_operator
 from .build_reap import DOUBTS as DOUBTS
 from .build_reap import GONE as GONE
 from .build_reap import HELD as HELD
