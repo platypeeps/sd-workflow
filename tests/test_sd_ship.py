@@ -54,6 +54,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 # The verbs, split from bin/sd-ship into lib/sd_pack (sd:11310); bin/sd-ship only sets the path and runs main.
 import sd_ship_cli as ship  # noqa: E402
+import sd_ship_remote  # noqa: E402
 import sd_workflow_files  # noqa: E402
 
 #: The *Development / Code, before merge* cap. Read from the module that
@@ -695,6 +696,10 @@ roles:
         door = patch.object(subprocess, "run", run)
         door.start()
         self.addCleanup(door.stop)
+        # A fault the double answers is one the in-place retries did not pass (sd:15344); `retrying` turns them on.
+        once = patch.object(sd_ship_remote, "GITHUB_RETRY_PAUSES", ())
+        once.start()
+        self.addCleanup(once.stop)
         # And each prepare's `sd-review` runs in this process, not as a child (pack sd:14249).
         real_review = self.real_review = ship.review_process
 
@@ -5175,6 +5180,25 @@ roles:
         self.assertEqual(self.merge()["phase"], "merged")
         self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 3)
 
+    def test_an_ownership_read_github_failed_is_retryable_and_notes_no_demotion(self):
+        """sd:15344: a 503 on the ownership read refused as `ownership_refused`, a policy block, so the lane's
+        in-place retry never ran, and the item carried a note that the repository was demoted to guest."""
+        import sd_ship_workflow
+        self.prepare()
+        route = self.double._route
+
+        def failing(method, path, body):
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                raise RemoteRefusal(503, "No server is currently available")
+            return route(method, path, body)
+        with patch.object(self.double, "_route", failing), self.assertRaises(ship.Refusal) as caught:
+            self.merge()
+        self.assertTrue(sd_ship_workflow.transient_github(
+            {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}), caught.exception)
+        self.assertEqual(self.connection.execute(
+            "SELECT count(*) FROM note WHERE item=? AND body LIKE 'Mode demoted%'", (self.item,)).fetchone()[0], 0)
+        self.assertEqual(self.merge()["phase"], "merged")
+
     def test_a_merge_put_github_refused_outright_is_not_transient(self):
         """A 4xx is GitHub's word that it merged nothing: the refusal stays as it was, and the lane fails at once."""
         import sd_ship_workflow
@@ -5202,6 +5226,25 @@ roles:
         self.assertNotEqual(prepared["phase"], "merge_dispatch", prepared)
         self.assertEqual(self.merge()["phase"], "merged")
         self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 2)
+
+    def test_a_4xx_worded_like_a_passing_fault_leaves_merge_dispatch_on_the_next_prepare(self):
+        """sd:15344 review: a 4xx whose text names a dropped connection, a timeout or a rate limit raised before
+        `merge_refused` was recorded, so the receipt stayed at `merge_dispatch` and no prepare got it out."""
+        import sd_ship_workflow
+        self.prepare()
+        for fault, transient in ((RemoteRefusal(422, "upstream said connection reset"), False),
+                                 (RemoteRefusal(422, "a required check timed out"), False),
+                                 (RemoteRefusal(403, "API rate limit exceeded"), True)):
+            with self.subTest(fault=str(fault)), contextlib.redirect_stderr(io.StringIO()):
+                self.double.fail_merge = fault
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.merge()
+                self.assertEqual(sd_ship_workflow.transient_github(
+                    {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}), transient)
+                self.assertEqual(self.operation().state.get("merge_refused"), _git(self.root, "rev-parse", "HEAD"))
+                self.double.fail_merge = None
+                self.assertNotEqual(self.prepare()["phase"], "merge_dispatch")
+        self.assertEqual(self.merge()["phase"], "merged")
 
     def test_a_stale_read_after_a_lost_merge_response_keeps_merge_dispatch(self):
         """sd:14616 lane review: the `PUT` lands, its answer is lost, and GitHub still reads the pull request
@@ -6442,6 +6485,95 @@ roles:
         self.assertEqual(len(self.remote.pull_requests), 1)
         self.assertEqual(len([call for call in self.remote.calls
                               if call.method == "POST" and call.path.endswith("/pulls")]), 2)
+
+    def failing_create(self, *, lands, lagging=False):
+        """The first create answers 503, after it made the pull request when `lands`; `lagging` hides that one from
+        the next list, and GitHub refuses a second open one (422). The retries run, without their pauses."""
+        original, hidden = self.double._route, []
+
+        def route(method, path, body):
+            if urlsplit(path).path.endswith("/pulls"):
+                if method == "POST" and self.remote.pull_requests:
+                    raise RemoteRefusal(422, "A pull request already exists")
+                if method == "POST" and not hidden:
+                    hidden.append(lagging)
+                    if lands:
+                        original(method, path, body)
+                    raise RemoteRefusal(503, "create failed")
+                if method == "GET" and hidden == [True]:
+                    hidden.append(False)
+                    return 200, []
+            return original(method, path, body)
+        for patcher in (patch.object(self.double, "_route", route),
+                        patch.object(sd_ship_remote, "GITHUB_RETRY_PAUSES", (0, 0))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def creates(self):
+        return len([call for call in self.remote.calls if call.method == "POST" and call.path.endswith("/pulls")])
+
+    def test_a_create_github_failed_is_sent_again_in_the_same_prepare(self):
+        """sd:15344: a 503 on the create failed the entry; the open pull requests are read, then it goes again."""
+        self.failing_create(lands=False)
+        self.assertEqual(self.prepare()["pull_request"]["number"], 1)
+        self.assertEqual(len(self.remote.pull_requests), 1)
+
+    def test_a_create_whose_answer_was_lost_binds_the_one_it_made(self):
+        for lagging in (False, True):
+            with self.subTest(lagging=lagging):
+                self.failing_create(lands=True, lagging=lagging)
+                self.assertEqual(self.prepare()["pull_request"]["number"], 1)
+                self.assertEqual(len(self.remote.pull_requests), 1)
+            self.doCleanups()
+            self.setUp()
+
+    def test_a_create_is_not_sent_again_over_a_list_that_proves_nothing(self):
+        """Review of sd:15344: after a create GitHub answered 503, a listed pull request with a null head crashed
+        prepare, and one that named no head repository read as "none open", so a second create went out."""
+        head = {"ref": "topic", "sha": "a" * 40, "repo": {"full_name": self.remote.slug}}
+        route = self.double._route
+        for name, row, said in (
+                ("null head", {"head": None}, "leaves out"), ("head no object", {"head": "odd"}, "leaves out"),
+                ("ref no string", {"head": {**head, "ref": 5}}, "leaves out"),
+                ("no sha", {"head": {"ref": "topic", "repo": head["repo"]}}, "leaves out"),
+                ("no head repository", {"head": {"ref": "topic", "sha": "a" * 40}}, "leaves out"),
+                ("null head repository", {"head": {**head, "repo": None}}, "leaves out"),
+                ("null base", {"base": None}, "leaves out"),
+                ("retargeted", {"base": {"ref": "release"}}, "#9 targets release, not main"),
+                ("another branch", {"head": {**head, "ref": "other"}}, "stop")):  # proves none is open: sent again
+            with self.subTest(name):
+                creates = []
+
+                def failing(method, path, body, row=row, creates=creates):
+                    if urlsplit(path).path.endswith("/pulls"):
+                        if method == "POST":
+                            creates.append(body["head"])
+                            raise RemoteRefusal(503, "create failed") if len(creates) == 1 else RemoteRefusal(403, "stop")
+                        if creates:
+                            return 200, [{"number": 9, "head": head, "base": {"ref": "main"}, **row}]
+                    return route(method, path, body)
+                with patch.object(self.double, "_route", failing), \
+                        patch.object(sd_ship_remote, "GITHUB_RETRY_PAUSES", (0,)), \
+                        self.assertRaisesRegex(ship.Refusal, said):
+                    self.prepare()
+                self.assertEqual(len(creates), 2 if said == "stop" else 1)
+
+    def test_an_incomplete_answer_refuses_prepare_and_never_crashes_it(self):
+        """Review of sd:15344: a null where GitHub sends an object crashed prepare: in the list it reads before the
+        review, in the create's own answer, and in the pull request it reads after."""
+        route = self.double._route
+        for name, method, suffix, answer, said in (
+                ("list", "GET", "/pulls", [{"number": 9, "head": None}], "leaves out"),
+                ("create", "POST", "/pulls", None, "did not return a pull-request number"),
+                ("pull", "GET", "/pulls/1", {"number": 1, "head": None}, "PR head changed after push")):
+            with self.subTest(name):
+                def odd(sent, path, body, method=method, suffix=suffix, answer=answer):
+                    if sent == method and urlsplit(path).path.endswith(suffix):
+                        return 200, answer
+                    return route(sent, path, body)
+                with patch.object(self.double, "_route", odd), patch.object(ship.time, "sleep"), \
+                        self.assertRaisesRegex(ship.Refusal, said):
+                    self.prepare()
 
     def test_a_create_whose_pr_was_closed_since_still_refuses(self):
         # The uncertain create did make one, and someone closed it: that is
@@ -13419,6 +13551,38 @@ roles:
             landed, _ = self.landed_by_lane(tip)
         self.assertEqual(landed["status"], "failed")
         self.assertIn("onto main", landed["reason"])
+        self.assertEqual([call for call in self.remote.calls if call.method == "PUT"], [])
+
+    def test_land_train_sends_no_second_create_unless_the_list_proves_there_is_none(self):
+        """Review of sd:15344: an unread list, or a train pull request retargeted since, read as "none open", so the
+        retry of a create GitHub had answered 503 sent a second one."""
+        tip = self.joined_tip()
+        self.remote.commit_on("release", "release\n\nAuthored-with: human", files={"release.txt": "r\n"})
+        route = self.double._route
+        for name, listed, sent in (
+                ("no list", lambda head: {"message": "odd"}, 1), ("no head", lambda head: [{"number": 9}], 1),
+                ("null", lambda head: None, 1),
+                ("retargeted", lambda head: [{"number": 9, "head": {"ref": head}, "base": {"ref": "release"}}], 1),
+                # Review of sd:15344, second pass: a shape GitHub does not send crashed the read, or read as "none".
+                ("head no object", lambda head: [{"number": 9, "head": "odd"}], 1),
+                ("ref no string", lambda head: [{"number": 9, "head": {"ref": 5}}], 1),
+                ("ref empty", lambda head: [{"number": 9, "head": {"ref": ""}, "base": {"ref": "release"}}], 1),
+                ("base no object", lambda head: [{"number": 9, "head": {"ref": head}, "base": "odd"}], 1),
+                ("none", lambda head: [], 2)):
+            with self.subTest(name):
+                creates = []
+
+                def failing(method, path, body, listed=listed, creates=creates):
+                    if method == "POST" and urlsplit(path).path.endswith("/pulls"):
+                        creates.append(body["head"])
+                        raise RemoteRefusal(503, "create failed") if len(creates) == 1 else RemoteRefusal(403, "stop")
+                    if method == "GET" and "sd-train/" in path and creates:
+                        return 200, listed(creates[0])
+                    return route(method, path, body)
+                with patch.object(self.double, "_route", failing), \
+                        patch.object(sd_ship_remote, "GITHUB_RETRY_PAUSES", (0, 0)):
+                    landed, _ = self.landed_by_lane(tip)
+                self.assertEqual((landed["status"], len(creates)), ("failed", sent), landed)
         self.assertEqual([call for call in self.remote.calls if call.method == "PUT"], [])
 
     def test_land_train_whose_members_changed_during_the_gate_dispatches_nothing(self):

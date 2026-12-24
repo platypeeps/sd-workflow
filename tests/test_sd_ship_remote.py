@@ -30,12 +30,16 @@ one `compare` call the method makes before it looks at check runs.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import sys
+import tempfile
+import time
 import unittest
 from types import MappingProxyType
 from typing import Any
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
@@ -917,8 +921,6 @@ class NamedCommandFailure(unittest.TestCase):
     """sd:13329: prepare failed with 'unexpected end of JSON input' and no word of which child printed it."""
 
     def failure(self, argv: list[str]) -> str:
-        import tempfile
-
         with tempfile.TemporaryDirectory() as folder:
             child = pathlib.Path(folder) / "child"
             child.write_text("#!/bin/sh\necho 'unexpected end of JSON input' >&2\nexit 1\n")
@@ -939,6 +941,110 @@ class NamedCommandFailure(unittest.TestCase):
                 message = self.failure(argv)
                 self.assertNotIn("s3cr3t", message)
                 self.assertIn("unexpected end of JSON input", message)
+
+
+class FaultRetry(unittest.TestCase):
+    """sd:15344: one 503 from GitHub failed a lane entry outright; a call that is safe to send again is."""
+
+    UNAVAILABLE = "gh: No server is currently available to service your request. (HTTP 503)"
+    REFUSED_STREAM = ('Post "https://api.example.test/x": http2: Transport: cannot retry err [stream error: stream ID 1; '
+                      "REFUSED_STREAM] after Request.Body was written; define Request.GetBody to avoid this error")
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        child = self.folder / "gh"
+        child.write_text('#!/bin/sh\ncd "${0%/*}"\necho "$*" >>calls\nn=$(($(wc -l <calls)))\n'
+                         'case "$*" in *--input*) cat >/dev/null;; esac\n'
+                         '[ -f "out.$n" ] && cat "out.$n"\n[ -f "err.$n" ] && { cat "err.$n" >&2; exit 1; }\n'
+                         'case "$*" in *--include*) printf \'HTTP/2.0 200 OK\\n\\n\';; esac\necho \'{"ok": true}\'\n')
+        child.chmod(0o755)
+        self.pauses: list[float] = []
+        real_sleep = time.sleep
+
+        def sleep(seconds: float) -> None:  # `subprocess` polls its child with sleeps under a second
+            self.pauses.append(seconds) if seconds >= 1 else real_sleep(seconds)
+        for patcher in (mock.patch.dict(os.environ, {"PATH": f"{self.folder}:{os.environ['PATH']}"}),
+                        mock.patch.object(time, "sleep", sleep)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.remote = sd_ship_remote.GitHub(self.folder, "fixture/repo")
+
+    def faults(self, text: str, times: int = 1, out: str = "") -> None:
+        """`gh` fails its first `times` calls with `text`, after printing `out`; the count starts again."""
+        for old in (*self.folder.glob("err.*"), *self.folder.glob("out.*"), *self.folder.glob("calls")):
+            old.unlink()
+        self.pauses.clear()
+        for number in range(1, times + 1):
+            (self.folder / f"err.{number}").write_text(text)
+            (self.folder / f"out.{number}").write_text(out)
+
+    def calls(self) -> int:
+        return len((self.folder / "calls").read_text().splitlines())
+
+    def test_a_call_safe_to_repeat_passes_a_fault_github_answers_once(self) -> None:
+        for path, method, body in (("repos/fixture/repo", "GET", None),
+                                   ("graphql", "POST", {"query": sd_ship_remote.REVIEW_THREADS}),
+                                   ("repos/fixture/repo/statuses/" + "a" * 40, "POST", {"state": "success"})):
+            for fault in (self.UNAVAILABLE, self.REFUSED_STREAM, "error connecting to api.example.test",
+                          'Get "https://api.example.test/x": EOF'):
+                with self.subTest(path=path, fault=fault):
+                    self.faults(fault)
+                    self.assertEqual(self.remote.api(path, method=method, body=body), {"ok": True})
+                    self.assertEqual((self.calls(), self.pauses), (2, [sd_ship_remote.GITHUB_RETRY_PAUSES[0]]))
+
+    def test_a_fault_on_every_try_refuses_after_the_bound(self) -> None:
+        self.faults(self.UNAVAILABLE, times=9)
+        with self.assertRaisesRegex(sd_ship_remote.Refusal, "HTTP 503") as caught:
+            self.remote.api("repos/fixture/repo")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "command_failed")
+        self.assertEqual((self.calls(), self.pauses), (4, list(sd_ship_remote.GITHUB_RETRY_PAUSES)))
+
+    def test_an_answer_that_is_no_fault_of_github_fails_at_once(self) -> None:
+        for text in ("gh: Forbidden (HTTP 403)", "gh: Not Found (HTTP 404)", "gh: API rate limit exceeded (HTTP 403)",
+                     "gh: upstream said connection reset (HTTP 422)", "unexpected end of JSON input"):
+            with self.subTest(text=text):
+                self.faults(text)
+                with self.assertRaises(sd_ship_remote.Refusal):
+                    self.remote.api("repos/fixture/repo")
+                self.assertEqual((self.calls(), self.pauses), (1, []))
+
+    def test_a_write_that_may_have_landed_is_sent_once(self) -> None:
+        """A merge, a review request or a mutation sent again could act twice; its caller reads what it left."""
+        for path, method, body in (("repos/fixture/repo/pulls/7/merge", "PUT", {"sha": "a" * 40}),
+                                   ("repos/fixture/repo/pulls", "POST", {"head": "statuses/"}),
+                                   ("graphql", "POST", {"query": "mutation { x }"})):
+            for call in (self.remote.api, self.remote.api_status):
+                with self.subTest(path=path, method=method, call=call.__name__):
+                    self.faults(self.UNAVAILABLE)
+                    with self.assertRaises(sd_ship_remote.Refusal):
+                        call(path, method=method, body=body)
+                    self.assertEqual(self.calls(), 1)
+
+    def test_a_create_is_sent_again_only_after_a_read_finds_none(self) -> None:
+        for held, answer, calls in ((None, {"ok": True}, 2), ({"number": 7}, {"number": 7}, 1)):
+            with self.subTest(held=held):
+                self.faults(self.UNAVAILABLE)
+                self.assertEqual(self.remote.api("repos/fixture/repo/pulls", method="POST", body={},
+                                                 landed=lambda held=held: held), answer)
+                self.assertEqual(self.calls(), calls)
+
+    def test_a_status_read_is_sent_again_on_a_5xx_and_not_on_a_4xx(self) -> None:
+        def said(status: int, body: str) -> str:
+            return f"HTTP/2.0 {status} Said\nContent-Type: text/plain\n\n{body}"
+        for status, body, wanted, calls in ((503, '{"message": "down"}', (200, {"ok": True}), 2),
+                                            (503, "<html>down</html>", (200, {"ok": True}), 2),
+                                            (404, '{"message": "Not Found"}', (404, {"message": "Not Found"}), 1)):
+            with self.subTest(status=status, body=body):
+                self.faults(f"gh: said (HTTP {status})", out=said(status, body))
+                self.assertEqual(self.remote.api_status("repos/fixture/repo/branches/main/protection"), wanted)
+                self.assertEqual(self.calls(), calls)
+        self.faults("gh: said (HTTP 503)", times=9, out=said(503, "<html>down</html>"))
+        self.assertEqual(self.remote.api_status("repos/fixture/repo/branches/main/protection"), (503, None))
+        self.assertEqual(self.calls(), 4)
+        self.faults(self.REFUSED_STREAM)
+        self.assertEqual(self.remote.api_status("repos/fixture/repo/branches/main/protection"), (200, {"ok": True}))
 
 
 if __name__ == "__main__":
