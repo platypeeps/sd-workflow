@@ -266,10 +266,11 @@ def other_lanes_idle(lanes: pathlib.Path, own: pathlib.Path | None = None) -> It
         yield None
 
 
-def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.Path) -> str:
-    """Bring the main checkout to its merged base, never waiting on another lane."""
-    sd_lib.import_sd_db()
-    from sd_db.untrusted import without_secrets  # noqa: PLC0415 - after the helper, before the merge moves the code
+def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.Path, log: pathlib.Path) -> str:
+    """Bring the main checkout to its merged base, never waiting on another lane.
+
+    What git and the checkout's post-merge hook say on stderr goes to `log`, a file of this host, and the answer
+    names it (sd:15670). The answer is stored in the hub database, and a hook can print a secret of any shape."""
     branch = lane_git(main, "branch", "--show-current")
     try:
         default = lane_base(main)
@@ -293,17 +294,20 @@ def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.
     with other_lanes_idle(lane_root(environ), own_lock) if guarded else contextlib.nullcontext() as busy:
         if busy:
             return f"fast-forward skipped: the {busy} lane is running from this checkout; the next landing retries"
-        try:  # not `lane_git`, which drops what the checkout's post-merge hook says on stderr (sd:15670)
-            done = subprocess.run(["git", "merge", "-q", "--ff-only", f"origin/{branch}"], cwd=main, check=False,
-                                  capture_output=True, text=True, errors="replace", timeout=sd_lib.GIT_TIMEOUT_SECONDS,
-                                  env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
-            moved, said = done.returncode == 0, done.stderr
-        except (OSError, subprocess.SubprocessError) as error:
-            moved, said = False, str(error)
-    said = without_secrets(said, os.environ)  # the entry is stored in the hub database
-    said = " ".join("".join(char if char.isprintable() else " " for char in said).split())[-300:]
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.unlink(missing_ok=True)
+        with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as said:
+            try:
+                moved = subprocess.run(["git", "merge", "-q", "--ff-only", f"origin/{branch}"], cwd=main, check=False,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=said,
+                                       timeout=sd_lib.GIT_TIMEOUT_SECONDS,
+                                       env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"},
+                                       ).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                moved = False
+    words = f"; git's messages: {log}" if log.stat().st_size else ""
     return (f"fast-forwarded {main} to {lane_git(main, 'rev-parse', '--short', 'HEAD')}" if moved
-            else f"fast-forward skipped: git merge --ff-only origin/{branch} failed") + (f"; git said: {said}" if said else "")
+            else f"fast-forward skipped: git merge --ff-only origin/{branch} failed") + words
 
 
 def land(entry: dict[str, Any], outcome: dict[str, Any], environ: dict[str, str], note: Note,
@@ -387,7 +391,8 @@ def land_note(fields: dict[str, Any], body: str, entry: dict[str, Any], environ:
         fields["note"] = note(entry["item"], body, main)
     except Exception as error:  # the merge stands; the record says the note did not land
         fields["note"] = f"failed: {type(error).__name__}: {error}"[:400]
-    fields["fast_forward"] = fast_forward(main, environ, own_lock)
+    fields["fast_forward"] = fast_forward(
+        main, environ, own_lock, own_lock.parent.parent / "logs" / f"fast-forward-{entry['item']}.log")
     return fields
 
 

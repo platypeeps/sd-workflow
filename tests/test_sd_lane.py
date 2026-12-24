@@ -6051,66 +6051,29 @@ class Landing(Lane):
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), landed)
         self.assertIn("fast-forwarded", self.entries()[0]["fast_forward"])
 
+    def said_in(self, line: str) -> str:
+        """What the file a `fast_forward` line names holds, readable by its owner alone."""
+        log = pathlib.Path(line.partition("; git's messages: ")[2])
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        return log.read_text(encoding="utf-8", errors="replace")
+
     def test_the_fast_forward_keeps_what_the_post_merge_hook_said(self) -> None:
-        """sd:15670: the hook declined to render and said why; the lane dropped it, so nobody saw stale pages."""
+        """sd:15670: the hook declined to render and said why; the lane dropped it, so nobody saw stale pages. The
+        entry is stored in the hub database, so it names the file and never holds the words, which may be a secret."""
         tree, head = self.topic()
         landed = self.advance_origin_main()
         hook = self.repo / ".git/hooks/post-merge"
         hook.parent.mkdir(exist_ok=True)
-        hook.write_text("#!/bin/sh\nprintf 'not rendered:\\n\\033 conf \\377 changed\\n' >&2\nexit 1\n", encoding="utf-8")
+        hook.write_text("#!/bin/sh\nprintf 'not rendered: \\377 curl -u operator:s3cr3tvalue\\n' >&2\nexit 1\n",
+                        encoding="utf-8")
         hook.chmod(0o755)
         self.merge_lands(tree, 1, head)
         self.drain()
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), landed)
-        self.assertEqual(self.entries()[0]["fast_forward"],
-                         f"fast-forwarded {self.repo} to {git(self.repo, 'rev-parse', '--short', 'HEAD')}; "
-                         "git said: not rendered: conf \ufffd changed")
-
-    def test_the_fast_forward_stores_no_secret_the_post_merge_hook_printed(self) -> None:
-        """Review of sd:15670: the lane stored the hook's stderr in the hub database with its secrets in it."""
-        import sd_lane_land
-        tree, head = self.topic()
-        self.advance_origin_main()
-        token, value = "ghp_" + "a1" * 18, "s3cr3tvalue"
-        spelled = {  # what the hook prints, and what the entry keeps of it
-            f"\033[31m{token}\033[0m": "***",
-            f"curl -H 'Authorization: Basic {value}'": "curl -H 'Authorization ***",
-            f"password = \"{value} {value}\" set": "password ***",
-            f"run --api-key {value} now": "run --api-key ***",
-            f"https://operator:{value}@example.test/x": "https://***@example.test/x",
-            "said held-by-the-runner aloud": "said *** aloud",
-            f"-----BEGIN PRIVATE KEY-----\n{value}\n-----END PRIVATE KEY----- done": "*** done",
-            f"{'x' * 200} token={value}{'y' * 290}": "token ***",  # the 300 kept characters start inside the value
-            # Review of sd:15670, round 2: a value does not end at its first space.
-            f"Cookie: a=1; session={value}": "Cookie ***",
-            f"http.extraHeader=Authorization: Basic {value}": "http.extraHeader ***",
-            f"the token {value} was refused": "the token ***",
-            f"Authorization:\n\tBasic {value}\nrender by hand": "Authorization ***",
-            # Round 3: nor does it need an indent to sit on the next line. Nothing after a name is stored.
-            f"password=\n{value}": "password ***",
-            "Authorization:\nBasic dXNlcjpwYXNz": "Authorization ***",
-            f"Enter password for operator:\n\n{value}\nmore": "Enter password ***",
-        }
-        hook = self.repo / ".git/hooks/post-merge"
-        hook.parent.mkdir(exist_ok=True)
-        hook.write_text('#!/bin/sh\ncat "$0.said" >&2\n', encoding="utf-8")
-        hook.chmod(0o755)
-        said = hook.with_name("post-merge.said")
-        before = git(self.repo, "rev-parse", "HEAD")
-        with mock.patch.dict(os.environ, {"EXAMPLE_API_TOKEN": "held-by-the-runner"}):
-            for printed, kept in spelled.items():
-                with self.subTest(printed=printed[:40]):
-                    git(self.repo, "reset", "-q", "--hard", before)
-                    said.write_text(f"not rendered: {printed}\n", encoding="utf-8")
-                    line = sd_lane_land.fast_forward(self.repo, self.environ, self.root / "none.lock")
-                    self.assertTrue(line.startswith("fast-forwarded") and line.endswith(kept), line)
-                    for secret in (token, value, "held-by-the-runner", "yyy", "dXNlcjpwYXNz"):
-                        self.assertNotIn(secret, line)
-            git(self.repo, "reset", "-q", "--hard", before)
-            said.write_text(f"token={value}\n", encoding="utf-8")
-            self.merge_lands(tree, 1, head)
-            self.drain()
-        self.assertRegex(self.entries()[0]["fast_forward"], r"; git said: token \*\*\*$")
+        entry = self.entries()[0]
+        self.assertNotIn("s3cr3tvalue", json.dumps(entry))
+        self.assertTrue(entry["fast_forward"].startswith(f"fast-forwarded {self.repo} to "), entry["fast_forward"])
+        self.assertIn("not rendered: \ufffd curl -u operator:s3cr3tvalue", self.said_in(entry["fast_forward"]))
 
     def test_a_refused_fast_forward_says_why(self) -> None:
         tree, head = self.topic()
@@ -6118,8 +6081,9 @@ class Landing(Lane):
         git(self.repo, "commit", "-q", "--allow-empty", "-m", "local")
         self.merge_lands(tree, 1, head)
         self.drain()
-        self.assertRegex(self.entries()[0]["fast_forward"],
-                         "^fast-forward skipped: git merge --ff-only origin/main failed; git said: .*fast-forward")
+        line = self.entries()[0]["fast_forward"]
+        self.assertTrue(line.startswith("fast-forward skipped: git merge --ff-only origin/main failed; "), line)
+        self.assertIn("fast-forward", self.said_in(line))
 
     def test_a_checkout_off_the_default_branch_is_not_moved(self) -> None:
         tree, head = self.topic()
