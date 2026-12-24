@@ -3287,6 +3287,24 @@ class Supervise(Case):
         self.assertIn("after each merge of main", " ".join(prompt.split()), "main can tighten a rule (sd:15149)")
         self.assertNotIn("test_other", prompt)
 
+    def test_a_precheck_that_runs_the_rule_tests_replaces_their_own_line(self):
+        """sd:15612: `make precheck` here runs each always-run module, so naming them again ran them twice. A
+        Makefile whose precheck runs no such runner keeps the line."""
+        self.press()
+        supervisor = self.supervisor()
+        (supervisor.work / "tests").mkdir(parents=True, exist_ok=True)
+        (supervisor.work / "tests" / "test_caps.py").write_text("# select-tests: always-run\n")
+        makefile = supervisor.work / "Makefile"
+        for body, named in (("check:\n\tpython3 .github/scripts/run-precheck.py\nprecheck: lint\n\tmypy .\n", True),
+                            ("precheck: lint audit\n\tpython3 .github/scripts/run-precheck.py\n", False)):
+            with self.subTest(body=body):
+                makefile.write_text(body)
+                rules = " ".join(supervisor.rules().split())
+                self.assertEqual("python3 -m unittest" in rules, named)
+                self.assertIn("after each merge of main", rules, "main can tighten a rule (sd:15149)")
+        makefile.write_bytes(b"\xff\nprecheck:\n\trun-precheck.py\n")
+        self.assertIn("python3 -m unittest tests.test_caps", supervisor.rules(), "an unreadable Makefile drops nothing")
+
     def test_an_item_with_a_jira_key_opens_its_pull_request_body_with_it(self):
         """sd:14911: a new pull request's body opens with one line naming the item's Jira key; the branch stays
         `build/sd-N`. The brief says so, and a body that leaves the key out is a fix round before any review."""
