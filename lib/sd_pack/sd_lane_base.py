@@ -74,6 +74,10 @@ RETRYABLE_RETRIES = 1
 NOT_PUT_BACK = frozenset({"gate_failed"})
 #: The refusal of a gate whose slot wait ran out at the bound the runner gave it: no gate ran (pack sd:7412).
 SLOT_WAIT = sd_ship_workflow.GATE_SLOT_WAIT
+#: The least a prepare's gate waits for a slot, however little of the run's budget is left (sd:15701): waits of
+#: 10 to 215 s ran out and cost a second prepare. No more than the five minutes `run_budget_seconds` keeps for
+#: the run's own reads, so an entry claimed at the budget's end still ends by the job's TERM.
+SLOT_WAIT_FLOOR = 5 * 60
 #: The ends short of a merge: `retry` queues such an entry again, with its texts (sd:3254), and a cancelled
 #: one at the head the caller read (sd:3389).
 BLOCKED = ("failed", "skipped", "prepared")

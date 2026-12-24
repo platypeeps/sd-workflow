@@ -253,7 +253,8 @@ tickets in the gate queue, took every slot each time load fell: the pack lane
 sat idle 25.6 h in one week with work pending. The gate queue's admission
 (`sd_gate_slots`, sd:2262, in ticket order, sd:5409) is now the one load
 bound. Prepare's gate waits for its slot at most the run's budget left
-(`slot_wait_seconds`, `sd-ship prepare --slot-timeout`), so the wait ends
+(`slot_wait_seconds`, `sd-ship prepare --slot-timeout`), and never less than
+five minutes (`SLOT_WAIT_FLOOR`, sd:15701), so the wait ends
 before the job's TERM, which would spend a reclaim. A wait that ran out ran
 no gate: `sd-ship` refuses `gate_slot_wait`, and the runner puts the entry
 back, counts `slot_waits` on it, spends no reclaim and no retry, and stops.

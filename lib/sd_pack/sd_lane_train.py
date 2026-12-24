@@ -34,6 +34,7 @@ from sd_lane_base import (
     RUNNER_MERGE_MANUAL,
     RUNNER_MERGE_UNKNOWN,
     SLOT_WAIT,
+    SLOT_WAIT_FLOOR,
     TRAIN,
     TRAIN_SENT,
     Gate,
@@ -173,8 +174,8 @@ def prepare_step(entry: dict[str, Any], worktree: pathlib.Path, log: pathlib.Pat
 
     An incomplete review gets the one `--retry-review` an operator would
     give it, and no second (sd:3037); `renewed` renews the claim's lease
-    first (`renew`, sd:3481). Each prepare's gate waits for a slot at most
-    the run's budget left, read as it starts (`slot_wait_seconds`, pack sd:7412).
+    first (`renew`, sd:3481). Each prepare's gate waits for a slot at most the
+    run's budget left, with a floor, read as it starts (`slot_wait_seconds`, pack sd:7412).
     """
     prepare_log = log.with_name(f"{log.name}.log")
     with tempfile.TemporaryDirectory(prefix="sd-lane-texts-") as private:  # 0700, removed with the step
@@ -1678,12 +1679,11 @@ def freeze_stop(queue: Queue, items: Collection[int] = ()) -> str | None:
 
 
 def slot_wait_seconds(deadline: float, now: float) -> int:
-    """Prepare's `--slot-timeout`: the whole seconds from `now` to the run's `deadline`, 1 to `GATE_SLOT_SECONDS`.
+    """Prepare's `--slot-timeout`: the whole seconds from `now` to the run's `deadline`, `SLOT_WAIT_FLOOR` to `GATE_SLOT_SECONDS`.
 
-    An entry claimed by `deadline` still has `entry_seconds()` to end before
-    the job's TERM (`run_budget_seconds()`), so a slot wait inside the budget
-    left keeps it there (pack sd:7412). `sd-check` takes no 0; an unknown or
-    spent budget (NaN, past, infinite clock) waits 1 s.
+    An entry claimed by `deadline` still has `entry_seconds()` to end before the job's TERM
+    (`run_budget_seconds()`), so a slot wait inside the budget left, or the floor, keeps it there
+    (pack sd:7412, sd:15701). An unknown or spent budget (NaN, past, infinite clock) waits the floor.
     """
     left = deadline - now
-    return int(min(float(sd_lib.GATE_SLOT_SECONDS), left)) if left >= 1 else 1
+    return int(min(float(sd_lib.GATE_SLOT_SECONDS), left)) if left >= SLOT_WAIT_FLOOR else SLOT_WAIT_FLOOR
