@@ -13,7 +13,7 @@ from collections.abc import Collection
 from typing import Any
 
 from . import paths, reads, writes
-from .build_asked import bundle_asked
+from .build_asked import bundle_asked, waits_on_operator
 from .build_base import (
     _REPO,
     _SAME,
@@ -104,7 +104,6 @@ from .build_queue import (
     retry,
     split_held,
     split_left,
-    waits_on_operator,
 )
 from .database import transaction
 from .errors import SdDbError
