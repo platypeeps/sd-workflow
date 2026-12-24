@@ -29,6 +29,20 @@ def available(root: pathlib.Path) -> list[str]:
     return sorted(path.parent.name for path in (root / CONTRIB_DIR).glob("*/SKILL.md"))
 
 
+def skill_review(args: argparse.Namespace) -> int:
+    """`sd skill review`: file the review, or with `--eval` score the skill against the bare model (sd:15100)."""
+    if args.eval is None:
+        if args.max_runs:
+            raise SkillRefusal("--max-runs goes with --eval FILE")
+        return run(args)
+    import sd_skill_eval  # noqa: PLC0415 - only this flag may run a model
+
+    try:
+        return sd_skill_eval.run_eval(args, checkout())
+    except (sd_skill_eval.EvalError, OSError) as error:
+        raise SkillRefusal(str(error)) from error
+
+
 def run(args: argparse.Namespace) -> int:
     sd_db = sd_handoff_rows.library()
     try:
@@ -116,6 +130,11 @@ skill_demote = run
 def register_extra(verbs: Any) -> None:
     review = verbs.add_parser("review", help="file one independent review of a skill")
     review.add_argument("name")
+    review.add_argument("--eval", metavar="FILE",
+                        help="file nothing: score the skill against the bare model on FILE's prompts, from the "
+                             "answers recorded beside it")
+    review.add_argument("--max-runs", type=int, default=0, metavar="N",
+                        help="with --eval: ask the model for at most N missing answers (default 0); each is paid use")
     applying = verbs.add_parser("apply", help="queue one isolated change from accepted proposal notes")
     applying.add_argument("item", type=item_id, help=ITEM_HELP)
     applying.add_argument("notes", nargs="+", type=int)
@@ -158,3 +177,4 @@ def register_extra(verbs: Any) -> None:
         parser.add_argument("--if-revision")
         parser.add_argument("--json", action="store_true")
         parser.set_defaults(handler=run)
+    review.set_defaults(handler=skill_review)

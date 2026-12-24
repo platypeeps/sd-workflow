@@ -110,6 +110,13 @@ sequence somebody actually runs, and that is what these three say.
 adds its recorded uses; the weekly KISS audit lists the unused ones. A
 skill in `contrib/` is one command away, and use is what moves it.
 
+`sd skill review <name> --eval FILE` asks whether a skill's text beats the
+bare model. FILE names a model and at least five distinct prompts, each with
+patterns the answer must hold and must not. A script checks both answers; a tie
+counts against the skill, and five prompts pass only when the skill wins all
+five. It scores the answers recorded beside FILE and runs no model, unless
+`--max-runs N` allows N paid runs for the missing ones.
+
 `sd skill intake <GitHub URL>` judges an outside skill against the installed
 set: its risk, its overlap with installed skills and its value, then a verdict
 of install, fold or decline. It installs nothing until `--approve` names the

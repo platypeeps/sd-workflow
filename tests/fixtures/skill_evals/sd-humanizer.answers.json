@@ -1,0 +1,92 @@
+{
+ "01ed96f9c0a2ab78bbe4ec0988defdeeb56eb0c5db374afc7d7577d8514b4a80": {
+  "answer": "The Harbor Museum has been looking after the town's seafaring history since 1974. There are more than 1,200 objects in the collection, including hand-carved figureheads and 19th-century charts. It's also a place where the community gets together, and where the stories that shaped this region are kept.",
+  "tokens": {
+   "cache_creation_input_tokens": 12541,
+   "cache_read_input_tokens": 658,
+   "input_tokens": 2,
+   "output_tokens": 90
+  }
+ },
+ "0504ee133a57645d042f992d594edc2382140f3e9aab2cb169104ecf7e2c45cd": {
+  "answer": "Lake Orrin is a lake in the Verrin Hills. It has a surface area of 12 square kilometres and a maximum depth of 41 metres. Algae blooms were first recorded there in 2009.",
+  "tokens": {
+   "cache_creation_input_tokens": 839,
+   "cache_read_input_tokens": 12378,
+   "input_tokens": 2,
+   "output_tokens": 69
+  }
+ },
+ "1874550c303ad7845dd63b06c1510d85f80706150a2c5b710f7a70323dd8331b": {
+  "answer": "Version 4.2\n\n- CSV imports are 30% faster.\n- Fixed a crash when exporting an empty table.",
+  "tokens": {
+   "cache_creation_input_tokens": 797,
+   "cache_read_input_tokens": 1919,
+   "input_tokens": 2,
+   "output_tokens": 40
+  }
+ },
+ "40403756e1d65f1880e68326799e6a7c59117a9cb752668628d7ec364aed6785": {
+  "answer": "The Harbor Museum opened in 1974 to look after the stories of this town and the sea. Today the collection holds more than 1,200 objects, including hand-carved figureheads and 19th-century charts. It's also a place where local people come together.",
+  "tokens": {
+   "cache_creation_input_tokens": 2097,
+   "cache_read_input_tokens": 649,
+   "input_tokens": 2,
+   "output_tokens": 78
+  }
+ },
+ "905d6228a610c1eaa489938e712d80378443fbe684f9c39fdd51c1746ad984dd": {
+  "answer": "I sold my car in March, and now I commute by bike, 9 kilometres each way. I'm healthier, I spend less, and I feel more connected to the city. I've also learned a few things about myself along the way. Speed isn't really the point for me. I ride because it makes me feel free.",
+  "tokens": {
+   "cache_creation_input_tokens": 815,
+   "cache_read_input_tokens": 1919,
+   "input_tokens": 2,
+   "output_tokens": 91
+  }
+ },
+ "bd2152cba453ebd630367ad0a5f643ee0f1c128897184cae876077d5f49c1aa2": {
+  "answer": "Subject: Q3 budget review\n\nHi,\n\nTravel came in $4,300 over plan in Q3. Software spend held at $18,000.\n\nCan you send me the revised forecast by Thursday? Shout if you have any questions.\n\nThanks,\n[name]",
+  "tokens": {
+   "cache_creation_input_tokens": 828,
+   "cache_read_input_tokens": 1919,
+   "input_tokens": 2,
+   "output_tokens": 86
+  }
+ },
+ "bea9500375313c75243e26c474acc0db15efc1cc8394547ffe05b3f06b91a8dc": {
+  "answer": "Lake Orrin is a lake in the Verrin Hills. It has a surface area of 12 square kilometres and a maximum depth of 41 metres. Algae blooms were first recorded in the lake in 2009.",
+  "tokens": {
+   "cache_creation_input_tokens": 841,
+   "cache_read_input_tokens": 1919,
+   "input_tokens": 2,
+   "output_tokens": 72
+  }
+ },
+ "c941a97c541f3ae0553b0fa6bd9759fa57e1d636d761170c38524cc26e49aeb5": {
+  "answer": "Version 4.2 makes CSV imports 30% faster and fixes a crash when exporting empty tables.",
+  "tokens": {
+   "cache_creation_input_tokens": 797,
+   "cache_read_input_tokens": 12378,
+   "input_tokens": 2,
+   "output_tokens": 37
+  }
+ },
+ "cfc022a5d76edfa47404676afa0030e9e4d7cf770f196a1af024577fdf9fb99f": {
+  "answer": "I sold my car in March, and now I ride my bike to work, 9 kilometres each way. I'm healthier and I spend less. I also feel closer to the city than I did when I drove. The bike isn't about speed for me. What I like is how free I feel on it.",
+  "tokens": {
+   "cache_creation_input_tokens": 817,
+   "cache_read_input_tokens": 12378,
+   "input_tokens": 2,
+   "output_tokens": 84
+  }
+ },
+ "d8c8a15983ff50a2dd9f984df354b773937d795d1084de1de3d736c83edaa46f": {
+  "answer": "Subject: Budget review\n\nHi,\n\nI'm working through the Q3 budget review. Travel came in $4,300 over plan, and software spend held at $18,000. Could you send me the revised forecast by Thursday?\n\nLet me know if you have any questions.\n\nThanks",
+  "tokens": {
+   "cache_creation_input_tokens": 828,
+   "cache_read_input_tokens": 12378,
+   "input_tokens": 2,
+   "output_tokens": 89
+  }
+ }
+}
