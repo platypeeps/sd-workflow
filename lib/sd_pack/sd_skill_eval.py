@@ -25,6 +25,7 @@ import tempfile
 from collections.abc import Callable
 from typing import Any
 
+import sd_fleet
 import sd_lib
 
 MIN_PROMPTS = 5
@@ -160,9 +161,8 @@ def eval_skill(path: pathlib.Path, skill: str, root: pathlib.Path, max_runs: int
                         f"--max-runs {len(missing)} asks for them")
     for prompt, arm, name in missing:
         answers[name] = runner(found["model"], prompt, arm)
-        fresh = kept.with_suffix(".tmp")  # kept after each run: one that stops halfway pays for none twice
-        fresh.write_text(json.dumps(answers, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-        fresh.replace(kept)
+        # Kept after each run: one that stops halfway pays for none twice.
+        sd_fleet.replace_whole(kept, json.dumps(answers, indent=1, sort_keys=True) + "\n")
     used = [answers[name] for _, _, name in asked]
     pairs = [(used[at]["answer"], used[at + 1]["answer"]) for at in range(0, len(used), 2)]
     return {"skill": skill, "model": found["model"], "runs": len(missing), **score_pairs(found["prompts"], pairs),

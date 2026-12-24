@@ -112,6 +112,14 @@ class SkillEval(unittest.TestCase):
             sd_skill_eval.eval_skill(self.path, "sd-example", self.root, 10, stops)
         self.assertEqual(self.evaluate(max_runs=7)["runs"], 7)
 
+    def test_recording_an_answer_keeps_a_file_it_did_not_make(self) -> None:
+        theirs = self.path.with_suffix(".answers.tmp")
+        theirs.write_text("not the eval's\n", encoding="utf-8")
+        before = sorted(self.path.parent.iterdir())
+        self.evaluate()
+        self.assertEqual(theirs.read_text(encoding="utf-8"), "not the eval's\n")
+        self.assertEqual(sorted(self.path.parent.iterdir()), sorted([*before, self.path.with_suffix(".answers.json")]))
+
     def test_a_record_of_another_shape_is_neither_read_nor_replaced(self) -> None:
         kept = self.path.with_suffix(".answers.json")
         for text in ("[]", '{"k": 3}', '{"k": {"answer": 1, "tokens": {}}}', '{"k": {"answer": "a", "tokens": {"n": "1"}}}', "{"):
