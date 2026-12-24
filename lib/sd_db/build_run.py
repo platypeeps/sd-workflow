@@ -265,7 +265,7 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         self.down_since: float | None = None
         self.deadline = 0.0
         self.resumed = False
-        self.dirt: list[str] | None = None  # the status lines before the last builder child (`left_over`)
+        self.was_clean = False  # whether the worktree held no change before the last builder child (`left_over`)
         state = resume_state(self.ident)
         os.environ.pop(RESUME_ENV, None)
         self.env.pop(RESUME_ENV, None)
@@ -606,9 +606,9 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         env = {**builder_environment(self.env), **self.threads()}
         offset = self.start_offset(role)
         before = self.read_head()
-        # What was dirty before this child: the tidy round names only what it left (review of sd:15443). A
+        # The tidy round names only what this child left (review of sd:15443), so it needs a clean start. A
         # replayed child already ran, so its start is unknown, and no tidy round runs.
-        self.dirt = None if self.will_replay("claude", role) else self.status_lines()
+        self.was_clean = not self.will_replay("claude", role) and self.clean()
         self.child(argv, cwd=self.work, name="claude", out=self.log, session=session is None, offset=offset, role=role,
                    env=env)
         with open(self.log, "rb") as handle:
@@ -735,18 +735,22 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             return f"the worktree was not read: {unread}"
         return "" if ahead.strip().isdigit() and int(ahead) > 0 else f"the builder left no commit on {self.row['branch']}"
 
-    def status_lines(self) -> list[str] | None:
-        """The worktree's `git status --porcelain` lines, None when they do not read."""
+    def clean(self) -> bool:
+        """Whether the worktree holds no change, untracked or ignored file (`kept_files`); False when unread."""
         try:
-            return _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).splitlines()
+            return not kept_files(self.tools.git, str(self.work), env=self.env)
         except Unread:
-            return None
+            return False
 
     def left_over(self) -> list[str]:
-        """The status lines the last builder child left that were not there before it (review of sd:15443): none
-        when either read is unknown, so a file dirty before the builder is never the tidy round's to delete."""
-        now = self.status_lines()
-        return [] if now is None or self.dirt is None else [line for line in now if line not in self.dirt]
+        """The status lines the last builder child left; none when the worktree was not clean before it, or
+        either read failed. No line tells an older edit from the builder's: staging, a rename or a forced add
+        gives an old file a new one, and the tidy round may delete what it names (sd:15464)."""
+        try:
+            return _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"],
+                         env=self.env).splitlines() if self.was_clean else []
+        except Unread:
+            return []
 
     def tidy_closed(self) -> str:
         """Why the tidy round's commits may not ship: they close an item no commit before them closed (review of

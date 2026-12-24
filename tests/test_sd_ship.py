@@ -535,7 +535,7 @@ def fixture_template() -> pathlib.Path:
 
     `ShipCase.setUp` built these with about twenty git children a test, which
     at 227 tests was minutes of the gate (sd:1605). Built lazily on the first
-    setUp rather than in setUpModule or setUpClass, which run-tests.sh refuses
+    setUp rather than in setUpModule or setUpClass, which run-tests.py refuses
     in a module it splits by test id; each shard process builds its own.
     Every test gets a copy, so nothing one test does reaches another.
     """
@@ -7017,7 +7017,7 @@ roles:
         redundant: no `site` module runs, but the interpreter still reads the
         variable, so a developer or a harness with one pointing at another
         `sd_db` hands the child a library the case did not put there. That is
-        not hypothetical -- `.github/scripts/run-tests.sh` exports one, and
+        not hypothetical -- `.github/scripts/run-tests.py` exports one, and
         the tests below turned green for the wrong reason under any value of
         it that holds the package. The copied pack's `bin` is what the child
         needs and all it needs, which is the same override the analogous

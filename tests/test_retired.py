@@ -132,6 +132,9 @@ DENIED = (
          "Before a head goes to the lane, run `sd gate check`",
          "`sd-review` runs it first")),
      GATE_PAGES, "run `sd gate check --base main`"),
+    ("the bash test runner and its bash 3.2 lint (sd:13610)",
+     r"run-tests\.sh|check-installer-coverage\.sh|check-bash32-syntax|SD_AI_COMMAND_PACK_BASH32",
+     ALL, "@bash .github/scripts/check-bash32-syntax.sh"),
     # The skill trial (sd:13637): its table leaves in migration 066.
     ("the skill trial (sd:13637)",
      r"expire_trials|active_trials|start_trial|end_trial|skill_use_since"
@@ -143,6 +146,8 @@ DENIED = (
 GONE = (
     *(f"{folder}/{name}" for name in RETIRED_SKILLS for folder in ("skills", "contrib")),
     "bin/sd_sweep.py", "tests/test_sd_sweep.py",
+    # The bash test runner, its installer gate and the bash 3.2 lint that held them (sd:13610).
+    *(f".github/scripts/{name}.sh" for name in ("run-tests", "check-installer-coverage", "check-bash32-syntax")),
     "bin/sd-review-ack", "tests/test_sd_review_ack.py",
     # The old name of `sd db`, a shim until every caller moved (sd:11278, sd:13764).
     "bin/sd-db",
@@ -181,6 +186,9 @@ ALLOWED = frozenset({
     # git's own flag, not the retired handoff one: fork discovery reads a remote's push URLs (sd:12074).
     ("lib/sd_pack/sd_ship_cli_renewal.py",
      'return git(self.root, "remote", "get-url", "--push", "--all", name).split()'),
+    # A repealed rule keeps the sentence it was ruled in, so a citation of its id still resolves.
+    ("lib/sd_pack/sd_rules.py",
+     'subject="the bash 3.2 gate, `check-bash32-syntax.sh`, runs in CI",'),
     # Migration 062's reverse brings the table back empty (sd:13637).
     ("tests/sd_db/test_schema.py",
      'self.assertIsNone(raw.execute("SELECT * FROM trial").fetchone())'),
