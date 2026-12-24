@@ -64,7 +64,7 @@ def eval_prompt(number: int, row: Any, named: re.Pattern[str], skill: str) -> di
             raise EvalError(f"prompt {number}'s `{kind}` is not a list of patterns")
         try:
             checks[kind] = [re.compile(each, re.IGNORECASE | re.MULTILINE) for each in patterns]
-        except re.error as error:
+        except (re.error, OverflowError) as error:
             raise EvalError(f"prompt {number}'s `{kind}` holds a pattern that does not compile: {error}") from None
     if not any(checks.values()):
         raise EvalError(f"prompt {number} has no check, so it can only tie")
@@ -95,6 +95,10 @@ def whole_skill(root: pathlib.Path, skill: str) -> str:
         raise EvalError(f"the pack has no skill {skill!r}")
     main = folder / "SKILL.md"
     files = [main, *(path for path in sorted(folder.rglob("*.md")) if path != main)]
+    home = root.resolve() / folder.relative_to(root)
+    for path in files:
+        if not path.resolve().is_relative_to(home):
+            raise EvalError(f"{path} is a link out of the skill; its text would go to the model")
     return "\n\n".join(f"# {path.relative_to(folder)}\n\n{path.read_text(encoding='utf-8')}" for path in files)
 
 

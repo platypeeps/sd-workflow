@@ -157,6 +157,19 @@ class SkillEval(unittest.TestCase):
                 self.assertEqual(kept.read_text(encoding="utf-8"), text)
         self.assertEqual(self.asked, [])
 
+    def test_a_skill_file_outside_the_skill_is_never_sent(self) -> None:
+        """Review of build/sd-4818: a link in the skill put a private file into the model's prompt."""
+        private = self.root / "private.md"
+        private.write_text("a secret\n", encoding="utf-8")
+        (self.root / "skills" / "sd-example" / "notes.md").symlink_to(private)
+        with self.assertRaisesRegex(EvalError, "notes.md is a link out of the skill"):
+            self.evaluate()
+        self.assertEqual(self.asked, [])
+
+    def test_a_pattern_too_large_to_compile_is_refused(self) -> None:
+        self.write([{"prompt": f"question {n}", "must": ["a{99999999999}"]} for n in range(5)])
+        self.assertRaisesRegex(EvalError, "does not compile", self.evaluate)
+
     def test_an_unknown_skill_is_refused(self) -> None:
         for name in ("sd-none", "../skills/sd-example", ""):
             with self.subTest(name=name), self.assertRaisesRegex(EvalError, "has no skill"):
