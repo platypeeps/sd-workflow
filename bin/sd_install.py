@@ -2563,8 +2563,11 @@ def cmd_uninstall(ctx: Context, out) -> int:
     """Remove exactly what the receipt says we wrote, and nothing else.
 
     That is the renders, the hook stanzas and the command links; the link
-    directory and any link the receipt never named stay.
+    directory and any link the receipt never named stay. The jobs `--jobs on`
+    loaded run this install, so they go first.
     """
+    if not ctx.sandboxed and sibling("sd_unattended").installed(ctx.home) and cmd_jobs(ctx, "off", out) != 0:
+        return 1
     previous = owned_entries(read_receipt(ctx.receipt))
     if not previous:
         print(f"nothing to remove (no receipt at {ctx.receipt})", file=out)
@@ -2596,6 +2599,19 @@ def cmd_uninstall(ctx: Context, out) -> int:
     return 0
 
 
+def cmd_jobs(ctx: Context, state: str, out) -> int:
+    """Turn the dispatcher's and the lane's launchd jobs on or off, run from the checkout `--user` installed."""
+    if state not in ("on", "off") or ctx.sandboxed:
+        print("error: --jobs needs on or off, and takes no --home: it loads into your own login session", file=out)
+        return 2
+    jobs = sibling("sd_unattended")
+    if state == "off":
+        return jobs.turn_off(ctx.home, ctx.environ, out, dry_run=ctx.dry_run)
+    recorded = read_receipt(ctx.receipt).get("checkout")
+    checkout = Path(recorded) if isinstance(recorded, str) and recorded else ctx.checkout
+    return jobs.turn_on(checkout, ctx.home, state_home(ctx.home, ctx.environ), ctx.environ, out, dry_run=ctx.dry_run)
+
+
 def cmd_repo(ctx: Context, repo: Path, out, reviewers: str | None = None) -> int:
     lib = sibling("sd_lib")
     try:  # a folder in a checkout means the checkout, whose file review reads; a mistyped one stays an error
@@ -2613,8 +2629,8 @@ def cmd_repo(ctx: Context, repo: Path, out, reviewers: str | None = None) -> int
 
 USAGE = """\
 usage: python3 bin/sd_install.py (--user | --status | --verify | --pull | --serve
-                   | --uninstall | --repo [PATH]) [--dry-run] [--home DIR]
-                   [--bin-dir DIR]
+                   | --uninstall | --jobs on|off | --repo [PATH])
+                   [--dry-run] [--home DIR] [--bin-dir DIR]
 
   --user           render every sd-* surface into this machine's platform homes
                    and link the bin/ commands into the link directory
@@ -2626,6 +2642,8 @@ usage: python3 bin/sd_install.py (--user | --status | --verify | --pull | --serv
                    missing, detach it at this checkout's HEAD and run its
                    `make setup`; `make setup` runs this last
   --uninstall      remove exactly what the receipt records having written
+  --jobs on|off    macOS: load, or unload and remove, the two launchd jobs that run
+                   builds and merges unattended; refuses while another job runs them
   --repo [PATH]    set PATH (default: .) up: its CLAUDE.local.md block, the workflow
                    database and its row there, the privacy patterns and, if you say
                    yes, branch protection; then list what review and ship still lack
@@ -2641,7 +2659,11 @@ usage: python3 bin/sd_install.py (--user | --status | --verify | --pull | --serv
                    ~/.local/bin); the installer never edits PATH
 """
 
-MODES = ("user", "status", "verify", "pull", "serve", "uninstall", "repo")
+MODES = ("user", "status", "verify", "pull", "serve", "uninstall", "jobs", "repo")
+#: Each option that takes a value, and what it needs. The value is taken by position: an empty
+#: `--reviewers` is a real answer, nobody.
+NEEDS = {"--home": "a directory", "--bin-dir": "a directory", "--jobs": "on or off",
+         "--reviewers": "the entry names to allow"}
 
 
 def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> int:
@@ -2650,11 +2672,9 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
 
     mode = None
     repo_arg = None
-    reviewers = None
+    values: dict[str, str] = {}
     dry_run = False
     as_json = False
-    home_arg = None
-    bin_dir_arg = None
     index = 0
     while index < len(argv):
         token = argv[index]
@@ -2671,31 +2691,18 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
             dry_run = True
         elif token == "--json":
             as_json = True
-        elif token == "--home":
-            index += 1
-            if index >= len(argv):
-                print("error: --home needs a directory", file=out)
-                return 2
-            home_arg = argv[index]
-        elif token == "--bin-dir":
-            index += 1
-            if index >= len(argv):
-                print("error: --bin-dir needs a directory", file=out)
-                return 2
-            bin_dir_arg = argv[index]
-        elif token == "--reviewers":
-            # Taken positionally: an empty string is a real answer, nobody.
-            index += 1
-            if index >= len(argv):
-                print("error: --reviewers needs the entry names to allow", file=out)
-                return 2
-            reviewers = argv[index]
         elif token in ("-h", "--help"):
             print(USAGE, file=out, end="")
             return 0
-        else:
+        elif token not in NEEDS:
             print(f"error: unknown argument {token}\n\n{USAGE}", file=out, end="")
             return 2
+        if token in NEEDS:
+            index += 1
+            if index >= len(argv):
+                print(f"error: {token} needs {NEEDS[token]}", file=out)
+                return 2
+            values[token] = argv[index]
         index += 1
 
     if mode is None:
@@ -2705,17 +2712,14 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
         print("error: --json requires --verify", file=out)
         return 2
 
+    home_arg, bin_dir_arg = values.get("--home"), values.get("--bin-dir")
     home = Path(home_arg).expanduser().resolve() if home_arg else Path(
         os.path.expanduser("~")
     )
     if home_arg:
         # `HOME` is exported for the git subprocesses, which read it themselves
-        # and cannot be told a home any other way. The XDG roots used to be
-        # rewritten here as well; they no longer are, because doing it at the
-        # entrypoint only protected callers that came through the entrypoint --
-        # and the tests, which build a Context directly, did not. `xdg_root`
-        # now enforces containment wherever the roots are resolved, so this is
-        # one rule in one place instead of the same rule in two.
+        # and cannot be told a home any other way. The XDG roots are not
+        # rewritten here: `xdg_root` contains them wherever they are resolved.
         environ["HOME"] = str(home)
 
     checkout = Path(__file__).resolve().parent.parent
@@ -2747,19 +2751,14 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
             )
             return 2
 
-    if mode == "user":
-        return cmd_user(ctx, out)
-    if mode == "status":
-        return cmd_status(ctx, out)
     if mode == "verify":
         return cmd_verify(ctx, out, as_json=as_json)
-    if mode == "pull":
-        return cmd_pull(ctx, out)
-    if mode == "serve":
-        return cmd_serve(ctx, out)
-    if mode == "uninstall":
-        return cmd_uninstall(ctx, out)
-    return cmd_repo(ctx, Path(repo_arg or ".").resolve(), out, reviewers)
+    if mode == "jobs":
+        return cmd_jobs(ctx, values["--jobs"], out)
+    if mode == "repo":
+        return cmd_repo(ctx, Path(repo_arg or ".").resolve(), out, values.get("--reviewers"))
+    return {"user": cmd_user, "status": cmd_status, "pull": cmd_pull, "serve": cmd_serve,
+            "uninstall": cmd_uninstall}[mode](ctx, out)
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised via install.py

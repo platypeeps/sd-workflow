@@ -1392,7 +1392,7 @@ FILE_CEILING = 1_500
 #: ceiling waits for the full run.
 OVERSIZED: dict[str, int] = {
     "bin/sd-review": 3_568,
-    "bin/sd_install.py": 2_768,
+    "bin/sd_install.py": 2_767,
     "dashboard/sd_dashboard/health_screen.py": 1_592,
     "lib/sd_db/backup.py": 2_529,
     "lib/sd_db/build_base.py": 1_633,

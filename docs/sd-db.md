@@ -11,6 +11,7 @@ A single machine is its own hub.
 It needs no `serve`, no Tailscale and no `~/.config/sd/hub.json`.
 Leave `sd.hub_name` and `repo.lane_host` unset: the fence then reads `off`, and every lane runs here.
 `sd.overload_fallback` matters only with a satellite.
+`python3 bin/sd_install.py --jobs on` starts the two launchd jobs that run builds and merges unattended; `--jobs off` removes them.
 
 Everything about a second machine is in the reference, from
 [One hub, many satellites](sd-db-reference.md#one-hub-many-satellites-serve-and-hubjson) to [Refusals](sd-db-reference.md#refusals).
