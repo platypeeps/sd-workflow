@@ -285,6 +285,8 @@ RULINGS_APPLIED = "build-rulings-applied:"
 #: The rulings `RULING` asks for, and the longest reason kept.
 RULINGS = ("fix", "reject", "file", "ask")
 REASON_MAX = 500
+#: What opens the lapse in a ruling's note, after its reason (`rule`): `older_cap_answers` reads it there.
+NOT_APPLIED = "; not applied: "
 #: The longest evidence the ruling brief quotes per blocker.
 EVIDENCE_MAX = 1500
 
@@ -356,9 +358,9 @@ no word of it but its headings and what a ruling changes.
 """
 
 #: sd:15443: the one round a passing builder gets when it left its worktree dirty, on its own session, before the
-#: run blocks the whole bundle for a hand Retry. It names only what the builder's child left, never a file dirty
-#: before it, and may close no item no earlier commit closed (`tidy_closed`). None runs while a member has no
-#: citation (`all_cited`, sd:15465).
+#: run blocks the whole bundle for a hand Retry. It runs only when the worktree was clean before the builder's
+#: child (`left_over`), so it names only what that child left, and only when each member has a citation
+#: (`all_cited`, sd:15465). It may close no item no earlier commit closed (`tidy_closed`).
 TIDY = """Your worktree {worktree} is not clean. Your run left these `git status --porcelain` lines:
 {status}
 For each: commit it only when it is finished work of an item one of your earlier commits already closes,

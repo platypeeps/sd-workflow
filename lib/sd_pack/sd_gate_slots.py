@@ -12,9 +12,9 @@ and no waiter ever judges a holder dead or deletes anything. The pid written
 into a lock file is a hint for a reader, never evidence (#1195 review).
 
 One implementation, two callers. `sd-check` takes a slot around the checks it
-runs; `.github/scripts/run-tests.sh` opens the lock files itself and runs the
+runs; `.github/scripts/run-tests.py` opens the lock files itself and runs the
 `wait` command below on those descriptors, so the lock outlives this process
-and stays with the shell. A holder sets `SD_GATE_SLOTS=0` for everything it
+and stays with the runner. A holder sets `SD_GATE_SLOTS=0` for everything it
 starts, so a gate inside a gate never waits on the slot its parent holds.
 
 A queue stands in front of the slots (sd:2262). On 2026-10-01 about 14 gates
@@ -170,7 +170,7 @@ NUMBER = re.compile(r"[0-9]+(\.[0-9]+)?")
 
 
 # -- the flock pool (sd:13645) -----------------------------------------------------------------------------
-# One definition, here, so this file stays stdlib only (`run-tests.sh` fixtures copy it alone); `sd_slot_pool`
+# One definition, here, so this file stays stdlib only (`run-tests.py` fixtures copy it alone); `sd_slot_pool`
 # re-exports these for `sd_review_slots` and adds the mirror.
 
 
@@ -530,7 +530,7 @@ def counted_load(load: float, busy: float | None, cores: int | None = None) -> f
         return load
     return min(load, busy * count)
 
-#: `sd.gate_workers` (sd:9925): the test workers one local gate runs, set by hand over `run-tests.sh`'s slot
+#: `sd.gate_workers` (sd:9925): the test workers one local gate runs, set by hand over `run-tests.py`'s slot
 #: rule, five eighths of the cores over the cap (sd:11819). Cores over a cap of 8 gave 2 and doubled the pack gate, 28 to 51
 #: minutes; a fixed 8 let eight gates start 64 workers on 16 cores (build review round 7).
 WORKERS_PATTERN = re.compile(r"[1-9][0-9]?")
@@ -552,7 +552,7 @@ MACHINE_SETTINGS: tuple[tuple[str, Callable[[str, str], object]], ...] = (
 def machine_settings(environ: Mapping[str, str], *, stream: TextIO | None = None) -> dict[str, str | None]:
     """`sd.gate_slots`, `sd.gate_load_max` and `sd.gate_settle_seconds` from the machine config, as text.
 
-    For the stdlib-only entry points (`wait` and `count`, which `run-tests.sh`
+    For the stdlib-only entry points (`wait` and `count`, which `run-tests.py`
     runs, and `run`/`status` here), so they read what `sd-check` and `sd gate`
     read. The path is `sd_lib.machine_config_path`'s. A file that cannot be
     read or holds a bad value gives no settings, so the defaults, with a
@@ -1486,12 +1486,12 @@ def slot_command(argv: list[str] | None = None) -> int:
         taken = wait_for_slot(args.fds, where, poll=poll_seconds(os.environ), stream=sys.stderr,
                               key=os.environ.get(PLACE_VARIABLE) or os.path.realpath(os.getcwd()),
                               stop=lambda: os.getppid() != shell or gate_gone(), rule=rule,
-                              label=f"run-tests.sh pid {args.pid}", deadline=time.monotonic() + HAND_RUN_WAIT_SECONDS)
+                              label=f"run-tests.py pid {args.pid}", deadline=time.monotonic() + HAND_RUN_WAIT_SECONDS)
     except LauncherExited:
         return LAUNCHER_EXITED
     if taken is None:
         return TIMED_OUT
-    write_info(where / f"slot.{taken + 1}.lock", args.pid, "run-tests.sh", os.getcwd())
+    write_info(where / f"slot.{taken + 1}.lock", args.pid, "run-tests.py", os.getcwd())
     print(taken)
     return 0
 

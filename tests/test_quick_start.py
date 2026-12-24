@@ -41,10 +41,28 @@ def quick_start() -> str:
     return text.split(head, 1)[1].split("\n## ", 1)[0]
 
 
-def commands(section: str) -> str:
-    """The section's first `bash` block, which the quick start says to run in one shell."""
-    found = re.search(r"```bash\n(.*?)```", section, re.S)
-    return found.group(1) if found else ""
+def commands(section: str) -> list[str]:
+    """The section's `bash` blocks, in page order: the review, then the tasks and checks."""
+    return re.findall(r"```bash\n(.*?)```", section, re.S)
+
+
+#: Codex as `sd-review` runs it: a version, the skill probe's render, and one finding about the change on stdin.
+CODEX = '''#!{python}
+import json, pathlib, sys
+argv = sys.argv[1:]
+if argv[:1] == ["exec"]:
+    sys.stdin.read()
+    subject = pathlib.Path(argv[argv.index("-C") + 1], "sum.py").read_text()  # Codex reads the checkout itself
+    said = "the total is wrong" if "total = 1" in subject else "the change did not arrive"
+    pathlib.Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps({{"findings": [
+        {{"path": "sum.py", "line": 1, "severity": "high", "summary": said, "family": "correctness",
+          "evidence": "python3 -i sum.py leaves total at 1, sum.py:1", "instances": ["sum.py:1"], "base": "lacks"}}],
+        "verdicts": []}}))
+elif argv[:2] == ["debug", "prompt-input"]:
+    print(json.dumps([{{"type": "message", "role": "developer", "content": [{{"type": "input_text", "text": "none"}}]}}]))
+else:
+    print("codex-cli 0.0.0")
+'''
 
 
 class QuickStartTests(unittest.TestCase):
@@ -76,8 +94,11 @@ class QuickStartTests(unittest.TestCase):
                 self.assertIn(needed, section)
 
     def test_the_commands_run_in_a_fresh_home(self) -> None:
-        script = commands(quick_start())
-        clones = CLONE.findall(script)
+        """sd:15153: the review of the reader's own change comes first, before any command is installed."""
+        blocks = commands(quick_start())
+        self.assertEqual(len(blocks), 2)
+        self.assertNotIn("--user", blocks[0])
+        clones = CLONE.findall("\n".join(blocks))
         self.assertEqual(len(clones), 1, "the quick start clones the pack exactly once")
         with tempfile.TemporaryDirectory() as scratch:
             home = Path(scratch) / "home"
@@ -93,12 +114,27 @@ class QuickStartTests(unittest.TestCase):
             interpreter.mkdir()
             (interpreter / "python3").symlink_to(sys.executable)
             env["PATH"] = os.pathsep.join([str(interpreter), "/usr/bin", "/bin"])
-            script = CLONE.sub(lambda m: f'ln -s "{ROOT}" {m.group(1)}', script)
-            done = subprocess.run(["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True,
-                                  stdin=subprocess.DEVNULL, env=env, timeout=300, check=False)
+            (interpreter / "codex").write_text(CODEX.format(python=sys.executable), encoding="utf-8")
+            (interpreter / "codex").chmod(0o755)
+            (home / ".codex").mkdir()
+            (home / ".codex/auth.json").write_text('{"auth_mode": "chatgpt"}', encoding="utf-8")
+            (project / "sum.py").write_text("total = 1\n", encoding="utf-8")
+
+            def run(script: str) -> subprocess.CompletedProcess[str]:
+                script = CLONE.sub(lambda m: f'ln -s "{ROOT}" {m.group(1)}', script)
+                return subprocess.run(["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True,
+                                      stdin=subprocess.DEVNULL, env=env, timeout=300, check=False)
+
+            reviewed = run(blocks[0])
+            self.assertEqual(reviewed.returncode, 1, reviewed.stdout + reviewed.stderr)  # a finding that blocks
+            self.assertIn("the total is wrong", reviewed.stdout)
+            self.assertIn("1 path(s)", reviewed.stdout, "the review holds the reader's change and no file of the pack")
+            self.assertIn("still missing", reviewed.stdout, "`--repo` lists what ship lacks (sd:15151)")
+            self.assertNotIn("a reviewer", reviewed.stdout.split("still missing", 1)[1].split("sd-review", 1)[0])
+            self.assertFalse((home / ".local/bin").exists(), "the review needs no installed command")
+            done = run(blocks[1])
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn("sd-check: pass", done.stdout)
-            self.assertIn("still missing", done.stdout, "`--repo` lists what review and ship lack (sd:15151)")
             self.assertTrue((home / ".config/system/privacy-patterns").is_file())
             store = sqlite3.connect(home / ".local" / "share" / "sd" / "sd.db")
             self.addCleanup(store.close)
@@ -196,14 +232,14 @@ class ShipCommandTests(unittest.TestCase):
                                     "a first prepare refuses without --deliver or --associate-only")
 
     def test_the_prerequisites_name_what_shipping_needs(self) -> None:
-        """The block runs in a repository with no remote; shipping does not (sd:11286 review).
+        """The blocks run in a repository with no remote; shipping does not (sd:11286 review).
 
         `sd-ship` reads `remote.origin.url` and refuses one that is not github.com (`slug`); merge then asks
         whether you administer it (`owned`) and refuses an unprotected default branch (`gate`). The
         prerequisites, read before the ship step, must say so, and say the block runs without them.
         """
         section = quick_start()
-        prerequisites = " ".join(section.split("```bash", 1)[0].split())
+        prerequisites = " ".join(section.split("`sd-ship prepare", 1)[0].split())
         for needed in ("`origin` on github.com", "administer", "branch protection", "through `sd-check`"):
             with self.subTest(prerequisite=needed):
                 self.assertIn(needed, prerequisites)

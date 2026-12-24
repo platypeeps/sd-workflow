@@ -138,6 +138,7 @@ TRIGGER_ASK = "trigger says where that input comes from: " + "; ".join(f"{name}:
 SYNTHETIC_NOTE = "[advisory: no caller or recorded data carries the failing input]"
 ON_BASE_NOTE = "[advisory: the merge base already has this defect; file it for the repo]"
 DESIGN_DOC_NOTE = "[advisory: a work item's design.md only; file it for the repo]"
+CITATION_NOTE = "[advisory: invalid citation: no such file or line at the reviewed head]"
 OUT_OF_MODEL_NOTE = "[advisory: outside the threat model: rare timing or an odd setup, no data loss, no secret leak]"
 
 
@@ -434,14 +435,6 @@ def _numstat(root: pathlib.Path, args: list[str]) -> tuple[list[str], int]:
         raise UsageError(str(error)) from None
 
 
-def _count_lines(path: pathlib.Path) -> int:
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-            return sum(1 for _ in handle)
-    except OSError:
-        return 0
-
-
 def _for_this_branch(root: pathlib.Path, items: list) -> list:
     """The one active item this checkout is on, when the branch says which.
 
@@ -481,7 +474,7 @@ def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, bas
         paths, lines = _numstat(root, ["HEAD"])
         extra = sd_review_material.untracked(root)
         for path in extra:
-            lines += _count_lines(root / path)
+            lines += sd_review_material.count_lines(root / path)
         return Subject(
             scope, "HEAD", "worktree", tuple(sorted(set(paths) | set(extra))), lines,
             "uncommitted working-tree change against HEAD, including untracked files", _main_base(root),
@@ -519,7 +512,7 @@ def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, bas
             candidate = pathlib.Path(active.path) / name
             if candidate.is_file():
                 planning_paths.append(str(candidate.relative_to(root)))
-                lines += _count_lines(candidate)
+                lines += sd_review_material.count_lines(candidate)
     if not planning_paths:
         raise UsageError("the active work item has no prd.md, design.md or implement.md to review")
     return Subject(
@@ -1107,7 +1100,7 @@ def lines_now(record: Rebuttal, unchanged: Callable[[str, Any], bool],
     if record.lead and not unchanged(record.head, None):  # its cited hold judged that tree, as a ruling does (sd:10926)
         record = record._replace(lead="")
     lapsed = record._replace(listed=False)
-    places = [(record.path, record.line), *(instance_place(entry) or (entry, None) for entry in record.instances)]
+    places = [(record.path, record.line), *(sd_review_material.instance_place(entry) or (entry, None) for entry in record.instances)]
     if record.ruled is not None:
         return record if all(unchanged(record.head, path) for path in (None, *(path for path, _ in places))) else lapsed
     now = [line if line is None else follow(record.head, path, line) for path, line in places]
@@ -1967,14 +1960,16 @@ def run_provider(
 def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
             rebutted: Sequence[Rebuttal] = (), *, repro: bool = False,
             prior: Sequence[Mapping[str, Any]] = (),
-            on_base: Callable[[Mapping[str, Any]], bool] | None = None) -> list[dict[str, Any]]:
+            on_base: Callable[[Mapping[str, Any]], bool] | None = None,
+            unheld: Callable[[Mapping[str, Any]], bool] | None = None) -> list[dict[str, Any]]:
     """Label each finding `blocking` or `advisory` against the policy floor.
 
     A finding at the floor posts as advisory, its summary saying why, when it cites no `evidence` and repeats
     one rebutted on this branch (pack sd:9270), or, with `repro`, outside the lane's own `LANE_PATHS` (pack
     sd:9867, note #70162), a `synthetic` trigger (sd:10288), or, with `repro`, a defect the main merge base already
     has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892), or, with `repro`, when it names only
-    a work item's design.md (`design_doc_only`, sd:11514). Only that evidence exists is read.
+    a work item's design.md (`design_doc_only`, sd:11514). Only that evidence exists is read. Any finding whose
+    every cited place is `unheld` (`cites_nothing`, sd:15485) posts as advisory, noted as an invalid citation.
     A prior blocker is not a finding here: `carried` decides it by verdict (pack sd:10087).
     """
 
@@ -2003,6 +1998,7 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
         record, blocking = dict(finding), _floor(finding)
         evidence = record.get("evidence")
         note = (RULED_NOTE if isinstance(evidence, str) and evidence.strip() else REPEAT_NOTE) if _repeat(finding) \
+            else CITATION_NOTE if unheld and record["path"].strip() not in LANE_PATHS and unheld(record) \
             else _downgrade(record) if blocking else None
         if note:
             blocking = False
@@ -2056,7 +2052,7 @@ def is_rebutted(rebutted: Sequence[Rebuttal], row: Mapping[str, Any], cited: str
         kept = old.get("evidence") if isinstance(old.get("evidence"), str) and old["evidence"].strip() else None
         return kept == ruled if kept is not None else summary_key(old.get("summary")) == summary_key(row.get("summary"))
     def _places(one: Mapping[str, Any]) -> list[tuple[str, Any]]:  # its own place, then each `path:line` instance
-        named = filter(None, map(instance_place, one["instances"] if isinstance(one.get("instances"), list) else ()))
+        named = filter(None, map(sd_review_material.instance_place, one["instances"] if isinstance(one.get("instances"), list) else ()))
         return [(_place(path), line) for path, line in [(one.get("path"), one.get("line")), *named]]
     def _beside(old: Mapping[str, Any]) -> bool:
         return any(path == there and (type(mine) is not int or type(theirs) is not int or abs(mine - theirs) <= SHIFT_LINES)
@@ -2110,7 +2106,7 @@ def followed(root: pathlib.Path, previous: Mapping[str, Any], head: str) -> list
                 gone.add(path)
             return path if path not in moved or moved[path] is None else moved[path]
         def _at(entry: Any) -> Any:
-            place = instance_place(entry) if isinstance(entry, str) else None
+            place = sd_review_material.instance_place(entry) if isinstance(entry, str) else None
             return entry if place is None else _to(place[0]) if place[1] is None else f"{_to(place[0])}:{place[1]}"
         row = dict(row, path=_to(row["path"]), **({"instances": [_at(entry) for entry in row["instances"]]} if isinstance(row.get("instances"), list) else {}))
         rows.append(dict(row, deleted_since_review=sorted(gone)) if gone else row)
@@ -2167,18 +2163,10 @@ def shared(notes: Sequence[str], cap: int) -> list[str]:
     return [text for text in cut.values() if text]
 
 
-def instance_place(entry: Any) -> tuple[str, int | None] | None:
-    """A `path:line` instance as the file `sd_lib.instance_files` reads from it and its line; None for no place.
-    A line past 9 digits is no line: int() refuses 4301 (build/sd-1623 review)."""
-    [path] = sd_lib.instance_files([entry])[:1] or [""]
-    digits = entry.strip()[len(path) + 1:] if path else ""
-    return (path, int(digits) if 0 < len(digits) < 10 else None) if path else None
-
-
 def respelled(spelled: Callable[[Any], Any], row: Mapping[str, Any]) -> dict[str, Any]:
     """`row` with its path and each `path:line` instance in `repo_spelling`'s one spelling (build/sd-1623 review)."""
     def _at(entry: Any) -> Any:
-        place = instance_place(entry)
+        place = sd_review_material.instance_place(entry)
         return entry if place is None else spelled(place[0]) if place[1] is None else f"{spelled(place[0])}:{place[1]}"
     found = row.get("instances")
     return dict(row, path=spelled(row.get("path")), **({"instances": [_at(entry) for entry in found]} if isinstance(found, list) else {}))
@@ -2928,7 +2916,8 @@ def review(
                       [row._replace(path=spelled(row.path), instances=tuple(respelled(spelled, {"instances": list(row.instances)})["instances"]))
                        for row in rebutted], subject.scope != "planning",
                       followed(root, previous, subject.head) if previous else (),
-                      base_check(root, subject, {provider.name for provider in chosen if reads_checkout(provider)}))
+                      base_check(root, subject, {provider.name for provider in chosen if reads_checkout(provider)}),
+                      sd_review_material.cites_nothing(root, subject))
         if not any(reads_checkout(provider) for provider in chosen if provider.name in result["reviewed_by"]):
             result["covers_from"] = None  # only readers handed patches: none saw a whole file, no chain (sd:9769, sd:12530)
     finally:
@@ -3128,14 +3117,15 @@ def downgraded(found: Sequence[Mapping[str, Any]], disposed: Sequence[Mapping[st
 def finish_review(result: dict[str, Any], outcomes: Sequence[Outcome], reviewed: list[str],
                   rebutted: Sequence[Rebuttal] = (), repro: bool = False,
                   prior: Sequence[Mapping[str, Any]] = (),
-                  on_base: Callable[[Mapping[str, Any]], bool] | None = None) -> dict[str, Any]:
+                  on_base: Callable[[Mapping[str, Any]], bool] | None = None,
+                  unheld: Callable[[Mapping[str, Any]], bool] | None = None) -> dict[str, Any]:
     """Keep every distinct finding, once, and every prior blocker `carried` holds; only complete answers count
     toward required depth."""
     copies = [dict(finding, backend=outcome.backend) for outcome in outcomes for finding in outcome.findings]
     collected = sd_lib.distinct_findings(copies)
     def _every_copy(row: Mapping[str, Any]) -> bool:  # a merged row keeps one backend: each copy's reader must hold (sd:10892 round 4)
         return on_base is not None and on_base(row) and all(on_base(c) for c in copies if sd_lib.finding_key(c) == sd_lib.finding_key(row))
-    fresh = dispose(collected, result["severity_floor"], rebutted, repro=repro, prior=prior, on_base=_every_copy)
+    fresh = dispose(collected, result["severity_floor"], rebutted, repro=repro, prior=prior, on_base=_every_copy, unheld=unheld)
     result["downgraded"] = downgraded(collected, fresh, result["severity_floor"])
     disposed = fresh + carried(prior, outcomes, rebutted)
     if reviewed:  # depth is best effort: whoever answered is the review (sd:12530)

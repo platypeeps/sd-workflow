@@ -13,9 +13,16 @@ def blocked(code: str, boundary: str, next_action: str, *, state: str = "policy_
             "next_action": next_action}
 
 
-#: A GitHub fault a rerun may pass: a 5xx as gh (`HTTP 502`) or git (`error: 502`) words it, a timeout or
-#: a rate limit. A bare number is not one: a pull request is numbered #502 too (sd:12215).
-TRANSIENT_GITHUB = re.compile(r"HTTP 5\d\d|error: 5\d\d|timed out|timeout|rate limit", re.IGNORECASE)
+#: A connection that failed under a call, as gh (Go's words) or git says it (sd:15344).
+NETWORK_FAULT = (r"REFUSED_STREAM|stream error|connection reset|connection refused|error connecting to|no such host|"
+                 r"could not resolve host|network is unreachable|unexpected EOF|: EOF\b|TLS handshake timeout|i/o timeout")
+#: A GitHub fault a rerun may pass: a 5xx as gh (`HTTP 502`) or git (`error: 502`) words it, a failed connection,
+#: a timeout or a rate limit. A bare number is not one: a pull request is numbered #502 too (sd:12215). Nor is any
+#: other 4xx, whatever its text names: it is GitHub's answer (sd:15344).
+TRANSIENT_GITHUB = re.compile(r"rate limit|\A(?!.*HTTP 4\d\d).*(?:HTTP 5\d\d|error: 5\d\d|timed out|timeout|"
+                              rf"{NETWORK_FAULT})", re.IGNORECASE | re.DOTALL)
+#: A fault the same call may pass seconds later (sd:15344): a 5xx or a failed connection, and no 4xx, so not a rate limit.
+PASSING_FAULT = re.compile(rf"(?!.*HTTP 4\d\d).*(?:HTTP 5\d\d|{NETWORK_FAULT})", re.IGNORECASE | re.DOTALL)
 #: The blocker codes a failed GitHub call answers with, its text passed through. A gate that timed out
 #: (`gate_failed`) or a moved base is not among them, whatever its text says.
 TRANSIENT_CODES = ("command_failed", "command_unavailable", "review_threads_unread")

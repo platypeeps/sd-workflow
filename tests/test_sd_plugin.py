@@ -22,6 +22,7 @@ goes on seeing the values captured at registration.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -1259,6 +1260,52 @@ class StalledRootTests(PluginFixture):
             self.assertEqual(sd.root_read_seconds(), 3.0)
         with mock.patch.object(sd.os, "getloadavg", return_value=(0.0, 0.0, 0.0)):
             self.assertEqual(sd.root_read_seconds(), 1.0)
+
+    def test_a_root_that_answers_again_serves_the_next_scan_and_skips_the_ones_that_gave_up(self) -> None:
+        """sd:15541: a root's reads take turns on one thread. Once the stalled read ends, a scan whose bound passed is
+        not read for, the next one reads the manifest as it is then, and the thread ends with its last read."""
+
+        sd = load_sd()
+        self.enterContext(patch_family(sd, "root_read_seconds", lambda: 0.3))
+        owner, read, release, reads = str(self.owner()), sd.read_manifest, threading.Event(), []
+        self.addCleanup(release.set)
+
+        def stalled_read(path: pathlib.Path) -> dict[str, object]:
+            reads.append(path)
+            release.wait(30)
+            return read(path)
+
+        def held() -> list[threading.Thread]:
+            return [thread for thread in threading.enumerate() if thread.name == f"sd plugin root {owner}"]
+
+        self.enterContext(patch_family(sd, "read_manifest", stalled_read))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual([sd.scan([owner]), sd.scan([owner])], [{}, {}])
+            self.assertEqual([entry["readable"] for entry in sd.described([owner])], [False])
+        self.assertEqual((len(held()), len(reads)), (1, 1))
+        release.set()
+        self.enterContext(patch_family(sd, "root_read_seconds", lambda: 30.0))
+        self.assertEqual(list(sd.scan([owner])), ["pp"])
+        self.assertEqual(len(reads), 2, "a scan that gave up was read for")
+        for thread in held():
+            thread.join(10)
+        self.assertEqual(held(), [])
+
+    def test_scans_of_one_root_at_once_all_answer(self) -> None:
+        """A root another scan reads now is waited for, not skipped as silent (sd:15541)."""
+
+        sd = load_sd()
+        self.enterContext(patch_family(sd, "root_read_seconds", lambda: 30.0))
+        owner, read = str(self.owner()), sd.read_manifest
+
+        def slow_read(path: pathlib.Path) -> dict[str, object]:
+            time.sleep(0.05)
+            return read(path)
+
+        self.enterContext(patch_family(sd, "read_manifest", slow_read))
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            found = list(pool.map(lambda _: list(sd.scan([owner])), range(8)))
+        self.assertEqual(found, [["pp"]] * 8)
 
     def test_registration_refuses_while_a_root_is_silent(self) -> None:
         """A silent root may own the prefix being registered; a uniqueness check cannot skip it."""

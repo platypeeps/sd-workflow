@@ -1579,7 +1579,7 @@ MUTATIONS: dict[str, Mutation] = {
 def child_environment() -> dict[str, str]:
     """This process's environment, minus the coverage harness.
 
-    `.github/scripts/run-tests.sh` exports `PYTHONPATH`, `COVERAGE_FILE` and
+    `.github/scripts/run-tests.py` exports `PYTHONPATH`, `COVERAGE_FILE` and
     `SD_COVERAGE_PROCESS_START` so that a subprocess it spawns files a coverage
     shard. A run inside a temporary copy would file shards for paths that are
     gone by the time `coverage combine` reads them, so those are dropped, and
@@ -1722,7 +1722,7 @@ def exercise(mutation: Mutation, tree: pathlib.Path,
     handing the next row a tree that is no longer this one.
 
     **In a copy rather than in place, and the runner is the reason.**
-    `.github/scripts/run-tests.sh` shards the suite across parallel workers, so
+    `.github/scripts/run-tests.py` shards the suite across parallel workers, so
     a leg that edited `lib/sd_pack/sd_work.py` in the live tree would be editing it
     while another shard imports it -- a flake that costs a week to find and is
     caused by the check meant to prevent defects. The copy is the *save a copy*

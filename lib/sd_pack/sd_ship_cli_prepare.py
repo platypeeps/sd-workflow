@@ -23,10 +23,9 @@ from sd_ship_cli_base import (
     current_head,
     design_only,
     method_disabled,
-    quote_branch,
     train_on_base,
 )
-from sd_ship_remote import Refusal, git
+from sd_ship_remote import Refusal, field, git
 from sd_ship_review import named_commits, restart_reason
 
 
@@ -297,21 +296,18 @@ class PrepareSteps(ShipState):
         # Only an open pull request binds. A merged or closed one that once
         # used this branch name keeps its frozen head, so binding it refused
         # every later push as a changed head (sd:2656).
-        def matching(state: str, onto: str | None = base) -> list[dict]:
-            pulls = self.api.pages(f"{self.api.prefix}/pulls?state={state}"
-                                   f"&head={quote_branch(fork, self.branch)}" + (f"&base={onto}" if onto else ""))
-            return [pull for pull in pulls if pull.get("head", {}).get("ref") == self.branch
-                    and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork
-                    and (onto is None or pull.get("base", {}).get("ref") == onto)]
-
-        # GitHub opens a second pull request from this branch onto another base: one open there,
-        # a draft too, is refused before the push, never doubled (sd:14917).
-        elsewhere = [pull for pull in matching("open", None) if pull.get("base", {}).get("ref") != base]
-        if elsewhere:
-            others = ", ".join(f"#{pull.get('number')} targets {pull.get('base', {}).get('ref')}" for pull in elsewhere)
-            raise Refusal(f"an open pull request from {self.branch} {others}, not {base}; nothing was pushed",
-                          code="pull_base_differs", boundary="input", state="operator_decision",
-                          next_action=f"Retarget it to {base} on GitHub, or close it, then run prepare again.")
+        def open_onto_base() -> list[dict]:
+            # GitHub opens a second pull request from this branch onto another base: one open there, a draft
+            # too, is refused before the push and before a repeated create, never doubled (sd:14917).
+            pulls = self.branch_pulls("open")
+            others = ", ".join(f"#{pull.get('number')} targets {pull['base']['ref']}" for pull in pulls
+                               if pull["base"]["ref"] != base)
+            if others:
+                raise Refusal(f"an open pull request from {self.branch} {others}, not {base}; no second one was opened",
+                              code="pull_base_differs", boundary="input", state="operator_decision",
+                              next_action=f"Retarget it to {base} on GitHub, or close it, then run prepare again.")
+            return pulls
+        open_onto_base()
         lease = self.lease(head, pushed_from) if rebase and not kept else []
         self.save(phase="push_dispatch", head=head, **self.opened_at(head))
         if not kept:  # GitHub holds it, and a push would dismiss its approval (sd:13039)
@@ -319,7 +315,7 @@ class PrepareSteps(ShipState):
         self.unpushed_rewrite = None
         if current_head(self.root) != head:
             raise Refusal("HEAD moved during push; remote still contains only the reviewed commit")
-        candidates = matching("open")
+        candidates = self.branch_pulls("open", base)
         if len(candidates) > 1:
             raise Refusal("multiple PRs match this branch; resolve explicitly before continuing")
         if not candidates:
@@ -328,25 +324,25 @@ class PrepareSteps(ShipState):
             # to a second. A closed one at this head means someone closed
             # what the create made, so that one refuses.
             retry = bool(self.state.get("create_dispatched"))
-            if retry and any(
-                    pull.get("head", {}).get("sha") == head for pull in matching("closed")):
+            if retry and any(pull["head"]["sha"] == head for pull in self.branch_pulls("closed", base)):
                 raise Refusal("the PR an earlier create made at this head is closed; reopen it or push a new head")
             self.save(create_dispatched=True, phase="create_dispatch")
-            try:
+            try:  # a create GitHub failed goes out again once no open one shows here (sd:15344)
                 pull = self.api.api(f"{self.api.prefix}/pulls", method="POST",
+                                    landed=lambda: next(iter(open_onto_base()), None),
                                     body={"title": title, "body": body, "base": base,
                                           "head": self.branch if fork == self.repository
                                           else f"{fork.split('/')[0]}:{self.branch}",
                                           "draft": False})
-            except Refusal:
+            except Refusal as refused:
                 # A refused retry (422) or a lost answer: the one GitHub holds, if any.
-                candidates = matching("open") if retry else []
+                candidates = self.branch_pulls("open", base) if retry or "(HTTP 422)" in str(refused) else []
                 if len(candidates) != 1:
                     raise
                 pull = candidates[0]
         else:
             pull = candidates[0]
-        number = pull.get("number")
+        number = pull.get("number") if isinstance(pull, dict) else None
         if type(number) is not int or number <= 0:
             raise Refusal("GitHub did not return a pull-request number")
         pull = self.pushed_pull(number, head)
@@ -419,7 +415,7 @@ class PrepareSteps(ShipState):
         """
         for attempt in range(PULL_HEAD_ATTEMPTS):
             pull = self.api.pull(number)
-            seen = pull.get("head", {}).get("sha")
+            seen = field(pull, "head", "sha")
             if seen == head:
                 return pull
             if attempt + 1 < PULL_HEAD_ATTEMPTS:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pick the test modules a set of changed files needs, or say the suite does.
 
-`make check CHANGED="<paths>"` hands its paths to `run-tests.sh`, which asks
+`make check CHANGED="<paths>"` hands its paths to `run-tests.py`, which asks
 this script what to run. It prints either the one line `full`, meaning run
 every module, or the module names to run, one per line. Without `CHANGED` the
 script is never asked and the full suite runs, which is sd:10 criterion 16:

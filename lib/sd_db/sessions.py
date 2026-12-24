@@ -129,6 +129,13 @@ def item_of(branch: str, connection=None) -> int | None:
     return int(found[-1]) if found else None
 
 
+def cancelled_build(branch: str, connection) -> bool:
+    """Whether `branch` is `build/sd-<n>` of a cancelled build: its worktree is cleanup, not work (sd:15365)."""
+    build = BUILD_BRANCH.fullmatch(branch or "")
+    return build is not None and connection.execute(
+        "SELECT 1 FROM build WHERE id = ? AND status = 'cancelled'", (int(build[1]),)).fetchone() is not None
+
+
 def touched(payload: dict) -> list[str]:
     """The paths a hook payload names: its cwd, a tool's file path, and each path in a Bash command."""
     found = [payload.get("cwd")]
