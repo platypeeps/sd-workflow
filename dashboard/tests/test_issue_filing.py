@@ -374,6 +374,24 @@ class TheDraft(FilingCase):
         self.assertFalse((self.root / "pwned").exists())
         for key in ("context", "claude", "guard", "pid", "server"):
             self.assertNotIn(key, run)
+        self.assertIsNone(run["reason"])  # both listings answered: the preview has nothing to warn of
+
+    def test_a_listing_that_fails_is_said_in_the_preview_and_blocks_nothing(self):
+        """Review of sd:15778: the draft goes to a public repository, and the branch and worktree names of a checkout
+        that did not list were not looked for. The preview says so in plain words; filing stays the operator's."""
+        self.enable()
+        real = issue_filing._git
+
+        def git(directory, *args):
+            return None if args[0] == "worktree" else real(directory, *args)
+
+        with patch.object(issue_filing, "_git", git):
+            run = self.drafted(self.task())
+        self.assertEqual(run["state"], "ready", run)
+        self.assertIn("could not be listed", run["reason"])
+        self.assertIn("Read the text before you file it", run["reason"])
+        status, _, done = self.confirm(run)
+        self.assertEqual((status, self.asked("POST")), (200, 1), done)
 
     def test_the_detached_runner_finds_the_packs_sd_db_with_no_pythonpath(self):
         """sd:5987 lane review: the LaunchAgent's server sets no `PYTHONPATH` and the runtime has no installed

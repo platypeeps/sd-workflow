@@ -51,7 +51,8 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
 - **Public-safety check.** The caller passes `check(slug, text)`. The pack's verb passes the dashboard's
   `issue_filing.comment_findings`: File issue's rules, with the branch and linked-worktree names of the
   repository's own checkout, and the leak guard's scan. A checkout that is not registered, or a branch or worktree
-  listing that fails, is a finding, not a pass. The main checkout's folder and the repository's own public name are
+  listing that fails, is a finding, not a pass. File issue's own preview says so beside the text and blocks
+  nothing: that text is the operator's to read. The main checkout's folder and the repository's own public name are
   no private names: its pull-request and commit links carry them.
   The whole comment is checked, then the comment without the reason. What still fails, or a missing check, posts
   one neutral line with no item text. The issue closes either way. What was held back and why is recorded in

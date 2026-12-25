@@ -542,6 +542,11 @@ def _model(document: dict, log: Path) -> str:
     return out
 
 
+#: What a ready preview says when the checkout's branch or worktree listing failed.
+UNLISTED = ("The checkout's branch and worktree names could not be listed, so the sanitizer did not look for them. "
+            "Read the text before you file it")
+
+
 def draft(document: dict, log: Path) -> dict:
     """Steps 2 and 3 for one run file's document: the fields the run file gains."""
     try:
@@ -556,8 +561,11 @@ def draft(document: dict, log: Path) -> dict:
     if blocked:
         # A blocked text is neither kept nor shown: the reason names the category or the line, never the value.
         return {"removed": clean["removed"], "blocked": blocked, "state": "blocked", "reason": "; ".join(blocked)}
+    # A checkout that did not list (`_context`): its private names were not looked for. The preview is the operator's,
+    # so it says so beside the text and blocks nothing (review of sd:15778). A record without the key is an older one.
+    unlisted = {"reason": UNLISTED} if document["context"].get("listed") is False else {}
     return {"title": clean["title"], "body": body, "token": token, "removed": clean["removed"], "blocked": blocked,
-            "state": "ready", "digest": digest(document["target"], clean["title"], body)}
+            "state": "ready", "digest": digest(document["target"], clean["title"], body), **unlisted}
 
 
 def run(record: Path, lock: int | None = None) -> int:
