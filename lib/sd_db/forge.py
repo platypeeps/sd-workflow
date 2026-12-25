@@ -17,6 +17,8 @@ a comment, and a close.
     intake file   the item, its outside-text note and      the transaction rolls back     files it; the unique ref
                   `fields.forge.intake`, one transaction                                  index refuses a second item
     intake viewer nothing                                  who is signed in is not read   files nothing; reads it again
+    close read    nothing; `close.state` = moved for an    the issue is not read          reads it again, posts nothing
+                  issue that left the repository
     close intent  `fields.forge.close` = commenting, with  nothing left the machine       posts under the same token
                   the comment's token, outcome and hold
     comment       the forge's comment, marked with the     unknown: posted or not         looks for the token in the
@@ -146,14 +148,20 @@ class GitHub:
 
     def issue(self, slug: str, number: int) -> dict:
         """`{title, body, state, pull, author}` of one issue; `author` is `""` for one the forge no longer names.
-        A read that answers another number is unknown."""
+        A read that answers another number is unknown.
+
+        `state` is `open`, `closed` or `moved`. GitHub answers a transferred issue's read from the repository it
+        lives in now, often under the same number: an answer whose own `html_url` is not this repository's issue
+        or pull request, whole and in any letter case, is `moved`, and nothing of this repository's applies to it.
+        """
         found = self._api(f"repos/{slug}/issues/{number}")
         if (not isinstance(found, dict) or type(found.get("number")) is not int or found["number"] != number
                 or not isinstance(found.get("title"), str) or not isinstance(found.get("body"), (str, type(None)))
-                or found.get("state") not in ("open", "closed")):
+                or found.get("state") not in ("open", "closed") or not isinstance(found.get("html_url"), str)):
             raise ForgeError("the issue read is not the issue asked for")
         user = found.get("user")
-        return {"title": found["title"], "body": found["body"] or "", "state": found["state"],
+        here = found["html_url"].lower() in (f"https://github.com/{slug}/{kind}/{number}".lower() for kind in ("issues", "pull"))
+        return {"title": found["title"], "body": found.get("body") or "", "state": found["state"] if here else "moved",
                 "pull": "pull_request" in found,
                 "author": user["login"] if isinstance(user, dict) and isinstance(user.get("login"), str) else ""}
 
@@ -195,7 +203,7 @@ class Looped:
 
     filed: list[str] = field(default_factory=list)
     closed: list[str] = field(default_factory=list)
-    #: Repositories set to `file` the loop cannot serve, each with its reason.
+    #: Repositories set to `file` the loop cannot serve, and issues that moved away, each with its reason.
     skipped: list[str] = field(default_factory=list)
     #: What failed, each retried by the next run.
     problems: list[str] = field(default_factory=list)
@@ -249,6 +257,14 @@ def file_repos(connection: sqlite3.Connection, providers: dict, skipped: list[st
 
 def _a(kind: str) -> str:
     return f"an {kind}" if kind[:1] in "aeiou" else f"a {kind}"
+
+
+def _on(connection: sqlite3.Connection, path: str) -> bool:
+    """Whether `path` is set to `file` now. Read before each issue's writes: a run is long, and the switch is live."""
+    try:
+        return repos.issues_policy(connection, path) == FILE
+    except (SdDbError, ValueError):
+        return False
 
 
 def _line(text: str, limit: int) -> str:
@@ -309,8 +325,8 @@ def _intake(connection: sqlite3.Connection, served: dict, result: Looped, limit:
         try:
             with transaction(connection):
                 # Under the write lock: another writer may have mapped the issue since `intake_issues` read.
-                if connection.execute("SELECT 1 FROM item WHERE source = ? AND external_id = ? COLLATE NOCASE",
-                                      (REF_SOURCE, ref)).fetchone():
+                if not _on(connection, path) or connection.execute(
+                        "SELECT 1 FROM item WHERE source = ? AND external_id = ? COLLATE NOCASE", (REF_SOURCE, ref)).fetchone():
                     continue
                 item = create_item(connection, kind="task", title=title, status="planning", repo=path,
                                    source=REF_SOURCE, external_id=ref, session=SESSION,
@@ -404,10 +420,20 @@ def _record(connection: sqlite3.Connection, item: int, close: dict, /, **change)
 
 
 def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], provider, path: str, state: dict,
-               result: Looped, check) -> None:
-    """One item's comment and close, from the step `state` names. Raises at the step that failed."""
+               result: Looped, check) -> bool:
+    """One item's comment and close, from the step `state` names. Raises at the step that failed.
+
+    False for an issue that moved to another repository since intake: this repository's policy says nothing there,
+    so it gets no comment and no close, and the item records the move.
+    """
     _tracker, slug, number = ref
     item = row["id"]
+    if _step("the read of the issue", provider.issue, slug, number)["state"] == "moved":
+        with transaction(connection):
+            _record(connection, item, state, state="moved")
+            add_note(connection, item, "comment", f"{provider.name} issue {slug}#{number} moved to another repository: "
+                     "it gets no comment and no close from this one.", session=SESSION)
+        return False
     notes = connection.execute("SELECT kind, body, session FROM note WHERE item = ? ORDER BY timestamp, id",
                                (item,)).fetchall()
     outcome, reason = _outcome(row, notes)
@@ -436,6 +462,7 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
                  session=SESSION)
     if held:
         result.held.append(f"{row['external_id']} (sd:{item}): {held}")
+    return True
 
 
 def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, check) -> None:
@@ -449,17 +476,19 @@ def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, ch
         held = forge.get("close")
         state: dict = dict(held) if isinstance(held, dict) else {}
         path, provider = served.get(ref[1].lower(), (None, None))
-        if state.get("state") == "closed" or provider is None or provider.tracker != ref[0]:
-            continue  # closed, or its repository is not `file` now: the policy gates each write when it is made
+        if (state.get("state") in ("closed", "moved") or provider is None or provider.tracker != ref[0]
+                or not _on(connection, path)):
+            continue  # settled, or its repository is not `file` now: the policy is read again before each item
         name = f"{row['external_id']} (sd:{row['id']})"
         try:
-            _close_one(connection, row, ref, provider, path, state, result, check)
+            closed = _close_one(connection, row, ref, provider, path, state, result, check)
         except ForgeError as error:
             result.problems.append(f"{name}: {error}")
         except (SdDbError, sqlite3.Error) as error:
             result.problems.append(f"{name}: its close state was not written: {error}")
         else:
-            result.closed.append(name)
+            (result.closed if closed else result.skipped).append(
+                name if closed else f"{name}: the issue moved to another repository, so it gets no comment and no close")
 
 
 def _step(step: str, call, *args):

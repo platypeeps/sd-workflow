@@ -50,7 +50,8 @@ if argv == ["api", "user"]:
     print(json.dumps({"login": "operator"}))
     sys.exit(0)
 if os.environ.get("GH_ISSUE") and argv[:1] == ["api"] and "/issues/" in argv[1] and argv[1].rsplit("/", 1)[1].isdigit():
-    print(json.dumps({**json.loads(os.environ["GH_ISSUE"]), "number": int(argv[1].rsplit("/", 1)[1])}))
+    print(json.dumps({**json.loads(os.environ["GH_ISSUE"]), "number": int(argv[1].rsplit("/", 1)[1]),
+                      "html_url": "https://github.com/" + argv[1].split("/", 1)[1]}))
     sys.exit(0)
 code = int(os.environ.get("GH_LIST_CODE", "0"))
 if code:

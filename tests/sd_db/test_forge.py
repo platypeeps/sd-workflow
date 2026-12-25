@@ -224,6 +224,19 @@ class TheIntake(LoopCase):
         self.assertEqual([row["external_id"] for row in self.run_loop(limit=2) and self.items()], [f"github:{SLUG}#14"])
         self.assertEqual(len(self.forge.named("issue")), 3)
 
+    def test_a_repository_switched_off_while_an_issue_is_read_files_nothing(self):
+        """Review round 3, advisory: the switch is read again under the write lock, before the item is made."""
+        self.issue(12)
+        real = self.forge.issue
+
+        def issue(slug, number):
+            self.policy("ask")
+            return real(slug, number)
+
+        with patch.object(self.forge, "issue", issue):
+            result = self.run_loop()
+        self.assertEqual((result.filed, self.items(), result.ok), ([], [], True))
+
     def test_an_unknown_signed_in_user_files_nothing(self):
         """Failures: a failed read of who is signed in is unknown, not "nobody": no issue is filed on it."""
         self.issue(12)
@@ -308,7 +321,7 @@ class TheCloseBack(CloseCase):
         self.done()
         result = self.run_loop()
         self.assertTrue(result.ok, result.report())
-        self.assertEqual([call[0] for call in self.forge.calls], ["comment", "close"])
+        self.assertEqual([call[0] for call in self.forge.calls], ["issue", "comment", "close"])
         (body,) = self.posted()
         self.assertIn("Closed as completed.", body)
         self.assertIn("Reason: fixed the lock", body)
@@ -433,6 +446,50 @@ class TheCloseBack(CloseCase):
         self.run_loop()
         self.assertEqual(self.forge.calls, [])
 
+    def test_a_transferred_issue_gets_no_comment_and_no_close(self):
+        """Review round 3 of sd:15778: the issue left for another repository after intake filed it. The old
+        repository's policy says nothing there: the read comes first, and the item records the move once."""
+        self.done()
+        self.forge.issues[12] = {"state": "moved"}
+        result = self.run_loop()
+        self.assertEqual([call[0] for call in self.forge.calls], ["issue"])
+        self.assertEqual((self.posted(), self.forge.closed, result.closed, result.ok), ([], {}, [], True))
+        self.assertEqual(result.skipped, [f"github:{SLUG}#12 (sd:{self.item}): the issue moved to another repository, "
+                                          "so it gets no comment and no close"])
+        self.assertEqual(self.close_state(self.item)["state"], "moved")
+        self.assertIn("moved to another repository", self.notes(self.item)[-1])
+        again = self.run_loop()
+        self.assertEqual((len(self.forge.calls), again.skipped), (1, []))
+
+    def test_a_failed_read_before_the_comment_posts_nothing(self):
+        self.done()
+        self.forge.fail.append("issue")
+        result = self.run_loop()
+        self.assertEqual((self.posted(), self.forge.closed), ([], {}))
+        self.assertIn("the read of the issue failed, the issue is not recorded closed: issue failed", result.problems[0])
+        self.assertEqual(len(self.run_loop().closed), 1)
+
+    def test_a_repository_switched_off_during_the_run_gets_no_further_write(self):
+        """Review round 3, advisory: the policy is read before each issue's writes, not once a run."""
+        self.issue(13)
+        self.run_loop()
+        other = self.items()[1]["id"]
+        self.done()
+        transition(self.connection, other, "done", who="operator", reason="fixed too")
+        self.issue(14)
+        real = self.forge.close
+
+        def close(slug, number, reason):
+            real(slug, number, reason)
+            self.policy("ask")
+
+        with patch.object(self.forge, "close", close):
+            result = self.run_loop()
+        self.assertEqual((self.forge.closed, list(self.forge.comments)), ({12: "completed"}, [12]))
+        self.assertEqual(len(result.closed), 1)
+        self.policy("file")
+        self.assertEqual(len(self.run_loop().closed), 1)
+
     def test_a_repository_no_longer_set_to_file_closes_nothing(self):
         self.done()
         self.policy("read")
@@ -465,7 +522,7 @@ class TheCloseBackResumes(CloseCase):
         self.assertEqual((len(self.posted()), self.forge.closed), (1, {}))
         self.forge.calls.clear()
         self.assertTrue(self.run_loop().ok)
-        self.assertEqual([call[0] for call in self.forge.calls], ["has_comment", "close"])
+        self.assertEqual([call[0] for call in self.forge.calls], ["issue", "has_comment", "close"])
         self.assertEqual(len(self.posted()), 1)
         token = self.close_state(self.item)["token"]
         self.assertIn(f"<!-- close-back: {token} -->", self.posted()[0])
@@ -518,7 +575,7 @@ class TheCloseBackResumes(CloseCase):
         self.assertNotIn("Closed GitHub issue", " ".join(self.notes(self.item)))
         self.forge.calls.clear()
         self.assertTrue(self.run_loop().ok)
-        self.assertEqual([call[0] for call in self.forge.calls], ["close"])
+        self.assertEqual([call[0] for call in self.forge.calls], ["issue", "close"])
         self.assertEqual((len(self.posted()), self.close_state(self.item)["state"]), (1, "closed"))
 
     def test_a_close_whose_answer_was_lost_is_closed_again_and_then_recorded(self):
@@ -583,20 +640,49 @@ def said(payload, code=0, err=""):
     return code, json.dumps(payload), err
 
 
+def at(number, slug="o/r"):
+    return f"https://github.com/{slug}/issues/{number}"
+
+
 class TheGitHubProvider(unittest.TestCase):
     def test_it_is_the_provider_of_a_github_remote(self):
         self.assertIs(forge.PROVIDERS["github"], forge.GitHub)
         self.assertEqual((forge.GitHub.kind, forge.GitHub.tracker), ("github", "github"))
 
     def test_an_issue_read_is_one_get_and_says_whether_it_is_a_pull_request(self):
-        runner = Runner(said({"number": 12, "title": "t", "body": None, "state": "open"}),
+        runner = Runner(said({"number": 12, "title": "t", "body": None, "state": "open", "html_url": at(12)}),
                         said({"number": 13, "title": "t", "body": "b", "state": "closed", "pull_request": {},
-                              "user": {"login": "Someone"}}))
+                              "user": {"login": "Someone"}, "html_url": "https://github.com/o/r/pull/13"}))
         hub = forge.GitHub(runner)
         self.assertEqual(hub.issue("o/r", 12), {"title": "t", "body": "", "state": "open", "pull": False, "author": ""})
         self.assertEqual(hub.issue("o/r", 13),
                          {"title": "t", "body": "b", "state": "closed", "pull": True, "author": "Someone"})
         self.assertEqual(runner.calls[0], (["gh", "api", "repos/o/r/issues/12"], None))
+
+    def test_an_issue_that_answers_from_another_repository_reads_as_moved(self):
+        """Review round 3 of sd:15778: GitHub answers a transferred issue's read from where it lives now, the
+        number unchanged. The answer's own url must be the asked repository's, whole and in any letter case."""
+        places = (("https://github.com/o/r/issues/12", "open"), ("https://github.com/O/R/issues/12", "open"),
+                  ("https://github.com/o/r/pull/12", "open"),
+                  ("https://github.com/o/other/issues/12", "moved"), ("https://github.com/o/r-fork/issues/12", "moved"),
+                  ("https://github.com/o/r/issues/123", "moved"), ("https://github.com/o/r/discussions/12", "moved"),
+                  ("https://example.test/https://github.com/o/r/issues/12", "moved"),
+                  ("https://github.com/o/r/issues/12/", "moved"), ("", "moved"))
+        for url, state in places:
+            with self.subTest(url=url):
+                answer = said({"number": 12, "title": "t", "body": "b", "state": "open", "html_url": url})
+                self.assertEqual(forge.GitHub(Runner(answer)).issue("o/r", 12)["state"], state)
+        for other in (None, 12, ["https://github.com/o/r/issues/12"]):
+            answer = said({"number": 12, "title": "t", "body": "b", "state": "open", "html_url": other})
+            with self.subTest(other=other), self.assertRaises(forge.ForgeError):
+                forge.GitHub(Runner(answer)).issue("o/r", 12)
+        with self.assertRaises(forge.ForgeError):  # no url at all: unknown, never "here"
+            forge.GitHub(Runner(said({"number": 12, "title": "t", "body": "b", "state": "open"}))).issue("o/r", 12)
+
+    def test_an_issue_with_no_body_key_reads_as_empty_text(self):
+        """Review round 3, advisory: a missing body raised KeyError, which no caller catches, and ended the run."""
+        answer = said({"number": 12, "title": "t", "state": "open", "html_url": at(12)})
+        self.assertEqual(forge.GitHub(Runner(answer)).issue("o/r", 12)["body"], "")
 
     def test_the_signed_in_user_is_one_read_and_an_answer_without_a_login_is_unknown(self):
         runner = Runner(said({"login": "Operator"}))
@@ -636,8 +722,9 @@ class TheGitHubProvider(unittest.TestCase):
             "gh failed": ((1, "", "HTTP 502: Bad Gateway\n"), every),
             "gh timed out": ((124, "", ""), every),
             "no JSON": ((0, "<html>", ""), every),
-            "another number": (said({"number": 13, "title": "t", "body": "", "state": "open"}), ("issue", "close", "has_comment")),
-            "no state": (said({"number": 12, "title": "t", "body": ""}), ("issue", "close", "has_comment")),
+            "another number": (said({"number": 13, "title": "t", "body": "", "state": "open", "html_url": at(13)}),
+                               ("issue", "close", "has_comment")),
+            "no state": (said({"number": 12, "title": "t", "body": "", "html_url": at(12)}), ("issue", "close", "has_comment")),
             "a list": (said([]), ("issue", "close", "comment")),
             "a list of words": (said(["x"]), every),
         }
@@ -659,11 +746,21 @@ class TheGitHubProvider(unittest.TestCase):
         connection.execute("UPDATE repo SET declarations = '{\"policy\":{\"issues\":\"file\"}}'")
         upsert_shadow(connection, tracker="github", repo=SLUG, number=3, kind="issue", state="open", author="stranger",
                       url=f"https://github.com/{SLUG}/issues/3")
+        upsert_shadow(connection, tracker="github", repo=SLUG, number=4, kind="issue", state="open", author="stranger",
+                      url=f"https://github.com/{SLUG}/issues/4")
+        # Issue 4, the newer row, was transferred: GitHub answers it from the other repository, number unchanged.
         runner = Runner(said({"login": "operator"}),
-                        said({"number": 3, "title": "from the runner", "body": "b", "state": "open"}))
+                        said({"number": 4, "title": "moved away", "body": "b", "state": "open",
+                              "html_url": at(4, "example-org/other")}),
+                        said({"number": 3, "title": "from the runner", "body": "b", "state": "open", "html_url": at(3, SLUG)}))
         result = forge.run(connection, runner=runner)
-        self.assertEqual(len(result.filed), 1, result.report())
-        self.assertEqual(runner.calls, [(["gh", "api", "user"], None), (["gh", "api", f"repos/{SLUG}/issues/3"], None)])
+        self.assertEqual([line.partition(" ")[2] for line in result.filed], [f"github:{SLUG}#3"], result.report())
+        self.assertEqual(runner.calls, [(["gh", "api", "user"], None), (["gh", "api", f"repos/{SLUG}/issues/4"], None),
+                                        (["gh", "api", f"repos/{SLUG}/issues/3"], None)])
+        # Not filed under the old ref; the old row is settled closed, so no later run reads it again.
+        rows = {row["number"]: row["state"] for row in connection.execute("SELECT number, state FROM shadow")}
+        self.assertEqual(rows, {3: "open", 4: "closed"})
+        self.assertEqual(forge.run(connection, runner=Runner()).filed, [])
 
 
 EXTREMES = ["", " ", "\x00", "\n", "#", ":", "github:", "github:o/r#", "github:o/r#0", "github:o/r#-1", "github:o/r#1.0",
@@ -729,6 +826,8 @@ class TheParsersHoldOverExtremeInput(unittest.TestCase):
                   {"number": 12, "title": "t", "body": "", "state": "OPEN"}, {"number": 12.0, "title": "t", "state": "open"},
                   {"number": 10 ** 30, "title": "t", "body": "", "state": "open"}]
         for shape in shapes:
+            if isinstance(shape, dict):
+                shape = {**shape, "html_url": at(12)}
             with self.subTest(shape=repr(shape)[:50]), self.assertRaises(forge.ForgeError):
                 forge.GitHub(Runner(said(shape))).issue("o/r", 12)
         deep = "[" * 100000 + "]" * 100000
