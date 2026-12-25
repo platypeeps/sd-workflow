@@ -1272,6 +1272,23 @@ class TheGithubIssuesSetting(RepoCase):
         self.assertEqual(intake_repos(self.connection), {path: "example-org/one"})
         self.assertEqual(set_github_issues(self.connection, path, "read"), (path, "file"))
 
+    def test_one_predicate_says_which_words_grant_what_ask_grants(self):
+        """Pack sd:15778 review: the issue guard and File issue read `issues_ask`, never a word of their own."""
+        from sd_db.repos import issues_ask
+
+        path = self._registered()
+        self.assertFalse(issues_ask(self.connection, path))
+        for word, grants in (("read", False), ("ask", True), ("file", True), ("off", False)):
+            with self.subTest(word=word):
+                set_github_issues(self.connection, path, word)
+                self.assertEqual(issues_ask(self.connection, path), grants)
+        root = Path(__file__).resolve().parents[2]
+        for reader in ("bin/sd-issue-guard", "dashboard/sd_dashboard/issue_filing.py"):
+            with self.subTest(reader=reader):
+                text = (root / reader).read_text(encoding="utf-8")
+                self.assertIn("issues_ask(", text)
+                self.assertNotRegex(text, r"issues_policy\([^)]*\)\s*(==|!=|in|not in)\s")
+
     def test_it_keeps_the_other_policy_keys_and_declarations(self):
         path = self._registered()
         set_declaration(self.connection, path, "policy", {"mode": "org"})

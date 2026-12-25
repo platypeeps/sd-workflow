@@ -271,9 +271,19 @@ def comment_findings(connection, repo: str, text: str, *, guard: Path | str | No
     The forge issue loop's check (pack sd:15778): the same names and `RULES` a filed issue passes, read over the text
     as a reader sees it, then the privacy-pattern scan over the text as written and as normalized. It strips nothing:
     the caller posts the text whole or not at all.
+
+    The names include the branch and worktree names of the repository's own checkout, as a filed issue's do (review
+    of sd:15778). A checkout that is not registered or does not answer git leaves them unknown, which is a finding.
     """
+    from sd_db import paths, repos
+
+    remotes = ((row["path"], repos.parse_remote(row["remote"])) for row in repos.registered(connection))
+    checkout = next((paths.expand(path) for path, remote in remotes
+                     if remote.kind == "github" and f"{remote.owner}/{remote.name}".lower() == repo.lower()), None)
+    if checkout is None or _git(checkout, "rev-parse", "--git-dir") is None:
+        return [f"the branch and worktree names of {repo} could not be checked: its checkout did not answer"]
     read = normalized(text)
-    found = findings("", read, _context(connection, None, {"repo": repo}))
+    found = findings("", read, _context(connection, checkout, {"repo": repo}))
     for each in dict.fromkeys((text, read)):
         found += scan("", each, LEAK_GUARD if guard is None else guard, environ)
     return list(dict.fromkeys(found))
@@ -335,7 +345,7 @@ def target_of(connection, repo_path: str | None, kind: str) -> dict:
         return {"ok": False, "target": None, "why": "the item's repository is not registered"}
     try:
         if kind == "github":
-            if repos.issues_policy(connection, row["path"]) not in ("ask", "file"):  # `file` adds to `ask`
+            if not repos.issues_ask(connection, row["path"]):
                 return {"ok": False, "target": None,
                         "why": "GitHub issue writes are not ask for this repository (Management)"}
             remote = repos.parse_remote(row["remote"])

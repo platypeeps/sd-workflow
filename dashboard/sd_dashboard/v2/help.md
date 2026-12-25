@@ -1720,9 +1720,11 @@ failure until coverage is complete.
 After the syncs, an ordinary run makes one pass of the issue loop (pack sd:15778).
 For a repository whose GitHub issues setting is `file`, each new outside issue becomes one planning task,
 listed under Queue's External filter, with the issue's text kept as outside text in a note.
+An issue you opened yourself is never filed.
 When that task is done, the pass posts one comment on the issue and closes it: completed, or not planned for a
-cancelled task. The comment names the reason and the merged pull request and commit links;
-a text that fails the File issue check is replaced by one neutral line.
+cancelled task. The comment names the reason you gave and the merged pull request and commit links;
+a text that fails the File issue check, which reads the checkout's branch and worktree names too, is left out or
+replaced by one neutral line. The issue still closes, and a `held:` line and the task's closing note say what was held.
 A failed comment or close prints `not done, retried next run`, fails a `--strict` run and records nothing closed.
 A recovery run makes no pass. Its lines start `shadow sync[issue loop]:`; a pass with nothing to do prints none.
 

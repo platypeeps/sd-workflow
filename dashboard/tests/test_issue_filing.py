@@ -15,6 +15,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -292,6 +293,25 @@ class TheSanitizer(FilingCase):
                 self.assertEqual(check(self.connection, "example/tool", text), ["a privacy pattern matches body line 1"])
         (self.config / "privacy-patterns").unlink()
         self.assertIn("no privacy-pattern file", check(self.connection, "example/tool", clean)[0])
+
+    def test_a_comment_is_checked_against_the_checkouts_branch_and_worktree_names(self):
+        """Pack sd:15778 review: an automatic comment passes the check a hand-filed issue passes, with the
+        checkout's own branch and worktree names; a checkout that does not read is unknown, never clean."""
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                            *args], check=True, capture_output=True, timeout=30)
+
+        check = issue_filing.comment_findings
+        git("commit", "-q", "--allow-empty", "-m", "seed")
+        git("branch", "feat/customer-export")
+        git("worktree", "add", "-q", str(self.root / "tool-acme-rollout"), "-b", "acme")
+        self.assertEqual(check(self.connection, "example/tool", "Closed as completed."), [])
+        for text in ("fixed on feat/customer-export", "see the tool-acme-rollout worktree"):
+            with self.subTest(text=text):
+                self.assertEqual(check(self.connection, "example/tool", f"Reason: {text}"), ["branch name"])
+        self.assertIn("could not be checked", check(self.connection, "example/absent", "Closed as completed.")[0])
+        shutil.rmtree(self.checkout / ".git")
+        self.assertIn("could not be checked", check(self.connection, "example/tool", "Closed as completed.")[0])
 
 
 class TheDraft(FilingCase):

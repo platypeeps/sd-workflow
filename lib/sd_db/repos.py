@@ -712,8 +712,7 @@ def _set_row_setting(connection: sqlite3.Connection, path: Path | str, **setting
             f"SELECT path, declarations FROM repo WHERE path IN ({paths.placeholders(probe)})",
             probe).fetchone()
         if row is None:
-            raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
+            raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         before = (policy_merge if "runner_merge" in setting else policy_ci)(row["declarations"])
         try:
             upsert_repo(connection, row["path"], **setting)
@@ -920,8 +919,7 @@ def set_managed(
         f"SELECT path, managed FROM repo WHERE path IN ({paths.placeholders(probe)})",
         probe).fetchone()
     if row is None:
-        raise RepoRefusal(
-            f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
+        raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
     target = row["path"]
     before = "yes" if row["managed"] else "no"
     if before == "no" and value == "yes" and not bypass_standard:
@@ -977,8 +975,7 @@ def set_clones(connection: sqlite3.Connection, path: Path | str, words: str) -> 
             f"SELECT path, clone_profiles FROM repo WHERE path IN ({paths.placeholders(probe)})",
             probe).fetchone()
         if row is None:
-            raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
+            raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         value = clone_profiles(words, row["clone_profiles"])
         connection.execute("UPDATE repo SET clone_profiles = ?, updated_at = ? WHERE path = ?",
                            (value, paths.repo_stamp(connection, now(), row["path"]), row["path"]))
@@ -1055,8 +1052,7 @@ def set_dependabot(connection: sqlite3.Connection, path: Path | str, value: str)
             f"SELECT path, dependabot FROM repo WHERE path IN ({paths.placeholders(probe)})",
             probe).fetchone()
         if row is None:
-            raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
+            raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         connection.execute("UPDATE repo SET dependabot = ?, updated_at = ? WHERE path = ?",
                            (MANAGED_VALUES[value], paths.repo_stamp(connection, now(), row["path"]), row["path"]))
     return row["path"], "yes" if row["dependabot"] else "no"
@@ -1095,8 +1091,7 @@ def _set_policy_word(connection: sqlite3.Connection, path: Path | str, key: str,
             f"SELECT path, declarations FROM repo WHERE path IN ({paths.placeholders(probe)})",
             probe).fetchone()
         if row is None:
-            raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
+            raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         held = _declarations(row["declarations"], row["path"])
         policy = dict(held.get("policy") or {})
         inherited = owner_preset(connection, row["path"]).get(key, words[0])
@@ -1118,6 +1113,11 @@ def issues_policy(connection: sqlite3.Connection, path: Path | str) -> str:
     """
     value = policy(connection, path).get("issues", "off")
     return value if value in ISSUES else "off"
+
+
+def issues_ask(connection: sqlite3.Connection, path: Path | str) -> bool:
+    """Whether an agent's issue write here waits for the operator: `ask`, and `file`, which adds to it. The one test."""
+    return issues_policy(connection, path) in ISSUES[2:]
 
 
 #: The words `repo issues-scope` takes: the `policy` declaration's `issues_scope` key (pack sd:7672).

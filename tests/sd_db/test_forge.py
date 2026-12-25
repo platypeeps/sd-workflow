@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import connect, forge, progress, untrusted
+from sd_db import connect, forge, progress, untrusted, workflow
 from sd_db.migrate import initialise
-from sd_db.writes import create_item, transition, upsert_repo, upsert_shadow
+from sd_db.writes import add_note, create_item, transition, upsert_repo, upsert_shadow
 
 SLUG = "example-org/benchmark"
 PATH = "/srv/example/benchmark"
@@ -40,9 +40,14 @@ class Forge:
             self.fail.remove(name)
             raise forge.ForgeError(f"{name} failed")
 
+    def viewer(self):
+        self._call("viewer")
+        return "Operator"
+
     def issue(self, slug, number):
         self._call("issue", slug, number)
-        return {"title": f"issue {number}", "body": "", "state": "open", "pull": False, **self.issues.get(number, {})}
+        return {"title": f"issue {number}", "body": "", "state": "open", "pull": False, "author": "stranger",
+                **self.issues.get(number, {})}
 
     def comment(self, slug, number, body):
         self._call("comment", slug, number, body)
@@ -170,6 +175,35 @@ class TheIntake(LoopCase):
         self.issue(12, author="operator")
         self.assertEqual((self.run_loop().filed, self.forge.calls), ([], []))
 
+    def test_an_issue_the_operator_opened_and_took_is_never_filed_so_never_closed(self):
+        """Pack sd:15778 review: a self-assigned issue the operator opened is stored `assigned` and `filed`, and no
+        `filed` row names their login. The row's own `filed` mark stops it before any read."""
+        upsert_shadow(self.connection, tracker="github", repo=SLUG, number=12, kind="issue", state="open",
+                      author="operator", reason="assigned", filed=True, url=f"https://github.com/{SLUG}/issues/12")
+        result = self.run_loop()
+        self.assertEqual((result.filed, self.items(), self.forge.calls), ([], [], []))
+
+    def test_an_issue_the_forge_says_the_signed_in_user_opened_is_not_filed(self):
+        """The same issue as only the sweep saw it: no mark, no known login. The forge names who opened it and who
+        is signed in, in any letter case; a stranger's issue beside it is filed."""
+        self.issue(12, author=None)
+        self.issue(13)
+        self.forge.issues[12] = {"author": "operator"}
+        result = self.run_loop()
+        self.assertEqual([row["external_id"] for row in self.items()], [f"github:{SLUG}#13"])
+        self.assertEqual(len(result.filed), 1)
+        self.assertEqual(len(self.forge.named("viewer")), 1)  # asked once a run, not once an issue
+
+    def test_an_unknown_signed_in_user_files_nothing(self):
+        """Failures: a failed read of who is signed in is unknown, not "nobody": no issue is filed on it."""
+        self.issue(12)
+        self.forge.fail.append("viewer")
+        result = self.run_loop()
+        self.assertFalse(result.ok)
+        self.assertIn("who is signed in was not read, so no issue is filed: viewer failed", result.problems)
+        self.assertEqual(self.items(), [])
+        self.assertEqual(len(self.run_loop().filed), 1)
+
     def test_a_failed_read_files_nothing_and_the_next_run_files_it(self):
         self.issue(12)
         self.forge.fail.append("issue")
@@ -286,6 +320,29 @@ class TheCloseBack(CloseCase):
         self.assertIn("Reason: fixed the lock\n", self.posted()[0])
         self.assertNotIn("note 9", self.posted()[0])
 
+    def test_a_close_with_no_reason_posts_the_neutral_line_and_no_bookkeeping(self):
+        """Pack sd:15778 review: with no reason, `change_status` writes its bookkeeping as the whole reason, with
+        no semicolon before it. None of it is the operator's reason, so none of it is published."""
+        generated = ("resolved open notes 12, 13", "kept open notes 9", "resolved open note 12; kept open notes 9",
+                     "resolved open question 4", "waived: 2 criteria (decision #7)")
+        for reason in generated:
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.done(reason)
+                result = self.run_loop()
+                (body,) = self.posted()
+                self.assertTrue(body.startswith(forge.NEUTRAL + "\n\n<!-- close-back: "), body)
+                self.assertEqual((result.held, self.forge.closed), ([], {12: "completed"}))
+
+    def test_the_real_close_with_an_open_action_and_no_reason_publishes_no_note_number(self):
+        note = add_note(self.connection, self.item, "action", "check the lock on the second machine")
+        workflow.change_status(self.connection, self.item, "done", who="operator", resolve_actions=True)
+        self.run_loop()
+        (body,) = self.posted()
+        self.assertTrue(body.startswith(forge.NEUTRAL), body)
+        self.assertNotIn(str(note), body.split("<!--")[0])
+        self.assertNotIn("note", body.split("<!--")[0])
+
     def test_an_unsafe_reason_is_dropped_and_an_unsafe_comment_is_the_neutral_line(self):
         cases = {
             "the reason alone fails": (lambda _slug, text: ["a host name"] if "hub.internal" in text else [], False),
@@ -302,8 +359,29 @@ class TheCloseBack(CloseCase):
                 self.assertNotIn("hub.internal", body)
                 self.assertEqual(forge.NEUTRAL in body, neutral, body)
                 self.assertEqual("Closed as completed." in body, not neutral, body)
-                self.assertEqual(result.neutral, [f"github:{SLUG}#12"] if neutral else [])
                 self.assertEqual(self.forge.closed, {12: "completed"})
+                # The hold is on the item, where the operator reads it: what was held and why, never the text.
+                (held,) = result.held
+                self.assertTrue(held.startswith(f"github:{SLUG}#12 (sd:{self.item}): "), held)
+                self.assertEqual("the comment is the neutral line" in held, neutral, held)
+                self.assertEqual("the reason was left out" in held, not neutral, held)
+                self.assertEqual(self.close_state(self.item)["held"], held.partition("): ")[2])
+                self.assertIn(self.close_state(self.item)["held"], self.notes(self.item)[-1])
+                self.assertNotIn("hub.internal", self.notes(self.item)[-1])
+                self.assertIn(f"held: {held}", result.report())
+
+    def test_what_the_check_found_is_named_in_the_hold(self):
+        self.done("fixed on feat/customer-export")
+        result = self.run_loop(check=lambda _slug, text: ["branch name"] if "feat/" in text else [])
+        self.assertNotIn("feat/customer-export", self.posted()[0])
+        self.assertEqual(result.held, [f"github:{SLUG}#12 (sd:{self.item}): the reason was left out: the check found "
+                                       "branch name"])
+
+    def test_a_comment_posted_whole_holds_nothing(self):
+        self.done()
+        result = self.run_loop()
+        self.assertEqual((result.held, "held" in self.close_state(self.item)), ([], False))
+        self.assertNotIn("left out", self.notes(self.item)[-1])
 
     def test_the_check_reads_the_text_of_the_repository_it_is_posted_to(self):
         seen: list[tuple[str, str]] = []
@@ -427,6 +505,29 @@ class TheCloseBackResumes(CloseCase):
         self.forge.calls.clear()
         self.assertEqual((self.run_loop().closed, self.forge.calls), ([], []))
 
+    def test_a_comment_posted_again_and_its_close_say_the_same_outcome(self):
+        """Pack sd:15778 review, advisory: the comment failed as completed; the item was reopened and cancelled.
+        The retry posts not planned, so it closes as not planned."""
+        self.done()
+        self.forge.fail.append("comment")
+        self.run_loop()
+        transition(self.connection, self.item, "in_progress", who="operator")
+        progress.cancel_work(self.connection, self.item, reason="out of scope", who="operator", guard=progress.task_guard)
+        self.assertTrue(self.run_loop().ok)
+        (body,) = self.posted()
+        self.assertIn("Closed as not planned.", body)
+        self.assertEqual(self.forge.closed, {12: "not_planned"})
+
+    def test_a_comment_that_landed_decides_the_close_whatever_the_item_says_now(self):
+        self.done()
+        self.forge.lose.append("comment")
+        self.run_loop()
+        transition(self.connection, self.item, "in_progress", who="operator")
+        progress.cancel_work(self.connection, self.item, reason="out of scope", who="operator", guard=progress.task_guard)
+        self.assertTrue(self.run_loop().ok)
+        self.assertIn("Closed as completed.", self.posted()[0])
+        self.assertEqual((len(self.posted()), self.forge.closed), (1, {12: "completed"}))
+
     def test_the_reason_of_the_first_attempt_is_the_one_the_retry_closes_with(self):
         progress.cancel_work(self.connection, self.item, reason="out of scope", who="operator", guard=progress.task_guard)
         self.forge.fail.append("close")
@@ -457,11 +558,21 @@ class TheGitHubProvider(unittest.TestCase):
 
     def test_an_issue_read_is_one_get_and_says_whether_it_is_a_pull_request(self):
         runner = Runner(said({"number": 12, "title": "t", "body": None, "state": "open"}),
-                        said({"number": 13, "title": "t", "body": "b", "state": "closed", "pull_request": {}}))
+                        said({"number": 13, "title": "t", "body": "b", "state": "closed", "pull_request": {},
+                              "user": {"login": "Someone"}}))
         hub = forge.GitHub(runner)
-        self.assertEqual(hub.issue("o/r", 12), {"title": "t", "body": "", "state": "open", "pull": False})
-        self.assertEqual(hub.issue("o/r", 13), {"title": "t", "body": "b", "state": "closed", "pull": True})
+        self.assertEqual(hub.issue("o/r", 12), {"title": "t", "body": "", "state": "open", "pull": False, "author": ""})
+        self.assertEqual(hub.issue("o/r", 13),
+                         {"title": "t", "body": "b", "state": "closed", "pull": True, "author": "Someone"})
         self.assertEqual(runner.calls[0], (["gh", "api", "repos/o/r/issues/12"], None))
+
+    def test_the_signed_in_user_is_one_read_and_an_answer_without_a_login_is_unknown(self):
+        runner = Runner(said({"login": "Operator"}))
+        self.assertEqual(forge.GitHub(runner).viewer(), "Operator")
+        self.assertEqual(runner.calls, [(["gh", "api", "user"], None)])
+        for answer in (said({}), said({"login": ""}), said({"login": None}), said([]), (1, "", "HTTP 401"), (0, "", "")):
+            with self.subTest(answer=answer), self.assertRaises(forge.ForgeError):
+                forge.GitHub(Runner(answer)).viewer()
 
     def test_a_comment_is_one_post_with_its_body_on_stdin(self):
         runner = Runner(said({"id": 1}))
@@ -516,10 +627,11 @@ class TheGitHubProvider(unittest.TestCase):
         connection.execute("UPDATE repo SET declarations = '{\"policy\":{\"issues\":\"file\"}}'")
         upsert_shadow(connection, tracker="github", repo=SLUG, number=3, kind="issue", state="open", author="stranger",
                       url=f"https://github.com/{SLUG}/issues/3")
-        runner = Runner(said({"number": 3, "title": "from the runner", "body": "b", "state": "open"}))
+        runner = Runner(said({"login": "operator"}),
+                        said({"number": 3, "title": "from the runner", "body": "b", "state": "open"}))
         result = forge.run(connection, runner=runner)
         self.assertEqual(len(result.filed), 1, result.report())
-        self.assertEqual(runner.calls, [(["gh", "api", f"repos/{SLUG}/issues/3"], None)])
+        self.assertEqual(runner.calls, [(["gh", "api", "user"], None), (["gh", "api", f"repos/{SLUG}/issues/3"], None)])
 
 
 EXTREMES = ["", " ", "\x00", "\n", "#", ":", "github:", "github:o/r#", "github:o/r#0", "github:o/r#-1", "github:o/r#1.0",
@@ -558,10 +670,25 @@ class TheParsersHoldOverExtremeInput(unittest.TestCase):
                     read.append(text)
                     return verdict
 
-                text, neutral = forge.comment_text(forge.COMPLETED, reason, ["Commit: https://example.test/c"], check, SLUG)
-                self.assertEqual(neutral, bool(verdict))
+                text, held = forge.comment_text(forge.COMPLETED, reason, ["Commit: https://example.test/c"], check, SLUG)
+                self.assertEqual(bool(held), bool(verdict) and bool(read))
                 self.assertIn(text, [*read, forge.NEUTRAL])
                 self.assertEqual(text == forge.NEUTRAL, bool(verdict))
+                if len(reason) > 4:
+                    self.assertNotIn(reason, held)  # a hold names the finding, never the text
+
+    def test_no_generated_clause_survives_in_a_reason_wherever_it_stands(self):
+        clauses = ["resolved open note 1", "resolved open notes 1, 22, 333", "kept open notes 9", "resolved open question 4",
+                   "resolved open questions 4, 5", "waived: 1 criteria (decision #2)", "resolved open notes " + "9, " * 5000 + "9"]
+        words = ["", "fixed", "fixed; and tested", "a; b; c", "resolved it by hand", "kept the old name", "x" * 10000]
+        for word in words:
+            for first in clauses:
+                for second in ["", *clauses]:
+                    made = "; ".join(part for part in (word, first, second) if part)
+                    with self.subTest(made=made[:60]):
+                        self.assertEqual(forge.own_reason(made), word)
+        for value in EXTREMES:
+            self.assertIsInstance(forge.own_reason(value), str)
 
     def test_an_issue_read_of_any_shape_is_an_issue_or_a_forge_error(self):
         shapes: list = [None, 0, "", [], {}, {"number": "12"}, {"number": True, "title": "t", "body": "", "state": "open"},

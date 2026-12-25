@@ -34,7 +34,8 @@ with open(os.environ["GH_CALLS"], "a", encoding="utf-8") as log:
 if argv[:1] == ["auth"]:
     sys.exit(int(os.environ.get("GH_AUTH_CODE", "0")))
 if "graphql" in argv:
-    print(os.environ.get("GH_SEARCH", "{}"))
+    mine = os.environ.get("GH_SEARCH_OTHERS") and any("author:@me" in word for word in argv)
+    print(os.environ["GH_SEARCH_OTHERS"] if mine else os.environ.get("GH_SEARCH", "{}"))
     sys.exit(0)
 if "--method" in argv:
     if "--input" in argv:
@@ -44,6 +45,9 @@ if "--method" in argv:
         sys.stderr.write("HTTP 502: Bad Gateway\\n")
         sys.exit(int(os.environ["GH_PATCH_CODE"]))
     print(json.dumps({"html_url": "https://github.com/o/r/issues/9", "state": "closed"}))
+    sys.exit(0)
+if argv == ["api", "user"]:
+    print(json.dumps({"login": "operator"}))
     sys.exit(0)
 if os.environ.get("GH_ISSUE") and argv[:1] == ["api"] and "/issues/" in argv[1] and argv[1].rsplit("/", 1)[1].isdigit():
     print(json.dumps({**json.loads(os.environ["GH_ISSUE"]), "number": int(argv[1].rsplit("/", 1)[1])}))
@@ -278,8 +282,11 @@ class TheIssueLoop(ShadowCase):
         super().setUp()
         self.policy("file")
         self.connection.execute("UPDATE repo SET remote = 'https://github.com/o/r' WHERE path = ?", (self.repo,))
+        # The two issues are someone else's: the `author:@me` search finds none (`GH_SEARCH_OTHERS` answers it).
         # No pattern file under this home: the privacy-pattern scan cannot pass, whatever the machine holds.
+        nothing = {"data": {"search": {"issueCount": 0, "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}
         self.environment(GH_SEARCH=json.dumps(TWO_OPEN_ISSUES), SYSTEM_TOOLS_CONFIG=str(self.home / "no-config"),
+                         GH_SEARCH_OTHERS=json.dumps(nothing),
                          GH_ISSUE=json.dumps({"title": "the installer leaves a stale lock", "body": "steps", "state": "open"}))
 
     def policy(self, word: str) -> None:
@@ -309,6 +316,14 @@ class TheIssueLoop(ShadowCase):
         code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
         self.assertEqual((code, self.lines(out), len(self.filed()), self.writes()), (0, [], 2, []))
 
+    def test_issues_the_operator_opened_are_not_filed(self):
+        """Review of sd:15778: every search answers the two issues, `author:@me` too, so the store marks them the
+        operator's own. Nothing is filed, nothing is read and nothing is written."""
+        self.environment(GH_SEARCH_OTHERS="")
+        code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual((code, self.lines(out), self.filed(), self.writes()), (0, [], {}, []))
+        self.assertEqual([call for call in self.gh_calls() if call[:1] == ["api"] and "graphql" not in call], [])
+
     def test_a_read_repository_and_a_recovery_run_file_nothing_and_say_nothing(self):
         self.policy("read")
         code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
@@ -330,7 +345,10 @@ class TheIssueLoop(ShadowCase):
         self.assertNotIn("fixed the stale lock", comment["body"])
         self.assertEqual(close, {"state": "closed", "state_reason": "completed"})
         self.assertIn(f"shadow sync[issue loop]: closed: github:o/r#11 (sd:{item})", out)
-        self.assertIn("neutral comment", out)
+        self.assertIn(f"shadow sync[issue loop]: held: github:o/r#11 (sd:{item}): the comment is the neutral line: "
+                      "the check found ", out)
+        note = self.connection.execute("SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", (item,)).fetchone()
+        self.assertIn("the comment is the neutral line", note["body"])  # the hold, where the operator reads the item
         self.run_verb(sd_shadow.shadow_sync, strict=True)
         self.assertEqual(len(self.writes()), 2)  # once
 

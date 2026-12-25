@@ -21,7 +21,7 @@ Every tracker call in the library names GitHub, so a second forge would mean a s
 
 One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
 
-- **Provider.** A class per forge with `issue`, `comment`, `has_comment`, `close` and two url builders.
+- **Provider.** A class per forge with `viewer`, `issue`, `comment`, `has_comment`, `close` and two url builders.
   `PROVIDERS` maps a remote kind (`repos.parse_remote`) to its class. `GitHub` is the one entry, over `gh api`.
   A second forge is one class, one `PROVIDERS` entry and a remote kind `parse_remote` names.
   Listing stays the collector's: the sync stores the open issues, and the loop reads `shadow`.
@@ -31,12 +31,19 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   one `task` item: status `planning`, ref `github:<owner>/<repo>#N` under source `task-ref`, and one note that
   holds the issue's title and body between `untrusted.wrap`'s outside-text marks. The ref is what Queue's External
   filter reads, so the item stays out of the default queue. At most 20 issues a run; the rest wait and are counted.
+  The operator's own issue is no intake: a `shadow` row marked `filed` is skipped before any read, and an issue the
+  forge says the signed-in user opened is skipped after it. A failed read of who is signed in files nothing.
 - **Close-back.** For a done item that intake filed (`fields.forge.intake`), the loop posts one comment and
   closes the issue: `completed`, or `not_planned` for a cancelled item. The comment says the outcome, the item's
   hand-written reason, and the merged pull requests and delivery commits the item holds in that repository.
+  The clauses the machine adds to a close reason (`resolved open notes 12`, `kept open notes 9`, `waived: ...`) are
+  no part of it, with or without a reason before them. An item with no reason and no link gets the neutral line.
 - **Public-safety check.** The caller passes `check(slug, text)`. The pack's verb passes the dashboard's
-  `issue_filing.comment_findings`: File issue's rules and the leak guard's scan. The whole comment is checked, then
-  the comment without the reason. What still fails, or a missing check, posts one neutral line with no item text.
+  `issue_filing.comment_findings`: File issue's rules, with the branch and worktree names of the repository's own
+  checkout, and the leak guard's scan. A checkout that does not answer git is a finding, not a pass.
+  The whole comment is checked, then the comment without the reason. What still fails, or a missing check, posts
+  one neutral line with no item text. The issue closes either way. What was held back and why is recorded in
+  `fields.forge.close.held`, in the item's closing note and in a `held:` line of the run; none of them quote the text.
 - **Verb and job.** `sd shadow sync` runs one pass after its per-tracker syncs, under the shadow-sync lock.
   A recovery run (`--since`, `--until`) skips it. The existing hourly hub job therefore runs it:
   no new verb, no new job, no change in the system repository. `shadow_sync.sync` still closes nothing.
@@ -67,7 +74,8 @@ Rejected: a new state kind for the close steps. The item's own `fields.forge` ho
 | --- | --- | --- | --- | --- |
 | Intake read | Nothing | The issue read fails or answers another issue | Reported; no item; the next run reads it again | `TheIntake.test_a_failed_read_files_nothing_and_the_next_run_files_it` |
 | Intake file | Item, its outside-text note and `fields.forge.intake`, one transaction | The process stops before the commit | The transaction rolls back; the next run files it once; the unique `(source, external_id)` index refuses a second item | `TheIntake.test_a_run_stopped_between_the_read_and_the_write_leaves_nothing_and_the_next_files_once` |
-| Close intent | `fields.forge.close` = `commenting` with the comment's token | The process stops before the post | The next run finds no comment with the token and posts under the same token | `TheCloseBackResumes.test_a_run_stopped_before_the_comment_posts_it_under_the_recorded_token` |
+| Intake viewer | Nothing | The read of who is signed in fails | Reported; no issue is filed this run; close-back still runs; the next run reads it again | `TheIntake.test_an_unknown_signed_in_user_files_nothing` |
+| Close intent | `fields.forge.close` = `commenting` with the comment's token, and the outcome and hold of the comment about to post, written before each post | The process stops before the post | The next run finds no comment with the token and posts under the same token; the close says the outcome of the comment that landed (`test_a_comment_posted_again_and_its_close_say_the_same_outcome`) | `TheCloseBackResumes.test_a_run_stopped_before_the_comment_posts_it_under_the_recorded_token` |
 | Comment | The forge's comment, marked with the token | The post fails, or its answer is lost | Unknown, so the next run searches the issue's comments for the token before it posts; a failed search posts nothing | `test_a_failed_comment_is_reported_not_recorded_closed_and_retried`, `test_a_comment_whose_answer_was_lost_is_found_by_its_token_and_not_posted_twice`, `test_a_failed_search_for_the_comment_posts_nothing` |
 | Commented | `close.state` = `commented` | The process stops after the post, before the record | The next run finds the token and posts none | `test_a_run_stopped_after_the_comment_finds_it_and_posts_none_again` |
 | Close | The forge's issue state | The close fails, or its answer is lost | Reported; never recorded closed; the next run closes again with the first attempt's reason and no second comment | `test_a_failed_close_is_reported_not_recorded_closed_and_retried_without_a_second_comment`, `test_a_close_whose_answer_was_lost_is_closed_again_and_then_recorded` |
@@ -81,7 +89,8 @@ The resume tests are in `tests/sd_db/test_forge.py`, class `TheCloseBackResumes`
 - [ ] A `file` repository's open issue becomes one `planning` item; a second run files none.
 - [ ] A `read` or `ask` repository gets no item and no forge call.
 - [ ] A done item closes its issue as completed with one comment; a cancelled one as not planned.
-- [ ] A comment that fails the check holds the neutral line and none of the item's text.
+- [ ] A comment that fails the check holds the neutral line and none of the item's text, and the item says so.
+- [ ] An issue the operator opened is never filed, and a `file` repository asks about an agent's issue update.
 - [ ] A failed comment or close exits 1 under `--strict`, records nothing closed and is retried.
 
 ## Risks
@@ -90,7 +99,9 @@ The resume tests are in `tests/sd_db/test_forge.py`, class `TheCloseBackResumes`
   operator; the text sits in a note between outside-text marks; the title is cut to one line of 200 characters.
 - A comment publishes text. The check is the one File issue uses; a failed, missing or raising check posts the
   neutral line. What ties a pass to its subject: the check reads the exact text posted, for the repository it is
-  posted to, and names the other registered repositories as private.
+  posted to, and names the other registered repositories and that checkout's branches and worktrees as private.
+- Who the operator is comes from the forge's signed-in user, per run. A run under another login would file the
+  operator's issues. Accepted: the hub's `gh` is the operator's, and the `filed` mark covers the issues it knows.
 - A close is tied to its issue by the item's own row: `fields.forge.intake`, which only intake writes, and the ref,
   whose repository must be a `file` repository now. A done item with the same kind of ref and no mark is left alone.
 - The hourly job runs `--strict`, so a forge outage fails the job's run until the forge answers. Accepted: that is

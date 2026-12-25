@@ -8,14 +8,16 @@ class here, one more `PROVIDERS` entry, and a remote kind `parse_remote` names: 
 this module writes, and only for a repository whose `policy.issues` is `file` at the moment of each write.
 
 Listing is the collector's: `sd shadow sync` stores every open issue of a `file` repository in `shadow`, and
-`repos.intake_issues` names the ones no item carries. The provider is asked for one issue's text, a comment, and a close.
+`repos.intake_issues` names the ones no item carries. The provider is asked who is signed in, for one issue's text,
+a comment, and a close.
 
     step          state moved                              a failure there                next run
     intake read   nothing                                  the issue is not read          reads it again
     intake file   the item, its outside-text note and      the transaction rolls back     files it; the unique ref
                   `fields.forge.intake`, one transaction                                  index refuses a second item
+    intake viewer nothing                                  who is signed in is not read   files nothing; reads it again
     close intent  `fields.forge.close` = commenting, with  nothing left the machine       posts under the same token
-                  the comment's token
+                  the comment's token, outcome and hold
     comment       the forge's comment, marked with the     unknown: posted or not         looks for the token in the
                   token                                                                   issue's comments first
     commented     `close.state` = commented                the comment is there, unrecorded  finds the token, posts none
@@ -72,8 +74,10 @@ COMMENTS_PAGE = 100
 _SLUG = r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"
 _REF = re.compile(rf"([a-z]+):({_SLUG})#([1-9][0-9]{{0,17}})")
 _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-#: What `workflow.change_status` appends to a hand-written close reason: the machine's bookkeeping, not the reason.
-_MACHINE_SUFFIX = re.compile(r"; (?:resolved open |kept open notes |waived: )")
+#: The clauses `workflow.change_status`, `progress.cancel_work` and a delivery end a close reason with, or write as
+#: the whole reason when the operator gave none: the machine's bookkeeping, with note and decision numbers.
+_GENERATED = re.compile(r"(?:(?:\A|; )(?:resolved open (?:notes?|questions?) \d+(?:, \d+)*|kept open notes \d+(?:, \d+)*"
+                        r"|waived: \d+ criteria \(decision #\d+(?:, decision #\d+)*\)))+\Z")
 
 
 class ForgeError(SdDbError):
@@ -86,6 +90,11 @@ def parse_ref(value) -> tuple[str, str, int] | None:
     if found is None or any(part in (".", "..") for part in found[2].split("/")):
         return None  # a dot segment would walk out of the repository's API path
     return found[1], found[2], int(found[3])
+
+
+def own_reason(text) -> str:
+    """A close reason without the clauses the machine wrote: what the operator said, `""` when they said nothing."""
+    return _GENERATED.sub("", text) if isinstance(text, str) else ""
 
 
 def _run(argv: list[str], runner=None, *, stdin: str | None = None, timeout=GH_TIMEOUT_SECONDS) -> tuple[int, str, str]:
@@ -127,15 +136,25 @@ class GitHub:
         except (ValueError, RecursionError):
             raise ForgeError("gh answered no JSON") from None
 
+    def viewer(self) -> str:
+        """The login the calls are signed in as: the operator's, whose own issues intake leaves alone."""
+        found = self._api("user")
+        if not isinstance(found, dict) or not isinstance(found.get("login"), str) or not found["login"]:
+            raise ForgeError("the read of the signed-in user names no login")
+        return found["login"]
+
     def issue(self, slug: str, number: int) -> dict:
-        """`{title, body, state, pull}` of one issue. A read that answers another number is unknown."""
+        """`{title, body, state, pull, author}` of one issue; `author` is `""` for one the forge no longer names.
+        A read that answers another number is unknown."""
         found = self._api(f"repos/{slug}/issues/{number}")
         if (not isinstance(found, dict) or type(found.get("number")) is not int or found["number"] != number
                 or not isinstance(found.get("title"), str) or not isinstance(found.get("body"), (str, type(None)))
                 or found.get("state") not in ("open", "closed")):
             raise ForgeError("the issue read is not the issue asked for")
+        user = found.get("user")
         return {"title": found["title"], "body": found["body"] or "", "state": found["state"],
-                "pull": "pull_request" in found}
+                "pull": "pull_request" in found,
+                "author": user["login"] if isinstance(user, dict) and isinstance(user.get("login"), str) else ""}
 
     def comment(self, slug: str, number: int, body: str) -> None:
         if not isinstance(self._api(f"repos/{slug}/issues/{number}/comments", method="POST", body={"body": body}), dict):
@@ -181,8 +200,9 @@ class Looped:
     problems: list[str] = field(default_factory=list)
     #: New issues past `INTAKE_LIMIT`, left for the next run.
     waiting: int = 0
-    #: Comments whose text was replaced by `NEUTRAL`.
-    neutral: list[str] = field(default_factory=list)
+    #: Closes whose comment left the item's reason out, or is `NEUTRAL`, each with what held it: never the text.
+    #: The same sentence is in the item's closing note and its `fields.forge.close.held`, where the operator reads it.
+    held: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -196,8 +216,7 @@ class Looped:
             lines.append(f"closed: {', '.join(self.closed)}")
         if self.waiting:
             lines.append(f"{self.waiting} new issue(s) wait for the next run")
-        if self.neutral:
-            lines.append(f"neutral comment, the text did not pass the public-safety check: {', '.join(self.neutral)}")
+        lines += [f"held: {line}" for line in self.held]
         lines += [f"skipped: {line}" for line in self.skipped]
         lines += [f"not done, retried next run: {line}" for line in self.problems]
         return lines
@@ -249,10 +268,22 @@ def _fields(row) -> dict:
 def _intake(connection: sqlite3.Connection, served: dict, result: Looped, limit: int) -> None:
     """File one planning item per open third-party issue of a `file` repository that no item carries."""
     paths = {path: provider for path, provider in served.values()}
-    new = [(path, row) for path, rows in repos.intake_issues(connection).items() if path in paths for row in rows]
+    # The operator's own issue is no intake (review of sd:15778): `intake_issues` knows their login only from a
+    # `reason = 'filed'` row, and an issue they opened and took is stored `assigned`. Its `filed` mark stops it here;
+    # one only the sweep saw has no mark, so the forge says who opened it and who is signed in, below.
+    own = {row["url"] for row in connection.execute("SELECT url FROM shadow WHERE filed = 1")}
+    new = [(path, row) for path, rows in repos.intake_issues(connection).items() if path in paths
+           for row in rows if row["url"] not in own]
     result.waiting = max(0, len(new) - limit)
+    viewers: dict = {}
     for path, row in new[:limit]:
         provider, slug, number = paths[path], row["repo"], row["number"]
+        if provider not in viewers:
+            try:
+                viewers[provider] = provider.viewer().lower()
+            except ForgeError as error:
+                result.problems.append(f"who is signed in was not read, so no issue is filed: {error}")
+                return
         ref = f"{provider.tracker}:{slug}#{number}"
         if parse_ref(ref) is None:
             result.problems.append(f"{row['url']}: its repository and number make no ref")
@@ -262,8 +293,8 @@ def _intake(connection: sqlite3.Connection, served: dict, result: Looped, limit:
         except ForgeError as error:
             result.problems.append(f"{ref}: not read, so not filed: {error}")
             continue
-        if issue["pull"] or issue["state"] != "open":
-            continue  # a pull request is no issue, and a closed one is the collector's to settle
+        if issue["pull"] or issue["state"] != "open" or issue["author"].lower() == viewers[provider]:
+            continue  # a pull request is no issue, a closed one is the collector's to settle, their own is no intake
         body = issue["body"] if len(issue["body"]) <= BODY_MAX else issue["body"][:BODY_MAX] + "\n[cut: the issue is longer]"
         title = _line(issue["title"], TITLE_MAX) or f"{provider.name} issue {slug}#{number}"
         text = untrusted.wrap(f"{provider.name} issue {slug}#{number}", f"{issue['title']}\n\n{body}")
@@ -290,13 +321,13 @@ def _outcome(row, notes: list) -> tuple[str, str]:
 
     receipt = completion_record(row)
     if receipt is not None and receipt.get("outcome") == "cancelled":
-        return NOT_PLANNED, str(receipt.get("reason") or "")
+        return NOT_PLANNED, own_reason(receipt.get("reason"))
     for note in reversed(notes):
         body = str(note["body"] or "")
         if note["kind"] == "status_change" and body.partition(" by ")[0].endswith(" -> done"):
             if reads.done_delivered_at(body):
                 return COMPLETED, ""  # the links say it
-            return COMPLETED, _MACHINE_SUFFIX.split(body.partition(": ")[2], maxsplit=1)[0]
+            return COMPLETED, own_reason(body.partition(": ")[2])
     return COMPLETED, ""
 
 
@@ -322,27 +353,32 @@ def _links(connection: sqlite3.Connection, provider, slug: str, number: int, ite
             + [f"Commit: {provider.commit_url(slug, commit)}" for commit in commits[:LINKS_MAX]])
 
 
-def comment_text(outcome: str, reason: str, links: list[str], check, slug: str) -> tuple[str, bool]:
-    """`(text, neutral)`: the comment a close posts, and whether `NEUTRAL` replaced it.
+def comment_text(outcome: str, reason: str, links: list[str], check, slug: str) -> tuple[str, str]:
+    """`(text, held)`: the comment a close posts, and what was held back from it, `""` for nothing.
 
     `check(slug, text)` names what makes a text unsafe to publish, empty for none. The whole comment is checked, then
     the comment without the item's reason, and what still fails, or raises, is `NEUTRAL`: a text is posted only as
-    the check read it. No `check` is no proof, so it is `NEUTRAL` too.
+    the check read it. No `check` is no proof, so it is `NEUTRAL` too. `held` says which and names the findings,
+    never the text. An item with no reason of the operator's and no link has nothing to say: `NEUTRAL`, nothing held.
     """
-    if check is None:
-        return NEUTRAL, True
     reason = _line(reason, 1000)
-    head = [HEADLINE[outcome]]
-    for parts in ([*head, f"Reason: {reason}", *links] if reason else None, [*head, *links]):
+    if not reason and not links:
+        return NEUTRAL, ""
+    if check is None:
+        return NEUTRAL, "the comment is the neutral line: no check was given"
+    why = ""
+    for parts in ([HEADLINE[outcome], f"Reason: {reason}", *links] if reason else None, [HEADLINE[outcome], *links]):
         if parts is None:
             continue
         text = "\n\n".join(parts)
         try:
-            if not check(slug, text):
-                return text, False
-        except Exception:  # noqa: BLE001 - a check that fails proves nothing safe
-            break
-    return NEUTRAL, True
+            found = [str(each) for each in check(slug, text)]
+        except Exception as error:  # noqa: BLE001 - a check that fails proves nothing safe
+            return NEUTRAL, f"the comment is the neutral line: the check did not run ({type(error).__name__})"
+        if not found:
+            return text, f"the reason was left out: {why}" if why else ""
+        why = why or "the check found " + ", ".join(found)
+    return NEUTRAL, f"the comment is the neutral line: {why}"
 
 
 def _since(stamp) -> str | None:
@@ -372,21 +408,25 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
         # A token is an earlier attempt: its comment may be there, so look before posting a second one.
         if token is None or not provider.has_comment(slug, number, MARK.format(token=token), _since(state.get("at"))):
             links = _links(connection, provider, slug, number, item, notes) if row["repo"] == path else []
-            text, neutral = comment_text(outcome, reason, links, check, slug)
-            if token is None:
-                token = secrets.token_hex(16)
-                _record(connection, item, state, state="commenting", token=token, reason=outcome, at=now())
-            provider.comment(slug, number, f"{text}\n\n{MARK.format(token=token)}")
-            if neutral:
-                result.neutral.append(row["external_id"])
+            text, held = comment_text(outcome, reason, links, check, slug)
+            # Before the post, each time: the outcome and the hold recorded are those of the comment that lands,
+            # so the close below says what the comment said (review of sd:15778).
+            state.pop("held", None)
+            _record(connection, item, state, state="commenting", token=token or secrets.token_hex(16), reason=outcome,
+                    at=state.get("at") or now(), **({"held": held} if held else {}))
+            provider.comment(slug, number, f"{text}\n\n{MARK.format(token=state['token'])}")
         _record(connection, item, state, state="commented")
     said = state.get("reason") if state.get("reason") in HEADLINE else outcome
     provider.close(slug, number, said)
+    held = str(state.get("held") or "")
     with transaction(connection):
         _record(connection, item, state, state="closed", reason=said, closed_at=now())
         add_note(connection, item, "comment",
                  f"Closed {provider.name} issue {slug}#{number} as {'not planned' if said == NOT_PLANNED else 'completed'}: "
-                 f"{provider.issue_url(slug, number)}", session=SESSION)
+                 f"{provider.issue_url(slug, number)}" + (f"\nHeld back from its comment: {held}" if held else ""),
+                 session=SESSION)
+    if held:
+        result.held.append(f"{row['external_id']} (sd:{item}): {held}")
 
 
 def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, check) -> None:
@@ -435,4 +475,4 @@ def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: d
     return result
 
 
-__all__ = ["FILE", "NEUTRAL", "PROVIDERS", "ForgeError", "GitHub", "Looped", "comment_text", "file_repos", "parse_ref", "run"]
+__all__ = ["FILE", "NEUTRAL", "PROVIDERS", "ForgeError", "GitHub", "Looped", "comment_text", "file_repos", "own_reason", "parse_ref", "run"]
