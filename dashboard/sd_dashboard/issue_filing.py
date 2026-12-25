@@ -87,6 +87,7 @@ BODY_MAX = 20000
 TEXT_MAX = 12000
 #: What stands where the sanitizer took something out, so the preview shows the place.
 REMOVED = "[removed]"
+_WORD = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 #: Passes of `RULES` before a text that still changes is refused.
 PASSES = 12
 RUN_ID = re.compile(r"(github|jira)-[1-9][0-9]{0,18}-[0-9]{8}T[0-9]{6}Z")
@@ -166,26 +167,42 @@ def _fold(text: str) -> str:
 class _Folded:
     """A rule of the run's own names, matched on `_fold`'s form. A match is a span of the text as it was given."""
 
-    def __init__(self, pattern: re.Pattern):
-        self.pattern = pattern
+    def __init__(self, names: list[str], plain: bool):
+        self.names, self.plain = names, plain
 
-    def search(self, text: str):
-        return self.pattern.search(_fold(text))
+    def spans(self, text: str) -> list[list[int]]:
+        """Where a name stands in `text`, merged where two overlap. A fold can change a length (`ß` is `ss`), so each
+        end of a match is mapped to the text by the folded length of the text before it, outward: never half a name.
 
-    def subn(self, repl: str, text: str) -> tuple[str, int]:
-        """`text` with each match replaced whole, and their count. A fold can change a length (`ß` is `ss`), so each
-        end of a match is mapped to the text by the folded length of the text before it, outward: never half a name."""
+        A plain name keeps an ASCII boundary, or `github` would lose its tail to a host named `hub`. It is read in
+        the text as given: `é` beside the name is no letter of a word here, and neither is `ß`, though it folds to `ss`.
+        """
         def before(at: int) -> int:
             return len(_fold(text[:at]))
 
+        folded, found = _fold(text), []
+        for name in self.names:
+            at = folded.find(name)
+            while at >= 0:
+                start = bisect.bisect_right(range(len(text) + 1), at, key=before) - 1
+                end = bisect.bisect_left(range(len(text) + 1), at + len(name), key=before)
+                if not (self.plain and (text[start - 1:start] in _WORD | {"."} or text[end:end + 1] in _WORD)):
+                    found.append([start, end])
+                at = folded.find(name, at + 1)
         spans: list[list[int]] = []
-        for match in self.pattern.finditer(_fold(text)):
-            start = bisect.bisect_right(range(len(text) + 1), match.start(), key=before) - 1
-            end = bisect.bisect_left(range(len(text) + 1), match.end(), key=before)
+        for start, end in sorted(found):
             if spans and start < spans[-1][1]:
                 spans[-1][1] = max(end, spans[-1][1])
             else:
                 spans.append([start, end])
+        return spans
+
+    def search(self, text: str) -> bool:
+        return bool(self.spans(text))
+
+    def subn(self, repl: str, text: str) -> tuple[str, int]:
+        """`text` with each match replaced whole, and their count."""
+        spans = self.spans(text)
         for start, end in reversed(spans):
             text = text[:start] + repl + text[end:]
         return text, len(spans)
@@ -200,14 +217,11 @@ def _literal_rules(context: dict) -> list[tuple[str, re.Pattern | _Folded]]:
         # full-width or in another case would else never match the text (review rounds 6 and 7 of sd:15778).
         names = sorted({read for read in (_fold(normalized(name)) for name in context.get(key) or ()
                                           if isinstance(name, str)) if len(read) >= 3}, key=len, reverse=True)
+        # A name with a slash is distinctive, so it goes even glued to a word; a plain one (a host such as `hub`)
+        # keeps its boundary (`_Folded.spans`).
         for slashed in (True, False):
-            group = [name for name in names if ("/" in name) == slashed]
-            if group:
-                alternation = "|".join(re.escape(name) for name in group)
-                # A name with a slash is distinctive, so it goes even glued to a word; a plain one (a host such as
-                # `hub`) keeps an ASCII boundary, or `github` would lose its tail. `é` before it is no boundary.
-                edge = ("", "") if slashed else (r"(?<![A-Za-z0-9._-])", r"(?![A-Za-z0-9_-])")
-                rules.append((category, _Folded(re.compile(edge[0] + "(?:" + alternation + ")" + edge[1]))))
+            if group := [name for name in names if ("/" in name) == slashed]:
+                rules.append((category, _Folded(group, plain=not slashed)))
     home = context.get("home")
     if isinstance(home, str) and len(home) > 1:
         rules.append(("local path", re.compile(re.escape(normalized(home).rstrip("/")) + r"\S*")))

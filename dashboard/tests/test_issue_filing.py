@@ -449,10 +449,12 @@ class TheSanitizer(FilingCase):
                 self.assertEqual((clean["removed"], clean["blocked"]), ({"branch name": 1}, []))
                 # Removed whole, by its span in the text as given, whatever length its folded form has.
                 self.assertEqual(clean["body"], f"It broke on {REMOVED} again.")
-                glued = sanitize("Export fails", f"x{written}{written} and \u00df{written}\u00df.", context)
-                self.assertEqual((glued["body"], glued["removed"]) if "/" in name else (None, None),
-                                 (f"x{REMOVED}{REMOVED} and \u00df{REMOVED}\u00df.", {"branch name": 3})
-                                 if "/" in name else (None, None))
+                # A plain name keeps its ASCII boundary (`github` keeps its tail), read in the text as given: `ß`
+                # folds to `ss` and is still no letter of a word here, so the name glued to it goes.
+                glued = sanitize("Export fails", f"\u00df{written}\u00df and x{written}{written}.", context)
+                kept = REMOVED if "/" in name else normalized(written)
+                self.assertEqual((glued["body"], glued["removed"]),
+                                 (f"\u00df{REMOVED}\u00df and x{kept}{kept}.", {"branch name": 3 if "/" in name else 1}))
 
                 # The same through the checkout's listing and the automatic comment's check, on the text as written.
                 def git(directory, *args, name=name):

@@ -62,7 +62,9 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   the text so a full-width or decomposed spelling reads as what a reader sees, then full case folding, then NFKC
   again, since a fold can leave a sequence that composes. `straße` and `STRASSE` are one name. Unicode's default
   folding keeps the Turkish dotted and dotless i apart from the plain one; no locale rule is added. Where the
-  sanitizer strips, a match is mapped back to its span in the text as given and removed whole. The comment is
+  sanitizer strips, a match is mapped back to its span in the text as given and removed whole. A plain name's
+  ASCII boundary (`github` keeps its tail) is read in the text as given, so `ß` beside a name is no letter of a
+  word though it folds to `ss`. The comment is
   checked as a reader sees it and as written, and is posted as written.
   The whole comment is checked, then the comment without the reason. What still fails, or a missing check, posts
   one neutral line with no item text. The issue closes either way. What was held back and why is recorded in
