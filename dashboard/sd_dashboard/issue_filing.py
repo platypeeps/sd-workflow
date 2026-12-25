@@ -272,16 +272,11 @@ def comment_findings(connection, repo: str, text: str, *, guard: Path | str | No
     as a reader sees it, then the privacy-pattern scan over the text as written and as normalized. It strips nothing:
     the caller posts the text whole or not at all.
 
-    The names include the branch and linked-worktree names of the repository's own checkout, as a filed issue's do
-    (review of sd:15778). A checkout that is not registered, or either listing failing, leaves them unknown, which
-    is a finding.
+    The names include the branch, worktree and folder names of every registered checkout of the repository, as a
+    filed issue's do (`_context`, review of sd:15778). No registered checkout, or a listing that fails in any of
+    them, leaves the names unknown, which is a finding.
     """
-    from sd_db import paths, repos
-
-    remotes = ((row["path"], repos.parse_remote(row["remote"])) for row in repos.registered(connection))
-    checkout = next((paths.expand(path) for path, remote in remotes
-                     if remote.kind == "github" and f"{remote.owner}/{remote.name}".lower() == repo.lower()), None)
-    context = _context(connection, checkout, {"repo": repo})
+    context = _context(connection, None, {"repo": repo})
     if not context["listed"]:
         return [f"the branch and worktree names of {repo} could not be checked: its checkout did not answer"]
     read = normalized(text)
@@ -388,11 +383,15 @@ def prompt_input(state: dict) -> str:
 
 
 def _context(connection, checkout: Path | None, target: dict) -> dict:
-    """What the sanitizer strips beyond its fixed rules: names this run can enumerate from disk and the store."""
-    from sd_db import repos
+    """What the sanitizer strips beyond its fixed rules: names this run can enumerate from disk and the store.
+
+    `branches` holds the branch, worktree and folder names of `checkout` and of every registered checkout of the
+    target repository; `listed` says whether all of them answered both listings.
+    """
+    from sd_db import paths, repos
 
     own = target.get("repo", "").lower()
-    repositories = []
+    repositories, checkouts = [], [] if checkout is None else [checkout]
     for row in repos.registered(connection):
         remote = repos.parse_remote(row["remote"])
         if remote.kind == "github" and f"{remote.owner}/{remote.name}".lower() != own:
@@ -400,19 +399,23 @@ def _context(connection, checkout: Path | None, target: dict) -> dict:
             # The bare name too when it is a name, not a word (`secret-plans`, not `tool`), and not the target's own.
             if "-" in remote.name and remote.name.lower() != own.rpartition("/")[2]:
                 repositories.append(remote.name)
-    branches, listed = [], False
-    if checkout is not None and checkout.is_dir():
-        heads = _git(checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads")
-        trees = _git(checkout, "worktree", "list", "--porcelain")
-        # False when either listing failed: the names are unknown then, not none (`comment_findings` holds on it).
-        listed = heads is not None and trees is not None
-        # Git lists the main checkout first. Its folder is the repository's, no private name; a linked worktree's is.
-        linked = [Path(line[len("worktree "):]).name for line in (trees or "").splitlines()
-                  if line.startswith("worktree ")][1:]
-        # A branch named `main` or `fix` is a word; a branch name with a slash or a dash is a name. The repository's
-        # own public name is neither: its links carry it.
-        branches = [name for name in [*(heads or "").split(), *linked]
-                    if ("/" in name or "-" in name) and name.lower() != own.rpartition("/")[2]]
+        elif remote.kind == "github":
+            # Every registered checkout of the target, not the first by path: a remote may have several, and a
+            # name private in any of them is private (review round 5 of sd:15778).
+            checkouts.append(paths.expand(row["path"]))
+    # False when there is no checkout or any listing failed: the names are unknown then, not none.
+    names, listed = [], bool(checkouts)
+    for each in dict.fromkeys(checkouts):
+        heads = _git(each, "for-each-ref", "--format=%(refname:short)", "refs/heads") if each.is_dir() else None
+        trees = _git(each, "worktree", "list", "--porcelain") if each.is_dir() else None
+        listed = listed and heads is not None and trees is not None
+        # Every worktree's folder, the main checkout's too: `customer-rollout` holding `example/tool` is a name.
+        names += [*(heads or "").split(), *(Path(line[len("worktree "):]).name for line in (trees or "").splitlines()
+                                            if line.startswith("worktree "))]
+    # A branch named `main` or `fix` is a word; a name with a slash or a dash is a name. The repository's own public
+    # name is the one exception, as a folder or a branch: its links carry it.
+    branches = [name for name in dict.fromkeys(names)
+                if ("/" in name or "-" in name) and name.lower() != own.rpartition("/")[2]]
     host = socket.gethostname()
     hosts = {host, host.split(".")[0]}
     return {"repositories": repositories, "branches": branches, "listed": listed,

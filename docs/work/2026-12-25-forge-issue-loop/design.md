@@ -51,11 +51,13 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   The clauses the machine adds to a close reason (`resolved open notes 12`, `kept open notes 9`, `waived: ...`) are
   no part of it, with or without a reason before them. An item with no reason and no link gets the neutral line.
 - **Public-safety check.** The caller passes `check(slug, text)`. The pack's verb passes the dashboard's
-  `issue_filing.comment_findings`: File issue's rules, with the branch and linked-worktree names of the
-  repository's own checkout, and the leak guard's scan. A checkout that is not registered, or a branch or worktree
-  listing that fails, is a finding, not a pass. File issue's own preview says so beside the text and blocks
-  nothing: that text is the operator's to read. The main checkout's folder and the repository's own public name are
-  no private names: its pull-request and commit links carry them.
+  `issue_filing.comment_findings`: File issue's rules, with the branch, worktree and folder names of every
+  registered checkout of the repository, and the leak guard's scan. A remote may have several checkouts, and a
+  name private in any of them is private. No registered checkout, or a branch or worktree listing that fails in
+  any of them, is a finding, not a pass. File issue's own preview says so beside the text and blocks nothing: that
+  text is the operator's to read. The repository's own public name is the one name that is never private, as a
+  folder or a branch: its pull-request and commit links carry it. A main checkout in a folder of another name
+  keeps that name private.
   The whole comment is checked, then the comment without the reason. What still fails, or a missing check, posts
   one neutral line with no item text. The issue closes either way. What was held back and why is recorded in
   `fields.forge.close.held`, in the item's closing note and in a `held:` line of the run; none of them quote the text.
@@ -119,6 +121,8 @@ The resume tests are in `tests/sd_db/test_forge.py`, class `TheCloseBackResumes`
   posted to, and names the other registered repositories and that checkout's branches and worktrees as private.
 - A renamed repository whose registered remote still holds the old name reads every issue as `moved`. Accepted:
   it fails closed, and the remote is the operator's to update.
+- A second registered checkout of a `file` repository that this machine does not hold cannot be listed, so every
+  automatic comment there is held to the neutral line. Accepted: it fails closed, and the hold names the cause.
 - Who the operator is comes from the forge's signed-in user, per run. A run under another login would file the
   operator's issues. Accepted: the hub's `gh` is the operator's, and the `filed` mark covers the issues it knows.
 - A close is tied to its issue by the item's own row: `fields.forge.intake`, which only intake writes, and the ref,

@@ -329,6 +329,74 @@ class TheSanitizer(FilingCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn("could not be checked", found[0])
 
+    def test_the_private_names_of_a_repository_come_from_every_checkout_of_it(self):
+        """Review round 5 of sd:15778, the class: one table of `_context`'s names and `listed`. A name private in
+        any registered checkout of the repository is private; a main checkout's folder is private unless it is the
+        repository's own public name; a listing that fails anywhere leaves the names unknown."""
+        def checkout(case, folder, slug, branches=(), linked=()):
+            home = self.root / case / folder
+            home.mkdir(parents=True)
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(home), "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+                               check=True, capture_output=True, timeout=30)
+
+            git("init", "-q", "-b", "main")
+            repos.upsert_repo(self.connection, str(home), remote=f"git@github.com:{slug}.git")
+            git("commit", "-q", "--allow-empty", "-m", "seed")
+            for name in branches:
+                git("branch", name)
+            for index, name in enumerate(linked):
+                git("worktree", "add", "-q", str(self.root / case / name), "-b", f"tree{index}")
+            return home
+
+        # (case, [(folder, branches, linked worktrees)], (failing checkout, failing listing), names, listed)
+        table = [
+            ("folder is the public name", "example/my-tool", [("my-tool", (), ())], None, [], True),
+            ("folder is the public name in capitals", "example/up-tool", [("UP-TOOL", (), ())], None, [], True),
+            ("folder differs and is a word", "example/word-tool", [("rollout", (), ())], None, [], True),
+            ("folder differs and is a name", "example/tool-two", [("customer-rollout", (), ())], None,
+             ["customer-rollout"], True),
+            ("a linked worktree", "example/tree-tool", [("tree-tool", (), ("tree-tool-acme",))], None,
+             ["tree-tool-acme"], True),
+            ("a branch", "example/branch-tool", [("branch-tool", ("feat/customer-export", "word"), ())], None,
+             ["feat/customer-export"], True),
+            ("a branch named as the repository", "example/same-tool", [("same-tool", ("same-tool",), ())], None, [], True),
+            ("two checkouts, a branch only in the second", "example/two-tool",
+             [("alpha", (), ()), ("zulu", ("feat/customer-export",), ())], None, ["feat/customer-export"], True),
+            ("two checkouts, a private folder and a worktree in the second", "example/pair-tool",
+             [("pair-tool", (), ()), ("acme-clone", (), ("acme-tree",))], None, ["acme-clone", "acme-tree"], True),
+            ("two checkouts, the first does not list its branches", "example/fail-one",
+             [("alpha", (), ()), ("zulu", ("feat/kept",), ())], (0, "for-each-ref"), ["feat/kept"], False),
+            ("two checkouts, the second does not list its worktrees", "example/fail-two",
+             [("alpha", ("feat/kept",), ()), ("zulu", (), ())], (1, "worktree"), ["feat/kept"], False),
+            ("one checkout, not listed at all", "example/fail-all", [("alpha", (), ())], (0, None), [], False),
+            ("no checkout registered", "example/absent", [], None, [], False),
+        ]
+        real = issue_filing._git
+        for case, slug, made, failing, names, listed in table:
+            with self.subTest(case):
+                homes = [checkout(case.replace(" ", "-").replace(",", ""), folder, slug, branches, linked)
+                         for folder, branches, linked in made]
+
+                def git(directory, *args, homes=homes, failing=failing):
+                    broken = failing and directory == homes[failing[0]] and failing[1] in (None, args[0])
+                    return None if broken else real(directory, *args)
+
+                with patch.object(issue_filing, "_git", git):
+                    # What the automatic comment's check makes of them.
+                    found = issue_filing.comment_findings(self.connection, slug, "Closed as completed.")
+                    self.assertEqual(bool(found), not listed, found)
+                    for name in names if listed else ():
+                        self.assertEqual(issue_filing.comment_findings(self.connection, slug, f"Reason: see {name}"),
+                                         ["branch name"])
+                    context = issue_filing._context(self.connection, None, {"repo": slug})
+                    self.assertEqual((sorted(context["branches"]), context["listed"]), (sorted(names), listed))
+                    # The checkout a hand-filed run passes is one of them: named twice, read as one.
+                    if homes:
+                        again = issue_filing._context(self.connection, homes[0], {"repo": slug.upper()})
+                        self.assertEqual((sorted(again["branches"]), again["listed"]), (sorted(names), listed))
+
     def test_the_repositorys_own_folder_and_public_name_are_no_private_names(self):
         """Review round 2 of sd:15778: git lists the main checkout among the worktrees, and its folder is the
         repository's public name. Its own pull-request and commit links pass; a linked worktree's folder and a

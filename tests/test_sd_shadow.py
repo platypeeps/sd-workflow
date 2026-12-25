@@ -283,6 +283,7 @@ class TheIssueLoop(ShadowCase):
         super().setUp()
         self.policy("file")
         self.connection.execute("UPDATE repo SET remote = 'https://github.com/o/r' WHERE path = ?", (self.repo,))
+        self.unset_environment("LEAK_GUARD_PATTERNS")  # the operator's override names their own pattern file
         # The two issues are someone else's: the `author:@me` search finds none (`GH_SEARCH_OTHERS` answers it).
         # No pattern file under this home: the privacy-pattern scan cannot pass, whatever the machine holds.
         nothing = {"data": {"search": {"issueCount": 0, "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}
