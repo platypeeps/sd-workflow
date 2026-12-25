@@ -66,6 +66,9 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   ASCII boundary (`github` keeps its tail) is read in the text as given, so `ß` beside a name is no letter of a
   word though it folds to `ss`. The comment is
   checked as a reader sees it and as written, and is posted as written.
+  Nothing changes the text between the check and the post. A reason over 1,000 characters is checked complete,
+  then as shortened, and is said only when both pass: a cut can leave the first part of a private name. The text
+  posted is the last string the check read, plus the loop's own mark, a comment line with a random token.
   The whole comment is checked, then the comment without the reason. What still fails, or a missing check, posts
   one neutral line with no item text. The issue closes either way. What was held back and why is recorded in
   `fields.forge.close.held`, in the item's closing note and in a `held:` line of the run; none of them quote the text.

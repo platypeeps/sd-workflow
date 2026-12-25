@@ -67,6 +67,8 @@ COMPLETED, NOT_PLANNED = "completed", "not_planned"
 HEADLINE = {COMPLETED: "Closed as completed.", NOT_PLANNED: "Closed as not planned."}
 #: What a comment says when its text did not pass the public-safety check, or no check was given: no item text at all.
 NEUTRAL = "This issue is closed. The maintainers tracked it to its end outside this tracker."
+#: The longest reason a comment carries; a longer one is shortened once the check passed it whole.
+REASON_MAX = 1000
 #: The mark a comment carries, so a run that cannot tell whether its comment was posted can look for it.
 MARK = "<!-- close-back: {token} -->"
 #: How far before the recorded attempt the comment search starts: the two clocks differ.
@@ -276,7 +278,7 @@ def _on(connection: sqlite3.Connection, path: str) -> bool:
         return False
 
 
-def _line(text: str, limit: int) -> str:
+def _line(text: str, limit: int | None = None) -> str:
     """One line a reader sees as written: no control or format character, whitespace collapsed, cut at `limit`."""
     kept = "".join(" " if unicodedata.category(char) in ("Cc", "Zl", "Zp") else char for char in text
                    if unicodedata.category(char) not in ("Cf", "Co", "Cs"))
@@ -394,21 +396,29 @@ def comment_text(outcome: str, reason: str, links: list[str], check, slug: str) 
     the comment without the item's reason, and what still fails, or raises, is `NEUTRAL`: a text is posted only as
     the check read it. No `check` is no proof, so it is `NEUTRAL` too. `held` says which and names the findings,
     never the text. An item with no reason of the operator's and no link has nothing to say: `NEUTRAL`, nothing held.
+
+    A reason over `REASON_MAX` is checked complete first, then as shortened, and is said only when both pass: a cut
+    can leave the first part of a private name, which the check does not know (review round 8 of sd:15778). The
+    text returned is the last string the check read. The caller adds `MARK` and nothing else.
     """
-    reason = _line(reason, 1000)
+    whole = _line(reason)
+    reason = whole[:REASON_MAX].rstrip()
     if not reason and not links:
         return NEUTRAL, ""
     if check is None:
         return NEUTRAL, "the comment is the neutral line: no check was given"
     why = ""
-    for parts in ([HEADLINE[outcome], f"Reason: {reason}", *links] if reason else None, [HEADLINE[outcome], *links]):
-        if parts is None:
-            continue
-        text = "\n\n".join(parts)
+    # The complete reason, the reason as it would be posted, then no reason.
+    for said in dict.fromkeys((whole, reason, "")):
+        if why and said:
+            continue  # the complete reason failed, so no part of it is said
+        text = "\n\n".join([HEADLINE[outcome], *([f"Reason: {said}"] if said else []), *links])
         try:
             found = [str(each) for each in check(slug, text)]
         except Exception as error:  # noqa: BLE001 - a check that fails proves nothing safe
             return NEUTRAL, f"the comment is the neutral line: the check did not run ({type(error).__name__})"
+        if not found and said == whole != reason:
+            continue  # it passed complete: the shortened text is checked next, and only that one is posted
         if not found:
             return text, f"the reason was left out: {why}" if why else ""
         why = why or "the check found " + ", ".join(found)

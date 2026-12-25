@@ -439,6 +439,53 @@ class TheCloseBack(CloseCase):
         self.assertEqual(result.held, [f"github:{SLUG}#12 (sd:{self.item}): the reason was left out: the check found "
                                        "branch name"])
 
+    def test_a_reason_is_checked_whole_before_it_is_shortened(self):
+        """Review round 8 of sd:15778: the reason was cut to its limit, then checked, so a private name the limit
+        cut in two passed and its first part was posted. The check reads the complete reason and the text posted."""
+        name, link = "feat/customer-export", "Commit: https://example.test/c"
+
+        def check(_slug, text):
+            read.append(text)
+            return ["branch name"] if name in text else []
+
+        limit = forge.REASON_MAX
+        rows = [
+            ("a name the limit cuts, at the end of the reason", "tail " * ((limit - 13) // 5) + name, False),
+            ("a name across the limit, text after it", "x" * (limit - 5) + " " + name + " and more", False),
+            ("a name wholly past the limit", "y" * (limit + 50) + " " + name, False),
+            ("a name ending at the limit", "z" * (limit - len(name) - 1) + " " + name + " and more", False),
+            ("a clean reason over the limit", "word " * 400, True),
+            ("a clean reason under the limit", "fixed the lock", True),
+        ]
+        for label, reason, posts in rows:
+            with self.subTest(label):
+                read: list[str] = []
+                text, held = forge.comment_text(forge.COMPLETED, reason, [link], check, SLUG)
+                self.assertFalse(any(name[:size] in text for size in range(6, len(name) + 1)), text)
+                self.assertEqual(("Reason: " in text, held),
+                                 (posts, "" if posts else "the reason was left out: the check found branch name"))
+                self.assertIn(reason.strip(), read[0])  # the complete reason is read, whatever its length
+                self.assertEqual(text, read[-1])  # and the text posted is the last one the check passed
+                self.assertLessEqual(len(text), len(f"Closed as completed.\n\nReason: \n\n{link}") + limit)
+
+    def test_the_text_handed_to_the_forge_is_the_text_the_check_passed(self):
+        passed: list[str] = []
+
+        def check(_slug, text):
+            found = ["branch name"] if "feat/customer-export" in text else []
+            passed.extend([] if found else [text])
+            return found
+
+        for reason, said in (("fixed the lock", True), ("tail " * 198 + "feat/customer-export", False)):
+            with self.subTest(reason[-20:]):
+                self.setUp()
+                passed.clear()
+                self.done(reason)
+                self.run_loop(check=check)
+                mark = forge.MARK.format(token=self.close_state(self.item)["token"])
+                self.assertEqual(self.posted(), [f"{passed[-1]}\n\n{mark}"])
+                self.assertEqual(("Reason: " in passed[-1], "feat/cust" in self.posted()[0]), (said, False))
+
     def test_a_comment_posted_whole_holds_nothing(self):
         self.done()
         result = self.run_loop()
