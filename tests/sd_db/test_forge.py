@@ -509,6 +509,39 @@ class TheCloseBack(CloseCase):
         self.policy("file")
         self.assertEqual(len(self.run_loop().closed), 1)
 
+    def test_an_edit_committed_while_the_close_is_recorded_is_not_lost(self):
+        """Review round 7 of sd:15778: the loop read `fields`, another writer committed an area, and the loop
+        wrote the whole object back without it. The read is under the write lock now: the other writer's commit
+        lands before the read or after the write, never between, and both the area and the close state stand."""
+        self.done()
+        database = self.connection.execute("PRAGMA database_list").fetchone()["file"]
+        other = connect(database)
+        self.addCleanup(other.close)
+        other.execute("PRAGMA busy_timeout = 20")
+        real = forge.set_item_fields
+        tried: list[str] = []
+
+        def edit():
+            held = json.loads(other.execute("SELECT fields FROM item WHERE id = ?", (self.item,)).fetchone()["fields"])
+            real(other, self.item, fields={**held, "area": "infra"})
+
+        def write(connection, item, **columns):
+            if not tried:  # between the loop's read of `fields` and its first write
+                try:
+                    edit()
+                    tried.append("committed")
+                except Exception as refused:  # noqa: BLE001 - the write lock, held by the loop's own read
+                    tried.append(type(refused).__name__)
+            return real(connection, item, **columns)
+
+        with patch.object(forge, "set_item_fields", write):
+            self.assertTrue(self.run_loop().ok)
+        if tried != ["committed"]:
+            edit()  # the operator's writer waits for the lock and lands after
+        fields = json.loads(self.connection.execute("SELECT fields FROM item WHERE id = ?", (self.item,)).fetchone()["fields"])
+        self.assertEqual((fields.get("area"), fields["forge"]["close"]["state"]), ("infra", "closed"), tried)
+        self.assertTrue(fields["forge"]["intake"])
+
     def test_a_repository_no_longer_set_to_file_closes_nothing(self):
         self.done()
         self.policy("read")

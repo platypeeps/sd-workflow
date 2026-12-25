@@ -58,9 +58,12 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   any of them, is a finding, not a pass. File issue's own preview says so beside the text and blocks nothing: that
   text is the operator's to read. The repository's own public name is the one name that is never private, as a
   folder or a branch: its pull-request and commit links carry it. A main checkout in a folder of another name
-  keeps that name private. Names and text are compared in one form: NFKC, the form `normalized` gives the text
-  so a full-width or decomposed spelling reads as what a reader sees, and without case. The comment is checked as
-  a reader sees it and as written, and is posted as written.
+  keeps that name private. Names and text are compared in one form (`_fold`): NFKC, the form `normalized` gives
+  the text so a full-width or decomposed spelling reads as what a reader sees, then full case folding, then NFKC
+  again, since a fold can leave a sequence that composes. `straße` and `STRASSE` are one name. Unicode's default
+  folding keeps the Turkish dotted and dotless i apart from the plain one; no locale rule is added. Where the
+  sanitizer strips, a match is mapped back to its span in the text as given and removed whole. The comment is
+  checked as a reader sees it and as written, and is posted as written.
   The whole comment is checked, then the comment without the reason. What still fails, or a missing check, posts
   one neutral line with no item text. The issue closes either way. What was held back and why is recorded in
   `fields.forge.close.held`, in the item's closing note and in a `held:` line of the run; none of them quote the text.
@@ -97,6 +100,7 @@ Rejected: a new state kind for the close steps. The item's own `fields.forge` ho
 | Intake viewer | Nothing | The read of who is signed in fails | Reported; no issue is filed this run; close-back still runs; the next run reads it again | `TheIntake.test_an_unknown_signed_in_user_files_nothing` |
 | Intake skip | The `shadow` row's `filed`, `state` or `kind`, one statement | The write fails | The run stops with the error and exits 1 under `--strict`; the row is read again next run | `TheIntake.test_twenty_own_issues_ahead_of_one_outside_issue_do_not_starve_it` covers the write, not its failure |
 | Close read | Nothing, or `close.state` = `moved` and a note, one transaction | The read fails | Reported; no comment and no close; the next run reads again | `TheCloseBack.test_a_failed_read_before_the_comment_posts_nothing`, `test_a_transferred_issue_gets_no_comment_and_no_close` |
+| Any close record | `fields.forge.close`, read and written in one write transaction | Another writer commits an edit of the item's `fields`, an area say, while the loop records a step | The edit lands before the loop's read or after its write, never between: both stand | `TheCloseBack.test_an_edit_committed_while_the_close_is_recorded_is_not_lost` |
 | Close intent | `fields.forge.close` = `commenting` with the comment's token, and the outcome and hold of the comment about to post, written before each post | The process stops before the post | The next run finds no comment with the token and posts under the same token; the close says the outcome of the comment that landed (`test_a_comment_posted_again_and_its_close_say_the_same_outcome`) | `TheCloseBackResumes.test_a_run_stopped_before_the_comment_posts_it_under_the_recorded_token` |
 | Comment | The forge's comment, marked with the token | The post fails, or its answer is lost | Unknown, so the next run searches the issue's comments for the token before it posts; a failed search posts nothing | `test_a_failed_comment_is_reported_not_recorded_closed_and_retried`, `test_a_comment_whose_answer_was_lost_is_found_by_its_token_and_not_posted_twice`, `test_a_failed_search_for_the_comment_posts_nothing` |
 | Commented | `close.state` = `commented` | The process stops after the post, before the record | The next run finds the token and posts none | `test_a_run_stopped_after_the_comment_finds_it_and_posts_none_again` |

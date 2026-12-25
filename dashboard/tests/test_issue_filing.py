@@ -372,6 +372,11 @@ class TheSanitizer(FilingCase):
              ["Feat/Mixed-Case"], True),
             ("a linked worktree with a decomposed accent", "example/form-four",
              [("form-four", (), ("cafe\u0301-tree",))], None, ["caf\u00e9-tree"], True),
+            # Round 7: `name.upper()` below writes this one as FEAT/STRASSE-CLIENT, which only full folding matches.
+            ("a branch with a sharp s", "example/form-five", [("form-five", ("feat/stra\u00dfe-client",), ())], None,
+             ["feat/stra\u00dfe-client"], True),
+            ("a branch named as the repository in capitals", "example/form-six", [("form-six", ("FORM-SIX",), ())],
+             None, [], True),
             ("two checkouts, a branch only in the second", "example/two-tool",
              [("alpha", (), ()), ("zulu", ("feat/customer-export",), ())], None, ["feat/customer-export"], True),
             ("two checkouts, a private folder and a worktree in the second", "example/pair-tool",
@@ -421,6 +426,17 @@ class TheSanitizer(FilingCase):
             ("a zero-width space in the name", "feat/ca\u200bfe-client", "feat/cafe-client"),
             ("a zero-width space in the text", "feat/cafe-client", "feat/ca\u200bfe-client"),
             ("a folder name with no slash, decomposed", "cafe\u0301-tree", "caf\u00e9-tree"),
+            # Round 7: full case folding, not the regex's simple one, and NFKC again after it.
+            ("sharp s in the name, SS in the text", "feat/stra\u00dfe-client", "FEAT/STRASSE-CLIENT"),
+            ("SS in the name, sharp s in the text", "feat/STRASSE-client", "feat/stra\u00dfe-client"),
+            ("capital sharp s in the text", "feat/strasse-client", "FEAT/STRA\u1e9eE-CLIENT"),
+            ("Turkish dotted capital I, and its small form", "feat/\u0130stanbul-client", "feat/i\u0307stanbul-client"),
+            ("Turkish dotless i under capitals", "feat/d\u0131\u015f-client", "FEAT/D\u0131\u015e-CLIENT"),
+            ("Greek final sigma, capital sigma in the text", "feat/\u03bf\u03b4\u03cc\u03c2-client",
+             "FEAT/\u039f\u0394\u038c\u03a3-CLIENT"),
+            ("a ligature in the name, FI in the text", "feat/\ufb01x-client", "FEAT/FIX-CLIENT"),
+            ("FI in the name, a ligature in the text", "feat/FIX-client", "feat/\ufb01x-client"),
+            ("a folded caron, composed and not", "feat/\u01f0-client", "FEAT/J\u030c-CLIENT"),
         ]
         real = issue_filing._git
         subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=t", "-c", "user.email=t@example.test",
@@ -431,7 +447,12 @@ class TheSanitizer(FilingCase):
                 self.assertEqual(findings("", normalized(f"fixed on {written}."), context), ["branch name"])
                 clean = sanitize("Export fails", f"It broke on {written} again.", context)
                 self.assertEqual((clean["removed"], clean["blocked"]), ({"branch name": 1}, []))
-                self.assertNotIn(normalized(written).lower(), clean["body"].lower())
+                # Removed whole, by its span in the text as given, whatever length its folded form has.
+                self.assertEqual(clean["body"], f"It broke on {REMOVED} again.")
+                glued = sanitize("Export fails", f"x{written}{written} and \u00df{written}\u00df.", context)
+                self.assertEqual((glued["body"], glued["removed"]) if "/" in name else (None, None),
+                                 (f"x{REMOVED}{REMOVED} and \u00df{REMOVED}\u00df.", {"branch name": 3})
+                                 if "/" in name else (None, None))
 
                 # The same through the checkout's listing and the automatic comment's check, on the text as written.
                 def git(directory, *args, name=name):

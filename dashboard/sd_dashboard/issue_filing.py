@@ -42,6 +42,7 @@ a run whose runner is gone without an outcome as `failed`, and a `filing` run wh
 
 from __future__ import annotations
 
+import bisect
 import datetime
 import fcntl
 import hashlib
@@ -156,15 +157,49 @@ def normalized(text: str) -> str:
     return "".join(out)
 
 
-def _literal_rules(context: dict) -> list[tuple[str, re.Pattern]]:
+def _fold(text: str) -> str:
+    """The form the run's own names and the text are compared in: NFKC, full case folding, and NFKC again, since a
+    fold can leave a sequence that composes. `straße` and `STRASSE` are one name here; a regex's `(?i)` kept them two."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+
+
+class _Folded:
+    """A rule of the run's own names, matched on `_fold`'s form. A match is a span of the text as it was given."""
+
+    def __init__(self, pattern: re.Pattern):
+        self.pattern = pattern
+
+    def search(self, text: str):
+        return self.pattern.search(_fold(text))
+
+    def subn(self, repl: str, text: str) -> tuple[str, int]:
+        """`text` with each match replaced whole, and their count. A fold can change a length (`ß` is `ss`), so each
+        end of a match is mapped to the text by the folded length of the text before it, outward: never half a name."""
+        def before(at: int) -> int:
+            return len(_fold(text[:at]))
+
+        spans: list[list[int]] = []
+        for match in self.pattern.finditer(_fold(text)):
+            start = bisect.bisect_right(range(len(text) + 1), match.start(), key=before) - 1
+            end = bisect.bisect_left(range(len(text) + 1), match.end(), key=before)
+            if spans and start < spans[-1][1]:
+                spans[-1][1] = max(end, spans[-1][1])
+            else:
+                spans.append([start, end])
+        for start, end in reversed(spans):
+            text = text[:start] + repl + text[end:]
+        return text, len(spans)
+
+
+def _literal_rules(context: dict) -> list[tuple[str, re.Pattern | _Folded]]:
     """The run's own names, as rules: the repositories that are not the target, branches, worktrees, this machine."""
-    rules = []
+    rules: list[tuple[str, re.Pattern | _Folded]] = []
     for category, key in (("private repository", "repositories"), ("branch name", "branches"),
                           ("host name", "hosts")):
-        # In the text's own form (`normalized`, NFKC): a name git or the disk gives decomposed or full-width would
-        # else never match the text the rules read (review round 6 of sd:15778). `(?i)` below is the case rule.
-        names = sorted({read for read in (normalized(name) for name in context.get(key) or () if isinstance(name, str))
-                        if len(read) >= 3}, key=len, reverse=True)
+        # In the form the text is matched in (`normalized`, then `_fold`): a name git or the disk gives decomposed,
+        # full-width or in another case would else never match the text (review rounds 6 and 7 of sd:15778).
+        names = sorted({read for read in (_fold(normalized(name)) for name in context.get(key) or ()
+                                          if isinstance(name, str)) if len(read) >= 3}, key=len, reverse=True)
         for slashed in (True, False):
             group = [name for name in names if ("/" in name) == slashed]
             if group:
@@ -172,14 +207,14 @@ def _literal_rules(context: dict) -> list[tuple[str, re.Pattern]]:
                 # A name with a slash is distinctive, so it goes even glued to a word; a plain one (a host such as
                 # `hub`) keeps an ASCII boundary, or `github` would lose its tail. `é` before it is no boundary.
                 edge = ("", "") if slashed else (r"(?<![A-Za-z0-9._-])", r"(?![A-Za-z0-9_-])")
-                rules.append((category, re.compile(r"(?i)" + edge[0] + "(?:" + alternation + ")" + edge[1])))
+                rules.append((category, _Folded(re.compile(edge[0] + "(?:" + alternation + ")" + edge[1]))))
     home = context.get("home")
     if isinstance(home, str) and len(home) > 1:
         rules.append(("local path", re.compile(re.escape(normalized(home).rstrip("/")) + r"\S*")))
     return rules
 
 
-def _rules(context: dict) -> list[tuple[str, re.Pattern]]:
+def _rules(context: dict) -> list[tuple[str, re.Pattern | _Folded]]:
     # The run's own names first: a generic rule that took a name's first half (`o@@example.testEXAMPLE/...` as an email)
     # would leave its second half for no rule to find.
     return [*_literal_rules(context), *RULES]
@@ -418,7 +453,7 @@ def _context(connection, checkout: Path | None, target: dict) -> dict:
     # name is the one exception, as a folder or a branch: its links carry it. Each is read in the text's form first,
     # so a full-width slash is a slash here too.
     branches = [name for name in dict.fromkeys(normalized(each) for each in names)
-                if ("/" in name or "-" in name) and name.lower() != own.rpartition("/")[2]]
+                if ("/" in name or "-" in name) and _fold(name) != _fold(own.rpartition("/")[2])]
     host = socket.gethostname()
     hosts = {host, host.split(".")[0]}
     return {"repositories": repositories, "branches": branches, "listed": listed,

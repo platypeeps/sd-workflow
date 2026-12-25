@@ -421,12 +421,17 @@ def _since(stamp) -> str | None:
 
 
 def _record(connection: sqlite3.Connection, item: int, close: dict, /, **change) -> None:
-    """Write one step of an item's close into `fields.forge.close`, over the fields as they are stored now."""
+    """Write one step of an item's close into `fields.forge.close`, over the fields as they are stored now.
+
+    The read and the write are one write transaction: an edit another writer commits, an area say, lands before
+    the read or after the write, never between them, where this write would drop it (review round 7 of sd:15778).
+    """
     close.update(change)
-    fresh = _fields(connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone())
-    held = fresh.get("forge")
-    fresh["forge"] = {**(held if isinstance(held, dict) else {}), "close": dict(close)}
-    set_item_fields(connection, item, fields=fresh)
+    with transaction(connection):
+        fresh = _fields(connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone())
+        held = fresh.get("forge")
+        fresh["forge"] = {**(held if isinstance(held, dict) else {}), "close": dict(close)}
+        set_item_fields(connection, item, fields=fresh)
 
 
 def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], provider, path: str, state: dict,
