@@ -37,7 +37,16 @@ if "graphql" in argv:
     print(os.environ.get("GH_SEARCH", "{}"))
     sys.exit(0)
 if "--method" in argv:
-    print(json.dumps({"html_url": "https://github.com/o/r/issues/9"}))
+    if "--input" in argv:
+        with open(os.environ["GH_CALLS"] + ".bodies", "a", encoding="utf-8") as log:
+            log.write(sys.stdin.read() + "\\n")
+    if "PATCH" in argv and int(os.environ.get("GH_PATCH_CODE", "0")):
+        sys.stderr.write("HTTP 502: Bad Gateway\\n")
+        sys.exit(int(os.environ["GH_PATCH_CODE"]))
+    print(json.dumps({"html_url": "https://github.com/o/r/issues/9", "state": "closed"}))
+    sys.exit(0)
+if os.environ.get("GH_ISSUE") and argv[:1] == ["api"] and "/issues/" in argv[1] and argv[1].rsplit("/", 1)[1].isdigit():
+    print(json.dumps({**json.loads(os.environ["GH_ISSUE"]), "number": int(argv[1].rsplit("/", 1)[1])}))
     sys.exit(0)
 code = int(os.environ.get("GH_LIST_CODE", "0"))
 if code:
@@ -259,6 +268,107 @@ class TheRows(ShadowCase):
         for call in self.gh_calls():
             self.assertNotIn("--method", call, call)
             self.assertNotIn("close", call, call)
+
+
+class TheIssueLoop(ShadowCase):
+    """Pack sd:15778: after the syncs, an ordinary run files each new outside issue of a `file` repository as one
+    planning item, and closes the issue of each such item that is done. The `gh` here is the recorder."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.policy("file")
+        self.connection.execute("UPDATE repo SET remote = 'https://github.com/o/r' WHERE path = ?", (self.repo,))
+        # No pattern file under this home: the privacy-pattern scan cannot pass, whatever the machine holds.
+        self.environment(GH_SEARCH=json.dumps(TWO_OPEN_ISSUES), SYSTEM_TOOLS_CONFIG=str(self.home / "no-config"),
+                         GH_ISSUE=json.dumps({"title": "the installer leaves a stale lock", "body": "steps", "state": "open"}))
+
+    def policy(self, word: str) -> None:
+        self.connection.execute("UPDATE repo SET declarations = ? WHERE path = ?",
+                                (json.dumps({"policy": {"issues": word}}), self.repo))
+
+    def filed(self) -> dict[str, dict]:
+        return {row["external_id"]: dict(row) for row in self.connection.execute(
+            "SELECT id, status, external_id FROM item WHERE source = 'task-ref' ORDER BY id")}
+
+    def writes(self) -> list[list[str]]:
+        return [call for call in self.gh_calls() if "--method" in call]
+
+    def bodies(self) -> list[dict]:
+        log = Path(str(self.calls) + ".bodies")
+        return [json.loads(line) for line in log.read_text().splitlines() if line] if log.exists() else []
+
+    def lines(self, out: str) -> list[str]:
+        return [line for line in out.splitlines() if line.startswith("shadow sync[issue loop]: ")]
+
+    def test_each_new_issue_becomes_one_planning_item_and_a_second_run_files_none(self):
+        code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual({ref: row["status"] for ref, row in self.filed().items()},
+                         {"github:o/r#11": "planning", "github:o/r#12": "planning"})
+        self.assertIn("shadow sync[issue loop]: filed 2 item(s), closed 0 issue(s)", out)
+        code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual((code, self.lines(out), len(self.filed()), self.writes()), (0, [], 2, []))
+
+    def test_a_read_repository_and_a_recovery_run_file_nothing_and_say_nothing(self):
+        self.policy("read")
+        code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual((code, self.lines(out), self.filed()), (0, [], {}))
+        self.policy("file")
+        code, out = self.run_verb(sd_shadow.shadow_sync, since=_RECENT - timedelta(hours=1))
+        self.assertEqual((self.lines(out), self.filed()), ([], {}))
+
+    def test_a_done_item_closes_its_issue_and_an_unchecked_text_is_the_neutral_line(self):
+        self.run_verb(sd_shadow.shadow_sync, strict=True)
+        item = self.filed()["github:o/r#11"]["id"]
+        sd_db.writes.transition(self.connection, item, "done", who="operator", reason="fixed the stale lock")
+        code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([call[1:4] for call in self.writes()],
+                         [["--method", "POST", "repos/o/r/issues/11/comments"], ["--method", "PATCH", "repos/o/r/issues/11"]])
+        comment, close = self.bodies()
+        self.assertIn(sd_db.forge.NEUTRAL, comment["body"])
+        self.assertNotIn("fixed the stale lock", comment["body"])
+        self.assertEqual(close, {"state": "closed", "state_reason": "completed"})
+        self.assertIn(f"shadow sync[issue loop]: closed: github:o/r#11 (sd:{item})", out)
+        self.assertIn("neutral comment", out)
+        self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual(len(self.writes()), 2)  # once
+
+    def test_a_text_the_check_passes_is_posted_with_the_reason(self):
+        self.run_verb(sd_shadow.shadow_sync, strict=True)
+        item = self.filed()["github:o/r#11"]["id"]
+        sd_db.writes.transition(self.connection, item, "done", who="operator", reason="fixed the stale lock")
+        with patch.object(sd_shadow, "public_check", return_value=lambda slug, text: []):
+            self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertIn("Closed as completed.\n\nReason: fixed the stale lock", self.bodies()[0]["body"])
+
+    def test_the_check_is_file_issues_and_reads_the_comment_for_its_repository(self):
+        check = sd_shadow.public_check(self.connection)
+        found = check("o/r", "Closed as completed.\n\nReason: see sd:12 on build.internal")
+        self.assertIn("item reference", found)
+        self.assertIn("host name", found)
+        self.assertTrue(any("privacy-pattern" in line for line in check("o/r", "Closed as completed.")), "no scan, no pass")
+
+    def test_a_failed_close_fails_a_strict_run_and_the_next_run_closes_without_a_second_comment(self):
+        self.run_verb(sd_shadow.shadow_sync, strict=True)
+        item = self.filed()["github:o/r#12"]["id"]
+        sd_db.writes.transition(self.connection, item, "done", who="operator", reason="fixed")
+        self.environment(GH_PATCH_CODE="1")
+        code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"shadow sync[issue loop]: not done, retried next run: github:o/r#12 (sd:{item}): the close failed, "
+                      "the issue is not recorded closed: HTTP 502: Bad Gateway", out)
+        self.assertEqual(self.run_verb(sd_shadow.shadow_sync)[0], 0)  # not strict: named, not failed
+        self.environment(GH_PATCH_CODE="0")
+        code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([call[2] for call in self.writes()], ["POST", "PATCH", "PATCH", "PATCH"])
+
+    def test_a_held_lock_is_named_and_is_no_failure(self):
+        with patch.object(sd_db, "issue_loop", side_effect=sd_db.shadow_sync.SyncBusy("another shadow sync is already running")):
+            code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual((code, self.lines(out)),
+                         (0, ["shadow sync[issue loop]: not run: another shadow sync is already running"]))
 
 
 class TheMentionWindow(unittest.TestCase):

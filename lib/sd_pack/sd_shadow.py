@@ -22,10 +22,17 @@ alone -- Jira's window is relative minutes and cannot express them -- so a
 recovery run prints `skipped (recovery window is GitHub's)` for every other
 tracker (sd:361, the 2026-09-12 decision in its design.md).
 
-Nothing here closes anything. `sync` calls `collect`, `store` and
+The sync closes nothing. `sync` calls `collect`, `store` and
 `write_watermark` and no fourth thing, which is why criterion 28's "the fixture
 saw no close call" is a fact about the library rather than a rule this verb has
 to keep.
+
+After the syncs, an ordinary run makes one pass of the forge issue loop
+(`sd_db.forge`, pack sd:15778), and that pass does write to a tracker: for a
+repository whose `policy.issues` is `file`, it files each new outside issue as
+a planning item, and comments on and closes the issue of each such item that
+is done. A repository set to anything else gets no call. A recovery run
+(`--since`, `--until`) skips the pass, as it skips the alerts.
 """
 
 from __future__ import annotations
@@ -34,7 +41,9 @@ import argparse
 import importlib
 import importlib.util
 import math
+import pathlib
 import re
+import sqlite3
 import sys
 from datetime import datetime, timezone
 
@@ -209,8 +218,55 @@ def mention_days() -> int | None:
     return int(value) if value else None
 
 
+#: The head of each issue-loop line, with `issue loop` in the place a tracker's name takes.
+LOOP = "shadow sync[issue loop]:"
+
+
+def public_check(connection):
+    """`check(slug, text)` for a comment the issue loop posts, or None when the dashboard's rules cannot be loaded.
+
+    The rules are File issue's (`issue_filing.comment_findings`, sd:5103): the names this machine and the store can
+    enumerate, the fixed patterns, and the leak guard's privacy-pattern scan. None makes the loop post its neutral
+    line only: no check is no proof that a text is public.
+    """
+    dashboard = str(pathlib.Path(__file__).resolve().parents[2] / "dashboard")
+    if dashboard not in sys.path:
+        sys.path.insert(0, dashboard)
+    try:
+        # By name, as `sd_today` loads the dashboard: it is not on bin/'s lint path.
+        filing = importlib.import_module("sd_dashboard.issue_filing")
+    except ImportError:
+        return None
+    return lambda slug, text: filing.comment_findings(connection, slug, text)
+
+
+def issue_loop(sd_db, connection, *, strict: bool, recovery: bool = False) -> int:
+    """One pass of the forge issue loop after the syncs, and its exit code (pack sd:15778).
+
+    A recovery run and a library without the loop make no pass. A pass with nothing to say prints nothing, so a
+    machine with no `file` repository reads as before. A forge call that failed is named, exits 1 under `--strict`,
+    and is retried by the next run; a held lock is named and is no failure: the run that holds it makes the pass.
+    """
+    run = getattr(sd_db, "issue_loop", None)
+    if recovery or run is None:
+        return 0
+    from sd_db.errors import SdDbError  # noqa: PLC0415 - `library()` made it importable
+
+    try:
+        result = run(connection, check=public_check(connection))
+    except tuple(refusals()) as error:
+        print(f"{LOOP} not run: {error}")
+        return 0
+    except (SdDbError, sqlite3.Error, OSError, ValueError) as error:
+        print(f"{LOOP} not run: {error}")
+        return 1 if strict else 0
+    if result.filed or result.closed or result.skipped or result.problems or result.waiting:
+        print("\n".join(f"{LOOP} {line}" for line in result.report()))
+    return 0 if result.ok else (1 if strict else 0)
+
+
 def shadow_sync(args) -> int:
-    """Run one sync per tracker and report what moved. Writes rows; never closes anything.
+    """Run one sync per tracker and report what moved, then the issue loop. The sync writes rows and closes nothing.
 
     The exit code is the maximum over trackers, so one held GitHub cursor
     under `--strict` still fails the night when Jira was fine. A refusal from
@@ -260,6 +316,7 @@ def shadow_sync(args) -> int:
                 alerts["mention_days"] = days
             result = sd_db.sync_shadow(connection, tracker=name, **options, **alerts)
             code = max(code, report_sync(result, name=name, strict=strict))
+        code = max(code, issue_loop(sd_db, connection, strict=strict, recovery=recovery))
     except tuple(refused) as error:
         print(f"sd: {error}", file=sys.stderr)
         return next(value for kind, value in refused.items() if isinstance(error, kind))

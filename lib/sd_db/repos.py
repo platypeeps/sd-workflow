@@ -833,8 +833,8 @@ def mine_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
 
 
 def intake_repos(connection: sqlite3.Connection) -> dict[str, str]:
-    """Each repository whose `policy.issues` is `read` or `ask`, to the GitHub `owner/name` its remote names
-    (sd:4880, pack sd:6849).
+    """Each repository whose `policy.issues` is `read`, `ask` or `file`, to the GitHub `owner/name` its remote
+    names (sd:4880, pack sd:6849, pack sd:15778).
 
     The shadow sync searches these for every issue, not only the operator's,
     and `intake_issues` reads what it stored. A repository whose remote is not
@@ -848,7 +848,7 @@ def intake_repos(connection: sqlite3.Connection) -> dict[str, str]:
             "SELECT path, remote FROM repo WHERE declarations IS NULL OR (json_valid(declarations) "
             "AND json_type(declarations) = 'object') ORDER BY path"):
         remote = parse_remote(row["remote"])
-        if remote.kind == "github" and issues_policy(connection, row["path"]) in ("read", "ask"):
+        if remote.kind == "github" and issues_policy(connection, row["path"]) in ISSUES[1:]:
             found[row["path"]] = f"{remote.owner}/{remote.name}"
     return found
 
@@ -1062,9 +1062,9 @@ def set_dependabot(connection: sqlite3.Connection, path: Path | str, value: str)
     return row["path"], "yes" if row["dependabot"] else "no"
 
 
-#: The words `repo github-issues` takes: the `policy` declaration's `issues` key (pack sd:6849), which
-#: migration 45 moved the `github_issues` column into. `off` is no key; there is no `auto` (note #34749).
-ISSUES = ("off", "read", "ask")
+#: The words `repo github-issues` takes, the `policy` declaration's `issues` key (pack sd:6849). `off` is no key and
+#: there is no `auto` (note #34749); `file` lets `forge.run` comment on and close an issue it filed (pack sd:15778).
+ISSUES = ("off", "read", "ask", "file")
 
 
 def set_github_issues(connection: sqlite3.Connection, path: Path | str, value: str) -> tuple[str, str]:
@@ -1110,11 +1110,11 @@ def _set_policy_word(connection: sqlite3.Connection, path: Path | str, key: str,
 
 
 def issues_policy(connection: sqlite3.Connection, path: Path | str) -> str:
-    """One repository's `policy.issues`: `off`, `read` or `ask` (pack sd:6849).
+    """One repository's `policy.issues`: `off`, `read`, `ask` or `file` (pack sd:6849, pack sd:15778).
 
-    `read`: agents read its third-party issues and map each to an sd item.
-    `ask`: also, each write an agent drafts waits for the operator. No row
-    and no key read `off`. A declaration that does not read raises.
+    `read`: agents read its third-party issues and map each to an sd item. `ask`: also, each write an agent
+    drafts waits for the operator. `file`: also, `forge.run` files each as a planning item and closes it with
+    its item. No row and no key read `off`. A declaration that does not read raises.
     """
     value = policy(connection, path).get("issues", "off")
     return value if value in ISSUES else "off"

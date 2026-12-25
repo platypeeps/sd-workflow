@@ -678,7 +678,7 @@ def command_repo(argv: list[str]) -> int:
     `repo ci <path> <github|local>`, `repo lane-host <path> <host|hub>`,
     `repo channels <path> [off | notion=.. drive=.. feed=URL jira=KEY github=OWNER/NAME email=LABEL,.. | none]`,
     `repo clones <path> <P,Q | none | +P | -P>`, `repo dependabot <path> <yes|no>`,
-    `repo github-issues <path> <off|read|ask>`, `repo issues-scope <path> <all|mine>`,
+    `repo github-issues <path> <off|read|ask|file>`, `repo issues-scope <path> <all|mine>`,
     `repo jira-project <path> <KEY|off>`,
     `repo declare <path> [KIND [JSON|off]]`, `repo freeze <path> [UNTIL REASON [--except ITEM] | off]`,
     `repo remove <path> ...`.
@@ -705,7 +705,8 @@ def command_repo(argv: list[str]) -> int:
     PROFILE` prints those lines back, `<subdir> <owner/repo>`, for repo-sync.
     `github-issues` sets the `policy` declaration's `issues` key (sd:4827,
     pack sd:6849): whether agents read the repository's third-party GitHub
-    issues (`read`), and draft writes the operator approves (`ask`).
+    issues (`read`), draft writes the operator approves (`ask`), and file
+    each as a planning item whose close closes the issue (`file`, pack sd:15778).
     `issues-scope` sets its `issues_scope` key (pack sd:7672): whether intake
     lists every third-party issue (`all`) or only those that reach the
     operator (`mine`). `list` does not show it.
@@ -814,7 +815,7 @@ def command_repo(argv: list[str]) -> int:
             return 0
         if verb == "github-issues":
             if len(rest) != 2:
-                print("sd-db repo github-issues: needs a path and off, read or ask", file=sys.stderr)
+                print("sd-db repo github-issues: needs a path and off, read, ask or file", file=sys.stderr)
                 return 1
             path, before = set_github_issues(connection, rest[0], rest[1])
             print(f"sd-db: {path} policy.issues {before} -> {rest[1]}")

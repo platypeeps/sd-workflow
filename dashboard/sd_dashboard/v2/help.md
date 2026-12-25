@@ -1717,6 +1717,15 @@ refuse before database access. If coverage exceeds these limits, retry a
 smaller interval or increase the limits; strict mode continues to report
 failure until coverage is complete.
 
+After the syncs, an ordinary run makes one pass of the issue loop (pack sd:15778).
+For a repository whose GitHub issues setting is `file`, each new outside issue becomes one planning task,
+listed under Queue's External filter, with the issue's text kept as outside text in a note.
+When that task is done, the pass posts one comment on the issue and closes it: completed, or not planned for a
+cancelled task. The comment names the reason and the merged pull request and commit links;
+a text that fails the File issue check is replaced by one neutral line.
+A failed comment or close prints `not done, retried next run`, fails a `--strict` run and records nothing closed.
+A recovery run makes no pass. Its lines start `shadow sync[issue loop]:`; a pass with nothing to do prints none.
+
 Two refusals print one `sd:` line on stderr and collect nothing more.
 Exit 3 means a satellite ran the verb; run it on the hub.
 Exit 4 means another shadow sync holds the lock; retry when it finishes.

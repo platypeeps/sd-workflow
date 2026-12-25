@@ -61,8 +61,8 @@ from pathlib import Path
 from sd_db.config import system_checkout
 from sd_db.untrusted import wrap
 
-__all__ = ["BODY_MAX", "PROMPT", "REMOVED", "RULES", "TARGETS", "TITLE_MAX", "check", "confirm", "discard",
-           "findings", "request", "run", "sanitize", "scan", "start", "status"]
+__all__ = ["BODY_MAX", "PROMPT", "REMOVED", "RULES", "TARGETS", "TITLE_MAX", "check", "comment_findings", "confirm",
+           "discard", "findings", "request", "run", "sanitize", "scan", "start", "status"]
 
 #: The system checkout (`SYSTEM_TOOLS_ROOT`, sd:5987): the leak guard's `scan` lives here.
 CHECKOUT = system_checkout()
@@ -264,6 +264,21 @@ def scan(title: str, body: str, guard: Path | str = LEAK_GUARD, environ: dict | 
             for line in lines]
 
 
+def comment_findings(connection, repo: str, text: str, *, guard: Path | str | None = None,
+                     environ: dict | None = None) -> list[str]:
+    """What stops `text` from being posted as a comment in the public repository `repo`; empty means none.
+
+    The forge issue loop's check (pack sd:15778): the same names and `RULES` a filed issue passes, read over the text
+    as a reader sees it, then the privacy-pattern scan over the text as written and as normalized. It strips nothing:
+    the caller posts the text whole or not at all.
+    """
+    read = normalized(text)
+    found = findings("", read, _context(connection, None, {"repo": repo}))
+    for each in dict.fromkeys((text, read)):
+        found += scan("", each, LEAK_GUARD if guard is None else guard, environ)
+    return list(dict.fromkeys(found))
+
+
 def digest(target: dict, title: str, body: str) -> str:
     """What Confirm must send back: the previewed text and its target, hashed together."""
     return hashlib.sha256(json.dumps([target, title, body], sort_keys=True).encode("utf-8")).hexdigest()
@@ -307,7 +322,7 @@ def _git(directory: Path, *args: str) -> str | None:
 def target_of(connection, repo_path: str | None, kind: str) -> dict:
     """`{"ok", "target", "why"}`: where a `kind` issue for a repository goes, or why it cannot go.
 
-    GitHub needs `policy.issues` ask (pack sd:6849) and a github.com remote; Jira needs `jira_project` set. A store that cannot answer
+    GitHub needs `policy.issues` ask or file (pack sd:6849, sd:15778) and a github.com remote; Jira needs `jira_project` set. A store that cannot answer
     is not on: the reason says so.
     """
     from sd_db import repos
@@ -320,7 +335,7 @@ def target_of(connection, repo_path: str | None, kind: str) -> dict:
         return {"ok": False, "target": None, "why": "the item's repository is not registered"}
     try:
         if kind == "github":
-            if repos.issues_policy(connection, row["path"]) != "ask":
+            if repos.issues_policy(connection, row["path"]) not in ("ask", "file"):  # `file` adds to `ask`
                 return {"ok": False, "target": None,
                         "why": "GitHub issue writes are not ask for this repository (Management)"}
             remote = repos.parse_remote(row["remote"])

@@ -1260,6 +1260,18 @@ class TheGithubIssuesSetting(RepoCase):
         self.assertEqual(issues_policy(self.connection, path), "off")
         self.assertEqual(declarations(self.connection, path), {})
 
+    def test_file_is_a_word_and_the_collector_sweeps_its_repository(self):
+        """Pack sd:15778: `file` turns the forge issue loop on; the collector sweeps the repository as it does a
+        `read` or `ask` one, since the loop files what the sweep stored."""
+        from sd_db.repos import intake_repos
+
+        path = self._registered()
+        self.connection.execute("UPDATE repo SET remote = 'https://github.com/example-org/one' WHERE path = ?", (path,))
+        self.assertEqual(set_github_issues(self.connection, path, "file"), (path, "off"))
+        self.assertEqual(issues_policy(self.connection, path), "file")
+        self.assertEqual(intake_repos(self.connection), {path: "example-org/one"})
+        self.assertEqual(set_github_issues(self.connection, path, "read"), (path, "file"))
+
     def test_it_keeps_the_other_policy_keys_and_declarations(self):
         path = self._registered()
         set_declaration(self.connection, path, "policy", {"mode": "org"})

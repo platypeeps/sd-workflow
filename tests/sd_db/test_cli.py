@@ -434,7 +434,7 @@ class TheMigrationVerbs(MigrationVerbCase):
         self.assertIn("not a registered repository", completed.stdout + completed.stderr)
         for extra in ([], ["ask", "off"]):
             completed = self.sd_db("repo", "github-issues", str(self.checkout), *extra, expect=1)
-            self.assertIn("needs a path and off, read or ask", completed.stderr)
+            self.assertIn("needs a path and off, read, ask or file", completed.stderr)
         self.assertEqual(self._list_row()[-3], "off")
 
     def test_repo_issues_scope_sets_the_policy_key_and_leaves_list_alone(self):
@@ -600,7 +600,7 @@ class TheMigrationVerbs(MigrationVerbCase):
         self.assertIn("policy none -> declared", completed.stdout)
         self.assertEqual(json.loads(self.sd_db("repo", "declare", str(self.checkout), "policy").stdout), value)
         for word, rule in (('{"mode": "org", "commit": "auto"}', "commit is ask in a org repository"),
-                           ('{"issues": "auto"}', "issues takes off, read or ask"),
+                           ('{"issues": "auto"}', "issues takes off, read, ask or file"),
                            ('{"mode": "team"}', "mode is one of managed, org, external"),
                            ('{"review": {"human": -1}}', "human is the number of approvals"),
                            ('{"commit_convention": {"types": ["doc"], "aliases": {"docs": "docz"}}}', "names no declared type"),

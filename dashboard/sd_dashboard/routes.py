@@ -230,7 +230,7 @@ def _post_repo_setting(post, match, values):
         if match[1] in ("lane-host", "jira-project"):
             # A Jira key or `off` (sd:5103): `repos.set_jira_project` refuses a bad key by its rule.
             return isinstance(value, str) and value != ""
-        words = {"runner-merge": ("manual", "auto"), "github-issues": ("off", "read", "ask"),
+        words = {"runner-merge": ("manual", "auto"), "github-issues": ("off", "read", "ask", "file"),
                  "issues-scope": ("all", "mine")}
         return value in words.get(match[1], ("yes", "no"))
 

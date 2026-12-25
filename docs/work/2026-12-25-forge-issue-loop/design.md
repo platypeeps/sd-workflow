@@ -1,0 +1,100 @@
+---
+title: An outside issue becomes one planning item, and closing the item closes the issue
+created: 2026-12-25
+item: sd:15778
+branch: feat/sd-15778
+---
+
+# Design — forge-issue-loop
+
+The operator asked for this on 2026-12-24: a job that turns filed GitHub issues into sd items,
+closes the issue with the relevant information when its item closes, and can take another repository provider.
+
+## Problem
+
+Issues are on for the public repositories, and the hourly `sd shadow sync` stores each open one.
+Nothing turns a stored issue into work: the operator maps each by hand from Today's intake list.
+Nothing tells the reporter what happened: a done item leaves its issue open until someone closes it by hand.
+Every tracker call in the library names GitHub, so a second forge would mean a second copy of each caller.
+
+## Approach
+
+One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
+
+- **Provider.** A class per forge with `issue`, `comment`, `has_comment`, `close` and two url builders.
+  `PROVIDERS` maps a remote kind (`repos.parse_remote`) to its class. `GitHub` is the one entry, over `gh api`.
+  A second forge is one class, one `PROVIDERS` entry and a remote kind `parse_remote` names.
+  Listing stays the collector's: the sync stores the open issues, and the loop reads `shadow`.
+- **Policy.** A fourth `policy.issues` word, `file`, beside `off`, `read` and `ask`. It grants what `ask` grants,
+  and the loop. The policy is read at each write: a repository switched away from `file` gets no further call.
+- **Intake.** For a `file` repository, each open third-party issue no item carries (`repos.intake_issues`) becomes
+  one `task` item: status `planning`, ref `github:<owner>/<repo>#N` under source `task-ref`, and one note that
+  holds the issue's title and body between `untrusted.wrap`'s outside-text marks. The ref is what Queue's External
+  filter reads, so the item stays out of the default queue. At most 20 issues a run; the rest wait and are counted.
+- **Close-back.** For a done item that intake filed (`fields.forge.intake`), the loop posts one comment and
+  closes the issue: `completed`, or `not_planned` for a cancelled item. The comment says the outcome, the item's
+  hand-written reason, and the merged pull requests and delivery commits the item holds in that repository.
+- **Public-safety check.** The caller passes `check(slug, text)`. The pack's verb passes the dashboard's
+  `issue_filing.comment_findings`: File issue's rules and the leak guard's scan. The whole comment is checked, then
+  the comment without the reason. What still fails, or a missing check, posts one neutral line with no item text.
+- **Verb and job.** `sd shadow sync` runs one pass after its per-tracker syncs, under the shadow-sync lock.
+  A recovery run (`--since`, `--until`) skips it. The existing hourly hub job therefore runs it:
+  no new verb, no new job, no change in the system repository. `shadow_sync.sync` still closes nothing.
+
+This reverses two recorded rulings, on the operator's request of 2026-12-24.
+Note #34749 said an agent never writes an issue unasked: `file` now writes a comment and a close with no approval,
+only on an issue the loop itself filed an item for. `auto` stays refused.
+"Managed repositories use no GitHub issues" still holds for the `channels` issue source, which this leaves alone;
+it no longer holds for intake, since a managed repository set to `file` takes its outside issues as items.
+
+Rejected: a new `sd issues` verb with its own cron job. It adds a command, a job file, a machine-setup line and a
+second lock for a step that must follow the sync anyway.
+Rejected: a library that imports the dashboard's sanitizer. The library cannot depend on the dashboard package,
+so the check is an argument, and no argument means the neutral line.
+Rejected: a new state kind for the close steps. The item's own `fields.forge` holds them, beside its close receipt.
+
+## Non-goals
+
+- No GitLab or other provider now, and no new remote kind in `parse_remote`.
+- No label, assignee, milestone or reopen sync. A reopened issue is a new sighting only once its item is gone.
+- No close-back for an item the operator mapped by hand: only items intake filed carry the mark.
+- No second close when a closed item is reopened and done again.
+- No change to any repository's policy row. The operator turns `file` on per repository.
+
+## Failure table
+
+| Step | State moved | Failure | Recovery | Test |
+| --- | --- | --- | --- | --- |
+| Intake read | Nothing | The issue read fails or answers another issue | Reported; no item; the next run reads it again | `TheIntake.test_a_failed_read_files_nothing_and_the_next_run_files_it` |
+| Intake file | Item, its outside-text note and `fields.forge.intake`, one transaction | The process stops before the commit | The transaction rolls back; the next run files it once; the unique `(source, external_id)` index refuses a second item | `TheIntake.test_a_run_stopped_between_the_read_and_the_write_leaves_nothing_and_the_next_files_once` |
+| Close intent | `fields.forge.close` = `commenting` with the comment's token | The process stops before the post | The next run finds no comment with the token and posts under the same token | `TheCloseBackResumes.test_a_run_stopped_before_the_comment_posts_it_under_the_recorded_token` |
+| Comment | The forge's comment, marked with the token | The post fails, or its answer is lost | Unknown, so the next run searches the issue's comments for the token before it posts; a failed search posts nothing | `test_a_failed_comment_is_reported_not_recorded_closed_and_retried`, `test_a_comment_whose_answer_was_lost_is_found_by_its_token_and_not_posted_twice`, `test_a_failed_search_for_the_comment_posts_nothing` |
+| Commented | `close.state` = `commented` | The process stops after the post, before the record | The next run finds the token and posts none | `test_a_run_stopped_after_the_comment_finds_it_and_posts_none_again` |
+| Close | The forge's issue state | The close fails, or its answer is lost | Reported; never recorded closed; the next run closes again with the first attempt's reason and no second comment | `test_a_failed_close_is_reported_not_recorded_closed_and_retried_without_a_second_comment`, `test_a_close_whose_answer_was_lost_is_closed_again_and_then_recorded` |
+| Closed | `close.state` = `closed` and a note, one transaction | The process stops before the commit | The next run closes the closed issue again, which changes nothing, then records | `test_a_close_whose_answer_was_lost_is_closed_again_and_then_recorded` |
+
+The resume tests are in `tests/sd_db/test_forge.py`, class `TheCloseBackResumes` unless named.
+
+## Acceptance criteria
+
+- [ ] `make test SUITE="tests.sd_db.test_forge tests.test_sd_shadow"` passes with 0 failures.
+- [ ] A `file` repository's open issue becomes one `planning` item; a second run files none.
+- [ ] A `read` or `ask` repository gets no item and no forge call.
+- [ ] A done item closes its issue as completed with one comment; a cancelled one as not planned.
+- [ ] A comment that fails the check holds the neutral line and none of the item's text.
+- [ ] A failed comment or close exits 1 under `--strict`, records nothing closed and is retried.
+
+## Risks
+
+- A stranger's text enters the work queue. Accepted: the item is `planning`, never `ready`, never built without the
+  operator; the text sits in a note between outside-text marks; the title is cut to one line of 200 characters.
+- A comment publishes text. The check is the one File issue uses; a failed, missing or raising check posts the
+  neutral line. What ties a pass to its subject: the check reads the exact text posted, for the repository it is
+  posted to, and names the other registered repositories as private.
+- A close is tied to its issue by the item's own row: `fields.forge.intake`, which only intake writes, and the ref,
+  whose repository must be a `file` repository now. A done item with the same kind of ref and no mark is left alone.
+- The hourly job runs `--strict`, so a forge outage fails the job's run until the forge answers. Accepted: that is
+  the report the operator asked for, and the sync's own rows and cursor are written before the pass.
+- Two machines cannot both run it: the pass holds the shadow-sync lock, which is the hub's alone.
+- A reason the operator writes can name private things the rules do not know. Accepted, as for File issue: the
+  privacy-pattern file is the operator's list, and the scan must pass.

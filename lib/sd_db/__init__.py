@@ -33,6 +33,7 @@ from .errors import (
     SchemaTooOld,
     SdDbError,
 )
+from .forge import run as issue_loop
 from .judgment import JudgmentRefused
 from .judgment import by_stage as judgments_by_stage
 from .judgment import record as record_judgment
@@ -144,6 +145,7 @@ __all__ = [
     "Frozen",
     "freeze_window",
     "initialise",
+    "issue_loop",
     "item_by_id",
     "item_notes",
     "JudgmentRefused",

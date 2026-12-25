@@ -276,6 +276,23 @@ class TheSanitizer(FilingCase):
         (self.config / "privacy-patterns").unlink()
         self.assertIn("no privacy-pattern file", scan("title", "body")[0])
 
+    def test_a_comment_is_checked_as_a_filed_issue_is_and_is_never_stripped(self):
+        """Pack sd:15778: the forge issue loop posts a comment whole or not at all, so its check names what stops
+        the text and returns no text. An invisible character hides nothing, and no pattern file is no pass."""
+        check = issue_filing.comment_findings
+        clean = "Closed as completed.\n\nCommit: https://github.com/example/tool/commit/" + "a" * 40
+        self.assertEqual(check(self.connection, "example/tool", clean), [])
+        for text, found in (("see sd:12", "item reference"), ("s\u200bd:12", "item reference"), ("on a.b.local", "host name"),
+                            ("ｓｄ：１２", "item reference"), ("in /Users/someone/x", "local path"),
+                            ("ops@example.test", "email address"), ("at 192.0.2.1", "IP address")):
+            with self.subTest(text=text):
+                self.assertIn(found, check(self.connection, "example/tool", f"Reason: {text}"))
+        for text in (f"it names {CANARY}", "zebra-\u200bcanary-1"):
+            with self.subTest(text=text):
+                self.assertEqual(check(self.connection, "example/tool", text), ["a privacy pattern matches body line 1"])
+        (self.config / "privacy-patterns").unlink()
+        self.assertIn("no privacy-pattern file", check(self.connection, "example/tool", clean)[0])
+
 
 class TheDraft(FilingCase):
     def test_the_draft_runs_claude_with_no_tools_and_the_preview_is_the_sanitized_text(self):
@@ -448,6 +465,13 @@ class TheConfirm(FilingCase):
         self.assertEqual(status, 409)
         self.assertIn("not the draft", answer["error"])
         self.assertEqual(self.asked("POST"), 0)
+
+    def test_a_file_repository_keeps_file_github_issue(self):
+        """Pack sd:15778: `file` adds the issue loop to what `ask` grants; it takes no control away."""
+        self.enable(github="file")
+        self.assertTrue(issue_filing.target_of(self.connection, str(self.checkout), "github")["ok"])
+        self.enable(github="read")
+        self.assertFalse(issue_filing.target_of(self.connection, str(self.checkout), "github")["ok"])
 
     def test_a_target_switched_off_or_moved_after_the_preview_refuses(self):
         self.enable(github="ask")
