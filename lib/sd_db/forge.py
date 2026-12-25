@@ -77,6 +77,8 @@ COMMENTS_PAGE = 100
 _SLUG = r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"
 _REF = re.compile(rf"([a-z]+):({_SLUG})#([1-9][0-9]{{0,17}})")
 _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+#: An issue's or a pull request's own url, as the forge answers it: the repository, then the number.
+_PLACE = re.compile(rf"https://github\.com/({_SLUG})/(?:issues|pull)/([0-9]+)")
 #: The clauses `workflow.change_status`, `progress.cancel_work` and a delivery end a close reason with, or write as
 #: the whole reason when the operator gave none: the machine's bookkeeping, with note and decision numbers.
 _GENERATED = re.compile(r"(?:(?:\A|; )(?:resolved open (?:notes?|questions?) \d+(?:, \d+)*|kept open notes \d+(?:, \d+)*"
@@ -148,20 +150,25 @@ class GitHub:
 
     def issue(self, slug: str, number: int) -> dict:
         """`{title, body, state, pull, author}` of one issue; `author` is `""` for one the forge no longer names.
-        A read that answers another number is unknown.
 
-        `state` is `open`, `closed` or `moved`. GitHub answers a transferred issue's read from the repository it
-        lives in now, often under the same number: an answer whose own `html_url` is not this repository's issue
-        or pull request, whole and in any letter case, is `moved`, and nothing of this repository's applies to it.
+        `state` is `open`, `closed` or `moved`. Where the answer lives is decided first, from its own `html_url`:
+        GitHub answers a transferred issue's read from the repository it lives in now, under the old number or a
+        new one. An issue or pull-request url of another repository is `moved`, whatever else the answer says, and
+        nothing of that answer is returned. A url that is no such url, or this repository's with another number,
+        is unknown, as every other answer that does not read.
         """
         found = self._api(f"repos/{slug}/issues/{number}")
-        if (not isinstance(found, dict) or type(found.get("number")) is not int or found["number"] != number
+        place = _PLACE.fullmatch(found["html_url"]) if isinstance(found, dict) and isinstance(found.get("html_url"), str) else None
+        if place is None:
+            raise ForgeError("the issue read does not say where the issue lives")
+        if place[1].lower() != slug.lower():
+            return {"title": "", "body": "", "state": "moved", "pull": False, "author": ""}
+        if (place[2] != str(number) or type(found.get("number")) is not int or found["number"] != number
                 or not isinstance(found.get("title"), str) or not isinstance(found.get("body"), (str, type(None)))
-                or found.get("state") not in ("open", "closed") or not isinstance(found.get("html_url"), str)):
+                or found.get("state") not in ("open", "closed")):
             raise ForgeError("the issue read is not the issue asked for")
         user = found.get("user")
-        here = found["html_url"].lower() in (f"https://github.com/{slug}/{kind}/{number}".lower() for kind in ("issues", "pull"))
-        return {"title": found["title"], "body": found.get("body") or "", "state": found["state"] if here else "moved",
+        return {"title": found["title"], "body": found.get("body") or "", "state": found["state"],
                 "pull": "pull_request" in found,
                 "author": user["login"] if isinstance(user, dict) and isinstance(user.get("login"), str) else ""}
 
@@ -177,6 +184,8 @@ class GitHub:
             raise ForgeError("the comment list is not a list of objects")
         if any(isinstance(each.get("body"), str) and mark in each["body"] for each in found):
             return True
+        if not all(isinstance(each.get("body"), str) for each in found):
+            raise ForgeError("a comment since the attempt has no text; it may be the one looked for")
         if len(found) >= COMMENTS_PAGE:
             raise ForgeError(f"{COMMENTS_PAGE} or more comments since the attempt; the mark was not found in the first page")
         return False

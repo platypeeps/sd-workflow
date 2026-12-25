@@ -644,6 +644,60 @@ def at(number, slug="o/r"):
     return f"https://github.com/{slug}/issues/{number}"
 
 
+def reply_shapes(slug, number):
+    """`(name, reply, outcome)` for every shape one issue read can answer with, asked for `slug`#`number`.
+
+    `outcome` is the state `GitHub.issue` must name, or None for a `ForgeError`: unknown, retried, nothing written.
+    """
+    good = {"number": number, "title": "t", "body": "b", "state": "open", "html_url": at(number, slug)}
+    owner, name = slug.split("/")
+    elsewhere = f"{owner}/elsewhere"
+
+    def less(key):
+        return {each: value for each, value in good.items() if each != key}
+
+    return [
+        ("same repo and number", good, "open"),
+        ("same repo and number, closed", {**good, "state": "closed"}, "closed"),
+        ("same repo in another letter case", {**good, "html_url": at(number, slug.upper())}, "open"),
+        ("a pull request url of the asked repo", {**good, "html_url": f"https://github.com/{slug}/pull/{number}",
+                                                 "pull_request": {}}, "open"),
+        ("same repo, other number", {**good, "number": number + 28, "html_url": at(number + 28, slug)}, None),
+        ("same repo, the url names another number", {**good, "html_url": at(number * 10 + 3, slug)}, None),
+        ("same repo, the number is another", {**good, "number": number + 1}, None),
+        ("other repo, same number", {**good, "html_url": at(number, elsewhere)}, "moved"),
+        ("other repo, other number", {**good, "number": 40, "html_url": at(40, elsewhere)}, "moved"),
+        ("other repo, a pull request url", {**good, "html_url": f"https://github.com/{elsewhere}/pull/{number}"}, "moved"),
+        ("other repo, no number", {**less("number"), "html_url": at(40, elsewhere)}, "moved"),
+        ("other repo, nothing else", {"html_url": at(40, elsewhere)}, "moved"),
+        ("a repo whose name starts as the asked one", {**good, "html_url": at(number, slug + "-fork")}, "moved"),
+        ("another owner, same name", {**good, "html_url": at(number, f"someone/{name}")}, "moved"),
+        ("no url", less("html_url"), None),
+        ("url null", {**good, "html_url": None}, None),
+        ("url a number", {**good, "html_url": number}, None),
+        ("url a list", {**good, "html_url": [at(number, slug)]}, None),
+        ("url empty", {**good, "html_url": ""}, None),
+        ("url with a trailing slash", {**good, "html_url": at(number, slug) + "/"}, None),
+        ("url of a discussion", {**good, "html_url": f"https://github.com/{slug}/discussions/{number}"}, None),
+        ("url with the asked one inside it", {**good, "html_url": "https://example.test/" + at(number, slug)}, None),
+        ("url of another host", {**good, "html_url": f"https://example.test/{slug}/issues/{number}"}, None),
+        ("number missing", less("number"), None),
+        ("number a string", {**good, "number": str(number)}, None),
+        ("number a boolean", {**good, "number": True}, None),
+        ("number a float", {**good, "number": float(number)}, None),
+        ("body missing", less("body"), "open"),
+        ("body null", {**good, "body": None}, "open"),
+        ("body a number", {**good, "body": 5}, None),
+        ("title missing", less("title"), None),
+        ("title null", {**good, "title": None}, None),
+        ("state missing", less("state"), None),
+        ("state in capitals", {**good, "state": "OPEN"}, None),
+        ("not an object: null", None, None),
+        ("not an object: a list", [good], None),
+        ("not an object: a string", "x", None),
+    ]
+
+
 class TheGitHubProvider(unittest.TestCase):
     def test_it_is_the_provider_of_a_github_remote(self):
         self.assertIs(forge.PROVIDERS["github"], forge.GitHub)
@@ -659,30 +713,66 @@ class TheGitHubProvider(unittest.TestCase):
                          {"title": "t", "body": "b", "state": "closed", "pull": True, "author": "Someone"})
         self.assertEqual(runner.calls[0], (["gh", "api", "repos/o/r/issues/12"], None))
 
-    def test_an_issue_that_answers_from_another_repository_reads_as_moved(self):
-        """Review round 3 of sd:15778: GitHub answers a transferred issue's read from where it lives now, the
-        number unchanged. The answer's own url must be the asked repository's, whole and in any letter case."""
-        places = (("https://github.com/o/r/issues/12", "open"), ("https://github.com/O/R/issues/12", "open"),
-                  ("https://github.com/o/r/pull/12", "open"),
-                  ("https://github.com/o/other/issues/12", "moved"), ("https://github.com/o/r-fork/issues/12", "moved"),
-                  ("https://github.com/o/r/issues/123", "moved"), ("https://github.com/o/r/discussions/12", "moved"),
-                  ("https://example.test/https://github.com/o/r/issues/12", "moved"),
-                  ("https://github.com/o/r/issues/12/", "moved"), ("", "moved"))
-        for url, state in places:
-            with self.subTest(url=url):
-                answer = said({"number": 12, "title": "t", "body": "b", "state": "open", "html_url": url})
-                self.assertEqual(forge.GitHub(Runner(answer)).issue("o/r", 12)["state"], state)
-        for other in (None, 12, ["https://github.com/o/r/issues/12"]):
-            answer = said({"number": 12, "title": "t", "body": "b", "state": "open", "html_url": other})
-            with self.subTest(other=other), self.assertRaises(forge.ForgeError):
-                forge.GitHub(Runner(answer)).issue("o/r", 12)
-        with self.assertRaises(forge.ForgeError):  # no url at all: unknown, never "here"
-            forge.GitHub(Runner(said({"number": 12, "title": "t", "body": "b", "state": "open"}))).issue("o/r", 12)
+    def test_every_reply_shape_of_an_issue_read_is_a_named_state_or_a_forge_error(self):
+        """Review rounds 3 and 4 of sd:15778, the class: `REPLY_SHAPES` is the table. Where the answer lives is
+        decided first, from its own url: another repository is `moved`, whatever else the answer says."""
+        for name, reply, outcome in reply_shapes("o/r", 12):
+            with self.subTest(name):
+                try:
+                    got = forge.GitHub(Runner(said(reply))).issue("o/r", 12)
+                except forge.ForgeError:
+                    got = None
+                self.assertEqual(got and got["state"], outcome)
+                if outcome == "moved":  # nothing of another repository's issue is read as this one's
+                    self.assertEqual(got, {"title": "", "body": "", "state": "moved", "pull": False, "author": ""})
+                elif got:
+                    self.assertEqual((got["title"], got["body"] in ("", "b")), ("t", True))
 
-    def test_an_issue_with_no_body_key_reads_as_empty_text(self):
-        """Review round 3, advisory: a missing body raised KeyError, which no caller catches, and ended the run."""
-        answer = said({"number": 12, "title": "t", "state": "open", "html_url": at(12)})
-        self.assertEqual(forge.GitHub(Runner(answer)).issue("o/r", 12)["body"], "")
+    def test_no_reply_shape_files_comments_or_closes_under_the_wrong_repository(self):
+        """The same table through the loop and the real provider. Intake files only the asked repository's open
+        issue; the close-back writes only after a read that says the issue is this repository's, and only there.
+        A runner out of answers raises, so a call past the ones listed fails the shape."""
+        ref = f"github:{SLUG}#12"
+        for name, reply, outcome in reply_shapes(SLUG, 12):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                initialise(Path(tmp) / "sd.db")
+                connection = connect(Path(tmp) / "sd.db")
+                self.addCleanup(connection.close)
+                upsert_repo(connection, PATH, remote=f"https://github.com/{SLUG}")
+                connection.execute("UPDATE repo SET declarations = '{\"policy\":{\"issues\":\"file\"}}'")
+                upsert_shadow(connection, tracker="github", repo=SLUG, number=12, kind="issue", state="open",
+                              author="stranger", url=at(12, SLUG))
+                files = outcome == "open" and "pull_request" not in reply
+                runner = Runner(said({"login": "operator"}), said(reply))
+                result = forge.run(connection, runner=runner)
+                rows = connection.execute("SELECT external_id FROM item").fetchall()
+                self.assertEqual([row["external_id"] for row in rows], [ref] if files else [])
+                self.assertEqual((result.ok, len(runner.calls)), (outcome is not None, 2), result.report())
+                # The close-back, for an item intake filed while the issue was here.
+                if not files:
+                    connection.execute("UPDATE shadow SET state = 'open', kind = 'issue'")
+                    good = {"number": 12, "title": "t", "body": "b", "state": "open", "html_url": at(12, SLUG)}
+                    forge.run(connection, runner=Runner(said({"login": "operator"}), said(good)))
+                (item,) = [row["id"] for row in connection.execute("SELECT id FROM item")]
+                transition(connection, item, "done", who="operator", reason="fixed")
+                runner = Runner(said(reply), said({"id": 1}), said({"state": "closed"}))
+                result = forge.run(connection, runner=runner)
+                paths = [argv[-3] if "--method" in argv else argv[2] for argv, _stdin in runner.calls]
+                here = [f"repos/{SLUG}/issues/12", f"repos/{SLUG}/issues/12/comments", f"repos/{SLUG}/issues/12"]
+                self.assertEqual(paths, here if outcome in ("open", "closed") else here[:1])
+                self.assertEqual((result.ok, len(result.closed)), (outcome is not None, int(outcome in ("open", "closed"))))
+
+    def test_a_comment_without_text_makes_the_search_unknown_unless_the_mark_is_found(self):
+        """Review round 4, advisory: a body that does not read may be the earlier comment. Unknown posts nothing."""
+        mark = "<!-- close-back: abc -->"
+        for body in (None, 5, ["x " + mark], {"text": mark}):
+            with self.subTest(body=body):
+                with self.assertRaises(forge.ForgeError):
+                    forge.GitHub(Runner(said([{"body": "x"}, {"body": body}]))).has_comment("o/r", 12, mark, None)
+                with self.assertRaises(forge.ForgeError):
+                    forge.GitHub(Runner(said([{"id": 1}]))).has_comment("o/r", 12, mark, None)
+                found = forge.GitHub(Runner(said([{"body": body}, {"body": "x " + mark}]))).has_comment("o/r", 12, mark, None)
+                self.assertTrue(found)
 
     def test_the_signed_in_user_is_one_read_and_an_answer_without_a_login_is_unknown(self):
         runner = Runner(said({"login": "Operator"}))

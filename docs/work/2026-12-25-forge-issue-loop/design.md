@@ -37,8 +37,10 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   A skip is remembered on the `shadow` row, in columns that exist: `filed = 1` for the operator's own issue,
   `state = 'closed'` for one the forge says is closed, `kind = 'pull'` for a pull request. Each takes the row out
   of the next run's selection, so twenty skipped rows cannot hold an outside issue back for more than one run.
-  An issue that was transferred answers from its new repository, often under the same number: the provider reads
-  it as `moved` when the answer's own url is not the asked repository's, and its old row is settled closed too.
+  An issue that was transferred answers from its new repository, under the old number or a new one. The provider
+  decides that first, from the answer's own url: an issue or pull-request url of another repository is `moved`,
+  whatever else the answer says, and its old row is settled closed too. A url that is no such url, or the asked
+  repository's with another number, is unknown. `reply_shapes` in `tests/sd_db/test_forge.py` is the table.
   A sweep that names no `filed` value keeps the mark (`upsert_shadow`). A failed read is unknown and is not
   remembered: it is reported each run until the collector settles the row.
 - **Close-back.** For a done item that intake filed (`fields.forge.intake`), the loop posts one comment and
