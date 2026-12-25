@@ -46,7 +46,12 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   remembered: it is reported each run until the collector settles the row.
 - **Close-back.** For a done item that intake filed (`fields.forge.intake`), the loop posts one comment and
   closes the issue: `completed`, or `not_planned` for a cancelled item. The comment says the outcome, the item's
-  hand-written reason, and the merged pull requests and delivery commits the item holds in that repository.
+  hand-written reason, and the pull requests and commits of the item's own delivery record in that repository:
+  the `Code delivery <pull request> at <commit>` note `sd-ship` writes for each verified merge, which
+  `sd task show` prints as "delivered by", and the commit the move to done names. A pull request is linked when
+  the forge's synced rows hold it as a merged one of that repository. No branch name and no closing reference is
+  read. A train member's record names its own pull request, which GitHub merges when the train lands and which
+  holds its review; the train's pull request is not linked. A delivery in another repository links nothing here.
   The issue is read first: one that moved to another repository gets no comment and no close, and the item
   records the move (`fields.forge.close.state` = `moved`, and a note).
   The clauses the machine adds to a close reason (`resolved open notes 12`, `kept open notes 9`, `waived: ...`) are

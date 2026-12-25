@@ -362,19 +362,69 @@ class TheCloseBack(CloseCase):
         self.assertEqual(self.forge.closed, {12: "not_planned"})
         self.assertIn("as not planned", self.notes(self.item)[-1])
 
-    def test_the_comment_names_the_delivery_commit_and_the_merged_pull_request(self):
-        upsert_shadow(self.connection, tracker="github", repo=SLUG, number=40, kind="pull", state="merged",
-                      url=f"https://github.com/{SLUG}/pull/40", merged_at="2026-12-20T10:00:00+00:00",
-                      linked_issues=[f"https://github.com/{SLUG}/issues/12"])
-        upsert_shadow(self.connection, tracker="github", repo=SLUG, number=41, kind="pull", state="merged",
-                      url=f"https://github.com/{SLUG}/pull/41", merged_at="2026-12-20T10:00:00+00:00", linked_issues=[])
-        self.done(f"delivered at {SHA} on main")
+    def pull(self, number, branch="", slug=SLUG, linked=()):
+        """A merged pull request as the forge's sync holds it."""
+        upsert_shadow(self.connection, tracker="github", repo=slug, number=number, kind="pull", state="merged",
+                      url=f"https://github.com/{slug}/pull/{number}", merged_at="2026-12-20T10:00:00+00:00",
+                      branch=branch, linked_issues=list(linked))
+
+    def lane(self, branch, **entry):
+        """The item's merged lane entry, as `sd_lane` stores it."""
+        body = {"id": "entry-1", "item": self.item, "closes": [], "status": "merged", "branch": branch, **entry}
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"lane:v1:{SLUG}:entry-1", "2026-12-20T10:00:00+00:00", json.dumps(body)))
+
+    def delivered(self, number, commit=SHA, slug=SLUG):
+        """The item's delivery record, as `ship.note_merge` writes it: lower case, as sd-ship holds the address."""
+        add_note(self.connection, self.item, "comment", f"Code delivery https://github.com/{slug.lower()}/pull/{number} "
+                 f"at {commit}")
+
+    def links(self):
         self.run_loop()
         (body,) = self.posted()
-        self.assertIn(f"Pull request: https://github.com/{SLUG}/pull/40", body)
-        self.assertIn(f"Commit: https://github.com/{SLUG}/commit/{SHA}", body)
-        self.assertNotIn("pull/41", body)
-        self.assertNotIn("Reason:", body)
+        return [line for line in body.split("\n") if line.startswith(("Pull request: ", "Commit: "))]
+
+    def test_the_comment_names_the_commit_and_the_pull_request_of_the_delivery_record(self):
+        self.pull(40)
+        self.pull(41, linked=[f"https://github.com/{SLUG}/issues/12"])
+        self.delivered(40)
+        self.done(f"delivered at {SHA} on main")
+        self.assertEqual(self.links(), [f"Pull request: https://github.com/{SLUG}/pull/40",
+                                        f"Commit: https://github.com/{SLUG}/commit/{SHA}"])
+        self.assertNotIn("Reason:", self.posted()[0])
+
+    def test_a_train_member_links_the_pull_request_its_delivery_record_names(self):
+        """Review round 9 of sd:15778: the links were guessed from the branch name, so a merged pull request of an
+        earlier, unrelated use of the name was published as this item's. The item's own delivery record decides."""
+        self.pull(9, branch="fix/parser")  # an earlier, unrelated use of the branch name
+        self.pull(41, branch="fix/parser")  # the member's own, which GitHub merged when the train landed
+        self.pull(42, branch="train/20261220")  # the train: it holds no review and names no issue
+        self.lane("fix/parser", merge_commit=SHA,
+                  train={"status": "landed", "pull": 42, "reconciled": True, "merge_commit": SHA})
+        self.delivered(41)
+        self.done(f"delivered at {SHA} on main")
+        self.assertEqual(self.links(), [f"Pull request: https://github.com/{SLUG}/pull/41",
+                                        f"Commit: https://github.com/{SLUG}/commit/{SHA}"])
+
+    def test_a_merged_pull_request_on_a_branch_of_the_same_name_is_never_linked(self):
+        self.pull(9, branch="fix/parser")
+        self.lane("fix/parser", merge_commit=SHA)
+        self.done(f"delivered at {SHA} on main")
+        self.assertEqual(self.links(), [f"Commit: https://github.com/{SLUG}/commit/{SHA}"])
+
+    def test_an_item_closed_by_hand_with_no_delivery_record_links_nothing(self):
+        self.pull(9, branch="fix/parser", linked=[f"https://github.com/{SLUG}/issues/12"])
+        self.lane("fix/parser", merge_commit="b" * 40)
+        self.done("fixed the lock by hand")
+        self.assertEqual(self.links(), [])
+        self.assertIn("Reason: fixed the lock by hand", self.posted()[0])
+
+    def test_a_delivery_in_another_repository_is_not_linked_under_this_one(self):
+        self.pull(7, slug="example-org/other")
+        self.pull(7)  # the same number here is another pull request
+        self.delivered(7, slug="example-org/other")
+        self.done(f"delivered at {SHA} on main")
+        self.assertEqual(self.links(), [])
 
     def test_the_machines_bookkeeping_is_no_part_of_the_reason(self):
         self.done("fixed the lock; resolved open note 9")

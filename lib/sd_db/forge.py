@@ -48,6 +48,7 @@ from .database import transaction
 from .errors import SdDbError
 from .review import REF_SOURCE
 from .shadow_sync import GH_TIMEOUT_SECONDS, parse_iso, sync_lock
+from .workflow import CODE_DELIVERY
 from .writes import add_note, create_item, now, set_item_fields
 
 #: The `policy.issues` word that turns the loop on for a repository.
@@ -367,24 +368,24 @@ def _outcome(row, notes: list) -> tuple[str, str]:
     return COMPLETED, ""
 
 
-def _links(connection: sqlite3.Connection, provider, slug: str, number: int, item: int, notes: list) -> list[str]:
-    """The merged pull requests and delivery commits the item holds in the issue's own repository, as lines."""
-    issue = provider.issue_url(slug, number).lower()
-    merged = [entry for _key, _first, entry in reads.item_lane_entries(connection, item) if entry.get("status") == "merged"]
-    branches = {entry["branch"] for entry in merged if isinstance(entry.get("branch"), str) and entry["branch"]}
-    pulls = []
-    for row in connection.execute(
-            "SELECT url, branch, linked_issues FROM shadow WHERE tracker = ? AND kind = 'pull' AND merged_at IS NOT NULL "
-            "AND repo = ? COLLATE NOCASE ORDER BY merged_at, id", (provider.tracker, slug)):
-        try:
-            linked = json.loads(row["linked_issues"]) if row["linked_issues"] else []
-        except ValueError:
-            linked = []
-        if row["branch"] in branches or any(isinstance(url, str) and url.lower() == issue for url in linked):
-            pulls.append(row["url"])
-    commits = [commit for commit in dict.fromkeys(
-        [*reads.deliveries(notes), *(entry.get("merge_commit") for entry in merged)])
-        if isinstance(commit, str) and _SHA.fullmatch(commit)]
+def _links(connection: sqlite3.Connection, provider, slug: str, notes: list) -> list[str]:
+    """The pull requests and commits of the item's own delivery record, in the issue's repository, as lines.
+
+    The record is the note `ship.note_merge` wrote for each verified merge of the item (`CODE_DELIVERY`: a pull
+    request and its merge commit; `sd task show` prints it as "delivered by"), and the commit its move to done names
+    (`reads.deliveries`). A pull request is linked when the forge's own rows hold it as a merged one of this
+    repository; a commit the record places anywhere else is not linked under this one. No branch name and no closing
+    reference is read: a branch name used twice published an unrelated pull request as the item's (review round 9
+    of sd:15778). No record links the commit of the close alone, if it names one, else nothing.
+    """
+    record = {found[2]: found[1].lower() for note in notes
+              if note["kind"] == "comment" and (found := CODE_DELIVERY.match(str(note["body"] or "")))}
+    here = {row["url"].lower(): row["url"] for row in connection.execute(
+        "SELECT url FROM shadow WHERE tracker = ? AND kind = 'pull' AND merged_at IS NOT NULL AND repo = ? "
+        "COLLATE NOCASE", (provider.tracker, slug)) if isinstance(row["url"], str)}
+    pulls = [here[url] for url in dict.fromkeys(record.values()) if url in here]
+    commits = [commit for commit in dict.fromkeys([*reads.deliveries(notes), *reversed(record)])
+               if _SHA.fullmatch(commit) and record.get(commit, "") in ("", *here)]
     return ([f"Pull request: {url}" for url in pulls[-LINKS_MAX:]]
             + [f"Commit: {provider.commit_url(slug, commit)}" for commit in commits[:LINKS_MAX]])
 
@@ -467,7 +468,7 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
         # A token is an earlier attempt: its comment may be there, so look before posting a second one.
         if token is None or not _step("the search for its earlier comment", provider.has_comment, slug, number,
                                       MARK.format(token=token), _since(state.get("at"))):
-            links = _links(connection, provider, slug, number, item, notes) if row["repo"] == path else []
+            links = _links(connection, provider, slug, notes) if row["repo"] == path else []
             text, held = comment_text(outcome, reason, links, check, slug)
             # Before the post, each time: the outcome and the hold recorded are those of the comment that lands,
             # so the close below says what the comment said (review of sd:15778).
