@@ -251,8 +251,7 @@ def decision(where: Path, payload: dict) -> tuple[str, str] | None:
         except Exception:  # noqa: BLE001 - as above
             return None
         try:
-            asks = (updates_own_issue(payload, row["remote"], sd_db)
-                    and sd_db.repos.issues_policy(connection, key) == "ask")
+            asks = updates_own_issue(payload, row["remote"], sd_db) and sd_db.repos.issues_ask(connection, key)
         except Exception:  # noqa: BLE001 - an unread exception grants nothing
             asks = False
         return ("ask", ASK_OWN) if asks else ("deny", REASON)

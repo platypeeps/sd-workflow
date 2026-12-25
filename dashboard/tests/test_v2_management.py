@@ -1210,6 +1210,14 @@ class ThePage(BrowserSession):
         self.assertEqual(self.post("/api/repos/github-issues", body)[0], 409)
         self.assertEqual(self.post("/api/repos/github-issues", {**body, "value": "on", "before": "read"})[0], 400)
 
+    def test_the_github_issues_route_takes_file_and_leaves_it(self):
+        """Pack sd:15778: `file`, the forge issue loop, is a word the route sets and a `before` it accepts."""
+        body = {"path": self.ids["checkout"], "value": "file", "before": "off"}
+        status, _, got = self.post("/api/repos/github-issues", body)
+        self.assertEqual((status, got["value"], got["before"]), (200, "file", "off"))
+        status, _, got = self.post("/api/repos/github-issues", {**body, "value": "read", "before": "file"})
+        self.assertEqual((status, got["value"], got["before"]), (200, "read", "file"))
+
     def test_the_issues_scope_route_flips_once_and_refuses_a_stale_before_and_a_bad_word(self):
         """pack sd:7672: `/api/repos/issues-scope` takes all or mine and the value the page showed."""
         body = {"path": self.ids["checkout"], "value": "mine", "before": "all"}
@@ -2041,6 +2049,7 @@ C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; aw
                          [("/api/repos/github-issues", {"path": path, "value": "ask", "before": "off"}),
                           ("/api/repos/github-issues", {"path": path, "value": "off", "before": "ask"})])
         self.assertEqual(out["R"]["toast"], "Ran locally · GitHub issues: off → ask")
+        self.assertIn('data-v="file"', out["R"]["page"])  # pack sd:15778: the fourth word has its segment
         doc = json.loads(json.dumps(self.doc))
         next(r for r in doc["repos"] if r["path"] == path)["github_issues"] = None
         page = self.run_page("R.page = ELS['view-repos'].html;", doc=doc, search=f"?repo={path}")["R"]["page"]

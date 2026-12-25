@@ -15,9 +15,11 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -29,7 +31,7 @@ from sd_dashboard import (
     management_screen,
     tasks_screen,
 )
-from sd_dashboard.issue_filing import REMOVED, findings, sanitize, scan
+from sd_dashboard.issue_filing import REMOVED, findings, normalized, sanitize, scan
 from sd_db import repos, workflow, writes
 from sd_db.testing import (
     FixtureRemote,
@@ -276,6 +278,218 @@ class TheSanitizer(FilingCase):
         (self.config / "privacy-patterns").unlink()
         self.assertIn("no privacy-pattern file", scan("title", "body")[0])
 
+    def test_a_comment_is_checked_as_a_filed_issue_is_and_is_never_stripped(self):
+        """Pack sd:15778: the forge issue loop posts a comment whole or not at all, so its check names what stops
+        the text and returns no text. An invisible character hides nothing, and no pattern file is no pass."""
+        check = issue_filing.comment_findings
+        clean = "Closed as completed.\n\nCommit: https://github.com/example/tool/commit/" + "a" * 40
+        self.assertEqual(check(self.connection, "example/tool", clean), [])
+        for text, found in (("see sd:12", "item reference"), ("s\u200bd:12", "item reference"), ("on a.b.local", "host name"),
+                            ("ｓｄ：１２", "item reference"), ("in /Users/someone/x", "local path"),
+                            ("ops@example.test", "email address"), ("at 192.0.2.1", "IP address")):
+            with self.subTest(text=text):
+                self.assertIn(found, check(self.connection, "example/tool", f"Reason: {text}"))
+        for text in (f"it names {CANARY}", "zebra-\u200bcanary-1"):
+            with self.subTest(text=text):
+                self.assertEqual(check(self.connection, "example/tool", text), ["a privacy pattern matches body line 1"])
+        (self.config / "privacy-patterns").unlink()
+        self.assertIn("no privacy-pattern file", check(self.connection, "example/tool", clean)[0])
+
+    def test_a_comment_is_checked_against_the_checkouts_branch_and_worktree_names(self):
+        """Pack sd:15778 review: an automatic comment passes the check a hand-filed issue passes, with the
+        checkout's own branch and worktree names; a checkout that does not read is unknown, never clean."""
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                            *args], check=True, capture_output=True, timeout=30)
+
+        check = issue_filing.comment_findings
+        git("commit", "-q", "--allow-empty", "-m", "seed")
+        git("branch", "feat/customer-export")
+        git("worktree", "add", "-q", str(self.root / "tool-acme-rollout"), "-b", "acme")
+        self.assertEqual(check(self.connection, "example/tool", "Closed as completed."), [])
+        for text in ("fixed on feat/customer-export", "see the tool-acme-rollout worktree"):
+            with self.subTest(text=text):
+                self.assertEqual(check(self.connection, "example/tool", f"Reason: {text}"), ["branch name"])
+        self.assertIn("could not be checked", check(self.connection, "example/absent", "Closed as completed.")[0])
+        shutil.rmtree(self.checkout / ".git")
+        self.assertIn("could not be checked", check(self.connection, "example/tool", "Closed as completed.")[0])
+
+    def test_a_branch_or_worktree_listing_that_fails_is_a_finding_not_an_empty_list(self):
+        """Review round 2 of sd:15778: the checkout answers git, one listing does not. The names are unknown, so the
+        text that holds one is not clean."""
+        real = issue_filing._git
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                        "commit", "-q", "--allow-empty", "-m", "seed"], check=True, capture_output=True, timeout=30)
+        subprocess.run(["git", "-C", str(self.checkout), "branch", "feat/customer-export"], check=True, timeout=30)
+        for failing in ("for-each-ref", "worktree"):
+            def git(directory, *args, failing=failing):
+                return None if args[0] == failing else real(directory, *args)
+
+            with self.subTest(failing=failing), patch.object(issue_filing, "_git", git):
+                found = issue_filing.comment_findings(self.connection, "example/tool", "Reason: fixed on feat/customer-export")
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("could not be checked", found[0])
+
+    def test_the_private_names_of_a_repository_come_from_every_checkout_of_it(self):
+        """Review round 5 of sd:15778, the class: one table of `_context`'s names and `listed`. A name private in
+        any registered checkout of the repository is private; a main checkout's folder is private unless it is the
+        repository's own public name; a listing that fails anywhere leaves the names unknown."""
+        def checkout(case, folder, slug, branches=(), linked=()):
+            home = self.root / case / folder
+            home.mkdir(parents=True)
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(home), "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+                               check=True, capture_output=True, timeout=30)
+
+            git("init", "-q", "-b", "main")
+            repos.upsert_repo(self.connection, str(home), remote=f"git@github.com:{slug}.git")
+            git("commit", "-q", "--allow-empty", "-m", "seed")
+            for name in branches:
+                git("branch", name)
+            for index, name in enumerate(linked):
+                git("worktree", "add", "-q", str(self.root / case / name), "-b", f"tree{index}")
+            return home
+
+        # (case, [(folder, branches, linked worktrees)], (failing checkout, failing listing), names, listed)
+        table = [
+            ("folder is the public name", "example/my-tool", [("my-tool", (), ())], None, [], True),
+            ("folder is the public name in capitals", "example/up-tool", [("UP-TOOL", (), ())], None, [], True),
+            ("folder differs and is a word", "example/word-tool", [("rollout", (), ())], None, [], True),
+            ("folder differs and is a name", "example/tool-two", [("customer-rollout", (), ())], None,
+             ["customer-rollout"], True),
+            ("a linked worktree", "example/tree-tool", [("tree-tool", (), ("tree-tool-acme",))], None,
+             ["tree-tool-acme"], True),
+            ("a branch", "example/branch-tool", [("branch-tool", ("feat/customer-export", "word"), ())], None,
+             ["feat/customer-export"], True),
+            ("a branch named as the repository", "example/same-tool", [("same-tool", ("same-tool",), ())], None, [], True),
+            # Round 6: each name is held in the text's form, NFKC, whatever form git or the disk gives it in.
+            ("a branch with a decomposed accent", "example/form-one", [("form-one", ("feat/cafe\u0301-client",), ())],
+             None, ["feat/caf\u00e9-client"], True),
+            ("a branch with a full-width slash and no dash", "example/form-two", [("form-two", ("feat\uff0fclient",), ())],
+             None, ["feat/client"], True),
+            ("a branch in mixed case", "example/form-three", [("form-three", ("Feat/Mixed-Case",), ())], None,
+             ["Feat/Mixed-Case"], True),
+            ("a linked worktree with a decomposed accent", "example/form-four",
+             [("form-four", (), ("cafe\u0301-tree",))], None, ["caf\u00e9-tree"], True),
+            # Round 7: `name.upper()` below writes this one as FEAT/STRASSE-CLIENT, which only full folding matches.
+            ("a branch with a sharp s", "example/form-five", [("form-five", ("feat/stra\u00dfe-client",), ())], None,
+             ["feat/stra\u00dfe-client"], True),
+            ("a branch named as the repository in capitals", "example/form-six", [("form-six", ("FORM-SIX",), ())],
+             None, [], True),
+            ("two checkouts, a branch only in the second", "example/two-tool",
+             [("alpha", (), ()), ("zulu", ("feat/customer-export",), ())], None, ["feat/customer-export"], True),
+            ("two checkouts, a private folder and a worktree in the second", "example/pair-tool",
+             [("pair-tool", (), ()), ("acme-clone", (), ("acme-tree",))], None, ["acme-clone", "acme-tree"], True),
+            ("two checkouts, the first does not list its branches", "example/fail-one",
+             [("alpha", (), ()), ("zulu", ("feat/kept",), ())], (0, "for-each-ref"), ["feat/kept"], False),
+            ("two checkouts, the second does not list its worktrees", "example/fail-two",
+             [("alpha", ("feat/kept",), ()), ("zulu", (), ())], (1, "worktree"), ["feat/kept"], False),
+            ("one checkout, not listed at all", "example/fail-all", [("alpha", (), ())], (0, None), [], False),
+            ("no checkout registered", "example/absent", [], None, [], False),
+        ]
+        real = issue_filing._git
+        for case, slug, made, failing, names, listed in table:
+            with self.subTest(case):
+                homes = [checkout(case.replace(" ", "-").replace(",", ""), folder, slug, branches, linked)
+                         for folder, branches, linked in made]
+
+                def git(directory, *args, homes=homes, failing=failing):
+                    broken = failing and directory == homes[failing[0]] and failing[1] in (None, args[0])
+                    return None if broken else real(directory, *args)
+
+                with patch.object(issue_filing, "_git", git):
+                    # What the automatic comment's check makes of them.
+                    found = issue_filing.comment_findings(self.connection, slug, "Closed as completed.")
+                    self.assertEqual(bool(found), not listed, found)
+                    for name in names if listed else ():
+                        for written in (name, name.upper(), unicodedata.normalize("NFD", name)):
+                            self.assertEqual(issue_filing.comment_findings(self.connection, slug, f"Reason: see {written}"),
+                                             ["branch name"], written)
+                    context = issue_filing._context(self.connection, None, {"repo": slug})
+                    self.assertEqual((sorted(context["branches"]), context["listed"]), (sorted(names), listed))
+                    # The checkout a hand-filed run passes is one of them: named twice, read as one.
+                    if homes:
+                        again = issue_filing._context(self.connection, homes[0], {"repo": slug.upper()})
+                        self.assertEqual((sorted(again["branches"]), again["listed"]), (sorted(names), listed))
+
+    def test_a_private_name_and_the_text_are_compared_in_one_form(self):
+        """Review round 6 of sd:15778: a name from git or the disk can be decomposed, full-width or in another
+        letter case than the text. Both are read as NFKC, the form `normalized` gives the text, and matched without
+        case; the sanitizer strips on that form and the comment's check decides on it."""
+        forms = [
+            ("decomposed name, composed text", "feat/cafe\u0301-client", "feat/caf\u00e9-client"),
+            ("composed name, decomposed text", "feat/caf\u00e9-client", "feat/cafe\u0301-client"),
+            ("full-width name, plain text", "feat/\uff43\uff41\uff46\uff45-client", "feat/cafe-client"),
+            ("plain name, full-width text", "feat/cafe-client", "\uff46\uff45\uff41\uff54\uff0f\uff43\uff41\uff46\uff45\uff0dclient"),
+            ("mixed case, each in its own form", "feat/Cafe\u0301-Client", "FEAT/CAF\u00c9-CLIENT"),
+            ("a zero-width space in the name", "feat/ca\u200bfe-client", "feat/cafe-client"),
+            ("a zero-width space in the text", "feat/cafe-client", "feat/ca\u200bfe-client"),
+            ("a folder name with no slash, decomposed", "cafe\u0301-tree", "caf\u00e9-tree"),
+            # Round 7: full case folding, not the regex's simple one, and NFKC again after it.
+            ("sharp s in the name, SS in the text", "feat/stra\u00dfe-client", "FEAT/STRASSE-CLIENT"),
+            ("SS in the name, sharp s in the text", "feat/STRASSE-client", "feat/stra\u00dfe-client"),
+            ("capital sharp s in the text", "feat/strasse-client", "FEAT/STRA\u1e9eE-CLIENT"),
+            ("Turkish dotted capital I, and its small form", "feat/\u0130stanbul-client", "feat/i\u0307stanbul-client"),
+            ("Turkish dotless i under capitals", "feat/d\u0131\u015f-client", "FEAT/D\u0131\u015e-CLIENT"),
+            ("Greek final sigma, capital sigma in the text", "feat/\u03bf\u03b4\u03cc\u03c2-client",
+             "FEAT/\u039f\u0394\u038c\u03a3-CLIENT"),
+            ("a ligature in the name, FI in the text", "feat/\ufb01x-client", "FEAT/FIX-CLIENT"),
+            ("FI in the name, a ligature in the text", "feat/FIX-client", "feat/\ufb01x-client"),
+            ("a folded caron, composed and not", "feat/\u01f0-client", "FEAT/J\u030c-CLIENT"),
+        ]
+        real = issue_filing._git
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                        "commit", "-q", "--allow-empty", "-m", "seed"], check=True, capture_output=True, timeout=30)
+        for case, name, written in forms:
+            with self.subTest(case):
+                context = {"branches": [name]}
+                self.assertEqual(findings("", normalized(f"fixed on {written}."), context), ["branch name"])
+                clean = sanitize("Export fails", f"It broke on {written} again.", context)
+                self.assertEqual((clean["removed"], clean["blocked"]), ({"branch name": 1}, []))
+                # Removed whole, by its span in the text as given, whatever length its folded form has.
+                self.assertEqual(clean["body"], f"It broke on {REMOVED} again.")
+                # A plain name keeps its ASCII boundary (`github` keeps its tail), read in the text as given: `ß`
+                # folds to `ss` and is still no letter of a word here, so the name glued to it goes.
+                glued = sanitize("Export fails", f"\u00df{written}\u00df and x{written}{written}.", context)
+                kept = REMOVED if "/" in name else normalized(written)
+                self.assertEqual((glued["body"], glued["removed"]),
+                                 (f"\u00df{REMOVED}\u00df and x{kept}{kept}.", {"branch name": 3 if "/" in name else 1}))
+
+                # The same through the checkout's listing and the automatic comment's check, on the text as written.
+                def git(directory, *args, name=name):
+                    out = real(directory, *args)
+                    return out + name + "\n" if args[0] == "for-each-ref" and out is not None else out
+
+                with patch.object(issue_filing, "_git", git):
+                    found = issue_filing.comment_findings(self.connection, "example/tool", f"Reason: fixed on {written}")
+                self.assertEqual(found, ["branch name"])
+        self.assertEqual(issue_filing.comment_findings(self.connection, "example/tool", "Reason: fixed on feat/cafe"), [])
+
+    def test_the_repositorys_own_folder_and_public_name_are_no_private_names(self):
+        """Review round 2 of sd:15778: git lists the main checkout among the worktrees, and its folder is the
+        repository's public name. Its own pull-request and commit links pass; a linked worktree's folder and a
+        branch stay private names, and a branch named as the repository is no name at all."""
+        home = self.root / "my-tool"
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(home), "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+                           check=True, capture_output=True, timeout=30)
+
+        subprocess.run(["git", "init", "-q", "-b", "main", str(home)], check=True, timeout=30)
+        repos.upsert_repo(self.connection, str(home), remote="git@github.com:example/my-tool.git")
+        git("commit", "-q", "--allow-empty", "-m", "seed")
+        git("branch", "my-tool")
+        git("worktree", "add", "-q", str(self.root / "my-tool-acme"), "-b", "acme-rollout")
+        check = issue_filing.comment_findings
+        links = ("Closed as completed.\n\nReason: fixed.\n\nPull request: https://github.com/example/my-tool/pull/1\n\n"
+                 "Commit: https://github.com/example/my-tool/commit/" + "a" * 40)
+        self.assertEqual(check(self.connection, "example/my-tool", links), [])
+        self.assertEqual(check(self.connection, "Example/My-Tool", links), [])
+        for text in ("see the my-tool-acme folder", "fixed on acme-rollout"):
+            with self.subTest(text=text):
+                self.assertEqual(check(self.connection, "example/my-tool", text), ["branch name"])
+
 
 class TheDraft(FilingCase):
     def test_the_draft_runs_claude_with_no_tools_and_the_preview_is_the_sanitized_text(self):
@@ -297,6 +511,24 @@ class TheDraft(FilingCase):
         self.assertFalse((self.root / "pwned").exists())
         for key in ("context", "claude", "guard", "pid", "server"):
             self.assertNotIn(key, run)
+        self.assertIsNone(run["reason"])  # both listings answered: the preview has nothing to warn of
+
+    def test_a_listing_that_fails_is_said_in_the_preview_and_blocks_nothing(self):
+        """Review of sd:15778: the draft goes to a public repository, and the branch and worktree names of a checkout
+        that did not list were not looked for. The preview says so in plain words; filing stays the operator's."""
+        self.enable()
+        real = issue_filing._git
+
+        def git(directory, *args):
+            return None if args[0] == "worktree" else real(directory, *args)
+
+        with patch.object(issue_filing, "_git", git):
+            run = self.drafted(self.task())
+        self.assertEqual(run["state"], "ready", run)
+        self.assertIn("could not be listed", run["reason"])
+        self.assertIn("Read the text before you file it", run["reason"])
+        status, _, done = self.confirm(run)
+        self.assertEqual((status, self.asked("POST")), (200, 1), done)
 
     def test_the_detached_runner_finds_the_packs_sd_db_with_no_pythonpath(self):
         """sd:5987 lane review: the LaunchAgent's server sets no `PYTHONPATH` and the runtime has no installed
@@ -448,6 +680,13 @@ class TheConfirm(FilingCase):
         self.assertEqual(status, 409)
         self.assertIn("not the draft", answer["error"])
         self.assertEqual(self.asked("POST"), 0)
+
+    def test_a_file_repository_keeps_file_github_issue(self):
+        """Pack sd:15778: `file` adds the issue loop to what `ask` grants; it takes no control away."""
+        self.enable(github="file")
+        self.assertTrue(issue_filing.target_of(self.connection, str(self.checkout), "github")["ok"])
+        self.enable(github="read")
+        self.assertFalse(issue_filing.target_of(self.connection, str(self.checkout), "github")["ok"])
 
     def test_a_target_switched_off_or_moved_after_the_preview_refuses(self):
         self.enable(github="ask")

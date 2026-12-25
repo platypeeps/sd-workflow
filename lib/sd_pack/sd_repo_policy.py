@@ -28,7 +28,7 @@ ACT_VALUES = ("ask", "auto")
 #: a fourth act, `ask` when absent in every mode.
 MERGE = "merge"
 MERGE_METHODS = ("rebase", "squash", "merge")
-ISSUES = ("off", "read", "ask")
+ISSUES = ("off", "read", "ask", "file")
 #: `issues_scope`: which intake issues the repository lists (pack sd:7672); `all` when absent. It governs no write.
 ISSUES_SCOPES = ("all", "mine")
 REVIEW_FIELDS = {"human": None, "reviewers": None, "bot_order": None, "request_when": ("after-green", "on-open"),
@@ -298,7 +298,7 @@ def problems(value: Any) -> list[str]:
         found += _choice(value, act, ACT_VALUES, where)
     found += _choice(value, "merge_method", MERGE_METHODS, where)
     if value.get("issues") == "auto":
-        found.append(f"{where}: issues takes off, read or ask; an agent never writes an issue unasked (note #34749)")
+        found.append(f"{where}: issues takes off, read, ask or file; auto is no value (note #34749, pack sd:15778)")
     else:
         found += _choice(value, "issues", ISSUES, where)
     found += _choice(value, "issues_scope", ISSUES_SCOPES, where)

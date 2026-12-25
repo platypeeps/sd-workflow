@@ -287,13 +287,14 @@ Migration 45 moved the `repo.github_issues` column into it: a row that was on re
 No key reads `off`: agents use no GitHub issues there and file work as sd items.
 `read`: an agent maps each open issue to one sd item and writes nothing on GitHub.
 `ask`: also, it comments for the reporter and closes the issue when the item is done, each write approved by the operator in the harness prompt (`sd-issue-guard` asks); an unattended run drafts it as a `--kind question` note instead.
+`file`: also, `sd shadow sync` files each open third-party issue as one `planning` item and, when that item is done, comments on the issue and closes it, with no approval (pack sd:15778, the operator's request of 2026-12-24; `sd_db.forge`).
 There is no `auto` (note #34749).
 
-    bin/sd db repo github-issues PATH ask       # or read, off; prints before -> after
+    bin/sd db repo github-issues PATH ask       # or read, file, off; prints before -> after
 
 `repo list` shows it between `ci` and `lane_host`; `runner_merge` stays the last field.
 `repos.issues_policy` reads it for code: no row and no key read `off`.
-`sd shadow sync` stores every open issue of a `read` or `ask` repository with a github.com remote, not only the operator's (sd:4880): an unwindowed `is:issue is:open` sweep lists them, five repositories per search, whatever the window.
+`sd shadow sync` stores every open issue of a `read`, `ask` or `file` repository with a github.com remote, not only the operator's (sd:4880): an unwindowed `is:issue is:open` sweep lists them, five repositories per search, whatever the window.
 Absence from a search does not close a row, since GitHub's index can omit an open issue: after a complete sweep, each stored open issue of its repositories that neither it nor this run's buckets saw is read directly (`GET repos/{owner}/{repo}/issues/{n}`, on the sync's budget).
 Only the read's own answer closes it: state `closed`, a `pull_request` key, another issue number, or HTTP 410, which GitHub gives for a deleted issue and for a repository whose Issues are disabled (pack sd:5415); its url spelling decides nothing, so an issue that still answers open under its number stays open, renamed or transferred. Any other failed, refused or over-budget read, a 404 too, leaves it open and prints `intake sweep incomplete`.
 A failed or capped sweep reads and closes nothing, holds no cursor and prints the same line.
@@ -304,6 +305,7 @@ A pull request's row also keeps `branch` and `linked_issues`, the urls of the is
 `shadow_sync.jira_links(connection, title, branch)` finds Jira keys in the texts and joins them to the `jira` rows; a key no row holds links nothing, and no Jira call is made.
 `contributions.projection`, the dashboard's `/api/contributions` read, gives each row `merged_at`, `closed_at`, `branch` and `linked`: each `{url, kind, key}`, kind `github` for an issue it closes or `jira` for a key it names.
 `repos.intake_issues` reads, per `on` repository, its open issues whose author is not the operator (the author of the `filed` rows) that no item carries as `--ref github:<owner>/<repo>#N`, for Today's intake.
+`forge.run` reads them with `scoped=False`: the scope below is what a page lists, and it holds no issue back from a `file` repository's intake (pack sd:15778).
 The policy's `issues_scope` key says which of them intake lists (pack sd:7672): `all`, no key, lists them all; `mine` only those whose `shadow.reason` is `assigned`, `watched` (a mention or a review request) or `filed` (`repos.SCOPE_MINE`). The windowed buckets never see an issue last updated before their window, so `sd shadow sync` also searches each `mine` repository unwindowed, `assignee:@me` and `mentions:@me`, five repositories per search, and when both complete restates the reason of each of its stored open issues from them (`writes.restate_reasons`): one that no longer holds is taken back, and `filed` stays. A failed or capped search restates nothing and prints `intake sweep incomplete`. Until the first sync after the switch, an older issue reads no reason and stays out. The scope governs no write: `issues` alone does.
 
     bin/sd db repo issues-scope PATH mine      # or all; prints before -> after

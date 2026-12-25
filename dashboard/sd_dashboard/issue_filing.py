@@ -42,6 +42,7 @@ a run whose runner is gone without an outcome as `failed`, and a `filing` run wh
 
 from __future__ import annotations
 
+import bisect
 import datetime
 import fcntl
 import hashlib
@@ -61,8 +62,8 @@ from pathlib import Path
 from sd_db.config import system_checkout
 from sd_db.untrusted import wrap
 
-__all__ = ["BODY_MAX", "PROMPT", "REMOVED", "RULES", "TARGETS", "TITLE_MAX", "check", "confirm", "discard",
-           "findings", "request", "run", "sanitize", "scan", "start", "status"]
+__all__ = ["BODY_MAX", "PROMPT", "REMOVED", "RULES", "TARGETS", "TITLE_MAX", "check", "comment_findings", "confirm",
+           "discard", "findings", "request", "run", "sanitize", "scan", "start", "status"]
 
 #: The system checkout (`SYSTEM_TOOLS_ROOT`, sd:5987): the leak guard's `scan` lives here.
 CHECKOUT = system_checkout()
@@ -86,6 +87,7 @@ BODY_MAX = 20000
 TEXT_MAX = 12000
 #: What stands where the sanitizer took something out, so the preview shows the place.
 REMOVED = "[removed]"
+_WORD = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 #: Passes of `RULES` before a text that still changes is refused.
 PASSES = 12
 RUN_ID = re.compile(r"(github|jira)-[1-9][0-9]{0,18}-[0-9]{8}T[0-9]{6}Z")
@@ -156,28 +158,77 @@ def normalized(text: str) -> str:
     return "".join(out)
 
 
-def _literal_rules(context: dict) -> list[tuple[str, re.Pattern]]:
+def _fold(text: str) -> str:
+    """The form the run's own names and the text are compared in: NFKC, full case folding, and NFKC again, since a
+    fold can leave a sequence that composes. `straße` and `STRASSE` are one name here; a regex's `(?i)` kept them two."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+
+
+class _Folded:
+    """A rule of the run's own names, matched on `_fold`'s form. A match is a span of the text as it was given."""
+
+    def __init__(self, names: list[str], plain: bool):
+        self.names, self.plain = names, plain
+
+    def spans(self, text: str) -> list[list[int]]:
+        """Where a name stands in `text`, merged where two overlap. A fold can change a length (`ß` is `ss`), so each
+        end of a match is mapped to the text by the folded length of the text before it, outward: never half a name.
+
+        A plain name keeps an ASCII boundary, or `github` would lose its tail to a host named `hub`. It is read in
+        the text as given: `é` beside the name is no letter of a word here, and neither is `ß`, though it folds to `ss`.
+        """
+        def before(at: int) -> int:
+            return len(_fold(text[:at]))
+
+        folded, found = _fold(text), []
+        for name in self.names:
+            at = folded.find(name)
+            while at >= 0:
+                start = bisect.bisect_right(range(len(text) + 1), at, key=before) - 1
+                end = bisect.bisect_left(range(len(text) + 1), at + len(name), key=before)
+                if not (self.plain and (text[start - 1:start] in _WORD | {"."} or text[end:end + 1] in _WORD)):
+                    found.append([start, end])
+                at = folded.find(name, at + 1)
+        spans: list[list[int]] = []
+        for start, end in sorted(found):
+            if spans and start < spans[-1][1]:
+                spans[-1][1] = max(end, spans[-1][1])
+            else:
+                spans.append([start, end])
+        return spans
+
+    def search(self, text: str) -> bool:
+        return bool(self.spans(text))
+
+    def subn(self, repl: str, text: str) -> tuple[str, int]:
+        """`text` with each match replaced whole, and their count."""
+        spans = self.spans(text)
+        for start, end in reversed(spans):
+            text = text[:start] + repl + text[end:]
+        return text, len(spans)
+
+
+def _literal_rules(context: dict) -> list[tuple[str, re.Pattern | _Folded]]:
     """The run's own names, as rules: the repositories that are not the target, branches, worktrees, this machine."""
-    rules = []
+    rules: list[tuple[str, re.Pattern | _Folded]] = []
     for category, key in (("private repository", "repositories"), ("branch name", "branches"),
                           ("host name", "hosts")):
-        names = sorted({name for name in context.get(key) or () if isinstance(name, str) and len(name) >= 3},
-                       key=len, reverse=True)
+        # In the form the text is matched in (`normalized`, then `_fold`): a name git or the disk gives decomposed,
+        # full-width or in another case would else never match the text (review rounds 6 and 7 of sd:15778).
+        names = sorted({read for read in (_fold(normalized(name)) for name in context.get(key) or ()
+                                          if isinstance(name, str)) if len(read) >= 3}, key=len, reverse=True)
+        # A name with a slash is distinctive, so it goes even glued to a word; a plain one (a host such as `hub`)
+        # keeps its boundary (`_Folded.spans`).
         for slashed in (True, False):
-            group = [name for name in names if ("/" in name) == slashed]
-            if group:
-                alternation = "|".join(re.escape(name) for name in group)
-                # A name with a slash is distinctive, so it goes even glued to a word; a plain one (a host such as
-                # `hub`) keeps an ASCII boundary, or `github` would lose its tail. `é` before it is no boundary.
-                edge = ("", "") if slashed else (r"(?<![A-Za-z0-9._-])", r"(?![A-Za-z0-9_-])")
-                rules.append((category, re.compile(r"(?i)" + edge[0] + "(?:" + alternation + ")" + edge[1])))
+            if group := [name for name in names if ("/" in name) == slashed]:
+                rules.append((category, _Folded(group, plain=not slashed)))
     home = context.get("home")
     if isinstance(home, str) and len(home) > 1:
-        rules.append(("local path", re.compile(re.escape(home.rstrip("/")) + r"\S*")))
+        rules.append(("local path", re.compile(re.escape(normalized(home).rstrip("/")) + r"\S*")))
     return rules
 
 
-def _rules(context: dict) -> list[tuple[str, re.Pattern]]:
+def _rules(context: dict) -> list[tuple[str, re.Pattern | _Folded]]:
     # The run's own names first: a generic rule that took a name's first half (`o@@example.testEXAMPLE/...` as an email)
     # would leave its second half for no rule to find.
     return [*_literal_rules(context), *RULES]
@@ -264,6 +315,28 @@ def scan(title: str, body: str, guard: Path | str = LEAK_GUARD, environ: dict | 
             for line in lines]
 
 
+def comment_findings(connection, repo: str, text: str, *, guard: Path | str | None = None,
+                     environ: dict | None = None) -> list[str]:
+    """What stops `text` from being posted as a comment in the public repository `repo`; empty means none.
+
+    The forge issue loop's check (pack sd:15778): the same names and `RULES` a filed issue passes, read over the text
+    as a reader sees it, then the privacy-pattern scan over the text as written and as normalized. It strips nothing:
+    the caller posts the text whole or not at all.
+
+    The names include the branch, worktree and folder names of every registered checkout of the repository, as a
+    filed issue's do (`_context`, review of sd:15778). No registered checkout, or a listing that fails in any of
+    them, leaves the names unknown, which is a finding.
+    """
+    context = _context(connection, None, {"repo": repo})
+    if not context["listed"]:
+        return [f"the branch and worktree names of {repo} could not be checked: its checkout did not answer"]
+    # Both forms, the one a reader sees first: the text posted is the text as written, so it is checked as written too.
+    found = []
+    for each in dict.fromkeys((normalized(text), text)):
+        found += findings("", each, context) + scan("", each, LEAK_GUARD if guard is None else guard, environ)
+    return list(dict.fromkeys(found))
+
+
 def digest(target: dict, title: str, body: str) -> str:
     """What Confirm must send back: the previewed text and its target, hashed together."""
     return hashlib.sha256(json.dumps([target, title, body], sort_keys=True).encode("utf-8")).hexdigest()
@@ -307,7 +380,7 @@ def _git(directory: Path, *args: str) -> str | None:
 def target_of(connection, repo_path: str | None, kind: str) -> dict:
     """`{"ok", "target", "why"}`: where a `kind` issue for a repository goes, or why it cannot go.
 
-    GitHub needs `policy.issues` ask (pack sd:6849) and a github.com remote; Jira needs `jira_project` set. A store that cannot answer
+    GitHub needs `policy.issues` ask or file (pack sd:6849, sd:15778) and a github.com remote; Jira needs `jira_project` set. A store that cannot answer
     is not on: the reason says so.
     """
     from sd_db import repos
@@ -320,7 +393,7 @@ def target_of(connection, repo_path: str | None, kind: str) -> dict:
         return {"ok": False, "target": None, "why": "the item's repository is not registered"}
     try:
         if kind == "github":
-            if repos.issues_policy(connection, row["path"]) != "ask":
+            if not repos.issues_ask(connection, row["path"]):
                 return {"ok": False, "target": None,
                         "why": "GitHub issue writes are not ask for this repository (Management)"}
             remote = repos.parse_remote(row["remote"])
@@ -361,11 +434,15 @@ def prompt_input(state: dict) -> str:
 
 
 def _context(connection, checkout: Path | None, target: dict) -> dict:
-    """What the sanitizer strips beyond its fixed rules: names this run can enumerate from disk and the store."""
-    from sd_db import repos
+    """What the sanitizer strips beyond its fixed rules: names this run can enumerate from disk and the store.
+
+    `branches` holds the branch, worktree and folder names of `checkout` and of every registered checkout of the
+    target repository; `listed` says whether all of them answered both listings.
+    """
+    from sd_db import paths, repos
 
     own = target.get("repo", "").lower()
-    repositories = []
+    repositories, checkouts = [], [] if checkout is None else [checkout]
     for row in repos.registered(connection):
         remote = repos.parse_remote(row["remote"])
         if remote.kind == "github" and f"{remote.owner}/{remote.name}".lower() != own:
@@ -373,16 +450,27 @@ def _context(connection, checkout: Path | None, target: dict) -> dict:
             # The bare name too when it is a name, not a word (`secret-plans`, not `tool`), and not the target's own.
             if "-" in remote.name and remote.name.lower() != own.rpartition("/")[2]:
                 repositories.append(remote.name)
-    branches, worktrees = [], []
-    if checkout is not None and checkout.is_dir():
-        heads = _git(checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads") or ""
-        # A branch named `main` or `fix` is a word; a branch name with a slash or a dash is a name.
-        branches = [name for name in heads.split() if ("/" in name or "-" in name)]
-        listed = _git(checkout, "worktree", "list", "--porcelain") or ""
-        worktrees = [Path(line[len("worktree "):]).name for line in listed.splitlines() if line.startswith("worktree ")]
+        elif remote.kind == "github":
+            # Every registered checkout of the target, not the first by path: a remote may have several, and a
+            # name private in any of them is private (review round 5 of sd:15778).
+            checkouts.append(paths.expand(row["path"]))
+    # False when there is no checkout or any listing failed: the names are unknown then, not none.
+    names, listed = [], bool(checkouts)
+    for each in dict.fromkeys(checkouts):
+        heads = _git(each, "for-each-ref", "--format=%(refname:short)", "refs/heads") if each.is_dir() else None
+        trees = _git(each, "worktree", "list", "--porcelain") if each.is_dir() else None
+        listed = listed and heads is not None and trees is not None
+        # Every worktree's folder, the main checkout's too: `customer-rollout` holding `example/tool` is a name.
+        names += [*(heads or "").split(), *(Path(line[len("worktree "):]).name for line in (trees or "").splitlines()
+                                            if line.startswith("worktree "))]
+    # A branch named `main` or `fix` is a word; a name with a slash or a dash is a name. The repository's own public
+    # name is the one exception, as a folder or a branch: its links carry it. Each is read in the text's form first,
+    # so a full-width slash is a slash here too.
+    branches = [name for name in dict.fromkeys(normalized(each) for each in names)
+                if ("/" in name or "-" in name) and _fold(name) != _fold(own.rpartition("/")[2])]
     host = socket.gethostname()
     hosts = {host, host.split(".")[0]}
-    return {"repositories": repositories, "branches": branches + [name for name in worktrees if "-" in name],
+    return {"repositories": repositories, "branches": branches, "listed": listed,
             "hosts": sorted(name for name in hosts if name), "home": str(Path.home())}
 
 
@@ -509,6 +597,11 @@ def _model(document: dict, log: Path) -> str:
     return out
 
 
+#: What a ready preview says when the checkout's branch or worktree listing failed.
+UNLISTED = ("The checkout's branch and worktree names could not be listed, so the sanitizer did not look for them. "
+            "Read the text before you file it")
+
+
 def draft(document: dict, log: Path) -> dict:
     """Steps 2 and 3 for one run file's document: the fields the run file gains."""
     try:
@@ -523,8 +616,11 @@ def draft(document: dict, log: Path) -> dict:
     if blocked:
         # A blocked text is neither kept nor shown: the reason names the category or the line, never the value.
         return {"removed": clean["removed"], "blocked": blocked, "state": "blocked", "reason": "; ".join(blocked)}
+    # A checkout that did not list (`_context`): its private names were not looked for. The preview is the operator's,
+    # so it says so beside the text and blocks nothing (review of sd:15778). A record without the key is an older one.
+    unlisted = {"reason": UNLISTED} if document["context"].get("listed") is False else {}
     return {"title": clean["title"], "body": body, "token": token, "removed": clean["removed"], "blocked": blocked,
-            "state": "ready", "digest": digest(document["target"], clean["title"], body)}
+            "state": "ready", "digest": digest(document["target"], clean["title"], body), **unlisted}
 
 
 def run(record: Path, lock: int | None = None) -> int:

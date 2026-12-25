@@ -259,6 +259,12 @@ class AManagedRepositoryWithIssuesAsk(Fixture):
             with self.subTest(method=method):
                 self.assert_denied(issue_write(method))
 
+    def test_file_asks_as_ask_does(self) -> None:
+        """Pack sd:15778 review: `file` grants what `ask` grants, so an approved update is asked, not denied."""
+        self.switch("file")
+        self.assertIn("--kind question", self.assert_asked(issue_write()))
+        self.assertIn("sd task add", self.assert_denied(issue_write("create", title="x")))
+
     def test_read_and_off_deny_the_update(self) -> None:
         for value in ("read", "off"):
             with self.subTest(value=value):

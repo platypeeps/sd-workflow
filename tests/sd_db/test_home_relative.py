@@ -328,6 +328,7 @@ EQUALITY_LOOKUPS = {
                      "(sd:12643)"),
     "checkouts.py": (1, "`items_of` binds a stored repo key: `removal._plan_repo` passes the row path "
                      "`row_for` found, Health a `registered` row's path (sd:13614)"),
+    "forge.py": (1, "`_links` matches `shadow.repo`, a slug (pack sd:15778)"),
     "progress.py": (2, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
     "protection.py": (2, "`_drop_not_polled` updates or deletes by the `repo_protection.repo` it just read (sd:13640)"),
     "repos.py": (9, "`set_channels`, `set_clones`, `set_dependabot`, `set_github_issues`, `set_jira_project` and "

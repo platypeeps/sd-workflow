@@ -712,8 +712,7 @@ def _set_row_setting(connection: sqlite3.Connection, path: Path | str, **setting
             f"SELECT path, declarations FROM repo WHERE path IN ({paths.placeholders(probe)})",
             probe).fetchone()
         if row is None:
-            raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
+            raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         before = (policy_merge if "runner_merge" in setting else policy_ci)(row["declarations"])
         try:
             upsert_repo(connection, row["path"], **setting)
@@ -833,8 +832,8 @@ def mine_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
 
 
 def intake_repos(connection: sqlite3.Connection) -> dict[str, str]:
-    """Each repository whose `policy.issues` is `read` or `ask`, to the GitHub `owner/name` its remote names
-    (sd:4880, pack sd:6849).
+    """Each repository whose `policy.issues` is `read`, `ask` or `file`, to the GitHub `owner/name` its remote
+    names (sd:4880, pack sd:6849, pack sd:15778).
 
     The shadow sync searches these for every issue, not only the operator's,
     and `intake_issues` reads what it stored. A repository whose remote is not
@@ -848,12 +847,12 @@ def intake_repos(connection: sqlite3.Connection) -> dict[str, str]:
             "SELECT path, remote FROM repo WHERE declarations IS NULL OR (json_valid(declarations) "
             "AND json_type(declarations) = 'object') ORDER BY path"):
         remote = parse_remote(row["remote"])
-        if remote.kind == "github" and issues_policy(connection, row["path"]) in ("read", "ask"):
+        if remote.kind == "github" and issues_policy(connection, row["path"]) in ISSUES[1:]:
             found[row["path"]] = f"{remote.owner}/{remote.name}"
     return found
 
 
-def intake_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
+def intake_issues(connection: sqlite3.Connection, *, scoped: bool = True) -> dict[str, list[dict]]:
     """Each intake repository's open third-party issues that no sd item carries (sd:4880).
 
     `{path: [row, ...]}`, newest `last_seen` first. Third-party is an author
@@ -866,17 +865,17 @@ def intake_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
     once an item holds `sd task add --ref github:<owner>/<repo>#N`, in any
     status and any letter case. Pull requests stay out, as in `mine_issues`.
 
-    A repository whose `issues_scope` is `mine` (pack sd:7672) keeps only the
-    rows whose reason is in `SCOPE_MINE`. The windowed buckets alone would
-    leave an older issue without one, so `sd shadow sync` searches such a
-    repository unwindowed and restates every open row's reason
-    (`shadow_sync.MINE_SWEEPS`, `writes.restate_reasons`).
+    A repository whose `issues_scope` is `mine` (pack sd:7672) keeps only the rows whose reason is in `SCOPE_MINE`.
+    The windowed buckets alone would leave an older issue without one, so `sd shadow sync` searches such a
+    repository unwindowed and restates every open row's reason (`shadow_sync.MINE_SWEEPS`,
+    `writes.restate_reasons`). The scope is what a page lists and governs no write: `scoped=False` reads every
+    row, as `forge.run` does, since an outside reporter's issue has no reason of the operator's (pack sd:15778).
     """
     from .review import REF_SOURCE
 
     found: dict[str, list[dict]] = {}
     for path, slug in intake_repos(connection).items():
-        scoped = issues_scope(connection, path) == "mine"
+        mine = scoped and issues_scope(connection, path) == "mine"
         rows = connection.execute(
             "SELECT tracker, repo, url, number, title, state, reason, author, last_seen FROM shadow "
             "WHERE tracker = 'github' AND repo = ? COLLATE NOCASE AND kind = 'issue' AND state = 'open' "
@@ -886,7 +885,7 @@ def intake_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
             "AND NOT EXISTS (SELECT 1 FROM item WHERE item.source = ? "
             "AND item.external_id = 'github:' || shadow.repo || '#' || shadow.number COLLATE NOCASE) "
             "ORDER BY last_seen DESC, id DESC",
-            (slug, int(scoped), *SCOPE_MINE, REF_SOURCE)).fetchall()
+            (slug, int(mine), *SCOPE_MINE, REF_SOURCE)).fetchall()
         if rows:
             found[path] = [dict(row) for row in rows]
     return found
@@ -920,8 +919,7 @@ def set_managed(
         f"SELECT path, managed FROM repo WHERE path IN ({paths.placeholders(probe)})",
         probe).fetchone()
     if row is None:
-        raise RepoRefusal(
-            f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
+        raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
     target = row["path"]
     before = "yes" if row["managed"] else "no"
     if before == "no" and value == "yes" and not bypass_standard:
@@ -977,8 +975,7 @@ def set_clones(connection: sqlite3.Connection, path: Path | str, words: str) -> 
             f"SELECT path, clone_profiles FROM repo WHERE path IN ({paths.placeholders(probe)})",
             probe).fetchone()
         if row is None:
-            raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
+            raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         value = clone_profiles(words, row["clone_profiles"])
         connection.execute("UPDATE repo SET clone_profiles = ?, updated_at = ? WHERE path = ?",
                            (value, paths.repo_stamp(connection, now(), row["path"]), row["path"]))
@@ -1055,16 +1052,15 @@ def set_dependabot(connection: sqlite3.Connection, path: Path | str, value: str)
             f"SELECT path, dependabot FROM repo WHERE path IN ({paths.placeholders(probe)})",
             probe).fetchone()
         if row is None:
-            raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
+            raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         connection.execute("UPDATE repo SET dependabot = ?, updated_at = ? WHERE path = ?",
                            (MANAGED_VALUES[value], paths.repo_stamp(connection, now(), row["path"]), row["path"]))
     return row["path"], "yes" if row["dependabot"] else "no"
 
 
-#: The words `repo github-issues` takes: the `policy` declaration's `issues` key (pack sd:6849), which
-#: migration 45 moved the `github_issues` column into. `off` is no key; there is no `auto` (note #34749).
-ISSUES = ("off", "read", "ask")
+#: The words `repo github-issues` takes, the `policy` declaration's `issues` key (pack sd:6849). `off` is no key and
+#: there is no `auto` (note #34749); `file` lets `forge.run` comment on and close an issue it filed (pack sd:15778).
+ISSUES = ("off", "read", "ask", "file")
 
 
 def set_github_issues(connection: sqlite3.Connection, path: Path | str, value: str) -> tuple[str, str]:
@@ -1095,8 +1091,7 @@ def _set_policy_word(connection: sqlite3.Connection, path: Path | str, key: str,
             f"SELECT path, declarations FROM repo WHERE path IN ({paths.placeholders(probe)})",
             probe).fetchone()
         if row is None:
-            raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
+            raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         held = _declarations(row["declarations"], row["path"])
         policy = dict(held.get("policy") or {})
         inherited = owner_preset(connection, row["path"]).get(key, words[0])
@@ -1110,14 +1105,19 @@ def _set_policy_word(connection: sqlite3.Connection, path: Path | str, key: str,
 
 
 def issues_policy(connection: sqlite3.Connection, path: Path | str) -> str:
-    """One repository's `policy.issues`: `off`, `read` or `ask` (pack sd:6849).
+    """One repository's `policy.issues`: `off`, `read`, `ask` or `file` (pack sd:6849, pack sd:15778).
 
-    `read`: agents read its third-party issues and map each to an sd item.
-    `ask`: also, each write an agent drafts waits for the operator. No row
-    and no key read `off`. A declaration that does not read raises.
+    `read`: agents read its third-party issues and map each to an sd item. `ask`: also, each write an agent
+    drafts waits for the operator. `file`: also, `forge.run` files each as a planning item and closes it with
+    its item. No row and no key read `off`. A declaration that does not read raises.
     """
     value = policy(connection, path).get("issues", "off")
     return value if value in ISSUES else "off"
+
+
+def issues_ask(connection: sqlite3.Connection, path: Path | str) -> bool:
+    """Whether an agent's issue write here waits for the operator: `ask`, and `file`, which adds to it. The one test."""
+    return issues_policy(connection, path) in ISSUES[2:]
 
 
 #: The words `repo issues-scope` takes: the `policy` declaration's `issues_scope` key (pack sd:7672).

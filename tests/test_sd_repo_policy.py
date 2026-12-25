@@ -34,6 +34,16 @@ class Policy(unittest.TestCase):
                          ["the policy declaration: push is ask in a org repository; auto is for managed ones only "
                           "(note #34749)"])
 
+    def test_issues_takes_file_and_still_refuses_auto(self):
+        """Pack sd:15778: `file` is the forge issue loop; `auto` stays no value, in any mode."""
+        for mode in ("managed", "org", "external"):
+            with self.subTest(mode=mode):
+                self.assertEqual(sd_repo_policy.problems({"mode": mode, "issues": "file"}), [])
+        self.assertEqual(sd_repo_policy.problems({"issues": "auto"}),
+                         ["the policy declaration: issues takes off, read, ask or file; auto is no value (note #34749, "
+                          "pack sd:15778)"])
+        self.assertIn("issues is one of off, read, ask, file", " ".join(sd_repo_policy.problems({"issues": "on"})))
+
     def test_base_is_a_branch_name_the_readers_take(self):
         """sd:12894: `base` names the branch pull requests target; an option, a range or markup is refused,
         and the library reader takes exactly what the check accepts."""

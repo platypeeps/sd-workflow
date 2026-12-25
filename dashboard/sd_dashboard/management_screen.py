@@ -286,7 +286,7 @@ def _repos(connection) -> list[dict]:
             # sd:3984: a store before migration 33 has no column, and an unread flag is unknown, not no.
             "dependabot": ("yes" if row["dependabot"] else "no") if "dependabot" in row.keys() else None,
             "dependabot_gate": _dependabot_gate(row["remote"]),
-            # sd:4840, pack sd:6849: `policy.issues`, off, read or ask; an unread setting is unknown, not off.
+            # sd:4840, pack sd:6849: `policy.issues`, off, read, ask or file; an unread setting is unknown, not off.
             "github_issues": _issues(connection, row["path"]),
             # pack sd:7672: `policy.issues_scope`, all or mine: which intake issues the repo lists.
             "issues_scope": _issues(connection, row["path"], "issues_scope"),
