@@ -272,18 +272,20 @@ def comment_findings(connection, repo: str, text: str, *, guard: Path | str | No
     as a reader sees it, then the privacy-pattern scan over the text as written and as normalized. It strips nothing:
     the caller posts the text whole or not at all.
 
-    The names include the branch and worktree names of the repository's own checkout, as a filed issue's do (review
-    of sd:15778). A checkout that is not registered or does not answer git leaves them unknown, which is a finding.
+    The names include the branch and linked-worktree names of the repository's own checkout, as a filed issue's do
+    (review of sd:15778). A checkout that is not registered, or either listing failing, leaves them unknown, which
+    is a finding.
     """
     from sd_db import paths, repos
 
     remotes = ((row["path"], repos.parse_remote(row["remote"])) for row in repos.registered(connection))
     checkout = next((paths.expand(path) for path, remote in remotes
                      if remote.kind == "github" and f"{remote.owner}/{remote.name}".lower() == repo.lower()), None)
-    if checkout is None or _git(checkout, "rev-parse", "--git-dir") is None:
+    context = _context(connection, checkout, {"repo": repo})
+    if not context["listed"]:
         return [f"the branch and worktree names of {repo} could not be checked: its checkout did not answer"]
     read = normalized(text)
-    found = findings("", read, _context(connection, checkout, {"repo": repo}))
+    found = findings("", read, context)
     for each in dict.fromkeys((text, read)):
         found += scan("", each, LEAK_GUARD if guard is None else guard, environ)
     return list(dict.fromkeys(found))
@@ -398,16 +400,22 @@ def _context(connection, checkout: Path | None, target: dict) -> dict:
             # The bare name too when it is a name, not a word (`secret-plans`, not `tool`), and not the target's own.
             if "-" in remote.name and remote.name.lower() != own.rpartition("/")[2]:
                 repositories.append(remote.name)
-    branches, worktrees = [], []
+    branches, listed = [], False
     if checkout is not None and checkout.is_dir():
-        heads = _git(checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads") or ""
-        # A branch named `main` or `fix` is a word; a branch name with a slash or a dash is a name.
-        branches = [name for name in heads.split() if ("/" in name or "-" in name)]
-        listed = _git(checkout, "worktree", "list", "--porcelain") or ""
-        worktrees = [Path(line[len("worktree "):]).name for line in listed.splitlines() if line.startswith("worktree ")]
+        heads = _git(checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+        trees = _git(checkout, "worktree", "list", "--porcelain")
+        # False when either listing failed: the names are unknown then, not none (`comment_findings` holds on it).
+        listed = heads is not None and trees is not None
+        # Git lists the main checkout first. Its folder is the repository's, no private name; a linked worktree's is.
+        linked = [Path(line[len("worktree "):]).name for line in (trees or "").splitlines()
+                  if line.startswith("worktree ")][1:]
+        # A branch named `main` or `fix` is a word; a branch name with a slash or a dash is a name. The repository's
+        # own public name is neither: its links carry it.
+        branches = [name for name in [*(heads or "").split(), *linked]
+                    if ("/" in name or "-" in name) and name.lower() != own.rpartition("/")[2]]
     host = socket.gethostname()
     hosts = {host, host.split(".")[0]}
-    return {"repositories": repositories, "branches": branches + [name for name in worktrees if "-" in name],
+    return {"repositories": repositories, "branches": branches, "listed": listed,
             "hosts": sorted(name for name in hosts if name), "home": str(Path.home())}
 
 

@@ -313,6 +313,46 @@ class TheSanitizer(FilingCase):
         shutil.rmtree(self.checkout / ".git")
         self.assertIn("could not be checked", check(self.connection, "example/tool", "Closed as completed.")[0])
 
+    def test_a_branch_or_worktree_listing_that_fails_is_a_finding_not_an_empty_list(self):
+        """Review round 2 of sd:15778: the checkout answers git, one listing does not. The names are unknown, so the
+        text that holds one is not clean."""
+        real = issue_filing._git
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                        "commit", "-q", "--allow-empty", "-m", "seed"], check=True, capture_output=True, timeout=30)
+        subprocess.run(["git", "-C", str(self.checkout), "branch", "feat/customer-export"], check=True, timeout=30)
+        for failing in ("for-each-ref", "worktree"):
+            def git(directory, *args, failing=failing):
+                return None if args[0] == failing else real(directory, *args)
+
+            with self.subTest(failing=failing), patch.object(issue_filing, "_git", git):
+                found = issue_filing.comment_findings(self.connection, "example/tool", "Reason: fixed on feat/customer-export")
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("could not be checked", found[0])
+
+    def test_the_repositorys_own_folder_and_public_name_are_no_private_names(self):
+        """Review round 2 of sd:15778: git lists the main checkout among the worktrees, and its folder is the
+        repository's public name. Its own pull-request and commit links pass; a linked worktree's folder and a
+        branch stay private names, and a branch named as the repository is no name at all."""
+        home = self.root / "my-tool"
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(home), "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+                           check=True, capture_output=True, timeout=30)
+
+        subprocess.run(["git", "init", "-q", "-b", "main", str(home)], check=True, timeout=30)
+        repos.upsert_repo(self.connection, str(home), remote="git@github.com:example/my-tool.git")
+        git("commit", "-q", "--allow-empty", "-m", "seed")
+        git("branch", "my-tool")
+        git("worktree", "add", "-q", str(self.root / "my-tool-acme"), "-b", "acme-rollout")
+        check = issue_filing.comment_findings
+        links = ("Closed as completed.\n\nReason: fixed.\n\nPull request: https://github.com/example/my-tool/pull/1\n\n"
+                 "Commit: https://github.com/example/my-tool/commit/" + "a" * 40)
+        self.assertEqual(check(self.connection, "example/my-tool", links), [])
+        self.assertEqual(check(self.connection, "Example/My-Tool", links), [])
+        for text in ("see the my-tool-acme folder", "fixed on acme-rollout"):
+            with self.subTest(text=text):
+                self.assertEqual(check(self.connection, "example/my-tool", text), ["branch name"])
+
 
 class TheDraft(FilingCase):
     def test_the_draft_runs_claude_with_no_tools_and_the_preview_is_the_sanitized_text(self):

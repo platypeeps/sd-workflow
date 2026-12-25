@@ -13,6 +13,7 @@ a comment, and a close.
 
     step          state moved                              a failure there                next run
     intake read   nothing                                  the issue is not read          reads it again
+    intake skip   the row's `filed`, `state` or `kind`     the run stops with the error   reads the row again
     intake file   the item, its outside-text note and      the transaction rolls back     files it; the unique ref
                   `fields.forge.intake`, one transaction                                  index refuses a second item
     intake viewer nothing                                  who is signed in is not read   files nothing; reads it again
@@ -293,8 +294,15 @@ def _intake(connection: sqlite3.Connection, served: dict, result: Looped, limit:
         except ForgeError as error:
             result.problems.append(f"{ref}: not read, so not filed: {error}")
             continue
-        if issue["pull"] or issue["state"] != "open" or issue["author"].lower() == viewers[provider]:
-            continue  # a pull request is no issue, a closed one is the collector's to settle, their own is no intake
+        # A skip is the forge's answer, kept on the row it corrects, so the next run selects rows not yet decided
+        # (review round 2 of sd:15778): a pull request is no issue, a closed one is closed, and one the signed-in
+        # user opened is `filed`, the column that says the operator filed it; a sweep that names none keeps it.
+        skip = ("kind = 'pull'" if issue["pull"] else "state = 'closed'" if issue["state"] != "open"
+                else "filed = 1" if issue["author"].lower() == viewers[provider] else "")
+        if skip:
+            with transaction(connection):
+                connection.execute(f"UPDATE shadow SET {skip} WHERE tracker = ? AND url = ?", (row["tracker"], row["url"]))
+            continue
         body = issue["body"] if len(issue["body"]) <= BODY_MAX else issue["body"][:BODY_MAX] + "\n[cut: the issue is longer]"
         title = _line(issue["title"], TITLE_MAX) or f"{provider.name} issue {slug}#{number}"
         text = untrusted.wrap(f"{provider.name} issue {slug}#{number}", f"{issue['title']}\n\n{body}")
@@ -406,7 +414,8 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
     if state.get("state") != "commented":
         token = state.get("token") if isinstance(state.get("token"), str) and state.get("token") else None
         # A token is an earlier attempt: its comment may be there, so look before posting a second one.
-        if token is None or not provider.has_comment(slug, number, MARK.format(token=token), _since(state.get("at"))):
+        if token is None or not _step("the search for its earlier comment", provider.has_comment, slug, number,
+                                      MARK.format(token=token), _since(state.get("at"))):
             links = _links(connection, provider, slug, number, item, notes) if row["repo"] == path else []
             text, held = comment_text(outcome, reason, links, check, slug)
             # Before the post, each time: the outcome and the hold recorded are those of the comment that lands,
@@ -414,10 +423,10 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
             state.pop("held", None)
             _record(connection, item, state, state="commenting", token=token or secrets.token_hex(16), reason=outcome,
                     at=state.get("at") or now(), **({"held": held} if held else {}))
-            provider.comment(slug, number, f"{text}\n\n{MARK.format(token=state['token'])}")
+            _step("the comment", provider.comment, slug, number, f"{text}\n\n{MARK.format(token=state['token'])}")
         _record(connection, item, state, state="commented")
     said = state.get("reason") if state.get("reason") in HEADLINE else outcome
-    provider.close(slug, number, said)
+    _step("the close", provider.close, slug, number, said)
     held = str(state.get("held") or "")
     with transaction(connection):
         _record(connection, item, state, state="closed", reason=said, closed_at=now())
@@ -446,15 +455,19 @@ def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, ch
         try:
             _close_one(connection, row, ref, provider, path, state, result, check)
         except ForgeError as error:
-            result.problems.append(f"{name}: {_step(state)} failed, the issue is not recorded closed: {error}")
+            result.problems.append(f"{name}: {error}")
         except (SdDbError, sqlite3.Error) as error:
             result.problems.append(f"{name}: its close state was not written: {error}")
         else:
             result.closed.append(name)
 
 
-def _step(state: dict) -> str:
-    return "the close" if state.get("state") == "commented" else "the comment"
+def _step(step: str, call, *args):
+    """`call(*args)`, its failure named after the step that made it: a failed search is no failed post."""
+    try:
+        return call(*args)
+    except ForgeError as error:
+        raise ForgeError(f"{step} failed, the issue is not recorded closed: {error}") from error
 
 
 def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: dict | None = None,

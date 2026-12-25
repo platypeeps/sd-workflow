@@ -194,6 +194,36 @@ class TheIntake(LoopCase):
         self.assertEqual(len(result.filed), 1)
         self.assertEqual(len(self.forge.named("viewer")), 1)  # asked once a run, not once an issue
 
+    def test_twenty_own_issues_ahead_of_one_outside_issue_do_not_starve_it(self):
+        """Review round 2 of sd:15778: the sweep leaves ownership unknown, so each own issue costs one read. The
+        read's answer is kept on the row's `filed` mark, and the next run's twenty are rows not yet decided."""
+        self.issue(1, author=None)
+        for number in range(2, 22):
+            self.issue(number, author=None)
+            self.forge.issues[number] = {"author": "Operator"}
+        first = self.run_loop()
+        self.assertEqual((first.filed, first.waiting, first.ok), ([], 1, True))
+        marked = self.connection.execute("SELECT count(*) FROM shadow WHERE filed = 1").fetchone()[0]
+        self.assertEqual(marked, 20)
+        second = self.run_loop()
+        self.assertEqual((len(second.filed), second.waiting), (1, 0))
+        self.assertEqual([row["external_id"] for row in self.items()], [f"github:{SLUG}#1"])
+        self.run_loop()
+        self.assertEqual(len(self.forge.named("issue")), 21)  # each read once: a decided row is not read again
+
+    def test_a_row_the_forge_says_is_closed_or_a_pull_request_is_settled_and_not_read_again(self):
+        """The same starvation by the two other skips: the forge's answer is written to the row it corrects."""
+        self.issue(14)  # the oldest row, so the last selected
+        self.issue(12)
+        self.issue(13)
+        self.forge.issues.update({12: {"state": "closed"}, 13: {"pull": True}})
+        self.assertEqual(len(self.run_loop(limit=2).filed), 0)
+        rows = {row["number"]: (row["kind"], row["state"]) for row in self.connection.execute(
+            "SELECT number, kind, state FROM shadow")}
+        self.assertEqual(rows, {12: ("issue", "closed"), 13: ("pull", "open"), 14: ("issue", "open")})
+        self.assertEqual([row["external_id"] for row in self.run_loop(limit=2) and self.items()], [f"github:{SLUG}#14"])
+        self.assertEqual(len(self.forge.named("issue")), 3)
+
     def test_an_unknown_signed_in_user_files_nothing(self):
         """Failures: a failed read of who is signed in is unknown, not "nobody": no issue is filed on it."""
         self.issue(12)
@@ -448,6 +478,8 @@ class TheCloseBackResumes(CloseCase):
         result = self.run_loop()
         self.assertFalse(result.ok)  # unknown is not "no comment": nothing is posted on a failed read
         self.assertEqual((len(self.posted()), self.forge.closed), (1, {}))
+        self.assertIn("the search for its earlier comment failed, the issue is not recorded closed: has_comment failed",
+                      result.problems[0])
 
     def test_a_run_stopped_after_the_comment_finds_it_and_posts_none_again(self):
         self.done()

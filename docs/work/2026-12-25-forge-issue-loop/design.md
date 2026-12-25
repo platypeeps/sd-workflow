@@ -33,14 +33,21 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   filter reads, so the item stays out of the default queue. At most 20 issues a run; the rest wait and are counted.
   The operator's own issue is no intake: a `shadow` row marked `filed` is skipped before any read, and an issue the
   forge says the signed-in user opened is skipped after it. A failed read of who is signed in files nothing.
+  A skip is remembered on the `shadow` row, in columns that exist: `filed = 1` for the operator's own issue,
+  `state = 'closed'` for one the forge says is closed, `kind = 'pull'` for a pull request. Each takes the row out
+  of the next run's selection, so twenty skipped rows cannot hold an outside issue back for more than one run.
+  A sweep that names no `filed` value keeps the mark (`upsert_shadow`). A failed read is unknown and is not
+  remembered: it is reported each run until the collector settles the row.
 - **Close-back.** For a done item that intake filed (`fields.forge.intake`), the loop posts one comment and
   closes the issue: `completed`, or `not_planned` for a cancelled item. The comment says the outcome, the item's
   hand-written reason, and the merged pull requests and delivery commits the item holds in that repository.
   The clauses the machine adds to a close reason (`resolved open notes 12`, `kept open notes 9`, `waived: ...`) are
   no part of it, with or without a reason before them. An item with no reason and no link gets the neutral line.
 - **Public-safety check.** The caller passes `check(slug, text)`. The pack's verb passes the dashboard's
-  `issue_filing.comment_findings`: File issue's rules, with the branch and worktree names of the repository's own
-  checkout, and the leak guard's scan. A checkout that does not answer git is a finding, not a pass.
+  `issue_filing.comment_findings`: File issue's rules, with the branch and linked-worktree names of the
+  repository's own checkout, and the leak guard's scan. A checkout that is not registered, or a branch or worktree
+  listing that fails, is a finding, not a pass. The main checkout's folder and the repository's own public name are
+  no private names: its pull-request and commit links carry them.
   The whole comment is checked, then the comment without the reason. What still fails, or a missing check, posts
   one neutral line with no item text. The issue closes either way. What was held back and why is recorded in
   `fields.forge.close.held`, in the item's closing note and in a `held:` line of the run; none of them quote the text.
@@ -75,6 +82,7 @@ Rejected: a new state kind for the close steps. The item's own `fields.forge` ho
 | Intake read | Nothing | The issue read fails or answers another issue | Reported; no item; the next run reads it again | `TheIntake.test_a_failed_read_files_nothing_and_the_next_run_files_it` |
 | Intake file | Item, its outside-text note and `fields.forge.intake`, one transaction | The process stops before the commit | The transaction rolls back; the next run files it once; the unique `(source, external_id)` index refuses a second item | `TheIntake.test_a_run_stopped_between_the_read_and_the_write_leaves_nothing_and_the_next_files_once` |
 | Intake viewer | Nothing | The read of who is signed in fails | Reported; no issue is filed this run; close-back still runs; the next run reads it again | `TheIntake.test_an_unknown_signed_in_user_files_nothing` |
+| Intake skip | The `shadow` row's `filed`, `state` or `kind`, one statement | The write fails | The run stops with the error and exits 1 under `--strict`; the row is read again next run | `TheIntake.test_twenty_own_issues_ahead_of_one_outside_issue_do_not_starve_it` covers the write, not its failure |
 | Close intent | `fields.forge.close` = `commenting` with the comment's token, and the outcome and hold of the comment about to post, written before each post | The process stops before the post | The next run finds no comment with the token and posts under the same token; the close says the outcome of the comment that landed (`test_a_comment_posted_again_and_its_close_say_the_same_outcome`) | `TheCloseBackResumes.test_a_run_stopped_before_the_comment_posts_it_under_the_recorded_token` |
 | Comment | The forge's comment, marked with the token | The post fails, or its answer is lost | Unknown, so the next run searches the issue's comments for the token before it posts; a failed search posts nothing | `test_a_failed_comment_is_reported_not_recorded_closed_and_retried`, `test_a_comment_whose_answer_was_lost_is_found_by_its_token_and_not_posted_twice`, `test_a_failed_search_for_the_comment_posts_nothing` |
 | Commented | `close.state` = `commented` | The process stops after the post, before the record | The next run finds the token and posts none | `test_a_run_stopped_after_the_comment_finds_it_and_posts_none_again` |
