@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -30,7 +31,7 @@ from sd_dashboard import (
     management_screen,
     tasks_screen,
 )
-from sd_dashboard.issue_filing import REMOVED, findings, sanitize, scan
+from sd_dashboard.issue_filing import REMOVED, findings, normalized, sanitize, scan
 from sd_db import repos, workflow, writes
 from sd_db.testing import (
     FixtureRemote,
@@ -362,6 +363,15 @@ class TheSanitizer(FilingCase):
             ("a branch", "example/branch-tool", [("branch-tool", ("feat/customer-export", "word"), ())], None,
              ["feat/customer-export"], True),
             ("a branch named as the repository", "example/same-tool", [("same-tool", ("same-tool",), ())], None, [], True),
+            # Round 6: each name is held in the text's form, NFKC, whatever form git or the disk gives it in.
+            ("a branch with a decomposed accent", "example/form-one", [("form-one", ("feat/cafe\u0301-client",), ())],
+             None, ["feat/caf\u00e9-client"], True),
+            ("a branch with a full-width slash and no dash", "example/form-two", [("form-two", ("feat\uff0fclient",), ())],
+             None, ["feat/client"], True),
+            ("a branch in mixed case", "example/form-three", [("form-three", ("Feat/Mixed-Case",), ())], None,
+             ["Feat/Mixed-Case"], True),
+            ("a linked worktree with a decomposed accent", "example/form-four",
+             [("form-four", (), ("cafe\u0301-tree",))], None, ["caf\u00e9-tree"], True),
             ("two checkouts, a branch only in the second", "example/two-tool",
              [("alpha", (), ()), ("zulu", ("feat/customer-export",), ())], None, ["feat/customer-export"], True),
             ("two checkouts, a private folder and a worktree in the second", "example/pair-tool",
@@ -388,14 +398,50 @@ class TheSanitizer(FilingCase):
                     found = issue_filing.comment_findings(self.connection, slug, "Closed as completed.")
                     self.assertEqual(bool(found), not listed, found)
                     for name in names if listed else ():
-                        self.assertEqual(issue_filing.comment_findings(self.connection, slug, f"Reason: see {name}"),
-                                         ["branch name"])
+                        for written in (name, name.upper(), unicodedata.normalize("NFD", name)):
+                            self.assertEqual(issue_filing.comment_findings(self.connection, slug, f"Reason: see {written}"),
+                                             ["branch name"], written)
                     context = issue_filing._context(self.connection, None, {"repo": slug})
                     self.assertEqual((sorted(context["branches"]), context["listed"]), (sorted(names), listed))
                     # The checkout a hand-filed run passes is one of them: named twice, read as one.
                     if homes:
                         again = issue_filing._context(self.connection, homes[0], {"repo": slug.upper()})
                         self.assertEqual((sorted(again["branches"]), again["listed"]), (sorted(names), listed))
+
+    def test_a_private_name_and_the_text_are_compared_in_one_form(self):
+        """Review round 6 of sd:15778: a name from git or the disk can be decomposed, full-width or in another
+        letter case than the text. Both are read as NFKC, the form `normalized` gives the text, and matched without
+        case; the sanitizer strips on that form and the comment's check decides on it."""
+        forms = [
+            ("decomposed name, composed text", "feat/cafe\u0301-client", "feat/caf\u00e9-client"),
+            ("composed name, decomposed text", "feat/caf\u00e9-client", "feat/cafe\u0301-client"),
+            ("full-width name, plain text", "feat/\uff43\uff41\uff46\uff45-client", "feat/cafe-client"),
+            ("plain name, full-width text", "feat/cafe-client", "\uff46\uff45\uff41\uff54\uff0f\uff43\uff41\uff46\uff45\uff0dclient"),
+            ("mixed case, each in its own form", "feat/Cafe\u0301-Client", "FEAT/CAF\u00c9-CLIENT"),
+            ("a zero-width space in the name", "feat/ca\u200bfe-client", "feat/cafe-client"),
+            ("a zero-width space in the text", "feat/cafe-client", "feat/ca\u200bfe-client"),
+            ("a folder name with no slash, decomposed", "cafe\u0301-tree", "caf\u00e9-tree"),
+        ]
+        real = issue_filing._git
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                        "commit", "-q", "--allow-empty", "-m", "seed"], check=True, capture_output=True, timeout=30)
+        for case, name, written in forms:
+            with self.subTest(case):
+                context = {"branches": [name]}
+                self.assertEqual(findings("", normalized(f"fixed on {written}."), context), ["branch name"])
+                clean = sanitize("Export fails", f"It broke on {written} again.", context)
+                self.assertEqual((clean["removed"], clean["blocked"]), ({"branch name": 1}, []))
+                self.assertNotIn(normalized(written).lower(), clean["body"].lower())
+
+                # The same through the checkout's listing and the automatic comment's check, on the text as written.
+                def git(directory, *args, name=name):
+                    out = real(directory, *args)
+                    return out + name + "\n" if args[0] == "for-each-ref" and out is not None else out
+
+                with patch.object(issue_filing, "_git", git):
+                    found = issue_filing.comment_findings(self.connection, "example/tool", f"Reason: fixed on {written}")
+                self.assertEqual(found, ["branch name"])
+        self.assertEqual(issue_filing.comment_findings(self.connection, "example/tool", "Reason: fixed on feat/cafe"), [])
 
     def test_the_repositorys_own_folder_and_public_name_are_no_private_names(self):
         """Review round 2 of sd:15778: git lists the main checkout among the worktrees, and its folder is the

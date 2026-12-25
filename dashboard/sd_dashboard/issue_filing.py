@@ -161,8 +161,10 @@ def _literal_rules(context: dict) -> list[tuple[str, re.Pattern]]:
     rules = []
     for category, key in (("private repository", "repositories"), ("branch name", "branches"),
                           ("host name", "hosts")):
-        names = sorted({name for name in context.get(key) or () if isinstance(name, str) and len(name) >= 3},
-                       key=len, reverse=True)
+        # In the text's own form (`normalized`, NFKC): a name git or the disk gives decomposed or full-width would
+        # else never match the text the rules read (review round 6 of sd:15778). `(?i)` below is the case rule.
+        names = sorted({read for read in (normalized(name) for name in context.get(key) or () if isinstance(name, str))
+                        if len(read) >= 3}, key=len, reverse=True)
         for slashed in (True, False):
             group = [name for name in names if ("/" in name) == slashed]
             if group:
@@ -173,7 +175,7 @@ def _literal_rules(context: dict) -> list[tuple[str, re.Pattern]]:
                 rules.append((category, re.compile(r"(?i)" + edge[0] + "(?:" + alternation + ")" + edge[1])))
     home = context.get("home")
     if isinstance(home, str) and len(home) > 1:
-        rules.append(("local path", re.compile(re.escape(home.rstrip("/")) + r"\S*")))
+        rules.append(("local path", re.compile(re.escape(normalized(home).rstrip("/")) + r"\S*")))
     return rules
 
 
@@ -279,10 +281,10 @@ def comment_findings(connection, repo: str, text: str, *, guard: Path | str | No
     context = _context(connection, None, {"repo": repo})
     if not context["listed"]:
         return [f"the branch and worktree names of {repo} could not be checked: its checkout did not answer"]
-    read = normalized(text)
-    found = findings("", read, context)
-    for each in dict.fromkeys((text, read)):
-        found += scan("", each, LEAK_GUARD if guard is None else guard, environ)
+    # Both forms, the one a reader sees first: the text posted is the text as written, so it is checked as written too.
+    found = []
+    for each in dict.fromkeys((normalized(text), text)):
+        found += findings("", each, context) + scan("", each, LEAK_GUARD if guard is None else guard, environ)
     return list(dict.fromkeys(found))
 
 
@@ -413,8 +415,9 @@ def _context(connection, checkout: Path | None, target: dict) -> dict:
         names += [*(heads or "").split(), *(Path(line[len("worktree "):]).name for line in (trees or "").splitlines()
                                             if line.startswith("worktree "))]
     # A branch named `main` or `fix` is a word; a name with a slash or a dash is a name. The repository's own public
-    # name is the one exception, as a folder or a branch: its links carry it.
-    branches = [name for name in dict.fromkeys(names)
+    # name is the one exception, as a folder or a branch: its links carry it. Each is read in the text's form first,
+    # so a full-width slash is a slash here too.
+    branches = [name for name in dict.fromkeys(normalized(each) for each in names)
                 if ("/" in name or "-" in name) and name.lower() != own.rpartition("/")[2]]
     host = socket.gethostname()
     hosts = {host, host.split(".")[0]}

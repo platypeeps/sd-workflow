@@ -852,7 +852,7 @@ def intake_repos(connection: sqlite3.Connection) -> dict[str, str]:
     return found
 
 
-def intake_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
+def intake_issues(connection: sqlite3.Connection, *, scoped: bool = True) -> dict[str, list[dict]]:
     """Each intake repository's open third-party issues that no sd item carries (sd:4880).
 
     `{path: [row, ...]}`, newest `last_seen` first. Third-party is an author
@@ -865,17 +865,17 @@ def intake_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
     once an item holds `sd task add --ref github:<owner>/<repo>#N`, in any
     status and any letter case. Pull requests stay out, as in `mine_issues`.
 
-    A repository whose `issues_scope` is `mine` (pack sd:7672) keeps only the
-    rows whose reason is in `SCOPE_MINE`. The windowed buckets alone would
-    leave an older issue without one, so `sd shadow sync` searches such a
-    repository unwindowed and restates every open row's reason
-    (`shadow_sync.MINE_SWEEPS`, `writes.restate_reasons`).
+    A repository whose `issues_scope` is `mine` (pack sd:7672) keeps only the rows whose reason is in `SCOPE_MINE`.
+    The windowed buckets alone would leave an older issue without one, so `sd shadow sync` searches such a
+    repository unwindowed and restates every open row's reason (`shadow_sync.MINE_SWEEPS`,
+    `writes.restate_reasons`). The scope is what a page lists and governs no write: `scoped=False` reads every
+    row, as `forge.run` does, since an outside reporter's issue has no reason of the operator's (pack sd:15778).
     """
     from .review import REF_SOURCE
 
     found: dict[str, list[dict]] = {}
     for path, slug in intake_repos(connection).items():
-        scoped = issues_scope(connection, path) == "mine"
+        mine = scoped and issues_scope(connection, path) == "mine"
         rows = connection.execute(
             "SELECT tracker, repo, url, number, title, state, reason, author, last_seen FROM shadow "
             "WHERE tracker = 'github' AND repo = ? COLLATE NOCASE AND kind = 'issue' AND state = 'open' "
@@ -885,7 +885,7 @@ def intake_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
             "AND NOT EXISTS (SELECT 1 FROM item WHERE item.source = ? "
             "AND item.external_id = 'github:' || shadow.repo || '#' || shadow.number COLLATE NOCASE) "
             "ORDER BY last_seen DESC, id DESC",
-            (slug, int(scoped), *SCOPE_MINE, REF_SOURCE)).fetchall()
+            (slug, int(mine), *SCOPE_MINE, REF_SOURCE)).fetchall()
         if rows:
             found[path] = [dict(row) for row in rows]
     return found

@@ -28,7 +28,8 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
 - **Policy.** A fourth `policy.issues` word, `file`, beside `off`, `read` and `ask`. It grants what `ask` grants,
   and the loop. The policy is read again before each issue's writes: a repository switched away from `file`
   during a run gets no further item, comment or close. A comment and its close are one issue's writes.
-- **Intake.** For a `file` repository, each open third-party issue no item carries (`repos.intake_issues`) becomes
+- **Intake.** For a `file` repository, each open third-party issue no item carries (`repos.intake_issues`, read
+  unscoped: `issues_scope` is what a page lists and holds no issue back) becomes
   one `task` item: status `planning`, ref `github:<owner>/<repo>#N` under source `task-ref`, and one note that
   holds the issue's title and body between `untrusted.wrap`'s outside-text marks. The ref is what Queue's External
   filter reads, so the item stays out of the default queue. At most 20 issues a run; the rest wait and are counted.
@@ -57,7 +58,9 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   any of them, is a finding, not a pass. File issue's own preview says so beside the text and blocks nothing: that
   text is the operator's to read. The repository's own public name is the one name that is never private, as a
   folder or a branch: its pull-request and commit links carry it. A main checkout in a folder of another name
-  keeps that name private.
+  keeps that name private. Names and text are compared in one form: NFKC, the form `normalized` gives the text
+  so a full-width or decomposed spelling reads as what a reader sees, and without case. The comment is checked as
+  a reader sees it and as written, and is posted as written.
   The whole comment is checked, then the comment without the reason. What still fails, or a missing check, posts
   one neutral line with no item text. The issue closes either way. What was held back and why is recorded in
   `fields.forge.close.held`, in the item's closing note and in a `held:` line of the run; none of them quote the text.

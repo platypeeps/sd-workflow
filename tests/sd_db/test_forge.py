@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import connect, forge, progress, untrusted, workflow
+from sd_db import connect, forge, progress, repos, untrusted, workflow
 from sd_db.migrate import initialise
 from sd_db.writes import add_note, create_item, transition, upsert_repo, upsert_shadow
 
@@ -236,6 +236,25 @@ class TheIntake(LoopCase):
         with patch.object(self.forge, "issue", issue):
             result = self.run_loop()
         self.assertEqual((result.filed, self.items(), result.ok), ([], [], True))
+
+    def test_the_mine_scope_is_what_a_page_lists_and_holds_no_issue_back(self):
+        """Review round 6 of sd:15778: `issues_scope` says which issues a page lists, and governs no write. An
+        outside reporter's issue has no reason of the operator's (`shadow.reason` NULL), and it is the one intake
+        exists for. Nothing of the loop reads the scope: not intake, not the moved read, not the close-back."""
+        self.connection.execute("UPDATE repo SET declarations = ? WHERE path = ?",
+                                (json.dumps({"policy": {"issues": "file", "issues_scope": "mine"}}), PATH))
+        self.issue(12)
+        self.issue(13)
+        self.forge.issues[13] = {"state": "moved"}
+        self.assertEqual(repos.intake_issues(self.connection), {})  # the page's read keeps its scope
+        self.assertEqual([row["number"] for row in repos.intake_issues(self.connection, scoped=False)[PATH]], [13, 12])
+        result = self.run_loop()
+        self.assertEqual([row["external_id"] for row in self.items()], [f"github:{SLUG}#12"])
+        self.assertEqual((len(result.filed), result.ok), (1, True))
+        states = {row["number"]: row["state"] for row in self.connection.execute("SELECT number, state FROM shadow")}
+        self.assertEqual(states, {12: "open", 13: "closed"})
+        transition(self.connection, self.items()[0]["id"], "done", who="operator", reason="fixed the lock")
+        self.assertEqual((len(self.run_loop().closed), self.forge.closed), (1, {12: "completed"}))
 
     def test_an_unknown_signed_in_user_files_nothing(self):
         """Failures: a failed read of who is signed in is unknown, not "nobody": no issue is filed on it."""
