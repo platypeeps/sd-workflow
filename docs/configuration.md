@@ -332,7 +332,7 @@ sentence.
 
 Core settings use `sd config get|set|unset|list` and the existing atomic machine configuration writer.
 The file is `~/.config/sd-ai-command-pack/config.json`, honoring `XDG_CONFIG_HOME`.
-These keys serve every machine and live in the workflow database as `setting` rows: `sd.fleet_owners`, `sd.copilot_review`, `sd.review_tool_changes`, `sd.hub_name`, `sd.status_companions`, `sd.ticket_guard` and the `sd.notion_*` publish ids.
+These keys serve every machine and live in the workflow database as `setting` rows: `sd.fleet_owners`, `sd.copilot_review`, `sd.review_tool_changes`, `sd.hub_name`, `sd.status_companions`, `sd.ticket_guard`, `sd.preview` and the `sd.notion_*` publish ids.
 Every plugin key (`acme.*`, for a plugin with the prefix `acme`) is a `setting` row too.
 `sd config set` and `unset` write the row; with a database the row alone answers, the file's line for that key is not read, and `get` names it on stderr.
 A machine with no database and no `hub.json` keeps them in the file. A database that cannot be read is an error, never the file's value.
@@ -446,6 +446,9 @@ The reserved `sd` namespace declares these settings:
 - `sd.ticket_guard`: `on` refuses a take of an item whose open ticket another person holds, as the last sync
   read it: a move to in progress, a Build and a teammate start. A row every machine reads; absence is off.
   A machine with no database refuses `set`. It grants nothing; docs/sd-db-reference.md § Ticket guard has the cases.
+- `sd.preview`: the preview items whose unfinished work is on for everyone, as item ids, comma-separated, such as
+  `15925,16000`. `SD_PREVIEW` adds ids for one process and removes none. Absence names none, and nothing reads it yet.
+  A row every machine reads; a row that does not read is unknown, never off. It grants nothing.
 
 Installation supplies no grant. A new operator must state their own policy; never copy another user's personal permission.
 These settings start no background work, enable no runner policy, and bypass no ownership, review, CI, or protection gate.

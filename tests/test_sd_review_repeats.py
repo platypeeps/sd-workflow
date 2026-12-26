@@ -816,26 +816,26 @@ class RepeatRuleTests(unittest.TestCase):
 
     def test_one_finding_from_two_readers_is_one_row_whatever_each_cites(self) -> None:
         bare, cited, other = row(), row(evidence="src.py:1: x = 1"), row(evidence="python3 src.py: wrong")
-        kept = sd_review.sd_lib.distinct_findings([dict(bare, backend="codex"), dict(cited, backend="second"),
+        kept = sd_review.sd_review_lenses.distinct_findings([dict(bare, backend="codex"), dict(cited, backend="second"),
                                                    dict(other, backend="third")])
         self.assertEqual(len(kept), 1)
         self.assertEqual((kept[0]["backend"], kept[0]["evidence"]), ("codex", "src.py:1: x = 1\npython3 src.py: wrong"))
-        two = sd_review.sd_lib.distinct_findings([dict(row(), backend="codex"), dict(row(summary="other"), backend="x")])
+        two = sd_review.sd_review_lenses.distinct_findings([dict(row(), backend="codex"), dict(row(summary="other"), backend="x")])
         self.assertEqual(len(two), 2)
 
     def test_one_finding_from_two_readers_names_every_reader(self) -> None:
         """sd:11410: the merged row kept the first reader alone, so a pass with the readers' order flipped
         read as another finding and the first as fixed. `backends` names each reader, first one first."""
-        kept = sd_review.sd_lib.distinct_findings([dict(row(), backend="codex"), dict(row(), backend="second"),
+        kept = sd_review.sd_review_lenses.distinct_findings([dict(row(), backend="codex"), dict(row(), backend="second"),
                                                    dict(row(), backend="codex")])
         self.assertEqual((kept[0]["backend"], kept[0]["backends"]), ("codex", ["codex", "second"]))
-        [alone] = sd_review.sd_lib.distinct_findings([dict(row(), backend="codex")])
+        [alone] = sd_review.sd_review_lenses.distinct_findings([dict(row(), backend="codex")])
         self.assertNotIn("backends", alone)
-        self.assertEqual(sd_review.sd_lib.finding_key(kept[0]), sd_review.sd_lib.finding_key(alone))
+        self.assertEqual(sd_review.sd_review_lenses.finding_key(kept[0]), sd_review.sd_review_lenses.finding_key(alone))
 
     def test_one_finding_from_two_readers_keeps_every_instance(self) -> None:
         """Review of sd:9769: the build matches a blocker by its instances, so a dropped list ships a blocker."""
-        kept = sd_review.sd_lib.distinct_findings([dict(row(), backend="codex", instances=["src.py:1"]),
+        kept = sd_review.sd_review_lenses.distinct_findings([dict(row(), backend="codex", instances=["src.py:1"]),
                                                    dict(row(), backend="second", instances=["src.py:1", "far.py:9"])])
         self.assertEqual(kept[0]["instances"], ["src.py:1", "far.py:9"])
 

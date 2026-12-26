@@ -1,4 +1,4 @@
-"""The review lenses, the readers' prompts and the docs-only path test.
+"""The review lenses, the readers' prompts, the docs-only path test and the merge of two readers' findings.
 
 Moved out of `sd_lib` on sd:13871, one verb module at a time as sd:13625
 did, so `sd_lib.py` shrinks under its pin (`tests/test_code_health.py`).
@@ -12,7 +12,7 @@ import os
 import pathlib
 import re
 import subprocess
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 import sd_lib
 
@@ -257,3 +257,36 @@ def raw_response(result: Any) -> dict:
     if not os.environ.get("SD_REVIEW_RAW_DIR"):
         return {}
     return {"raw_response": {"body": result.stdout, "stderr": result.stderr}}
+
+
+def finding_key(finding: Mapping[str, Any]) -> str:
+    """What makes two readers' findings copies of one for `distinct_findings`."""
+    return json.dumps({name: value for name, value in finding.items() if name not in ("backend", "backends", "evidence", "instances")},
+                      sort_keys=True, default=str)
+
+
+def distinct_findings(findings: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """sd:7519. Each finding once: one two readers both report keeps the first reader's `backend`, and
+    `backends` names every reader that raised it, first one first (sd:11410): reviewer accuracy counts a fix
+    only when none raises it again, whatever order the next pass merges them in. A lone reader's row has none.
+
+    Identical means every key but `backend`, `evidence` and `instances` is equal: two
+    readers cite their checks and list instances in their own words (pack sd:9270, sd:9769). Adjudication takes a row per
+    blocking finding, so a copy was a second row to dispute. The kept row takes
+    every distinct evidence its copies give, one per line, so the lead who judges it sees each repro (sd:9869),
+    and every instance any copy lists.
+    """
+    seen: dict[str, dict[str, Any]] = {}
+    cited: dict[str, list[str]] = {}
+    for finding in findings:
+        key = finding_key(finding)
+        kept = seen.setdefault(key, dict(finding))
+        evidence, parts = finding.get("evidence"), cited.setdefault(key, [])
+        if isinstance(evidence, str) and evidence.strip() and evidence not in parts:
+            parts.append(evidence)
+            kept["evidence"] = "\n".join(parts)
+        if finding.get("backend") not in (named := kept.get("backends") or [kept.get("backend")]):
+            kept["backends"] = [*named, finding.get("backend")]
+        if finding.get("instances"):  # each copy's instances, once: the build matches blockers by them (sd:9769)
+            kept["instances"] = list(dict.fromkeys([*(kept.get("instances") or []), *finding["instances"]]))
+    return list(seen.values())

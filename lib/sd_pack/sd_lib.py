@@ -397,6 +397,9 @@ CORE_CONFIG = {
                                 "description": "The team's Notion experiment tasks database (data source id) that research projects add "
                                                "rows to. Unset reads $SD_NOTION_EXPERIMENT_TASKS while no row exists. It grants nothing."},
     "ticket_guard": {"pattern": "on|off", "description": "on: no build or session starts an item whose open ticket another person holds. Unset reads off."},
+    "preview": {"pattern": r"[1-9][0-9]*(,[1-9][0-9]*)*",
+                "description": "The preview items whose unfinished work is on for everyone, as item ids, comma-separated. "
+                               "SD_PREVIEW adds ids for one process and removes none. Unset names none. It grants nothing."},
 }
 
 WORK_DIR = "docs/work"
@@ -1089,7 +1092,8 @@ def review_slot(result: dict[str, Any], environ: Mapping[str, str], root: pathli
 #: `config.json` (sd:3989). `external_reviews` stays per machine until each machine's value is known to match:
 #: it is the consent to send private code out, and the work satellite holds the work repositories.
 FLEET_KEYS = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "status_companions",
-              "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks", "ticket_guard")
+              "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks", "ticket_guard",
+              "preview")
 
 
 def fleet_connection(environ: Mapping[str, str] | None = None, *, write: bool = False) -> Any:
@@ -1192,6 +1196,22 @@ def core_setting(key: str, environ: Mapping[str, str] | None = None) -> str | No
     if key in FLEET_KEYS:
         return fleet_setting(key, environ)[0]
     return file_setting(key, environ)
+
+
+def preview_on(item: int, environ: Mapping[str, str] | None = None) -> bool:
+    """Whether the preview switch names `item` (sd:15925): `SD_PREVIEW` first, then the `sd.preview` row.
+
+    The variable adds ids for one process and never removes one. A row that does not read raises
+    (`fleet_setting`), and so does a variable that is no id list: unknown, never off.
+    """
+    env = os.environ if environ is None else environ
+    named = env.get("SD_PREVIEW")
+    if named:
+        if not re.fullmatch(CORE_CONFIG["preview"]["pattern"], named):
+            raise ConfigError("SD_PREVIEW is not a comma-separated list of item ids")
+        if str(item) in named.split(","):
+            return True
+    return str(item) in (core_setting("preview", environ) or "").split(",")
 
 
 def file_setting(key: str, environ: Mapping[str, str] | None = None) -> str | None:
@@ -4474,36 +4494,3 @@ def fill_slots(items: Any, slots: int, run: Callable[[Any], Any], counted: Calla
             raise
     groups.reopen_groups()
     return [answers[index] for index in sorted(answers)]
-
-
-def finding_key(finding: Mapping[str, Any]) -> str:
-    """What makes two readers' findings copies of one for `distinct_findings`."""
-    return json.dumps({name: value for name, value in finding.items() if name not in ("backend", "backends", "evidence", "instances")},
-                      sort_keys=True, default=str)
-
-
-def distinct_findings(findings: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """sd:7519. Each finding once: one two readers both report keeps the first reader's `backend`, and
-    `backends` names every reader that raised it, first one first (sd:11410): reviewer accuracy counts a fix
-    only when none raises it again, whatever order the next pass merges them in. A lone reader's row has none.
-
-    Identical means every key but `backend`, `evidence` and `instances` is equal: two
-    readers cite their checks and list instances in their own words (pack sd:9270, sd:9769). Adjudication takes a row per
-    blocking finding, so a copy was a second row to dispute. The kept row takes
-    every distinct evidence its copies give, one per line, so the lead who judges it sees each repro (sd:9869),
-    and every instance any copy lists.
-    """
-    seen: dict[str, dict[str, Any]] = {}
-    cited: dict[str, list[str]] = {}
-    for finding in findings:
-        key = finding_key(finding)
-        kept = seen.setdefault(key, dict(finding))
-        evidence, parts = finding.get("evidence"), cited.setdefault(key, [])
-        if isinstance(evidence, str) and evidence.strip() and evidence not in parts:
-            parts.append(evidence)
-            kept["evidence"] = "\n".join(parts)
-        if finding.get("backend") not in (named := kept.get("backends") or [kept.get("backend")]):
-            kept["backends"] = [*named, finding.get("backend")]
-        if finding.get("instances"):  # each copy's instances, once: the build matches blockers by them (sd:9769)
-            kept["instances"] = list(dict.fromkeys([*(kept.get("instances") or []), *finding["instances"]]))
-    return list(seen.values())

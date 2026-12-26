@@ -346,5 +346,77 @@ class TheFleetVerbs(FleetCase):
         self.assertFalse((self.home / ".local/share/sd/sd.db").exists())
 
 
+class ThePreviewSwitch(FleetCase):
+    """sd:15925: `sd.preview` lists the train items on for everyone, and `SD_PREVIEW` adds ids for one process."""
+
+    def row(self, value):
+        connection = connect(self.database())
+        set_setting(connection, "sd.preview", value)
+        connection.close()
+
+    def test_the_switch_is_a_row_the_verbs_write_and_read(self):
+        path = self.database()
+        done = self.run_sd("config", "set", "sd.preview", "15925")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        connection = connect(path)
+        self.addCleanup(connection.close)
+        self.assertEqual(read_settings(connection, ["sd.preview"]), {"sd.preview": "15925"})
+        self.assertFalse(self.config_path.exists())
+        self.assertEqual(self.run_sd("config", "get", "sd.preview").stdout, "15925\n")
+        for value in ("on", "0", "015", "15925,", "15925, 16000", "-1", "1.5", "x" * 20000):
+            with self.subTest(value=value[:20]):
+                self.assertNotEqual(self.run_sd("config", "set", "sd.preview", value).returncode, 0)
+        self.assertEqual(read_settings(connection, ["sd.preview"]), {"sd.preview": "15925"})
+
+    def test_neither_the_row_nor_the_variable_turns_nothing_on(self):
+        self.assertFalse(sd_lib.preview_on(15925, self.env))
+        self.database()
+        self.assertFalse(sd_lib.preview_on(15925, self.env))
+        self.assertFalse(sd_lib.preview_on(15925, {**self.env, "SD_PREVIEW": ""}))
+
+    def test_the_row_names_whole_ids(self):
+        self.row("15925,16000")
+        self.assertTrue(sd_lib.preview_on(15925, self.env))
+        self.assertTrue(sd_lib.preview_on(16000, self.env))
+        self.assertFalse(sd_lib.preview_on(1592, self.env))
+        self.assertFalse(sd_lib.preview_on(5925, self.env))
+
+    def test_the_variable_adds_to_the_row_and_never_removes(self):
+        self.row("15925")
+        env = {**self.env, "SD_PREVIEW": "16000"}
+        self.assertTrue(sd_lib.preview_on(16000, env))
+        self.assertTrue(sd_lib.preview_on(15925, env))
+        self.assertFalse(sd_lib.preview_on(17000, env))
+        self.assertFalse(sd_lib.preview_on(16000, self.env))
+
+    def test_an_id_the_variable_names_needs_no_row_read(self):
+        with mock.patch("sd_db.connect", side_effect=OSError("hub refused the session")):
+            self.database()
+            self.assertTrue(sd_lib.preview_on(15925, {**self.env, "SD_PREVIEW": "15925"}))
+
+    def test_an_unreadable_row_is_unknown_not_off(self):
+        self.database()
+        with mock.patch("sd_db.connect", side_effect=OSError("hub refused the session")):
+            for env in (self.env, {**self.env, "SD_PREVIEW": "16000"}):
+                with self.subTest(env=env.get("SD_PREVIEW")), self.assertRaises(sd_lib.DatabaseUnreadable):
+                    sd_lib.preview_on(15925, env)
+        self.row("on")
+        with self.assertRaises(sd_lib.ConfigError):
+            sd_lib.preview_on(15925, self.env)
+
+    def test_a_variable_that_is_no_id_list_is_refused_not_read_as_off(self):
+        for value in (" ", "on", "15925, 16000", "15925;16000", "1" * 20000 + "x"):
+            with self.subTest(value=value[:20]), self.assertRaises(sd_lib.ConfigError) as raised:
+                sd_lib.preview_on(15925, {**self.env, "SD_PREVIEW": value})
+            self.assertIn("SD_PREVIEW", str(raised.exception))
+
+    def test_a_pack_without_the_key_ignores_the_row(self):
+        self.row("15925")
+        older = {key: value for key, value in sd_lib.CORE_CONFIG.items() if key != "preview"}
+        with mock.patch.dict(sd_lib.CORE_CONFIG, older, clear=True), \
+                mock.patch.object(sd_lib, "FLEET_KEYS", tuple(k for k in sd_lib.FLEET_KEYS if k != "preview")):
+            self.assertIsNone(sd_lib.core_setting("copilot_review", self.env))
+
+
 if __name__ == "__main__":
     unittest.main()
