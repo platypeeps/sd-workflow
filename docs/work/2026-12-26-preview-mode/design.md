@@ -8,7 +8,7 @@ item: sd:15925
 
 This page designs preview mode for any managed repository (pack sd:15925). It holds no code.
 The operator ruled the shape on 2026-12-26: "do daily dark landings behind a switch".
-Six questions stay open for the operator. They are in one table at the end.
+Seven questions stay open for the operator. They are in one table at the end.
 
 ## Problem
 
@@ -96,7 +96,7 @@ A row alone cannot do this. The preview and the live server may read one databas
 | A dashboard page | One new field on `Page` (`dashboard/sd_dashboard/v2/pages/__init__.py`), `preview`. The page registers only where the switch names it. |
 | A route, a job, a command | The same function at its entry. Off answers as if the code were absent: 404, exit 0 with no work, or usage. |
 | A plugin, or another repository | The variable in its process, or `sd config get sd.preview` |
-| A repository with no `sd` at run time | The variable alone, read by its own build or start |
+| The operator's own repository with no `sd` at run time | The variable alone, read by its own build or start. A team repository never reads it. |
 
 Pages register when the server starts, so a new value shows after one restart. Settings has the Restart control.
 Ruled: read at the start. A per-request read would cost a database read on every page. Wrong costs one restart per change of the switch.
@@ -141,6 +141,44 @@ The value lives in the database, so no address or port enters a public repositor
 
 Two limits apply. A `static` build bakes the switch in at build time, so each landing needs a rebuild.
 A `command` preview runs in the operator's own shell against real state, so it has no data mode.
+
+### Team and upstream repositories
+
+Everything above holds for one class: a repository the operator owns, that the lane lands, and whose main reaches the operator alone.
+`sd db repo list` held about 50 managed repositories and about 160 others on 2026-12-26.
+Three facts decide what a train may do in a repository.
+
+| Fact | Values | Read today from |
+| --- | --- | --- |
+| Who merges | The lane, or a person's approval on the forge | `policy.merge`, which `sd db repo runner-merge` writes, and `policy.review.human`, the count of people who approve |
+| Who owns it | The operator, the operator's team, or an upstream project | `policy.mode`: `managed`, `org` or `external` (`source:lib/sd_pack/sd_repo_policy.py::MODES`), and the row's `managed` flag |
+| Who gets main | The operator alone, or a team and its customers through a deploy | No field. `policy.release` names only a deploy chain that `sd` runs itself. |
+
+Ruled, with no new field: `policy.mode` answers the third fact. An `org` or `external` repository reads as one whose main reaches others.
+Wrong costs a slow train in a team repository whose main reaches nobody. It never puts unfinished code in front of customers.
+A `managed` repository whose main deploys to the public stays the operator's call for each train.
+
+These facts set the class, whoever employs the operator. A work repository with a `managed` policy that the lane lands is the first row.
+
+| Class | The switch | How slices land | The preview | What the size check reads | What the operator does differently |
+| --- | --- | --- | --- | --- | --- |
+| Own, lane-landed | `sd.preview` and `SD_PREVIEW` | The lane, `--associate-only`, at least daily | Main with the switch on | Open runs and lane entries of the item | Nothing beyond this page |
+| Team repository the operator develops, with a flag service | The team's own flag, and only when the operator names it for the train (question 7) | One small pull request each, under that repository's rules: its ticket, its commit rules, a person's review | The repository's own dev run, declared like any other | Pull requests that wait for a person | Says go for each push and pull request. Keeps one slice open for review and the next one ready. |
+| Team repository with no flag service | None. No dark landing. | A stack of small pull requests that land in order. The forge's stacked pull requests carry it. | The same dev run, on the top of the stack | The unlanded stack: its lines and its pull requests | The same, and rebases the stack as each one lands |
+| A repository the operator does not develop, or an upstream project | None | No train. A finding or a drafted pull request for its owners. | A local branch, for the operator's own use | The local branch against its default branch | Posts the finding. Nothing is pushed unasked. |
+
+What the code already enforces in the last three rows:
+
+- An `org` or `external` policy refuses `auto` for `commit`, `push`, `pr` and `merge` (`lib/sd_pack/sd_repo_policy.py`). So the mode cannot push a slice there without the operator's word.
+- The mode requests no reviewer. The repository's `policy.review` rules stand as they are.
+- The lane blocks a stacked branch and says to land it by hand (`lib/sd_db/build_run_lane.py`). So the stack is the forge's, and the mode builds nothing for it.
+- `contribution.via: fork` is declared and not acted on: prepare refuses it. So a pull request to an upstream project is drafted and opened by hand.
+
+Product code that deploys from main cannot read a workflow setting and must not try. So in a team repository the mode never supplies the switch.
+
+Where a person reviews, the cadence is the reviewer's. "At least daily" becomes one slice open for review at a time, with the next one ready.
+The line seeds stay. A person reads less than a model, so the waiting seeds drop: 2 pull requests waiting is getting big, and 4 is too big.
+No team train has run yet, so these two seeds rest on no evidence. Wrong costs an early recommendation, which blocks nothing.
 
 ### Preview data
 
@@ -213,6 +251,7 @@ One hand step remains: a registry change on each machine, by the plugin verbs. T
 A LaunchDarkly plugin is filed as sd-plugins sd:15926. This design builds nothing for it.
 The seam is `preview_on`: one function answers every pack reader, so a later source changes one function.
 Should that day come, a `switch` field on the declaration would name the source. It is not declared now.
+Until that plugin exists, a team repository's flag is tracked by hand: a note on the train's item names the flag and its state.
 
 ### What is deleted, and what is added
 
@@ -243,7 +282,8 @@ Not added: a command, a store, a table, a file kind, a page, a lane verb, a note
 - It does not percentage-roll or target users. A train is on or off.
 - It does not make a press on the preview safe outside the database.
 - It does not preview a static site or a command-line tool in the first slices.
-- It does not land a stack. Each slice merges into the default branch.
+- It does not land a stack. Each slice merges into the default branch. A stack in a team repository is the forge's own.
+- It does not supply the switch to a repository whose main reaches others, and it requests no reviewer.
 - It does not change today's merge of pack sd:15785, which the operator approved as one merge.
 - It builds nothing for a hosted flag service.
 
@@ -288,6 +328,12 @@ Each lands dark in a day. Each names what it leaves working on every machine.
 
 Later, each its own item when a train needs it: the `static` kind, the `command` kind, a hosted switch source.
 
+Team and upstream repositories add no slice. Slices 2 to 6, 8 and 10 do not change.
+Slice 9 offers Turn on for everyone only where `policy.mode` is `managed`.
+Slice 7 reads pull requests that wait for a person from data that exists: the alerts `lib/sd_db/pr_attention.py` files after each shadow sync, one for each pull request and state.
+That data has two limits. It counts by repository, and "waiting on review" starts 24 hours after the pull request opened.
+A live count for one train is a later slice, and only if the first team train needs it.
+
 ## Acceptance criteria
 
 - [ ] With `sd.preview` unset and `SD_PREVIEW` unset, `dashboard/dashboard.sh pages` prints the same lines before and after each slice.
@@ -301,6 +347,7 @@ Later, each its own item when a train needs it: the `static` kind, the `command`
 - [ ] A slice enqueued with `--associate-only` merges, and `sd task show 15925` still reads open.
 - [ ] After Turn on for everyone and one restart, the live server serves the page with the variable unset.
 - [ ] `git grep preview_on` finds no call that names 15925 after the last slice.
+- [ ] For a repository whose `policy.mode` is `org`, the item's page offers no Turn on for everyone, and the size check names the pull requests that wait.
 - [ ] `make check` exits 0 at each slice's head.
 
 ## Measurement
@@ -318,6 +365,7 @@ The lead of the next train owns it and notes the result on pack sd:15925. Due at
 ## Risks
 
 - Accepted: unfinished code is on main. A slice that leaks through an off switch reaches every machine. The review question and the off test are the guard, and both are tied to the slice's head.
+- Accepted: in a team repository an off switch that leaks reaches customers. So the mode never supplies the switch there, and a flag is the team's own.
 - Accepted: the switch is all or nothing per train. A train with two halves of different readiness needs two trains.
 - Accepted: the copy is a second file with all workflow data. It stays on the system disk.
 - Accepted: a new value of the switch shows only after a restart.
@@ -326,11 +374,12 @@ The lead of the next train owns it and notes the result on pack sd:15925. Due at
 - Not verified: that a second `dashboard.sh install` under another label prefix and config runs beside the first. Its comment says so (`dashboard/sd_dashboard/runtime.py`); it was not run here.
 - Not verified: how the refresh loads a snapshot. `sd db restore` writes the database of the machine's home, so the job must not call it with the live home. Slice 5 picks the loader.
 - Not verified: that Health's Services rows list the preview's service as eligible.
+- Not verified: that a stored pull request alert can be tied to one train. It names the repository and the pull request, not the branch.
 - The size check's pass is tied to the item id and to worktrees of open runs. A slice built outside a registered run is not counted.
 
 ## Open questions
 
-Routine questions are ruled above, each with its reason. These six differ in money, risk or a standing rule.
+Routine questions are ruled above, each with its reason. These seven differ in money, risk or a standing rule.
 
 | # | Question | Options, the recommended one first |
 | --- | --- | --- |
@@ -340,3 +389,4 @@ Routine questions are ruled above, each with its reason. These six differ in mon
 | 4 | The name the operator sees | Preview (Recommended): the panel, the strip and Help say Preview, and "train" stays a word of this page. Train: one word for the change, which also means the lane's stack in Settings and Help. |
 | 5 | The seed thresholds | 2,000 and 8,000 lines, 1 and 3 days (Recommended): from this train's numbers and the daily ruling. 1,000 and 4,000 lines, 1 and 2 days: recommends sooner, and names more trains as big on thin evidence. |
 | 6 | Follow-ups found during a slice | A line in the next slice, no item (Recommended): it keeps the ruling of one item per train, and a line can be lost if the train stops early. One item each, as today: nothing is lost, and the train ends with a list to close by hand. |
+| 7 | Whether a team repository that has a flag service takes dark slices by default | No (Recommended): a stack of small pull requests unless the operator names the flag for that train, because unfinished code on a team's main is the team's call. Yes by default: it lands faster, and it puts unfinished code behind a flag in a product others deploy. |
