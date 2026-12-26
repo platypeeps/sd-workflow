@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import random
 import sys
 import unittest
+import urllib.parse
 from typing import Any
 
 from sd_db.repos import DECLARATION_KINDS
@@ -64,10 +66,39 @@ class ThePreviewDeclaration(unittest.TestCase):
                     self.assertIn(needle, found[0])
         self.assertEqual(len(problems({"kind": "served"})), 2)
 
+    def test_the_address_names_a_host_and_a_port_that_can_be_opened(self) -> None:
+        for address in ("http://example.test:65535", "http://example.test:1/x", "https://host", "http://my-host.example.test./",
+                        "http://192.0.2.1:8001", "http://[2001:db8::1]:8001/x", "https://[::1]", "http://example.test?q=1"):
+            with self.subTest(address=address):
+                self.assertEqual(problems({**SERVED, "address": address}), [])
+        for address in ("http://:8001", "http://.", "http://...:80", "http://a..b", "http://-", "http://example.test:0",
+                        "http://example.test:65536", "http://example.test:999999999999", "http://example.test:http",
+                        "http://example.test:", "http://example.test:-1", "http://example.test:80:80",
+                        "http://999.999.999.999", "http://192.0.2", "http://[]", "http://[::g]", "http://[192.0.2.1]",
+                        "http://[::1", "http://::1", "http://[::1]x", "http://user@:8001", "http://user:pw@example.test",
+                        "http://example.test\\@other.test", "http://exa%20mple.test"):
+            with self.subTest(address=address):
+                self.assertEqual(problems({**SERVED, "address": address}),
+                                 ["the preview declaration: address is an http or https URL of at most 2000 characters, "
+                                  "with a host, any port from 1 to 65535 and no user name"])
+
+    def test_no_string_holds_a_surrogate(self) -> None:
+        """A lone surrogate does not encode as UTF-8, so the row's writer raised on it."""
+        lone = "\ud800"
+        for value in ({**SERVED, "start": ["serve", lone]}, {**SERVED, "start": ["\udfff"]},
+                      {**SERVED, "address": "http://example.test/" + lone}, {**SERVED, "address": f"http://{lone}.test"},
+                      {**SERVED, "kind": lone}, {**SERVED, lone: 1}, {"kind": "none", "trains": {lone: 1}},
+                      {"kind": "none", "trains": {"1": lone}}):
+            with self.subTest(value=ascii(value)[:120]):
+                found = problems(value)
+                self.assertEqual(len(found), 1, ascii(found))
+                found[0].encode()
+
     def test_any_value_is_answered_with_a_list_and_never_raises(self) -> None:
         draw = random.Random(15925)
         leaves: list[Any] = [None, True, False, 0, -1, 1.5, float("nan"), 10**5000, "", "served", "none", "\x00",
-                             "é", "\ud800", "x" * 100000, "http://example.test", "1"]
+                             "é", "\ud800", "x" * 100000, "http://example.test", "1", "http://:1", "http://.",
+                             "http://[::1]:65535", "http://h:0", "http://h:65536", "http://h:x", ["serve"], ["\udfff"]]
         keys = ["kind", "start", "address", "trains", "build", "1", "", "x" * 1000]
 
         def value(depth: int) -> Any:
@@ -82,10 +113,19 @@ class ThePreviewDeclaration(unittest.TestCase):
             made = value(0)
             if round_ % 2:
                 made = {"kind": draw.choice(["served", "none"]), **(made if isinstance(made, dict) else {"trains": made})}
+            if round_ % 4 == 1:  # a served shape, so the leaves reach each field's own check
+                made = {"kind": "served", "start": draw.choice([["serve"], ["serve", value(3)]]),
+                        "address": draw.choice(["http://example.test", value(3)])}
             found = problems(made)
             self.assertIsInstance(found, list)
             if not isinstance(made, dict) or made.get("kind") not in ("served", "none"):
                 self.assertTrue(found)
+            elif not found:  # what is accepted can be stored and opened
+                json.dumps(made, ensure_ascii=False).encode()
+                if made["kind"] == "served":
+                    address = urllib.parse.urlsplit(made["address"])
+                    self.assertTrue(address.hostname and address.hostname.strip("."), made["address"])
+                    self.assertTrue(address.port is None or 0 < address.port <= 65535, made["address"])
 
 
 if __name__ == "__main__":

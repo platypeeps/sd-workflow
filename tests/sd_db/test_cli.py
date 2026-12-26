@@ -534,8 +534,15 @@ class TheMigrationVerbs(MigrationVerbCase):
         self.assertEqual(self.sd_db("repo", "declare", str(self.checkout)).stdout.strip(), "none")
         held = {"kind": "none", "trains": {"15925": 16001}}
         self.sd_db("repo", "declare", str(self.checkout), "preview", json.dumps(held))
-        self.sd_db("repo", "declare", str(self.checkout), "preview", '{"kind":"bogus"}', expect=1)
-        self.assertEqual(json.loads(self.sd_db("repo", "declare", str(self.checkout), "preview").stdout), held)
+        served = {"kind": "served", "start": ["serve"], "address": "http://example.test:8001"}
+        for refused_value in ({"kind": "bogus"}, {**served, "address": "http://:8001"},
+                              {**served, "address": "http://example.test:65536"},
+                              {**served, "start": ["serve", "\ud800"]}, {**served, "\ud800": 1}):
+            with self.subTest(value=ascii(refused_value)):
+                refused = self.sd_db("repo", "declare", str(self.checkout), "preview", json.dumps(refused_value), expect=1)
+                self.assertIn("the preview declaration", refused.stderr)
+                self.assertNotIn("Traceback", refused.stderr)
+                self.assertEqual(json.loads(self.sd_db("repo", "declare", str(self.checkout)).stdout), {"preview": held})
 
     def test_repo_declare_writes_an_owner_preset_the_policy_reader_accepts(self):
         """sd:11412, ruling note #98662: `repo declare owner:LOGIN policy JSON|off` writes the owner's preset row
