@@ -74,6 +74,9 @@ class Browser:
         self.process = subprocess.Popen(
             ["/bin/sh", "-c", 'exec "$@" 3<&%d 4>&%d' % (chrome_reads, chrome_writes), "sh", chrome,
              "--headless=new", "--remote-debugging-pipe", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+             # A fresh profile makes Chrome store a key in the keychain; where the caller can reach none (a sandboxed
+             # builder), macOS raises "A keychain cannot be found" on the operator's screen and the run hangs (sd:15969).
+             "--use-mock-keychain",
              "--no-default-browser-check", "--user-data-dir=%s" % profile, "about:blank"],
             pass_fds=(chrome_reads, chrome_writes), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
