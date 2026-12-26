@@ -127,7 +127,11 @@ function sections(S) {
       <span class="src">${SOURCE[k.source] || k.source}</span>
       <span class="saved" id="f-${k.key}-out" role="status"></span>
     </div></li>`;
-  const say = (key, text) => { const out = document.getElementById(`f-${key}-out`); if (out) out.textContent = text; };
+  const mark = (key, text) => { const out = document.getElementById(`f-${key}-out`); if (out) out.textContent = text; return out; };
+  // AT is the section of each key drawn. A read that brings a section no rows removes them all, so the answer for a row
+  // no longer drawn follows its section's note, which no draw removes: it went nowhere (lane review of sd:15913).
+  const AT = {};
+  const say = (key, text) => { if (!mark(key, text)) document.getElementById(`${AT[key]}-note`).textContent += ` ${SECTIONS[AT[key]].name({ key })}: ${text.replace(/\.?$/, '.')}`; };
   // What a draw would drop: each field whose text is not what its row drew, and what its status says. A key in `said`
   // has its answer, so its field shows the value read.
   const edits = (id, said) => (KEYS[id] || []).filter(k => !(k.key in said)).map(k => ({ k, f: document.getElementById(`f-${k.key}`) }))
@@ -169,7 +173,7 @@ function sections(S) {
       const shownKeys = KEYS[id].filter(k => lists.includes(home(k)));
       for (const ul of lists) put(ul, html`${shownKeys.filter(k => home(k) === ul).map(k => row(k, section.name(k)))}`);
       KEYS[id] = shownKeys;
-      for (const k of KEYS[id]) k.drawn = document.getElementById(`f-${k.key}`).value;
+      for (const k of KEYS[id]) { AT[k.key] = id; k.drawn = document.getElementById(`f-${k.key}`).value; }
       held.forEach(putBack);
       // A read section can still name a part it skipped (one plugin's keys): the note says both.
       document.getElementById(`${id}-note`).textContent = doc[id] ? section.ok + (doc[`${id}_reason`] ? ` Not read: ${doc[`${id}_reason`]}.` : '')
@@ -316,7 +320,7 @@ function sections(S) {
   // One answer for every write: a 409 reads again, another refusal keeps what was typed, a failure past the bound is unknown.
   // A draw can replace the row while the write runs, so its status is found again each time.
   async function save(key, shown, post) {
-    say(key, 'Saving…');
+    mark(key, 'Saving…');
     let set;
     try { set = await post(); }
     catch (err) {
@@ -347,6 +351,7 @@ function sections(S) {
   // sd:15913, the companions picker: a repository picked or a filter typed draws the boxes again and saves nothing. A tick
   // saves under the repository picked when it was made, one save at a time, each on a read of its own, so a second tick
   // builds on the value the first one left. A save the row did not take (save says why) leaves the box as the row holds it.
+  // A queued tick holds its repository, companion and state, and needs no row: a read since may have drawn none.
   const companions = () => (KEYS.fleet || []).find(k => k.key === COMPANIONS);
   const drawBoxes = k => put(document.getElementById(`f-${COMPANIONS}-list`), boxes(k));
   let ticks = Promise.resolve();
@@ -362,7 +367,6 @@ function sections(S) {
     if (path === undefined) return;
     const repo = picked(k), on = box.checked;
     ticks = ticks.then(async () => {
-      if (!companions()) return;
       // The value a tick changes is the one read now, never the one the page drew: a line another session changed since
       // would go back to what the page first saw. A read that fails saves nothing and says why, as a refused save does.
       const fresh = await S.getJSON('/api/settings').then(

@@ -2015,16 +2015,16 @@ class TheCompanionsPicker(unittest.TestCase):
         return TheFleetSection("run_page").run_page(body, answer)
 
     def answer(self, value=STORED, refuse=None, registered=REGISTERED, reads=None, elsewhere=None,
-               down="[500, { error: 'the hub is down' }]", rows=()):
+               down="[500, { error: 'the hub is down' }]", rows=(), lost=None):
         """The read answers the stored value, which a fleet post replaces unless `refuse` names the 400 it answers.
-        Only the first `reads` reads answer it; a later one answers `down`, as every other post does. `elsewhere` is
+        Only the first `reads` reads answer it; a later one answers `down`, as read number `lost` and every other post do. `elsewhere` is
         the value another session stores right after the page's first read. `rows` are the Fleet rows before the
         picker's; a post of one of them answers and leaves the stored value."""
         doc = json.dumps({**FLEET_DOC, "fleet": [], "registered": registered})
         post = (f"return [400, {{ error: {json.dumps(refuse)} }}];" if refuse
                 else "const was = held; held = body.value; return [200, { key: body.key, value: held, was, database: true }];")
         return (f"(() => {{ let held = {json.dumps(value)}; const down = {down}; return (path, body) => {{"
-                f" if (path === '/api/settings') {{ if (OUT.gets.length > {'Infinity' if reads is None else reads}) return down;"
+                f" if (path === '/api/settings') {{ if (OUT.gets.length > {'Infinity' if reads is None else reads} || OUT.gets.length === {json.dumps(lost)}) return down;"
                 f" const read = [200, {{ ...{doc}, fleet: [...{json.dumps(list(rows))}, {{ ...{json.dumps(COMPANIONS)}, value: held }}] }}];"
                 f" if (OUT.gets.length === 1) held = {json.dumps(elsewhere)} ?? held; return read; }}"
                 f" if (path !== '/api/settings/fleet') return down;"
@@ -2203,6 +2203,29 @@ class TheCompanionsPicker(unittest.TestCase):
                 " await flush(); R.focus = document.activeElement === BOX('beta'); R.drawn = BOX('beta') !== ticked;")
         out = self.run_page(body, self.answer(rows=[FLEET_DOC["fleet"][0]]))
         self.assertEqual((out["R"]["focus"], out["R"]["drawn"]), (True, True))
+
+    #: Two ticks made in a row under alpha, the second one queued behind the first one's save.
+    TWO_TICKS = (PICK_ALPHA + f" fire('change', {{ dataset: {{ companion: '{EX}gamma' }}, checked: true }});"
+                 f" fire('change', {{ dataset: {{ companion: '{EX}gone' }}, checked: true }}); await flush();")
+    UNREAD = "[200, { fleet: null, reason: 'sd config list sd exited 1' }]"
+
+    def test_a_tick_queued_behind_a_read_that_brought_no_rows_still_saves(self):
+        """Lane review of sd:15913: the read after the first save brought no Fleet rows, so the page drew none, and the
+        tick queued behind it stopped at the missing row: no read, no post and no word."""
+        out = self.run_page(self.TWO_TICKS + " R.out = ELS['f-status_companions-out'].textContent;", self.answer(lost=3, down=self.UNREAD))
+        self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma",
+                                            f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma,{EX}gone"])
+        # The second tick's own read and the read after its save brought the rows again: the row says Saved.
+        self.assertEqual((out["R"]["out"], out["gets"]), ("Saved", ["/api/settings"] * 5))
+        self.assertEqual(re.findall(BOXES, out["list"]), [(EX + name, " checked") for name in ("beta", "lost", "gamma", "gone")])
+
+    def test_an_answer_for_a_row_no_longer_drawn_follows_the_sections_note(self):
+        """The row's status left with the row, so the answer goes where no draw removes it: after the section's note."""
+        out = self.run_page(self.TWO_TICKS, self.answer(reads=2, down=self.UNREAD))
+        self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma"])
+        self.assertEqual((out["list"], out["gets"]), ("", ["/api/settings"] * 4))
+        self.assertEqual(out["note"], "Not read: sd config list sd exited 1. sd.status_companions: Saved."
+                                      " sd.status_companions: Not saved: the value was not read again first: sd config list sd exited 1.")
 
 
 #: The /api/settings document the plugin script tests draw (sd:15418): two registered plugins, one with a description and
