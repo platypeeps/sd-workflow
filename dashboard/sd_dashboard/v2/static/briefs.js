@@ -25,7 +25,7 @@ addEventListener('DOMContentLoaded', () => {
   // build: capture files through the shell's default capture (sd:3520): POST /api/items, as Today and Tasks do.
 
   // ---------- Data (build) ----------
-  // BRIEFS: { id (the stem), item, subj, src, day, at (null when not known), words, lead }. READ: when the server read them.
+  // BRIEFS: { id (the stem), item, subj, src, series, day, at (null when not known), words, lead }. READ: when the server read them.
   // TOPICS: briefs_screen.topics, { state, reason, rows: [{ item, title, slug, stage, memory, memory_lines, sources }] }.
   let BRIEFS = [], SOURCES = [], READ = null, READER = null, WATCH = '', LOADED = false, TOPICS = null;
   const DAY_MS = 864e5;

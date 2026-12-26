@@ -144,6 +144,26 @@ class TheDocument(BriefCase):
         found = [b for b in self.doc()["briefs"] if "Adversarial" in b["id"]]
         self.assertEqual([b["src"] for b in found], ["Adversarial review", "Adversarial review"])
 
+    def sources(self, *series):
+        """Each added brief's `src`, by its series, in a read that holds the seeded briefs too."""
+        for name in series:
+            routine_briefs.add(self.connection, f"2026-09-05 - {name}", "---\nseries: x\n---\n\nBody.\n", repo=REPO, who="test")
+        found = {b["id"].split(" - ", 1)[1]: b for b in self.doc()["briefs"] if b["day"] == "2026-09-05"}
+        self.assertEqual({name: b["subj"] for name, b in found.items()}, {name: f"2026-09-05 - {name}" for name in series}, "the stem stays")
+        return {name: b["src"] for name, b in found.items()}
+
+    def test_series_that_share_the_text_before_a_comma_are_one_source(self):
+        """sd:15969 (operator 2026-12-26): "Brief Cadence shows multiple ... entries": a job that named each file
+        `<Series>, <what>` drew one lane per file."""
+        self.assertEqual(self.sources("Garden Notes, bed 1 (a1)", "Garden Notes, bed 2, shade (b2)"),
+                         {"Garden Notes, bed 1 (a1)": "Garden Notes", "Garden Notes, bed 2, shade (b2)": "Garden Notes"})
+
+    def test_a_series_whose_text_before_a_comma_is_a_series_joins_it(self):
+        self.assertEqual(self.sources("Weekly Digest, Drive to 101500Z")["Weekly Digest, Drive to 101500Z"], "Weekly Digest")
+
+    def test_a_series_with_a_comma_that_shares_its_start_with_none_keeps_its_name(self):
+        self.assertEqual(self.sources("Daily, Special", "Daily Bread"), {"Daily, Special": "Daily, Special", "Daily Bread": "Daily Bread"})
+
     def test_a_row_carries_no_vault_copy(self):
         """sd:11255: the row is the only copy, so no row names a vault path, an Obsidian link or why it has none."""
         for row in self.doc()["briefs"]:
@@ -568,6 +588,23 @@ fire('click', act('reject')); await flush(); await flush();""", hold_a=False, ho
         out = self.run_page("await flush(); R.det = ELS.details.html;", row="2026-09-06 - Intel Brief")
         self.assertNotIn("Create tasks", out["R"]["det"])
         self.assertFalse(any("recommendations" in g for g in out["gets"]))
+
+    def test_one_source_is_one_lane_and_one_pick_and_its_folded_review_has_no_create_tasks(self):
+        """sd:15969: the lanes, the Source pick and `?src=` read the folded source; Create tasks reads the filed series, so
+        a brief folded under Adversarial review is no review."""
+        for name in ("Garden Notes, bed 1", "Garden Notes, bed 2", "Adversarial review · repo widgets · 101500Z", "Adversarial review, a digest"):
+            routine_briefs.add(self.connection, f"2026-09-05 - {name}", "---\nseries: x\n---\n\nBody.\n", repo=REPO, who="test",
+                               at="2026-09-05T07:00:00+00:00")
+        page = {"answer": f"() => [200, {json.dumps(self.doc())}]"}
+        out = self.run_page("R.lanes = ELS.lanes.html; R.filters = ELS.filters.html; R.rows = ELS.rows.html;", search="?src=Garden%20Notes", **page)
+        lanes = re.findall(r'class="lane-btn" type="button" data-src="([^"]+)"', out["R"]["lanes"])
+        self.assertEqual(sorted(lanes), ["Adversarial review", "Fun Events", "Garden Notes", "Intel Brief", "Weekly Digest"])
+        self.assertEqual(sorted(re.findall(r'<input type="checkbox" data-pick="src" value="([^"]+)"', out["R"]["filters"])), sorted(lanes))
+        self.assertEqual(sorted(re.findall(r'<tr data-id="([^"]+)"', out["R"]["rows"])),
+                         ["2026-09-05 - Garden Notes, bed 1", "2026-09-05 - Garden Notes, bed 2"])
+        out = self.run_page("await flush(); R.det = ELS.details.html;", row="2026-09-05 - Adversarial review, a digest", **page)
+        self.assertIn("<dt>Source</dt><dd>Adversarial review</dd>", out["R"]["det"])
+        self.assertNotIn("Create tasks", out["R"]["det"])
 
     def test_the_rows_in_range_are_drawn_each_with_read_and_nothing_claims_a_failure(self):
         out = self.run_page("R.rows = ELS.rows.html; R.ann = ELS.annunciator.html; R.lanes = ELS.lanes.html; R.sub = ELS.sub.textContent;")
@@ -1173,6 +1210,12 @@ class TheAreas(BriefCase):
             "2026-09-06 - Fun Events": "home", "2026-09-06 - Intel Brief": "mail", "2026-09-04 - Intel Brief": "mail",
             "2026-09-03 - Weekly Digest": "mail", "2026-08-20 - Intel Brief": "mail"})
         self.assertFalse(any("repo" in brief for brief in doc["briefs"]), "the checkout path stays on the server")
+        # sd:15969: the job is the filed series', not the source it folds under.
+        for name in ("Fun Events, one", "Fun Events, two"):
+            routine_briefs.add(self.connection, f"2026-09-05 - {name}", "---\nseries: x\n---\n\nBody.\n", repo=REPO, who="test")
+        with mock.patch.object(places, "plugin_areas", return_value={"home": "Home", "mail": "Mail"}):
+            folded = {brief["area"] for brief in self.read()["briefs"] if ", " in brief["id"]}
+        self.assertEqual(folded, {"mail"})
         # Without the plugins neither is an area: every brief is Personal's.
         self.assertEqual({brief["area"] for brief in self.read()["briefs"]}, {"personal"})
         self.assertEqual(places.series_job("Fun  Events "), "fun-events")
