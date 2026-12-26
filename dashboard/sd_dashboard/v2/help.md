@@ -931,6 +931,10 @@ The reserved `sd` namespace declares these settings:
 - `sd.status_companions`: the repositories `sd-status` lists beside the one it runs in, labelled by repository,
   as `<repo>=<other>[,<other>]` with `;` between repositories, each spelled as `bin/sd db repo list` names it.
   Absence lists none. A machine with no database refuses `set`. It grants nothing.
+  Settings → Fleet sets it with a picker: pick a repository, then tick the repositories to list beside it. A tick saves
+  at once and changes that repository's line alone; ticking B under A does not list A beside B. A repository the value
+  names and the registry does not hold stays, marked not registered. Unticking the last companion of all is refused, as
+  the key takes a value: `sd config unset --shared sd.status_companions` unsets it.
 - `sd.jira_recent_days`: the days `sd-status` looks back for Jira rows; it lists the assigned or filed rows Jira
   updated inside them and counts the rest. A whole number from 1; absence reads 30. It grants nothing.
 - `sd.gate_cache_gb`: the most gigabytes the local gate's warm Rust build folders may hold; `0` is no bound.

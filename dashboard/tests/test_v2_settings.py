@@ -1971,6 +1971,263 @@ class TheFleetSection(unittest.TestCase):
         self.assertEqual(out["list"], "")
 
 
+#: sd:15913: what the companions picker draws from. The registry holds alpha, beta and gamma; the stored value holds a
+#: line of `gone`, a repository the registry does not hold, and a line of alpha that names `lost`, another one.
+EX = "~/repos/example/"
+REGISTERED = [EX + "alpha", EX + "beta", EX + "gamma"]
+STORED = f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost"
+COMPANIONS = {"key": "status_companions", "source": "database", "choices": None,
+              "description": "Repos the status report shows beside the one it runs in."}
+PICK_ALPHA = f"fire('change', {{ dataset: {{ companions: 'repo' }}, value: '{EX}alpha' }});"
+BOXES = r'<input type="checkbox" data-companion="([^"]*)"( checked)?>'
+
+
+def tick(name: str, checked: bool = True) -> str:
+    """The page script of a tick, or an untick, of `name`'s box under the repository picked; the box is T."""
+    return (f"var T = {{ dataset: {{ companion: '{EX}{name}' }}, checked: {json.dumps(checked)} }}; fire('change', T); await flush();"
+            " R.out = ELS['f-status_companions-out'].textContent; R.checked = T.checked;")
+
+
+class TheRegisteredRepositories(unittest.TestCase):
+    """sd:15913: /api/settings names each registered repository as the `repo` table spells it, the spelling
+    `sd.status_companions` holds; a read with no connection is None, never an empty registry."""
+
+    def setUp(self):
+        self.home = pack_home(self) / "home"
+
+    def test_the_read_lists_each_registered_path_in_path_order(self):
+        with contextlib.closing(connect(home=self.home)) as connection:
+            for path in (EX + "beta", EX + "alpha"):
+                upsert_repo(connection, path)
+            connection.commit()
+            doc = settings_screen.document(now="2026-12-26T12:00:00+00:00", connection=connection)
+        self.assertEqual(doc["registered"], [EX + "alpha", EX + "beta"])
+
+    def test_a_read_with_no_connection_is_none(self):
+        self.assertIsNone(settings_screen.document(now="2026-12-26T12:00:00+00:00")["registered"])
+
+
+class TheCompanionsPicker(unittest.TestCase):
+    """sd:15913: the Fleet row of sd.status_companions is a picker: a repository, then a box per other repository, ticked
+    for each companion. A tick saves the whole value at once with the picked repository's line changed and no other."""
+
+    def run_page(self, body, answer):
+        return TheFleetSection("run_page").run_page(body, answer)
+
+    def answer(self, value=STORED, refuse=None, registered=REGISTERED, reads=None, elsewhere=None,
+               down="[500, { error: 'the hub is down' }]", rows=(), lost=None):
+        """The read answers the stored value, which a fleet post replaces unless `refuse` names the 400 it answers.
+        Only the first `reads` reads answer it; a later one answers `down`, as read number `lost` and every other post do. `elsewhere` is
+        the value another session stores right after the page's first read. `rows` are the Fleet rows before the
+        picker's; a post of one of them answers and leaves the stored value."""
+        doc = json.dumps({**FLEET_DOC, "fleet": [], "registered": registered})
+        post = (f"return [400, {{ error: {json.dumps(refuse)} }}];" if refuse
+                else "const was = held; held = body.value; return [200, { key: body.key, value: held, was, database: true }];")
+        return (f"(() => {{ let held = {json.dumps(value)}; const down = {down}; return (path, body) => {{"
+                f" if (path === '/api/settings') {{ if (OUT.gets.length > {'Infinity' if reads is None else reads} || OUT.gets.length === {json.dumps(lost)}) return down;"
+                f" const read = [200, {{ ...{doc}, fleet: [...{json.dumps(list(rows))}, {{ ...{json.dumps(COMPANIONS)}, value: held }}] }}];"
+                f" if (OUT.gets.length === 1) held = {json.dumps(elsewhere)} ?? held; return read; }}"
+                f" if (path !== '/api/settings/fleet') return down;"
+                f" if (body.key !== 'status_companions') return [200, {{ key: body.key, value: body.value, was: null, database: true }}];"
+                f" {post} }}; }})()")
+
+    def posted(self, out):
+        self.assertEqual([(path, body["key"]) for path, body, _ in out["posts"]], [("/api/settings/fleet", "status_companions")] * len(out["posts"]))
+        return [body["value"] for _, body, _ in out["posts"]]
+
+    def test_the_picker_draws_each_repository_and_the_picked_ones_companions_first(self):
+        out = self.run_page("", self.answer())
+        self.assertIn('<h3 id="f-status_companions-h">sd.status_companions</h3><p>Repos the status report shows', out["list"])
+        self.assertIn('<label for="f-status_companions">Repository</label>', out["list"])
+        self.assertIn('<select class="fld" id="f-status_companions" data-companions="repo">', out["list"])
+        self.assertNotIn('data-key="status_companions" type="text"', out["list"], "the raw line is still a field")
+        # The repositories with a line first, as the value orders them, then the rest; the first one is picked.
+        self.assertEqual(re.findall(r'<optgroup label="([^"]*)">', out["list"]), ["With companions", "No companions"])
+        self.assertEqual(re.findall(r'<option value="([^"]*)"( selected)?>([^<]*)</option>', out["list"]),
+                         [(EX + "gone", " selected", EX + "gone (not registered)"), (EX + "alpha", "", EX + "alpha"),
+                          (EX + "beta", "", EX + "beta"), (EX + "gamma", "", EX + "gamma"), (EX + "lost", "", EX + "lost (not registered)")])
+        self.assertEqual(re.findall(BOXES, out["list"]),
+                         [(EX + "alpha", " checked"), (EX + "beta", ""), (EX + "gamma", ""), (EX + "lost", "")])
+        self.assertIn('<label class="sr" for="f-status_companions-q">Filter repositories</label>', out["list"])
+        self.assertIn(">workflow database</span>", out["list"])
+        self.assertIn('<span class="saved" id="f-status_companions-out" role="status"></span>', out["list"])
+        self.assertEqual(out["posts"], [])
+
+    def test_picking_a_repository_draws_its_companions_and_the_filter_narrows_them(self):
+        body = (PICK_ALPHA + " R.boxes = ELS['f-status_companions-list'].html;"
+                " fire('input', { dataset: { companions: 'filter' }, value: ' GAM' }); R.some = ELS['f-status_companions-list'].html;"
+                " fire('input', { dataset: { companions: 'filter' }, value: 'zzz' }); R.none = ELS['f-status_companions-list'].html;")
+        out = self.run_page(body, self.answer())
+        self.assertEqual(re.findall(BOXES, out["R"]["boxes"]),
+                         [(EX + "beta", " checked"), (EX + "lost", " checked"), (EX + "gamma", ""), (EX + "gone", "")])
+        self.assertIn(f'<span>{EX}lost</span> <small>not registered</small>', out["R"]["boxes"])
+        self.assertNotIn(f'<span>{EX}beta</span> <small>', out["R"]["boxes"])
+        self.assertEqual(re.findall(BOXES, out["R"]["some"]), [(EX + "gamma", "")])
+        self.assertEqual(out["R"]["none"], '<p class="src">No repository matches the filter.</p>')
+        self.assertEqual(out["posts"], [], "a pick or a filter saved")
+
+    def test_a_tick_posts_the_picked_repositorys_line_and_leaves_the_others(self):
+        out = self.run_page(PICK_ALPHA + tick("gamma"), self.answer())
+        self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma"])
+        # Three reads: the page's, the tick's own before it builds the value, and the one after the save.
+        self.assertEqual((out["R"]["out"], out["gets"]), ("Saved", ["/api/settings"] * 3))
+        # The row drawn from the read after: alpha is still the repository picked, and gamma is ticked. No mirror line.
+        self.assertIn(f'<option value="{EX}alpha" selected>', out["list"])
+        self.assertEqual(re.findall(BOXES, out["list"]),
+                         [(EX + "beta", " checked"), (EX + "lost", " checked"), (EX + "gamma", " checked"), (EX + "gone", "")])
+
+    def test_unticking_the_last_companion_drops_that_repositorys_line(self):
+        out = self.run_page(tick("alpha", False), self.answer())
+        self.assertEqual(self.posted(out), [f"{EX}alpha={EX}beta,{EX}lost"])
+        self.assertEqual(out["R"]["out"], "Saved")
+        # gone had no row and now no line: the picker lists it no longer, and picks the first repository with a line.
+        self.assertEqual(re.findall(r'<option value="([^"]*)"( selected)?>', out["list"]),
+                         [(EX + "alpha", " selected"), (EX + "beta", ""), (EX + "gamma", ""), (EX + "lost", "")])
+
+    def test_a_path_the_registry_does_not_hold_survives_a_save(self):
+        out = self.run_page(PICK_ALPHA + tick("beta", False), self.answer())
+        self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}lost"])
+
+    def test_a_second_line_of_the_picked_repository_goes_with_the_first(self):
+        """`companions` reads a repository's first line, so a later one left behind would become its companions."""
+        out = self.run_page(PICK_ALPHA + tick("beta", False), self.answer(f"{EX}alpha={EX}beta;{EX}beta={EX}gamma;{EX}alpha={EX}gamma"))
+        self.assertEqual(self.posted(out), [f"{EX}beta={EX}gamma"])
+
+    def test_a_refused_save_puts_the_box_back_and_says_why(self):
+        out = self.run_page(PICK_ALPHA + tick("gamma"), self.answer(refuse="sd config set sd.status_companions refused: no"))
+        self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma"])
+        self.assertEqual(out["R"]["out"], "Not saved: sd config set sd.status_companions refused: no")
+        self.assertIs(out["R"]["checked"], False, "the box still shows a tick that was not saved")
+        self.assertEqual(out["gets"], ["/api/settings"] * 2, "a refusal read again after it and dropped the row's reason")
+
+    def test_the_last_companion_of_all_posts_an_empty_value_which_the_row_refuses_as_the_field_did(self):
+        hint = "sd.status_companions takes a value; unset the shared row with sd config unset --shared sd.status_companions"
+        out = self.run_page(tick("beta", False), self.answer(f"{EX}alpha={EX}beta", refuse=hint))
+        self.assertEqual(self.posted(out), [""])
+        self.assertEqual((out["R"]["out"], out["R"]["checked"]), (f"Not saved: {hint}", True))
+
+    def test_two_ticks_in_a_row_save_one_after_the_other_each_on_the_value_the_last_left(self):
+        body = (PICK_ALPHA + f" fire('change', {{ dataset: {{ companion: '{EX}gamma' }}, checked: true }});"
+                f" fire('change', {{ dataset: {{ companion: '{EX}beta' }}, checked: false }}); await flush();")
+        out = self.run_page(body, self.answer())
+        self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma",
+                                            f"{EX}gone={EX}alpha;{EX}alpha={EX}lost,{EX}gamma"])
+
+    def test_a_tick_saves_under_the_repository_picked_when_it_was_made(self):
+        body = (PICK_ALPHA + f" fire('change', {{ dataset: {{ companion: '{EX}gamma' }}, checked: true }});"
+                f" fire('change', {{ dataset: {{ companions: 'repo' }}, value: '{EX}beta' }}); await flush();")
+        out = self.run_page(body, self.answer())
+        self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma"])
+
+    def test_a_registry_that_did_not_read_or_holds_nothing_keeps_the_plain_field(self):
+        registries: tuple[list[str] | None, ...] = (None, [])
+        for registered in registries:
+            out = self.run_page("", self.answer(registered=registered))
+            self.assertIn(f'<input class="fld" id="f-status_companions" data-key="status_companions" type="text" value="{STORED}"', out["list"])
+            self.assertNotIn("data-companion", out["list"])
+
+    #: Four registered repositories, two of them with a line.
+    FOUR = [EX + name for name in ("alpha", "beta", "gamma", "delta")]
+    TWO = f"{EX}alpha={EX}beta;{EX}gamma={EX}delta"
+
+    def test_the_repository_shown_stays_picked_once_its_last_companion_goes(self):
+        """Review of sd:15913: nothing was picked until the select changed, so the picker moved on to the next
+        repository with a line, and the next tick wrote under that one."""
+        out = self.run_page(tick("beta", False) + tick("beta"), self.answer(self.TWO, registered=self.FOUR))
+        self.assertEqual(self.posted(out), [f"{EX}gamma={EX}delta", f"{EX}gamma={EX}delta;{EX}alpha={EX}beta"])
+        self.assertIn(f'<option value="{EX}alpha" selected>', out["list"])
+
+    def test_a_plugin_refresh_that_fails_leaves_the_picker_its_registry(self):
+        """Review of sd:15913: a plugin action reads again for the Plugins part alone. A read that failed cleared the
+        registry under the Fleet row still drawn, and the next filter, pick or tick threw."""
+        body = ("document.getElementById('repo-url').value = 'https://example.test/example/extras.git'; ELS['repo-add'].listeners.click[0]({});"
+                " await flush(); R.plugins = ELS['plugins-out'].textContent;"
+                " fire('input', { dataset: { companions: 'filter' }, value: 'gam' }); R.some = ELS['f-status_companions-list'].html;"
+                " fire('input', { dataset: { companions: 'filter' }, value: '' }); " + PICK_ALPHA
+                + " R.boxes = ELS['f-status_companions-list'].html;")
+        out = self.run_page(body, self.answer(reads=1))
+        self.assertEqual((out["R"]["plugins"], out["gets"]), ("Outcome unknown: the hub is down", ["/api/settings"] * 2))
+        self.assertIn('data-companions="repo"', out["list"], "the Fleet row is no longer the picker")
+        self.assertEqual(re.findall(BOXES, out["R"]["some"]), [(EX + "gamma", "")])
+        self.assertEqual(re.findall(BOXES, out["R"]["boxes"]),
+                         [(EX + "beta", " checked"), (EX + "lost", " checked"), (EX + "gamma", ""), (EX + "gone", "")])
+
+    def test_a_tick_builds_on_the_value_read_now_not_the_one_the_page_drew(self):
+        """Review of sd:15913: the page built the whole value from its read at load, so a line another session had
+        changed since went back to what the page first saw."""
+        out = self.run_page(tick("delta"), self.answer(self.TWO, registered=self.FOUR, elsewhere=f"{EX}alpha={EX}beta;{EX}gamma={EX}alpha"))
+        self.assertEqual(self.posted(out), [f"{EX}alpha={EX}beta,{EX}delta;{EX}gamma={EX}alpha"])
+        self.assertEqual((out["R"]["out"], out["gets"]), ("Saved", ["/api/settings"] * 3))
+        # The row drawn after shows the other session's line too: gamma now lists alpha.
+        self.assertEqual(re.findall(r'<optgroup label="With companions">(.*?)</optgroup>', out["list"])[0].count("<option"), 2)
+
+    def test_a_tick_whose_read_fails_posts_nothing_puts_the_box_back_and_says_why(self):
+        unread = "[200, { fleet: null, reason: 'sd config list sd exited 1' }]"
+        for down, why in ((None, "the hub is down"), (unread, "sd config list sd exited 1")):
+            answer = self.answer(reads=1) if down is None else self.answer(reads=1, down=down)
+            out = self.run_page(PICK_ALPHA + tick("gamma"), answer)
+            self.assertEqual(out["posts"], [], "a tick saved a value built from what the page drew")
+            self.assertEqual((out["R"]["out"], out["R"]["checked"], out["gets"]),
+                             (f"Not saved: the value was not read again first: {why}", False, ["/api/settings"] * 2))
+
+    #: A browser's focus over the Fleet list, which the stand-in page does not hold: each draw makes the owners field and
+    #: the boxes anew, an element a draw removed holds the focus no longer, and focusing one element blurs the one that
+    #: held it. OWNERS() is the fleet_owners field, unset in these tests, and BOX(name) a companion's box.
+    FOCUS = ("let DRAWN = []; const drew = ELS.fleet.replaceChildren;\n"
+             "const focusOn = e => { const was = document.activeElement; document.activeElement = e;"
+             " if (was && was !== e) (was.listeners.blur || []).splice(0).forEach(f => f()); };\n"
+             "ELS.fleet.replaceChildren = f => { drew(f); if (DRAWN.includes(document.activeElement)) document.activeElement = null;\n"
+             "  for (const e of DRAWN) e.isConnected = false;\n"
+             "  const owners = ELS['f-fleet_owners'] = El('f-fleet_owners'); owners.defaultValue = '';\n"
+             "  owners.dispatchEvent = ev => fire(ev.type, { dataset: { key: 'fleet_owners' }, value: owners.value });\n"
+             "  DRAWN = [owners, ...[...f.parsed.matchAll(/data-companion=\"([^\"]*)\"/g)].map(m => Object.assign(El('box'), { dataset: { companion: m[1] } }))];\n"
+             "  for (const e of DRAWN) { e.isConnected = true; e.focus = () => focusOn(e); } };\n"
+             "ELS.fleet.replaceChildren({ parsed: ELS.fleet.html });\n"
+             "document.querySelectorAll = sel => sel === '#f-status_companions-list input' ? DRAWN.slice(1) : [];\n"
+             f"const OWNERS = () => ELS['f-fleet_owners'], BOX = name => DRAWN.find(e => e.dataset.companion === '{EX}' + name);\n")
+
+    def test_a_field_typed_in_while_a_tick_saves_keeps_the_focus_and_sends_nothing(self):
+        """Lane review of sd:15913: a tick remembered that its box held the focus and took it back after the save's
+        draw. The owners field the operator had moved to lost it, and a field left sends what it holds: half a login."""
+        body = (self.FOCUS + "BOX('beta').focus(); fire('change', Object.assign(BOX('beta'), { checked: true }));"
+                " OWNERS().focus(); OWNERS().value = 'exa'; await flush();"
+                " R.focus = document.activeElement === OWNERS(); R.value = OWNERS().value; R.said = ELS['f-fleet_owners-out'].textContent;")
+        out = self.run_page(body, self.answer(rows=[FLEET_DOC["fleet"][0]]))
+        self.assertEqual([sent for _, sent, _ in out["posts"]],
+                         [{"key": "status_companions", "value": f"{EX}gone={EX}alpha,{EX}beta;{EX}alpha={EX}beta,{EX}lost"}],
+                         "the box took the focus back, and the field sent a value nobody finished")
+        self.assertEqual((out["R"]["focus"], out["R"]["value"], out["R"]["said"]), (True, "exa", "Not saved yet"))
+
+    def test_a_box_that_holds_the_focus_as_the_row_draws_again_gets_it_back(self):
+        body = (self.FOCUS + "const ticked = BOX('beta'); ticked.focus(); fire('change', Object.assign(ticked, { checked: true }));"
+                " await flush(); R.focus = document.activeElement === BOX('beta'); R.drawn = BOX('beta') !== ticked;")
+        out = self.run_page(body, self.answer(rows=[FLEET_DOC["fleet"][0]]))
+        self.assertEqual((out["R"]["focus"], out["R"]["drawn"]), (True, True))
+
+    #: Two ticks made in a row under alpha, the second one queued behind the first one's save.
+    TWO_TICKS = (PICK_ALPHA + f" fire('change', {{ dataset: {{ companion: '{EX}gamma' }}, checked: true }});"
+                 f" fire('change', {{ dataset: {{ companion: '{EX}gone' }}, checked: true }}); await flush();")
+    UNREAD = "[200, { fleet: null, reason: 'sd config list sd exited 1' }]"
+
+    def test_a_tick_queued_behind_a_read_that_brought_no_rows_still_saves(self):
+        """Lane review of sd:15913: the read after the first save brought no Fleet rows, so the page drew none, and the
+        tick queued behind it stopped at the missing row: no read, no post and no word."""
+        out = self.run_page(self.TWO_TICKS + " R.out = ELS['f-status_companions-out'].textContent;", self.answer(lost=3, down=self.UNREAD))
+        self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma",
+                                            f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma,{EX}gone"])
+        # The second tick's own read and the read after its save brought the rows again: the row says Saved.
+        self.assertEqual((out["R"]["out"], out["gets"]), ("Saved", ["/api/settings"] * 5))
+        self.assertEqual(re.findall(BOXES, out["list"]), [(EX + name, " checked") for name in ("beta", "lost", "gamma", "gone")])
+
+    def test_an_answer_for_a_row_no_longer_drawn_follows_the_sections_note(self):
+        """The row's status left with the row, so the answer goes where no draw removes it: after the section's note."""
+        out = self.run_page(self.TWO_TICKS, self.answer(reads=2, down=self.UNREAD))
+        self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma"])
+        self.assertEqual((out["list"], out["gets"]), ("", ["/api/settings"] * 4))
+        self.assertEqual(out["note"], "Not read: sd config list sd exited 1. sd.status_companions: Saved."
+                                      " sd.status_companions: Not saved: the value was not read again first: sd config list sd exited 1.")
+
+
 #: The /api/settings document the plugin script tests draw (sd:15418): two registered plugins, one with a description and
 #: one without, and an Install list of one installable manifest and one whose prefix another plugin holds.
 PLUGINS_DOC: dict = {**FLEET_DOC, "plugins": [], "plugins_reason": "", "restart": [], "installed": [

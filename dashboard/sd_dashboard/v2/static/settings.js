@@ -66,7 +66,54 @@ function sections(S) {
   const KEYS = {};
   const field = k => k.choices ? html`<select class="fld" id="f-${k.key}" data-key="${k.key}" aria-labelledby="f-${k.key}-h">${k.value === null ? html`<option value="" selected disabled>unset</option>` : ''}${k.choices.map(c => html`<option value="${c}"${c === k.value ? html` selected` : ''}>${c}</option>`)}</select>`
     : html`<input class="fld" id="f-${k.key}" data-key="${k.key}" type="text" value="${k.value ?? ''}" placeholder="unset" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="f-${k.key}-h">`;
-  const row = (k, name) => k.lines ? html`<li class="list" data-key="${k.key}">
+  // sd:15913: sd.status_companions as a picker in place of its text line: a repository, then a box per other repository,
+  // ticked for each companion, the ticked ones first. The value is `<repo>=<other>[,<other>]` lines with `;` between, and
+  // `sd_db.repos.companions` reads a repository's first line. A tick saves the whole value at once with the picked
+  // repository's line changed and no other: every other line stays as stored and in its place, a path the registry does
+  // not hold too. REGISTERED is the registry as /api/settings read it; while it is not read, the row is the plain field.
+  const COMPANIONS = 'status_companions';
+  let REGISTERED = null, PICKED = null, FILTER = '';
+  const lines = value => (value || '').split(';').filter(Boolean).map(text => {
+    const at = text.indexOf('=');
+    return { text, name: at < 0 ? text : text.slice(0, at), others: at < 0 ? [] : text.slice(at + 1).split(',').filter(Boolean) };
+  });
+  const companionsOf = (value, repo) => [...new Set(lines(value).find(l => l.name === repo)?.others.filter(o => o !== repo))];
+  // The value with `others` as `repo`'s line: in the place of its first line, else last. No companion is no line, and a
+  // later line of the same repository goes too, or it would become the one read.
+  function withCompanions(value, repo, others) {
+    const all = lines(value), first = all.findIndex(l => l.name === repo), rest = all.filter(l => l.name !== repo).map(l => l.text);
+    const at = first < 0 ? rest.length : first;
+    return [...rest.slice(0, at), ...(others.length ? [`${repo}=${others.join(',')}`] : []), ...rest.slice(at)].join(';');
+  }
+  // Every repository the picker offers: the registered ones, then each the value names that the registry does not hold.
+  const offered = value => [...new Set([...REGISTERED, ...lines(value).flatMap(l => [l.name, ...l.others])])];
+  const withLine = value => [...new Set(lines(value).map(l => l.name))].filter(r => companionsOf(value, r).length);
+  // The repository shown stays picked while the picker offers it: its last companion gone, it is still the one edited.
+  const picked = k => (PICKED = offered(k.value).includes(PICKED) ? PICKED : withLine(k.value)[0] || REGISTERED[0]);
+  function boxes(k) {
+    const repo = picked(k), on = companionsOf(k.value, repo), q = FILTER.trim().toLowerCase();
+    const shown = [...on, ...offered(k.value).filter(r => r !== repo && !on.includes(r))].filter(r => r.toLowerCase().includes(q));
+    return shown.length ? html`${shown.map(r => html`<label class="chk"><input type="checkbox" data-companion="${r}"${on.includes(r) ? html` checked` : ''}> <span>${r}</span>${REGISTERED.includes(r) ? '' : html` <small>not registered</small>`}</label>`)}`
+      : html`<p class="src">${q ? 'No repository matches the filter.' : 'No other repository is registered.'}</p>`;
+  }
+  function picker(k, name) {
+    const repo = picked(k), has = withLine(k.value), none = offered(k.value).filter(r => !has.includes(r));
+    const group = (label, repos) => repos.length ? html`<optgroup label="${label}">${repos.map(r => html`<option value="${r}"${r === repo ? html` selected` : ''}>${r}${REGISTERED.includes(r) ? '' : ' (not registered)'}</option>`)}</optgroup>` : '';
+    return html`<li class="list" data-key="${k.key}">
+    <div class="what"><h3 id="f-${k.key}-h">${name}</h3><p>${k.description}</p></div>
+    <div class="control">
+      <label for="f-${k.key}">Repository</label>
+      <select class="fld" id="f-${k.key}" data-companions="repo">${group('With companions', has)}${group('No companions', none)}</select>
+      <fieldset class="picks"><legend>Companions</legend>
+        <label class="sr" for="f-${k.key}-q">Filter repositories</label>
+        <input class="fld" id="f-${k.key}-q" data-companions="filter" type="text" value="${FILTER}" placeholder="Filter repos" spellcheck="false" autocapitalize="off" autocomplete="off">
+        <div class="boxes" id="f-${k.key}-list">${boxes(k)}</div>
+      </fieldset>
+      <span class="src">${SOURCE[k.source] || k.source}</span>
+      <span class="saved" id="f-${k.key}-out" role="status"></span>
+    </div></li>`;
+  }
+  const row = (k, name) => k.key === COMPANIONS && REGISTERED?.length ? picker(k, name) : k.lines ? html`<li class="list" data-key="${k.key}">
     <div class="what"><h3 id="f-${k.key}-h">${name}</h3><p>${k.description}</p></div>
     <div class="control">
       <textarea class="fld" id="f-${k.key}" data-list="${k.key}" rows="6" placeholder="unset" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="f-${k.key}-h">\n${k.value ?? ''}</textarea>
@@ -80,7 +127,11 @@ function sections(S) {
       <span class="src">${SOURCE[k.source] || k.source}</span>
       <span class="saved" id="f-${k.key}-out" role="status"></span>
     </div></li>`;
-  const say = (key, text) => { const out = document.getElementById(`f-${key}-out`); if (out) out.textContent = text; };
+  const mark = (key, text) => { const out = document.getElementById(`f-${key}-out`); if (out) out.textContent = text; return out; };
+  // AT is the section of each key drawn. A read that brings a section no rows removes them all, so the answer for a row
+  // no longer drawn follows its section's note, which no draw removes: it went nowhere (lane review of sd:15913).
+  const AT = {};
+  const say = (key, text) => { if (!mark(key, text)) document.getElementById(`${AT[key]}-note`).textContent += ` ${SECTIONS[AT[key]].name({ key })}: ${text.replace(/\.?$/, '.')}`; };
   // What a draw would drop: each field whose text is not what its row drew, and what its status says. A key in `said`
   // has its answer, so its field shows the value read.
   const edits = (id, said) => (KEYS[id] || []).filter(k => !(k.key in said)).map(k => ({ k, f: document.getElementById(`f-${k.key}`) }))
@@ -104,6 +155,12 @@ function sections(S) {
     const asked = S.getJSON('/api/settings');
     if (FIRST === undefined) FIRST = asked;
     try { doc = await asked; } catch (err) { doc = { reason: `the page did not read it: ${err.message}` }; }
+    // A read that brings no registry (a failed one after a plugin action draws the Plugins part alone) keeps the one
+    // held: the Fleet row stays drawn, and its picker still reads it.
+    if (Array.isArray(doc.registered)) REGISTERED = doc.registered;
+    // sd:15913: the companions box that holds the focus as the draw starts gets it back on its new box. A tick's own
+    // memory of the focus is old by now: taken back from a field typed in since, it made that field send what it held.
+    const ticked = document.activeElement?.dataset?.companion;
     for (const [id, section] of Object.entries(SECTIONS).filter(([id]) => only.includes(id))) {
       // An unsaved row stays as it was drawn, with its value and digest, so its save still finds a change made elsewhere.
       // A key the read skipped keeps such a row; a key a whole read leaves out is gone, with its plugin or its manifest.
@@ -116,13 +173,14 @@ function sections(S) {
       const shownKeys = KEYS[id].filter(k => lists.includes(home(k)));
       for (const ul of lists) put(ul, html`${shownKeys.filter(k => home(k) === ul).map(k => row(k, section.name(k)))}`);
       KEYS[id] = shownKeys;
-      for (const k of KEYS[id]) k.drawn = document.getElementById(`f-${k.key}`).value;
+      for (const k of KEYS[id]) { AT[k.key] = id; k.drawn = document.getElementById(`f-${k.key}`).value; }
       held.forEach(putBack);
       // A read section can still name a part it skipped (one plugin's keys): the note says both.
       document.getElementById(`${id}-note`).textContent = doc[id] ? section.ok + (doc[`${id}_reason`] ? ` Not read: ${doc[`${id}_reason`]}.` : '')
         : `Not read: ${doc[`${id}_reason`] || doc.reason}.`;
     }
     for (const [key, text] of Object.entries(said)) say(key, text);
+    if (ticked !== undefined) [...document.querySelectorAll(`#f-${COMPANIONS}-list input`)].find(b => b.dataset.companion === ticked)?.focus();
     drawPlugins(doc);
   }
   // sd:15418: each registered plugin, its description and the commit the dashboard loaded; the Install list; and, while
@@ -262,7 +320,7 @@ function sections(S) {
   // One answer for every write: a 409 reads again, another refusal keeps what was typed, a failure past the bound is unknown.
   // A draw can replace the row while the write runs, so its status is found again each time.
   async function save(key, shown, post) {
-    say(key, 'Saving…');
+    mark(key, 'Saving…');
     let set;
     try { set = await post(); }
     catch (err) {
@@ -290,6 +348,38 @@ function sections(S) {
            () => S.post('/api/settings/list', { key, text, before: shown.digest }));
     });
   }
+  // sd:15913, the companions picker: a repository picked or a filter typed draws the boxes again and saves nothing. A tick
+  // saves under the repository picked when it was made, one save at a time, each on a read of its own, so a second tick
+  // builds on the value the first one left. A save the row did not take (save says why) leaves the box as the row holds it.
+  // A queued tick holds its repository, companion and state, and needs no row: a read since may have drawn none.
+  const companions = () => (KEYS.fleet || []).find(k => k.key === COMPANIONS);
+  const drawBoxes = k => put(document.getElementById(`f-${COMPANIONS}-list`), boxes(k));
+  let ticks = Promise.resolve();
+  document.getElementById('main').addEventListener('input', e => {
+    const k = companions();
+    if (k && e.target.dataset?.companions === 'filter') { FILTER = e.target.value; drawBoxes(k); }
+  });
+  document.getElementById('main').addEventListener('change', e => {
+    const k = companions(), box = e.target, path = box.dataset?.companion;
+    if (!k) return;
+    // The select holds the row's id, so the pick is also what the row drew: a read after another row's save keeps it.
+    if (box.dataset?.companions === 'repo') { PICKED = k.drawn = box.value; drawBoxes(k); return; }
+    if (path === undefined) return;
+    const repo = picked(k), on = box.checked;
+    ticks = ticks.then(async () => {
+      // The value a tick changes is the one read now, never the one the page drew: a line another session changed since
+      // would go back to what the page first saw. A read that fails saves nothing and says why, as a refused save does.
+      const fresh = await S.getJSON('/api/settings').then(
+        doc => (doc.fleet || []).find(x => x.key === COMPANIONS) || { why: doc.reason || 'it holds no such row' }, err => ({ why: err.message }));
+      if (fresh.why) say(COMPANIONS, `Not saved: the value was not read again first: ${fresh.why}`);
+      else {
+        const others = companionsOf(fresh.value, repo).filter(o => o !== path);
+        const value = withCompanions(fresh.value, repo, on ? [...others, path] : others);
+        await save(COMPANIONS, fresh.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value }));
+      }
+      box.checked = companionsOf(companions()?.value, repo).includes(path);
+    }).catch(err => say(COMPANIONS, `Outcome unknown: ${err.message}`));
+  });
   // A link to one row, as Health's and Today's to the status services and usage providers lists (pack sd:9260),
   // names its field: the rows draw after the read, so the browser's own jump to the anchor finds nothing.
   read().then(() => {
