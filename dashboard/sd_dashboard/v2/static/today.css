@@ -370,12 +370,11 @@ main:has(> #view-needs[hidden]) > .running { display: none; }
   background: repeating-linear-gradient(135deg, transparent 0 5px, var(--color-hatch) 5px 6px); }
 .run-unknown .said { display: inline-block; padding: 0 var(--space-2xs); background: var(--color-paper); overflow-wrap: anywhere; }
 .run-unknown b { font-weight: 600; color: var(--color-ink); }
-/* The table is the track's accessible form, folded: its summary sits in the band's corner until it opens. */
+/* The table is the track's accessible form, folded: its summary sits in the band's corner, open or folded, so a
+ * press moves nothing but the table under the track (operator 2026-12-26, sd:15969): no [open] rule places it. */
 .run-fold > summary { position: absolute; top: var(--space-2xs); right: var(--space-sm); display: inline-flex; align-items: center; min-height: var(--mark);
   color: var(--color-ink-2); font-size: var(--text-xs); cursor: pointer; }
-.run-fold[open] { margin-top: var(--space-xs); }
-.run-fold[open] > summary { position: static; }
-.run-fold table { width: 100%; font-size: var(--text-xs); }
+.run-fold table { width: 100%; margin-top: var(--space-xs); font-size: var(--text-xs); }
 .run-fold :is(th, td) { overflow-wrap: anywhere; }
 @media (max-width: 40rem) {
   .run-head { padding-right: 0; }

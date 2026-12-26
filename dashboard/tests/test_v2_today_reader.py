@@ -752,6 +752,14 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
             "▲ over budget by 27m", "◌ running, 38m left", "◌ running, no ETA yet: 2 done runs so far; an ETA needs 3",
             "■ failed at prepare", "▲ held at prepare", "◌ running at merge", "◌ pending, place 1"])
 
+    def test_the_tables_control_keeps_its_place_when_pressed(self):
+        """Operator 2026-12-26: "the running now as a table expansion button moves around when I click it". Its summary
+        went from the band's corner to under the track once open. No rule places it, or its details, by [open]."""
+        css = (V2 / "static" / "today.css").read_text(encoding="utf-8")
+        self.assertIn(".run-fold > summary { position: absolute; top: var(--space-2xs); right: var(--space-sm);", css)
+        self.assertNotIn(".run-fold[open]", css)
+        self.assertRegex(css, r"\.run-fold table \{[^}]*margin-top: var\(--space-xs\);", "the table keeps its distance itself")
+
     def test_the_track_says_which_part_was_not_read(self):
         band = self.band("DOC0.builders = { rows: [], error: 'no such table: runner_run' };")
         self.assertIn('<p class="run-unknown"><span class="said"><span class="g-unknown" aria-hidden="true">▨</span> '
