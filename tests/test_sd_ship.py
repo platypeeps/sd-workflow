@@ -5666,6 +5666,31 @@ roles:
         self.assertEqual(ship.clean_up_merged(self.root, "nextbak", head)["kept"].get(str(kept)),
                          "it holds ignored notes.tsbuildinfo.bak")
 
+    def test_a_merge_cleanup_removes_a_worktree_holding_a_gates_own_folders(self):
+        """sd:15821. A gate's ignored `.ci/` and `.check/` kept every merged worktree of the repositories that
+        write them. A file of either name is data, and a change git reports keeps the tree beside them."""
+        head = _git(self.root, "rev-parse", "HEAD")
+        with (self.root / ".git/info/exclude").open("a") as stream:
+            stream.write("target/\n.ci\n.check\n")
+        for name in (".ci", ".check"):
+            branch = f"gate{name[1:]}"
+            with self.subTest(name=name):
+                tree = self.merged_worktree(branch)
+                (tree / name / "bin").mkdir(parents=True)
+                (tree / name / "bin/launchctl").write_text("a stand-in")
+                self.assertEqual(ship.clean_up_merged(self.root, branch, head),
+                                 {"removed": [str(tree), branch, f"origin/{branch}"], "kept": {}})
+                kept = self.merged_worktree(f"{branch}file")
+                (kept / name).write_text("a file, not a gate's folder")
+                self.assertEqual(ship.clean_up_merged(self.root, f"{branch}file", head)["kept"].get(str(kept)),
+                                 f"it holds ignored {name}")
+                changed = self.merged_worktree(f"{branch}changed")
+                (changed / name).mkdir()
+                (changed / name / "pin").write_text("a pin")
+                (changed / "notes.txt").write_text("unsaved")
+                self.assertEqual(ship.clean_up_merged(self.root, f"{branch}changed", head)["kept"].get(str(changed)),
+                                 "it has uncommitted changes")
+
     def test_a_merge_cleanup_finishes_a_removal_git_stopped_at_a_read_only_folder(self):
         """sd:11506. `git worktree remove` deleted the tracked files, stopped at a read-only folder in
         `target/` and dropped its entry, so the merge left a half tree behind."""

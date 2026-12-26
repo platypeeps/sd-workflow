@@ -103,6 +103,8 @@ DISPOSABLE = (*BUILD_DIRS, "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff
 DISPOSABLE_FOLDERS = (".venv-check",)
 #: A full object name, SHA-1 or SHA-256.
 OBJECT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+#: And a gate's own folders, which its next run makes again (sd:15821), as `BUILD_OUTPUT_DIRECTORIES` of sd-ship has.
+DISPOSABLE_FOLDERS += (".ci", ".check")
 
 
 class Walk:

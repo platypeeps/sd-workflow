@@ -130,6 +130,28 @@ class TheReading(Merged):
         (root / ".venv-check").write_text("notes")
         self.assertEqual(self.kept(), {"wt-rootfile": "it holds ignored files that are not build output: .venv-check"})
 
+    def test_a_gates_own_folder_is_build_output_and_a_file_of_its_name_is_data(self):
+        """sd:15821: `.ci/` and `.check/`, which a gate makes again on its next run, kept every merged tree of the
+        repositories that write them, so `sd builds prune` removed none."""
+        common = Path(git("-C", str(self.alpha), "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        (common / "info").mkdir(exist_ok=True)
+        (common / "info" / "exclude").write_text(".ci\n.check\n")
+        gated = []
+        for name in (".ci", ".check"):
+            tree = self.tree(f"gate{name[1:]}")
+            (tree / name / "bin").mkdir(parents=True)
+            (tree / name / "bin" / "launchctl").write_text("x")
+            gated.append(str(tree))
+            self.tree(f"file{name[1:]}").joinpath(name).write_text("notes")
+        changed = self.tree("changed")
+        (changed / ".ci").mkdir()
+        (changed / ".ci" / "pin").write_text("x")
+        (changed / "notes.txt").write_text("mine")
+        self.assertEqual(self.kept(), {"wt-fileci": "it holds ignored files that are not build output: .ci",
+                                       "wt-filecheck": "it holds ignored files that are not build output: .check",
+                                       "wt-changed": "it has uncommitted or untracked files"})
+        self.assertEqual(sorted(self.row()["removable"]), sorted(gated))
+
     def test_a_tree_a_live_session_holds_reads_as_kept_not_removable(self):
         """pack sd:6683: the read keeps a held tree, so Remove merged is not offered for a tree it would refuse."""
         held = self.tree("held")

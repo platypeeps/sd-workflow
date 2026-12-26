@@ -774,8 +774,9 @@ def clean_up_merged(root: pathlib.Path, branch: str, merged: str) -> dict:
 
 
 BUILD_OUTPUT = frozenset({"target", "node_modules", ".venv", "__pycache__"})
-#: Build output only as a directory: a Next.js build's folder (sd:10985). A file of that name is data.
-BUILD_OUTPUT_DIRECTORIES = frozenset({".next"})
+#: Build output only as a directory: a Next.js build's folder (sd:10985), and a gate's own, which its next run makes
+#: again (sd:15821). A file of that name is data. `health_collectors.DISPOSABLE_FOLDERS` holds the gate's two as well.
+BUILD_OUTPUT_DIRECTORIES = frozenset({".next", ".ci", ".check"})
 #: Build output a file's name ends in: TypeScript's incremental build state, as a Next.js build leaves it
 #: (sd:10985). A directory that ends in it is data.
 BUILD_OUTPUT_SUFFIXES = (".tsbuildinfo",)
