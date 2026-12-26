@@ -223,7 +223,8 @@ def _bounded(reads: dict, seconds: float) -> dict:
 
 
 def clones_folder():
-    """Where Add repository clones (sd:15772). The folder is the list of added repositories: there is no other store."""
+    """Where Add repository clones (sd:15772). The folder is the list of added repositories: there is no other store.
+    Its `.removed` child holds each clone Remove moved aside (`_aside`); nothing lists it and nothing empties it."""
     import os
     from pathlib import Path
 
@@ -335,12 +336,29 @@ def _keep_flagged(clone: Path) -> None:
         raise ValueError(f"{clone.name} has files git could not list: {clone}")
 
 
-def _forget(root: str):
-    """Delete an added repository's clone: only one of `clones()`, with no plugin registered from it and no work of its
-    own: no changed or ignored file, no file an index flag hides, no unpushed commit, no stash, no linked worktree, no
-    initialized submodule, no annotated tag its remote does not hold."""
-    import shutil
+def _aside(clone: Path) -> Path:
+    """Move a clone into `.removed` beside the clones and answer where it is (lead ruling, sd:15862): Remove deletes
+    nothing. Review after review found one more thing in a clone that Remove's reads do not see, last a hook under
+    `.git/hooks`; a clone moved whole keeps them all. The same folder's child, so the rename stays on one volume."""
+    import os
+    import time
 
+    dest = clones_folder() / ".removed" / f"{clone.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    try:
+        dest.parent.mkdir(exist_ok=True)
+        if os.path.lexists(dest):  # a rename replaces an empty folder: never over, and never into, one that is there
+            raise FileExistsError(f"{dest} exists")
+        clone.rename(dest)
+    except OSError as error:
+        raise ValueError(f"{clone.name} was not moved, and is where it was: {error}") from None
+    return dest
+
+
+def _forget(root: str):
+    """Take an added repository off the list: move its clone aside (`_aside`), never delete it. Only one of `clones()`,
+    with no plugin registered from it. A clone with work of its own is refused first, as an early warning and no longer
+    the last guard: a changed or ignored file, a file an index flag hides, an unpushed commit, a stash, a linked
+    worktree, an initialized submodule, an annotated tag its remote does not hold."""
     with VERB_LOCK:
         clone = next((p for p in clones() if str(p) == root), None)
         if clone is None:
@@ -373,8 +391,9 @@ def _forget(root: str):
         _keep_flagged(clone)
         _keep_submodules(clone)
         _keep_tags(clone)
-        shutil.rmtree(clone)
-    return {"verb": "forget", "name": root, "said": [f"removed {root}"]}
+        dest = _aside(clone)
+    return {"verb": "forget", "name": root,
+            "said": [f"moved {root} to {dest}: nothing was deleted; delete that folder by hand when you no longer need it"]}
 
 
 def available(connection: sqlite3.Connection, entries: list[dict]) -> list[dict]:

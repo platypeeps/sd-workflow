@@ -185,7 +185,7 @@ function sections(S) {
     const out = document.getElementById('plugins-out');
     if (v === 'remove' && !await S.confirm({ title: `Remove ${label}?`, ok: 'Remove',
       body: 'Its checkout and its settings stay. The dashboard drops its pages at the next restart.' })) return;
-    if (v === 'forget' && !await S.confirm({ title: `Remove the repository ${label}?`, ok: 'Remove', body: 'Deletes the clone on this machine. A repository with an installed plugin, a changed or ignored file, an unpushed commit, an annotated tag its remote does not hold or a stash stays.' })) return;
+    if (v === 'forget' && !await S.confirm({ title: `Remove the repository ${label}?`, ok: 'Remove', body: 'Moves the clone into .removed beside the added repositories on this machine: nothing is deleted. A repository with an installed plugin, a changed or ignored file, an unpushed commit, an annotated tag its remote does not hold or a stash stays.' })) return;
     // sd:15772, the install gate: Install and Update first show what comes in, and run at that commit only. Version picks
     // what comes in: Latest, the default, or one of the newest tags; each version's preview is read before the dialog opens.
     let commit, follow = false;
@@ -212,8 +212,9 @@ function sections(S) {
     }
     out.textContent = `${{ add: 'Installing', update: 'Updating', remove: 'Removing', clone: 'Adding', forget: 'Removing' }[v]} ${label}…`;
     try {
-      await S.post('/api/settings/plugins', commit === undefined ? { verb: v, name } : { verb: v, name, commit, ...(follow ? { follow: true } : {}) });
-      out.textContent = `${DONE[v]} ${label}.`;
+      const done = await S.post('/api/settings/plugins', commit === undefined ? { verb: v, name } : { verb: v, name, commit, ...(follow ? { follow: true } : {}) });
+      // A removed repository is moved aside, never deleted (sd:15862): the answer says where its clone is.
+      out.textContent = v === 'forget' && done?.said?.length ? `${DONE[v]} ${label}: ${done.said.join(' ')}` : `${DONE[v]} ${label}.`;
       if (v === 'clone') document.getElementById('repo-url').value = '';
     } catch (err) { out.textContent = failed(DONE[v].toLowerCase(), err); }
     await read({}, ['plugins']);

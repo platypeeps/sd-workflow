@@ -921,8 +921,9 @@ class TheInstallGateRun(unittest.TestCase):
 
 
 class ThePluginRepositoryVerbs(unittest.TestCase):
-    """sd:15772: Add repository clones a git address into the dashboard's own folder, and Remove deletes that clone. The
-    folder is the list: there is no other store. A clone runs nothing until a plugin in it is installed."""
+    """sd:15772: Add repository clones a git address into the dashboard's own folder, and Remove moves that clone aside,
+    into `.removed` there; it deletes nothing. The folder is the list: there is no other store. A clone runs nothing
+    until a plugin in it is installed."""
 
     def setUp(self):
         self.tmp = pack_home(self)
@@ -934,6 +935,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         git(self.source, "init", "-q", "-b", "main")
         git(self.source, "add", "-A")
         git(self.source, "commit", "-q", "-m", "First")
+        self.assertTrue(settings_screen.clones_folder().is_relative_to(self.tmp), "every Remove here moves under the test's own folder")
         self.real = settings_screen._git
         self.cloned, self.asked = [], []
 
@@ -1006,16 +1008,59 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         self.assertEqual((seen["env"]["GIT_ALLOW_PROTOCOL"], seen["env"]["GIT_TERMINAL_PROMPT"], seen["stdin"]), ("https:ssh", "0", subprocess.DEVNULL))
         self.assertEqual((seen["argv"], seen["timeout"]), (["git", "fetch"], 20.0))
 
-    def test_remove_deletes_a_clean_clone_and_nothing_that_is_not_one(self):
+    SAID = ": nothing was deleted; delete that folder by hand when you no longer need it"
+
+    def aside(self, answer, target):
+        """Remove's answer names where the clone went, under `.removed` beside the clones, and the clone is not listed."""
+        said = answer["said"][0]
+        self.assertTrue(said.startswith(f"moved {target} to {self.folder / '.removed' / target.name}-") and said.endswith(self.SAID), said)
+        self.assertFalse(target.exists())
+        self.assertNotIn(target, settings_screen.clones())
+
+    def test_remove_moves_the_clone_aside_and_deletes_nothing(self):
+        """Lead ruling (sd:15862): each review found one more thing in a clone that Remove's reads do not see, last a
+        hand-written hook under `.git/hooks`, and Remove deleted it with the clone. Remove now moves the clone, whole,
+        into `.removed` beside the clones, and deletes nothing."""
+        target = Path(self.add()["name"])
+        forget = {"verb": "forget", "name": str(target)}
+        hook = target / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+        hook.chmod(0o755)
+        answer = plugin_verb(forget)
+        kept = sorted(self.folder.glob(".removed/example-extras-*/.git/hooks/pre-commit"))
+        self.assertEqual([(p.read_text(encoding="utf-8"), os.access(p, os.X_OK)) for p in kept], [("#!/bin/sh\necho mine\n", True)])
+        self.aside(answer, target)
+        # `.removed` is no added repository: nothing lists it or what it holds.
+        self.assertEqual((settings_screen.clones(), settings_screen.repositories()), ([], []))
+        # The same repository is added again. A Remove that finds its folder under `.removed` taken moves nothing over
+        # it or into it: the clone stays where it is.
+        with mock.patch("time.strftime", return_value="20261226T120000Z"):
+            self.assertEqual(self.add()["name"], str(target))
+            first = self.folder / ".removed" / "example-extras-20261226T120000Z"
+            self.assertEqual(plugin_verb(forget)["said"], [f"moved {target} to {first}{self.SAID}"])
+            self.add()
+            (target / ".git" / "hooks" / "mark").write_text("second\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as said:
+                plugin_verb(forget)
+            self.assertEqual(str(said.exception), f"example-extras was not moved, and is where it was: {first} exists")
+            self.assertEqual(((target / ".git" / "hooks" / "mark").is_file(), (first / ".git" / "hooks" / "mark").exists()), (True, False))
+        with mock.patch("time.strftime", return_value="20261226T120001Z"):
+            self.aside(plugin_verb(forget), target)
+        self.assertEqual(len(list((self.folder / ".removed").iterdir())), 3)
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(kept[0].is_file())
+
+    def test_remove_takes_a_clean_clone_and_nothing_that_is_not_one(self):
         target = Path(self.add()["name"])
         for other in (str(self.source), str(self.folder), "/", str(target / "zeta")):
             with self.subTest(other=other), self.assertRaises(ValueError) as said:
                 plugin_verb({"verb": "forget", "name": other})
             self.assertEqual(str(said.exception), f"{other} is not an added repository")
         self.assertTrue(self.source.is_dir())
-        self.assertEqual(plugin_verb({"verb": "forget", "name": str(target)}),
-                         {"verb": "forget", "name": str(target), "said": [f"removed {target}"]})
-        self.assertFalse(target.exists())
+        answer = plugin_verb({"verb": "forget", "name": str(target)})
+        self.assertEqual((answer["verb"], answer["name"], len(answer["said"])), ("forget", str(target), 1))
+        self.aside(answer, target)
 
     def test_remove_keeps_a_clone_with_an_installed_plugin_a_changed_file_or_an_unpushed_commit(self):
         target = Path(self.add()["name"])
@@ -1059,7 +1104,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         # The dashboard writes these itself when it loads a plugin's pages: they are no one's work.
         (target / "zeta" / "__pycache__").mkdir()
         (target / "zeta" / "__pycache__" / "pages.cpython-314.pyc").write_bytes(b"x")
-        self.assertEqual(plugin_verb(forget)["said"], [f"removed {target}"])
+        self.aside(plugin_verb(forget), target)
         self.assertFalse(target.exists())
 
     def test_remove_keeps_a_clone_whose_only_extra_commit_is_under_a_local_tag(self):
@@ -1083,7 +1128,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         git(target, "tag", "seen", "origin/main")
         # No annotated tag (second review): no remote is asked, so one that is not there changes nothing.
         git(target, "remote", "set-url", "origin", str(self.tmp / "gone"))
-        self.assertEqual(plugin_verb(forget)["said"], [f"removed {target}"])
+        self.aside(plugin_verb(forget), target)
 
     def test_remove_keeps_a_clone_whose_commit_only_a_reflog_reaches(self):
         """Lead review (sd:15862): a commit made on a pinned clone's detached HEAD is under no ref once another version
@@ -1102,7 +1147,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         self.assertEqual(git(target, "log", "--format=%s", "-1", mine), "Mine")
         # Once no reflog names it, the commit is no one's to keep.
         git(target, "reflog", "expire", "--expire=now", "--all")
-        self.assertEqual(plugin_verb(forget)["said"], [f"removed {target}"])
+        self.aside(plugin_verb(forget), target)
 
     def test_remove_keeps_a_clone_whose_commit_only_a_ref_of_its_own_reaches(self):
         """Lead review (sd:15862): the same read knew `refs/heads` and `refs/tags` only. A commit under another ref, a
@@ -1139,7 +1184,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         # A submodule `.gitmodules` names and nobody initialized holds nothing of its own: the clone goes.
         other = Path(self.add("https://example.test/example/other.git")["name"])
         self.assertTrue((other / ".gitmodules").is_file())
-        self.assertEqual(plugin_verb({"verb": "forget", "name": str(other)})["said"], [f"removed {other}"])
+        self.aside(plugin_verb({"verb": "forget", "name": str(other)}), other)
 
     def test_remove_keeps_a_clone_whose_ignored_file_under_pycache_is_not_compiled(self):
         """Lead review (sd:15862): every ignored path under a `__pycache__` folder was taken for the dashboard's own,
@@ -1157,7 +1202,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         self.assertEqual((target / "__pycache__" / "draft.txt").read_text(encoding="utf-8"), "mine\n")
         # With the compiled file alone, the folder holds nothing of anyone's.
         (target / "__pycache__" / "draft.txt").unlink()
-        self.assertEqual(plugin_verb(forget)["said"], [f"removed {target}"])
+        self.aside(plugin_verb(forget), target)
 
     def test_remove_keeps_a_clone_with_a_file_an_index_flag_hides(self):
         """Lead review (sd:15862): `git status` trusts the index, so an edit to a file marked skip-worktree or
@@ -1178,7 +1223,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
                 # With no flag git shows the edit; with the edit gone too, the clone holds nothing of anyone's.
                 git(target, "update-index", f"--no-{flag}", "zeta/sd-plugin.json")
                 git(target, "checkout", "--", "zeta/sd-plugin.json")
-                self.assertEqual(plugin_verb(forget)["said"], [f"removed {target}"])
+                self.aside(plugin_verb(forget), target)
 
     def test_remove_keeps_a_clone_whose_untracked_file_its_git_config_hides(self):
         """Lead review (sd:15862): with `status.showUntrackedFiles=no` the status read named no untracked file, and
@@ -1207,7 +1252,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
                                               f"(git worktree remove), or delete the clone by hand: {target}")
         self.assertEqual(git(other, "log", "--format=%s", "-1"), "Mine")
         git(target, "worktree", "remove", "--force", str(other))
-        self.assertEqual(plugin_verb(forget)["said"], [f"removed {target}"])
+        self.aside(plugin_verb(forget), target)
 
     def test_remove_keeps_a_clone_with_an_annotated_tag_its_remote_does_not_hold(self):
         """Second review (sd:15862): an annotated tag on a pushed commit passed the unpushed read, and Remove deleted
@@ -1235,7 +1280,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         git(target, "remote", "set-url", "origin", str(self.source))
         git(target, "push", "-q", "origin", "v1")
         with mock.patch.object(settings_screen, "_git", self.fake_git):
-            self.assertEqual(plugin_verb(forget)["said"], [f"removed {target}"])
+            self.aside(plugin_verb(forget), target)
         self.assertEqual([args[:4] for args in self.asked], [("ls-remote", "--tags", "--refs", "origin")] * 3)
 
     def late(self, args):
@@ -2325,6 +2370,10 @@ class ThePluginRepositories(PluginsPage):
         self.assertEqual(out["out"], "Removed example-extras.")
         no = self.run_page(forget, self.answer("[200, {}]", self.DOC), confirm="false")
         self.assertEqual((no["confirms"], no["posts"]), (["Remove the repository example-extras?"], []))
+        # The clone is moved aside, not deleted (sd:15862): the page says where the answer put it.
+        said = "moved /data/plugin-repos/example-extras to /data/plugin-repos/.removed/example-extras-20261226T120000Z: nothing was deleted"
+        moved = self.run_page(forget, self.answer(f"[200, {{ verb: 'forget', said: ['{said}'] }}]", self.DOC))
+        self.assertEqual(moved["out"], f"Removed example-extras: {said}")
 
 
 class TheViews(PluginsPage):
