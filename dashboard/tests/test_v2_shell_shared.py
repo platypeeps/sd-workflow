@@ -764,6 +764,104 @@ class OneLayoutOnEveryPage(unittest.TestCase):
                       "${plural(doc.issues.filter(r => !r.hidden).length, 'open ticket')}</a> in this area, listed on Tickets.</p>`", places)
 
 
+class AFilterBarsActionsSitAtItsRight(unittest.TestCase):
+    """Operator 2026-12-26 (sd:15969): "actions in filer bars (like declining older than 30 days or toggeling auto pickup)
+    should align to the right". An action is a .btn straight in the bar or in its .fbar, and shell.css places it."""
+
+    BAR = re.compile(r'class="[^"]*\b(?:filters|toolbar-2)\b')
+    #: What marks a bar's button as a filter, a pick, a segment, a view switch or help, by its class or its data key.
+    FILTER = re.compile(r'class="(?:chip|tok|pick|help|linkbtn|intent)\b|\bdata-(?:f|v|r|range|qview|qhost|aside|fclear|facet|intent)\b')
+    TAG = re.compile(r"<(/?)(div|section|label|span|details|button|a)\b([^>]*)")
+
+    def test_the_shared_rule_sends_the_first_action_right_and_the_others_after_it(self):
+        self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn { order: 1; }", SHELL_CSS)
+        self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn:not(.btn ~ .btn) { margin-left: auto; }", SHELL_CSS)
+
+    @classmethod
+    def actions(cls, markup, inside=0):
+        """Each button or link in a bar's markup that is no filter: its attributes, and whether the shared rule reaches it.
+        `inside` is how many of the markup's own first elements are the bar."""
+        found, stack = [], []
+        for close, tag, attrs in cls.TAG.findall(markup):
+            if close:
+                if stack:
+                    stack.pop()
+                continue
+            wrapped = [held for held in stack[inside:] if 'class="fbar"' not in held]
+            if tag in ("button", "a") and not cls.FILTER.search(attrs) and not any(re.search(r'class="[vf]seg"', held) for held in stack):
+                found.append((attrs.strip(), not wrapped and bool(re.search(r'class="btn\b', attrs))))
+            stack.append(attrs)
+        return found
+
+    @staticmethod
+    def statement(lines, at):
+        """The statement that starts on a line: it and the deeper lines after it."""
+        depth = len(lines[at]) - len(lines[at].lstrip())
+        end = at + 1
+        while end < len(lines) and lines[end].strip() and len(lines[end]) - len(lines[end].lstrip()) > depth:
+            end += 1
+        return "\n".join(lines[at:end])
+
+    def drawn(self, script, ids):
+        """What a script puts into the elements with these ids, with the markup of each name it puts there."""
+        keys = [f"'{i}'" for i in ids] + ["`${id}-%s`" % i.split("-", 1)[1] for i in ids if "-" in i]
+        lines = script.splitlines()
+        named = {m[1]: self.statement(lines, at) for at, line in enumerate(lines)
+                 if (m := re.match(r"\s*(?:const|let|function) (\w+)\b", line))}
+        hosts = {name for name, text in named.items() if re.search(r"getElementById|\$\(", first := text.splitlines()[0]) and any(key in first for key in keys)}
+        out = []
+        for at, line in enumerate(lines):
+            if "put(" in line and (any(key in line for key in keys) or hosts & set(re.findall(r"\w+", line))):
+                # Each name's markup goes where the bar puts it, so an element around it counts.
+                out.append(re.sub(r"\$\{\s*(\w+)\}|\b(\w+)\(", lambda m: named[n] if (n := m[1] or m[2]) in named and n not in hosts
+                                  and "<button" in named[n] else m[0], self.statement(lines, at)))
+        return out
+
+    def test_the_check_tells_an_action_the_rule_reaches_from_one_it_does_not(self):
+        for markup, want in (
+                ('<button class="chip" data-r="7d">7d</button><button class="btn sm">Run</button>', [True]),
+                ('<div class="fbar"><button class="btn sm">Run</button><div class="fsum"><button class="linkbtn" data-fclear></button></div></div>', [True]),
+                ('<div class="vseg"><button type="button" data-x="1">Open</button></div>', []),
+                ('<div class="wrap"><button class="btn sm">Run</button></div>', [False]),
+                ('<button type="button" data-cmd="queue.decline">Decline</button>', [False])):
+            with self.subTest(markup):
+                self.assertEqual([reached for _, reached in self.actions(markup)], want)
+
+    def test_every_filter_bars_action_is_one_the_shared_rule_reaches(self):
+        """Every bar in the pack's pages, with what the page's scripts draw into it, and every bar a script draws whole."""
+        self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn", SHELL_CSS)
+        held, bars = {}, 0
+        for path in sorted(V2.glob("*.html")):
+            page = path.read_text(encoding="utf-8")
+            scripts = [PAGE_JS[name] for name in re.findall(r'src="/ui/([\w-]+\.js)"', page) if name in PAGE_JS and name != "shell.js"]
+            lines = page.splitlines()
+            for at, line in enumerate(lines):
+                if not self.BAR.search(line):
+                    continue
+                bars += 1
+                markup = self.statement(lines, at)
+                ids = re.findall(r'\bid="([\w-]+)"', markup)
+                drawn = [text for script in scripts for text in self.drawn(script, ids)]
+                with self.subTest(page=path.name, bar=ids):
+                    self.assertTrue(drawn, "nothing found that draws this bar: teach the test how")
+                found = self.actions(markup, inside=1) + [hit for text in drawn for hit in self.actions(text)]
+                held.setdefault(path.name, []).extend(found)
+        for name, script in PAGE_JS.items():
+            lines = script.splitlines()
+            for at, line in enumerate(lines):
+                if self.BAR.search(line) and not line.lstrip().startswith("//"):
+                    bars += 1
+                    held.setdefault(name, []).extend(self.actions(self.BAR.split(self.statement(lines, at), maxsplit=1)[1]))
+        self.assertGreater(bars, 12)
+        for name, found in held.items():
+            for attrs, reached in found:
+                with self.subTest(page=name, action=attrs):
+                    self.assertTrue(reached, "a bar's action is a .btn straight in the bar, or in its .fbar")
+        # The check sees the action the pack's pages hold today, so an empty find is no pass.
+        self.assertEqual({name for name, found in held.items() if found}, {"today.html"})
+        self.assertTrue(all("Auto-pickup" in attrs or "data-pickup" in attrs for attrs, _ in held["today.html"]))
+
+
 class EveryFoldControlIsALink(unittest.TestCase):
     """sd:5878: every expand, collapse, Show all and Show more control has the table bar's link look (shell.js tfolds), the
     one shared class `linkbtn`; Reports' Show all jobs and Notes' Show all were buttons (btn quiet sm)."""

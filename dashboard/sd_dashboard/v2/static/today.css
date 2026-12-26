@@ -184,8 +184,6 @@
 .queue { --q-tile: 2.25rem; }
 /* pack sd:9654: on touch, shell.css widens each td button to --row-touch; labels and boxes widen together. */
 @media (pointer: coarse) { .queue { --q-tile: var(--row-touch); } }
-/* sd:15969 (operator 2026-12-26): Auto-pickup, the filter row's one button, sits at its right end. */
-#queue-filters > .btn { margin-left: auto; }
 .queue .keys { display: block; margin-top: var(--space-3xs); white-space: nowrap; }
 .queue .keys > abbr { display: inline-block; width: var(--q-tile); margin-right: var(--space-3xs); text-align: center; text-decoration: none; cursor: help; }
 /* sd:15299, sd:15386: with a Show filter off no row draws its box, so its label goes too. */

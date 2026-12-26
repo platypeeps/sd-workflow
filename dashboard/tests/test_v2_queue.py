@@ -2637,7 +2637,7 @@ class TheView(QueueView):
 
     def test_auto_pickup_closes_the_filter_row_at_its_right_end(self):
         """Operator 2026-12-26: "move the auto pickup button to the right". The filter row reads Show, then Lane host, then
-        the view switch, then the Auto-pickup button, which today.css sends to the row's right end."""
+        the view switch, then the Auto-pickup button, a .btn straight in the row, which shell.css sends to its right end."""
         answers = {**self.host_answers(), "/api/queue/builds?show=all": [200, {**self.BUILDS, "pickup": {
             "on": True, "value": "on", "error": ""}}]}
         bar = self.run_view("R.filters = ELS['queue-filters'].html;", answers=answers)["R"]["filters"]
@@ -2645,8 +2645,9 @@ class TheView(QueueView):
         self.assertLess(bar.index('data-f="qhost"'), bar.index('aria-label="Queue view"'))
         self.assertRegex(bar, r'>Stages</button></div><button class="btn quiet sm" type="button" data-pickup="off" aria-pressed="true"[^>]*>'
                               r'Auto-pickup: on</button>$')
-        css = (v2.HERE / "static" / "today.css").read_text(encoding="utf-8")
-        self.assertIn("#queue-filters > .btn { margin-left: auto; }", css)
+        css = {name: (v2.HERE / "static" / name).read_text(encoding="utf-8") for name in ("shell.css", "today.css")}
+        self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn:not(.btn ~ .btn) { margin-left: auto; }", css["shell.css"])
+        self.assertNotIn("#queue-filters", css["today.css"], "the row keeps no rule of its own")
 
     def test_a_host_in_the_url_is_restored_and_an_unknown_one_shows_all(self):
         out = self.run_view("R.repos = repos(); R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
