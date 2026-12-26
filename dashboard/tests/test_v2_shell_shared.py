@@ -349,8 +349,9 @@ class TheDefaultCapture(unittest.TestCase):
         hooks = sorted(name for name, js in PAGE_JS.items() if re.search(r"window\.SHELL_CAPTURE\s*=", js))
         self.assertEqual(hooks, ["item.js", "review.js", "tasks.js"])
         self.assertIn("await window.shell.fileCapture(o); await load();", PAGE_JS["item.js"])
-        self.assertTrue("return window.shell.fileCapture({ kind, title, item, priority, repo });" in PAGE_JS["review.js"],
-                        "Review's capture drops the priority and repo the operator picked")
+        # The whole request goes on: a hook that names the fields it knows drops the priority, the repo or a feedback (sd:15969).
+        self.assertIn("return window.shell.fileCapture(o);", PAGE_JS["review.js"])
+        self.assertIn("const said = await window.shell.fileCapture(o);\n    await reread();", PAGE_JS["tasks.js"])
 
 
 class TheChat(unittest.TestCase):

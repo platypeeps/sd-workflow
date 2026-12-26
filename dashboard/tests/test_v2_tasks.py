@@ -2240,6 +2240,18 @@ R.types = [C.get('{ask}').type, C.get('{port}').type]; R.board = ELS['view-board
         self.assertEqual(out["R"]["types"], ["item", "not listed"])
         self.assertNotIn("Port the page", out["R"]["board"])
 
+    def test_feedback_filed_from_tasks_shows_its_row_on_the_board(self):
+        """sd:15969 lead review: feedback only toasted, so the board stayed as it was before the new item."""
+        capture = re.search(r"^  // capture:start\n(.*?)^  // capture:end$", SHELL_JS, re.S | re.M)
+        row = {**self.row("plan"), "id": 901, "title": "Feedback on Tasks: it jumped"}
+        out = self.run_page("const post = window.shell.post;\n" + (capture.group(1) if capture else "") + """window.shell.fileCapture = fileCapture;
+R.said = await window.SHELL_CAPTURE({ kind: 'feedback', feedback: { text: 'It jumped', page: 'Tasks' } }); await flush();
+R.posts = OUT.posts; R.board = ELS['view-board'].html;""",
+                            f"path => {{ DOC.rows.push({json.dumps(row)}); return [201, {{ item: {{ id: 901 }}, message: 'Filed sd:901' }}]; }}")
+        self.assertEqual(out["R"]["posts"], [["/api/feedback", {"text": "It jumped", "page": "Tasks"}, 64]])
+        self.assertEqual(out["R"]["said"], "Filed sd:901")
+        self.assertIn("Feedback on Tasks: it jumped", out["R"]["board"])
+
     def test_a_failed_reread_after_a_write_keeps_the_rows_and_says_the_write_landed(self):
         ask = self.ids["ask"]
         answer = f"(path, body) => [200, {{ item: {{ id: {ask}, status: body.status, priority: 3, due: null, recurrence: null }}, notes: [], revision: 'b'.repeat(64) }}]"

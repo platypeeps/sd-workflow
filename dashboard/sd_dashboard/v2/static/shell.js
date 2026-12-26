@@ -1317,9 +1317,10 @@
     const [p, named] = typedP(title), where = repo ? `cd ${/^~?[\w./-]+$/.test(repo) ? repo : shq(repo)} && ` : '', area = repo ? '' : pageArea();
     return `${where}sd task add${repo ? '' : ' --no-repo'}${area ? ` --area ${area}` : ''}${kind === 'followup' ? ' --kind followup' : ''}${p || priority ? ` --priority ${p || priority}` : ''} ${shq(named)}`;
   };
-  async function fileCapture({ kind, title, item, priority = null, repo = '' }) {
+  async function fileCapture({ kind, title, item, priority = null, repo = '', feedback }) {
     const unknown = why => new Error(`Not known if it filed: ${why}. Look in Tasks before you capture it again.`);
     try {
+      if (kind === 'feedback') return (await post('/api/feedback', feedback)).message;
       if (kind === 'note') {
         if (!item) throw Object.assign(new Error('select a row that has an item first'), { status: 0 });
         const { revision } = await getJSON(`/api/items/${item}/capture-context`).catch(e => { throw Object.assign(e, { status: 0 }); });
@@ -1402,22 +1403,38 @@
     const rules = [...sheet.cssRules].map(r => r.cssText).join('\n'), media = sheet.media && sheet.media.mediaText;
     return sheet.disabled ? '' : media ? `@media ${media} {\n${rules}\n}` : rules;
   } catch { return ''; } };
-  // The page as one document with no script: the copy's templates may hold one, and its CSRF token is the session's, so
-  // both go. A field's typed value is not in its markup, so it is written there; a password or a file name never is.
-  function pageSnapshot() {
-    const root = document.documentElement, copy = root.cloneNode(true), FIELDS = 'input, textarea, option';
-    const held = [...copy.querySelectorAll(FIELDS)];
-    [...root.querySelectorAll(FIELDS)].forEach((e, i) => {
-      const c = held[i], type = String(e.type || '').toLowerCase();
-      if (c.matches('option')) c.toggleAttribute('selected', e.selected);
-      else if (c.matches('textarea')) c.textContent = e.value;
-      else if (type === 'checkbox' || type === 'radio') c.toggleAttribute('checked', e.checked);
-      else if (type === 'password') c.removeAttribute('value');
-      else if (type !== 'file') c.setAttribute('value', e.value);
+  // The copy's one rule: it holds what the operator could see at the press, and nothing else. An element the page does not draw
+  // leaves with its content: a closed dialog, [hidden], display: none by computed style, a closed details' body, a dropdown's
+  // other options. One that is drawn but not visible leaves too, or stays as an empty box around a child that is. A field's
+  // typed value is copied where the field shows; a password's never is. What is scrolled out of view was drawn, so it stays.
+  // trimmed() cuts `c`, the copy of the page's `e`, to that rule, and says whether `c` itself stays.
+  function trimmed(e, c) {
+    if (e.matches('#i-sprite, defs')) return true; // the icons and patterns the drawn marks refer to
+    const style = getComputedStyle(e), shut = e.matches('dialog, details') && !e.open, blind = style.visibility !== 'visible';
+    if (style.display === 'none' || (shut && e.matches('dialog')) || e.matches('script, style, link, template, [hidden]')) return false;
+    const summary = shut && [...e.children].find(k => k.matches('summary'));
+    [...e.childNodes].map((n, i) => [n, c.childNodes[i]]).forEach(([n, k]) => {
+      const stays = n.nodeType === 1 ? (!shut || n === summary) && trimmed(n, k) : n.nodeType === 3 && !shut && !blind;
+      if (!stays) k.remove();
     });
-    copy.querySelectorAll('script, template, style, link, meta[name="sd-csrf"], dialog[data-feedback]').forEach(e => e.remove());
+    if (blind) { [...c.attributes].forEach(a => { if (a.name !== 'class') c.removeAttribute(a.name); }); return c.children.length > 0; }
+    const type = String(e.type || '').toLowerCase();
+    if (e.matches('select') && !e.multiple && e.size < 2) c.replaceChildren(...[...e.selectedOptions].map(o => o.cloneNode(true)));
+    else if (e.matches('option')) c.toggleAttribute('selected', e.selected);
+    else if (e.matches('textarea')) c.textContent = e.value;
+    else if (type === 'checkbox' || type === 'radio') c.toggleAttribute('checked', e.checked);
+    else if (type === 'password') c.removeAttribute('value');
+    else if (e.matches('input') && type !== 'file') c.setAttribute('value', e.value);
+    return true;
+  }
+  // The head is made here, so the session's CSRF token in the page's own is never in the copy.
+  function pageSnapshot() {
+    const copy = document.documentElement.cloneNode(false), head = document.createElement('head'), title = document.createElement('title');
+    const shown = body.cloneNode(true);
+    trimmed(body, shown); title.textContent = document.title; head.append(title); copy.append(head, shown);
     const css = [...document.styleSheets].map(cssOf).join('\n');
-    const text = `<!DOCTYPE HTML>\n${copy.outerHTML.replace('</head>', () => `<style>${css}</style></head>`)}`;
+    const text = `<!DOCTYPE HTML>\n${new XMLSerializer().serializeToString(copy).replace('<title>',
+      () => `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><title>`)}`;
     // An emoji a page cut in half is no UTF-8. One character over the cap is enough for the server to say it is too large.
     return (text.toWellFormed ? text.toWellFormed() : text).slice(0, FB_CAP + 1);
   }
@@ -1427,7 +1444,7 @@
       window: `${innerWidth} × ${innerHeight}`, scroll: `${Math.round(scrollX)}, ${Math.round(scrollY)}`, agent: navigator.userAgent, snapshot };
   };
   const fb = document.createElement('dialog');
-  fb.className = 'palette confirm'; fb.setAttribute('aria-labelledby', 'fb-h'); fb.setAttribute('data-feedback', '');
+  fb.className = 'palette confirm'; fb.setAttribute('aria-labelledby', 'fb-h');
   put(fb, html`<h2 id="fb-h"></h2>`);
   body.append(fb); trap(fb);
   // Feedback that did not file opens again with its text, its pick and the page as it was, and says why.
@@ -1438,7 +1455,7 @@
       <label class="label" for="fb-in">What happened, and what you expected</label>
       <textarea id="fb-in" class="cap-in" rows="5" maxlength="20000" required aria-required="true"></textarea>
       <label class="cap-pick"><input type="checkbox" id="fb-snap"${snap ? html` checked` : ''} aria-describedby="fb-says"> Include a snapshot of this page</label>
-      <p class="why" id="fb-says">Files a private item. The snapshot shows what is on this page, and stays on the dashboard's machine.</p>
+      <p class="why" id="fb-says">Files a private item. The snapshot holds what you can see on this page, and stays on the dashboard's machine.</p>
       ${FEEDBACK ? html`<p class="why"><a class="ext" id="fb-public" href="${FEEDBACK}" target="_blank" rel="noopener noreferrer">Open a public issue instead</a></p>` : ''}
       <div class="actions"><button class="btn quiet" value="no" formnovalidate data-cancel>Cancel</button><button class="btn" value="yes">File feedback</button></div></form>`);
     const inp = fb.querySelector('#fb-in'), box = fb.querySelector('#fb-snap'), yes = fb.querySelector('[value="yes"]');
@@ -1448,8 +1465,9 @@
     fb.onclose = () => {
       if (fb.returnValue !== 'yes' || !inp.value.trim()) return;
       const said = inp.value, { snapshot, ...where } = now;
-      post('/api/feedback', { text: said, ...where, ...(box.checked ? { snapshot } : {}) }).then(out => toast(out.message),
-        e => openFeedback(said, box.checked, now, e.status === undefined ? `Not known if it filed: ${e.message}. Look in Tasks before you file it again.` : `Not filed: ${e.message}`));
+      // Through a capture's hook, so a page that reads again after a capture does so after feedback.
+      (window.SHELL_CAPTURE || fileCapture)({ kind: 'feedback', feedback: { text: said, ...where, ...(box.checked ? { snapshot } : {}) } })
+        .then(toast, e => openFeedback(said, box.checked, now, e.message));
     };
     modal(fb, inp);
   }

@@ -644,13 +644,14 @@ addEventListener('DOMContentLoaded', () => {
 
   // build: capture (n) files through the routes v1 uses: POST /api/items for a task or followup, POST /api/items/<id>/notes for
   // a note on the selected task, with that task's revision.
-  window.SHELL_CAPTURE = async ({ kind, title, item, priority, repo }) => {
+  window.SHELL_CAPTURE = async o => {
+    const { kind, title, item } = o;
     if (kind === 'note') {
       const t = byKey(String(item)); if (!t) throw new Error('Not filed: pick a task for the note.');
       await write(t.key, x => `/api/items/${x.id}/notes`, { body: title, kind: 'comment' }); redrawDet(t.id);
       return `Note added to ${label(t)}`;
     }
-    const said = await window.shell.fileCapture({ kind, title, item, priority, repo });
+    const said = await window.shell.fileCapture(o);
     await reread();
     return said;
   };

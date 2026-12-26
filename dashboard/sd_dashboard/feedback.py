@@ -92,8 +92,10 @@ def file(connection, text: str, facts: dict, values: dict) -> tuple[int, dict]:
     with workflow.transaction(connection):
         state = workflow.capture_task(connection, title=title, body=text, repo=repo, who="dashboard")
         item = state["item"]["id"]
-        workflow.add_item_note(connection, item, body="\n".join(f"{label}: {facts[key] or 'not given'}" for label, key in FACTS),
-                               who="dashboard")
+        said = [f"{label}: {facts[key] or 'not given'}" for label, key in FACTS]
+        if repo is None:
+            said.append("This item has no repository, because the one that holds the page's code is not registered.")
+        workflow.add_item_note(connection, item, body="\n".join(said), who="dashboard")
     message = f"Filed sd:{item}"
     if "snapshot" in values:
         try:
