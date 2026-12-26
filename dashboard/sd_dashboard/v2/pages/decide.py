@@ -18,9 +18,21 @@ EXPORT = r"/api/review/([1-9][0-9]{0,18})/export"
 
 
 def _decisions(read):
-    from ... import decisions, review_screen
+    from sd_db import reads
 
-    found = decisions.document(read.connection)
+    from ... import decisions, review_screen
+    from ...places import placer
+
+    # sd:15863: the newest sessions' rulings; `rulings=all` reads every session of the week, and no other query is taken.
+    if read.parameters not in ({}, {"rulings": ["all"]}):
+        return 400, {"error": "Decisions takes no query but rulings=all, every session's rulings."}
+    sessions = None if read.parameters else decisions.RULINGS_SESSIONS
+    found, area = decisions.document(read.connection, sessions=sessions), placer(read.connection)
+    rows = (*found["decisions"], *found["drafts"], *(ruling for group in found["rulings"] for ruling in group["rulings"]))
+    # sd:15863: a row is where Tasks puts its item: the item's own area first, then its repo's (`placer`'s `item=`).
+    items = reads.items_by_ids(read.connection, sorted({row["item"] for row in rows}))
+    for row in rows:
+        row["area"] = area(item=items[row["item"]]) if row["item"] in items else area(repo=row["repo"])
     # The rail badge (sd:3446): the decisions waiting and the questions open to score, the counts on the page's two tabs.
     waiting, scoring = len(found["decisions"]), review_screen.document(read.connection)["attention"]["n"]
     what = " and ".join(word for count, word in ((waiting, "decisions waiting"), (scoring, "questions open")) if count)
@@ -120,7 +132,7 @@ PAGE = Page(
     routes=("/decide",),
     html="decide.html",
     item="sd:5781",
-    api=(Api("/api/decisions", _decisions), Api("/api/decisions/answer", write=_answer),
+    api=(Api("/api/decisions", _decisions, query=True), Api("/api/decisions/answer", write=_answer),
          Api("/api/decisions/reverse", write=_reverse),
          Api("/api/review", _read), Api(pattern=EXPORT, example="/api/review/7/export", read=_export),
          Api("/api/review/rule", write=_rule), Api("/api/review/withdraw", write=_withdraw),

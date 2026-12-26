@@ -42,18 +42,11 @@ class TheRoute(BrowserSession):
         self.assertEqual([row["id"] for row in found["areas"][1]["rows"]], ["prot:/checkouts/widget"])
         self.assertEqual(found["attention"]["state"], "caution")
         self.assertNotEqual(self.request("/api/github/protection")[0], 200)
-        status, _, page = self.request("/github", headers={"Cookie": self.cookie})
-        self.assertEqual(status, 200)
-        self.assertIn('id="view-protection"', page)
-        scripts = re.findall(r'<script src="/ui/([^"?]+)', page)
-        self.assertLess(scripts.index("github.js"), scripts.index("protection.js"))
-        self.assertLess(scripts.index("protection.js"), scripts.index("shell.js"))
+        # sd:15784: the GitHub page is the plugin's (its document, script order and rail badge with it); the pack serves
+        # the view's script and no page at /github.
+        self.assertEqual(self.request("/github", headers={"Cookie": self.cookie})[0], 404)
         self.assertEqual(self.request("/ui/protection.js")[0], 200)
-        # Review round 1: the snoozed and ignored rows are listed under the view, each with its restore.
-        self.assertIn('id="protection-snoozed"', page)
-        self.assertLess(scripts.index("snooze.js"), scripts.index("commands.js"))
-        github = next(entry for entry in v2.registry.PAGES if entry.section == "GitHub")
-        self.assertEqual(github.count, "/api/github/protection")
+        self.assertNotIn("GitHub", [entry.section for entry in v2.CORE])
 
     def test_open_dependabot_alerts_light_the_github_badge(self):
         """Lead review: Health's Dependencies area lit its badge for a critical Dependabot alert; once the alerts

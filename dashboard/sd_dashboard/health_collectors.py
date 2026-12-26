@@ -95,12 +95,14 @@ COMMAND_SECONDS = 20.0
 DU_RETRY_SECONDS = 600.0
 #: Each such folder's path, and the `time.monotonic()` reading when its du last ran past the budget.
 _DU_OVERRAN: dict[str, float] = {}
-#: The build output folders the 2026-09-25 rule names.
+#: The build output folders the 2026-09-25 rule names. Each is build output at a tree's top, or below it beside the
+#: manifest that rebuilds it (`_disposable`); at any other place the name is the operator's own (sd:15861).
 BUILD_DIRS = ("target", "node_modules", ".venv")
-#: Ignored folders and files a merged worktree may hold and still be removed: build output and tool caches.
-DISPOSABLE = (*BUILD_DIRS, "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store")
-#: Disposable only as a folder: a repository's check virtualenv (sd:14555). A file of that name is data.
-DISPOSABLE_FOLDERS = (".venv-check",)
+#: Ignored folders a merged worktree may hold at any depth and still be removed: tool caches, and a repository's check
+#: virtualenv (sd:14555). Only as a folder: a file of such a name is data.
+DISPOSABLE_FOLDERS = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv-check")
+#: The one file a merged worktree may hold at any depth and still be removed: Finder's own.
+DISPOSABLE_FILES = (".DS_Store",)
 #: A full object name, SHA-1 or SHA-256.
 OBJECT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -320,12 +322,24 @@ def _recent_cwds(walk: Walk) -> list[str] | None:
     return cwds
 
 
-def _disposable(name: str) -> bool:
-    """Whether the ignored path `name`, as `git status` prints it (a folder ends in `/`), is build output or a cache."""
+def _disposable(name: str, work: str | os.PathLike | None = None) -> bool:
+    """Whether the ignored path `name`, as `git status` prints it (a folder ends in `/`), is build output or a cache.
+
+    A folder's name answers, never the file's own but `DISPOSABLE_FILES` (sd:15861): `git worktree remove` deletes
+    what this calls disposable, and a file named `target` is nobody's build. A cache folder counts at any depth. A
+    `BUILD_DIRS` folder counts at the top of the tree, and below it only beside the manifest that rebuilds it
+    (`build_run_judge.BUILD_OUTPUT`, read in the tree `work`): `notes/target/plan.md` and `exports/.venv/keys.json`
+    are the operator's files.
+    """
+    from sd_db.build_run_judge import BUILD_OUTPUT
+
     parts = name.rstrip("/").split("/")
     folders = parts if name.endswith("/") else parts[:-1]
-    return (any(part in DISPOSABLE or part.endswith(".egg-info") for part in parts)
-            or any(part in DISPOSABLE_FOLDERS for part in folders))
+    if len(folders) < len(parts) and parts[-1] in DISPOSABLE_FILES:
+        return True
+    return any(part in DISPOSABLE_FOLDERS or part.endswith(".egg-info") or (part in BUILD_DIRS and (
+        at == 0 or (work is not None and part in BUILD_OUTPUT and Path(work, *folders[:at], BUILD_OUTPUT[part]).is_file())))
+        for at, part in enumerate(folders))
 
 
 def busy(path: str, cwds: list[str] | None) -> str:
@@ -369,7 +383,7 @@ def merged_tree_kept(walk: Walk, tree: dict, cwds: list[str] | None) -> str:
         # The first entry that is not ignored answers, before a rename's second path could be read as an entry.
         if not entry.startswith("!! "):
             return "it has uncommitted or untracked files"
-        if not _disposable(entry[3:]) and not _in_checkout(tree["path"], tree.get("main"), entry[3:]):
+        if not _disposable(entry[3:], tree["path"]) and not _in_checkout(tree["path"], tree.get("main"), entry[3:]):
             return f"it holds ignored files that are not build output: {entry[3:]}"
     return ""
 
@@ -519,10 +533,6 @@ def _volumes(walk: Walk) -> list[dict]:
     return kept
 
 
-def _worktrees(walk: Walk, path: Path) -> list[dict]:
-    return _read_worktrees(walk, path) or []
-
-
 def _read_worktrees(walk: Walk, path: Path) -> list[dict] | None:
     """The repository's linked worktrees (the first entry is the checkout itself) with their HEAD and branch.
 
@@ -547,14 +557,27 @@ def _read_worktrees(walk: Walk, path: Path) -> list[dict] | None:
 
 
 def build_output(walk: Walk, keys: list[str]) -> dict:
-    """Registered worktrees merged into origin/HEAD that keep build output, each with its `git status --porcelain`."""
-    checked, merged, unread = 0, [], []
-    for key in keys:
+    """Registered worktrees merged into origin/HEAD that keep build output, each with its `git status --porcelain`.
+
+    Each repository is read on the walk's threads (`_each`), as Branches reads them: in series the 329 git calls of 212
+    repositories took 2 to 4.8 s of Disk's 8, which left du under the half of a read it needs to be paused (sd:15865).
+    """
+    def one(key):
         path = paths.disk(key)
+        checked, merged, unread = 0, [], []
+        if not path.is_dir():
+            # A repository registered for another machine has no folder here, as in `branch_scan`: nothing to check,
+            # and not unread (closing review, sd:15862: 96 of the hub's 212 rows read as unread).
+            return checked, merged, unread
         state, _ = _default(walk, path)
         if state != "ok":
-            continue
-        for tree in _worktrees(walk, path):
+            # A repository git did not answer for is not one with nothing to check (outside review, sd:15862): it joins
+            # `unread`, as a tree does. One with no origin/HEAD has no merged worktree to name, and stays silent.
+            return checked, merged, [str(path)] if state == "unread" else unread
+        trees = _read_worktrees(walk, path)
+        if trees is None:  # git gave no list (closing review, sd:15862): not a repository with no linked worktree
+            return checked, merged, [str(path)]
+        for tree in trees:
             if not os.path.isdir(tree["path"]):
                 continue
             checked += 1
@@ -570,6 +593,15 @@ def build_output(walk: Walk, keys: list[str]) -> dict:
                     unread.append(tree["path"])
                 else:
                     merged.append({**tree, "repo": key, "dirs": found, "status": status.stdout})
+        return checked, merged, unread
+
+    checked = 0
+    merged: list = []
+    unread: list = []
+    for found in _each(keys, one):
+        if isinstance(found, reads.OverBudget):
+            raise found  # as the serial walk raised it: the Disk reading's overrun, not a shorter list
+        checked, merged, unread = checked + found[0], merged + found[1], unread + found[2]
     return {"checked": checked, "merged": merged, "unread": unread, "revision": build_revision(merged)}
 
 

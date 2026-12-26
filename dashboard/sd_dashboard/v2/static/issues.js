@@ -2,7 +2,7 @@
 // Jira and GitHub issues assigned to or filed by the operator, and those the operator watches (sd:11381).
 // Issue intake (sd:4840), Issues' Issue Intake view (GitHub's Intake until pack sd:7682), is at the end.
 // pack sd:7682: only issues.html loads this script, after github.js, so the Issues page's views are declared here.
-window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'intake', label: 'Issue Intake' }];
+window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'intake', label: 'Ticket Intake' }];
 // The rows are /api/github/issues' `issues` (issues.document over sd_db.repos.mine_issues); github.js hands them over
 // with an issues:read event after each read, `error` set when the read failed. A failure is a row naming it, never an empty list.
 // Markup is html`…` from markup.js: every value is escaped, and only an https address the server kept becomes a link.
@@ -33,6 +33,8 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   const { html, put, plural } = window.markup;
   const $ = id => document.getElementById(id);
   let ISSUES = [], STORE = '', CATS = [];
+  // sd:15772: both lists hold the rows of the area the rail's Area pick shows; its counts are of every area's open rows.
+  const inArea = r => window.shell?.view?.inArea?.(r) ?? true;
   // The open group, a repo's or a category's: undefined until the first draw picks one, null once every group is closed.
   let OPEN;
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -82,6 +84,9 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   const pickedType = () => new URLSearchParams(location.search).get('isst');
   // A row's type: the shadow read's reason, or for a with_github row (its own why in reason) the assigned flag, else filed.
   const kindOf = r => TYPES.some(([t]) => t === r.reason) ? r.reason : r.assigned ? 'assigned' : 'filed';
+  // sd:15772: the list mixes trackers (GitHub, Jira, a plugin's own), so Tracker picks one; ?isstr= keeps it.
+  const pickedTracker = () => new URLSearchParams(location.search).get('isstr') || '';
+  const ofTracker = r => !pickedTracker() || r.tracker === pickedTracker();
   const ofType = r => !pickedType() || kindOf(r) === pickedType() || (pickedType() === 'filed' && !!r.filed);  // filed and assigned: both
   const issueRow = r => html`<tr${selected(r)}>
         <td class="ref">${r.url ? html`<a href="${r.url}">${r.tracker} ${r.ref}</a>` : html`${r.tracker} ${r.ref}`}</td>
@@ -101,10 +106,10 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   }
   function draw({ issues = [], error = '', github = '', filed = '', store, categories = [] } = READ) {
     READ = { issues, error, github, filed, store, categories };
-    ISSUES = error ? [] : issues; STORE = storeOff(store); CATS = STORE ? [] : categories;
+    ISSUES = error ? [] : issues.filter(inArea); STORE = storeOff(store); CATS = STORE ? [] : categories;
     objects();
     // Every count below is of the rows in view: the unhidden ones, or the hidden ones under Hidden.
-    const pool = ISSUES.filter(r => inView(r) && ofType(r)), open = pool.filter(isOpen), rows = closedToo() ? pool : open, L = window.shell?.list;
+    const pool = ISSUES.filter(r => inView(r) && ofType(r) && ofTracker(r)), open = pool.filter(isOpen), rows = closedToo() ? pool : open, L = window.shell?.list;
     const hiddenN = ISSUES.filter(r => r.hidden && (closedToo() || isOpen(r))).length, openN = ISSUES.filter(r => !r.hidden && (closedToo() || isOpen(r))).length;
     put($('issues'), error ? html`<tr class="empty"><td colspan="6">Issues could not be read: ${error}. Read again tries again.</td></tr>`
       : html`${rows.length || (CATS.length && !showHidden()) ? body(rows)
@@ -118,11 +123,21 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
       // pack sd:7084: Open | Hidden already says open; one chip adds the issues closed in 7 days, a second press drops them.
       [{ v: closedToo() ? 'open' : 'closed', pressed: closedToo(), label: html`with closed <span class="n">${String(pool.length - open.length)}</span>` }])}${
       L.fseg('isst', 'Type', TYPES.map(([t, label]) => ({ v: pickedType() === t ? 'all' : t, pressed: pickedType() === t,
-        label: html`${label} <span class="n">${String(ISSUES.filter(r => inView(r) && kindOf(r) === t && (closedToo() || isOpen(r))).length)}</span>` })))}`));
+        label: html`${label} <span class="n">${String(ISSUES.filter(r => inView(r) && kindOf(r) === t && (closedToo() || isOpen(r))).length)}</span>` })))}${
+      L.pick('tracker', 'Tracker', [...new Set(ISSUES.map(r => r.tracker).filter(Boolean))].sort().map(t => [t, t, ISSUES.filter(r => inView(r) && r.tracker === t && (closedToo() || isOpen(r))).length]), pickedTracker())}`));
     // The Your issues tab (sd:5080): the open rows not hidden, whichever list shows.
     window.shell?.view?.count('issues', error ? null : ISSUES.filter(r => isOpen(r) && !r.hidden).length);
+    window.shell?.view?.areaCounts?.(error ? [] : issues.filter(r => isOpen(r) && !r.hidden), 'issues');
   }
   document.addEventListener('issues:read', e => draw(e.detail));
+  $('issues-filters')?.addEventListener?.('change', e => {
+    if (e.target?.dataset?.pick !== 'tracker') return;
+    const p = new URLSearchParams(location.search);
+    if (e.target.value) p.set('isstr', e.target.value); else p.delete('isstr');
+    window.shell.url(p.toString()); draw();
+    $('issues-filters').querySelector('select[data-pick="tracker"]')?.focus();
+  });
+  document.addEventListener('shell:area', () => { INTAKE = EVERY.filter(inArea); draw(); drawIntake(); });
   // State: open, or with closed; the param is written around the page's others (shell.url keeps ?row=).
   function pickState(v) {
     const p = new URLSearchParams(location.search);
@@ -176,7 +191,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
   // row's own call, and names each row not changed with its reason. The head box picks the rows shown, under Open or
   // Hidden alone, less any the table's column filter or the Shapeshift text hides; a pick no longer listed (filed, hidden,
   // unhidden, or another view shows) is dropped, so a bulk run does not reach a row that left the list.
-  let INTAKE = [], FAILED = '';
+  let INTAKE = [], EVERY = [], FAILED = '';
   const FILED = new Map(), REFUSED = new Map(), BUSY = new Set();
   let PICKED = new Set(); // a mirror of the shell's picked rows (shell:picked)
   function control(r) {
@@ -223,6 +238,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     const L = window.shell?.list;
     if (L) put($('intake-filters'), FAILED ? html`` : L.fbar(hiddenSeg(waiting, hiddenN)));
     window.shell?.view?.count('intake', FAILED ? null : waiting); // the Intake tab
+    window.shell?.view?.areaCounts?.(FAILED ? [] : EVERY.filter(r => !FILED.has(r.key) && !r.hidden), 'intake');
     objects();
   }
   // Files one intake row: resolves to the new item's id, or rejects with why it did not file. An answer that names no
@@ -256,7 +272,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     // before the filing landed (`read`, github.js's count, at or below the count then); a read begun after it is the
     // server's answer, so the row shows again and File as item is on for it.
     FILED.forEach((f, k) => { if (!intake.some(r => r.key === k) || !(read <= f.at)) FILED.delete(k); });
-    INTAKE = intake; FAILED = error; STORE = storeOff(store); REFUSED.clear(); drawIntake();
+    EVERY = intake; INTAKE = intake.filter(inArea); FAILED = error; STORE = storeOff(store); REFUSED.clear(); drawIntake();
   });
   // The shell owns the picked set and its bar; the rows and the head box show it.
   document.addEventListener('shell:picked', e => { PICKED = new Set(e.detail || []); if (!QUIET) paintIntake(); });
@@ -380,7 +396,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your issues', key: 'y' }, { id: 'in
     // /api/items per row, as `sd task add --ref` files it in the issue's repo. Filing has no Undo: the item is the record.
     FILE_CMD = { id: 'github issue.file', on: 'github issue', label: 'File as item', key: 'f', risk: 'safe', bulk: true,
       does: 'Adds a task linked to this issue in its repo; the row leaves.',
-      when: o => !o.intake ? 'only an Issue Intake row files an item here' : o.item ? `filed as sd:${o.item}`
+      when: o => !o.intake ? 'only a Ticket Intake row files an item here' : o.item ? `filed as sd:${o.item}`
         : BUSY.has(o.key) ? 'it is being filed now' : true,
       cli: o => `cd ${window.shell.shq(o.repo_path || '')} && sd task add --ref ${window.shell.shq(o.key)} ${window.shell.shq(o.title || '')}`,
       run: o => file(o.key).then(id => `Filed sd:${id} · ${o.label}`) };

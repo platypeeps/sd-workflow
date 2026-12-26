@@ -19,6 +19,18 @@
   const health = t => html`${t.tracker}: ${t.state === 'never' ? 'never synced' : t.state}${t.last_success_at
     ? html` · last successful sync <time class="rel" datetime="${t.last_success_at}"></time>` : ''}${t.reason ? ` · ${t.reason}` : ''}`;
 
+  // sd:15772: the rows of the area the rail's Area pick shows.
+  let LAST = null;
+  // The list mixes trackers and kinds (a GitHub pull request, a GitHub issue, a Jira issue), so Kind picks one.
+  let PICKED = '';
+  const kindOf = r => `${TRACKER[r.tracker] || r.tracker} ${KIND[r.kind] || r.kind}`;
+  const inArea = r => window.shell?.view?.inArea?.(r) ?? true;
+  const narrowed = () => (LAST.error ? LAST : { ...LAST, rows: LAST.rows.filter(r => inArea(r) && (!PICKED || kindOf(r) === PICKED)) });
+  const kinds = document.createElement('div');
+  kinds.className = 'fgroup';
+  $('tracked-filters')?.prepend(kinds);
+  kinds.addEventListener('change', e => { if (e.target.dataset.pick !== 'tkind') return; PICKED = e.target.value; draw(narrowed()); kinds.querySelector('select')?.focus(); });
+  document.addEventListener('shell:area', () => { if (LAST) draw(narrowed()); });
   function draw(d) {
     window.shell.view?.count?.('tracked', d.error ? null : d.rows.length);
     if (d.error) {
@@ -28,6 +40,8 @@
       return;
     }
     put($('tracked-tally'), html`${d.rows.length ? `${plural(d.rows.length, 'open row')}` : ''}`);
+    const mine = LAST && !LAST.error ? LAST.rows.filter(inArea) : d.rows;
+    put(kinds, window.shell.list.pick('tkind', 'Kind', [...new Set(mine.map(kindOf))].sort().map(k => [k, k, mine.filter(r => kindOf(r) === k).length]), PICKED));
     put($('tracked'), d.rows.length ? html`${d.rows.map(row)}`
       : html`<tr class="empty"><td colspan="${String(COLS)}">No open row in the local snapshot.</td></tr>`);
     put($('tracked-health'), html`${d.trackers.map((t, i) => html`${i ? '; ' : ''}${health(t)}`)}`);
@@ -37,7 +51,8 @@
     let doc;
     try { doc = await window.shell.getJSON('/api/github/tracked'); } catch (e) { doc = { error: e.message }; }
     if (n !== reads) return; // of overlapping reads only the newest draws
-    draw(doc);
+    LAST = doc; draw(narrowed());
+    window.shell?.view?.areaCounts?.(doc.error ? [] : doc.rows, 'tracked');
   }
   document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'tracked' && !started) load(); });
   // github.js reads again after Sync from GitHub ends and on Read again; a view never shown stays unread.

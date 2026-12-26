@@ -1334,18 +1334,18 @@ def _held_claim(connection: Any, item: int, session: str) -> str | None:
 
 
 #: The note kinds an unattended run may write, comma-separated; unset, any (sd:13023). A runner whose model reads text
-#: anyone can send sets it: the model's Bash rule matches `sd task note` alone, and `--answers` can close a wait.
+#: anyone can send sets it: its Bash rule matches `sd task note` alone, and `--answers` can close a wait (`answer`).
 NOTE_KINDS_ENV = "SD_NOTE_KINDS"
 
 
 def _refuse_note_kind(args: argparse.Namespace) -> None:
     """Refuse a note outside `NOTE_KINDS_ENV`. It reads the parsed line, so every spelling of a flag is one; an answer
-    is a decision whatever `--kind` says, and an empty or unknown limit allows nothing."""
+    is the word `answer` whatever `--kind` says (sd:15857), and an empty or unknown limit allows nothing."""
     limit = os.environ.get(NOTE_KINDS_ENV)
-    kind = args.kind if args.answers is None else "decision"
+    kind = args.kind if args.answers is None else "answer"
     if limit is not None and kind not in [name.strip() for name in limit.split(",")]:
-        raise WorkRefusal(f"this run may write {limit or 'no'} notes only ({NOTE_KINDS_ENV}), not a {kind}: the "
-                          "operator rules and asks")
+        raise WorkRefusal(f"this run may write {limit or 'no'} notes only ({NOTE_KINDS_ENV}), not "
+                          f"{'an answer' if kind == 'answer' else f'a {kind}'}: the operator rules and asks")
 
 
 def _note(workflow: Any, connection: Any, args: argparse.Namespace, who: str, revision: str | None) -> dict:
@@ -1906,8 +1906,8 @@ def register(groups: Any, store: Any) -> None:
              "followup takes a checkout as a task does (an sd_db older than sd:809 files it "
              "with none), and an idea carries no repository")
     add.add_argument("--area", metavar="AREA",
-                     help="whose item it is, as edit --area sets it: home, hoa, personal or a "
-                          "dashboard.realms id such as work; an idea takes one (sd:11217)")
+                     help="whose item it is, as edit --area sets it: home, hoa, personal or "
+                          "another area's id such as work; an idea takes one (sd:11217)")
     kind.choices = LibraryKinds()  # after add_argument: see `LibraryKinds`
     _recurrence_flags(add)
     add.add_argument("--owed-by", choices=["others"],
@@ -1944,11 +1944,11 @@ def register(groups: Any, store: Any) -> None:
     branch_group.add_argument("--clear-branch", action="store_true",
                               help="clear a stale branch name; an in_progress item takes --branch instead")
     area = edit.add_mutually_exclusive_group()
-    # pack sd:8062: the areas are home, hoa, personal and the dashboard.realms
-    # ids, so `edit_item` checks the value when the edit runs, not argparse.
+    # pack sd:8062, sd:15785: the areas are home, hoa, personal and each plugin's
+    # or dashboard.realms line's id, so `edit_item` checks the value, not argparse.
     area.add_argument("--area", metavar="AREA",
                       help="show the item only in that dashboard Tasks tab, whatever its checkout: "
-                           "home, hoa, personal or a dashboard.realms id")
+                           "home, hoa, personal or another area's id")
     area.add_argument("--clear-area", action="store_true",
                       help="drop the item's own area, so its checkout places it again")
     # pack sd:9570: the items this one waits on, kept in `fields.blocked_by`; a build waits until each is done.

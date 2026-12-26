@@ -65,12 +65,15 @@ __all__ = ["answer", "document", "parse", "recommended", "request", "reverse", "
 ANSWER_MAX = 4000
 #: The days of rulings the page groups by session (pack sd:6015).
 RULINGS_DAYS = 7
+#: How many sessions' rulings the first read holds, the newest (sd:15863): a week held 1,352 rulings in 99 sessions,
+#: 1.1 MB on every visit. `rulings_more` counts the rest, which the page's Show older reads.
+RULINGS_SESSIONS = 5
 #: A ruling that answered a question, as `answer` and `sd task note --answers` write it; and its reversal.
 RULING = re.compile(r"\ARuling on note #([0-9]+): (.*)\Z", re.S)
 REVERSAL = re.compile(r"\AReversed ruling #([0-9]+)\b")
 
 
-def document(connection, *, now: str | None = None) -> dict:
+def document(connection, *, now: str | None = None, sessions: int | None = RULINGS_SESSIONS) -> dict:
     from sd_db.needs_sweep import cap_waits  # noqa: PLC0415 - as `_cap` reads it
 
     open_items = {row["id"]: row for row in reads.backlog_items(connection, include_done_days=0, now=now)
@@ -100,6 +103,7 @@ def document(connection, *, now: str | None = None) -> dict:
                       "options": options, "recommended": recommended(row["body"], options),
                       "free": len(options) < 2 or _cap(row["body"]), "form": _form(row["body"])})
     ruled = rulings(connection, now=now)
+    ruled, older = (ruled, []) if sessions is None else (ruled[:sessions], ruled[sessions:])
     drafted = draft.drafted(connection)
     # One batched revision read for every item asking, drafted or ruled on, not an `item_state` per item (sd:3531).
     rows = [*found, *drafted, *(ruling for group in ruled for ruling in group["rulings"])]
@@ -107,7 +111,8 @@ def document(connection, *, now: str | None = None) -> dict:
     for row in rows:
         row["revision"] = revisions[row["item"]]
     found.sort(key=lambda d: (d["priority"] is None, d["priority"] or 0, d["asked"], d["note"]))
-    return {"decisions": found, "drafts": drafted, "review": batched, "rulings": ruled}
+    return {"decisions": found, "drafts": drafted, "review": batched, "rulings": ruled,
+            "rulings_more": {"sessions": len(older), "rulings": sum(len(group["rulings"]) for group in older)}}
 
 
 def _cap(body: str) -> bool:

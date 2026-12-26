@@ -32,6 +32,10 @@ the operator: a name on the setting row `dashboard.operator_mentions`,
 one Slack handle, user id or display name per line, matched as a whole
 word in any case. The read lists each group's newest 300 such messages,
 read or not, matched before the limit, so plain unread messages hide no
-mention. The view is read-only: Mark read shows with the filter off.
+mention. The match reads a group's newest 10,000 messages by the time sent
+(sd:15861), so an older mention is not listed: no
+message is ever deleted, and a read of every one grew with the table. A
+group with more says "in its newest 10000 messages" beside its count.
+The view is read-only: Mark read shows with the filter off.
 With no names listed, the page links to Settings instead of the chip.
 Followups are not on this page, so the filter covers messages only.

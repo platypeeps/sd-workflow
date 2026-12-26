@@ -5,8 +5,8 @@ every area in one document. Its cleanups post /api/health/cleanup (sd:3393), whi
 `health_cleanup` checks against the row's revision before it prunes, deletes or removes anything. Its service rows'
 Restart and Start post `/api/services/<label>/<action>`, the route `sd services` shares (sd:3707). The page writes no
 vault note (sd:5134), and its vault mirror rows are gone (sd:11255). The Machine view draws `/api/health/toolbox`
-too, the launchd jobs, other agents and drift (`sd_tile.py toolbox`, Management > Machine until sd:11202), less its
-Containers table: the Containers area has those, richer. The Jobs view's document carries `schedules` too, the launchd
+too, the other agents and drift (`sd_tile.py toolbox`, Management > Machine until sd:11202), less its
+Containers table (the Containers area has those, richer) and its Cron jobs table (sd:15783: Schedules lists those jobs). The Jobs view's document carries `schedules` too, the launchd
 calendar jobs Management > Schedules listed until sd:11304, or the reason they were not read. Protection and Security are the GitHub page's
 (`health_screen.GITHUB`)."""
 
@@ -74,6 +74,7 @@ def schedules(connection, backend, now: str) -> dict:
     if dirs is not None:
         for job in jobs:
             job["routine"] = routine_of(connection, dirs, job.get("name") or "")
+            job["about"] = about_of(dirs, job.get("name") or "")
     days, root = reports_screen.local_days(now), getattr(backend, "cron_root", None)
     try:
         cadence, why = reports_screen.cadence(jobs, None if root is None else Path(root) / "logs", days), ""
@@ -92,6 +93,21 @@ ROUTINE_READ = re.compile(r"sd store get sys\.routine ([^\s'\"`;|&<>()\\]+)")
 OLD_BODY = re.compile(r"Old body, before the edit by (.+?):\n\n", re.DOTALL)
 #: A job file is a few lines; a larger one is read this far.
 JOB_FILE_BYTES = 64 * 1024
+
+
+def about_of(dirs, name: str) -> str:
+    """What the job's file says it does: its comment lines as one, cut at 220 characters, the hover Machine's Cron jobs
+    table gave each job until sd:15783. "" for a file not found or not read; the routine panel says that."""
+    from pathlib import Path
+
+    for folder in dirs:
+        try:
+            with (Path(folder) / f"{name}.job").open("rb") as handle:
+                text = handle.read(JOB_FILE_BYTES).decode("utf-8", "replace")
+        except OSError:
+            continue
+        return " ".join(line.lstrip("# ").strip() for line in text.splitlines() if line.startswith("#"))[:220]
+    return ""
 
 
 def routine_of(connection, dirs, name: str) -> dict | None:
@@ -151,7 +167,8 @@ def routine_of(connection, dirs, name: str) -> dict | None:
 
 
 def _toolbox(read):
-    """The tile Management > Machine drew (pack sd:7527), less its Containers heading and table (sd:11202)."""
+    """The tile Management > Machine drew (pack sd:7527), less its Containers heading and table (sd:11202) and its Cron
+    jobs ones (sd:15783): the Containers area and Jobs > Schedules hold the same rows."""
     from ... import reports_screen
 
     found = reports_screen.view("toolbox")
@@ -160,7 +177,7 @@ def _toolbox(read):
     sections, skip = [], False
     for section in found["sections"]:
         if "heading" in section:
-            skip = section["heading"] == "Containers"
+            skip = section["heading"] in ("Containers", "Cron jobs")
         if not skip:
             sections.append(section)
     figures = [{"figures": [pair for pair in section["figures"] if pair[0] != "containers"]} if "figures" in section

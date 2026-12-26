@@ -244,7 +244,9 @@ RULES: tuple[Rule, ...] = (
     #: The local block reaches the prompt. `R10-D7` is the design's partial
     #: fallback for a provider with no untracked-file import: in the lanes the
     #: pack itself invokes, the `CLAUDE.local.md` block is carried into the
-    #: prompt by hand. What holds it is `local_conventions` in `bin/sd-review`,
+    #: prompt by hand: its `threat-model` line alone, the one key with a
+    #: prompt rule, since the block also names recipients (sd:15852).
+    #: What holds it is `local_conventions` in `bin/sd-review`,
     #: called once, on the dispatch path of `review` after the preflight has
     #: returned -- so the review prompt carries the block and the preflight,
     #: which sends a fixed synthetic probe, does not. The lanes
@@ -255,9 +257,9 @@ RULES: tuple[Rule, ...] = (
     Rule(
         id="R10-D7",
         subject="the review prompt `bin/sd-review` dispatches opens with "
-                "this checkout's `CLAUDE.local.md` block, rendered by "
-                "`local_conventions` from its one caller in `review`, after "
-                "the preflight has returned without it",
+                "the `threat-model` line of this checkout's `CLAUDE.local.md` "
+                "block, rendered by `local_conventions` from its one caller in "
+                "`review`, after the preflight has returned without it",
         checker="bin/sd-review::local_conventions",
         proof="replace the empty-block guard `if not block:` in "
               "`local_conventions` of `bin/sd-review` with a condition that "
@@ -552,13 +554,11 @@ RULES: tuple[Rule, ...] = (
     #: - `R11-D20`: `kind` as a category and one alert per id;
     #:   `dashboard/now.py` deleted; cited by sd:719's own pages.
     #: - `R11-D21`: Queues as a plugin tab and a declared action in the
-    #:   manifest. The tab is deleted. `validate_actions` in `sd_main_manifest.py`
-    #:   survives and refuses a malformed `dashboard.actions` block, but
-    #:   it validates the shape of a key no dashboard reads any more
-    #:   (sd:719 recorded the actions as staying in the manifest and
-    #:   leaving every dashboard), and no test names it, so a live row on
-    #:   it would carry a checker leg d cannot prove; cited by that
-    #:   function's docstring.
+    #:   manifest. The tab is deleted, and so is the declared action:
+    #:   no dashboard ran one (sd:719 recorded the actions as staying in
+    #:   the manifest and leaving every dashboard), so `validate_pages` in
+    #:   `sd_main_manifest.py` refuses `dashboard.actions` by name; cited
+    #:   by the 2026-09-12 item's pages.
     #: - `R11-D24`: the dashboard cap at 4,300 split into a total and a
     #:   code-only ceiling; the three dashboard constants deleted at sd:719
     #:   step 7. Its clause "a cap is never raised in the pull request that

@@ -103,6 +103,56 @@ class ContributionCase(unittest.TestCase):
         return c._save(self.db, state)
 
 
+class AnUnchangedRead(ContributionCase):
+    """A read that found nothing new moves the key's newest checkpoint row and adds none (sd:15852): the observer
+    appended one per read, 27,512 of 28,261 superseded rows on 2026-12-25 differed only in the read's time."""
+
+    def rows(self, key):
+        """Each stored read of `key`, oldest first: its row and its observation; a row no read wrote is left out."""
+        found = [(row[0], json.loads(row[1]).get("observation")) for row in self.db.execute(
+            "SELECT id, body FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id", ("contribution:" + key,))]
+        return [(ident, observation) for ident, observation in found if observation and "observed_at" in observation]
+
+    def test_a_pull_read_again_unchanged_adds_no_row_and_keeps_the_read_s_time(self):
+        first = self.observe()
+        with self.db:  # the first read's row, aged: the second read must move its time
+            self.db.execute("UPDATE state SET timestamp = ? WHERE kind = 'checkpoint'", (T0,))
+        again = c.observe_pull(self.db, URL, self.observation(observed_at=T1), expected_revision=first["revision"])
+        rows = self.rows("github:" + URL)
+        self.assertEqual([observation["observed_at"] for _ident, observation in rows], [T1])
+        self.assertEqual(again["observation"]["observed_at"], T1)
+        # The row moved, so its revision did: a holder of the reading before it is refused, as after an append.
+        self.assertNotEqual(again["revision"], first["revision"])
+        with self.assertRaises(StaleItem):
+            c.observe_pull(self.db, URL, self.observation(observed_at=T2), expected_revision=first["revision"])
+        stamp = self.db.execute("SELECT timestamp FROM state WHERE id = ?", (rows[0][0],)).fetchone()[0]
+        self.assertGreater(stamp, T0, "the row's own time moves with the read: retention ages a key by it")
+
+    def test_a_pull_that_changed_keeps_the_reading_before_it(self):
+        """`build_claim._ended_after` dates an end by the last read that saw the pull request open."""
+        first = self.observe()
+        still = c.observe_pull(self.db, URL, self.observation(observed_at=T1), expected_revision=first["revision"])
+        c.observe_pull(self.db, URL, self.observation(observed_at=T2, state="closed"), expected_revision=still["revision"])
+        self.assertEqual([(observation["state"], observation["observed_at"])
+                          for _ident, observation in self.rows("github:" + URL)], [("open", T1), ("closed", T2)])
+
+    def test_an_issue_read_again_unchanged_adds_no_row(self):
+        first = c.observe_issue(self.db, ISSUE, self.issue_observation(),
+                                expected_revision=c.snapshot(self.db, "issue:" + ISSUE)["revision"])
+        c.observe_issue(self.db, ISSUE, self.issue_observation(observed_at=T1), expected_revision=first["revision"])
+        self.assertEqual([observation["observed_at"] for _ident, observation in self.rows("issue:" + ISSUE)], [T1])
+
+    def test_dependencies_read_again_unchanged_add_no_row(self):
+        merge = {"kind": "merge", "url": DEPENDENCY}
+        item = c.capture(self.db, title="Blocked", changes={"pull_url": URL, "depends_on": [merge]},
+                         who="operator")["item"]["id"]
+        pending = [{"dependency": merge, "state": "pending", "proof": {}}]
+        first = c.observe_dependencies(self.db, item, pending, observed_at=T0,
+                                       expected_revision=c.snapshot(self.db, f"item:{item}")["revision"])
+        c.observe_dependencies(self.db, item, pending, observed_at=T1, expected_revision=first["revision"])
+        self.assertEqual([observation["observed_at"] for _ident, observation in self.rows(f"item:{item}")], [T1])
+
+
 class MetadataTests(ContributionCase):
     def test_unfiled_capture_preserves_real_evidence_and_never_executes_argv(self):
         values = self.metadata()

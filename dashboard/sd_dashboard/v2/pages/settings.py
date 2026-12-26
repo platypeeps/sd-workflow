@@ -39,6 +39,12 @@ def _restart(payload, principal):
     return settings_screen.request_restart(payload)
 
 
+def _preview(read):
+    from ... import settings_screen
+
+    return settings_screen.preview(read.parameters)
+
+
 def _set_row(payload, principal):
     from ... import settings_screen
 
@@ -57,6 +63,7 @@ PAGE = Page(
     html="settings.html",
     item="sd:3438",
     api=(Api("/api/settings", _read), Api("/api/settings/fleet", write=_set), Api("/api/settings/plugin", write=_set_plugin),
-         Api("/api/settings/plugins", write=_plugins), Api("/api/settings/restart", write=_restart),
+         Api("/api/settings/plugins", write=_plugins), Api("/api/settings/plugins/preview", read=_preview, query=True),
+         Api("/api/settings/restart", write=_restart),
          Api("/api/settings/row", write=_set_row), Api("/api/settings/list", write=_set_list)),
 )

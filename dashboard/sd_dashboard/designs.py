@@ -7,7 +7,13 @@ script so its drawer and palette can be tried on the iPad it was drawn for.
 So this tab serves the checkout's tree under `/designs/`, at the same relative
 paths, and a mockup's relative links land where its author meant.
 
-Three rules keep that from serving more than designs.
+Four rules keep that from serving more than designs, or to more than the operator.
+
+**The address holds a token.** Every file answers under `/designs/<TOKEN>/` and nowhere else (sd:15861). The token is
+new with each start, and only `/api/designs`, which needs a session, hands it out (`served`). A session check cannot do
+this: the sandboxed mockup below loads its own files with no cookie. Without the token the data scripts, which hold real
+notes and mail, answered at a fixed address under the relaxed resource policy, and a page on any site could include one
+as a script and read it.
 
 **Every segment is a name.** Each path segment must start with a letter or a
 digit, so `..`, `.git` and every dotfile are unsayable, and the last one must
@@ -26,7 +32,7 @@ stylesheet: they run inside that sandbox, with the page's policy. Because that o
 images reach it as cross-origin loads, so asset responses carry
 `Cross-Origin-Resource-Policy: cross-origin` instead of the dashboard's
 `same-origin`. They are design assets from one checkout, behind the same host
-check as every other page.
+check as every other page and the address's token.
 
 **The ledger says what each page is and whether its screenshot is current.**
 `ledger()` is what ui-design's `tools/collect-designs.mjs` writes as
@@ -42,10 +48,12 @@ names nothing the tab would answer with a 404.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import posixpath
 import re
+import secrets
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,6 +66,21 @@ ROOT = Path(os.environ["DESIGNS_ROOT"]).expanduser() if os.environ.get("DESIGNS_
 
 #: What the ledger names as its root while `DESIGNS_ROOT` is unset.
 UNSET = "DESIGNS_ROOT is not set"
+
+
+#: The first segment of every address under `/designs/` (sd:15861): unguessable, and new with each start.
+TOKEN = secrets.token_hex(16)
+
+
+def served() -> str:
+    """Where the tab serves the checkout: what `/api/designs` hands a page that holds a session."""
+    return f"/designs/{TOKEN}/"
+
+
+def unlocked(tail: str) -> str | None:
+    """The checkout path an address under `/designs/` names, or None unless the address starts with `TOKEN`."""
+    token, _, path = tail.partition("/")
+    return path if hmac.compare_digest(token.encode("utf-8", "replace"), TOKEN.encode()) else None
 
 
 def _base(root: Path | None) -> Path | None:

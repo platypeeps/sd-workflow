@@ -1,7 +1,9 @@
-"""The v2 Contributions page (sd:2113).
+"""Contributions (sd:2113): the GitHub page's Contributions view since sd:15772, and Reports' GitHub Settled view.
 
-What this slice promises: `/contributions` answers under the shared policy and loads its script before `shell.js`; the
-old screen at `/classic/contributions` was removed in sd:11307. `/api/contributions/page` is the shared projection: open rows in lane order with only the fields the page shows, settled rows counted per repository, open rows
+The page's document left the pack with the GitHub plugin (sd:15784), so no test here reads one: the pack keeps the
+script (`contributions.js`), the Settled view's script (`settled.js`, a view of Reports) and the routes
+(`v2/github_routes.py`, which Tickets hosts). `/contributions` answers nothing here, and the old screen at
+`/classic/contributions` was removed in sd:11307. `/api/contributions/page` is the shared projection: open rows in lane order with only the fields the page shows, settled rows counted per repository, open rows
 capped at `OPEN_LIMIT` with the cut said, each row's scope from sd's repo table, and the GitHub tracker's freshness. The
 page registers the design's Contributions commands; Acknowledge and Make task ask first and post, Make task a linked task, and
 Open on GitHub and Sync from GitHub post nothing; Draft nudge drafts into Details, and Post nudge asks first, then posts
@@ -14,28 +16,33 @@ buttons. The browser half -- the look at 1440 and 375 px, the confirm dialog -- 
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
 import sqlite3
 import subprocess
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import contribution_screen, server, v2
+from sd_dashboard import contribution_screen, forge, v2
+from sd_dashboard.v2 import github_routes
+from sd_dashboard.v2 import pages as registry
 from sd_db import contributions, upsert_repo, writes
 from support import NOW, ScreenCase
 from test_contribution_screen import contribution, seed_registered
 from test_v2_read import READ_SHELL
-from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
 from test_v2_tasks import SHELL, STAND_IN, parsed_text
-from test_v2_today import OSASCRIPT, Refused
+from test_v2_today import OSASCRIPT
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
 PAGE_JS = (V2 / "static" / "contributions.js").read_text(encoding="utf-8")
+SETTLED_JS = (V2 / "static" / "settled.js").read_text(encoding="utf-8")
+GITHUB_JS = (V2 / "static" / "github.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
 
@@ -388,20 +395,27 @@ class TheFiledDocument(ScreenCase):
 
 
 class ThePage(BrowserSession):
-    def test_the_route_answers_under_the_shared_policy(self):
-        status, headers, body = self.request("/contributions")
-        self.assertEqual(status, 200)
-        self.assertEqual(headers["Content-Security-Policy"], server.CSP)
-        self.assertIn("<title>Contributions · system</title>", body)
-        self.assertEqual(Refused(body).found, [])
-        scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "contributions.js", "shell.js"])
-        for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
-            self.assertEqual(self.request(path)[0], 200, path)
-
-    def test_the_rail_opens_the_page_and_the_classic_screen_is_gone(self):
-        self.assertEqual(v2.SECTIONS.get("Contributions"), "/contributions")
+    def test_the_page_left_the_pack_and_its_scripts_and_routes_stayed(self):
+        """sd:15784: the GitHub plugin's page holds the view; the pack serves no page at the old address, with no
+        redirect (operator ruling), and still serves the scripts the plugin's document loads."""
+        cookie = {"Cookie": self.cookie}
+        self.assertEqual(self.request("/contributions", headers=cookie)[0], 404)
+        self.assertIsNone(v2.SECTIONS.get("Contributions"))
         self.assertEqual(self.request("/classic/contributions")[0], 404)
+        for script in ("contributions.js", "settled.js", "github.js", "contributions.css"):
+            self.assertEqual(self.request(f"/ui/{script}")[0], 200, script)
+
+    def test_tickets_hosts_the_contribution_routes(self):
+        """sd:15772: the routes are `github_routes.APIS`, which the Tickets page registers until the forge work moves them."""
+        from sd_dashboard.v2 import github_routes, pages
+
+        tickets = next(page for page in pages.PAGES if page.section == "Tickets")
+        self.assertIs(tickets.api, github_routes.APIS)
+        paths = [api.path for api in github_routes.APIS]
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertEqual([path for path in paths if path.startswith(("/api/contributions/", "/api/shadow/"))],
+                         ["/api/contributions/page", "/api/contributions/task", "/api/contributions/dismiss",
+                          "/api/contributions/view", "/api/shadow/sync", "/api/shadow/state"])
 
     def test_the_data_route_needs_a_session_and_takes_no_query(self):
         before = self.snapshot()
@@ -534,11 +548,11 @@ class Script(ScreenCase):
         with mock.patch.object(contribution_screen.contributions, "projection", return_value=rows()):
             self.doc = contribution_screen.document(self.connection, now=NOW)
 
-    def run_page(self, body, answer=None, search="", extra="", tz="Etc/GMT+6"):
+    def run_page(self, body, answer=None, search="", extra="", tz="Etc/GMT+6", js=PAGE_JS):
         answer = answer or ("(path, body) => path === '/api/contributions/page' ? [200, DOC] : path === '/api/contributions/task'"
                             " ? [200, { item: { id: 42, title: body.title } }] : [200, { ok: true }]")
         script = (STAND_IN + f"location.search = {json.dumps(search)};\nvar DOC = {json.dumps(self.doc)};\n" + MARKUP_JS
-                  + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + extra + READ_SHELL + f"\nANSWER = {answer};\n" + COMMANDS_JS + PAGE_JS
+                  + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + extra + READ_SHELL + f"\nANSWER = {answer};\n" + COMMANDS_JS + js
                   + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.attention = window.PAGE_ATTENTION; OUT.html = Object.fromEntries(Object.entries(ELS).map(([k, e]) => [k, e.html]));"
@@ -711,13 +725,13 @@ R.rows = ELS.rows.html;""", answer=self.VIEWS)
         # sd:5753: Hidden was a view (sd:5486); its #view=hidden link lands on Open with Show hidden on, as ?hidden=1 does.
         # A lamp counts the unhidden rows, so a press shows them.
         self.hidden()
-        moved = ("location.pathname = '/contributions'; location.hash = %s; OUT.moved = null;"
+        moved = ("location.pathname = '/github'; location.hash = %s; OUT.moved = null;"
                  " var history = { state: null, replaceState(s, t, u) { OUT.moved = u; const h = u.indexOf('#');"
                  " location.search = u.slice(u.indexOf('?'), h); location.hash = u.slice(h); } };")
         lamp = "ELS.annunciator.listeners.click[0]({ target: { closest: s => s === 'button.cell' ? { dataset: { cell: 'awaiting_you' } } : null } });"
         ids = r'<tr data-id="([^"]+)"'
-        for search, hash, moved_to in (("", "#view=hidden", "/contributions?hidden=1#view=open"),
-                                       ("?scope=internal", "#view=hidden", "/contributions?scope=internal&hidden=1#view=open"),
+        for search, hash, moved_to in (("", "#view=hidden", "/github?hidden=1#view=open"),
+                                       ("?scope=internal", "#view=hidden", "/github?scope=internal&hidden=1#view=open"),
                                        ("?hidden=1", "", None)):
             out = self.run_page(f"R.rows = ELS.rows.html; R.bar = ELS['hidden-seg'].html; {lamp} R.lamped = ELS.rows.html;",
                                 search=search, extra=moved % json.dumps(hash))
@@ -853,11 +867,9 @@ shellRun(cmd('collector.sync'), C.get('collector')); await flush();""", answer=s
 
     def test_the_toolbar_has_no_refresh_and_sync_from_github_still_syncs(self):
         """sd:5750: the operator ruled out the toolbar's Refresh (sd:5630). sd:11305: Read again only reads."""
-        page = (V2 / "contributions.html").read_text(encoding="utf-8")
-        self.assertNotIn('id="contrib-refresh"', page)
         self.assertNotIn("contrib-refresh", PAGE_JS)
         out = self.run_page("R.title = window.PAGE_AGAIN.title; R.sync = cmd('collector.sync').label;")
-        self.assertEqual(out["R"]["title"], "Read again")
+        self.assertEqual(out["R"]["title"], "Read GitHub again")
         self.assertEqual(out["R"]["sync"], "Sync from GitHub")
 
     def test_a_sync_that_ends_with_a_failed_tracker_or_a_broken_run_says_why(self):
@@ -919,10 +931,13 @@ R.off = [w('contribution.ack', 'issue:""" + ISSUE + """'), w('contribution.nudge
         self.assertEqual(out["R"]["off"], ["no attention event on this row", "not filed on GitHub", "the next step is yours, not theirs",
                                            "not filed on GitHub", True])
 
-    def test_the_page_draws_lanes_lamps_and_settled_counts_and_claims_no_github_reading(self):
+    def test_the_page_draws_lanes_and_lamps_and_claims_no_github_reading(self):
         # The document here comes from rows without settle dates, as a pack before sd:5303 sends them.
-        out = self.run_page("R.note = ELS['tp-note'].textContent; R.tally = ELS['settled-tally'].textContent;")
-        rows, lamps, settled = out["html"]["rows"], out["html"]["annunciator"], out["html"]["bars"]
+        # sd:15772: the settled counts are Reports' GitHub Settled view (TheSettledView).
+        out = self.run_page("")
+        rows, lamps = out["html"]["rows"], out["html"]["annunciator"]
+        for box in ("tp", "tp-note", "settled-tally", "bars"):
+            self.assertNotIn(box, out["html"], "contributions.js still draws the Settled view")
         self.assertEqual(re.findall(r'<tr class="lane" data-lane="(\w+)"', rows), ["newly_unblocked", "awaiting_you", "awaiting_them"])
         self.assertEqual(re.findall(r'<tr data-id="([^"]+)"', rows), [r["key"] for r in self.doc["rows"]])
         self.assertEqual(re.findall(r'data-cell="(\w+)" data-state="(\w+)"', lamps),
@@ -931,9 +946,6 @@ R.off = [w('contribution.ack', 'issue:""" + ISSUE + """'), w('contribution.nudge
         self.assertEqual(cell_grammar(self, lamps), [("button", "caution"), ("button", "caution"), ("button", "ok"), ("div", "unknown")])
         self.assertNotIn("GitHub now", rows)
         self.assertNotIn("GitHub merged", rows)
-        self.assertIn('title="example/project">example/project</span><span class="v">2</span>', settled)
-        self.assertIn("This version records no merge or close dates", out["R"]["note"])
-        self.assertEqual(out["R"]["tally"], "3 rows · 2 merged · 1 closed")
         self.assertEqual(out["attention"], {"state": "caution", "n": 2, "what": "contributions want you"})
         self.assertEqual(out["states"][0]["kind"], "loading")
         self.assertEqual((out["states"][-1]["kind"], out["states"][-1]["title"]), ("partial", "GitHub sync not fresh"))
@@ -965,28 +977,11 @@ R.off = [w('contribution.ack', 'issue:""" + ISSUE + """'), w('contribution.nudge
         self.assertEqual(re.findall(r'<tr data-id="([^"]+)"', out["R"]["rows"]), [ONE])
         self.assertEqual(out["urls"][-1], {"lane": "github"})
 
-    def test_settled_per_day_counts_local_days(self):
-        # 03:00 and 01:00 UTC on 5 September are the evening of the 4th at UTC-6 and the 5th in Tokyo.
-        self.dated()
-        body = "R.tp = ELS.tp.html; R.label = ELS.tp.attrs['aria-label']; R.note = ELS['tp-note'].textContent;"
-        keep = "ELS.tp = El('tp'); ELS.tp.attrs = {}; ELS.tp.setAttribute = (k, v) => { ELS.tp.attrs[k] = v; };"
-        west, tokyo = self.run_page(body, extra=keep, tz="Etc/GMT+6"), self.run_page(body, extra=keep, tz="Asia/Tokyo")
-        self.assertIn("<title>Sep 4: 1 merged, 1 closed</title>", west["R"]["tp"])
-        self.assertIn("<title>Sep 5: 1 merged, 1 closed</title>", tokyo["R"]["tp"])
-        self.assertEqual(west["R"]["tp"].count("<title>"), 28)
-        self.assertEqual(west["R"]["label"], "1 merged and 1 closed from Aug 10 to Sep 6; busiest day Sep 4 with 2")
-        # The row from 1 August is outside the window: it counts as older, with the two the server counted.
-        self.assertIn("3 settled before this window.", west["R"]["note"])
-        self.assertIn("1 settled row has no merge or close date.", west["R"]["note"])
-        self.assertNotIn("No merge or close dates recorded", west["R"]["note"])
-
     def test_a_document_without_settle_dates_says_they_are_not_recorded(self):
-        # Older state: a pack before sd:5303 sends no dates; the lamp and the chart say unknown, never zero.
-        out = self.run_page("R.lamps = ELS.annunciator.html; R.tp = ELS.tp.html; R.note = ELS['tp-note'].textContent;")
+        # Older state: a pack before sd:5303 sends no dates; the lamp says unknown, never zero (the chart: TheSettledView).
+        out = self.run_page("R.lamps = ELS.annunciator.html;")
         self.assertIn(('github', 'unknown'), re.findall(r'data-cell="(\w+)" data-state="(\w+)"', out["R"]["lamps"]))
         self.assertIn("not recorded", out["R"]["lamps"])
-        self.assertEqual(out["R"]["tp"], "")
-        self.assertIn("This version records no merge or close dates", out["R"]["note"])
 
     def test_each_row_links_its_issues_in_a_new_tab_and_a_row_without_shows_none(self):
         # sd:5308: GitHub as owner/repo#N, Jira as its key; a link opens its page and leaves the row unselected.
@@ -1023,9 +1018,8 @@ R.after = ELS.details.html;""")
 
     def test_the_scope_and_lane_filter_the_ledger(self):
         out = self.run_page("""R.all = ELS.rows.html; document.dispatchEvent(new CustomEvent('contributions:scope', { detail: 'external' }));
-R.ext = ELS.rows.html; R.bars = ELS.bars.html;""")
+R.ext = ELS.rows.html;""")
         self.assertEqual(re.findall(r'<tr data-id="([^"]+)"', out["R"]["ext"]), ["github:" + EXTERNAL, "item:4"])
-        self.assertNotIn("example/project", out["R"]["bars"])
         self.assertEqual(out["urls"][-1], {"scope": "external"})
         out = self.run_page("R.rows = ELS.rows.html;", search="?lane=awaiting_them&q=lib")
         self.assertEqual(re.findall(r'<tr data-id="([^"]+)"', out["R"]["rows"]), ["github:" + EXTERNAL])
@@ -1150,19 +1144,15 @@ document.dispatchEvent(new CustomEvent('contributions:scope', { detail: 'externa
         self.assertIn('<td class="repo">local</td>', out["R"]["rows"])
         self.assertIn('<span class="meta">Unfiled issue draft</span>', out["R"]["rows"])
 
-    def test_the_page_text_names_the_route_make_task_posts(self):
+    def test_the_script_posts_the_route_make_task_names(self):
         # Review 4 of PR #72 (0435ca1e4fbb): the help and the page note still said a followup through /api/items.
-        page = (V2 / "contributions.html").read_text(encoding="utf-8")
+        # sd:15784: the page text is the plugin document's; the script still posts these routes, and no other.
         routes = re.findall(r"post\('(/api/[^']+)'", PAGE_JS)
         self.assertEqual(routes, ["/api/contributions/view", "/api/contributions/acknowledge", "/api/actions/run", "/api/contributions/task",
                                   "/api/contributions/dismiss"])
-        # Sync from GitHub is the shared declaration (commands.js, sd:3524); the page help still names its route.
+        # Sync from GitHub is the shared declaration (commands.js, sd:3524).
         self.assertIn("window.commands.syncCollector(", PAGE_JS)
-        for route in routes + ["/api/shadow/sync"]:
-            self.assertIn(f"POST {route}", page)
-        self.assertNotIn("/api/items", page)
-        self.assertNotIn("followup", page)
-        self.assertIn("Make task files a task linked to the contribution", page)
+        self.assertNotIn("/api/items", PAGE_JS)
 
     def test_the_script_adds_no_sink_no_inline_style_and_no_own_list_keys(self):
         self.assertNotIn("innerHTML", PAGE_JS)
@@ -1222,11 +1212,10 @@ class TheSharedReader(Script):
         answer = """(() => { let n = 0; return path => path === '/api/contributions/page' ? (n++ ? [500, { error: 'gone' }] : [200, DOC])
           : [409, { error: 'Events changed', reload: true }]; })()"""
         out = self.run_page(f"""shellRun(cmd('contribution.ack'), C.get('{ONE}')); await flush();
-R.rows = ELS.rows.html; R.type = C.get('{ONE}').type; R.bars = ELS.bars.html;""", answer=answer)
+R.rows = ELS.rows.html; R.type = C.get('{ONE}').type;""", answer=answer)
         self.assertEqual(re.findall(r'<tr data-id="([^"]+)"', out["R"]["rows"]), [])
         self.assertIn("Not read: gone", out["R"]["rows"])
         self.assertEqual(out["R"]["type"], "not listed")
-        self.assertEqual(out["R"]["bars"], "")
         self.assertEqual(out["attention"], {"state": "unknown", "n": 0, "what": "contributions not read"})
 
     def test_a_reread_waits_for_a_read_that_started_before_its_write_landed(self):
@@ -1259,19 +1248,20 @@ ELS.annunciator.listeners.click[0]({ target: lamp }); R.on = where(); R.html = E
         # sd:5064: Settled is its own view and the lamps filter the Open rows, so a lamp shows Open.
         self.assertEqual(out["shown"], ["open"])
 
-    def test_open_is_the_first_view_and_settled_the_second(self):
-        page = (V2 / "contributions.html").read_text(encoding="utf-8")
+    def test_contributions_is_the_github_pages_open_view_and_declares_none_itself(self):
         # sd:11305: Filed folded into Issues > Your issues. sd:5753: the hidden rows are Open's Show hidden filter, not a view.
-        self.assertIn("window.PAGE_VIEWS = [{ id: 'open', label: 'Open' }, { id: 'settled', label: 'Settled' }];", PAGE_JS)
-        self.assertNotIn('id="view-filed"', page)
-        self.assertLess(page.index('<section id="view-open"'), page.index('<section class="settled" id="view-settled"'))
+        # sd:15772: github.js declares the view, named Contributions; Settled is Reports' GitHub Settled (settled.js).
+        self.assertNotIn("window.PAGE_VIEWS", PAGE_JS)
+        self.assertIn("window.PAGE_FILTER = { open: BY_TEXT };", PAGE_JS)
+        views = re.findall(r"window\.PAGE_VIEWS = \[(.*?)\];", GITHUB_JS, re.S)[0]
+        self.assertEqual(re.findall(r"\{ id: '(\w+)', label: '([^']+)'(, first: true)? \}", views),
+                         [("open", "Contributions", ""), ("dependabot", "Dependabot", ""), ("protection", "Protection", ""),
+                          ("pulls", "Pull requests", ", first: true"), ("tracked", "Tracked", "")])
+        self.assertNotIn("settled", views)
 
     def test_the_scope_is_two_filter_chips_in_the_row_above_the_sections(self):
         """Pack sd:7084: Internal and External are filter chips in the row above the section heads, after Open | Hidden |
         All; none pressed is every repository, and a second press on the pressed one clears it."""
-        page = (V2 / "contributions.html").read_text(encoding="utf-8")
-        self.assertLess(page.index('id="open-filters"'), page.index('<section id="view-open"'))
-        self.assertLess(page.index('id="hidden-seg"'), page.index('id="scope"'))
         self.assertNotIn("repo-scope", (V2 / "static" / "contributions.css").read_text(encoding="utf-8"))
         chip = r'data-f="scope" data-v="(\w+)" aria-pressed="(\w+)"'
         press = "ELS.scope.listeners.click[0]({ target: { closest: s => s === 'button[data-f=\"scope\"]' ? { dataset: { v: 'internal' } } : null } });"
@@ -1280,15 +1270,11 @@ ELS.annunciator.listeners.click[0]({ target: lamp }); R.on = where(); R.html = E
         self.assertEqual(re.findall(chip, out["R"]["one"]), [("internal", "true"), ("external", "false")])
         self.assertEqual(re.findall(chip, out["R"]["again"]), [("internal", "false"), ("external", "false")])
 
-    def test_the_head_has_no_trackers_link_and_no_second_open(self):
-        # sd:5064: the Open | Settled tabs are the page's views; the old Open | Trackers switch repeated Open.
-        # sd:7362: the Trackers link is gone too; Operations > Trackers is reached from Operations.
-        page = (V2 / "contributions.html").read_text(encoding="utf-8")
-        self.assertNotIn('id="mode"', page)
-        self.assertNotIn('<a href="/contributions"', page)
-        self.assertNotIn("to-trackers", page)
-        self.assertNotIn("area=trackers", page)
-        self.assertNotIn("to-trackers", (V2 / "static" / "contributions.css").read_text(encoding="utf-8"))
+    def test_the_stylesheet_and_the_script_have_no_trackers_link(self):
+        # sd:7362: the Trackers link is gone; the head's markup is the plugin document's (sd:15784).
+        for text in ((V2 / "static" / "contributions.css").read_text(encoding="utf-8"), PAGE_JS):
+            self.assertNotIn("to-trackers", text)
+            self.assertNotIn("area=trackers", text)
 
     def test_a_landed_acknowledge_puts_focus_on_the_rows_action_menu(self):
         out = self.run_page(f"""DOC.rows.forEach(r => {{ r.event_ids = []; }});
@@ -1306,10 +1292,267 @@ shellRun(cmd('contribution.ack'), C.get('{ONE}')); await flush(); R.on = where()
         self.assertEqual(names.get("obj"), ONE)
 
 
-class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "contributions", "Contributions", "/contributions", ("/api/contributions/page", "/api/contributions/task", "/api/contributions/dismiss",
-                                                                         "/api/contributions/view", "/api/shadow/sync", "/api/shadow/state")
+class TheGitHubView(Script):
+    """sd:15772: Contributions is the GitHub page's `open` view (github.js declares it). The script shows its head and owns
+    the selection, the text filter and the address only while that view shows; the page's other views keep theirs."""
+
+    IDS = r'<tr data-id="([^"]+)"'
+    MINE = ["github:https://github.com/example/project/pull/1", "issue:" + ISSUE, "github:" + EXTERNAL, "item:4"]
+
+    def test_kind_picks_one_kind_of_row_among_the_scope(self):
+        """The list mixes pull requests, issues and unfiled work: Kind picks one, and offers the kinds the scope holds."""
+        pick = "ELS.ckind.listeners.change[0]({ target: { dataset: { pick: '%s' }, value: '%s' } });"
+        out = self.run_page("const kinds = () => [...ELS.ckind.html.matchAll(/<option value=\"([^\"]+)\"[^>]*>([^<]*)/g)].map(m => m[1]);\n"
+                            "R.kinds = kinds(); " + pick % ("ckind", "Pull request") + " R.pulls = ELS.rows.html; R.on = /<option value=\"Pull request\" selected/.test(ELS.ckind.html);\n"
+                            + pick % ("other", "") + " R.kept = ELS.rows.html;\n"
+                            "document.dispatchEvent(new CustomEvent('contributions:scope', { detail: 'internal' })); R.inner = ELS.rows.html; R.innerKinds = kinds();\n"
+                            + pick % ("ckind", "") + " R.all = ELS.rows.html;")
+        got = out["R"]
+        self.assertEqual(got["kinds"], ["Issue", "Pull request", "Unfiled local work"])
+        self.assertEqual(re.findall(self.IDS, got["pulls"]), [self.MINE[0], self.MINE[2]])
+        self.assertTrue(got["on"])
+        self.assertEqual(re.findall(self.IDS, got["kept"]), [self.MINE[0], self.MINE[2]], "a change of another control cleared the Kind pick")
+        self.assertEqual(re.findall(self.IDS, got["inner"]), [self.MINE[0]])
+        self.assertEqual(got["innerKinds"], ["Issue", "Pull request"])
+        self.assertEqual(re.findall(self.IDS, got["all"]), self.MINE[:2])
+
+    def test_leaving_the_view_hides_its_head_and_gives_details_back(self):
+        out = self.run_page("""const head = () => [ELS['contrib-top'].hidden, ELS.sub.hidden, ELS['hidden-seg'].hidden];
+R.open = head(); document.dispatchEvent(new CustomEvent('shell:open', { detail: 'github:%s' })); R.picked = OUT.picks.slice(-1)[0]; R.det = ELS.details.html;
+OUT.selected = []; C.select = id => OUT.selected.push(id);
+window.shell.view.show('dependabot'); R.away = head(); R.given = ELS.details.html; R.cleared = OUT.selected.slice();
+ELS.details.html = 'another view drew its row'; window.shell.view.show('tracked'); R.left = ELS.details.html;
+window.shell.view.show('open'); R.back = head();""" % EXTERNAL)
+        got = out["R"]
+        self.assertEqual((got["open"], got["away"], got["back"]), ([False, False, False], [True, True, True], [False, False, False]))
+        self.assertIn("other/lib", got["det"])
+        self.assertEqual(got["given"], '<p class="why">Press a pull request for its details.</p>')
+        self.assertEqual(got["cleared"][-1], None)
+        # Between two other views nothing here is drawn: Details are the view's that shows.
+        self.assertEqual(got["left"], "another view drew its row")
+
+    def test_another_views_filter_row_and_address_are_not_this_views(self):
+        """The shell sends its text filter and its ?row= to every script of the page: this one takes them while its view
+        shows, and takes a row only when it is one of its own."""
+        body = """const said = () => [ELS.rows.html.match(/<tr data-id=/g).length, OUT.urls.length, OUT.picks.length];
+R.start = said();
+document.dispatchEvent(new CustomEvent('shell:open', { detail: 'dep:/checkouts/anvil' })); R.foreign = said();
+window.shell.view.show('tracked'); const at = OUT.urls.length;
+document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'lib' } })); R.away = said(); R.wrote = OUT.urls.length - at; R.when = window.PAGE_LIST.when();
+window.shell.view.show('open'); R.mine = window.PAGE_LIST.when();
+document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'lib' } })); R.here = said(); R.url = OUT.urls[OUT.urls.length - 1];"""
+        got = self.run_page(body)["R"]
+        self.assertEqual(got["foreign"], got["start"], "a row of another view was picked here")
+        self.assertEqual((got["away"][0], got["wrote"], got["when"]), (4, 0, False))
+        self.assertEqual((got["here"][0], got["url"], got["mine"]), (1, {"q": "lib"}, True))
+
+    def test_read_again_reads_the_pages_other_views_too_and_the_state_is_drawn_in_the_views_own_slot(self):
+        out = self.run_page("OUT.gets = []; await window.PAGE_AGAIN.run(); await flush(); R.title = window.PAGE_AGAIN.title; R.gets = OUT.gets.slice();",
+                            extra="window.PAGE_AGAIN = { title: 'Read again', run: () => { OUT.others = (OUT.others || 0) + 1; } };\n"
+                                  "window.shell.state = (s, at) => { (OUT.slots = OUT.slots || []).push(at || null); };\n")
+        self.assertEqual((out["R"]["title"], out["others"], out["R"]["gets"]), ("Read GitHub again", 1, ["/api/contributions/page"]))
+        self.assertEqual(set(out["slots"]), {"state-contributions"})
+
+    def test_an_old_address_opens_where_the_view_went(self):
+        """Settled is Reports' GitHub Settled view. `/contributions` answers 404, so the script redirects nothing from it."""
+        at = "location.hash = '#view=settled'; location.pathname = '/github';\n"
+        self.assertEqual(self.run_page("", search="?scope=external", extra=at).get("replaced"), "/reports?scope=external#view=settled")
+        self.assertNotIn("'/contributions'", PAGE_JS)
+        self.assertNotIn("replaced", self.run_page("", extra="location.hash = '#view=open'; location.pathname = '/github';\n"))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TheGitHubRoutes(ScreenCase):
+    """sd:15772: the GitHub routes are the core's (`github_routes.APIS`, hosted by Tickets). Each write's answer and its
+    refusal, the area every list row carries for the rail's Area pick, and the rows a plugin page adds to Your issues."""
+
+    PULL = "https://github.com/example/project/pull/9"
+
+    def read(self):
+        return types.SimpleNamespace(connection=self.connection, now=NOW, jobs=None, release=lambda: None)
+
+    def test_every_list_row_carries_its_area_by_its_checkout_or_its_github_repo(self):
+        def placer(connection):
+            self.assertIs(connection, self.connection)
+            return lambda repo=None, slug=None: f"{repo} | {slug}"
+        today = {"pulls": [{"checkout": "/checkouts/a", "repo": "example/a"}], "issues": [{"checkout": None, "repo": "example/b"}],
+                 "settled": [{"repo": "example/c"}], "collector": {}}
+        with mock.patch("sd_dashboard.places.placer", placer):
+            with mock.patch("sd_dashboard.today_github.document", return_value=today) as document:
+                doc = github_routes._github(self.read())
+            document.assert_called_once_with(self.connection, now=NOW)
+            self.assertEqual([row["area"] for key in ("pulls", "issues", "settled") for row in doc[key]],
+                             ["/checkouts/a | example/a", "None | example/b", "None | example/c"])
+            with mock.patch("sd_dashboard.health_screen.dependabot_document",
+                            return_value={"groups": [{"repo_path": "/checkouts/a", "slug": "example/a"}, {"slug": "example/b"}]}):
+                self.assertEqual([group["area"] for group in github_routes._dependabot(self.read())["groups"]],
+                                 ["/checkouts/a | example/a", "None | example/b"])
+            with mock.patch("sd_dashboard.trackers_screen.document", return_value={"rows": [{"checkout": "/checkouts/t", "repo": "LOG"}]}):
+                self.assertEqual(github_routes._tracked(self.read())["rows"][0]["area"], "/checkouts/t | LOG")
+            # A read that failed has no rows to tag, and stays the error it is.
+            for name, route in (("health_screen.dependabot_document", github_routes._dependabot), ("trackers_screen.document", github_routes._tracked)):
+                with mock.patch(f"sd_dashboard.{name}", return_value={"error": "database is locked"}):
+                    self.assertEqual(route(self.read()), {"error": "database is locked"})
+
+    def test_make_task_takes_the_key_and_a_title_of_a_row_filed_on_github(self):
+        for payload in ({}, {"key": "github:" + self.PULL}, {"key": "github:" + self.PULL, "title": "  "}, {"key": 9, "title": "Follow up"},
+                        {"key": "github:" + self.PULL, "title": ["Follow up"]}, {"key": "github:" + self.PULL, "title": "Follow up", "repo": "x"}):
+            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, r"^Provide the contribution key and a title\.$"):
+                github_routes._contribution_task(payload, None)
+        with self.assertRaisesRegex(ValueError, r"^Only a contribution filed on GitHub takes a task; local work already has one\.$"):
+            github_routes._contribution_task({"key": "item:4", "title": "Follow up"}, None)
+        for prefix, field in contributions.OBSERVED.items():
+            with self.subTest(prefix=prefix), mock.patch.object(contributions, "capture", return_value={"item": {"id": 42}}) as capture:
+                write = github_routes._contribution_task({"key": prefix + self.PULL, "title": "  Follow up  "}, None)
+                capture.assert_not_called()  # the server runs the write, inside its own transaction
+                self.assertEqual(write(self.connection), {"item": {"id": 42}})
+                capture.assert_called_once_with(self.connection, title="Follow up", changes={field: self.PULL}, who="dashboard")
+
+    def test_dismiss_takes_the_key_and_the_revision_the_row_was_read_at(self):
+        for payload in ({}, {"key": "github:" + self.PULL}, {"key": "github:" + self.PULL, "revision": 7}, {"key": None, "revision": "a" * 64},
+                        {"key": "github:" + self.PULL, "revision": "a" * 64, "force": True}):
+            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, r"^Provide the contribution key and current revision\.$"):
+                github_routes._contribution_dismiss(payload, None)
+        with mock.patch.object(contributions, "dismiss", return_value={"dismissed": True}) as dismiss:
+            write = github_routes._contribution_dismiss({"key": "github:" + self.PULL, "revision": "a" * 64}, None)
+            dismiss.assert_not_called()
+            self.assertEqual(write(self.connection), {"dismissed": True})
+            dismiss.assert_called_once_with(self.connection, "github:" + self.PULL, expected_revision="a" * 64, who="dashboard")
+
+    def test_hide_is_the_screens_own_check_and_its_refusal(self):
+        with mock.patch.object(contribution_screen, "view", return_value="the write") as view:
+            self.assertEqual(github_routes._contribution_view({"key": "github:" + self.PULL, "hidden": True}, None), "the write")
+        view.assert_called_once_with({"key": "github:" + self.PULL, "hidden": True})
+        with self.assertRaises(ValueError):
+            github_routes._contribution_view({"key": "github:" + self.PULL}, None)
+
+    def test_sync_from_github_takes_no_argument_and_starts_the_servers_one_run(self):
+        from sd_dashboard.shadow_run import RUN
+
+        with self.assertRaisesRegex(ValueError, r"^Start the sync without arguments\.$"):
+            github_routes._sync({"repo": "example/project"}, None)
+        # The answer is the run's start, for the server to call: this test starts no sync.
+        self.assertEqual(github_routes._sync({}, None), RUN.start)
+        with mock.patch.object(RUN, "status", return_value={"state": "idle"}):
+            self.assertEqual(github_routes._sync_status(self.read()), {"state": "idle"})
+
+    def test_a_plugin_pages_issues_join_your_issues_in_the_lists_shape_with_the_plugins_area(self):
+        def rows(read):
+            return [{"key": "jira:LOG-1", "title": "Log lines arrive twice", "tracker": "jira", "ref": "LOG-1", "url": "https://example.test/browse/LOG-1",
+                     "state": "in progress", "reason": "assigned", "updated_at": NOW},
+                    {"key": "jira:LOG-2", "title": "An odd link", "url": "javascript:alert(1)"},
+                    {"key": "held", "title": "The list holds this one"}, {"key": "jira:LOG-1", "title": "Listed twice"},
+                    {"key": 3, "title": "No key"}, {"key": "jira:LOG-3"}, "not a row"]
+
+        def broken(read):
+            raise RuntimeError("no token")
+        page = functools.partial(registry.Page, routes=("/x",), html="x.html", item="sd:1")
+        # A plugin's area is its prefix's (`places.owner_areas`), so each plugin's page is served under its own.
+        plugins = (page(section="Work", routes=("/work",), area=registry.Area(icon="briefcase", realm="work"), issues=rows),
+                   page(section="Side", routes=("/side",), issues=broken), page(section="Quiet"), page(section="Empty", issues=lambda read: None))
+        core = page(section="Core", issues=lambda read: self.fail("a core page was asked for plugin rows"))
+        with mock.patch.object(v2, "CORE", (core,)), mock.patch.object(registry, "PAGES", (core, *plugins)):
+            found = github_routes._contributed(self.read(), {"held"})
+        self.assertEqual([(row["key"], row["plugin"], row["area"]) for row in found],
+                         [("jira:LOG-1", "Work", "work"), ("jira:LOG-2", "Work", "work"), ("plugin:Side", "Side", "personal")])
+        first, odd, failed = found
+        self.assertEqual({key: first[key] for key in ("repo", "tracker", "ref", "title", "reason", "url", "state", "updated_at", "item", "filed", "hidden")},
+                         {"repo": "Work", "tracker": "jira", "ref": "LOG-1", "title": "Log lines arrive twice", "reason": "assigned",
+                          "url": "https://example.test/browse/LOG-1", "state": "in progress", "updated_at": NOW, "item": None, "filed": False, "hidden": False})
+        # A link that is not https is no link; a row that names no tracker, state or reason gets the plugin's and the list's.
+        self.assertEqual((odd["url"], odd["tracker"], odd["state"], odd["reason"]), (None, "Work", "open", "filed"))
+        self.assertEqual((failed["title"], failed["reason"]), ("Side's issues were not read: RuntimeError: no token", "not read"))
+
+
+class TheForge(unittest.TestCase):
+    """sd:15772: `forge.feedback_url`, where feedback about a checkout's code goes: its origin's new-issue page, with the
+    dashboard page prefilled. GitHub is the one provider with a row."""
+
+    CHECKOUT = "/checkouts/widgets"
+    NEW = ("https://github.com/example/widgets/issues/new?body=Dashboard%20page%3A%20__PAGE__%0A%0AWhat%20happened%3A"
+           "%0A%0AWhat%20I%20expected%3A%0A")
+
+    def url(self, origin, failure=None):
+        forge.feedback_url.cache_clear()
+        self.addCleanup(forge.feedback_url.cache_clear)
+        self.asked: list = []
+
+        def run(argv, **how):
+            self.asked.append(argv)
+            self.assertEqual((how["timeout"], how["check"]), (5, False))
+            if failure:
+                raise failure
+            return types.SimpleNamespace(stdout=origin)
+        with mock.patch.object(forge.subprocess, "run", run):
+            return forge.feedback_url(self.CHECKOUT), forge.feedback_url(self.CHECKOUT)
+
+    def test_a_github_origin_is_its_new_issue_page_and_the_checkout_is_asked_once(self):
+        for origin in ("https://github.com/example/widgets.git\n", "git@github.com:example/widgets.git\n"):
+            with self.subTest(origin=origin):
+                self.assertEqual(self.url(origin), (self.NEW, self.NEW))
+                self.assertEqual(self.asked, [["git", "-C", self.CHECKOUT, "config", "--get", "remote.origin.url"]])
+
+    def test_no_origin_another_provider_or_a_git_that_did_not_answer_is_no_link(self):
+        for origin in ("", "\n", "https://gitlab.example.test/example/widgets.git\n", "not a remote\n"):
+            with self.subTest(origin=origin):
+                self.assertEqual(self.url(origin), (None, None))
+        for failure in (OSError("git is not installed"), subprocess.TimeoutExpired("git", 5)):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.url("https://github.com/example/widgets.git\n", failure), (None, None))
+
+
+class TheSettledView(Script):
+    """sd:15772: Settled is Reports' GitHub Settled view, drawn by `settled.js` from the same projection; these cases were
+    the Contributions page's until then. It counts every repository: the Internal and External chips stayed with the list."""
+
+    # The chart's box keeps its attributes, so a case reads the label a screen reader hears.
+    KEEP = "['tp', 'bars'].forEach(id => { const e = ELS[id] = El(id); e.attrs = {}; e.setAttribute = (k, v) => { e.attrs[k] = v; }; });\n"
+    SHOW = "window.shell.view.show('settled'); await flush();"
+
+    def settled(self, body, **more):
+        return self.run_page(f"R.before = OUT.gets.slice(); {self.SHOW} {body}", js=SETTLED_JS,
+                             extra=self.KEEP + "VIEW_NOW = 'reports';\n" + more.pop("extra", ""), **more)
+
+    def test_the_view_reads_when_it_first_shows_and_counts_merged_and_closed_per_repository(self):
+        out = self.settled("R.tally = ELS['settled-tally'].textContent; R.note = ELS['tp-note'].textContent; R.label = ELS.bars.attrs['aria-label'];"
+                           " window.shell.view.show('reports'); window.shell.view.show('settled'); await flush();")
+        self.assertEqual(out["R"]["before"], [], "the view read before it showed")
+        self.assertEqual(out["gets"], ["/api/contributions/page"], "the view reads once, when it first shows")
+        self.assertIn('title="example/project">example/project</span><span class="v">2</span>', out["html"]["bars"])
+        self.assertEqual(out["R"]["tally"], "3 rows · 2 merged · 1 closed")
+        self.assertTrue(out["R"]["label"].startswith("Settled contributions per repository: "), out["R"]["label"])
+        self.assertEqual(out["posts"], [])
+
+    def test_settled_per_day_counts_local_days(self):
+        # 03:00 and 01:00 UTC on 5 September are the evening of the 4th at UTC-6 and the 5th in Tokyo.
+        TheScript.dated(self)
+        body = "R.tp = ELS.tp.html; R.label = ELS.tp.attrs['aria-label']; R.note = ELS['tp-note'].textContent;"
+        west, tokyo = self.settled(body, tz="Etc/GMT+6"), self.settled(body, tz="Asia/Tokyo")
+        self.assertIn("<title>Sep 4: 1 merged, 1 closed</title>", west["R"]["tp"])
+        self.assertIn("<title>Sep 5: 1 merged, 1 closed</title>", tokyo["R"]["tp"])
+        self.assertEqual(west["R"]["tp"].count("<title>"), 28)
+        self.assertEqual(west["R"]["label"], "1 merged and 1 closed from Aug 10 to Sep 6; busiest day Sep 4 with 2")
+        # The row from 1 August is outside the window: it counts as older, with the two the server counted.
+        self.assertIn("3 settled before this window.", west["R"]["note"])
+        self.assertIn("1 settled row has no merge or close date.", west["R"]["note"])
+        self.assertNotIn("No merge or close dates recorded", west["R"]["note"])
+
+    def test_a_document_without_settle_dates_says_they_are_not_recorded(self):
+        # Older state: a pack before sd:5303 sends no dates; the chart says unknown, never zero.
+        out = self.settled("R.tp = ELS.tp.html; R.label = ELS.tp.attrs['aria-label']; R.note = ELS['tp-note'].textContent;")
+        self.assertEqual((out["R"]["tp"], out["R"]["label"]), ("", "Settle dates not recorded"))
+        self.assertIn("This version records no merge or close dates", out["R"]["note"])
+
+    def test_a_failed_read_says_not_read_and_draws_no_count(self):
+        out = self.settled("R.tally = ELS['settled-tally'].textContent; R.labels = [ELS.tp.attrs['aria-label'], ELS.bars.attrs['aria-label']];",
+                           answer="() => [500, { error: 'gone' }]")
+        self.assertEqual((out["R"]["tally"], out["html"]["bars"], out["html"]["tp"]), ("", "", ""))
+        self.assertEqual(out["R"]["labels"], ["Settle dates not read", "Settled contributions not read"])
+        self.assertEqual((out["states"][-1]["kind"], out["states"][-1]["source"]), ("error", "/api/contributions/page"))
+
+    def test_read_again_reads_the_view_that_shows(self):
+        """Reports' own Read again runs while its list shows; these counts read again while this view shows."""
+        other = "window.PAGE_AGAIN = { title: 'Read again', run: () => { OUT.reports = (OUT.reports || 0) + 1; } };\n"
+        out = self.settled("R.title = window.PAGE_AGAIN.title; await window.PAGE_AGAIN.run(); await flush(); R.shown = OUT.gets.length;"
+                           " window.shell.view.show('reports'); await window.PAGE_AGAIN.run(); await flush();", extra=other)
+        self.assertEqual(out["R"]["title"], "Read the shown view again")
+        self.assertEqual((out["R"]["shown"], len(out["gets"]), out.get("reports")), (2, 2, 1))

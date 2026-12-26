@@ -1,11 +1,12 @@
 // ---------- Page script: data, render, Details, commands. Read design.md § Page contract and § Commands. ----------
 // Designs (sd:2126). Built from the design source's products/system/designs/pages/designs.js at 2729265.
-// build: the ledger comes from /api/designs through shell.read, not from data/designs-data.js; links open /designs/<path>.
+// build: the ledger comes from /api/designs through shell.read, not from data/designs-data.js; links open UP + <path>.
 // build (sd:3447): Hide and Unhide post /api/designs/view, the workflow database's view state that Documents' Hide writes.
 // A hidden row leaves the ledger, its lamps and the badge. Open | Hidden in the filter bar (sd:5753, sd:6701) lists
 // the hidden rows alone, kept as ?hidden=1; an older ?hidden=all lands on Open. An older ?show=hidden, ?f=hidden or #view=hidden link (Hidden was a view, sd:5064)
 // lands on it. The lamps count the rows the ledger draws, and a lamp narrows them further. An unread store hides nothing and
 // turns both commands off with its reason. One view, so the tab carries the ledger's count (sd:5524), as on Documents.
+window.PAGE_AREAS = 'pages';
 window.PAGE_VIEWS = [{ id: 'pages', label: 'Pages' }];
 {
   const p = new URLSearchParams(location.search);
@@ -18,8 +19,9 @@ const { html, put, cells } = window.markup;
 const I = (n, cls = '') => html`<svg class="i ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 const GLYPH = { warning: '■', caution: '▲', queued: '◌', ok: '●', unknown: '▨' };
 const DAY = 864e5;
-// build: the tab serves the checkout root at /designs/, so a page and its screenshots sit at /designs/<path>.
-const UP = '/designs/';
+// build: the tab serves the checkout root under the read's `served` address, /designs/<token>/ (sd:15861), so a page and its
+// screenshots sit at UP + <path>. The token is new with each start and no other address answers.
+let UP = '/designs/';
 let D = null, READ = 0, ROWS = [], PRODUCTS = [], STORE = '';
 
 // Rows: one per page, plus one per product that has a brief and no page (the classic tab lists nothing for it).
@@ -55,7 +57,10 @@ let pickedIds = new Set();
 // Changed 7 d lamp is. A row with no commit (a brief) has no age, so a set age leaves it out. F.age is '' for Any.
 const AGES = [['', 'Any'], ['7', '7 d'], ['30', '30 d']];
 const aged = r => !F.age || (!!r.changed && READ - Date.parse(r.changed) < F.age * DAY);
-const match = r => shown(r) && (!F.f || FILTERS[F.f].test(r)) && (!F.state || r.state === F.state) && (!F.product || r.product === F.product) && aged(r)
+const match = r => shell.view.inArea({ area: areaOf(r) }) && fits(r);
+const areaOf = r => D?.products.find(p => p.name === r.product)?.area;
+document.addEventListener('shell:view', () => { L.page = 1; if (D) update(); });
+const fits = r => shown(r) && (!F.f || FILTERS[F.f].test(r)) && (!F.state || r.state === F.state) && (!F.product || r.product === F.product) && aged(r)
   && (!F.q || `${r.path || ''} ${r.title || ''} ${r.subject || ''} ${r.kind} ${r.product}`.toLowerCase().includes(F.q));
 const narrowed = () => !!(F.f || F.q || F.state || F.product || F.age), active = () => narrowed() || F.hidden !== 'open';
 // Order: product, then the header's column (sd:3455) inside it. Page, the default, is the design's order: the drawn pages
@@ -105,7 +110,7 @@ function renderRows() {
   empty.hidden = rows.length > 0; empty.textContent = F.hidden === 'aside' && !narrowed() ? `Nothing is hidden. ${STORE ? `${STORE}.` : 'Hide a row from its actions or Details.'}` : active() ? 'No page matches this filter. Clear it to see all pages.' : `No design pages found in ${D.root}/products.`;
   const pages = ROWS.filter(r => r.type === 'page').length;
   // The Pages tab carries the rows the ledger draws (sd:5524).
-  shell.view.count('pages', rows.length);
+  shell.view.split('pages', ROWS.filter(fits).map(r => ({ area: areaOf(r) })));
   renderFilters();
   document.getElementById('sub').textContent = `${pages} pages in ${PRODUCTS.length} products`;
   document.getElementById('src').textContent = `${D.root} at ${D.head || 'no commit'}`;
@@ -247,6 +252,7 @@ window.PAGE_FILTER = { pages: 'pages' };
 // command, and a failed read clears the rows, the rail and Details.
 function adopt(doc) {
   D = doc;
+  UP = D.served || UP;
   READ = Date.parse(D.read) || Date.now();
   document.body.dataset.observed = D.read; // shell time cells count from the reading, not from now
   // Products with drawn pages first, then brief-only ones; the first visible row is then a page, not an empty product.

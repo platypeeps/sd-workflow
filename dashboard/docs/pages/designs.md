@@ -6,8 +6,9 @@ row per product with a brief and no page. `GET /api/designs`
 (`designs.ledger`) is the document the design's `data/designs-data.js` holds,
 read live: each page's kind, title, size and last commit, its screenshots and
 which of them are stale, and whether the working tree changed it. Details
-opens the page and its 1440 px screenshot at `/designs/<path>`, where the tab
-serves them sandboxed, as before. Read brief is copy only: the dashboard runs
+opens the page and its 1440 px screenshot under the read's `served` address,
+`/designs/<token>/<path>`, where the tab serves them sandboxed. The token is new
+with each start, and no other address answers (sd:15861). Read brief is copy only: the dashboard runs
 no git, no `shots.mjs` and no pager.
 Each row's act is Hide, or Unhide under Show hidden (sd:5457). History and
 Retake screenshots are gone (sd:5530): the operator takes both by hand.

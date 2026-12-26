@@ -144,6 +144,54 @@ class TheSnapshot(unittest.TestCase):
         self.assertEqual(self.kept.read()[2], "git did not answer")
         self.assertEqual(self.source.calls, 2)
 
+    def aged_out(self):
+        """A kept document past `KEPT_SECONDS`, and a compute that blocks until `release` is set."""
+        self.kept.read()
+        self.clock.move(snapshot.KEPT_SECONDS + 1)
+        self.source.release.clear()
+        self.source.entered.clear()
+
+    def test_an_aged_document_is_answered_at_once_as_refreshing_and_the_next_read_holds_the_new_one(self):
+        """sd:15865: the fleet read grew to 4 s, and the first visit after five idle minutes waited on all of it."""
+        self.aged_out()
+        self.assertEqual(self.kept.aged(), ({"n": 1}, "2026-08-29T10:40:00Z", None, True))
+        self.assertTrue(self.source.entered.wait(10), "no refresh started")
+        # Two readers on the aged document while it is refreshed: each waits for that one refresh, and none starts a second.
+        answers = []
+        readers = [threading.Thread(target=lambda: answers.append(self.kept.aged())) for _ in range(2)]
+        for reader in readers:
+            reader.start()
+        readers[0].join(0.2)
+        self.assertEqual(answers, [], "a reader got the aged document again while its refresh ran")
+        self.source.release.set()
+        for reader in readers:
+            reader.join(10)
+        self.assertEqual(answers, [({"n": 2}, "2026-08-29T10:45:01Z", None, False)] * 2)
+        self.assertEqual((self.source.calls, self.source.most), (2, 1))
+
+    def test_an_aged_document_whose_refresh_fails_is_then_answered_stale(self):
+        self.aged_out()
+        self.source.failure = ValueError("git did not answer")
+        self.assertEqual(self.kept.aged()[2:], (None, True))
+        self.source.release.set()
+        self.wait_idle()
+        self.assertEqual(self.kept.aged(), ({"n": 1}, "2026-08-29T10:40:00Z", "git did not answer", False))
+        self.assertEqual(self.source.calls, 2)  # the failure is recent: no other read starts
+
+    def test_after_a_write_an_aged_read_still_waits_for_a_new_document(self):
+        self.kept.read()
+        for age in (0, snapshot.KEPT_SECONDS + 1):
+            self.clock.move(age)
+            self.kept.invalidate()
+            value, _, _, refreshing = self.kept.aged()
+            self.assertEqual((value["n"], refreshing), (self.source.calls, False))
+        self.assertEqual(self.source.calls, 3)
+
+    def test_with_no_document_an_aged_read_waits_and_the_plain_read_never_answers_an_aged_one(self):
+        self.assertEqual(self.kept.aged(), ({"n": 1}, "2026-08-29T10:40:00Z", None, False))
+        self.clock.move(snapshot.KEPT_SECONDS + 1)
+        self.assertEqual(self.kept.read()[0], {"n": 2})
+
     def test_two_reads_never_run_two_refreshes_at_once(self):
         self.source.release.clear()
         answers = []
@@ -208,6 +256,22 @@ class TheFleet(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no kept read is named 'health'"):
             kept("health")
 
+    def test_only_the_aged_ask_gets_an_aged_area_and_says_it_is_refreshing(self):
+        """A page that reads once more asks `aged`; a plain ask (an action, a page that does not) waits, as before."""
+        clock, calls = Clock(), []
+
+        def collect(area):
+            calls.append(area)
+            return {"n": len(calls)}
+
+        kept = snapshot.Fleet(collect, clock=lambda: clock.now, wall=lambda: clock.wall)
+        self.assertEqual(kept.aged("repos"), {"n": 1, "observed": "2026-08-29T10:40:00Z"})
+        clock.move(snapshot.KEPT_SECONDS + 1)
+        self.assertEqual(kept.aged("repos"), {"n": 1, "observed": "2026-08-29T10:40:00Z", "refreshing": True})
+        self.assertEqual(kept("repos"), {"n": 2, "observed": "2026-08-29T10:45:01Z"})
+        with self.assertRaisesRegex(ValueError, "no kept read is named"):
+            kept.aged("ports")
+
     def test_the_areas_are_the_fleets(self):
         self.assertEqual(tuple(snapshot.Fleet(lambda area: {})._kept), fleet.AREAS)
 
@@ -224,15 +288,24 @@ class TheToday(ScreenCase):
         doc = now_screen.document(self.connection, now=NOW, fleet=documents.__getitem__, jobs=NoJobs())
         self.assertEqual(doc["observed"], {"repos": {"at": "2026-09-06T11:59:00Z", "stale": "git did not answer"},
                                            "sessions": {"at": "2026-09-06T11:58:30Z", "stale": None}})
+        # sd:15865: an area the snapshot answered aged says it is being read again.
+        documents["sessions"]["refreshing"] = True
+        doc = now_screen.document(self.connection, now=NOW, fleet=documents.__getitem__, jobs=NoJobs())
+        self.assertEqual(doc["observed"]["sessions"], {"at": "2026-09-06T11:58:30Z", "stale": None, "refreshing": True})
 
 
 class Spy:
     """A kept-read seam that answers `answer` for every name and counts invalidations."""
 
     def __init__(self, answer):
-        self.invalidated, self.answer = 0, answer
+        self.invalidated, self.answer, self.asked = 0, answer, []
 
     def __call__(self, name):
+        self.asked.append("plain")
+        return dict(self.answer)
+
+    def aged(self, name):
+        self.asked.append("aged")
         return dict(self.answer)
 
     def invalidate(self):
@@ -263,6 +336,18 @@ class TheServer(BrowserSession):
         status, _, answer = self.post("/api/items", {"title": "a new item"})
         self.assertEqual(status, 201, answer)
         self.assertEqual([one.invalidated for one in kept], [n + 1 for n in before])
+
+    def test_only_the_pages_that_read_once_more_ask_for_an_aged_fleet_document(self):
+        """sd:15865: Today and Management handle `refreshing`. An action, and Health, ask the plain read, which never
+        answers a document older than `KEPT_SECONDS`: no action runs on an aged one."""
+        for path in ("/api/now", "/api/management"):
+            del self.fleet_backend.asked[:]
+            self.assertEqual(self.request(path, headers={"Cookie": self.cookie})[0], 200, path)
+            self.assertEqual(set(self.fleet_backend.asked), {"aged"}, path)
+        del self.fleet_backend.asked[:]
+        self.assertEqual(self.request("/api/health/checkouts", headers={"Cookie": self.cookie})[0], 200)
+        self.post("/api/now/fix", {"row": "dirty:pushy:2"})
+        self.assertEqual(set(self.fleet_backend.asked), {"plain"})
 
     def test_usage_answers_the_kept_month_and_a_named_month_reads_now(self):
         """sd:5064: /api/usage took 1.7 s a read; the current month comes from its snapshot, a named one as before."""

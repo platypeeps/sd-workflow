@@ -1,6 +1,8 @@
 <!doctype html>
 <!--
   Settings (sd:3438), at /settings. No design source page: built on the v2 shell and ui-design foundation/.
+  Views (sd:15772): General, Plugins, and one per registered plugin (SHELL_INSTALLED), which settings.js adds before the shell
+  reads window.PAGE_VIEWS: a plugin's view holds its Update and Remove, its declared keys and the rows its pages declare.
   Data: /api/settings (settings_screen.document, sd:3989) for the Fleet section, the sd.* keys one value serves on every
   machine, as sd config list reads them; a change posts /api/settings/fleet, which writes as sd config set does. Plugins (sd:12087) is
   the same for each registered plugin's declared keys, posted to /api/settings/plugin. Above them (sd:15418) each registered
@@ -31,33 +33,17 @@
   <div class="head">
     <div>
       <h1>Settings</h1>
-      <p>Fleet, Plugins, Sweeps and Dashboard settings serve every machine. The rest stay in this browser.</p>
+      <p id="subhead"></p>
     </div>
   </div>
   <div id="state" hidden></div>
+  <div id="plugin-restart"></div>
+  <p class="saved" id="plugins-out" role="status"></p>
+  <div id="view-general">
   <section class="group" aria-labelledby="fleet-h">
     <h2 class="label" id="fleet-h">Fleet</h2>
     <p class="note" id="fleet-note">Reading sd config…</p>
     <ul class="settings" id="fleet"></ul>
-  </section>
-  <section class="group" aria-labelledby="plugins-h">
-    <h2 class="label" id="plugins-h">Plugins</h2>
-    <p class="note" id="plugins-note">Reading sd config…</p>
-    <div id="plugin-restart"></div>
-    <p class="saved" id="plugins-out" role="status"></p>
-    <ul class="settings" id="plugin-list"></ul>
-    <ul class="settings" id="plugins"></ul>
-    <h3 class="label" id="install-h">Install</h3>
-    <ul class="settings" id="plugin-install" aria-labelledby="install-h"></ul>
-    <ul class="settings">
-      <li>
-        <div class="what"><h3 id="plugin-path-h">A plugin folder</h3><p>Any folder holding an sd-plugin.json, outside the repositories too.</p></div>
-        <div class="control act">
-          <input class="fld" id="plugin-path" type="text" placeholder="/path/to/plugin" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="plugin-path-h">
-          <button class="btn" type="button" id="plugin-path-add">Install</button>
-        </div>
-      </li>
-    </ul>
   </section>
   <section class="group" aria-labelledby="sweeps-h">
     <h2 class="label" id="sweeps-h">Sweeps</h2>
@@ -85,19 +71,60 @@
       </div>
     </li>
     <li>
-      <div class="what"><h2 id="width-h">Sections width</h2><p>The rail beside every page. Its right edge drags to any width from 176 to 384 px.</p></div>
+      <div class="what"><h2 id="width-h">Panel widths</h2><p>Drag the right edge of the sections, or the left edge of the panel on the right, to the width you want. A double-click on an edge goes back to its default.</p></div>
       <div class="control">
-      <fieldset class="seg" id="rail-width" aria-labelledby="width-h">
-        <label><input type="radio" name="rail-width" value="176"><span>Narrow</span></label>
-        <label><input type="radio" name="rail-width" value=""><span>Default</span></label>
-        <label><input type="radio" name="rail-width" value="288"><span>Wide</span></label>
-        <label><input type="radio" name="rail-width" value="384"><span>Widest</span></label>
-      </fieldset>
-      <span class="saved" id="rail-width-out" role="status"></span>
+      <button class="btn quiet" type="button" id="widths-reset">Reset both widths</button>
+      <span class="saved" id="widths-out" role="status"></span>
       </div>
     </li>
   </ul>
   </section>
+  </div>
+  <div id="view-sidebar" hidden>
+  <section class="group" aria-labelledby="order-h">
+    <h2 class="label" id="order-h">Sidebar order</h2>
+    <p class="note">Move a dashboard up or down in its group, or a sub menu under its dashboard. The order is kept in the workflow database, so every browser shows it.
+      <button class="linkbtn" type="button" id="order-reset">Use the default order</button> <span class="saved" id="order-out" role="status"></span></p>
+    <div id="order"></div>
+  </section>
+  </div>
+  <div id="view-plugins" hidden>
+  <section class="group" aria-labelledby="installed-h">
+    <h2 class="label" id="installed-h">Installed</h2>
+    <p class="note" id="plugins-note">Reading sd config…</p>
+    <p><button class="btn" type="button" id="plugin-get">Install a plugin</button></p>
+    <ul class="settings" id="plugin-list"></ul>
+  </section>
+  <section class="group" aria-labelledby="install-h">
+    <h2 class="label" id="install-h">Available</h2>
+    <p class="note">Plugins in your repositories that are not installed. An installed plugin runs with your rights.</p>
+    <div id="plugin-install"></div>
+    <ul class="settings">
+      <li>
+        <div class="what"><h3 id="plugin-path-h">A plugin folder</h3><p>Any folder on this machine that holds an sd-plugin.json.</p></div>
+        <div class="control act">
+          <input class="fld" id="plugin-path" type="text" placeholder="/path/to/plugin" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="plugin-path-h">
+          <button class="btn" type="button" id="plugin-path-add">Install</button>
+        </div>
+      </li>
+    </ul>
+  </section>
+  <section class="group" aria-labelledby="repos-h">
+    <h2 class="label" id="repos-h">Plugin repositories</h2>
+    <p class="note">Your own or your organization's. Adding one clones it and lists its plugins under Available; nothing in it runs until you install a plugin.</p>
+    <ul class="settings" id="plugin-repos"></ul>
+    <ul class="settings">
+      <li>
+        <div class="what"><h3 id="repo-url-h">Add a repository</h3><p>A git address, https or ssh.</p></div>
+        <div class="control act">
+          <input class="fld" id="repo-url" type="text" placeholder="https://github.com/owner/repo" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="repo-url-h">
+          <button class="btn" type="button" id="repo-add">Add</button>
+        </div>
+      </li>
+    </ul>
+  </section>
+  </div>
+  <div id="plugin-views"></div>
 </main>
 </div>
 <script src="/ui/sections.js"></script>

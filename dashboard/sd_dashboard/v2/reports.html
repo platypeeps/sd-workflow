@@ -55,6 +55,23 @@
       <div id="pager"></div>
     </section>
 
+    <!-- GitHub Settled (settled.js; operator 2026-12-24, the GitHub page's Settled view until then): merged and closed
+         contributions per day and per repository, from /api/contributions/page. -->
+    <section class="settled" id="view-settled" aria-labelledby="settled-h" hidden>
+      <div id="state-settled" hidden></div>
+      <div class="sec-head">
+        <h2 id="settled-h">GitHub Settled</h2>
+        <p class="tally" id="settled-tally"></p>
+      </div>
+      <h3 class="sub">Settled per day, last 28 days</h3>
+      <p class="tp-key"><span><i class="m"></i>merged</span><span><i class="c"></i>closed</span></p>
+      <div class="tp" id="tp" role="img"></div>
+      <p class="tp-note" id="tp-note"></p>
+      <h3 class="sub">Per repository</h3>
+      <div class="bars" id="bars" role="img"></div>
+      <p class="note">Merged and closed rows stay for the record, counted per repository.</p>
+    </section>
+
   </main>
 
   <div class="details" id="details"></div>
@@ -64,6 +81,7 @@
 <script src="/ui/commands.js"></script>
 <script src="/ui/report-details.js"></script>
 <script src="/ui/reports.js"></script>
+<script src="/ui/settled.js"></script>
 <script src="/ui/shell.js"></script>
 </body>
 </html>

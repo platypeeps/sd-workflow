@@ -3,6 +3,7 @@
 Run when the operator says "triage" or "park review".
 Triage every stalled, suggested or advisory item in this repo and its companion repos, then queue a build for each one that ends up ready.
 Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, ask, record and report; this run's tag is `triage`.
+With no operator present, file each question as that file says and answer none; run no lane retry and no adjudication: note the exact next action on that item, leave it as it is, and list it in the report under "needs a session".
 
 0. Report what the previous triage's items became, as that file says.
    The press, not this run, picks what a build queues: a Retry takes a whole bundle of the item's repository, and not always the bundle of the item's last build. So name no bundle: step 1 reads the open question notes of every planning, ready, blocked or parked item of each repository, and one open question on any of them holds every press in that repository until the operator answers it. A repository whose read failed is held too. This holds for every press below, park review included.
@@ -86,6 +87,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - It waits on a reply to a nudge (a Slack DM or channel, a mail thread): read every message since the nudge, top-level and in threads, before you call it unanswered.
      In Slack, read the conversation with `slack_read_channel`, `oldest` set to the nudge's timestamp, then each thread it shows: a top-level DM reply sat unread 14 days while two triages read only the nudge's thread.
      A reply found: note it on the item with its link, then decide the item again.
+   - A ruling that starts `Taken unasked:` was reversed and its question has a new answer: carry out the ruling's `Undo:` line first, then act on the new answer. The ruling was recorded before its step, so before the Undo, check that the state its line names is the state now; if it is not, the step never ran or something changed it since: note that on the item and skip the Undo.
    - It waits on the operator: add it to the questions for step 4.
      A step only the operator can do (an interactive login, a password, a TTY, credentials only they hold) is no build:
      make it a followup (`sd task edit N --kind followup`), which neither a press nor auto-pickup builds.

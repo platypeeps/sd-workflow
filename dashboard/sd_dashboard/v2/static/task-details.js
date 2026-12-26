@@ -15,7 +15,7 @@
 //     draftFirst  a task whose first action is Draft email, not its next status (HOA's followups, sd:5671)
 //     empty, note, foot, more   the page's lines: nothing selected, under the title, the footer, a link to Tasks
 //     landed    marks a landed write's card
-//     lead      whether the store takes a lead (tasks_screen._has_lead, pack sd:5648): the Lead field shows and writes
+//     lead      whether the store takes a lead (tasks_screen.has_lead, pack sd:5648): the Lead field shows and writes
 (() => {
   const { html, put, plural } = window.markup;
   // build: today is the viewer's day, not the mockup's observation day.
@@ -42,10 +42,14 @@
   ];
 
   // ---------- Data (build) ----------
+  // sd:15863: /api/tasks holds each repository's File issue targets once, under its path ('' for none); `targets` takes
+  // them before its rows are shaped. A row that carries its own (Details, a place page) keeps it.
+  let TARGETS = {};
+  const targets = doc => { TARGETS = doc?.issue_targets || {}; };
   // /api/tasks rows become the reference's task shape: p is priority, repo the short label v1 shows, key the id.
   const shape = r => ({ id: r.id, key: String(r.id), title: r.title, repo: r.repo || 'no repo', repo_path: r.repo_path, p: r.priority, due: r.due,
     status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, parkFrom: r.park_from ?? null, split_held: !!r.split_held, park_builds: !!r.park_builds,
-    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, hotfix: r.hotfix ?? 'off', hotfixOff: r.hotfix_off ?? null, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, repo_locked: !!r.repo_locked, machine: !!r.machine, piece: r.piece ?? null, external: r.external ?? null, real: true });
+    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, place: r.place ?? null, hotfix: r.hotfix ?? 'off', hotfixOff: r.hotfix_off ?? null, realm: r.realm ?? null, issueTargets: r.issue_targets ?? TARGETS[r.repo_path ?? ''] ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, repo_locked: !!r.repo_locked, machine: !!r.machine, piece: r.piece ?? null, external: r.external ?? null, real: true });
   // sd:13784: a Jira or GitHub issue row's creator and owner, '' for any other item; the server says unknown for none.
   const people = t => t && t.external ? `by ${t.external.by} · owner ${t.external.owner}` : '';
   const label = t => `#${t.id}`;
@@ -1115,9 +1119,9 @@
       dateDlg.showModal(); (f.querySelector('[data-move]:not(:disabled)') || f.querySelector('[value="cancel"]')).focus();
     }
     document.addEventListener('adversarial:run', e => { if (e.detail.key === `task:${byKey(selected())?.id}`) renderDetails(); });
-    return { shape, people, label, opens, STATUSES, SLABEL, slabel, shown, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange,
+    return { shape, targets, people, label, opens, STATUSES, SLABEL, slabel, shown, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange,
       EDITABLE, repeats, DET, live, objectOf, putAll, readDet, redrawDet, adopt, write, renderDetails, fieldChange, move, toQuad, askEdit, STATUS_CMD, COMPLETE };
   }
 
-  window.taskDetails = { shape, people, attach, shown };
+  window.taskDetails = { shape, targets, people, attach, shown };
 })();

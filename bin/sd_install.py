@@ -69,7 +69,9 @@ RECEIPT_SCHEMA = 1
 # `bin/sd-session-beat` keeps the session's heartbeat row: the tools that name
 # a path, and the end that frees its worktrees (sd:6024). The readers are a
 # group of their own, so an older install gains them with no second entry
-# under the Bash group (sd:6152).
+# under the Bash group (sd:6152). `bin/sd-session-threads` is the one Stop
+# hook: Stop takes no matcher, and the hook is silent unless `sd.auto` names
+# `threads` (sd:15857).
 HOOK_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("bin/sd-handoff-restore", "SessionStart", ("startup", "clear")),
     ("bin/sd-session-trail", "SessionStart", ("compact",)),
@@ -78,6 +80,7 @@ HOOK_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("bin/sd-issue-guard", "PreToolUse", ("Bash|mcp__github__issue_write",)),
     ("bin/sd-session-beat", "PreToolUse", ("Bash|Edit|Write|NotebookEdit", "Read|Grep|Glob")),
     ("bin/sd-session-beat", "SessionEnd", ("",)),
+    ("bin/sd-session-threads", "Stop", ("",)),
 )
 
 EXCLUDES_LINE = "CLAUDE.local.md"
@@ -2566,7 +2569,8 @@ def cmd_uninstall(ctx: Context, out) -> int:
     directory and any link the receipt never named stay. The jobs `--jobs on`
     loaded run this install, so they go first.
     """
-    if not ctx.sandboxed and sibling("sd_unattended").installed(ctx.home) and cmd_jobs(ctx, "off", out) != 0:
+    if (not ctx.sandboxed and sibling("sd_unattended").installed(ctx.home)
+            and sibling("sd_install_machine").jobs_mode(sys.modules[__name__], ctx, "off", out) != 0):
         return 1
     previous = owned_entries(read_receipt(ctx.receipt))
     if not previous:
@@ -2599,19 +2603,6 @@ def cmd_uninstall(ctx: Context, out) -> int:
     return 0
 
 
-def cmd_jobs(ctx: Context, state: str, out) -> int:
-    """Turn the dispatcher's and the lane's launchd jobs on or off, run from the checkout `--user` installed."""
-    if state not in ("on", "off") or ctx.sandboxed:
-        print("error: --jobs needs on or off, and takes no --home: it loads into your own login session", file=out)
-        return 2
-    jobs = sibling("sd_unattended")
-    if state == "off":
-        return jobs.turn_off(ctx.home, ctx.environ, out, dry_run=ctx.dry_run)
-    recorded = read_receipt(ctx.receipt).get("checkout")
-    checkout = Path(recorded) if isinstance(recorded, str) and recorded else ctx.checkout
-    return jobs.turn_on(checkout, ctx.home, state_home(ctx.home, ctx.environ), ctx.environ, out, dry_run=ctx.dry_run)
-
-
 def cmd_repo(ctx: Context, repo: Path, out, reviewers: str | None = None) -> int:
     lib = sibling("sd_lib")
     try:  # a folder in a checkout means the checkout, whose file review reads; a mistyped one stays an error
@@ -2629,7 +2620,7 @@ def cmd_repo(ctx: Context, repo: Path, out, reviewers: str | None = None) -> int
 
 USAGE = """\
 usage: python3 bin/sd_install.py (--user | --status | --verify | --pull | --serve
-                   | --uninstall | --jobs on|off | --repo [PATH])
+                   | --uninstall | --jobs on|off | --repo [PATH] | --solo [PATH])
                    [--dry-run] [--home DIR] [--bin-dir DIR]
 
   --user           render every sd-* surface into this machine's platform homes
@@ -2648,8 +2639,12 @@ usage: python3 bin/sd_install.py (--user | --status | --verify | --pull | --serv
                    database and its row there, the privacy patterns and, if you say
                    yes, branch protection; then list what review and ship still lack
 
+  --solo [PATH]    one machine, one command: --user, the workflow database (and --repo
+                   for PATH, when given), and the dashboard's local config; no hub,
+                   no satellite, no scheduled job. It ends on what to run next
+
   --reviewers NAMES
-                   with --repo, the registry entries this repo consents to
+                   with --repo or --solo PATH, the registry entries this repo consents to
                    receive its diff; the answer a prompt would have asked for
 
   --dry-run        print what would happen; write nothing
@@ -2659,7 +2654,7 @@ usage: python3 bin/sd_install.py (--user | --status | --verify | --pull | --serv
                    ~/.local/bin); the installer never edits PATH
 """
 
-MODES = ("user", "status", "verify", "pull", "serve", "uninstall", "jobs", "repo")
+MODES = ("user", "status", "verify", "pull", "serve", "uninstall", "jobs", "repo", "solo")
 #: Each option that takes a value, and what it needs. The value is taken by position: an empty
 #: `--reviewers` is a real answer, nobody.
 NEEDS = {"--home": "a directory", "--bin-dir": "a directory", "--jobs": "on or off",
@@ -2684,7 +2679,7 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
                 print(f"error: --{mode} and {token} are mutually exclusive", file=out)
                 return 2
             mode = name
-            if name == "repo" and index + 1 < len(argv) and not argv[index + 1].startswith("-"):
+            if name in ("repo", "solo") and index + 1 < len(argv) and not argv[index + 1].startswith("-"):
                 index += 1
                 repo_arg = argv[index]
         elif token == "--dry-run":
@@ -2741,7 +2736,7 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
     # (C-30): a receipt is a file anyone can edit, and a stale or tampered
     # `binDir` would otherwise be written to unchecked. Refused by name, and
     # `--bin-dir` is the way past it (review 1, finding 2).
-    if bin_dir is None and mode in ("user", "pull", "serve") and ctx.sandboxed:
+    if bin_dir is None and mode in ("user", "pull", "serve", "solo") and ctx.sandboxed:
         recorded_dir = link_directory(ctx, read_receipt(ctx.receipt))
         if not _is_within(recorded_dir.resolve(), home.resolve()):
             print(
@@ -2753,8 +2748,11 @@ def main(argv: list[str], environ: dict[str, str] | None = None, out=None) -> in
 
     if mode == "verify":
         return cmd_verify(ctx, out, as_json=as_json)
-    if mode == "jobs":
-        return cmd_jobs(ctx, values["--jobs"], out)
+    if mode == "jobs":  # the two modes for a whole machine are in bin/sd_install_machine.py
+        return sibling("sd_install_machine").jobs_mode(sys.modules[__name__], ctx, values["--jobs"], out)
+    if mode == "solo":
+        return sibling("sd_install_machine").solo_mode(
+            sys.modules[__name__], ctx, Path(repo_arg).resolve() if repo_arg else None, out, values.get("--reviewers"))
     if mode == "repo":
         return cmd_repo(ctx, Path(repo_arg or ".").resolve(), out, values.get("--reviewers"))
     return {"user": cmd_user, "status": cmd_status, "pull": cmd_pull, "serve": cmd_serve,

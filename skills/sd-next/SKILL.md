@@ -17,7 +17,7 @@ It is the one home of the operator's status format; other skills and docs point 
    - the builders and agents running now, from `ListAgents` where the harness has it, with each one's item and budget;
    - this session's open threads: recommendations not acted on, followups and questions no `sd task note` holds yet, and commits or worktrees not landed (`git status`, `git log origin/main..`, `git worktree list`).
 3. Answer in the format below.
-4. Walk the waiting questions, then stop.
+4. Walk the waiting questions. Then start step 1 of Next steps yourself when `references/decide-ask-record.md` lets you take it, and say so; else stop.
 
 ## Format
 
@@ -29,7 +29,7 @@ Copy rows from `sd today`; do not rewrite them as prose. Give five sections, in 
    For what is ready, building or landing, copy the `Queues` table. Position and the time each entry started or was queued come from the table. The lane records no ETA; do not invent one.
 3. **Open items and followups**: the `Attention`, `Operations, this machine`, `Decisions`, `Blocked` and `Actions` tables, with the gate line under `Operations, this machine` and the `+N review questions wait` line under `Decisions` when `sd today` prints one.
 4. **This session**: one table of the threads from step 2, with the columns ID (the item, or `-`), Repo, State (`unfiled`, `filed`, `unlanded` or `running`), Title and When.
-5. **Next steps**: a numbered list the operator picks from by number. Put the recommended step first and mark it. Each step names its item with its repo (`widget sd:5103`, not a bare `sd:5103`; `fleet sd:5103` for an item in no repository) and one action, and a duration ("about 20 minutes") or a delivery time in the local zone ("by 15:00"). Draw the steps from decisions waiting, failed lane entries, this machine's findings (`Operations, this machine`), `Planned` (soonest first), `Unscheduled` (highest priority first) and this session's threads.
+5. **Next steps**: a numbered list. Put the recommended step first and mark it. The operator redirects by number; with no word, the session takes step 1 when it can be undone. Each step names its item with its repo (`widget sd:5103`, not a bare `sd:5103`; `fleet sd:5103` for an item in no repository) and one action, and a duration ("about 20 minutes") or a delivery time in the local zone ("by 15:00"). Draw the steps from decisions waiting, failed lane entries, this machine's findings (`Operations, this machine`), `Planned` (soonest first), `Unscheduled` (highest priority first) and this session's threads.
    For work to pick up, offer `ready` items first, ranked by value per hour.
 
 Write each time in the machine's local zone with its label; convert UTC first.
@@ -79,4 +79,4 @@ Every run decides, asks, records and reports as `references/decide-ask-record.md
 - Never say "none" for a section `sd today` printed as `unknown`; say it is unknown.
 - Never list more than five rows in a section; the rest stay in `sd today` and the dashboard.
 - Never invent an item number, a PR number, a commit or a note id; copy them from the output.
-- Never write anything but the question and decision notes of the walks above, and a grill item's close; an operator run records what its reference says.
+- Never write anything but the question and decision notes of the walks above, a grill item's close, and what the step it takes unasked writes; an operator run records what its reference says.

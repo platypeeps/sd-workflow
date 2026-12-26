@@ -179,6 +179,73 @@ class TheReading(Merged):
         self.assertEqual((scan["unread"], scan["worktrees"]["unread"], scan["repos"]), ([], [], 1))
 
 
+class BuildOutput(Merged):
+    """sd:15861: what counts as build output a merged tree may lose. Any path part named `target`, `node_modules` or
+    `.venv` did, a file's own name too, so `git worktree remove` deleted notes kept under such a name."""
+
+    def setUp(self):
+        super().setUp()
+        # Two manifests, and a tracked file in each folder a test writes under: git then lists the ignored folder
+        # itself, `notes/target/`, where it lists an untracked parent whole, `notes/`.
+        tracked = ("crates/one/Cargo.toml", "web/package.json", "notes/index.md", "data/index.md", "exports/index.md", "docs/index.md")
+        for name in tracked:
+            (self.alpha / name).parent.mkdir(parents=True)
+            (self.alpha / name).write_text("")
+        git("-C", str(self.alpha), "add", *tracked)
+        git("-C", str(self.alpha), "commit", "-q", "-m", "manifests")
+        git("-C", str(self.alpha), "push", "-q", "origin", "main")
+        common = Path(git("-C", str(self.alpha), "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        (common / "info").mkdir(exist_ok=True)
+        (common / "info" / "exclude").write_text("target\nnode_modules\n.venv\n__pycache__\n*.egg-info\n.DS_Store\n")
+
+    def holding(self, name: str, *files: str) -> Path:
+        tree = self.tree(name)
+        for file in files:
+            (tree / file).parent.mkdir(parents=True, exist_ok=True)
+            (tree / file).write_text("the only copy\n")
+        return tree
+
+    def test_a_folder_named_like_build_output_below_the_top_is_data(self):
+        why = "it holds ignored files that are not build output: "
+        self.holding("plan", "notes/target/plan.md")
+        self.holding("data", "data/target/2026.csv")
+        self.holding("keys", "exports/.venv/keys.json")
+        self.holding("modules", "docs/node_modules/list.txt")
+        self.assertEqual(self.kept(), {"wt-plan": why + "notes/target/", "wt-data": why + "data/target/",
+                                       "wt-keys": why + "exports/.venv/", "wt-modules": why + "docs/node_modules/"})
+        self.assertEqual(self.row()["removable"], [])
+
+    def test_a_file_named_like_build_output_or_a_cache_is_data(self):
+        why = "it holds ignored files that are not build output: "
+        for name in ("target", "node_modules", ".venv", "__pycache__", "notes.egg-info"):
+            self.holding(name.strip("._").replace(".", "-").replace("_", "-"), name)
+        self.assertEqual(self.kept(), {"wt-target": why + "target", "wt-node-modules": why + "node_modules", "wt-venv": why + ".venv",
+                                       "wt-pycache": why + "__pycache__", "wt-notes-egg-info": why + "notes.egg-info"})
+
+    def test_build_output_at_the_top_or_beside_its_manifest_goes_with_the_tree(self):
+        top = self.holding("top", "target/debug/out", "node_modules/left/index.js", ".venv/bin/python")
+        beside = self.holding("beside", "crates/one/target/debug/out", "web/node_modules/left/index.js")
+        caches = self.holding("caches", "web/__pycache__/a.pyc", "web/one.egg-info/PKG-INFO", "web/.DS_Store")
+        self.assertEqual((self.kept(), sorted(self.row()["removable"])), ({}, sorted(map(str, (top, beside, caches)))))
+
+    def test_the_rule_by_path(self):
+        """The rule alone, on the names `git status` prints: a folder ends in `/`. `work` holds the manifests."""
+        work = self.tree("rule")
+        rows = {"target/": True, "target/debug/out": True, "node_modules/": True, ".venv/bin/python": True,
+                "crates/one/target/": True, "crates/one/target/debug/out": True, "web/node_modules/left/index.js": True,
+                "web/target/": False,                                       # no Cargo.toml in web/
+                "crates/one/node_modules/": False,                          # no package.json in crates/one/
+                "crates/one/.venv/": False,                                 # below the top, and no manifest names it
+                "notes/target/plan.md": False, "data/target/": False, "exports/.venv/keys.json": False,
+                "target": False, "notes/node_modules": False, ".venv": False,
+                "__pycache__/": True, "deep/er/.ruff_cache/x": True, ".venv-check/bin/python": True, "__pycache__": False,
+                ".venv-check": False, "one.egg-info/": True, "one.egg-info": False,
+                ".DS_Store": True, "notes/.DS_Store": True, ".env": False, "out/": False}
+        self.assertEqual({name: health_collectors._disposable(name, work) for name in rows}, rows)
+        # Without the tree, no manifest is read: only the top counts.
+        self.assertEqual([health_collectors._disposable(name) for name in ("target/", "crates/one/target/")], [True, False])
+
+
 class TheWrite(Merged):
     def test_remove_takes_the_tree_its_branch_origins_branch_and_its_build_output(self):
         one = self.tree("one")

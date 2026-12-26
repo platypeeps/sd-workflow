@@ -4,6 +4,7 @@ routes, since its Sync from GitHub reads the sync job from the same read, so thi
 
 from __future__ import annotations
 
+from .. import github_routes
 from . import Page
 
-PAGE = Page(section="Issues", routes=("/issues",), html="issues.html", item="sd:7682")
+PAGE = Page(section="Tickets", routes=("/issues",), html="issues.html", item="sd:7682", api=github_routes.APIS)

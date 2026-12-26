@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import pack_library, pack_module
 
-__all__ = ["HELP", "LIVE", "SKILL", "document", "phrases", "sections"]
+__all__ = ["DOCS_SITE", "HELP", "LIVE", "SKILL", "document", "phrases", "sections"]
 
 #: The pack checkout this dashboard runs from.
 ROOT = pack_library().parent
@@ -35,6 +35,9 @@ SKILL = ROOT / "skills" / "sd-next" / "SKILL.md"
 HELP = Path(__file__).resolve().parent / "v2" / "help.md"
 #: A link in help.md opens a dashboard view: a path on this server, nothing else.
 LINK = re.compile(r"/[A-Za-z0-9/_?=&#.%-]*")
+#: But one: the pack's documentation site, which GitHub Pages builds from `docs/` (operator 2026-12-25, sd:15785).
+DOCS_SITE = "https://platypeeps.github.io/sd-workflow/"
+DOCS_LINK = re.compile(re.escape(DOCS_SITE) + r"(?:[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*/?)?(?:#[A-Za-z0-9_-]*)?")
 INLINE = re.compile(r"`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\{(live|item|count):([a-z_0-9]+)\}")
 #: A figure line, and the one place its image may come from: an SVG the dashboard serves from `static/help/`.
 FIGURE = re.compile(r"!\[([^\]]*)\]\(([^)\s]*)\)")
@@ -193,12 +196,13 @@ def _inline(text: str, value) -> list[dict]:
         if code is not None:
             parts.append({"code": code})
         elif label is not None:
-            if not LINK.fullmatch(href):
-                raise ValueError(f"help.md links {href!r}: a link opens a dashboard view, a path that starts with /")
-            from . import v2
+            if not DOCS_LINK.fullmatch(href):
+                if not LINK.fullmatch(href):
+                    raise ValueError(f"help.md links {href!r}: a link opens a dashboard view, a path that starts with /")
+                from . import v2
 
-            if re.split(r"[?#]", href)[0] not in v2.PAGES:
-                raise ValueError(f"help.md links {href!r}: no dashboard page is at that path")
+                if re.split(r"[?#]", href)[0] not in v2.PAGES:
+                    raise ValueError(f"help.md links {href!r}: no dashboard page is at that path")
             parts.append({"text": label, "href": href})
         else:
             parts.append(value(token, name))

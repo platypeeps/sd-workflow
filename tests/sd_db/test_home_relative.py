@@ -341,6 +341,7 @@ EQUALITY_LOOKUPS = {
     "runner.py": (5, "every argument is an item or run row's `repo`"),
     "runner_exec.py": (1, "the item row's `repo`"),
     "ship.py": (1, "the item row's `repo`"),
+    "tickets.py": (1, "`issue_shadows` matches `shadow.repo`, a slug (pack sd:15875)"),
     "votes.py": (2, "`_get` and `rows` bind the row path `_stored` read through `repos.row_for`"),
     "writes.py": (3, "`upsert_repo`, whose guard refuses an unconverted path, writes and reads back its row "
                   "(pack sd:7366); `settle_shadow` "

@@ -49,10 +49,10 @@ def read_manifest(path: pathlib.Path) -> dict[str, object]:
 #: the same: a key added to one without the other either refuses a manifest
 #: that works or accepts one nothing reads. `workflow` is the ninth, by the
 #: decision recorded on sd:1425; `skills` and `agents` the tenth and eleventh
-#: (sd:15129), `bin` the twelfth (sd:15130), `description` the thirteenth (sd:15418).
+#: (sd:15129), `bin` the twelfth (sd:15130), `description` the thirteenth (sd:15418), `name` the fourteenth and `channels` the fifteenth (sd:15772).
 MANIFEST_KEYS = frozenset(
     {"prefix", "interface", "kinds", "store", "config", "issues", "dashboard", "vendor",
-     "workflow", "skills", "agents", "bin", "description"}
+     "workflow", "skills", "agents", "bin", "description", "name", "channels"}
 )
 
 #: The most characters a plugin's `description` may hold: one or two plain sentences (sd:15418).
@@ -79,6 +79,68 @@ def validate_description(manifest: dict[str, object]) -> str | None:
     if any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise Refusal("`description` holds a line break or control character; write it as one line")
     return value.strip()
+
+
+#: The most characters a plugin's `name` may hold: one line of a list (sd:15772).
+NAME_LIMIT = 40
+
+
+def validate_name(manifest: dict[str, object]) -> str | None:
+    """`name`: what the plugin is called where it is listed, in place of its prefix (sd:15772).
+
+    Optional, so an older manifest still loads; one present is a non-empty line of at most NAME_LIMIT characters with
+    no control character.
+    """
+
+    value = manifest.get("name")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise Refusal("`name` is not a non-empty string; leave it out instead")
+    if len(value) > NAME_LIMIT or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise Refusal(f"`name` is longer than {NAME_LIMIT} characters or holds a control character")
+    return value.strip()
+
+
+#: What a channel's `send` may hold in place of the message: the core puts the title and the body there.
+CHANNEL_PLACEHOLDERS = ("{title}", "{body}")
+
+
+def _channel(channel: object, seen: list[dict[str, object]]) -> dict[str, object]:
+    """One entry of `channels` as `validate_channels` keeps it, or the refusal that names what is wrong with it."""
+
+    if not isinstance(channel, dict) or set(channel) - {"id", "label", "send"}:
+        raise Refusal("`channels` holds something that is not an object of id, label and send")
+    name, label, send = channel.get("id"), channel.get("label"), channel.get("send")
+    if not isinstance(name, str) or not TAB_PATTERN.fullmatch(name):
+        raise Refusal(f"channel id {name!r} is not {TAB_PATTERN.pattern}")
+    if any(before["id"] == name for before in seen):
+        raise Refusal(f"channel id {name!r} is declared twice")
+    if not isinstance(label, str) or not label.strip():
+        raise Refusal(f"channel {name!r} declares no `label`")
+    if (not isinstance(send, list) or not send or not all(isinstance(part, str) and part for part in send)
+            or send[0].startswith("-") or any(mark in send[0] for mark in CHANNEL_PLACEHOLDERS)):
+        raise Refusal(f"channel {name!r}: `send` is a list of arguments, the program first and the message not in it")
+    return {"id": name, "label": label.strip(), "send": list(send)}
+
+
+def validate_channels(manifest: dict[str, object]) -> list[dict[str, object]]:
+    """`channels`: the ways this plugin delivers one message to the operator (sd:15772), each `{id, label, send}`.
+
+    `send` is the command as a list of arguments, run without a shell from the plugin's folder: `{title}` and `{body}`
+    in an argument are replaced by the message, and the first argument, the program, holds neither.
+    `sd_notify.notify_operator` hands every message to every channel and records what each said.
+    """
+
+    declared = manifest.get("channels")
+    if declared is None:
+        return []
+    if not isinstance(declared, list) or not declared:
+        raise Refusal("`channels` is not a non-empty list")
+    seen: list[dict[str, object]] = []
+    for channel in declared:
+        seen.append(_channel(channel, seen))
+    return seen
 
 
 def validate_manifest_keys(manifest: dict[str, object]) -> None:
@@ -134,6 +196,7 @@ def validate_pages(manifest: dict[str, object], root: pathlib.Path) -> pathlib.P
     other manifest path. The modules there define `PAGE`, as the core pages
     do; the dashboard reads the folder from `sd plugin list --json` at start.
     `tile` and `tabs` are gone: nothing read them once their loader was.
+    `actions` is gone too: the manifest declared commands that nothing ran.
     """
 
     dashboard = manifest.get("dashboard")
@@ -141,7 +204,10 @@ def validate_pages(manifest: dict[str, object], root: pathlib.Path) -> pathlib.P
         return None
     if not isinstance(dashboard, dict):
         raise Refusal("`dashboard` is not an object")
-    unknown = sorted(set(dashboard) - {"pages", "actions"})
+    if "actions" in dashboard:
+        raise Refusal("`dashboard.actions` is gone: nothing ran an action. A page's own route does the work now: "
+                      "`Page.api`, or `Page.actions` for one the dashboard runs")
+    unknown = sorted(set(dashboard) - {"pages"})
     if unknown:
         raise Refusal(f"`dashboard` carries unknown key(s): {', '.join(unknown)}")
     if "pages" not in dashboard:
@@ -150,49 +216,6 @@ def validate_pages(manifest: dict[str, object], root: pathlib.Path) -> pathlib.P
     if not folder.is_dir():
         raise Refusal(f"`dashboard.pages` {dashboard['pages']!r} is not a folder")
     return folder
-
-
-def validate_actions(manifest: dict[str, object]) -> list[dict[str, str]]:
-    """`dashboard.actions`: commands the dashboard may run on request (R11-D21).
-
-    Declared in the manifest for the same reason the tab names are: the
-    dashboard renders a control before anything has run, so it has to know
-    what it may offer without asking the plugin. The command stays here, in
-    the plugin's own repository, beside the data it writes -- the backbone
-    learns an id and a label and never builds a command of its own.
-
-    A malformed block is a refusal rather than a silent drop. An action that
-    quietly stops being offered is a button that used to work, and the
-    registry is the cheapest place to catch it.
-    """
-
-    dashboard = manifest.get("dashboard")
-    if not isinstance(dashboard, dict):
-        return []
-    actions = dashboard.get("actions")
-    if actions is None:
-        return []
-    if not isinstance(actions, list) or not actions:
-        raise Refusal("`dashboard.actions` is not a non-empty list")
-    seen: list[dict[str, str]] = []
-    for action in actions:
-        if not isinstance(action, dict):
-            raise Refusal("`dashboard.actions` holds something that is not an object")
-        name, label, run = action.get("id"), action.get("label"), action.get("run")
-        # The same shape as a tab name, for the same reason: it is namespaced
-        # into an id the dashboard routes on, and it must not read as a flag.
-        if not isinstance(name, str) or not TAB_PATTERN.fullmatch(name):
-            raise Refusal(f"action id {name!r} is not {TAB_PATTERN.pattern}")
-        if any(before["id"] == name for before in seen):
-            raise Refusal(f"action id {name!r} is declared twice")
-        if not isinstance(run, str) or not run.strip():
-            raise Refusal(f"action {name!r} declares no `run` command")
-        # Required, not defaulted to the id: this is the text on the button,
-        # and `queue-set` is not a sentence anyone wants to press.
-        if not isinstance(label, str) or not label.strip():
-            raise Refusal(f"action {name!r} declares no `label`")
-        seen.append({"id": name, "label": label, "run": run})
-    return seen
 
 
 def inside(root: pathlib.Path, value: object, what: str,
@@ -460,10 +483,9 @@ def validate_kinds(manifest: dict[str, object], root: pathlib.Path) -> dict[str,
     if kinds is None:
         return {}
     if not isinstance(kinds, dict) or not kinds:
-        # Empty is refused rather than treated as absent, for the same reason
-        # `dashboard.actions` is: a block that declares nothing is a block
-        # somebody meant to fill, and silence here is a store with no kinds
-        # discovered as a puzzle much later.
+        # Empty is refused rather than treated as absent: a block that
+        # declares nothing is a block somebody meant to fill, and silence
+        # here is a store with no kinds discovered as a puzzle much later.
         raise Refusal("`kinds` is not a non-empty object")
     checked: dict[str, object] = {}
     for name, kind in kinds.items():

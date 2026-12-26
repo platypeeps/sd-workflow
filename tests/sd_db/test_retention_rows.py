@@ -1,7 +1,7 @@
 """The aged-row and closed-key rules (sd:13584) and the indexes 062 adds.
 
-Ninety days for judgment, request outcomes, closed shadow rows and released
-runner runs; thirty days for a closed contribution key, 190 for a lane key; any age
+Ninety days for judgment, closed shadow rows and released
+runner runs; a week for request outcomes; thirty days for a closed contribution key, 190 for a lane key; any age
 for a retired prefix. A row a live reader still reads as evidence stays. Ages are seeded by backdating the rows
 and handing the prune its `now`; nothing sleeps.
 """
@@ -11,7 +11,7 @@ import uuid
 from datetime import timedelta
 from unittest import mock
 
-from sd_db import contributions, retention
+from sd_db import contributions, remote, retention
 from sd_db.testing.wire import hub_only
 from sd_db.writes import create_build, create_item, record_state
 
@@ -53,9 +53,11 @@ class TheJudgmentRows(RowsCase):
 
 
 class TheRequestOutcomes(RowsCase):
-    def test_past_ninety_days_an_outcome_goes(self):
+    def test_past_a_week_an_outcome_goes(self):
+        """A client asks the hub for an outcome for a minute (`remote.OUTCOME_BOUND`); at ninety days the table
+        held 442,757 rows on 2026-12-25, 405,048 of them over a week old."""
         self.db.executemany("INSERT INTO request_outcome (id, committed_at) VALUES (?, ?)",
-                            [("old", ago(days=91)), ("young", ago(days=89))])
+                            [("old", ago(days=8)), ("young", ago(days=6))])
         self.assertEqual(self.age()["request_outcome"], 1)
         # Over the wire the server records its own requests' outcomes here too: read the seeded two only.
         self.assertEqual([row[0] for row in self.db.execute(
@@ -734,7 +736,7 @@ class TheNamedReaders(KeysCase):
         self.assertEqual(self.urls(), ["https://example.test/a/issues/5"])
 
     def test_a_shadow_row_an_item_ref_names_stays(self):
-        """Tasks' `_issue_people` reads a task-ref item's creator from its shadow row by repo and number."""
+        """Tasks' `shadow_people` reads a task-ref item's creator from its shadow row by repo and number."""
         self.closed_shadow("https://example.test/Owner/Repo/issues/3", repo="Owner/Repo", number=3)
         self.closed_shadow("https://example.test/owner/repo/issues/4", repo="owner/repo", number=4)
         create_item(self.db, kind="task", title="Ref", repo=str(self.repo), status="done",
@@ -841,5 +843,7 @@ class TheIndexes(RowsCase):
 class TheAges(RowsCase):
     def test_the_ages_are_the_ruling_s(self):
         self.assertEqual(retention.ROW_AGE, timedelta(days=90))
+        self.assertEqual(retention.OUTCOME_AGE, timedelta(days=7))
+        self.assertGreater(retention.OUTCOME_AGE.total_seconds(), remote.OUTCOME_BOUND)
         self.assertEqual(retention.CLOSED_KEY_AGE, timedelta(days=30))
         self.assertEqual(retention.LANE_KEY_AGE, timedelta(days=190))

@@ -346,10 +346,10 @@ def _report(connection, row, revision, followups) -> dict:
 
 
 def _reports(connection) -> list[dict]:
-    from .operations_screen import _one_snapshot
+    from .operations_screen import one_snapshot
 
     # One revision read and one note read for the page, not an `item_state` per report (sd:3531).
-    with _one_snapshot(connection):
+    with one_snapshot(connection):
         # sd:10432: the open reports first, then the newest history; an open one behind 200 newer rows still shows.
         rows = {row["id"]: row for row in reporting.reports(connection, open_only=True)}
         rows.update((row["id"], row) for row in reporting.reports(connection) if row["id"] not in rows)

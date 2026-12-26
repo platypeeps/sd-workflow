@@ -28,6 +28,29 @@ def refuse_teammate(connection: Any, entry: dict[str, Any]) -> None:
                         code=error.workflow["blocker"]["code"]) from None
 
 
+def refuse_unplanned(connection: Any, entry: dict[str, Any]) -> None:
+    """Refuse an entry delivering a `risk=mechanism` item with no failure table (sd:15858): the supervisor's rule
+    (`build_run_lane.unplanned`), which a lead's own enqueue skipped. `refuse_teammate`'s set, read at the entry's
+    head in its worktree; a branch that does not read refuses too."""
+    sd_lib.import_sd_db()
+    from sd_db import build_run_lane  # noqa: PLC0415
+    from sd_db.build_run_judge import Unread  # noqa: PLC0415
+    from sd_db.reads import lane_delivered  # noqa: PLC0415
+    try:
+        bare = build_run_lane.unplanned(connection, lane_delivered(entry), entry["body"],
+                                        ["git", "-C", entry["worktree"]], entry["expected_head"])
+    except Unread as error:
+        raise LaneError(f"the failure-table check did not read the branch: {error}. Nothing was queued.") from None
+    if bare:
+        raise LaneError(f"{bare[0]}. Nothing was queued.")
+
+
+def refuse_delivered(connection: Any, entry: dict[str, Any]) -> None:
+    """Both refusals `enqueue_entry` asks of what an entry delivers, in its one hub call before the push."""
+    refuse_teammate(connection, entry)
+    refuse_unplanned(connection, entry)
+
+
 def default_ownership(root: pathlib.Path) -> Any:
     """What the remote said of `origin`'s repository when merge's ownership check refuses it, else None.
 

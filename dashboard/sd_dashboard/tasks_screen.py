@@ -51,6 +51,7 @@ from pathlib import Path
 
 from sd_db import reads, repos, workflow
 from sd_db.protection import github_slug
+from sd_db.reads import PULL, UNKNOWN, shadow_people
 from sd_db.records import DOCUMENT_VIEWS
 from sd_db.sources.vault import SOURCE as VAULT
 from sd_db.workflow import WorkflowError
@@ -60,7 +61,7 @@ from . import issue_filing, pack_module, sweep
 from .markup import href
 from .now_screen import ADVISORY_REFS
 
-__all__ = ["details", "document"]
+__all__ = ["details", "document", "has_lead", "owed_by"]
 
 #: The board's columns, in order: `workflow.TASK_STATUSES`. Keys 1-5 follow it.
 STATUSES = workflow.TASK_STATUSES
@@ -117,33 +118,38 @@ def hotfix_unread(row) -> str | None:
     return None if workflow.item_hotfix(row) else workflow.hotfix_scope(row)
 
 
-def document(connection, *, now: str) -> dict:
-    """The Tasks rows: one object per `reads.backlog_items` row, in its order.
+def document(connection, *, now: str, decide: bool = False) -> dict:
+    """The Tasks rows: one object per `reads.backlog_items` row, in its order. `decide` keeps only the rows Decide's
+    Ideas and Followups list (`on_decide`), which is all that page reads of it (sd:15863); its counts cover those rows.
 
-    One read snapshot holds every read below (`operations_screen._one_snapshot`). Each was its own before, so an edit
+    One read snapshot holds every read below (`operations_screen.one_snapshot`). Each was its own before, so an edit
     committed between the row read and its `item_state` paired the old fields with the new revision, and a write chosen
     from the old fields passed the revision check (review, PR #46).
     """
-    from .operations_screen import _one_snapshot
+    from .operations_screen import one_snapshot
 
-    with _one_snapshot(connection):
-        return _document(connection, now=now)
+    with one_snapshot(connection):
+        return _document(connection, now=now, decide=decide)
 
 
-def _document(connection, *, now: str) -> dict:
+def _document(connection, *, now: str, decide: bool = False) -> dict:
     from .places import realms
 
     found = realms(connection)
     # The parked rows follow the listed ones (sd:3012): the page shows them only under its Parked chip, for Unpark.
     rows = reads.backlog_items(connection, now=now) + reads.backlog_items(connection, now=now, parked=True)
-    out = _rows(connection, rows, found, now=now)
+    if decide:  # by kind before the per-row reads, then by the rule itself
+        rows = [row for row in rows if row["kind"] == "followup" or row["kind"] in reads.IDEA_KINDS]
+    out = [row for row in _rows(connection, rows, found, now=now) if not decide or on_decide(row)]
+    # sd:15863: a repository's filing targets once, under its path, not on each of its rows; Details' row keeps its own.
+    targets = {row["repo_path"] or "": row.pop("issue_targets") for row in out}
     # The histogram's buckets with nothing counted: their keys and the labels Operations draws on its bars.
     ages = [{"key": bucket.key, "label": bucket.label} for bucket in reads.age_histogram([], now=now)]
     # sd:11216: open ideas and followups have their Decide tabs; Tasks lists neither, so its badge counts neither.
     listed = [row for row in out if on_decide(row) is None]
     return {"read": now, "statuses": list(STATUSES), "ages": ages, "rows": out, "attention": _attention(listed, now=now),
-            "decide": _decide_counts(out),
-            "lead": _has_lead(connection),
+            "decide": _decide_counts(out), "issue_targets": targets,
+            "lead": has_lead(connection),
             # pack sd:6743: the idea kinds, off every row and count until Kind picks one (the Vault view).
             "ideas": list(reads.IDEA_KINDS),
             "realms": {key: found[key] for key in ("state", "source", "problems")},
@@ -254,7 +260,7 @@ def _decide_counts(rows: list[dict]) -> dict:
     return counts
 
 
-def _owed_by(item) -> str | None:
+def owed_by(item) -> str | None:
     """A followup's `fields.owed_by`, `others` or None (the operator's own); None for any other kind (sd:11216)."""
     if item["kind"] != "followup":
         return None
@@ -263,45 +269,6 @@ def _owed_by(item) -> str | None:
     except (TypeError, ValueError, RecursionError):
         return None
     return OWED_BY_OTHERS if isinstance(fields, dict) and fields.get("owed_by") == OWED_BY_OTHERS else None
-
-
-#: What a Jira or GitHub issue row says for a person no shadow row names (sd:13784, ruling #127200).
-UNKNOWN = "unknown"
-#: `_issue_people`'s value for a GitHub ref only pull request rows name: no issue (sd:13784 re-review).
-PULL = "pull"
-
-
-def _issue_people(connection) -> dict:
-    """Each shadow issue's creator and owner by the ref that names it (sd:13784): `("github", "owner/repo#N")`, the
-    repository lowercased as GitHub matches it, or `("jira", "KEY-N")` from the url's `/browse/KEY-N`. A ref two
-    rows share is None: neither is known to be its issue. A GitHub ref only pull request rows name is PULL: GitHub
-    Merge files a pull request's task under the same `github:owner/repo#N` form (pr_merge), and it is no issue."""
-    from urllib.parse import urlsplit
-
-    issues: dict = {}
-    pulls: set = set()
-    for row in reads.issue_shadows(connection):
-        if row["tracker"] == "github":
-            if not isinstance(row["repo"], str) or not isinstance(row["number"], int):
-                continue
-            key = ("github", f"{row['repo'].lower()}#{row['number']}")
-        else:
-            try:
-                found = re.fullmatch(r".*/browse/([A-Z][A-Z0-9_]+-[1-9][0-9]*)", urlsplit(str(row["url"])).path)
-            except ValueError:
-                continue
-            if not found:
-                continue
-            key = ("jira", found[1])
-        if row["tracker"] == "github" and row["kind"] == "pull":
-            pulls.add(key)
-            continue
-        person = lambda value: value.strip() if isinstance(value, str) and value.strip() else UNKNOWN  # noqa: E731
-        issues.setdefault(key, []).append({"by": person(row["author"]), "owner": person(row["assignee"])})
-    out: dict = {key: PULL for key in pulls - issues.keys()}
-    # A ref an issue row and a pull request row both name is still an issue, but neither row is known to be it.
-    out.update({key: rows[0] if len(rows) == 1 and key not in pulls else None for key, rows in issues.items()})
-    return out
 
 
 def issue_people(people: dict, item) -> dict | None:
@@ -323,17 +290,27 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     from sd_db import build
     from sd_db.today import landing_ids
 
-    from .places import area_of, checkout, placed_repo, realm_of, report_realm
+    from .places import (
+        area_of,
+        checkout,
+        own_area,
+        placed_repo,
+        placer,
+        realm_of,
+        report_area,
+        report_realm,
+    )
 
     label = repo_labels(row["repo"] for row in rows)
     live = _build_states(connection, now=now)
     # sd:11468: a blocked row a live lane entry holds shows as landing; its `status` stays the store's for writes.
     landing = landing_ids(connection, rows)
     hoa = checkout(connection)[0]
-    rules = found["list"] if found["state"] in ("read", "partial") else None
+    rules = None if found["state"] == "error" else found["list"]  # a row never set names no realm: Personal (sd:15785)
+    mine = placer(connection)
     out = []
     filing = {}
-    people = _issue_people(connection)
+    people = shadow_people(connection)
     sources = None
     lane = None  # `reads.lane_entries_by_item`, read once for the page's split rows (sd:12761)
     for row in rows:
@@ -362,7 +339,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "urgent": reads.is_urgent(row, now=now),
             "urgent_otherwise": reads.is_urgent({**dict(row), "due": None}, now=now),
             # The row's own `item_state`, so each row reads its history once (sd:2380).
-            "allowed": workflow.allowed_statuses(connection, row["id"], state=state),
+            "allowed": (allowed := workflow.allowed_statuses(connection, row["id"], state=state)),
             "edit": _edit_capability(row),
             "parked": parked_since(row),
             # The status a park left (`park.from`), which a Parked row names (sd:12744); `parked` when unread.
@@ -380,13 +357,17 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
                     and not build._split_holds(connection, row["id"], away, lane)),
             # A park a build or prune set lifts at the press to the status it left (`build._item(lift=True)`), so
             # Build is on where that status takes one; a park by hand holds (lead review of build/sd-3003).
-            "park_builds": _park_builds(connection, row),
-            # The place Tasks' Realm HOA and Home filter on: the HOA and Home pages' Tasks rule (`places.area_of`).
-            # pack sd:8010: an item's own area (`fields.area`) wins, and `area_set` says so: such a row sits in its
-            # area's tab alone, not in Personal or a realm tab.
+            "park_builds": _park_builds(connection, row, allowed),
+            # sd:15863: the one area the Area pick lists the row under, by the rule of every page (`places.placer`):
+            # the item's own area, a house chore's Home, else its repo's; a row with no repo is Personal's alone.
+            # A report is where Reports puts it. None is unknown: the realm row did not read.
+            "place": (report_area(mine, *_job_basis(state["item"])) if row["kind"] == "report"
+                      else mine(item=state["item"])),
+            # pack sd:8010: an item's own area (`fields.area`, or a house chore's home), and `area_set` says the item
+            # carries one itself: Details' Area shows and sets that one.
             "area": area_of(placed := placed_repo(row["repo"], state["item"]), row["kind"], hoa,
-                            own := workflow.item_area(state["item"])),
-            "area_set": bool(own) and row["kind"] != "report",
+                            own_area(row["repo"], state["item"])),
+            "area_set": bool(workflow.item_area(state["item"])) and row["kind"] != "report",
             # The operator's hotfix mark (`fields.hotfix`), `off` for none: Details' Hotfix control sets it.
             "hotfix": workflow.item_hotfix(state["item"]) or "off",
             "hotfix_off": hotfix_unread(state["item"]),
@@ -404,7 +385,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # sd:11977: a converted work row keeps its folder's repository, as edit_item refuses the move.
             "repo_locked": workflow.folder_row(row),
             # sd:11216: Decide's Ideas shows the oldest first and each card's age; Followups splits on who owes it.
-            "created": state["item"]["created_at"], "owed_by": _owed_by(state["item"]),
+            "created": state["item"]["created_at"], "owed_by": owed_by(state["item"]),
             # sd:11218: a followup a run filed stays on Tasks, off Decide's Followups and Today's count.
             "machine": machine_filed(row["source"], row["external_id"]),
             # Review of build/sd-3481: a realm sweep's wait drafts in the account its ref names, area or none.
@@ -468,7 +449,7 @@ def _scheduled(connection, row, *, now: str):
     return {**dict(row), "opens_on": opens_on, "scheduled": int(opens_on > now[:10])} if opens_on else row
 
 
-def _has_lead(connection) -> bool:
+def has_lead(connection) -> bool:
     """Whether an edit can write `recurrence_lead` (pack sd:5648): the store has the column and `edit_item` takes it."""
     columns = {row[1] for row in connection.execute("PRAGMA table_info(item)")}
     return "recurrence_lead" in columns and "recurrence_lead" in getattr(workflow, "RECURRENCE_FIELDS", ())
@@ -489,7 +470,7 @@ def _left_out(row, *, now: str) -> str | None:
         return "a report that needs no attention"
     view = reads.document_view(fields)
     if view:
-        return f"a document: it shows under Documents > {DOCUMENT_VIEWS.get(view, view)}"
+        return f"a document: it shows under Files > {DOCUMENT_VIEWS.get(view, view)}"
     cutoff = (datetime.fromisoformat(now.replace("Z", "+00:00")) - timedelta(days=7)).strftime("%Y-%m-%d")
     if row["status"] == "done" and not (row["status_since"] and row["status_since"] >= cutoff):
         return "done before the week"
@@ -631,9 +612,9 @@ def details(connection, item: int, *, now: str) -> dict:
     `row` is the item as `/api/tasks` would list it, and `left_out` why that list leaves it out (`_left_out`): a link to
     an item the list leaves out opens it in Details from these (sd:5462). One read snapshot, as `document` has.
     """
-    from .operations_screen import _one_snapshot
+    from .operations_screen import one_snapshot
 
-    with _one_snapshot(connection):
+    with one_snapshot(connection):
         return _details(connection, item, now=now)
 
 
@@ -806,7 +787,7 @@ def _details(connection, item: int, *, now: str) -> dict:
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
         "left_out": _left_out(row, now=now),
         # The item page (sd:11215) reads this alone: whether an edit writes the lead, as the list document says.
-        "lead": _has_lead(connection),
+        "lead": has_lead(connection),
     }
 
 
@@ -926,9 +907,10 @@ def _base(state) -> dict | None:
     return out
 
 
-def _park_builds(connection, row) -> bool:
+def _park_builds(connection, row, allowed: list[str]) -> bool:
     """Whether a press lifts `row`'s park and builds it: parked by a build or prune, from ready or from a blocked
-    status the press takes (`build._item`)."""
+    status the press takes (`build._item`), or from planning where the press's ready step is a move the workflow
+    takes (`allowed`, the rule `change_status` asks; sd:15858)."""
     from sd_db import build, writes  # noqa: PLC0415 -- as the row's other build reads
 
     if row["status"] != writes.PARKED or build.hand_park(connection, row["id"]):
@@ -938,5 +920,11 @@ def _park_builds(connection, row) -> bool:
         return False
     if record["from"] == "ready":
         return True
+    if record["from"] == "planning":
+        return "ready" in allowed
     return record["from"] == "blocked" and (
         build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None)
+
+
+#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
+_has_lead, _owed_by = has_lead, owed_by

@@ -591,6 +591,11 @@ class ShipMergeFixture(Fixture):
         self.patched = mock.patch.dict(os.environ, self.environment, clear=True)
         self.patched.start()
         self.addCleanup(self.patched.stop)
+        # One try a call, as `tests.test_sd_ship.ShipCase` has it: a `gh` that never answers otherwise costs
+        # every pause of the ladder, a minute a case (pack sd:15860).
+        once = mock.patch.object(importlib.import_module("sd_ship_remote"), "GITHUB_RETRY_PAUSES", ())
+        once.start()
+        self.addCleanup(once.stop)
 
     def runner_merge(self, value: str) -> None:
         """Set the repository row's `runner_merge`, the operator's standing decision."""
@@ -689,6 +694,18 @@ class TheDemotionNote(ShipMergeFixture):
         self.remote(WITH_MALLORY)
         self.assertEqual(self.operation().resolve_mode(), "guest")
         self.assertEqual(self.notes(), [])
+
+    def test_an_unreachable_remote_is_not_waited_for_here(self) -> None:
+        """pack sd:15860: two cases here slept through `GITHUB_RETRY_PAUSES`, 60 s each. The pauses are
+        `tests.test_sd_ship_remote`'s to hold; this suite asks once."""
+
+        import sd_ship_remote
+
+        self.unreachable_remote()
+        with mock.patch.object(sd_ship_remote.time, "sleep") as slept:
+            self.assertEqual(self.operation().resolve_mode(), "guest")
+        # `time` is one module for the process: `subprocess` polls a slow child through this `sleep`, 1 ms first.
+        self.assertEqual([call for call in slept.call_args_list if call.args[0] >= 1], [])
 
     def test_the_merge_time_refusal_names_the_collaborator_and_leaves_the_same_note(self) -> None:
         """The ownership check `merge` runs is the other caller, and it shares the marker.

@@ -33,12 +33,13 @@ from sd_main_base import (
 )
 from sd_main_manifest import (
     read_manifest,
-    validate_actions,
+    validate_channels,
     validate_config,
     validate_description,
     validate_issues,
     validate_kinds,
     validate_manifest_keys,
+    validate_name,
     validate_pages,
     validate_payload,
     validate_prefix,
@@ -321,14 +322,19 @@ def write_config(config: dict[str, object], path: pathlib.Path) -> None:
 def add(args: argparse.Namespace) -> int:
     root = pathlib.Path(args.path).expanduser().resolve()
     manifest_path = root / MANIFEST_NAME if root.is_dir() else root
+    if root.is_file() and root.name != MANIFEST_NAME:
+        # sd:15862: its folder is what registers, and every later read takes that folder's own manifest, not this file.
+        raise Refusal(f"{root} is not a plugin folder or its {MANIFEST_NAME}: `add` registers {root.parent}, "
+                      f"and every later read takes {root.parent / MANIFEST_NAME}")
     manifest = read_manifest(manifest_path)
 
     plugin_root = str(manifest_path.parent)
     validate_manifest_keys(manifest)
     validate_prefix(manifest, known={})
     validate_description(manifest)
+    validate_name(manifest)
+    validate_channels(manifest)
     validate_pages(manifest, manifest_path.parent)
-    validate_actions(manifest)
     kinds = validate_kinds(manifest, manifest_path.parent)
     validate_config(manifest)
     validate_issues(manifest)
@@ -356,6 +362,21 @@ def add(args: argparse.Namespace) -> int:
     return 0
 
 
+def _dashboard_block(manifest: dict[str, object], root: str) -> dict[str, object]:
+    """The dashboard's part of `describe`: `pages`, or `dashboardError` when the block does not read."""
+
+    try:
+        pages = validate_pages(manifest, pathlib.Path(root))
+    except Refusal as refusal:
+        # Reported rather than dropped: a manifest whose dashboard block has
+        # gone bad since registration is a tab that stopped appearing, and the
+        # loader turns this into a visible row.
+        # The rest of the manifest is still read: kinds, rules and settings are not the dashboard's (lead
+        # review of sd:12211).
+        return {"dashboardError": str(refusal)}
+    return {} if pages is None else {"pages": str(pages)}
+
+
 def describe(root: str) -> dict[str, object]:
     """One registered root, read from its manifest now rather than recalled."""
 
@@ -368,23 +389,7 @@ def describe(root: str) -> dict[str, object]:
     prefix = manifest.get("prefix")
     if isinstance(prefix, str):
         entry["prefix"] = prefix
-    try:
-        pages = validate_pages(manifest, pathlib.Path(root))
-        actions = validate_actions(manifest)
-    except Refusal as refusal:
-        # Reported rather than dropped: a manifest whose dashboard block has
-        # gone bad since registration is a tab that stopped appearing, and the
-        # loader turns this into a visible row.
-        # The rest of the manifest is still read: kinds, rules and settings are not the dashboard's (lead
-        # review of sd:12211).
-        entry["dashboardError"] = str(refusal)
-        pages = actions = None
-    if pages is not None:
-        entry["pages"] = str(pages)
-    # Independent of the pages: a plugin may declare an action and no page,
-    # and a write-only plugin is a plugin.
-    if actions:
-        entry["actions"] = actions
+    entry.update(_dashboard_block(manifest, root))
     try:
         # A prefix edited since `add` to a reserved one would hold the backbone's settings (review of build/sd-3953).
         validate_prefix(manifest, known={})
@@ -419,6 +424,10 @@ def describe(root: str) -> dict[str, object]:
         # refuses on `manifestError`. Last, so the kinds and settings above are still listed.
         validate_manifest_keys(manifest)
         entry["description"] = validate_description(manifest)  # None lists as No description (sd:15418)
+        if (name := validate_name(manifest)) is not None:
+            entry["name"] = name  # what Settings calls the plugin, in place of its prefix (sd:15772)
+        if channels := validate_channels(manifest):
+            entry["channels"] = channels  # how it delivers a message to the operator (sd_notify)
         # What `sd_install.py --user` copies into ~/.claude (sd:15129).
         entry.update(validate_payload(manifest, pathlib.Path(root)))
     except Refusal as refusal:
@@ -520,9 +529,6 @@ def plugin_list(args: argparse.Namespace) -> int:
             suffix = ""
         if entry.get("head"):
             suffix += f"  head: {str(entry['head'])[:12]}"
-        actions = entry.get("actions")
-        if isinstance(actions, list) and actions:
-            suffix += f"  actions: {', '.join(a['id'] for a in actions)}"
         if entry.get("manifestError"):
             suffix += f"  manifest: {entry['manifestError']}"
         for key in ("kinds", "config", "vendor"):
@@ -734,8 +740,9 @@ def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None
     if not isinstance(was, str):
         validate_prefix(manifest, known=registered(others))
     validate_description(manifest)
+    validate_name(manifest)
+    validate_channels(manifest)
     validate_pages(manifest, root)
-    validate_actions(manifest)
     kinds = validate_kinds(manifest, root)
     validate_config(manifest)
     validate_issues(manifest)

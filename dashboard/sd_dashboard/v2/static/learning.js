@@ -17,31 +17,37 @@
   const glyph = stage => GLYPH[stage] || ['unknown', '▨'];
   // A video's duration is whole seconds; anything else shows as the row holds it.
   const minutes = d => /^\d+$/.test(d || '') ? `${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}` : d;
-  // Each type: its view, read, object type, nouns, the stages in its words, and the facts its Details list.
-  const TYPES = {
-    books: { api: '/api/documents/books', title: 'Books and courses', added: 'to read', what: 'the books, articles and courses', type: 'book', noun: 'book, article or course', nouns: 'books, articles and courses', counted: 'title',
-      states: [['queued', 'to read'], ['in-progress', 'reading'], ['done', 'done'], ['dropped', 'dropped']], stateName: 'Read state',
-      by: ['by', 'Author or source'], sort: 'title', dir: 1,
-      none: 'No book, article or course in the vault\'s Learning base: its content-type book, article or course rows show here.',
+  // sd:15772 (operator 2026-12-24): one Learning list. A row is a book (a book, an article or a course) or a video, and KINDS
+  // holds what differs: the object type its commands are on, its noun, its stages in its own words, the facts its Details
+  // list, and the learning.add view that files one. The Kind pick is the list's media type filter.
+  const KINDS = {
+    book: { type: 'book', view: 'books', list: 'Books and courses', added: 'to read', noun: 'book, article or course',
+      states: { queued: 'to read', 'in-progress': 'reading', done: 'done', dropped: 'dropped' },
       facts: r => [['Author or source', r.by || '— none recorded'], ['Kind', r.kind], ['Subtitle', r.subtitle], ['Published', r.published],
         ['Pages', r.pages], ['ISBN', r.isbn]] },
-    // sd:6261: a video's date is the newest first.
-    videos: { api: '/api/documents/videos', title: 'Videos', added: 'to watch', what: 'the videos', type: 'video', noun: 'video', nouns: 'videos', counted: 'video',
-      states: [['queued', 'to watch'], ['in-progress', 'watching'], ['done', 'watched'], ['dropped', 'dropped']], stateName: 'Watched state',
-      by: ['channel', 'Channel'], when: ['date', 'Date'], sort: 'date', dir: -1,
-      none: 'No video in the vault\'s Learning base: its content-type youtube rows and its "YYYY-MM-DD - YouTube - …" notes show here.',
-      facts: r => [['Channel', r.channel || '— none recorded'], ['Date', r.date], ['Duration', minutes(r.duration)]] },
+    video: { type: 'video', view: 'videos', list: 'Videos', added: 'to watch', noun: 'video',
+      states: { queued: 'to watch', 'in-progress': 'watching', done: 'watched', dropped: 'dropped' },
+      facts: r => [['Channel', r.channel || '— none recorded'], ['Kind', 'video'], ['Date', r.date], ['Duration', minutes(r.duration)]] },
+  };
+  const kindOf = r => KINDS[r.kind === 'video' ? 'video' : 'book'];
+  // A row's stage in its kind's words: to read or to watch, reading or watching.
+  const said = r => kindOf(r).states[r.stage] || r.stage || 'no stage';
+  const TYPES = {
+    learning: { api: '/api/documents/learning', title: 'Learning', what: 'the books, articles, courses and videos', noun: 'title', nouns: 'titles', counted: 'title',
+      states: [['queued', 'to start'], ['in-progress', 'under way'], ['done', 'done'], ['dropped', 'dropped']], stateName: 'State',
+      by: ['by', 'Author or channel'], when: ['date', 'Date'], sort: 'title', dir: 1,
+      none: 'Nothing in the vault\'s Learning base yet: its book, article, course and video rows show here.' },
   };
   const COLS = t => [[null, html`<span class="sr">State</span>`, 'g'], ['title', 'Title'], [t.by[0], t.by[1], 'repo'],
     ...(t.when ? [[t.when[0], t.when[1], 'num']] : []), ['state', t.stateName, 'kind'], ['host', 'URL', 'mod'], [null, html`<span class="sr">Actions</span>`, 'acts']];
   const V = Object.fromEntries(Object.entries(TYPES).map(([id, t]) => [id, { rows: [], doc: null, reader: null, selected: null,
-    F: { state: '', category: '', kind: '', q: '' }, L: { sort: t.sort, dir: t.dir, page: 1, size: 50 } }]));
-  const current = () => window.shell.view?.current?.();
-  const words = (t, stage) => t.states.find(s => s[0] === stage)?.[1] || stage || 'no stage';
+    F: { state: '', category: '', kind: new URLSearchParams(location.search).get('kind') || '', q: '' }, L: { sort: t.sort, dir: t.dir, page: 1, size: 50 } }]));
+  const current = () => window.shell.view?.panel?.();
   // A row's category tile: the set's value the read filed it under (pack sd:7695), else other.
   const catOf = (v, r) => (v.doc?.categories || []).includes(r.filed) ? r.filed : 'other';
   const order = (t, stage) => { const i = t.states.findIndex(s => s[0] === stage); return i < 0 ? t.states.length : i; };
-  function shown(id) {
+  const shown = id => fits(id).filter(r => window.shell.view.inArea(r));
+  function fits(id) {
     const v = V[id], t = TYPES[id], q = v.F.q.toLowerCase().split(/\s+/).filter(Boolean);
     const key = { title: r => r.title.toLowerCase(), state: r => order(t, r.stage), host: r => r.host || r.url_text }[v.L.sort] || (r => String(r[v.L.sort] || '').toLowerCase());
     return v.rows.filter(r => (!v.F.state || r.stage === v.F.state) && (!v.F.category || catOf(v, r) === v.F.category) && (!v.F.kind || r.kind === v.F.kind)
@@ -49,10 +55,10 @@
       .sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0) * v.L.dir);
   }
   function row(id, r) {
-    const t = TYPES[id], [g, mark] = glyph(r.stage), w = words(t, r.stage), v = V[id];
+    const t = TYPES[id], [g, mark] = glyph(r.stage), w = said(r), v = V[id];
     return html`<tr data-id="${r.id}" aria-selected="${String(r.id === v.selected)}">
       <td class="g g-${g}" title="${w}"><span aria-hidden="true">${mark}</span><span class="sr">${w}</span></td>
-      <td class="what"><button type="button">${r.title}</button>${r.subtitle ? html`<span class="file">${r.subtitle}</span>` : ''}</td>
+      <td class="what"><button type="button">${r.title}</button><span class="file">${r.kind}${r.subtitle ? ` · ${r.subtitle}` : ''}</span></td>
       <td class="repo" data-meta="${` · ${w}${r.host ? ` · ${r.host}` : ''}`}">${r[t.by[0]] || '—'}</td>
       ${t.when ? html`<td class="num">${r[t.when[0]] || '—'}</td>` : ''}
       <td class="kind">${w}</td>
@@ -68,10 +74,9 @@
     const nk = k => v.rows.filter(r => r.kind === k).length, kinds = v.doc?.kinds || [];
     put($(`${id}-filters`), L_.fbar(html`${L_.fseg('state', t.stateName, t.states.map(([s, w]) => ({ v: s, pressed: v.F.state === s, title: `${w}: ${n(s)}`,
       label: html`<span class="g-${glyph(s)[0]}" aria-hidden="true">${glyph(s)[1]}</span>${w} <span class="n">${n(s)}</span>` })))}${cats.length
-      ? L_.fseg('category', 'Category', cats.map(([c, w]) => ({ v: c, pressed: v.F.category === c, title: `${w}: ${nc(c)}`,
-        label: html`${w} <span class="n">${nc(c)}</span>` }))) : ''}${kinds.length
-      ? L_.fseg('kind', 'Kind', kinds.map(k => ({ v: k, pressed: v.F.kind === k, title: `${k}: ${nk(k)}`,
-        label: html`${k} <span class="n">${nk(k)}</span>` }))) : ''}`, { clear: !!(v.F.state || v.F.category || v.F.kind) }));
+      // sd:15772: Category and Kind are picks, so the bar is one row whatever the vault's categories number.
+      ? L_.pick('category', 'Category', cats.map(([c, w]) => [c, w, nc(c)]), v.F.category) : ''}${kinds.length
+      ? L_.pick('kind', 'Kind', kinds.map(k => [k, k, nk(k)]), v.F.kind) : ''}`, { clear: !!(v.F.state || v.F.category || v.F.kind) }));
     put($(`${id}-head`), L_.sortHead(COLS(t), v.L));
     put($(`${id}-rows`), html`${slice.map(r => row(id, r))}`);
     const empty = $(`${id}-empty`);
@@ -81,7 +86,7 @@
     put($(`${id}-tally`), html`${v.doc ? L_.count(list.length, v.rows.length, t.counted) : ''}`);
     put($(`${id}-pager`), L_.pager(list.length, v.L, t.nouns));
     put($(`${id}-help`), L_.help('', t.states.map(([s, w]) => [html`<span class="g-${glyph(s)[0]}" aria-hidden="true">${glyph(s)[1]}</span>`, w])));
-    window.shell.view.count(id, v.doc ? list.length : null);
+    if (v.doc) window.shell.view.split(id, fits(id)); else window.shell.view.count(id, null);
     if (current() === id) window.shell.reconcile({ rows: $(`${id}-rows`).querySelectorAll('tr[data-id]'), current: v.selected, select: k => show(id, k),
       clear: () => { v.selected = null; put($('details'), html`<p class="why">No ${t.noun} matches these filters, so nothing is selected.</p>`); } });
   }
@@ -89,15 +94,15 @@
     const v = V[id], t = TYPES[id], r = v.rows.find(x => x.id === key); if (!r) return;
     v.selected = key;
     $(`${id}-rows`).querySelectorAll('tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', tr.dataset.id === key));
-    const [g, mark] = glyph(r.stage), facts = [...t.facts(r), ['Category', r.category || '— none recorded'], ['Added', r.added]].filter(([, x]) => x);
-    put($('details'), html`<p class="kind"><span class="g-${g}" aria-hidden="true">${mark}</span> ${words(t, r.stage)} · ${t.type}</p>
+    const [g, mark] = glyph(r.stage), facts = [...kindOf(r).facts(r), ['Category', r.category || '— none recorded'], ['Added', r.added]].filter(([, x]) => x);
+    put($('details'), html`<p class="kind"><span class="g-${g}" aria-hidden="true">${mark}</span> ${said(r)} · ${r.kind}</p>
       <h2>${r.title}</h2>
       ${r.description ? html`<p>${r.description}</p>` : ''}
       <h3>Act</h3><div>${window.shell.commands.bar(r.id)}</div>
       <h3>Facts</h3>
       <dl>${facts.map(([k, x]) => html`<dt>${k}</dt><dd>${x}</dd>`)}
         <dt>URL</dt><dd>${link(r.url) ? html`<a class="ext" href="${r.url}" target="_blank" rel="noopener noreferrer">${r.url}</a>` : r.url_text ? html`${r.url_text} <span class="why">(not an http or https link)</span>` : '— none recorded'}</dd>
-        <dt>${t.stateName}</dt><dd>${words(t, r.stage)} <span class="why">(stage ${r.stage || 'none'})</span></dd>
+        <dt>${t.stateName}</dt><dd>${said(r)} <span class="why">(stage ${r.stage || 'none'})</span></dd>
         <dt>Item</dt><dd><a href="${window.shell.itemHref(r.item)}">#${r.item}</a></dd></dl>
       <p class="why">Read from the vault's Learning base. The state is the row's stage; Open item moves it in Tasks.</p>`);
     window.shell.commands.select(r.id);
@@ -114,8 +119,8 @@
     return window.shell.read({ source: t.api, what: t.what, slot: `state-${id}`, active: () => current() === id,
       adopt: doc => {
         v.doc = doc;
-        v.rows = (doc.rows || []).map(r => ({ ...r, id: `${t.type}:${r.id}`, item: r.id, type: t.type, label: r.title }));
-        return { objects: [...v.rows, { id, type: `${t.type} list`, label: t.title }], state: v.rows.length ? null : { kind: 'empty', text: t.none, source: t.api } };
+        v.rows = (doc.rows || []).map(r => ({ ...r, id: `${kindOf(r).type}:${r.id}`, item: r.id, type: kindOf(r).type, label: r.title }));
+        return { objects: [...v.rows, ...Object.values(KINDS).map(k => ({ id: k.view, type: `${k.type} list`, label: k.list }))], state: v.rows.length ? null : { kind: 'empty', text: t.none, source: t.api } };
       },
       clear: () => { v.doc = null; v.rows = []; },
       draw: () => draw(id),
@@ -132,11 +137,12 @@
   $('shift').addEventListener('input', typed);
   $('shift').addEventListener('keyup', e => { if (e.key === 'Escape') typed(); });
   document.addEventListener('shell:view', e => {
-    const id = e.detail.id;
+    const id = current();
     $('facets').hidden = id !== 'documents';
     if (!TYPES[id]) return;
     const v = V[id];
     v.F.q = typedWords();
+    v.L.page = 1;
     if (!v.reader) { v.reader = reader(id); v.reader.load(); return; }
     draw(id);
     const key = v.rows.some(r => r.id === v.selected) ? v.selected : shown(id)[0]?.id;
@@ -144,9 +150,10 @@
   });
   Object.keys(TYPES).forEach(id => {
     const v = V[id], redraw = () => { v.L.page = 1; draw(id); };
+    $(`${id}-filters`).addEventListener('change', e => window.shell.list.pickChange(e, v.F, redraw));
     $(`${id}-filters`).addEventListener('click', e => {
       if (e.target.closest('[data-fclear]')) { v.F.state = ''; v.F.category = ''; v.F.kind = ''; return redraw(); }
-      const c = e.target.closest('[data-f="state"]') || e.target.closest('[data-f="category"]') || e.target.closest('[data-f="kind"]'); if (!c) return;
+      const c = e.target.closest('[data-f="state"]'); if (!c) return;
       v.F[c.dataset.f] = v.F[c.dataset.f] === c.dataset.v ? '' : c.dataset.v;
       redraw();
     });
@@ -163,22 +170,22 @@
     });
   });
   // Open link and Open item, on each type's rows. Neither writes.
-  document.addEventListener('DOMContentLoaded', () => Object.values(TYPES).forEach(t => window.shell.commands.register(
+  document.addEventListener('DOMContentLoaded', () => Object.values(KINDS).forEach(t => window.shell.commands.register(
     { id: `${t.type}.open`, on: t.type, label: 'Open link', does: `Opens the ${t.noun}'s URL in a new tab.`, key: 'o', icon: 'arrow-up-right', risk: 'safe', primary: () => true,
       when: o => link(o.url) || 'no http or https URL on this row', cli: o => `open ${shq(o.url)}`,
       run: o => { window.open(o.url, '_blank', 'noopener'); return `Opened in a new tab · ${o.title}`; } },
     { id: `${t.type}.item`, on: t.type, label: 'Open item', does: 'Opens the row\'s item in Tasks, where its stage moves.', key: 'i', risk: 'safe',
       cli: o => `sd task show ${o.item}`, run: o => window.shell.openItem(o.item) })));
   // Add book and Add video (pack sd:7081): a URL becomes a row at the view's first stage, through learning.add.
-  document.addEventListener('DOMContentLoaded', () => Object.entries(TYPES).forEach(([id, t]) => window.shell.commands.register(
+  document.addEventListener('DOMContentLoaded', () => Object.values(KINDS).forEach(t => window.shell.commands.register(
     { id: `${t.type}.add`, on: `${t.type} list`, label: `Add ${t.type}`, does: `Files a ${t.added} learning row for a URL.`, key: 'a', icon: 'plus', risk: 'safe', executes: true, primary: () => true,
       fields: () => [{ name: 'url', label: 'URL', required: true, placeholder: 'https://', help: 'An http or https link.' },
         { name: 'title', label: 'Title', placeholder: 'optional', help: 'Empty: the page\'s own title.' }],
       consequence: () => `This adds the link to your ${t.added} list in the vault. It shows here and in Tasks.`,
       cli: (o, v) => `sd store add sdw.learning ${shq(v?.title || 'TITLE')} --field content-type=${t.type === 'book' ? 'book' : 'video'} --field url=${shq(v?.url || 'URL')}`,
-      sends: () => `POST /api/actions/run {action: learning.add, view: ${id}, url, title}`,
-      run: (o, v) => window.commands.runAction(o, 'learning.add', { view: id, url: v?.url || '', title: v?.title || '' })
-        .then(said => (V[id].reader ? V[id].reader.reread() : Promise.resolve()).then(() => said)) })));
+      sends: () => `POST /api/actions/run {action: learning.add, view: ${t.view}, url, title}`,
+      run: (o, v) => window.commands.runAction(o, 'learning.add', { view: t.view, url: v?.url || '', title: v?.title || '' })
+        .then(told => (V.learning.reader ? V.learning.reader.reread() : Promise.resolve()).then(() => told)) })));
   // j / k walk the shown view's rows: the Documents list's, or this view's.
   const docs = window.PAGE_LIST, mine = () => TYPES[current()] ? current() : null;
   window.PAGE_LIST = {

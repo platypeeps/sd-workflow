@@ -59,15 +59,16 @@ class OneDeclaration(unittest.TestCase):
         self.assertEqual(users, ["activity.js", "brief-details.js", "briefs.js", "contributions.js", "decide-queue.js", "dependabot.js", "documents.js", "github.js", "health.js", "intake.js", "issues.js", "learning.js", "management.js", "notes.js", "report-details.js",
                                  "task-details.js", "tasks.js", "today-github.js", "today.js"])
         # brief-details.js (sd:5620), report-details.js (sd:5636) and task-details.js (sd:5635, on HOA sd:5671) are modules, not pages: every
-        # page that loads one loads the shared module first. today-github.js is GitHub's Pull requests view (sd:5633,
-        # sd:5781), loaded by github.html. learning.js is Documents' Books and Videos (pack sd:7081), loaded by documents.html.
-        # dependabot.js is GitHub's Dependabot view (pack sd:7515), loaded by github.html.
+        # page that loads one loads the shared module first. learning.js is Documents' Learning list (pack sd:7081), loaded by documents.html.
+        # sd:15772: the GitHub page and Contributions are the GitHub plugin's documents now. The pack still serves their
+        # scripts (contributions.js, dependabot.js, today-github.js) at /ui/, and no document of the pack loads them: the
+        # plugin's own documents do, and the plugin's tests hold their order.
         modules = {"brief-details.js": ["briefs.html", "place.html"], "report-details.js": ["health.html", "reports.html"],
                    # sd:11304: Health > Jobs draws its last-7-days strip with report-details.js.
                    "task-details.js": ["item.html", "place.html", "tasks.html", "today.html"],
-                   "today-github.js": ["github.html"], "learning.js": ["documents.html"], "dependabot.js": ["github.html"],
-                   # pack sd:7682: the Issues page loads github.js for its read and Sync from GitHub.
-                   "github.js": ["github.html", "issues.html"],
+                   "contributions.js": [], "today-github.js": [], "learning.js": ["documents.html"], "dependabot.js": [],
+                   # pack sd:7682: the Tickets page loads github.js for its read and Sync from GitHub.
+                   "github.js": ["issues.html"],
                    # sd:14362: Decide's Ideas takes the shared bulk Decline for the news leads.
                    "decide-queue.js": ["decide.html"]}
         def scripts(page):
@@ -211,7 +212,7 @@ class EveryCommandSaysWhatItDoes(unittest.TestCase):
 
 # sd:5457: a row's act shows as its icon. These primary commands keep a text button: no sprite icon says the act alone.
 TEXT_ACT = {"command.reconcile", "worktree registrations.prune", "merged branches.delete", "safe cleanups.clean", "repo.managed",
-            "wt.prune", "bill.cap"}
+            "bill.cap"}
 SPRITE = set(re.findall(r'<symbol id="i-([a-z0-9-]+)"', SCRIPTS["icons.js"]))
 ICON = re.compile(r"\bicon:\s*'([a-z0-9-]+)'")
 HAS_ICON = re.compile(r"\bicon:")

@@ -39,11 +39,14 @@ LISTS = {
                                   "google-incidents, http. A statuspage line may add groups=<slug>[,<slug>], "
                                   "each a group or a single component by its lower-case hyphenated name, "
                                   "and stale=<days>."),
-    "dashboard.message_watchers": ("The Slack watchers whose messages Messages shows: "
-                                   "one watcher name per line, lower case and hyphens, # comments. "
-                                   "sd reports messages add files only a watcher on this list."),
+    "dashboard.message_watchers": ("The framework's own watchers, whose messages Messages shows under Personal: "
+                                   "one watcher name per line, lower case and hyphens, # comments. A plugin lists "
+                                   "its own in its watchers key. sd reports messages add files only a listed watcher."),
     "dashboard.operator_mentions": ("The names Messages' Mentions me filter matches: your Slack handle, "
                                     "user id or display name, one per line, # comments, any case, whole words."),
+    "dashboard.rail_order": ("The order of the sidebar's dashboards where it is not the default: one "
+                             "order|<group>|<entry>, <entry>, ... line per group, and per entry for its sub-entries. An entry not named follows the "
+                             "named ones, in the default order. Settings' Sidebar view writes it; empty is the default."),
 }
 
 

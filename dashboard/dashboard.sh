@@ -317,6 +317,11 @@ cmd_grants() {
 
 cmd_serve() {
   runtime_python="${SD_DASHBOARD_PYTHON:-$RUNTIME_PYTHON_DEFAULT}"
+  # sd:15772: a machine set up with `sd_install.py --solo` has no .venv: the dashboard needs the standard library only,
+  # so the python3 on PATH serves it. A named SD_DASHBOARD_PYTHON that is missing stays an error.
+  if [ ! -x "$runtime_python" ] && [ -z "${SD_DASHBOARD_PYTHON:-}" ] && command -v python3 >/dev/null 2>&1; then
+    runtime_python="$(command -v python3)"
+  fi
   if [ ! -x "$runtime_python" ]; then
     echo "dashboard: missing installed runtime $runtime_python; run the pack's setup or set SD_DASHBOARD_PYTHON to its provisioned interpreter" >&2
     exit 1

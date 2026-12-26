@@ -22,6 +22,7 @@ connection as the server's `_api` runs it, with no browser session and no fleet,
 
 from __future__ import annotations
 
+import functools
 import importlib.machinery
 import importlib.util
 import json
@@ -81,6 +82,23 @@ def listed() -> list[dict]:
     return entries
 
 
+def menu() -> list[dict]:
+    """Each registered plugin as Settings lists it, `{id, label}` (sd:15772): its manifest's `name`, else its area page's name, else
+    its only page's, else its prefix. A skipped one is listed too: its settings page says why."""
+    from . import CORE, registry
+
+    found: list[dict] = []
+    for entry in (*LOADED, *SKIPPED):
+        prefix = entry.get("prefix")
+        if not prefix or any(row["id"] == prefix for row in found):
+            continue
+        own = [page for page in registry.PAGES[len(CORE):] if _under(page.routes[0], prefix)]
+        named = [page for page in own if page.area] or own
+        name = entry.get("name")  # the manifest's own, before a page's
+        found.append({"id": prefix, "label": name if isinstance(name, str) and name else named[0].section if len(named) == 1 else prefix})
+    return sorted(found, key=lambda row: row["label"].lower())
+
+
 def _package(prefix: str, folder: Path) -> str:
     """A package named for the plugin whose search path is its folder, so `pages.collect` imports its modules."""
     name = f"sd_plugin_pages_{prefix}"
@@ -96,35 +114,126 @@ def _under(value: str, prefix: str) -> bool:
     return value == f"/{prefix}" or value.startswith(f"/{prefix}/")
 
 
-def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: set) -> str:
-    """Why one plugin page cannot serve, or ""."""
+#: The characters of an address that mean themselves in a pattern.
+PLAIN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-"
+
+
+def _alternatives(pattern: str) -> list[str]:
+    """`pattern` cut at each `|` outside a group and a class: a match of it is a match of one of them."""
+    parts, depth, klass, start, at = [], 0, False, 0, 0
+    while at < len(pattern):
+        mark = pattern[at]
+        if mark == "\\":
+            at += 1  # the character it escapes is no mark
+        elif klass:
+            klass = mark != "]"
+        elif mark == "[":
+            klass = True
+        elif mark in "()":
+            depth += 1 if mark == "(" else -1
+        elif mark == "|" and not depth:
+            parts.append(pattern[start:at])
+            start = at + 1
+        at += 1
+    return [*parts, pattern[start:]]
+
+
+def _start(pattern: str) -> str:
+    """The text every match of `pattern`, one with no `|` outside a group, starts with: its plain characters up to the
+    first that is not, less one that a quantifier after it makes optional. The whole of a plain address."""
+    plain = pattern[:len(pattern) - len(pattern.lstrip(PLAIN))]
+    return plain[:-1] if pattern[len(plain):len(plain) + 1] in ("?", "*", "{") else plain
+
+
+def _starts(pattern: str) -> list[str]:
+    """`_start`, once for each word of a first group that is a choice of plain words: `/api/(items|notes)/<n>` starts
+    `/api/items/` and `/api/notes/`."""
+    head = _start(pattern)
+    group = re.match(r"\(((?:[A-Za-z0-9/_-]+\|)*[A-Za-z0-9/_-]+)\)(?![?*{])", pattern[len(head):])
+    if group is None:
+        return [head]
+    return [head + word + _start(pattern[len(head) + group.end():]) for word in group[1].split("|")]
+
+
+def _overlap(pattern: str, other: str) -> bool:
+    """Whether some address could match both patterns (sd:15862). Decided where either is a plain address. Two real
+    patterns are compared by their starts, the plain text each match begins with: with starts that differ they share no
+    address, and with starts that agree they are taken to share one, as nothing here decides more of a pattern. A
+    route tried at the other's example alone let `/api/items/.*` pass with an example the core does not answer."""
+    for mine in _alternatives(pattern):
+        for theirs in _alternatives(other):
+            if _start(mine) == mine or _start(theirs) == theirs:
+                plain, real = (mine, theirs) if _start(mine) == mine else (theirs, mine)
+                if re.fullmatch(real, plain):
+                    return True
+            elif any(a.startswith(b) or b.startswith(a) for a in _starts(mine) for b in _starts(theirs)):
+                return True
+    return False
+
+
+def _within(pattern: str, under: str) -> bool:
+    """Whether every address `pattern` matches starts with `under`: each branch of a `|` outside a group is held to
+    it. Read off the pattern's text, `/ex/ok|/zz/page` passed for `ex` and answered another plugin's address
+    (outside review, sd:15862)."""
+    # By each branch's start, as `_overlap` reads it (closing review, sd:15862): `/zz/?other` matches `/zzother`.
+    return all(_start(branch).startswith(under) for branch in _alternatives(pattern))
+
+
+def _core_request(method: str, api) -> bool:
+    """Whether a route of `routes.py`'s table answers where `api` would (sd:15785): the server asks a plugin page first,
+    so such a route took the core's request. By the two routes' patterns (`_overlap`), not by one example of each."""
+    from ..routes import ROUTES
+
+    return any(route.method == method and _overlap(api.pattern or api.path, route.pattern)
+               for routes in ROUTES.values() for route in routes)
+
+
+def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: set, core_more: list, taken: set) -> str:
+    """Why one plugin page cannot serve, or "". `core_more` is the core pages' detail addresses, and `taken` the
+    section names the plugin pages loaded so far hold."""
+    from .pages import Area
+
     if not page.routes:
         return "a page has no route"  # `routes[0]` names it on the rail and in Health (lane review of sd:12211)
     for route in page.routes:
         if not _under(route, prefix):
             return f"route {route} is outside /{prefix}"
-        if route in core_routes:
+        # A core detail address too (outside review, sd:15862): `v2.page` asks exact routes first, so `/items/7` took the item page.
+        if route in core_routes or any(re.fullmatch(pattern, route) for pattern in core_more):
             return f"route {route} collides with a core page"
+    if page.area is not None and not (
+            isinstance(page.area, Area) and re.fullmatch(r"[a-z0-9-]+", page.area.icon)
+            and re.fullmatch(r"[a-z]?", page.area.key) and re.fullmatch(r"(?:[a-z0-9][a-z0-9-]*)?", page.area.realm)):
+        return "its area takes an icon name, a one-letter key and a realm id"
+    # sd:15785: Personal is every row no area claims, and `all` is every area; a page that took one emptied Personal.
+    if page.area is not None and page.area.realm in ("personal", "all"):
+        return f"its area claims the realm {page.area.realm}, which is the core's"
     for pattern, _ in page.more:
-        if not pattern.startswith(f"/{prefix}/"):
+        if not _within(pattern, f"/{prefix}/"):
             return f"address {pattern} is outside /{prefix}/"
         re.compile(pattern)  # `v2.page` matches it on each request; a bad one raises here, at load
     if page.section in core_sections:
         return f"section {page.section} collides with a core page"
+    if page.section in taken:  # the rail and SHELL_PAGES go by name: a second one replaced the first's address (sd:15785)
+        return f"section {page.section} is another plugin page's"
     for api in page.api:
         where = api.path or api.example
         if not where.startswith(f"/api/{prefix}/") or (api.pattern and not (
-                api.pattern.startswith(f"/api/{prefix}/") and api.matches(api.example))):
+                _within(api.pattern, f"/api/{prefix}/") and api.matches(api.example))):
             return f"API route {api.path or api.pattern} is outside /api/{prefix}/"
+        if (api.read and _core_request("GET", api)) or (api.write and _core_request("POST", api)):
+            return f"API route {api.path or api.pattern} answers a request that is the core's"
     if page.count and not page.count.startswith(f"/api/{prefix}/"):
         return f"badge read {page.count} is outside /api/{prefix}/"
     for entry in page.raw:
         where, under = entry.path or entry.pattern, f"/{prefix}/"
-        if not where.startswith(under) or not entry.matches(entry.path or entry.example):
+        if not _within(where, under) or not entry.matches(entry.path or entry.example):
             return f"raw route {where} is outside {under}"
         if entry.read is None or entry.write is not None:
             return f"raw route {where} takes a read and no write"
-        if any(entry.matches(route) for route in (*core_routes, *page.routes)):
+        # A core detail address too (sd:15785): the server asks a raw route before the page at `/items/<n>`.
+        if any(entry.matches(route) for route in (*core_routes, *page.routes)) or any(
+                _overlap(entry.pattern or entry.path, pattern) for pattern in core_more):
             return f"raw route {where} answers a page's address"
     for name in (page.html, *(html for _, html in page.more)):
         html = (folder / name).resolve()
@@ -146,7 +255,7 @@ def _undeclarable(page, prefix: str, held: set[str], posts: list, configured: se
     for entry in page.commands:
         if not isinstance(entry, Command):
             return f"a command is a {type(entry).__name__}, not a Command"
-        if not entry.pattern.startswith(under):
+        if not _within(entry.pattern, under):
             return f"command {entry.pattern} is outside {under}"
         if not any(api.write and re.fullmatch(entry.pattern, api.path or api.example) for api in page.api):
             return f"command {entry.pattern} matches no POST route of its page"
@@ -167,6 +276,8 @@ def _undeclarable(page, prefix: str, held: set[str], posts: list, configured: se
             return f"upload {entry.path} takes a limit in bytes"
         if any(api.matches(entry.path) for api in posts):
             return f"upload {entry.path} is another POST's address"
+        if _core_request("POST", Api(entry.path)):  # the server asks an upload before every other POST (sd:15862)
+            return f"upload {entry.path} answers a request that is the core's"
         posts.append(Api(entry.path))
     for entry in page.settings:
         if not isinstance(entry, Setting):
@@ -193,6 +304,52 @@ def _undeclarable(page, prefix: str, held: set[str], posts: list, configured: se
             return f"action {entry.name} takes a label and a check"
         actions.add(entry.name)
     return ""
+
+
+_VIEWS = re.compile(r"window\.PAGE_VIEWS\s*=\s*\[(.*?)\];", re.S)
+
+
+def _stamp(path: Path) -> tuple[str, int, int]:
+    """A file as `views` keeps it: its path, its modification time and its size. `OSError` for one that is not there."""
+    found = path.stat()
+    return str(path), found.st_mtime_ns, found.st_size
+
+
+@functools.lru_cache(maxsize=512)
+def _document_views(path: str, changed: int, size: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """A page document's part of `views`, read once per change of the file (`_stamp`): the labels of its
+    `data-place-view` blocks, and the scripts it loads from a plugin's address, by file name."""
+    text = Path(path).read_text(encoding="utf-8")
+    return (tuple(re.findall(r'data-place-view="[^"]*"[^>]*?data-label="([^"]*)"', text)),
+            tuple(re.findall(r'src="/ui/[^"/]+/([^"/?]+\.js)', text)))
+
+
+@functools.lru_cache(maxsize=512)
+def _script_views(path: str, changed: int, size: int) -> tuple[str, ...]:
+    """A script's part of `views`, read once per change of the file: the labels of its literal `window.PAGE_VIEWS`."""
+    script = Path(path).read_text(encoding="utf-8")
+    return tuple(label for block in _VIEWS.findall(script) for _, label in re.findall(r"""label:\s*(['"])(.*?)\1""", block))
+
+
+def views(html: str) -> list[str]:
+    """The view labels a plugin page declares, by name as the rail lists them, which Settings' Sidebar view lists to order: the
+    `data-place-view` blocks of its document, then its own scripts' `window.PAGE_VIEWS`.
+    `/ui/sections.js` asks on every page load, so each file is read once per change (sd:15862): what it declared is kept
+    under its modification time and size, in this process, and an edit is seen at the next ask.
+    shortcut: reads a literal `window.PAGE_VIEWS = [...]` only, declare views on the Page once a computed list needs an order."""
+    page = Path(html)
+    try:
+        #: An area page declares its views as blocks of its document.
+        labels, names = _document_views(*_stamp(page))
+    except OSError:
+        return []
+    found = list(labels)
+    for name in names:
+        try:
+            found += _script_views(*_stamp(page.parent / "static" / name))
+        except OSError:
+            continue
+    return sorted(found, key=str.casefold)
 
 
 def _static(prefix: str, folder: Path, types: dict, core: dict) -> tuple[dict[str, Path], str]:
@@ -232,6 +389,8 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
 
     core_routes = {route for page in core for route in page.routes}
     core_sections = {page.section for page in core}
+    core_more = [pattern for page in core for pattern, _ in page.more]
+    taken: set[str] = set()  # the section names the loaded plugin pages hold
     held = core_keys() | {entry.key for page in core for entry in page.settings}
     # `sd config set` holds these to the manifest's pattern, which a page's own row would pass by.
     configured = {f"{entry.get('prefix')}.{key}" for entry in entries for key in entry.get("config") or ()}
@@ -253,7 +412,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
         found: tuple[Page, ...] = ()
         files: dict[str, Path] = {}
         problem = ""
-        keys = set(held)
+        keys, names = set(held), set(taken)
         if folder is not None:
             try:
                 # No bytecode in the plugin's checkout: `sd plugin update` refuses untracked files there
@@ -271,8 +430,9 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
                 posts = core_posts + [api for page in found for api in page.api if api.write]
                 actions = set(ACTIONS)  # another plugin's names start with its own prefix
                 for page in found:
-                    problem = (problem or _problem(page, prefix, folder, core_routes, core_sections)
+                    problem = (problem or _problem(page, prefix, folder, core_routes, core_sections, core_more, names)
                                or _undeclarable(page, prefix, keys, posts, configured, actions))
+                    names.add(page.section)
                 if not problem:
                     files, problem = _static(prefix, folder, types, core_assets)
             except Exception as error:  # noqa: BLE001 - named on Health with the plugin
@@ -297,10 +457,10 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
             pages.extend(replace(page, html=str((folder / page.html).resolve()),
                                  more=tuple((pattern, str((folder / html).resolve())) for pattern, html in page.more))
                          for page in found)
-        held = keys  # a skipped plugin's keys stay free
+        held, taken = keys, names  # a skipped plugin's keys and section names stay free
         assets.update(data)
         html.update(texts)
-        loaded.append({"prefix": prefix, "root": root, "head": entry.get("head"),
+        loaded.append({"prefix": prefix, "root": root, "head": entry.get("head"), "name": entry.get("name"),
                        "routes": [page.routes[0] for page in found]})
     return tuple(pages), assets, html, loaded, skipped
 
@@ -325,6 +485,7 @@ def install(entries: list[dict] | None = None) -> None:
     LOADED.clear()
     SKIPPED.clear()
     places.PLUGIN_KINDS.clear()
+    places.KIND_PLUGINS.clear()
     try:
         entries = listed() if entries is None else entries
     except ValueError as error:
@@ -332,6 +493,11 @@ def install(entries: list[dict] | None = None) -> None:
         v2.extend((), {}, {})
         return
     places.PLUGIN_KINDS.update(plugin_kinds(entries))
+    # Which plugin declares each kind (sd:15863): `places.own_area` reads it; the first to declare one keeps it.
+    for entry in reversed(entries):
+        kinds = entry.get("kinds")
+        if isinstance(entry.get("prefix"), str) and isinstance(kinds, list):
+            places.KIND_PLUGINS.update({kind: entry["prefix"] for kind in kinds if isinstance(kind, str)})
     # Core alone: a second install must not find the plugins the first one added.
     core_assets = {name: kind for name, kind in v2.ASSETS.items() if name not in v2.PLUGIN_ASSETS}
     pages, assets, html, loaded, skipped = load(entries, v2.CORE, v2.TYPES, core_assets)

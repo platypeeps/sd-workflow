@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import ast
 import collections
+import functools
 import os
 import pathlib
 import re
@@ -1765,17 +1766,42 @@ DOCSTRING_SENTINEL = Mutation(
          ".test_no_command_accepts_a_repository_path")
 
 
+#: The three leg d tests `TheSharedCopy` budgets: the rows and the two controls that exercise a mutation.
+COUNTED_TESTS = ("test_every_live_checker_reddens_when_its_rule_is_violated",
+                 "test_a_mutation_that_violates_nothing_leaves_the_checker_green",
+                 "test_a_child_that_never_ran_the_test_does_not_read_as_enforcement")
+#: The copies and the children each of them made when it last passed in this process, by name; `setUpClass`
+#: is the class's own copy. `TheSharedCopy` reads its budget here and runs the three only where it finds none.
+COUNTED: dict[str, tuple[int, int]] = {}
+
+
+def counted(test):
+    """Count a leg d test's copies and children, by wrapping and never by replacing; kept only when it passes."""
+
+    @functools.wraps(test)
+    def run(self):
+        module = sys.modules[__name__]
+        COUNTED.pop(test.__name__, None)
+        with mock.patch.object(module, "copy_tracked", wraps=copy_tracked) as copies, \
+                mock.patch.object(module, "run_tests", wraps=run_tests) as children:
+            test(self)
+        COUNTED[test.__name__] = (copies.call_count, children.call_count)
+    return run
+
+
 class LegD(unittest.TestCase):
     """A checker that exists and enforces nothing."""
 
     tree: pathlib.Path
 
     @classmethod
+    @counted
     def setUpClass(cls):
         """One private copy of the tracked tree for the whole run.
 
         Under the system's temporary directory, never this checkout, and
-        removed when the class is done. `TheSharedCopy` counts it.
+        removed when the class is done. `TheSharedCopy` counts it: `counted`
+        wraps this setup as it wraps a test, so a second copy here is two.
         """
 
         scratch = tempfile.mkdtemp(prefix="leg-d-")
@@ -1905,6 +1931,7 @@ A registry row's proof does not name what its mutation actually touches.
 The proof sentence has to name the file the mutation edits and the test that
 goes red, or a reader following it runs something else.""")
 
+    @counted
     def test_every_live_checker_reddens_when_its_rule_is_violated(self):
         """The leg itself: violate the rule, and the named checker must notice.
 
@@ -1952,6 +1979,7 @@ The copy did not come back identical after {location}'s mutation.
 
 {outcome.report}""")
 
+    @counted
     def test_a_mutation_that_violates_nothing_leaves_the_checker_green(self):
         """The first control on leg d, without which the leg is vacuous.
 
@@ -1983,6 +2011,7 @@ until this passes.
 {outcome.report}""")
         self.assertEqual(outcome.restored, 0, "the copy did not come back")
 
+    @counted
     def test_a_child_that_never_ran_the_test_does_not_read_as_enforcement(self):
         """The second control: red for the wrong reason is not evidence.
 
@@ -2075,33 +2104,59 @@ class TheSharedCopy(unittest.TestCase):
     copies: int
     children: int
     result: unittest.TestResult
+    #: Whether `LegD` had passed the three in this process before this class looked.
+    passed_before: bool
 
     @classmethod
     def setUpClass(cls):
-        """One real leg d pass, counted by wrapping and never by replacing.
+        """The counts of one real leg d pass, read off `COUNTED`.
 
-        `copy_tracked` and `run_tests` are wrapped, so the copy stays real
-        and every child still runs; the pass has to succeed, or a leg that
-        copied nothing and ran nothing would count as one that stayed in
-        budget. The three tests are the rows and the two controls that
-        exercise a mutation.
+        `counted` wraps `copy_tracked` and `run_tests` around each of the three,
+        so the copy stays real and every child still runs; a test's counts are
+        kept only when it passes, or a leg that copied nothing and ran nothing
+        would count as one that stayed in budget. A run of the whole module has
+        passed them in `LegD` by now, and running them here again cost the gate
+        30 s (pack sd:15860); this class runs them itself only where they did
+        not pass in this process, as when it is run alone.
         """
 
-        module = sys.modules[__name__]
-        suite = unittest.TestSuite(LegD(name) for name in (
-            "test_every_live_checker_reddens_when_its_rule_is_violated",
-            "test_a_mutation_that_violates_nothing_leaves_the_checker_green",
-            "test_a_child_that_never_ran_the_test_does_not_read_as_enforcement"))
         cls.result = unittest.TestResult()
-        with mock.patch.object(module, "copy_tracked", wraps=copy_tracked) as copies, \
-                mock.patch.object(module, "run_tests", wraps=run_tests) as children:
-            suite.run(cls.result)
-        cls.copies = copies.call_count
-        cls.children = children.call_count
+        cls.passed_before = all(name in COUNTED for name in COUNTED_TESTS)
+        if not cls.passed_before:
+            unittest.TestSuite(LegD(name) for name in COUNTED_TESTS).run(cls.result)
+        cls.copies = sum(COUNTED.get(name, (0, 0))[0] for name in ("setUpClass", *COUNTED_TESTS))
+        cls.children = sum(COUNTED.get(name, (0, 0))[1] for name in COUNTED_TESTS)
 
     def setUp(self):
         self.assertTrue(self.result.wasSuccessful(), _lines(
             trace for _, trace in self.result.failures + self.result.errors))
+
+    def test_a_run_of_the_whole_module_runs_the_rows_once(self):
+        """pack sd:15860: the gate ran every row twice, once in `LegD` and once for this class's counts."""
+
+        if self.passed_before:
+            self.assertEqual(self.result.testsRun, 0, "LegD had passed the three; this class ran them again")
+        else:
+            self.assertEqual(self.result.testsRun, len(COUNTED_TESTS))
+
+    def test_a_second_copy_in_the_legs_setup_reads_as_two(self):
+        """Review of pack sd:15860: the setup wrote one copy for itself, so a second one there read as
+        one and the budget below passed. The stand-in copies nothing and makes that second copy."""
+
+        made: list[pathlib.Path] = []
+
+        def copy(destination: pathlib.Path) -> None:
+            made.append(destination)
+            if len(made) == 1:
+                sys.modules[__name__].copy_tracked(destination)
+
+        class Setup(LegD):
+            """A class of its own, so the real leg's tree and cleanups stay as they are."""
+
+        with mock.patch.object(sys.modules[__name__], "copy_tracked", copy), mock.patch.dict(COUNTED):
+            Setup.setUpClass()
+            Setup.doClassCleanups()
+            self.assertEqual((len(made), COUNTED.get("setUpClass")), (2, (2, 0)))
 
     def test_the_leg_copies_the_tree_once_for_every_row_and_control(self):
         """Before the copy was shared this read five: three rows and two controls."""

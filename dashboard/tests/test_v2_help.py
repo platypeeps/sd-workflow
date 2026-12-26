@@ -152,6 +152,23 @@ class TheLiveValues(ScreenCase):
             with self.subTest(body=body), self.assertRaisesRegex(ValueError, why):
                 help_screen.sections(body, lambda token, name: {})
 
+    def test_the_documentation_site_is_the_one_address_off_the_server_a_link_may_open(self):
+        # Operator 2026-12-25 (sd:15785): the docs site is published at the landing and Help links it.
+        site = help_screen.DOCS_SITE
+        found = help_screen.sections(f"## A\n\n- read [the tour]({site}dashboard-tour.html#views) and [Today](/today)\n",
+                                     lambda token, name: {})
+        self.assertEqual(found[0]["blocks"][0]["parts"], [
+            {"text": "read "}, {"text": "the tour", "href": site + "dashboard-tour.html#views"}, {"text": " and "},
+            {"text": "Today", "href": "/today"}])
+        for href in ("https://example.test/", site.replace("https:", "http:"), site.rstrip("/") + ".example.test/",
+                     site + "a?next=//example.test", site + "../other/"):
+            with self.subTest(href=href), self.assertRaisesRegex(ValueError, "dashboard view"):
+                help_screen.sections(f"## A\n\n[x]({href})\n", lambda token, name: {})
+
+    def test_help_md_links_the_documentation_site(self):
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        self.assertIn(f"]({help_screen.DOCS_SITE})", body)
+
     def test_markup_and_non_ascii_stay_text(self):
         found = help_screen.sections("## Ü <b>\n\n- one <i>é</i>\n  two `a<b`\n", lambda token, name: {})
         self.assertEqual(found, [{"title": "Ü <b>", "blocks": [
@@ -327,10 +344,11 @@ class TheSetup(unittest.TestCase):
         self.assertIn("`--restart-review REASON`", text)
         self.assertIn("still count toward the cap", text)
 
-    def test_plugins_says_the_sdw_plugin_serves_writing_watches_and_studio(self):
-        # sd:14105: the core holds no copy of those pages (sd:11262); the plugin serves them under /sdw.
+    def test_plugins_says_which_plugin_serves_writing_watches_and_studio(self):
+        # sd:14105: the core holds no copy of those pages (sd:11262); the sdw plugin serves Writing and Watches under /sdw.
+        # sd:15772: Studio is the Studio plugin's, under /songs, as the Pages list says.
         text = section("Plugins")
-        for word in ("Writing, Watches and Studio", "sdw plugin", "`/sdw`"):
+        for word in ("Writing and Watches pages come from the sdw plugin", "`/sdw`", "Studio from the Studio plugin", "`/songs`"):
             self.assertIn(word, text, word)
         self.assertEqual([name for name in ("writing", "watches", "studio") if (V2 / f"{name}.html").exists()], [])
 
@@ -554,8 +572,19 @@ class TheCoverage(ScreenCase):
 
     #: Rail entries a plugin fills (pack sd:11262, sd:11260): help.md names their address in text, as a link to a page
     #: the plugin may not serve on this machine is refused.
-    PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/sdw/studio", "Home": "/home", "HOA": "/hoa",
-              "Research": "/research"}
+    PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/songs/studio", "Home": "/home", "HOA": "/hoa",
+              "Research": "/research", "GitHub": "/github"}
+
+    def test_help_md_names_each_renamed_page_by_its_new_name(self):
+        """sd:15772: Issues is Tickets, Intake is Skills, and Learning is a page; GitHub is a plugin's page, so no link."""
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        named = dict(re.findall(r"^- \[([^\]]+)\]\((/[^)\s]*)\)", body, re.M))
+        for page in ("Tickets", "Skills", "Learning"):
+            self.assertEqual(named.get(page), v2.SECTIONS[page], page)
+        for gone in ("Issues", "Intake", "GitHub", "Contributions"):
+            self.assertNotIn(gone, named)
+            self.assertNotIn(gone, v2.SECTIONS)
+        self.assertIn("counted on Reports, under GitHub Settled", body)
 
     def test_help_md_links_every_rail_page(self):
         body = help_screen.HELP.read_text(encoding="utf-8")

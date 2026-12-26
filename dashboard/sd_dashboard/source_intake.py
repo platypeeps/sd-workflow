@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-__all__ = ["FILE_BYTES", "READING", "STAGE_BYTES", "add", "request", "stage"]
+__all__ = ["FILE_BYTES", "READING", "STAGE_BYTES", "add", "request", "stage", "state_dir", "stored_name"]
 
 #: The general ledger for a source no topic checkout fits (sd:5112 decision): the default target.
 READING = "research/reading"
@@ -150,11 +150,17 @@ def _wrap(text: str) -> str:
                      for line in text.split("\n"))
 
 
-def _state() -> Path:
+def state_dir() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "system" / "source-intake"
 
 
-def _name(raw: str, suffixes: tuple[str, ...] = SUFFIXES) -> str:
+def _state() -> Path:
+    """`state_dir` under the name it had before sd:15864. This module's own code calls this one: a plugin's test patches
+    `_state` and then stages through `stage`, so a patch of either name moves the folder."""
+    return state_dir()
+
+
+def stored_name(raw: str, suffixes: tuple[str, ...] = SUFFIXES) -> str:
     """A dropped file's name as stored: letters, digits, dot, dash and underscore, the rest dashes; its suffix kept."""
     base = os.path.basename(raw or "").strip()
     stem, suffix = os.path.splitext(base)
@@ -172,7 +178,7 @@ def stage(name: str, length: str, stream, *, suffixes: tuple[str, ...] = SUFFIXE
     if not length.isdigit() or not 0 < int(length) <= limit:
         return 400, {"error": f"A dropped file is 1 byte to {limit / (1024 * 1024):g} MB."}
     try:
-        stored = _name(unquote(name), suffixes)  # the page sends it URI-encoded: a header carries ASCII only
+        stored = stored_name(unquote(name), suffixes)  # the page sends it URI-encoded: a header carries ASCII only
     except ValueError as problem:
         return 400, {"error": str(problem)}
     folder = _state() / "staged"
@@ -349,7 +355,7 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
     for one in files:
         if not (staged / one["sha256"]).is_file():
             raise workflow.WorkflowError(f"{one['name']} was not staged, or its stage expired; drop it again")
-    named = [_name(one["name"]) for one in files]
+    named = [stored_name(one["name"]) for one in files]
     big = [one for one in files if (staged / one["sha256"]).stat().st_size > FILE_BYTES]
     bulk = _bulk_root() if big else None
     if big and bulk is None:
@@ -482,3 +488,7 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
     return {"item": item, "branch": branch, "worktree": str(work), "head": head, "ledger": ledger.relative_to(work).as_posix(),
             "repo": paths.key(str(home["path"])), "added": added, "enqueued": enqueued,
             "error": "" if enqueued else f"Not enqueued: {reason}. sd:{item} names the line that retries."}
+
+
+#: The name plugins imported before it had a public one (sd:15864): an installed plugin still imports it.
+_name = stored_name

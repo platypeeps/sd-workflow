@@ -56,7 +56,7 @@ class TheQueues(ScreenCase):
         # after_post: the /api/tasks document once the page has posted a write, as the server reads it then.
         later = json.dumps(after_post if after_post is not None else self.doc)
         answer = f"""(path, body) => {{
-  if (path === '/api/tasks') return [200, JSON.parse(JSON.stringify(OUT.posts.length ? {later} : {json.dumps(self.doc)}))];
+  if (path === '/api/tasks?decide=1') return [200, JSON.parse(JSON.stringify(OUT.posts.length ? {later} : {json.dumps(self.doc)}))];
   if (path === '/api/triage/leads') return {json.dumps(self.leads)};
   if (path === '/api/triage/decline') return [200, {{ declined: body.items.map(i => i.item), refused: [], by: 'bulk Decline' }}];
   var m = path.match(/^\\/api\\/tasks\\/(\\d+)$/), d = {json.dumps(self.details)};
@@ -77,6 +77,17 @@ class TheQueues(ScreenCase):
         out = json.loads(result.stdout)
         self.assertIsNone(out["error"])
         return out
+
+    def test_decide_asks_for_its_own_rows_alone(self):
+        """sd:15863: Decide read every Tasks row, 3.5 MB, to list its ideas and followups."""
+        out = self.run_page("R.gets = OUT.gets.filter(p => p.startsWith('/api/tasks'));")
+        self.assertEqual(out["R"]["gets"][0], "/api/tasks?decide=1")
+        every, mine = self.doc, tasks_screen.document(self.connection, now=NOW, decide=True)
+        self.assertEqual([row["id"] for row in mine["rows"]],
+                         [row["id"] for row in every["rows"] if tasks_screen.on_decide(row)])
+        self.assertNotIn(self.task, [row["id"] for row in mine["rows"]])
+        self.assertEqual([row for row in every["rows"] if tasks_screen.on_decide(row)], mine["rows"])
+        self.assertEqual({key: mine[key] for key in ("decide", "ideas")}, {key: every[key] for key in ("decide", "ideas")})
 
     def test_decide_reads_four_tabs(self):
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.label);")
@@ -137,10 +148,10 @@ R.card = ELS['idea-card'].html;""")
         """Lead review of sd:11216: a row read at a new revision reads its card's details again, as Tasks does."""
         out = self.run_page(f"""const answer = ANSWER, before = OUT.gets.length;
 ANSWER = (path, body) => {{ const out = answer(path, body);
-  if (path === '/api/tasks') out[1].rows.forEach(r => {{ if (r.id === {self.old}) r.revision = 'c'.repeat(64); }});
+  if (path === '/api/tasks?decide=1') out[1].rows.forEach(r => {{ if (r.id === {self.old}) r.revision = 'c'.repeat(64); }});
   return out; }};
 await window.decideQueue.load(); await flush(); await flush(); R.read = OUT.gets.slice(before);""")
-        self.assertEqual(out["R"]["read"], ["/api/tasks", f"/api/tasks/{self.old}", "/api/triage/leads"])
+        self.assertEqual(out["R"]["read"], ["/api/tasks?decide=1", f"/api/tasks/{self.old}", "/api/triage/leads"])
 
     def test_promote_and_park_post_the_edit_route_and_undo_reverses_each(self):
         out = self.run_page(f"""FIELD_VALUES = {{ repo: '/repos/example', check: 'make test passes' }};
@@ -503,7 +514,7 @@ R.owe = ELS['owe-list'].html;""", after_post=later)
         self.connection.commit()
         self.doc = tasks_screen.document(self.connection, now=NOW)
         out = self.run_page(f"""const A = ANSWER;
-ANSWER = (path, body) => path === '/api/tasks' && OUT.posts.length ? new Promise(() => {{}}) : A(path, body);
+ANSWER = (path, body) => path === '/api/tasks?decide=1' && OUT.posts.length ? new Promise(() => {{}}) : A(path, body);
 shellRun(cmd('followup.snooze'), C.get('followup:{rep}')); await flush(); await flush();
 R.owe = ELS['owe-list'].html;""")
         self.assertEqual([p[0] for p in out["posts"]], [f"/api/items/{rep}"])

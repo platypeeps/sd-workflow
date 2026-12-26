@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Stop hook: a session that did work files its open threads before it stops (pack sd:15857).
+
+While `sd.auto` names `threads`, a session that called a writing tool since its last collection is told once
+to run the unprompted open-threads collection (`skills/sd-next/references/open-threads.md`) and then stop.
+The first rule that matches ends the hook. Every rule but the last is silent: exit 0, no output.
+
+1. `sd.auto` does not name `threads`, or the config does not read. The payload is not read.
+2. The input is no JSON object, its event is not `Stop`, or it names no session and transcript.
+3. `stop_hook_active`: a stop hook just continued the session. When this hook's marker is younger than `QUIET`
+   the collection just ran, and the marker takes the transcript's size. Another hook's block moves nothing.
+4. `agent_id` or `agent_transcript_path` is present, or the transcript sits in a `subagents` folder: a subagent
+   or a teammate. Not verified for a teammate: no teammate's Stop payload was read. It is read before rule 3:
+   a teammate shares its lead's session id, and its stop must not move the lead's marker.
+5. `SD_BUILD_RUN` is set: a builder.
+6. `OTEL_RESOURCE_ATTRIBUTES` names `sd.job=`: a scheduled run.
+7. `CLAUDE_CODE_ENTRYPOINT` is not `cli`: a `claude -p` run reads `sdk-cli`, and an unknown surface is silent.
+8. `background_tasks` or `session_crons` is not empty: the session waits and will stop again.
+9. The marker is younger than `QUIET`: one collection a session each half hour.
+10. The transcript past the marker's offset holds no call of a tool in `WORK`: no work.
+11. Else it writes the marker, then prints `{"decision": "block", "reason": <text>}`.
+
+The marker is `$XDG_STATE_HOME/sd/threads/<session>.json`: when the hook spoke, and the transcript size the
+next look starts from. A marker that does not read counts as none. A silent path makes no model call, opens
+no database and imports no `sd_db`. Any error lets the session stop: exit 0, one line on stderr.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+from collections.abc import Mapping
+from pathlib import Path
+
+PACK = Path(os.path.realpath(__file__)).parent.parent
+# The helper module this hook imports, beside bin/ since sd:11310.
+sys.path.insert(1, str(PACK / "lib" / "sd_pack"))
+
+#: Seconds between two collections of one session, and seconds a marker is kept.
+QUIET, KEPT = 30 * 60, 7 * 24 * 3600
+#: The most transcript bytes one look reads; more than that past the offset counts as work.
+READ = 2 * 1024 * 1024
+#: A call of one of these since the last collection is work.
+WORK = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "Agent"})
+#: A session id a marker file may be named after.
+ID = re.compile(r"[\w.@-]{1,128}", re.ASCII)
+REFERENCE = PACK / "skills" / "sd-next" / "references" / "open-threads.md"
+TEXT = ("Before you stop, file this session's open threads now and ask the operator nothing: do the section "
+        "\"Unprompted\" of {reference}. Then stop. This asks at most once in 30 minutes, while `sd.auto` "
+        "names `threads`.")
+
+
+def names_threads(environ: Mapping[str, str]) -> bool:
+    """Rule 1: whether `sd.auto` names `threads`. `file_setting`, not `core_setting`: it never opens the database."""
+    import sd_lib  # noqa: PLC0415 - the one import a silent path pays for
+
+    try:
+        value = sd_lib.file_setting("auto", environ)
+    except sd_lib.ConfigError:
+        return False
+    return "threads" in (value or "").split(",")
+
+
+def marker_path(session: str, environ: Mapping[str, str]) -> Path:
+    """The session's marker, beside the pack's other state (`sd_gate_slots.directory`)."""
+    state = environ.get("XDG_STATE_HOME") or str(Path(environ.get("HOME", "~")).expanduser() / ".local" / "state")
+    return Path(state) / "sd" / "threads" / f"{session}.json"
+
+
+def read_marker(path: Path) -> tuple[float, int] | None:
+    """When the hook spoke and the offset to read from; None for no marker or one that does not read."""
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+        return float(held["at"]), int(held["offset"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def write_marker(path: Path, at: float, offset: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": at, "offset": offset}), encoding="utf-8")
+
+
+def worked(transcript: Path, offset: int) -> tuple[bool, int]:
+    """Whether the transcript past `offset` shows a call of a `WORK` tool, and the transcript's size.
+
+    A line that does not parse, or a shape this does not know, shows no call: a changed format reads as no work.
+    """
+    size = transcript.stat().st_size
+    start = offset if 0 <= offset <= size else 0  # a smaller file is another file: read it whole
+    if size - start > READ:
+        return True, size
+    with transcript.open("rb") as handle:
+        handle.seek(start)
+        lines = handle.read(size - start).decode("utf-8", "replace").splitlines()
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        message = entry.get("message") if isinstance(entry, dict) and entry.get("type") == "assistant" else None
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else ():
+            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in WORK:
+                return True, size
+    return False, size
+
+
+def sweep(folder: Path, now: float) -> None:
+    """Remove the markers no stop wrote for `KEPT` seconds."""
+    for old in folder.glob("*.json"):
+        try:
+            if now - old.stat().st_mtime > KEPT:
+                old.unlink()
+        except OSError:
+            continue
+
+
+def main_session(payload: object) -> tuple[str, Path] | None:
+    """Rules 2 and 4: the session and transcript of a main session's Stop payload, else None."""
+    if not isinstance(payload, dict) or payload.get("hook_event_name") != "Stop":
+        return None
+    session, transcript = payload.get("session_id"), payload.get("transcript_path")
+    if not (isinstance(session, str) and ID.fullmatch(session) and isinstance(transcript, str) and transcript):
+        return None
+    if payload.get("agent_id") or payload.get("agent_transcript_path") or "subagents" in Path(transcript).parts:
+        return None
+    return session, Path(transcript)
+
+
+def unattended(environ: Mapping[str, str]) -> bool:
+    """Rules 5 to 7: a builder, a scheduled run, or a surface that is not the interactive command line."""
+    # The whole key (lead review, sd:15857): as a substring, `other.sd.job=dev` read as a job.
+    job = any(pair.strip().startswith("sd.job=") for pair in environ.get("OTEL_RESOURCE_ATTRIBUTES", "").split(","))
+    return bool(environ.get("SD_BUILD_RUN") or job or environ.get("CLAUDE_CODE_ENTRYPOINT") != "cli")
+
+
+def stop_reason(payload: dict, environ: Mapping[str, str], now: float) -> str | None:
+    """Rules 2 to 11: the text that holds this stop, or None to let the session stop."""
+    found = main_session(payload)
+    if found is None:
+        return None
+    path = marker_path(found[0], environ)
+    marker = read_marker(path)
+    young = marker is not None and 0 <= now - marker[0] < QUIET
+    if payload.get("stop_hook_active"):
+        if marker is not None and young:
+            write_marker(path, marker[0], found[1].stat().st_size)
+        return None
+    if unattended(environ) or payload.get("background_tasks") or payload.get("session_crons") or young:
+        return None
+    work, size = worked(found[1], marker[1] if marker is not None else 0)
+    if not work:
+        return None
+    write_marker(path, now, size)
+    sweep(path.parent, now)
+    return TEXT.format(reference=REFERENCE)
+
+
+def threads_main() -> int:
+    try:
+        if not names_threads(os.environ):
+            return 0
+        try:
+            payload = json.load(sys.stdin)
+        except ValueError:
+            return 0
+        why = stop_reason(payload, os.environ, time.time()) if isinstance(payload, dict) else None
+    except Exception as error:  # noqa: BLE001 - a broken hook must not hold a session
+        print(f"sd-session-threads: letting the session stop: {error!r}", file=sys.stderr)
+        return 0
+    if why:
+        print(json.dumps({"decision": "block", "reason": why}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(threads_main())

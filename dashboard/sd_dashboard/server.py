@@ -39,7 +39,6 @@ import threading
 import time
 import traceback
 from datetime import datetime, timezone
-from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -79,6 +78,8 @@ STATIC_FILES = caching.STATIC_FILES
 
 DEFAULT_PORT = 8767
 SESSION_SECONDS = 3600
+#: The session cookie's name. A second dashboard on this host, on another port, names its own (sd:15772): cookies ignore the port.
+SESSION_COOKIE = "sd_session"
 #: Why a read without a valid page session is refused: a session lasts SESSION_SECONDS and a restart ends it, so the
 #: page's own fix is a reload (sd:5664); reselecting a row reads with the same dead session.
 SESSION_ENDED = "its session ended, as it does after an hour or when the dashboard restarts."
@@ -704,7 +705,7 @@ class Dashboard(BaseHTTPRequestHandler):
         session = self._session(context) or self._new_session(context)
         token = self._csrf(session)
         body = body.replace("</head>", f'<meta name="sd-csrf" content="{token}"></head>', 1)
-        cookie = f"sd_session={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECONDS}"
+        cookie = f"{SESSION_COOKIE}={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECONDS}"
         if context.secure:
             cookie += "; Secure"
         self._send(200, body.encode("utf-8"), "text/html; charset=utf-8", cookie=cookie)
@@ -769,22 +770,16 @@ class Dashboard(BaseHTTPRequestHandler):
     def _session(self, context):
         if context is None or len(self.headers.get_all("Cookie", [])) != 1:
             return None
-        try:
-            cookie = SimpleCookie(self.headers.get("Cookie", ""))
-            session = cookie["sd_session"].value
-            stamp, random, signature = session.split(".")
-            if not re.fullmatch(r"[0-9]{1,12}", stamp):
-                return None
-            age = time.time() - int(stamp)
-            if (not (0 <= age <= SESSION_SECONDS)
-                    or not re.fullmatch(r"[a-f0-9]{48}", random)
-                    or not re.fullmatch(r"[a-f0-9]{64}", signature)):
-                return None
-            if not hmac.compare_digest(signature, self._mac(f"{stamp}.{random}\n{context.scope}")):
-                return None
-            return session
-        except (CookieError, KeyError, ValueError):
-            return None
+        # The one cookie, by its shape, wherever it sits (sd:15861). Cookies ignore the port, so another local app's
+        # share the header, and a parser of the whole header stops at the first one it cannot read: `other={"a":1}`
+        # ahead of the session's read as no session, and every read and save answered 403 until the cookies were cleared.
+        for found in re.finditer(rf"(?:^|;)[ \t]*{SESSION_COOKIE}=([0-9]{{1,12}})\.([a-f0-9]{{48}})\.([a-f0-9]{{64}})[ \t]*(?=;|$)",
+                                 self.headers.get("Cookie", "")):
+            stamp, random, signature = found.groups()
+            if (0 <= time.time() - int(stamp) <= SESSION_SECONDS
+                    and hmac.compare_digest(signature, self._mac(f"{stamp}.{random}\n{context.scope}"))):
+                return f"{stamp}.{random}.{signature}"
+        return None
 
     def _csrf(self, session):
         return self._mac("csrf." + session)
@@ -827,12 +822,14 @@ class Dashboard(BaseHTTPRequestHandler):
         """`/ui/sections.js`: the rail's map on every request, and each page's badge for a signed-in page (sd:3446).
 
         Unversioned and never cached, since the badges change. A request without a session gets the map alone: the
-        badges are workflow state, and a page on another site that loads this script sends no cookie (SameSite).
+        badges are workflow state, and a page on another site that loads this script sends no cookie (SameSite). The
+        feedback addresses name the repositories the code comes from, so they too need a session (sd:15865).
         """
         from . import documents, places, v2
 
-        badges, realms = {}, []
-        if self._session(context):
+        badges, realms, order, first = {}, [], {}, False
+        session = bool(self._session(context))
+        if session:
             # The badges each page's last read kept; the live pages' reads run after this read (sd:9310).
             badges = self.badges.read()
             # A busy store reads as one that could not open (sd:7842): the realms are then empty.
@@ -844,13 +841,16 @@ class Dashboard(BaseHTTPRequestHandler):
                     connection = None
                 # The realm labels are the operator's own (dashboard.realms), so a request without a session gets none.
                 realms = places.realm_places(connection)
+                order = v2.rail_order(connection)  # the operator's own order of the rail (sd:15772)
+                first = v2.first_run(connection)
             finally:
                 if connection is not None:
                     connection.close()
                 if slot:
                     self.reads.release()
             self.badges.refresh_later(self._refresh_badges)
-        self._send(200, v2.sections(badges, realms, documents.pinned() if self._session(context) else []), "text/javascript; charset=utf-8")
+        self._send(200, v2.sections(badges, realms, documents.pinned() if session else [], order, first, feedback=session),
+                   "text/javascript; charset=utf-8")
 
     def _refresh_badges(self):
         """The live pages' rail badges, read on the `Badges` thread (sd:9310). It takes no read slot: `refresh_later`
@@ -1051,9 +1051,19 @@ class Dashboard(BaseHTTPRequestHandler):
         A page gets the sandboxing policy; an asset keeps the dashboard's policy
         and relaxes only its resource policy, so the sandboxed page may load it.
         """
-        from .designs import ASSET_HEADERS, FONT_HEADERS, POLICY, read, resolve
+        from .designs import (
+            ASSET_HEADERS,
+            FONT_HEADERS,
+            POLICY,
+            read,
+            resolve,
+            unlocked,
+        )
 
-        found = resolve(tail)
+        # sd:15861: no session check can stand here, as a sandboxed mockup's own loads carry no cookie; the address's
+        # token does. A request without it gets the 404 of every other miss.
+        path = unlocked(tail)
+        found = None if path is None else resolve(path)
         if found is None:
             return self._page(404, "No such design file.")
         target, kind = found

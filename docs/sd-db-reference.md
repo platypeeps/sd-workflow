@@ -139,7 +139,8 @@ Do not run the verb again until the hub answers for R.
 - A plain `BEGIN` opens a read transaction under `query_only`: no R and no row.
 - A session silent for 4 seconds inside an open transaction is closed, which rolls it back.
   That is below the 5-second `BUSY_TIMEOUT`, so a hub writer behind an abandoned satellite gets the lock.
-- No `request_outcome` row is ever deleted.
+- The nightly prune deletes a `request_outcome` row a week after its commit (`retention.OUTCOME_AGE`).
+  Ask for R within that week: after it, a committed R answers `absent`.
 - A local connection ignores R.
 
 ## Refusals
@@ -323,6 +324,38 @@ It is not the inbound issue source `repo channels PATH jira=KEY` names, and sett
 A key is `A-Z`, then 1 to 254 of `A-Z`, `0-9` or `_`; the column's CHECK holds the same spelling.
 `repo list` does not show it, so no reader that counts its fields moves.
 `repos.jira_project` reads it for code: no row reads None, and a database not yet migrated raises `SchemaTooOld`.
+
+## Ticket guard
+
+The setting row `sd.ticket_guard` turns the ticket guard on (pack sd:15875). It is unset on every database, and unset is off.
+The tracker is the team's shared store: an item's owner is its ticket's assignee, as the `shadow` row holds it.
+
+    sd config set sd.ticket_guard on     # off again: sd config unset sd.ticket_guard
+
+On, no session and no build takes an item whose ticket is open and assigned to other people only.
+`reads.ticket_hold` (in `lib/sd_db/tickets.py`) answers the refusal, and four places ask it:
+
+- `writes.transition`, for a move into `in_progress`;
+- the Build's press and auto-pickup, through `build_queue._press_refusal`;
+- `teammate.start`;
+- `workflow.edit_item`, for the Unpark of an item that was parked from `in_progress`. The Build's own unparks do not ask.
+  Nor does the Undo of a close that restores a park, nor a `Park it` ruling that replaces a park with one by hand:
+  the item ends parked, and its Unpark asks.
+
+The refusal names the ticket and its assignee. While the tracker's sync is not fresh (`progress.tracker_freshness`), it also names the row's age.
+Every other case passes, and the guard says nothing:
+
+- an item whose ref names no ticket, and a ref to a pull request;
+- a closed row, an unassigned one, and one the operator holds;
+- no row, two rows for one ref, and an assignee that did not read;
+- a `github:` ref to a repository outside intake, whatever its row says. `repo github-issues PATH read` puts a repository in reach;
+- an item an open build owns. The press, the pickup or the teammate start was the take; the claim is no new one.
+  So a ticket that changes hands after the press stops no build, and a build queued before the key went on is not checked.
+
+"Mine" on Jira is a row whose `reason` is `assigned`. On GitHub it is the operator's login among the row's assignees.
+That login is the author of the `filed` rows; while no row names one, every GitHub ref passes.
+The guard reads the shadow alone and calls no tracker, so it is as old as the last sync.
+Unset, it reads its setting row and returns.
 
 ## Declarations
 

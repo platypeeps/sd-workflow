@@ -257,7 +257,7 @@ class TheSettingsLink(unittest.TestCase):
                   "location.hash = '#f-dashboard.status_services'; OUT.focused = null;\n"
                   "ELS['f-dashboard.status_services'] = Object.assign(El('f-dashboard.status_services'),"
                   " { focus() { OUT.focused = this.id; } });\n"
-                  "window.shell = { post, getJSON, railWidth: () => null };\n" + PAGE_JS
+                  "window.shell = { post, getJSON, railWidth: () => null, paneWidth: () => null };\n" + PAGE_JS
                   + "\nconst flush = async () => { for (let i = 0; i < 200; i++) await null; };\n"
                   "(async () => { try { (DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f()); await flush();\n"
 

@@ -1,5 +1,8 @@
-"""Messages (sd:11382): the Slack watchers' original messages, one group per watcher on the watch list, each with the
-summary the watcher keeps. Mark read posts /api/messages/read, the view store's `messages:<watcher>` row."""
+"""Messages (sd:11382): the watchers' original messages, one group per watcher on a watch list, each with the summary
+the watcher keeps. Mark read posts /api/messages/read, the view store's `messages:<watcher>` row.
+
+The page is the framework's (operator 2026-12-24, sd:15772). A plugin registers its message tracking with its `watchers`
+config key (`sd_db.messages.owners`); each group carries its `area`, the owning plugin's, else Personal, for the Area pick."""
 
 from __future__ import annotations
 
@@ -12,10 +15,15 @@ DIGEST = "Slack Daily Digest"
 def _read(read):
     from sd_db import messages, routine_briefs
 
+    from ...places import owner_areas
+
     newest = routine_briefs.rows(read.connection, series=DIGEST, limit=1)
     digest = ({"item": newest[0]["id"], "date": newest[0]["brief"].get("day"), "new": newest[0]["new"]}
               if newest else None)
-    return {**messages.read(read.connection), "digest": digest}
+    doc, areas = messages.read(read.connection), owner_areas()  # the one rule Tickets reads too (sd:15863)
+    for group in doc["watchers"]:
+        group["area"] = areas.get(group["owner"], "personal")
+    return {**doc, "digest": digest}
 
 
 def _mark(payload, principal):

@@ -338,12 +338,16 @@ class TheRows(Lane, ScreenCase):
         self.assertEqual(self.calls().count(["lane", "retry", "--help"]), 2)
 
     def test_each_lane_carries_its_checkouts_realm(self):
-        """pack sd:6016: the realm tab a lane shows under is places.realm_of over its checkout; unread rules give None."""
+        """pack sd:6016: the realm tab a lane shows under is places.realm_of over its checkout. sd:15863: a row never
+        set names no realm, so the lane is Personal's, as its items are on Tasks; only rules that did not read give None."""
         for text, realm in ((f"realm|work|Work|{self.checkout.parent}/*\n", "work"), ("realm|work|Work|/elsewhere/*\n", "personal"),
-                            (None, None)):
+                            (None, "personal")):
             set_setting(self.connection, "dashboard.realms", text)
             with self.subTest(realm=realm):
                 self.assertEqual([lane["realm"] for lane in queue_screen.document(self.connection, now=NOW)["lanes"]], [realm])
+        unread = {"state": "error", "source": "dashboard.realms", "problems": ["locked"], "list": []}
+        with mock.patch("sd_dashboard.places.realms", return_value=unread):
+            self.assertEqual([lane["realm"] for lane in queue_screen.document(self.connection, now=NOW)["lanes"]], [None])
 
     def test_the_hoa_checkouts_lane_is_realm_hoa_before_a_glob_that_claims_it(self):
         """pack sd:7687: the hoa checkout's lane is HOA's, as its items are on Tasks, with or without a realm list."""
@@ -2247,7 +2251,7 @@ def as_suggested(rows):
             for r in rows if r["queue"] == "ready"]
 
 
-class TheView(Lane, ReaderCase):
+class QueueView(Lane, ReaderCase):
     """pack sd:7234: Today's Queue view against the lane document `queue_screen` builds from the fixture, the build runs
     and runner builds below, and the /api/now document with a live item and ready items."""
 
@@ -2294,7 +2298,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
     # pack sd:7314: with no `show` key Suggested is on; the view's tests start from every filter off, as `?show=` keeps it.
     SYSTEM = "~/repos/example/system"
 
-    def run_view(self, body, search="?show=", answers=None, before=""):
+    def run_view(self, body, search="?show=", answers=None, before="", first=""):
+        """`before` runs after today.js and before the page starts; `first` runs before today.js is read."""
         answers = {"/api/queue": [200, queue_screen.document(self.connection, now=NOW)],
                    "/api/queue/builds?show=all": [200, self.BUILDS], "/api/queue/runner": [200, self.RUNNER],
                    "/api/queue/move": [200, {"ok": True, "edits": "Edits take effect at the next item boundary."}],
@@ -2308,7 +2313,11 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                  "ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : QDOCS[p] || [404, { error: 'no answer' }];\n" + before)
         start = ("document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'queue', first: true } }));\n"
                  "await flush(); await flush(); await flush();\n")
-        return self.run_page(self.JS + start + body, search=search, after=after)
+        return self.run_page(self.JS + start + body, search=search, after=after, before=first)
+
+
+class TheView(QueueView):
+    """The Queue view as a table: one row per repo, its rows under it."""
 
     def pr_answers(self, check=(200, {"checked": [901], "unread": ["sd:902 left open: not read"]})):
         doc = queue_screen.document(self.connection, now=NOW)
@@ -2626,7 +2635,9 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         bar = self.run_view("R.filters = ELS['queue-filters'].html;", answers=answers)["R"]["filters"]
         self.assertLess(bar.index('data-f="qshow"'), bar.index('data-f="qhost"'))
         self.assertLess(bar.index('data-f="qhost"'), bar.index('data-pickup="off" aria-pressed="true"'))
-        self.assertTrue(bar.endswith(">Auto-pickup: on</button>"))
+        # Operator 2026-12-24: the Queue's view switch closes the row, after the Auto-pickup button.
+        self.assertIn('>Auto-pickup: on</button><div class="vseg" role="group" aria-label="Queue view">', bar)
+        self.assertTrue(bar.endswith(">Stages</button></div>"))
 
     def test_a_host_in_the_url_is_restored_and_an_unknown_one_shows_all(self):
         out = self.run_view("R.repos = repos(); R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
@@ -2969,7 +2980,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
     def test_suggested_is_sd_nexts_order_less_live_items_each_with_why(self):
         # pack sd:7314: Suggested is what sd-next offers next, ranked server-side (sd_db.today.suggested): ready, then
         # planned, then unscheduled. The view drops a live item and keeps the rest (sd:10760). Each detail says why;
-        # a row that is not ready shows its status and offers no Build.
+        # a row that is not ready shows its status. A planning row offers Build, which sets it ready first (sd:15858).
         def row(n, why, status, priority=None, due=None):
             return {"id": n, "repo": "~/repos/example/system", "title": f"Next {n}", "status": status, "why": why,
                     "due": due, "priority": priority}
@@ -2983,7 +2994,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual(found, [("60", "ready · P1"), ("80", "planned for 2026-09-20 · P2 · planning"),
                                  ("81", "unscheduled P0 · planning"), ("82", "unscheduled · ready")])
         self.assertIn('aria-label="1 merging, 1 review, 2 next, 0 building, 3 working, 1 blocked, advisory off, 4 suggested, parked off"', out["R"]["html"])
-        self.assertEqual(out["R"]["build"], "a build takes a ready task; this one is planning")
+        self.assertIs(out["R"]["build"], True)
 
     def test_suggested_leaves_out_an_item_with_no_repo_so_no_unassociated_group_shows(self):
         # pack sd:7731 (operator ruling on sd:7699): a ready item with no repo is no Suggested row; it stays on Tasks.
@@ -5827,13 +5838,246 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual(out["gets"], ["/api/now"])
 
 
+# What Flow and Stages read that the table does not (today.js `queueView`): each row's cells, from a detached tbody the
+# row's markup is put into, and the board's own elements. The stand-in parses that markup into a small tree with the calls
+# the page makes on it: rows, cells, cloneNode, querySelectorAll, remove, before, after, textContent, dataset and style.
+FLOW_DOM = r"""
+const TEXT = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
+function Tag(tag, attrs) {
+  const n = { tag, attrs, kids: [], up: null, style: {}, dataset: {} };
+  Object.keys(attrs).filter(k => k.startsWith('data-')).forEach(k => { n.dataset[k.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = attrs[k]; });
+  const cls = (attrs.class || '').split(/\s+/).filter(Boolean), tags = () => n.kids.filter(k => typeof k !== 'string');
+  const one = s => s === '*' || (s === 'button:not(.pick)' ? tag === 'button' && !cls.includes('pick') : s[0] === '.' ? cls.includes(s.slice(1))
+    : s[0] === '[' ? s.slice(1, -1) in attrs : s === tag);
+  n.all = () => tags().flatMap(k => [k, ...k.all()]);
+  n.querySelectorAll = sel => n.all().filter(k => k.matches(sel));
+  n.matches = sel => sel.split(',').some(s => one(s.trim()));
+  n.remove = () => { n.up.kids.splice(n.up.kids.indexOf(n), 1); };
+  n.before = t => { n.up.kids.splice(n.up.kids.indexOf(n), 0, t); };
+  n.after = t => { n.up.kids.splice(n.up.kids.indexOf(n) + 1, 0, t); };
+  n.cloneNode = () => { const c = Tag(tag, attrs); n.kids.forEach(k => { if (typeof k === 'string') return c.kids.push(k); const kc = k.cloneNode(); kc.up = c; c.kids.push(kc); }); return c; };
+  Object.defineProperty(n, 'textContent', { get: () => n.kids.map(k => typeof k === 'string' ? k : k.textContent).join('') });
+  Object.defineProperty(n, 'rows', { get: () => tags().filter(k => k.tag === 'tr') });
+  Object.defineProperty(n, 'cells', { get: () => tags().filter(k => k.tag === 'td' || k.tag === 'th') });
+  return n;
+}
+function parsed(markup) {
+  const root = Tag('#root', {}); let at = root;
+  for (const m of String(markup || '').matchAll(/<(\/?)([a-zA-Z][\w-]*)((?:"[^"]*"|[^>"])*)>|([^<]+)/g)) {
+    if (m[4] !== undefined) { at.kids.push(m[4].replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => TEXT[e])); continue; }
+    if (m[1]) { at = at.up || at; continue; }
+    const attrs = {}; for (const a of m[3].matchAll(/([\w-]+)(?:="([^"]*)")?/g)) attrs[a[1]] = (a[2] || '').replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => TEXT[e]);
+    const k = Tag(m[2].toLowerCase(), attrs); k.up = at; at.kids.push(k);
+    if (!/\/\s*$/.test(m[3]) && !['br', 'input', 'img', 'hr'].includes(k.tag)) at = k;
+  }
+  return root;
+}
+{ const make = document.createElement;
+  document.createElement = tag => { const e = make(tag); if (tag === 'tbody') Object.defineProperty(e, 'rows', { get: () => parsed(e.html).rows }); return e; }; }
+// The board: its markup parsed once per draw, so what the page sets on a part (its share of the bar) is read back from it.
+const FLOW = document.getElementById('queue-flow'), TABLE = document.getElementById('queue-table'), BOARD = { html: null, tree: parsed('') }, FLOW_CLASS = {};
+const board = () => { if (BOARD.html !== FLOW.html) { BOARD.html = FLOW.html; BOARD.tree = parsed(FLOW.html); } return BOARD.tree; };
+FLOW.querySelectorAll = sel => board().querySelectorAll(sel);
+FLOW.classList.toggle = (name, on) => { FLOW_CLASS[name] = !!on; };
+const said = n => n.textContent.replace(/\s+/g, ' ').trim();
+const pickView = v => ELS['queue-filters'].listeners.click[0]({ target: { closest: s => s === '[data-qview]' ? { dataset: { qview: v } } : null } });
+const flowOpen = key => FLOW.listeners.click[0]({ target: { closest: s => s === '[data-flow-open]' ? { dataset: { flowOpen: key } } : null } });
+const pressed = () => Object.fromEntries([...ELS['queue-filters'].html.matchAll(/data-qview="(\w+)" aria-pressed="(true|false)"/g)].map(m => [m[1], m[2]]));
+// Each column: its name, its count and each card as [repo, what, detail, age, state, the repo key it opens].
+const columns = () => board().querySelectorAll('section').filter(s => s.matches('.flow-col')).map(s => ({ name: s.attrs['aria-label'], none: s.matches('.none'),
+  head: said(s.querySelectorAll('h3')[0]), empty: s.querySelectorAll('.flow-none').map(said),
+  cards: s.querySelectorAll('.flow-card').map(b => [...['.repo', '.what', '.detail', '.age'].map(c => b.querySelectorAll(c).map(said).join('')), b.dataset.state, b.dataset.flowOpen]) }));
+// Each repo's line in Stages: its name, the key it opens, and each part of its bar as [stage, text, the share the page set].
+const stageRows = () => board().querySelectorAll('.stage-row').map(b => ({ repo: said(b.querySelectorAll('.repo')[0]), opens: b.dataset.flowOpen, tag: b.tag,
+  bar: b.querySelectorAll('.stage-bar')[0].kids.filter(k => typeof k !== 'string').map(x => [x.dataset.stage, said(x), x.style.flexGrow]) }));
+"""
+#: The page's kept choices: today.js reads the Queue's view from localStorage as it is read, so this stands before it.
+KEPT = "var STORE = %s; var localStorage = { getItem: k => k in STORE ? STORE[k] : null, setItem: (k, v) => { STORE[k] = String(v); } };\n"
+
+
+class TheFlow(QueueView):
+    """Operator 2026-12-24: the Queue has a view switch. Table is the list per repo; Flow is one board of every repo's rows,
+    a column per state; Stages is what needs the operator beside one bar per repo. A card or a repo's line opens that repo
+    in the table, where the row's controls are. The choice is kept in localStorage under sd.queue.view."""
+
+    def run_flow(self, body, kept=None, **more):
+        return self.run_view(body, before=FLOW_DOM, first=KEPT % json.dumps(kept or {}), **more)
+
+    def test_the_switch_reads_table_flow_stages_and_the_table_shows_first(self):
+        out = self.run_flow("R.bar = ELS['queue-filters'].html; R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];")
+        self.assertIn('<div class="vseg" role="group" aria-label="Queue view"><button type="button" data-qview="table" aria-pressed="true">'
+                      'Table</button><button type="button" data-qview="flow" aria-pressed="false">Flow</button>'
+                      '<button type="button" data-qview="stages" aria-pressed="false">Stages</button></div>', out["R"]["bar"])
+        self.assertEqual(out["R"]["pressed"], {"table": "true", "flow": "false", "stages": "false"})
+        self.assertEqual(out["R"]["hidden"], [False, True], "the table shows and the board is hidden")
+
+    def test_flow_hides_the_table_and_draws_one_column_per_state(self):
+        out = self.run_flow("pickView('flow'); R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];"
+                            " R.cols = columns(); R.stages = FLOW_CLASS.stages; R.rows = stageRows();")
+        self.assertEqual(out["R"]["pressed"], {"table": "false", "flow": "true", "stages": "false"})
+        self.assertEqual(out["R"]["hidden"], [True, False], "the board shows in place of the table")
+        self.assertIs(out["R"]["stages"], False)
+        self.assertEqual(out["R"]["rows"], [], "Flow draws no bar per repo")
+        # Every repo's rows at once, in the table's order of states, each with its count.
+        self.assertEqual([c["head"] for c in out["R"]["cols"]], ["working 5", "merging 1", "next 2", "blocked 2"])
+        self.assertEqual([c["name"] for c in out["R"]["cols"]], ["working", "merging", "next", "blocked"])
+        working = {card[1]: card for card in out["R"]["cols"][0]["cards"]}
+        self.assertEqual(list(working), ["#40 Live work", "queue-notes-1", "sd1775-2", "#7 Seven", "#41 Port the page"])
+        self.assertEqual([card[0] for card in working.values()], ["system", "system", "system", "alpha", "sd"])
+
+    def test_a_card_holds_its_rows_text_state_and_repo_and_none_of_its_controls(self):
+        out = self.run_flow("pickView('flow'); R.cols = columns(); open('system'); R.table = ELS.queue.html;")
+        cards = {card[1]: card for col in out["R"]["cols"] for card in col["cards"]}
+        key = str(self.checkout)
+        # What, Detail and Age as the table's row says them; the state is the row's lamp; the card opens the row's repo.
+        self.assertEqual(cards["#9 Old failure, since retried"], [
+            "system", "#9 Old failure, since retried",
+            "position 1 · gate success (sd-check pass) · early review blocking · head bbbbbbbbbbbb", "#1", "queued", key])
+        self.assertEqual(cards["#40 Live work"], ["system", "#40 Live work", "worktree pack-40 branch name", "30m", "ok", key])
+        self.assertEqual(cards["#7 Seven"][3:], ["20m 0s", "caution", "/repos/alpha"])
+        self.assertEqual(cards["#4 Moved head"][4], "warning")
+        # The row's controls and its marker's words stay in the table: one place acts.
+        self.assertIn('data-act="hold" data-item="9"', out["R"]["table"])
+        self.assertIn('<span class="sr">waiting · </span>next', out["R"]["table"])
+        said = " ".join(" ".join(card[:4]) for card in cards.values())
+        for control in ("Hold", "Cancel…", "Release…", "Top", "waiting ·", "needs you ·"):
+            self.assertNotIn(control, said)
+
+    def test_a_state_with_no_row_keeps_its_column_and_says_so(self):
+        doc = queue_screen.document(self.connection, now=NOW)
+        doc["lanes"][0]["rows"] = [row for row in doc["lanes"][0]["rows"] if row["state"] != "merging"]
+        out = self.run_flow("pickView('flow'); R.cols = columns();", answers={"/api/queue": [200, doc]})
+        merging = out["R"]["cols"][1]
+        self.assertEqual([merging["name"], merging["head"], merging["none"], merging["cards"], merging["empty"]],
+                         ["merging", "merging 0", True, [], ["Nothing merging."]])
+        self.assertEqual([c["none"] for c in out["R"]["cols"]], [False, True, False, False])
+
+    def test_a_filters_rows_get_their_own_column_only_while_it_is_on(self):
+        out = self.run_flow("pickView('flow'); R.off = columns().map(c => c.name); press('ended'); R.on = columns();")
+        self.assertNotIn("ended", out["R"]["off"])
+        self.assertEqual([c["name"] for c in out["R"]["on"]], ["working", "merging", "next", "blocked", "ended"])
+        self.assertIn("gamma", [card[0] for card in out["R"]["on"][-1]["cards"]])
+
+    def test_stages_lists_what_needs_you_beside_one_bar_per_repo(self):
+        out = self.run_flow("pickView('stages'); R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];"
+                            " R.stages = FLOW_CLASS.stages; R.cols = columns(); R.rows = stageRows(); R.html = FLOW.html;")
+        self.assertEqual(out["R"]["pressed"], {"table": "false", "flow": "false", "stages": "true"})
+        self.assertEqual(out["R"]["hidden"], [True, False])
+        self.assertIs(out["R"]["stages"], True, "the board carries .stages, which today.css lays out")
+        # Needs you: the blocked rows, as cards.
+        self.assertEqual([[c["name"], c["head"]] for c in out["R"]["cols"]], [["Needs you", "Needs you 2"]])
+        self.assertEqual([card[1] for card in out["R"]["cols"][0]["cards"]], ["#5 Prepared only", "#4 Moved head"])
+        # By repo: a button per repo that opens it, its rows counted per state in the order work moves.
+        key = str(self.checkout)
+        self.assertIn('<section class="stage-rows" aria-label="Stages by repo"><h3>By repo <span class="n">3</span></h3>', out["R"]["html"])
+        self.assertEqual([[r["repo"], r["opens"], r["tag"]] for r in out["R"]["rows"]],
+                         [["system", key, "button"], ["alpha", "/repos/alpha", "button"], ["sd", "~/repos/sd", "button"]])
+        self.assertEqual([[part[0], part[1]] for part in out["R"]["rows"][0]["bar"]],
+                         [["next", "2 next"], ["working", "3 working"], ["merging", "1 merging"], ["blocked", "2 blocked"]])
+        self.assertEqual([part[:2] for part in out["R"]["rows"][1]["bar"]], [["working", "1 working"]])
+
+    def test_a_stage_bars_parts_get_their_share_from_script_and_no_style_attribute(self):
+        """The page's policy refuses a style attribute, so each part's flex-grow is set on the element once drawn."""
+        out = self.run_flow("pickView('stages'); R.rows = stageRows(); R.html = FLOW.html;")
+        self.assertNotIn("style=", out["R"]["html"])
+        self.assertIn('<span data-stage="working" data-grow="3">3 working</span>', out["R"]["html"])
+        self.assertEqual([part[2] for part in out["R"]["rows"][0]["bar"]], ["2", "3", "1", "2"])
+        self.assertEqual([part[2] for part in out["R"]["rows"][2]["bar"]], ["1"])
+
+    def test_stages_with_nothing_blocked_or_failing_says_so(self):
+        doc = queue_screen.document(self.connection, now=NOW)
+        doc["lanes"][0]["rows"] = [row for row in doc["lanes"][0]["rows"] if row["state"] != "blocked"]
+        out = self.run_flow("pickView('stages'); R.cols = columns(); R.rows = stageRows();", answers={"/api/queue": [200, doc]})
+        self.assertEqual([out["R"]["cols"][0]["head"], out["R"]["cols"][0]["empty"]], ["Needs you 0", ["Nothing is blocked or failing."]])
+        self.assertNotIn("blocked", [part[0] for part in out["R"]["rows"][0]["bar"]])
+
+    def test_a_row_that_fails_needs_you_whatever_its_state(self):
+        """A warning row that is not blocked (an ended build that was interrupted) is listed under Needs you."""
+        out = self.run_flow("press('ended'); pickView('stages'); R.cols = columns(); R.rows = stageRows();")
+        need = out["R"]["cols"][0]["cards"]
+        self.assertEqual([card[4] for card in need], ["warning"] * len(need))
+        self.assertIn("gamma", [card[0] for card in need])
+        self.assertEqual([r["bar"] for r in out["R"]["rows"] if r["repo"] == "gamma"][0][0][:2], ["ended", "1 ended"])
+
+    def test_a_card_opens_its_repo_in_the_table(self):
+        for view in ("flow", "stages"):
+            with self.subTest(view=view):
+                out = self.run_flow(f"pickView('{view}'); flowOpen('/repos/alpha'); R.pressed = pressed(); R.repos = repos();"
+                                    " R.hidden = [!!TABLE.hidden, !!FLOW.hidden]; R.kept = STORE['sd.queue.view'];")
+                self.assertEqual(out["R"]["pressed"], {"table": "true", "flow": "false", "stages": "false"})
+                self.assertEqual(out["R"]["hidden"], [False, True])
+                self.assertEqual(out["R"]["repos"], ["system:false", "alpha:true", "sd:false"])
+                self.assertEqual(out["R"]["kept"], "table")
+
+    def test_a_press_on_the_board_but_no_card_changes_nothing(self):
+        out = self.run_flow("pickView('flow'); FLOW.listeners.click[0]({ target: { closest: () => null } });"
+                            " R.pressed = pressed(); R.kept = STORE['sd.queue.view'];")
+        self.assertEqual(out["R"]["pressed"], {"table": "false", "flow": "true", "stages": "false"})
+        self.assertEqual(out["R"]["kept"], "flow")
+
+    def test_the_choice_is_kept_and_the_page_starts_in_it(self):
+        out = self.run_flow("pickView('flow'); R.flow = STORE['sd.queue.view']; pickView('stages'); R.stages = STORE['sd.queue.view'];"
+                            " pickView('table'); R.table = STORE['sd.queue.view'];")
+        self.assertEqual([out["R"]["flow"], out["R"]["stages"], out["R"]["table"]], ["flow", "stages", "table"])
+        for kept, hidden, rows in (("flow", [True, False], 0), ("stages", [True, False], 3), ("table", [False, True], 0)):
+            with self.subTest(kept=kept):
+                out = self.run_flow("R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden]; R.rows = stageRows().length;"
+                                    " R.cols = columns().length;", kept={"sd.queue.view": kept})
+                self.assertEqual([view for view, on in out["R"]["pressed"].items() if on == "true"], [kept])
+                self.assertEqual([out["R"]["hidden"], out["R"]["rows"]], [hidden, rows])
+                self.assertEqual(out["R"]["cols"], {"flow": 4, "stages": 1, "table": 0}[kept])
+
+    def test_a_kept_value_that_names_no_view_is_the_table(self):
+        out = self.run_flow("R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];", kept={"sd.queue.view": "board"})
+        self.assertEqual(out["R"]["pressed"], {"table": "true", "flow": "false", "stages": "false"})
+        self.assertEqual(out["R"]["hidden"], [False, True])
+
+    def test_a_browser_that_refuses_storage_still_switches_for_this_page(self):
+        refuses = "var localStorage = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };\n"
+        out = self.run_view("R.first = pressed(); pickView('stages'); R.then = pressed(); R.rows = stageRows().length;"
+                            " flowOpen('/repos/alpha'); R.back = pressed();", before=FLOW_DOM, first=refuses)
+        self.assertEqual(out["R"]["first"], {"table": "true", "flow": "false", "stages": "false"})
+        self.assertEqual(out["R"]["then"], {"table": "false", "flow": "false", "stages": "true"})
+        self.assertEqual(out["R"]["rows"], 3)
+        self.assertEqual(out["R"]["back"], {"table": "true", "flow": "false", "stages": "false"})
+
+    def test_the_board_and_the_table_share_the_queues_section_and_heading(self):
+        html = (V2 / "today.html").read_text(encoding="utf-8")
+        sections = re.findall(r'<section[^>]*id="view-queue".*?</section>', html, re.S)
+        self.assertEqual(len(sections), 1)
+        self.assertRegex(sections[0], r'(?s)<tbody id="queue">.*</table>\s*<div class="flow" id="queue-flow" aria-labelledby="queue-h" hidden></div>')
+        self.assertIn('id="queue-h"', sections[0])
+
+    def test_the_style_sheet_lays_out_what_the_board_draws(self):
+        """Each class and attribute queueView writes has its rule in today.css; a part's share is flex-grow, set by script."""
+        css = re.sub(r"/\*.*?\*/", "", (V2 / "static" / "today.css").read_text(encoding="utf-8"), flags=re.S)
+        for selector in (".flow {", ".flow-col {", ".flow-col.none {", ".flow-card {", '.flow-card[data-state="warning"] {',
+                         ".flow-none {", ".flow.stages > .flow-col {", ".stage-rows {", ".stage-row {",
+                         ".stage-bar {", ".stage-bar > span {", '.stage-bar > [data-stage="blocked"] {'):
+            self.assertIn(selector, css)
+        self.assertRegex(css, r"\.stage-bar \{[^}]*display: flex")
+        self.assertRegex(css, r"\.stage-bar > span \{[^}]*flex: 1 0 auto")
+        self.assertRegex(css, r"\.flow \{[^}]*display: flex")
+
+    def test_the_hidden_board_is_not_drawn(self):
+        """`.flow` sets display, and an author rule outranks the browser's own rule for the hidden attribute: back in Table,
+        the board's last cards stayed under the table. The sheet hides the hidden board itself."""
+        rules = page_rules()
+        shows = [(at, sel) for at, sel, body in rules if sel in (".flow", ".flow.stages") and DISPLAY.search(body)]
+        hides = [(at, sel) for at, sel, body in rules if sel == ".flow[hidden]" and DISPLAY.findall(body) == ["none"]]
+        self.assertTrue(shows, "the board's own display rule moved: read today.css again")
+        self.assertTrue(hides, "no rule hides the hidden board: .flow { display: flex } outranks [hidden]")
+        for at, sel in shows:
+            self.assertGreater((specificity(".flow[hidden]"), hides[-1][0]), (specificity(sel), at), f"{sel} outranks .flow[hidden]")
+
+
 class TheMovedAddresses(unittest.TestCase):
     """pack sd:7234: Today's old #view=queues and #view=motion open the Queue view; /queue redirects (TheMove)."""
 
     def test_an_old_queues_hash_lands_on_the_queue_view(self):
         block = re.search(r"^// moved:start\n(.*?)^// moved:end$", TODAY_JS, re.S | re.M).group(1)
         for was in ("queues", "motion"):
-            script = ("var OUT = {}; var location = { hash: '#view=%s', search: '?row=x', replace: u => { OUT.replaced = u; } };\n"
+            script = ("var window = globalThis, OUT = {}; var location = { hash: '#view=%s', search: '?row=x', replace: u => { OUT.replaced = u; } };\n"
                       "var history = { replaceState: (a, b, u) => { OUT.url = u; } };\n" % was
                       + block + "\nfunction run() { return JSON.stringify(OUT); }\n")
             result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True,

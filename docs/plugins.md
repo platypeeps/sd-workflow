@@ -1,0 +1,250 @@
+---
+title: Plugins
+nav_order: 4
+---
+
+# Plugins
+
+A plugin is a folder with a manifest, `sd-plugin.json`.
+It adds dashboard pages, settings, skills and commands, and the core stays unchanged.
+This page covers the manifest, a page module, the sidebar, config keys, and one small example.
+
+An installed plugin runs inside the dashboard, with your rights. Install only code you trust.
+
+## The manifest
+
+`sd-plugin.json` sits at the top of the plugin folder. A key that the manifest reader does not know refuses by name.
+
+| Key | Rule |
+|---|---|
+| `prefix` | Required. Two to eight lowercase letters, unique among your plugins. `sd` and the core settings namespaces are reserved. |
+| `name` | The display name, in place of the prefix. One line, 40 characters at most. |
+| `description` | What the plugin adds and for whom. One line, 300 characters at most. |
+| `dashboard` | `pages`: a folder inside the plugin that holds the page modules. No other key: `actions` refuses, as nothing ran one. |
+| `config` | The settings the plugin accepts. Each key has a `description` and may have a `pattern`. |
+| `channels` | The ways the plugin delivers one message to you, each `{id, label, send}`. `send` is the command as a list, with `{title}` and `{body}`. |
+| `skills`, `agents`, `bin` | Names whose files `sd_install.py --user` installs: `skills/<name>/SKILL.md`, `agents/<name>.md`, `bin/<name>`. |
+
+`kinds`, `store`, `workflow`, `issues`, `vendor` and `interface` are for plugins that keep notes of their own.
+[Domain packs](domain-packs.md) covers each of those blocks.
+Every path in a manifest is relative, stays inside the plugin, and must exist when you install.
+
+## A page module
+
+Each module in the `pages` folder is one page. It defines `PAGE`, a `Page`, as the core pages do.
+A module without `PAGE` fails the load, so keep helper code in `pages/lib/`, a folder with no `__init__.py`.
+
+The fields of `Page` a module may set. The first four are required:
+
+- `section`: the page's name in the sidebar. It must differ from the name of every registered core page and of every other loaded plugin page.
+- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first.
+- `html`: the page's HTML file, inside the `pages` folder.
+- `item`: a reference to the work item behind the page. The core does not check it.
+- `api`: the page's API routes, each an `Api` under `/api/<prefix>/`.
+- `count`: the path of the read whose document carries the page's sidebar badge, `attention`: `{state, n, what}`. `attention(states, what)` builds one from the rows' states.
+- `live`: true runs the `count` read again after each sidebar request, for a page that reads the database alone. Otherwise the badge is what the page's own last read carried.
+- `more`: further addresses the page serves with another HTML file, each `(full-match regex, html)` under `/<prefix>/`.
+- `commands`: the POSTs the execution journal records, each a `Command(pattern, label, what, run, runs)` from `sd_dashboard.command_journal`. `key("repo")` names a run by its payload; `run` is a `Settle` that reads how a detached run ended.
+- `uploads`: raw upload routes, each an `Upload(path, suffixes, limit)` under `/api/<prefix>/`. The core stages the bytes and the page's POST names them.
+- `settings`: rows that the plugin's Settings view lists and saves, each a `Setting`.
+- `actions`: Run actions, each an `Action(name, label, check)`. `name` is `<prefix>.<verb>`, and `check(connection, values, jobs)` answers the step to run or raises `ValueError`.
+- `raw`: GETs outside `/api/`, each an `Api` with a read alone under `/<prefix>/`: a redirect or a download.
+- `area` and `issues`: the sidebar place and the Tickets rows, both below.
+
+The loader sets `name`, the module's own name; a module does not.
+
+`Api(path, read, write)` is one route.
+`read(read)` answers a GET with a document, or with `(status, document)`; `read.connection` is the database connection.
+`write(payload, principal)` answers a POST: it returns a callable that takes a write connection, or raises `ValueError`.
+For a path with an id, give `pattern`, a full-match regex, and `example`, a path it matches, in place of `path`.
+A route refuses a query string unless `query` is true.
+`Setting(key, text)` is one row. Its key is `<prefix>.<name>` or `dashboard.<name>`, and it must not repeat a manifest `config` key.
+`lines` true makes the row a list, saved whole; `pattern` is a value's full-match regex; `problems(text)` names what else is wrong with a text.
+`place_views(area)` adds an area page's Tasks, Briefs and Reports reads.
+Files in `pages/static/` serve at `/ui/<prefix>/<name>`.
+
+The dashboard reads plugins once, at its start.
+A plugin that breaks a rule above is skipped whole, and Health names why. The other pages keep serving.
+
+## Read state
+
+A page's document says how its read went in two top-level fields, the same on every page:
+
+- `state`: `read` when the source answered in full; `unset` when a needed setting or folder is not there; `down` when the source is set and did not answer; `partial` when some of it was read and some was not.
+- `reason`: one sentence a person can act on. For `unset`, what to set and where. For `down`, what did not answer and at which address. For `partial`, which parts were not read. Empty for `read`.
+
+The page reads its document with `shell.read`. When its `adopt` returns no `state`, the reader draws the document's own: `unset` as an empty state titled "Not set up", `down` as an error titled "Not reachable", `partial` as a partial state titled "Partly read", each with the `reason` and the route. A `read` document draws none.
+A page that returns its own `state` from `adopt` keeps it, so use that only for a state the two fields cannot say.
+
+## Where a page appears
+
+With no `area`, the page sits in a Plugins group, before Fleet.
+`Area(icon, ...)` moves it. `icon` names one of the dashboard's icons. The other fields are optional:
+
+| Field | Effect |
+|---|---|
+| none | The page is a dashboard of the Areas group, by name. |
+| `group` | The page joins that group: Now, Work, Knowledge or Fleet. |
+| `after`, `before` | The entry the page follows or leads. With no `group`, the page joins that entry's group. |
+| `under` | The page becomes a sub-entry of that sidebar entry, such as Files. Name a sub-entry, such as Reports, and the page sits beside it. |
+| `key` | One letter for the page's `g` shortcut. |
+| `realm` | The id of the area the page stands for. The Area dropdown on each dashboard then lists it. |
+
+Your own order, from the Sidebar view of Settings, wins over `after` and `before`.
+A page's sub-menu is `window.PAGE_VIEWS` in its script, a list of `{id, label, key}`.
+
+`Page(issues=fn)` adds rows to "Your tickets" on the Tickets dashboard. `fn(read)` returns rows of `{key, title}`.
+A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`.
+
+## Config keys
+
+A plugin declares its keys in the manifest. Nothing accepts a key that is not declared.
+
+```bash
+sd config set hello.greeting "Good morning"
+sd config get hello.greeting
+```
+
+The plugin's view in Settings edits the same keys.
+A value must match the whole `pattern`, and a pattern that does not compile refuses the manifest.
+
+An area plugin names its own repositories in a key called `repos`: globs, comma-separated, where `~` is the home folder.
+A plugin registers its message tracking in a key called `watchers`: watcher names, comma-separated. Messages then lists those watchers under the plugin's area, and `sd reports messages add` takes their runs.
+The key counts for a plugin whose page names a `realm` in its `Area`.
+A row from a matching repository belongs to that area. A row that no area claims is Personal.
+A capture typed on the area's page, or on a page under it, with no repo picked is filed as that area's own item, as `sd task add --area <id>` files one.
+
+## What a plugin may import
+
+Plugin code runs in the dashboard and imports the pack's own modules: `sd_dashboard` and the database library, `sd_db`.
+A plugin's own command also imports the pack's command modules, such as `sd_lib`.
+The table lists what the public plugin repository imports today, not every importable name. The pack's tests import each one, so a rename fails there and not in your plugin.
+A name outside the table can change without notice. Ask for it to join the table before you rely on it.
+A name with a leading underscore is private. The ones plugins imported before they had a public name, such as `_key` for `key`, still import.
+
+| Module | Names |
+|---|---|
+| `sd_dashboard` | `adversarial`, `documents`, `notes_screen`, `pack_bin`, `pack_library`, `realm_sweep`, `research_slides`, `runner_environment`, `setting_rows`, `source_intake`, `sweep` |
+| `sd_dashboard.adversarial` | `source_reviews` |
+| `sd_dashboard.claude_env` | `SHELL_ENV` |
+| `sd_dashboard.command_journal` | `UNKNOWN`, `Command`, `Settle`, `holder_item`, `key`, `moment`, `tail` |
+| `sd_dashboard.documents` | `PUBLISHED`, `REPO_ROOT`, `config_dir`, `pipe_lines`, `roots`, `within` |
+| `sd_dashboard.documents_screen` | `views` |
+| `sd_dashboard.management_screen` | `LOG_BYTES`, `job_log`, `log_tail`, `unreadable` |
+| `sd_dashboard.notes_screen` | `close_session`, `mail_intake`, `workspace` |
+| `sd_dashboard.operations_screen` | `one_snapshot` |
+| `sd_dashboard.places` | `area_of`, `briefs`, `checkout`, `placer`, `realm_of`, `realms`, `reports`, `task_rows`, `tasks` |
+| `sd_dashboard.publish_drain` | `alive`, `iso`, `write_json` |
+| `sd_dashboard.realm_sweep` | `ACCOUNT`, `DENIED`, `EXIT_ERROR`, `EXIT_OK`, `REAP_SECONDS`, `RULE`, `WITH_TOKEN`, `account`, `alive`, `ask`, `claude_binary`, `held`, `write_record` |
+| `sd_dashboard.research_slides` | `SLIDES_TIMEOUT`, `call` |
+| `sd_dashboard.run_actions` | `Step` |
+| `sd_dashboard.setting_rows` | `text` |
+| `sd_dashboard.source_intake` | `SHA`, `STAGE_BYTES`, `SUFFIXES`, `repo_root`, `research_checkout`, `state_dir`, `stored_name` |
+| `sd_dashboard.sweep` | `DASHBOARD`, `judged`, `lock_held`, `since`, `spawn`, `state_dir` |
+| `sd_dashboard.tasks_screen` | `has_lead`, `owed_by`, `repo_labels` |
+| `sd_dashboard.v2` | `github_routes` |
+| `sd_dashboard.v2.github_routes` | `read_contributions` |
+| `sd_dashboard.v2.pages` | `Action`, `Api`, `Area`, `Page`, `Setting`, `Upload`, `attention`, `place_views` |
+| `sd_db` | `SdDbError`, `channels`, `config`, `connect`, `hub`, `operations`, `paths`, `projection`, `repos`, `runner_exec`, `workflow`, `writes`, `writing` |
+| `sd_db.channels` | `drop_url`, `outbound`, `record_url` |
+| `sd_db.config` | `SecretError`, `read_env`, `secret`, `setting` |
+| `sd_db.database` | `refuse_hub_only`, `transaction` |
+| `sd_db.errors` | `SdDbError` |
+| `sd_db.hub` | `configured` |
+| `sd_db.operations` | `LaunchdBackend`, `job_state` |
+| `sd_db.paths` | `expand` |
+| `sd_db.progress` | `CANCELLABLE_TASK_KINDS` |
+| `sd_db.projection` | `ProjectionRefusal`, `designated_rows`, `mark_writing`, `plan`, `record_row`, `request_for` |
+| `sd_db.repos` | `RepoRefusal`, `registered`, `repo_channels`, `row_for`, `set_declaration` |
+| `sd_db.runner_exec` | `open_output` |
+| `sd_db.untrusted` | `RULE`, `wrap` |
+| `sd_db.workflow` | `AREAS`, `SWEEP_WAIT_QUESTION`, `StaleItem`, `WorkflowError`, `add_item_note`, `capture_task`, `item_area`, `item_state` |
+| `sd_db.writes` | `SETTING_VALUE_LENGTH`, `SettingStale`, `add_note`, `now`, `read_settings`, `set_item_fields`, `set_note_body`, `set_setting`, `set_view`, `unresolved_state` |
+| `sd_db.writing` | `mirror_texts`, `piece_out`, `piece_parked` |
+| `sd_fleet` | `agents_placeholder`, `owner_slug` |
+| `sd_lib` | `BIN_ROOT`, `GIT_TIMEOUT_SECONDS`, `git_output`, `import_sd_db`, `imports_agents`, `main_worktree_root` |
+| `sd_workflow_files` | `yaml_uncommented` |
+
+## A minimal example
+
+Four files in `~/code/hello/`. The manifest, `sd-plugin.json`:
+
+```json
+{
+  "prefix": "hello",
+  "name": "Hello",
+  "description": "Adds the Hello page: one greeting line.",
+  "dashboard": {"pages": "pages"},
+  "config": {
+    "greeting": {"description": "The line the Hello page shows", "pattern": "[^\\u0000-\\u001f]{1,80}"}
+  }
+}
+```
+
+The page module, `pages/hello.py`:
+
+```python
+from sd_dashboard.v2.pages import Api, Area, Page
+from sd_db import writes
+
+
+def _read(read):
+    found = writes.read_settings(read.connection, ["hello.greeting"])
+    return {"greeting": found.get("hello.greeting")}
+
+
+PAGE = Page(section="Hello", routes=("/hello",), html="hello.html", item="hello",
+            api=(Api("/api/hello/page", _read),), area=Area("package"))
+```
+
+The page, `pages/hello.html`. The `/ui/` files are the dashboard's shell, which draws the sidebar:
+
+```html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hello</title>
+<link rel="stylesheet" href="/ui/fonts.css"><link rel="stylesheet" href="/ui/tokens.css">
+<script src="/ui/theme.js"></script><script src="/ui/markup.js"></script>
+<link rel="stylesheet" href="/ui/shell.css">
+</head>
+<body data-page="Hello">
+<script src="/ui/icons.js"></script>
+<div class="shell"><main>
+  <header class="head"><div><h1>Hello</h1><p id="greeting">Reading…</p></div></header>
+</main></div>
+<script src="/ui/sections.js"></script><script src="/ui/hello/hello.js"></script><script src="/ui/shell.js"></script>
+</body>
+</html>
+```
+
+The script, `pages/static/hello.js`:
+
+```js
+document.addEventListener('DOMContentLoaded', async () => {
+  const answer = await fetch('/api/hello/page', { headers: { Accept: 'application/json' } });
+  const doc = await answer.json();
+  document.getElementById('greeting').textContent = doc.greeting || 'No greeting yet.';
+});
+```
+
+## Install a plugin
+
+```bash
+sd plugin add ~/code/hello          # register it; `sd plugin list` shows it
+sd plugin update hello              # move its checkout to its upstream
+sd plugin remove hello              # drop it
+sd plugin api /api/hello/page       # print a page's read as JSON, with no browser
+```
+
+Or open Settings, then Plugins, in the dashboard:
+
+- **Available** lists each plugin in your registered repositories that is not installed.
+- **A plugin folder** takes any folder on the machine that holds an `sd-plugin.json`.
+- **Plugin repositories** takes a git address. It clones the repository and lists its plugins under Available.
+  Nothing in it runs until you install a plugin.
+
+Restart the dashboard after an install, an update or a remove.
+With `dashboard.sh serve` in a terminal, stop it and start it again.
+The Restart control in Settings works only for the installed dashboard service.

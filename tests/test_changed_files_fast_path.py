@@ -24,6 +24,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -378,6 +379,15 @@ class TheSelection(TreeCase):
         for path in ("pyproject.toml", "requirements-dev.txt", "requirements-security.txt"):
             with self.subTest(path=path):
                 self.assertIn("the full suite answers for", self.selector.select(self.root, [path])[1])
+        # Review of pack sd:15860: a file split out of the installer narrowed, and a narrowed run skips the
+        # installer's coverage gate. A test names the file here, so only the gate's pathspec answers for it.
+        (self.root / "bin/sd_install_machine.py").write_text("VALUE = 8\n")
+        (self.root / "tests/test_split.py").write_text("import sd_install_machine\n" + FIXTURE_TEST)
+        for path in ("bin/sd_install.py", "bin/sd_install_machine.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.selector.select(self.root, [path]),
+                                 (None, f"{path} is a path the full suite answers for"))
+        self.assertEqual(self.select("bin/sd_beta.py", "bin/sd_install_machine.py"), None)
 
     def test_a_git_ignored_file_is_no_source(self) -> None:
         """sd:13982: a stale mypy cache under `dashboard/` ran the full suite.
@@ -765,6 +775,182 @@ class TheLibrarySelection(TreeCase):
         self.assertIn("tests.test_app", selection)
 
 
+class TheDashboardArea(TreeCase):
+    """pack sd:15860: in a change inside the dashboard alone, a path the closure cannot narrow runs the
+    dashboard's area, not the full suite; a path it narrows keeps its answer.
+
+    The closure follows every module that loads the dashboard by name and takes each one's bare stem
+    (`notes`, `server`, `today`) for a name a test writes: one screen selected 389 of 406 modules, and a
+    style sheet no test names selected the full suite.
+    """
+
+    #: The fixture dashboard: a screen, a page's style sheet and Help's text in the package, two test modules
+    #: and their shared helper.
+    DASHBOARD = {
+        "dashboard/sd_dashboard/__init__.py": "",
+        "dashboard/sd_dashboard/screen.py": "VALUE = 1\n",
+        "dashboard/sd_dashboard/v2/static/page.css": "body { margin: 0 }\n",
+        "dashboard/sd_dashboard/v2/static/bare.css": "p { margin: 0 }\n",
+        "dashboard/sd_dashboard/v2/help.md": "# Help\n",
+        "dashboard/tests/test_screen.py": FIXTURE_TEST,
+        "dashboard/tests/test_page.py": FIXTURE_TEST,
+        "dashboard/tests/support.py": "VALUE = 2\n",
+        "dashboard/sd_dashboard/other.py": "from . import screen\n",
+        # Two commands that load a dashboard module by name, as `sd_operations` does, and one that loads
+        # the package. `sd_elsewhere` reaches the screen through `other`.
+        "bin/sd_caller.py": 'import importlib\nSCREEN = importlib.import_module("sd_dashboard.screen")\n',
+        "bin/sd_elsewhere.py": 'import importlib\nOTHER = importlib.import_module("sd_dashboard.other")\n',
+        "bin/sd_whole.py": "import sd_dashboard\n",
+    }
+    #: One pack test module per way a test outside the dashboard reaches it, and one that only writes a word.
+    PACK_TESTS = {
+        "test_names_the_package": "from sd_dashboard import screen\n",
+        "test_runs_a_caller": 'MODULE = "sd_caller"\n',
+        "test_runs_another_caller": 'MODULE = "sd_elsewhere"\n',
+        "test_runs_the_whole": 'MODULE = "sd_whole"\n',
+        "test_writes_the_sheet": 'SHEET = "page.css"\n',
+        "test_writes_a_word": 'WORD = "screen"  # a word, not the dashboard\n',
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.selector = load_selector()
+        # The fixture's callers and the verb each loads the dashboard under; `sd_whole` is no verb's module.
+        verbs = unittest.mock.patch.dict(
+            self.selector.AREA_VERBS, {"sd_caller": ("call",), "sd_elsewhere": ("else",), "sd_whole": ()}, clear=True)
+        verbs.start()
+        self.addCleanup(verbs.stop)
+        for name, text in self.DASHBOARD.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+        for name, text in self.PACK_TESTS.items():
+            (self.root / "tests" / f"{name}.py").write_text(text + FIXTURE_TEST)
+        #: The declared modules, the dashboard's own, the one naming the package and the callers' three.
+        self.area = {f"tests.{name}" for name in ALWAYS_RUN_NAMES} | {
+            "dashboard.tests.test_screen", "dashboard.tests.test_page", "tests.test_names_the_package",
+            "tests.test_runs_a_caller", "tests.test_runs_another_caller", "tests.test_runs_the_whole"}
+
+    def select(self, *paths: str) -> list[str] | None:
+        return self.selector.select(self.root, list(paths))[0]
+
+    def a_common_word(self) -> None:
+        """Twenty pack test modules that write the screen's bare stem, as a hundred here write `server`:
+        with them the closure selects most of the suite for the screen."""
+        for number in range(20):
+            (self.root / "tests" / f"test_word_{number}.py").write_text('WORD = "screen"\n' + FIXTURE_TEST)
+
+    def area_of(self, *paths: str) -> set[str]:
+        modules = self.selector.test_modules(self.root)
+        tokens = {name: frozenset(self.selector.TOKEN_RUN.findall(text)) for name, text in modules.items()}
+        return self.selector.area_modules(self.root, list(paths), modules, tokens)
+
+    def test_a_screen_the_closure_cannot_narrow_runs_the_dashboards_area(self) -> None:
+        """Every dashboard test module, the modules naming the package, and the ones naming a command that
+        imports the dashboard, whichever module of it: `sd_elsewhere` imports `other`, which imports the
+        screen, and its test ran for no change to the screen. A test that only writes the screen's bare
+        stem is not one of them."""
+        self.a_common_word()
+        selection, reason = self.selector.select(self.root, ["dashboard/sd_dashboard/screen.py"])
+        self.assertEqual(selection, sorted(self.area))
+        self.assertEqual(reason, "1 changed path(s), the dashboard's area for 1")
+
+    def test_a_test_that_imports_a_module_of_the_area_runs_with_it(self) -> None:
+        """A test module reaches the dashboard through another's loaded copy: one that imports a pack test
+        naming the package, and one that imports a dashboard test. Neither names the package itself."""
+        for name, source in (("test_reuses_a_namer", "tests.test_names_the_package"),
+                             ("test_reuses_a_dashboard_test", "dashboard.tests.test_page")):
+            (self.root / "tests" / f"{name}.py").write_text(f"from {source} import Only as Theirs\n" + FIXTURE_TEST)
+        self.assertEqual(self.select("dashboard/sd_dashboard/v2/static/bare.css"),
+                         sorted(self.area | {"tests.test_reuses_a_namer", "tests.test_reuses_a_dashboard_test"}))
+
+    def test_a_path_the_closure_narrows_keeps_its_answer(self) -> None:
+        """No dashboard change runs more than it did: the screen few tests name, a sheet one test names,
+        a dashboard test module and Help's text select what the closure selected before the area."""
+        always = {f"tests.{name}" for name in ALWAYS_RUN_NAMES}
+        for path, expected in (
+                ("dashboard/sd_dashboard/screen.py",
+                 {"tests.test_names_the_package", "tests.test_runs_a_caller", "tests.test_runs_another_caller",
+                  "tests.test_writes_a_word"}),
+                ("dashboard/sd_dashboard/v2/static/page.css", {"tests.test_writes_the_sheet"}),
+                ("dashboard/tests/test_page.py", {"dashboard.tests.test_page"}),
+                ("dashboard/sd_dashboard/v2/help.md", {"tests.test_doc_citations"})):
+            with self.subTest(path=path):
+                selection, reason = self.selector.select(self.root, [path])
+                self.assertEqual(selection, sorted(always | expected))
+                self.assertEqual(reason, "1 changed path(s)")
+
+    def test_a_style_sheet_no_test_names_runs_the_area_not_the_full_suite(self) -> None:
+        self.assertEqual(self.select("dashboard/sd_dashboard/v2/static/bare.css"), sorted(self.area))
+        # Beside a path the closure narrows, each path adds its own answer.
+        self.assertEqual(self.select("dashboard/sd_dashboard/v2/static/bare.css",
+                                     "dashboard/sd_dashboard/v2/static/page.css"),
+                         sorted(self.area | {"tests.test_writes_the_sheet"}))
+
+    def test_a_test_that_writes_a_callers_verb_runs_with_the_area(self) -> None:
+        """A test runs a command through the dispatcher by its verb and names no module: `sd today` loads
+        the dashboard, and no test names `sd_today`. The verb as a quoted word selects it; the word in
+        a sentence does not, and a caller no verb is named for is the full suite."""
+        (self.root / "tests/test_runs_the_verb.py").write_text('ARGV = ["sd", "call"]\n' + FIXTURE_TEST)
+        (self.root / "tests/test_says_the_word.py").write_text("# the call came late\n" + FIXTURE_TEST)
+        self.assertEqual(self.select("dashboard/sd_dashboard/v2/static/bare.css"),
+                         sorted(self.area | {"tests.test_runs_the_verb"}))
+        del self.selector.AREA_VERBS["sd_whole"]
+        selection, reason = self.selector.select(self.root, ["dashboard/sd_dashboard/v2/static/bare.css"])
+        self.assertIsNone(selection, reason)
+        self.assertEqual(reason, "bin/sd_whole.py loads the dashboard, and AREA_VERBS names no verb for it")
+
+    def test_the_area_holds_every_caller_for_any_path_and_the_citation_sweep(self) -> None:
+        """A command that imports the dashboard brings its tests for a module, the package's own file and a
+        sheet alike; Help's text keeps the citation sweep."""
+        area = self.area - {f"tests.{name}" for name in ALWAYS_RUN_NAMES}
+        for path in ("dashboard/sd_dashboard/other.py", "dashboard/sd_dashboard/__init__.py",
+                     "dashboard/sd_dashboard/v2/static/bare.css"):
+            with self.subTest(path=path):
+                self.assertEqual(self.area_of(path), area)
+        self.assertEqual(self.area_of("dashboard/sd_dashboard/v2/help.md"), area | {"tests.test_doc_citations"})
+
+    def test_what_the_gate_is_made_of_still_runs_the_full_suite(self) -> None:
+        """The selector, the runner, the make file, CI configuration and a shared test helper, alone and
+        beside a dashboard path: the area rule places none of them."""
+        (self.root / ".github/scripts").mkdir(parents=True)
+        (self.root / "tests/clean_env.py").write_text("VALUE = 3\n")
+        for path in ("Makefile", ".github/scripts/select-tests.py", ".github/scripts/run-tests.py",
+                     ".github/workflows/tests.yml", ".coveragerc", "dashboard/tests/support.py",
+                     "tests/clean_env.py", "lib/sd_db/store.txt", "dashboard"):
+            with self.subTest(path=path):
+                self.assertIsNone(self.select(path))
+                self.assertIsNone(self.select("dashboard/sd_dashboard/screen.py", path))
+                self.assertIsNone(self.select(path, "dashboard/tests/test_page.py"))
+
+    def test_a_path_outside_the_area_keeps_the_closures_answer(self) -> None:
+        """A dashboard path beside one outside it is not the area's alone: each path selects as it did, so
+        the dashboard test module nothing names stays out, as before the rule."""
+        closure = {f"tests.{name}" for name in ALWAYS_RUN_NAMES} | {
+            "tests.test_names_the_package", "tests.test_runs_a_caller", "tests.test_runs_another_caller",
+            "tests.test_writes_a_word", "tests.test_beta", "tests.test_epsilon"}
+        self.assertEqual(self.select("dashboard/sd_dashboard/screen.py", "bin/sd_beta.py"), sorted(closure))
+        self.assertEqual(self.select("bin/sd_beta.py"),
+                         sorted({f"tests.{name}" for name in ALWAYS_RUN_NAMES}
+                                | {"tests.test_beta", "tests.test_epsilon"}))
+        # A screen the closure cannot narrow, beside a path outside the area, is the full suite as before.
+        self.a_common_word()
+        selection, reason = self.selector.select(self.root, ["dashboard/sd_dashboard/screen.py", "bin/sd_beta.py"])
+        self.assertIsNone(selection, reason)
+        self.assertRegex(reason, r"^the change selects \d+ of \d+ modules, so it is shared$")
+        # A file of the dashboard's folder that is not its package or a test of it is outside the area too.
+        self.assertEqual(self.select("dashboard/server.py"),
+                         sorted({f"tests.{name}" for name in ALWAYS_RUN_NAMES} | {"tests.test_eta"}))
+
+    def test_an_area_past_half_the_modules_runs_the_full_suite(self) -> None:
+        """The shared-path rule holds for the area as for a path: most of the suite without its coverage
+        gate is a slower full run that proves less."""
+        for number in range(20):
+            (self.root / f"dashboard/tests/test_more_{number}.py").write_text(FIXTURE_TEST)
+        selection, reason = self.selector.select(self.root, ["dashboard/sd_dashboard/v2/static/bare.css"])
+        self.assertIsNone(selection, reason)
+        self.assertRegex(reason, r"^the change selects \d+ of \d+ modules, so it is shared$")
+
+
 class TheSelectorHere(unittest.TestCase):
     def test_this_checkouts_declared_modules_are_the_expected_ones(self) -> None:
         """Read off `tests/` here, not off a tuple in the selector. A module
@@ -794,16 +980,51 @@ class TheSelectorHere(unittest.TestCase):
 
         self.assertIn("tests.test_retired", declared)
 
-    def test_a_today_reports_change_runs_the_full_suite(self) -> None:
-        """sd:11313 review: `now_screen` imports `today_reports` inside a
-        multiline `from . import (...)`, and a scoped run left its tests out.
-        sd:11511: most dashboard test modules import a chain that reaches
-        `today_reports`, so the answer is the full suite; a narrowed list here
-        means the closure lost importers."""
-        selection, reason = load_selector().select(
-            REPO_ROOT, ["dashboard/sd_dashboard/today_reports.py"])
-        self.assertIsNone(selection, reason)
-        self.assertRegex(reason, r"^the change selects \d+ of \d+ modules, so it is shared$")
+    def test_a_dashboard_change_here_runs_the_dashboards_area(self) -> None:
+        """pack sd:15860. Each Python file of the dashboard's package selected 389 of 406 modules, so the
+        full suite. A change to two of them now runs every dashboard test module, the modules naming the
+        package and the declared ones, under half the suite. sd:11313 review: `now_screen` imports
+        `today_reports` inside a multiline import, and a scoped run left its tests out; the area holds
+        every dashboard module, whatever imports what, and the tests naming a command that loads the
+        dashboard, as `sd_shadow` loads `sd_dashboard.issue_filing`, or writing its verb as a quoted
+        word, as the tests of `sd today` do: no test names `sd_today`."""
+        selector = load_selector()
+        modules = selector.test_modules(REPO_ROOT)
+        dashboard = {name for name in modules if name.startswith("dashboard.tests.")}
+        package = {name for name, text in modules.items() if re.search(r"(?<![\w-])sd_dashboard(?![\w-])", text)}
+        selection, reason = selector.select(REPO_ROOT, ["dashboard/sd_dashboard/today_reports.py",
+                                                        "dashboard/sd_dashboard/issue_filing.py"])
+        self.assertEqual(reason, "2 changed path(s), the dashboard's area for 2")
+        callers = selector.area_callers(REPO_ROOT)
+        self.assertIn("lib/sd_pack/sd_shadow.py", callers)
+        named = {name for name, text in modules.items()
+                 if any(re.search(rf"(?<![\w-]){pathlib.PurePosixPath(caller).stem}(?![\w-])", text)
+                        for caller in callers)}
+        self.assertIn("tests.test_sd_shadow", named)
+        # Every caller has its verbs named, and no name outlives its caller.
+        self.assertEqual({pathlib.PurePosixPath(caller).stem for caller in callers}, set(selector.AREA_VERBS))
+        verbs = {verb for group in selector.AREA_VERBS.values() for verb in group}
+        quoted = {name for name, text in modules.items()
+                  if any(f'"{verb}"' in text or f"'{verb}'" in text for verb in verbs)}
+        self.assertLessEqual({"tests.test_sd_folded_verbs", "tests.test_sd_views"}, quoted, "the tests of `sd today`")
+        self.assertLessEqual(dashboard | package | named | quoted | set(selector.always_run(modules)),
+                             set(selection or ()))
+        self.assertNotIn("tests.test_sd_ship", selection or ())
+
+    def test_every_installer_file_here_runs_the_full_suite(self) -> None:
+        """Review of pack sd:15860: the selector named `bin/sd_install.py` alone, while the installer's
+        coverage gate holds `bin/sd_install*.py`. `bin/sd_install_machine.py`, split out of the installer,
+        selected a module list, so a change to it never met that gate. `bin/sd_install_codex.py` answered
+        the full suite only because no test module names it. One spelling for both now, held by its reason."""
+        selector = load_selector()
+        pathspec = runpy.run_path(str(SCRIPTS / "check-installer-coverage.py"))["PATHSPEC"]
+        files = sorted(path.relative_to(REPO_ROOT).as_posix() for path in REPO_ROOT.glob(pathspec))
+        self.assertLessEqual({"bin/sd_install.py", "bin/sd_install_codex.py", "bin/sd_install_machine.py"}, set(files))
+        for path in files:
+            with self.subTest(path=path):
+                self.assertEqual(selector.select(REPO_ROOT, [path]),
+                                 (None, f"{path} is a path the full suite answers for"))
+        self.assertEqual(selector.INSTALLER, pathspec)
 
     def test_a_dispatcher_change_selects_the_tests_that_run_the_dispatcher(self) -> None:
         """Lane review of build/sd-13588-speed: `bin/sd` imports `sd_main`,

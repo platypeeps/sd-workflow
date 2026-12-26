@@ -11,20 +11,35 @@ from . import Api, Page
 
 def _read(read):
     from ... import documents_screen
+    from ...places import placer
 
-    return documents_screen.document(read.connection, now=read.now)
+    doc, area = documents_screen.document(read.connection, now=read.now), placer(read.connection)
+    for root in doc["roots"]:
+        root["area"] = area(repo=root["checkout"])
+    return doc
+
+
+def _learning(read, view: str):
+    """The Books or Videos read, each row with its area: the item's own (`fields.area`), else its repo's (sd:15772)."""
+    from ... import learning_screen
+    from ...places import placer
+
+    doc, area = getattr(learning_screen, view)(read.connection, now=read.now), placer(read.connection)
+    for row in doc["rows"]:
+        row["area"] = area(repo=row.pop("repo"), own=row.pop("own"))
+    return doc
 
 
 def _books(read):
-    from ... import learning_screen
+    return _learning(read, "books")
 
-    return learning_screen.books(read.connection, now=read.now)
+
+def _all(read):
+    return _learning(read, "learning")
 
 
 def _videos(read):
-    from ... import learning_screen
-
-    return learning_screen.videos(read.connection, now=read.now)
+    return _learning(read, "videos")
 
 
 def _view(payload, principal):
@@ -62,7 +77,7 @@ PAGE = Page(
     routes=("/documents",),
     html="documents.html",
     item="sd:2114",
-    api=(Api("/api/documents", _read), Api("/api/documents/books", _books), Api("/api/documents/videos", _videos),
+    api=(Api("/api/documents", _read), Api("/api/documents/learning", _all), Api("/api/documents/books", _books), Api("/api/documents/videos", _videos),
          Api("/api/documents/view", write=_view),
          Api("/api/documents/publish", write=_publish), Api("/api/documents/unpublish", write=_unpublish),
          Api("/api/documents/publish-now", write=_drain),

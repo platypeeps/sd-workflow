@@ -193,7 +193,8 @@
   // Build (pack sd:6095): the press queues a headless build of each picked ready item (`sd builds build`). The
   // dialog reads the server's plan first (builds.plan): each repository's bundles of up to 3 items, the model, the
   // room now, and every item the press would refuse with why. One refusal refuses the whole press, so the dialog then
-  // offers no Build. Build posts the items with the revisions the plan read; a 409 changed nothing. The dispatcher claims
+  // offers no Build. Build posts the items with the revisions the plan read; a 409 changed nothing. A planning item is
+  // taken too: the press sets it ready first, and the dialog says so (sd:15858). The dispatcher claims
   // a bundle when there is room; until then each row shows its build as queued. Tasks and Today's suggested Queue
   // rows (pack sd:7271) register it: `row(o)` is the item's { id, status, repo, build }, or nothing once the page no
   // longer lists it; `reread()` reads the page again after the press.
@@ -224,7 +225,7 @@
         ${P.refused.length ? html`<p class="why">▲ Nothing can be queued while one item is refused:</p>
           <ul class="start-list">${P.refused.map(r => html`<li><code>#${String(r.id)}</code> ${r.why}</li>`)}</ul>` : ''}
         ${P.bundles.map(b => html`<section class="build-bundle" aria-label="Bundle in ${b.name}"><h3>${b.name} <small>${b.model} · branch ${b.branch} · ${b.host ? `runs on ${b.host}, whose dispatcher beat ${b.beat} s ago` : b.room ? `${b.room} may start now` : 'waits for room'}</small></h3>
-          <ol class="start-list">${b.items.map(r => html`<li><code>#${String(r.id)}</code> ${r.title}${r.queued ? html` <small class="why">already queued</small>` : wait(r)}</li>`)}</ol></section>`)}
+          <ol class="start-list">${b.items.map(r => html`<li><code>#${String(r.id)}</code> ${r.title}${r.queued ? html` <small class="why">already queued</small>` : wait(r)}${r.planning ? html` <small class="why">planning now: Build sets it ready and queues one build</small>` : ''}</li>`)}</ol></section>`)}
         <p class="why">One run per bundle, ${String(P.budget_minutes)} min each. The items lock until each run ends; Cancel on Queue › Builds stops one.</p>
         <div class="actions">
           ${ok ? html`<button class="btn" value="build" type="submit">Build</button>` : ''}
@@ -246,9 +247,11 @@
       dlg.returnValue = '';
       dlg.showModal(); (dlg.querySelector('[value="build"]') || dlg.querySelector('[value="cancel"]'))?.focus();
     }
-    return { id: 'item.build', on: 'item', label: 'Build', icon: 'rocket', risk: 'safe', bulk: true, executes: true, primary,
+    // A planning row keeps its own first step, Set ready: Build is on for it, never its primary action (sd:15858).
+    return { id: 'item.build', on: 'item', label: 'Build', icon: 'rocket', risk: 'safe', bulk: true, executes: true,
+      primary: o => row(o)?.status !== 'planning' && primary(o),
       does: 'Queues an unattended build for each item, grouped by repo.',
-      when: o => { const t = row(o); return !t ? 'the task is no longer listed' : t.status !== 'ready' && !t.split_held && !t.park_builds ? `a build takes a ready task; this one is ${String(t.status || '').replace(/_/g, ' ').toLowerCase()}`
+      when: o => { const t = row(o); return !t ? 'the task is no longer listed' : !['ready', 'planning'].includes(t.status) && !t.split_held && !t.park_builds ? `a build takes a ready or planning task; this one is ${String(t.status || '').replace(/_/g, ' ').toLowerCase()}`
         : !t.repo_path ? 'a build needs a repository'
         : t.kind === 'followup' ? 'a followup is the operator\'s step: no build takes it' // sd:12010
         : t.kind && !BUILD_KINDS.includes(t.kind) ? `a build takes a ${buildKinds} item; this one's kind is ${t.kind}. Make it a task first: sd task edit ${t.id} --kind task`

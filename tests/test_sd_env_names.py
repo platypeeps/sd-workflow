@@ -79,7 +79,7 @@ KNOWN = {
     "SD_MIRROR_DRY_RUN": "a publish that writes no mirror (the research plugin)",
     "SD_MIRROR_QUEUE": "the mirror queue file (bin/sd-status)",
     "SD_MIRROR_REQUEUE": "queues changed mirrors again (the research plugin)",
-    "SD_NOTE_KINDS": "the note kinds a realm sweep's server may write (dashboard/sd_dashboard/realm_sweep.py)",
+    "SD_NOTE_KINDS": "the note kinds an unattended run may write, `answer` for an answer (lib/sd_pack/sd_work.py)",
     "SD_NOTIFY": "the notify command (lib/sd_pack/sd_db_verbs.py)",
     "SD_NOTION_EXPERIMENTS": "a Notion target read while no setting row holds it (lib/sd_pack/sd_lib.py)",
     "SD_NOTION_EXPERIMENT_TASKS": "a Notion target read while no setting row holds it (lib/sd_pack/sd_lib.py)",

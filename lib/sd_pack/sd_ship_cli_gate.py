@@ -18,7 +18,10 @@ from sd_ship_cli_base import (
     REVIEW_REQUEST_FLAGS,
     UNSHIPPED_PREFIXES,
     ShipState,
+    gate_made,
+    named_test,
     steers_agents,
+    whole_tree_rule,
 )
 from sd_ship_kind import declared_lens
 from sd_ship_remote import Refusal, git
@@ -31,8 +34,10 @@ from sd_ship_review import (
     gate_failed_words,
     is_ancestor,
     lead_review,
+    missing_part,
     ruled_findings,
     unruled_lead_blockers,
+    validate_provider_selection,
 )
 
 
@@ -125,10 +130,7 @@ class GateSteps(ShipState):
                 code="review_policy_malformed", boundary="review", state="operator_decision",
                 next_action="Fix the review declaration (`sd db repo declare PATH review`), then retry merge.",
             ) from None
-        route = review.sd_route
-        allowed, denied = policy.get("docs_skip") or (), policy.get("never_skip") or ()
-        return frozenset(path for path in paths
-                         if route._all_match([path], allowed) and route._first_match([path], denied) is None)
+        return frozenset(path for path in paths if review.sd_route.skippable(path, policy))
 
     def review_tier(self, head: str) -> dict:
         """The branch's risk tier against its fork from the default branch, and why (sd:2998).
@@ -186,8 +188,12 @@ class GateSteps(ShipState):
         skipped = self.dropped_deferral()
         if any(getattr(self.args, name, None) for name in REVIEW_REQUEST_FLAGS):
             return False
+        single = None
         if self.history.native(self.state) and not self.lead_supersedes(head):
-            return False
+            # sd:15772: a branch of tests and prose alone had its one review round; a later head runs the gate alone.
+            single = self.single_round(head)
+            if single is None:
+                return False
         if skipped.get("head") == head and self.gate_held(skipped.get("check")):
             if self.lead_skip_holds(skipped, head):  # a lead pass is read again (review of sd:11501)
                 return True
@@ -198,7 +204,7 @@ class GateSteps(ShipState):
                   f"sd-ship: the lead review the gate pass of {head[:12]} stood for no longer covers it",
                   file=sys.stderr)
             self.save(review_skipped=None, reviewed_head=None)
-        tiered = self.review_tier(head)
+        tiered = single or self.review_tier(head)
         if tiered["tier"] == "code" and not (tiered := self.lead_reviewed(head, tiered)):
             return False
         if getattr(self.args, "defer_gate", False):  # sd:13236: the train's tip gate stands in for this one
@@ -215,7 +221,86 @@ class GateSteps(ShipState):
                                       "(--review-timeout raises the limit); no review pass was spent.")
         print(f"sd-ship: review skipped: {tiered['tier']} ({tiered['reason']}); the gate passed at {head[:12]}, "
               "no provider called", file=sys.stderr)
+        for line in tiered.get("open") or []:  # a single round's blockers no pass read again: named, never dropped
+            print(f"sd-ship: not read again: {line}", file=sys.stderr)
         return True
+
+    def single_round(self, head: str) -> dict | None:
+        """sd:15772 (operator 2026-12-24). The gate-alone record of a later head of a branch that changes only tests
+        and prose, or None when the branch is not one or has had no review yet.
+
+        Such a branch is low-risk, so its first review round is its last: every changed path against the fork is a
+        test file by its name (`named_test`) or prose the review may skip (`repository_skippable`), at least one is a
+        test, none is a design record, steers agents or may be part of the gate (`gate_made`), and no declared lens
+        asks for the prose to be read. The last pass must be a whole review of its own head, an ancestor of `head`
+        (`round_was_whole`). `open` names each blocker of that pass that no
+        accepted ruling answers: the gate is their only check, so prepare prints them and keeps them as warnings.
+        That holds for a plain blocker alone. One the build may not file is the lead's to rule
+        (`may_file_finding`: a loss or a leak by its trigger, family or summary, a trust boundary, a trigger
+        missing or unknown), so with one unanswered this answers None and the head gets its review (sd:15844).
+        The cost that stays, by the operator's choice: a later head that changes nothing still clears with
+        its plain blockers as warnings, since the first round is the last.
+        A branch with a code file, or of prose alone (`review_tier` clears that with no review), is not one.
+        """
+        passes = self.history.native(self.state)
+        if not passes or self.history.requires_continuation(self.state):
+            return None
+        last = passes[-1].get("head")
+        if not self.round_was_whole(passes[-1], head):
+            return None
+        fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{self.state['base']}"], self.root)
+        listed = sd_lib.git_output(["diff", "--name-only", "--no-renames", "-z", fork, head], self.root) if fork else None
+        paths = sorted(set(filter(None, (listed or "").split("\0"))))
+        held = self.unanswered_blockers(passes[-1])
+        if not self.tests_and_prose_alone(paths, (head, fork or head)) or not all(map(sd_ship_dispositions.may_file_finding, held)):
+            return None
+        return {"tier": "single-round", "base": fork,
+                "open": [f"{row.get('severity')} {row.get('path')}{'' if row.get('line') is None else ':'}{row.get('line') or ''} "
+                         f"{row.get('summary')}" for row in held],
+                "reason": f"all {len(paths)} changed paths are tests or prose, and {last[:12]} had the branch's one review round"}
+
+    def round_was_whole(self, reviewed: dict, head: str) -> bool:
+        """`single_round`'s last pass: an ancestor of `head`, not `head` itself, whose stored report the standard check
+        takes as a whole review of its own head (`missing_part`: the report names that commit, every reader asked
+        answered, a blocking one is the whole branch's and exited 1), by the reader asked for
+        (`validate_provider_selection`). A status alone says none of that: `record_review` stores the report of a
+        pass that check refused too (sd:15844). A clean or advisory one is asked for the same as a blocking one:
+        no execution error, the whole branch, no dry run, no explanation alone. The pass's gate is not asked:
+        `head` runs its own."""
+        last, report = reviewed.get("head"), reviewed.get("report")
+        if not isinstance(last, str) or last == head or not isinstance(report, dict):
+            return False
+        try:
+            validate_provider_selection(report, reviewed.get("requested_provider"), completed=True)
+            return (missing_part(reviewed, report, last, last, lambda _check: True) is None
+                    and not reviewed.get("execution_error") and report.get("scope") == "branch"
+                    and not report.get("dry_run") and not report.get("explain_only") and is_ancestor(self.root, last, head))
+        except Refusal:
+            return False
+
+    def tests_and_prose_alone(self, paths: list[str], revisions: tuple[str, ...] = ("HEAD",)) -> bool:
+        """`single_round`'s paths: tests, with prose the review may skip, and no lens that asks for the prose.
+
+        A test by its file name alone (`named_test`), and no path the gate may be made of (`gate_made`): a later
+        head's one check is the gate, so its runner, a make file, a script, CI configuration and a dot folder
+        are neither a test nor prose, whatever folder or `docs_skip` pattern holds them (sd:15844's fence). Nor
+        is a test module that declares the always-run marker at one of `revisions` (`whole_tree_rule`)."""
+        prose = [path for path in paths if not named_test(path)]
+        # A test folder is a code directory to `steers_agents`, so a test path answers for itself.
+        if (len(prose) == len(paths) or any(gate_made(path) for path in paths)
+                or any(whole_tree_rule(self.root, path, revisions) for path in paths if named_test(path))
+                or any(path.startswith(DESIGN_RECORDS) or steers_agents(path) for path in prose)
+                or set(prose) - self.repository_skippable(prose)):
+            return False
+        # A lens asks for the prose to be read, or the declaration did not read.
+        return not (prose and ((declared := declared_lens(self.root))[1] is None or declared[0]))
+
+    def unanswered_blockers(self, reviewed: dict) -> list[dict]:
+        """`single_round`'s `open`: each blocker of the last pass that no accepted ruling answers."""
+        report = reviewed["report"]
+        if report.get("status") != "blocking" or self.lane_blockers_ruled(reviewed):
+            return []
+        return [row for row in report.get("findings") or [] if isinstance(row, dict) and row.get("disposition") == "blocking"]
 
     def dropped_deferral(self) -> dict:
         """The receipt's `review_skipped`, emptied first when it is a deferral: one is good for one train only."""

@@ -280,7 +280,7 @@ def hub_pack(connection: Any, root: pathlib.Path) -> pathlib.Path | None:
 
 def pin_subject(connection: Any) -> tuple[pathlib.Path, pathlib.Path, str, str, str]:
     """The checkout, the hub's pack checkout, the checkout's `owner/name`, branch and head; refused unless it is a
-    worktree of the pack, on a branch."""
+    worktree of the pack, on a branch other than `BASE`."""
     root = sd_lib.repo_root(None)
     found = None if root is None else sd_lib.github_head(root)
     if root is None or found is None:
@@ -294,6 +294,9 @@ def pin_subject(connection: Any) -> tuple[pathlib.Path, pathlib.Path, str, str, 
     branch = sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root)
     if not branch:
         raise refuse("HEAD is detached; the review a pin needs is recorded for a branch",
+                     "Run it in the item's worktree, on its branch.")
+    if branch == BASE:  # sd:15852: `push_pin_head` pushes to the branch's own name, and only the lane merges to this one
+        raise refuse(f"HEAD is on {BASE}; a pin pushes its head to its branch on origin, never to {BASE}",
                      "Run it in the item's worktree, on its branch.")
     return root, pack, f"{owner}/{name}", branch, head
 

@@ -67,7 +67,7 @@ DENIED = (
         "push_files")),
 )
 #: What the model's `sd` reads (`sd_work.NOTE_KINDS_ENV`): it writes action notes alone, so no decision and no
-#: `--answers`, which closes a wait (sd:13023). The runner's own `sd` calls do not carry it.
+#: `--answers` (the word `answer`), which closes a wait (sd:13023). The runner's own `sd` calls do not carry it.
 RUN_LIMITS = {"SD_HANDOFF_RESTORE": "0", "SD_NOTE_KINDS": "action"}
 RUN_ENV_DEFAULTS = {"MCP_CONNECT_TIMEOUT_MS": "60000", "MCP_TOOL_TIMEOUT": "600000"}
 # The dashboard server under launchd has no token. env.sh holds it as CUSTOM_CLAUDE_CODE_OAUTH_TOKEN, so SHELL_ENV

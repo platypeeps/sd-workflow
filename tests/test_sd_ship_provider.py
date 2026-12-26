@@ -100,7 +100,15 @@ class ProviderSelection(unittest.TestCase):
         self.assertIn("--expected-timing", process.call_args_list[1].args[1])
         self.assertEqual(review.state["passes"][0]["requested_provider"], "minimax")
         self.assertEqual(review.result("reviewed")["review_selection"],
-                         {"requested_provider": "minimax", "reviewed_by": ["minimax"]})
+                         {"requested_provider": "minimax", "reviewed_by": ["minimax"], "asked_reviews": None})
+
+    def test_the_asked_depth_travels_with_who_reviewed(self):
+        """sd:15852. A deep change asks two readers; when one answers, the report keeps the asked depth in
+        `asked_reviews`, and the receipt a merge records named who reviewed alone. It rides beside `reviewed_by`."""
+        review, _ = self.context(report_changes={"asked_reviews": 2})
+        review.review(HEAD)
+        self.assertEqual(review.result("reviewed")["review_selection"],
+                         {"requested_provider": None, "reviewed_by": ["automatic"], "asked_reviews": 2})
 
     def test_omission_does_not_forward_or_inherit_a_named_provider(self):
         review, process = self.context()
@@ -690,7 +698,8 @@ class ProviderItemless(unittest.TestCase):
         with patch_family(ship, "review_process", wraps=ship.review_process) as process:
             result = ship.dispatch(self.root, self.connection, self.database, args, fixture.receipts, False)
         self.assertEqual(process.call_count, 2)
-        self.assertEqual(result["review_selection"], {"requested_provider": "reviewer2", "reviewed_by": ["reviewer2"]})
+        self.assertEqual(result["review_selection"],  # the depth `sd-review` itself reports rides too (sd:15852)
+                         {"requested_provider": "reviewer2", "reviewed_by": ["reviewer2"], "asked_reviews": 1})
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM item").fetchone()[0], 0)
 
     def test_no_item_prepare_forwards_the_explicit_choice(self):

@@ -30,9 +30,16 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
 from . import paths
-from .activity_reads import delivery_notes, exec_note_count, recent_builds
+from .activity_reads import (
+    delivery_notes,
+    exec_note_count,
+    first_note_at,
+    notify_marks,
+    recent_builds,
+)
 from .errors import SdDbError
 from .recurrence import MAX_LEAD_DAYS
+from .tickets import PULL, UNKNOWN, issue_shadows, shadow_people, ticket_hold
 
 __all__ = [
     "AgeBucket",
@@ -1351,14 +1358,6 @@ def ready_to_send(connection: sqlite3.Connection) -> list[sqlite3.Row]:
         "SELECT id, title, repo, updated_at FROM item WHERE status = 'ready_to_send' ORDER BY id DESC").fetchall())
 
 
-def issue_shadows(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Every GitHub and Jira shadow row's tracker, repo, url, number, kind, author and assignee, oldest first
-    (sd:13784): a GitHub row's kind tells an issue from a pull request, whose numbers share one series."""
-    return list(connection.execute(
-        "SELECT tracker, repo, url, number, kind, author, assignee FROM shadow"
-        " WHERE tracker IN ('github', 'jira') ORDER BY id"))
-
-
 def item_shadow(
     connection: sqlite3.Connection, item: int, *, tracker: str | None = None
 ) -> sqlite3.Row | None:
@@ -1634,7 +1633,8 @@ def _usage_reads(
     )
 
 
-__all__ += ["delivery_notes", "exec_note_count", "recent_builds"]
+__all__ += ["delivery_notes", "exec_note_count", "first_note_at", "notify_marks", "recent_builds"]
+__all__ += ["PULL", "UNKNOWN", "issue_shadows", "shadow_people", "ticket_hold"]  # `tickets`: the ceiling
 
 
 def spend_days(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
@@ -1888,8 +1888,9 @@ def undelivered_lane(connection: sqlite3.Connection, entries: list[dict[str, Any
     wanted = sorted({item for items in ended.values() for item in items if is_item_id(item)})
     if not wanted:
         return entries
+    # CROSS JOIN: one lookup by id per item named. A plain JOIN walked the list once per done item (sd:15865).
     done = {row[0] for row in connection.execute(
-        "SELECT item.id FROM item JOIN json_each(?) AS wanted ON item.id = wanted.value WHERE item.status = 'done'",
+        "SELECT item.id FROM json_each(?) AS wanted CROSS JOIN item ON item.id = wanted.value WHERE item.status = 'done'",
         (json.dumps(wanted),))}
     held = {row[0] for row in connection.execute(
         "SELECT branch FROM runner_run WHERE released_at IS NULL AND branch IS NOT NULL")}
@@ -2114,8 +2115,9 @@ def _pass_cost(each: dict[str, Any]) -> tuple[int, int, float]:
 def _ship_receipts(connection: sqlite3.Connection) -> Iterator[dict[str, Any]]:
     """Each ship receipt, its newest checkpoint, that parses as an object."""
     for (body,) in connection.execute(
+            # A key range, not LIKE: it reads the `ship:` keys of `state_by_kind_key`, not every checkpoint's.
             "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
-            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last"):
+            "AND key >= 'ship:' AND key < 'ship;' GROUP BY key) AS keys ON state.id = keys.last"):
         try:
             receipt = json.loads(body)
         except (TypeError, ValueError, RecursionError):
@@ -2124,25 +2126,33 @@ def _ship_receipts(connection: sqlite3.Connection) -> Iterator[dict[str, Any]]:
             yield receipt
 
 
-def lane_costs_by_merge(connection: sqlite3.Connection) -> dict[tuple[str, str, str], dict[str, Any]]:
-    """Per merged pull request, its ship receipt's reviewer cost over every pass, those a restart set aside too
-    (sd:11192): `tokens_in`, `tokens_out` and `usd`, a delivery's lane cost. The key is the receipt's
-    `(repository, branch, merge_commit)`, which a lane entry holds too: a branch name alone is not one pull request's,
-    as two repositories, or two pull requests in turn, may share it. A receipt that never merged delivered nothing."""
-    out: dict[tuple[str, str, str], dict[str, Any]] = {}
+def lane_passes_by_merge(connection: sqlite3.Connection) -> tuple[dict[tuple[str, str, str], int],
+                                                                    dict[tuple[str, str, str], dict[str, Any]]]:
+    """Per merged pull request, from one read of the ship receipts (sd:15852): the review passes of its receipts,
+    a build bundle's lane rounds (sd:11155), and their reviewer cost, a delivery's lane cost (sd:11192):
+    `tokens_in`, `tokens_out` and `usd`. Both count every pass, those a restart set aside too.
+
+    The key is the receipt's `(repository, branch, merge_commit)`, which a lane entry holds too: a branch name
+    alone is not one pull request's, as two repositories, or two pull requests in turn, may share it (sd:11225).
+    A receipt that never merged delivered nothing. One read for both: the newest rows held 84 MB on 2026-12-25,
+    and a Metrics render read them five times."""
+    reviews: dict[tuple[str, str, str], int] = {}
+    costs: dict[tuple[str, str, str], dict[str, Any]] = {}
     for receipt in _ship_receipts(connection):
         repository, branch, commit = receipt.get("repository"), receipt.get("branch"), receipt.get("merge_commit")
         if not (isinstance(repository, str) and isinstance(branch, str) and isinstance(commit, str)
                 and repository and branch and commit):
             continue
-        row = out.setdefault((repository, branch, commit), {"tokens_in": 0, "tokens_out": 0, "usd": 0.0})
-        for each in _receipt_passes(receipt):
-            if isinstance(each, dict):
-                tokens_in, tokens_out, usd = _pass_cost(each)
-                row["tokens_in"] += tokens_in
-                row["tokens_out"] += tokens_out
-                row["usd"] += usd
-    return out
+        key = (repository, branch, commit)
+        row = costs.setdefault(key, {"tokens_in": 0, "tokens_out": 0, "usd": 0.0})
+        passes = [each for each in _receipt_passes(receipt) if isinstance(each, dict)]
+        reviews[key] = reviews.get(key, 0) + len(passes)
+        for each in passes:
+            tokens_in, tokens_out, usd = _pass_cost(each)
+            row["tokens_in"] += tokens_in
+            row["tokens_out"] += tokens_out
+            row["usd"] += usd
+    return reviews, costs
 
 
 def run_cost_rows(connection: sqlite3.Connection, runs: Iterable[str]) -> dict[str, list[sqlite3.Row]]:
@@ -2152,9 +2162,10 @@ def run_cost_rows(connection: sqlite3.Connection, runs: Iterable[str]) -> dict[s
     out: dict[str, list[sqlite3.Row]] = {}
     if not wanted:
         return out
+    # One bound list, whatever its length: Metrics asks for a window's runs in one call (sd:15865).
     for row in connection.execute(
-            f"SELECT pass, timestamp, tokens_in, tokens_out, usd FROM cost WHERE source IN ('run', 'bound') "
-            f"AND pass IN ({', '.join('?' for _ in wanted)}) ORDER BY timestamp, id", wanted):
+            "SELECT pass, timestamp, tokens_in, tokens_out, usd FROM cost WHERE source IN ('run', 'bound') "
+            "AND pass IN (SELECT value FROM json_each(?)) ORDER BY timestamp, id", (json.dumps(wanted),)):
         out.setdefault(row["pass"], []).append(row)
     return out
 
@@ -2162,7 +2173,7 @@ def run_cost_rows(connection: sqlite3.Connection, runs: Iterable[str]) -> dict[s
 def bundle_rounds(connection: sqlite3.Connection, lead: int, runs: Iterable[str]) -> dict[str, int]:
     """One delivery's build rounds (sd:11155), as `review_costs` counts an item's: `runs`, the lead build
     `lead`'s build runs with those ids, and their `blocking` and `clean` rounds. An item's other builds are
-    not this delivery's; its lane reviews are `lane_reviews_by_merge`."""
+    not this delivery's; its lane reviews are `lane_passes_by_merge`."""
     wanted, out, prev = set(runs), {"runs": 0, "blocking": 0, "clean": 0}, None
     for run in connection.execute("SELECT id, build, review_round, session_id, step FROM runner_run "
                                   "WHERE build = ? ORDER BY run", (lead,)):
@@ -2175,29 +2186,7 @@ def bundle_rounds(connection: sqlite3.Connection, lead: int, runs: Iterable[str]
     return out
 
 
-def lane_reviews_by_merge(connection: sqlite3.Connection) -> dict[tuple[str, str, str], int]:
-    """Per (repository, branch, merge commit), the review passes of its ship receipts, those a restart set aside
-    too (sd:11155): a build bundle's lane rounds, read once for every bundle. A branch name alone is shared by
-    another repository's pull request or an earlier one (sd:11225); a receipt with no merge commit is none."""
-    out: dict[tuple[str, str, str], int] = {}
-    for (body,) in connection.execute(
-            "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
-            "AND key LIKE 'ship:%' GROUP BY key) AS keys ON state.id = keys.last"):
-        try:
-            receipt = json.loads(body)
-        except (TypeError, ValueError, RecursionError):
-            continue
-        if not isinstance(receipt, dict):
-            continue
-        repository, branch, commit = (receipt.get(field) for field in ("repository", "branch", "merge_commit"))
-        if isinstance(repository, str) and isinstance(branch, str) and isinstance(commit, str) \
-                and repository and branch and commit:
-            key = (repository, branch, commit)
-            out[key] = out.get(key, 0) + sum(isinstance(each, dict) for each in _receipt_passes(receipt))
-    return out
-
-
-__all__ += ["bundle_rounds", "lane_costs_by_merge", "lane_reviews_by_merge", "run_cost_rows"]
+__all__ += ["bundle_rounds", "lane_passes_by_merge", "run_cost_rows"]
 
 
 def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = None) -> dict[int, dict[str, Any]]:

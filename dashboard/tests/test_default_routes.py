@@ -17,15 +17,18 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sd_dashboard import server, v2
-from sd_db import services
+from sd_db import services, upsert_repo, writes
 from test_now_screen import JobsBackend, fleet_document, repo
+from test_v2_registry import rail_map  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
 
-#: Addresses sd:11307 removed: each answers 404 with no Location.
+#: Addresses sd:11307 removed: each answers 404 with no Location. The last row is sd:15772's: Intake is Skills now, and
+#: the GitHub and Contributions pages left the core for a plugin; the operator ruled that an old address gets no redirect.
 RETIRED = ("/operations", "/operations?area=ports", "/queue", "/queue?show=all", "/backlog", "/backlog?repo=x",
-           "/v2/today", "/v2/static/shell.js", "/review", "/review?batch=1", "/classic/contributions", "/protection")
+           "/v2/today", "/v2/static/shell.js", "/review", "/review?batch=1", "/classic/contributions", "/protection",
+           "/intake", "/intake?view=skills", "/contributions", "/contributions?repo=x", "/github", "/github?view=settled")
 
 
 def ports_fixture():
@@ -118,11 +121,42 @@ class TheDefault(BrowserSession):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
-        self.assertEqual({key: json.loads(value) for key, value in declared.items()},
-                         {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [],
-                          "SHELL_HERDR": v2.herdr(), "SHELL_PLUGINS": []})
+        # No session: the map alone, with no feedback address (sd:15865).
+        self.assertEqual({key: json.loads(value) for key, value in declared.items()}, dict(rail_map(), SHELL_FEEDBACK={}))
         for script in (V2 / "static").glob("*.js"):
             self.assertNotIn("SHELL_PAGES =", script.read_text(encoding="utf-8"), script.name)
+
+    def test_a_session_gets_the_operators_rail_order_and_the_first_run_and_no_other_request_does(self):
+        """sd:15772: the order is the operator's own row (dashboard.rail_order) and the first run says the store holds no
+        repository, so both go only to a request with a session, as the realms do."""
+        def served(headers=None):
+            _, _, body = self.raw("/ui/sections.js", headers=headers)
+            declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
+            return json.loads(declared["SHELL_ORDER"]), json.loads(declared["SHELL_FIRST_RUN"])
+
+        writes.set_setting(self.connection, "dashboard.rail_order", "order|Work|Tickets, Tasks\n")
+        self.connection.commit()
+        session = {"Cookie": self.cookie}
+        self.assertEqual(served(session), ({"Work": ["Tickets", "Tasks"]}, True))
+        self.assertEqual(served(), ({}, False))
+        upsert_repo(self.connection, "/repos/example", remote="git@example.invalid:example.git")
+        self.connection.commit()
+        self.assertEqual(served(session), ({"Work": ["Tickets", "Tasks"]}, False), "a machine with a repository is past its first run")
+
+    def test_a_session_gets_the_feedback_addresses_and_no_other_request_does(self):
+        """sd:15865: SHELL_FEEDBACK is the new-issue address of the repository the core's code, and each plugin page's,
+        comes from, its owner and name included. A page on another site can load this script and read the value, so a
+        request without a session gets none; the shell then draws no Feedback link."""
+        from sd_dashboard import forge
+
+        def served(headers=None):
+            _, _, body = self.raw("/ui/sections.js", headers=headers)
+            return json.loads(dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))["SHELL_FEEDBACK"])
+
+        address = "https://github.com/example/widgets/issues/new?body=__PAGE__"
+        with patch.object(forge, "feedback_url", return_value=address):
+            self.assertEqual(served({"Cookie": self.cookie}), {"core": address, "pages": {}})
+            self.assertEqual(served(), {})
 
     def test_the_session_guard_holds_at_the_new_address(self):
         status, _, _ = self.raw("/api/now")

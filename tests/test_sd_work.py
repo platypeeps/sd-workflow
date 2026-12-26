@@ -102,8 +102,7 @@ class TaskCLI(unittest.TestCase):
                             code=1).stderr
         self.assertIn("--owed-by needs --area", refused)
         self.assertEqual(self.call("store", "items", "--json").stdout, before, "a refused add files nothing")
-        # Review of build/sd-3481: the Work sweep's wait names its account by its ref, and a store whose Tasks define no
-        # work realm refuses `--area work`, so a ref alone carries it.
+        # Review of build/sd-3481: the Work sweep's wait names its account by its ref, so a ref alone carries it.
         state = json.loads(self.call("task", "add", "Waiting on the review", "--kind", "followup", "--no-repo",
                                      "--priority", 3, "--ref", "work-sweep:gmail-m2", "--owed-by", "others",
                                      "--json").stdout)
@@ -132,8 +131,8 @@ class TaskCLI(unittest.TestCase):
             with self.subTest(retired=retired):
                 refused = self.call("task", "add", "Old form", "--kind", retired, code=2).stderr
                 self.assertIn(f"use --kind idea --area {area}", refused)
-        refused = self.call("task", "add", "--priority", "3", "Area typo", "--area", "nowhere", code=1)
-        self.assertIn("area must be one of", refused.stderr)
+        refused = self.call("task", "add", "--priority", "3", "Area typo", "--area", "No Where", code=1)
+        self.assertIn("area must be an area id", refused.stderr)
 
     def test_task_show_prints_the_items_review_rounds_and_cost(self):
         """sd:10401: `sd task show` gives the item's review rounds, clean ones too, and their cost; JSON is unchanged."""
@@ -737,6 +736,37 @@ class TaskCLI(unittest.TestCase):
         self.call("task", "note", item, "The landlord moved the date", "--kind", "action", env=limited)
         self.assertEqual(self.status(item), "planning")
 
+    def test_a_run_that_may_write_decisions_answers_only_with_the_answer_word(self):
+        """sd:15857. An answer read as a `decision`, so a run allowed decision notes could answer a waiting question:
+        the morning run rules routine questions and must answer none. An answer is the word `answer` in the list."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "Asks", "--json").stdout)["item"]["id"]
+        asked = self.question(item)
+        limited = {**self.environment, "SD_NOTE_KINDS": "comment,question,decision"}
+        self.call("task", "note", item, "Routine: keep the default", "--kind", "decision", env=limited)
+        self.call("task", "note", item, "A remark", env=limited)
+        self.call("task", "note", item, "Which one?\nOption: A (Recommended)\nOption: B", "--kind", "question", env=limited)
+        before = self.call("task", "show", item, "--json").stdout
+        for line in ((item, "Database rows", "--kind", "decision", "--answers", asked),
+                     (item, "Database rows", "--kind=decision", f"--answers={asked}"),
+                     (item, "Database rows", "--kind", "decision", "--a", asked),
+                     (f"--ans={asked}", "--ki=decision", item, "--body", "Database rows"),
+                     (item, "Database rows", "--kind", "decision", "--answer", asked),
+                     (item, "Seen", "--kind", "decision", "--answers", asked, "--option", "Database rows"),
+                     (item, "Database rows", "--answers", asked)):
+            with self.subTest(line=line):
+                refused = self.call("task", "note", *line, code=1, env=limited)
+                self.assertIn("not an answer", refused.stdout + refused.stderr)
+                self.assertIn("SD_NOTE_KINDS", refused.stdout + refused.stderr)
+                self.assertEqual(self.call("task", "show", item, "--json").stdout, before)
+        self.call("task", "note", item, "A change", "--kind", "proposal", code=1, env=limited)  # a kind not listed
+        # `answer` alone names the answer and nothing else: a bare decision refuses, the answer passes.
+        only = {**self.environment, "SD_NOTE_KINDS": "answer"}
+        self.call("task", "note", item, "Routine", "--kind", "decision", code=1, env=only)
+        state = json.loads(self.call("task", "note", item, "Database rows", "--ki=decision", f"--a={asked}", "--json",
+                                     env={**limited, "SD_NOTE_KINDS": "comment, question, decision, answer"}).stdout)
+        self.assertEqual((state["note"]["kind"], state["note"]["body"]),
+                         ("decision", f"Ruling on note #{asked}: Database rows"))
+
     def test_a_park_it_answer_parks_the_item_and_the_runs_skip_keeps_the_park(self):
         """sd:15300: a ruling that kept a building item out of the build queue left it in_progress, the run's
         skip set it ready, and auto-pickup built it again. `Park it` parks it by hand, in the answer's write."""
@@ -1237,8 +1267,8 @@ class TaskCLI(unittest.TestCase):
         """pack sd:8010. `--area home` keeps the area in `fields`; `--clear-area` drops it."""
         state = json.loads(self.call("task", "add", "--priority", "3", "Clean the gutters", "--json").stdout)
         item = state["item"]["id"]
-        refused = self.call("task", "edit", item, "--area", "work", code=1)
-        self.assertIn("area must be one of home, hoa, personal, or null", refused.stderr)
+        refused = self.call("task", "edit", item, "--area", "all", code=1)
+        self.assertIn("area must be an area id", refused.stderr)
         self.call("task", "edit", item, "--area", "home", "--clear-area", code=2)
         stale = self.call("task", "edit", item, "--title", "Gutters", "--json")
         self.assertNotEqual(json.loads(stale.stdout)["revision"], state["revision"])
@@ -1360,9 +1390,9 @@ class TaskCLI(unittest.TestCase):
         after = json.loads(self.call("task", "show", item, "--json").stdout)
         self.assertIsNone(after["item"]["fields"])
 
-    def test_edit_area_takes_personal_and_the_realm_ids_the_setting_names(self):
-        """pack sd:8062. `--area` takes home, hoa, personal and each
-        dashboard.realms id, checked when the edit runs."""
+    def test_edit_area_takes_personal_and_any_other_area_id(self):
+        """pack sd:8062, sd:15785. `--area` takes home, hoa, personal and any
+        other area id, a plugin's or a dashboard.realms line's."""
         item = json.loads(self.call("task", "add", "--priority", "3", "Plan the trip", "--json").stdout)["item"]["id"]
         tagged = json.loads(self.call("task", "edit", item, "--area", "personal", "--json").stdout)
         self.assertEqual(json.loads(tagged["item"]["fields"]), {"area": "personal"})
@@ -1371,8 +1401,10 @@ class TaskCLI(unittest.TestCase):
         tagged = json.loads(self.call("task", "edit", item, "--area", "work", "--json").stdout)
         self.assertEqual(json.loads(tagged["item"]["fields"]), {"area": "work"})
         self.assertIn("  area: work\n", self.call("task", "show", item).stdout)
-        refused = self.call("task", "edit", item, "--area", "acme", code=1)
-        self.assertIn("area must be one of home, hoa, personal, work, or null", refused.stderr)
+        tagged = json.loads(self.call("task", "edit", item, "--area", "alpha", "--json").stdout)
+        self.assertEqual(json.loads(tagged["item"]["fields"]), {"area": "alpha"})
+        refused = self.call("task", "edit", item, "--area", "Alpha", code=1)
+        self.assertIn("area must be an area id", refused.stderr)
 
     # Stands in for the library's `edit_item` and records what it was handed:
     # the pin may predate the unpark (sd:3007), and the library's own tests

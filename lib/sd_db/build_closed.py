@@ -4,15 +4,26 @@
 other queued row joins them. Every other press is open, and bundles with any open row of its repository.
 
 Part of `build`, split by verb (pack sd:11310); it imports `build_base` only, and `build_claim` late, for the
-plan a closed press asks before it queues.
+plan a closed press asks before it queues. What a planning press checks and sets first is here too
+(`buildable_row`, `ready_first`): `build_queue` is at its line ceiling.
 """
 
 from __future__ import annotations
 
 import json
 
-from .build_base import DESIGN_KIND, SCOPE, park, paused, work_kind
-from .runner import OWNING
+from .build_base import (
+    _REPO,
+    DESIGN_KIND,
+    SCOPE,
+    BuildRefused,
+    park,
+    paused,
+    unpark,
+    work_kind,
+)
+from .runner import OWNING, no_build_kind
+from .writes import TransitionRefused
 from .writes import now as clock
 
 #: An item's `fields` key that names its closed press: the build ids `sd builds build --closed` queued
@@ -165,3 +176,26 @@ def closed_refusal(connection, items: list[int]) -> str | None:
     left = next(((item, why) for item, joined, why in bundle_plan(connection, [row["id"] for row in rows])
                  if not joined), None)
     return f"sd:{left[0]} would be left out of the bundle: {left[1]}" if left else None
+
+
+def buildable_row(connection, item: int):
+    """The row of an item some build may take, or the refusal: an id that names nothing, or a kind no build takes."""
+    row = connection.execute(_REPO, (item,)).fetchone()
+    if row is None:
+        raise BuildRefused(f"no item {item}")
+    if refused := no_build_kind(row):  # named before the status, as a press of a chore reads it
+        raise BuildRefused(refused)
+    return row
+
+
+def ready_first(connection, items: list[int], who: str) -> None:
+    """Tasks' press sets each planning item ready first (sd:9063, sd:15858), or refuses the press. The workflow
+    raises its own refusal for an item the task controls do not move to ready, a planning report or a vault
+    item, and a press catches the Build's alone (review of sd:15858). Tasks' Build is for tasks."""
+    from .workflow import ready_planning  # noqa: PLC0415 -- workflow imports the build family
+    for item in items:
+        unpark(connection, item)
+        try:
+            ready_planning(connection, item, who=who)
+        except TransitionRefused as refused:
+            raise BuildRefused(f"{refused}: Build sets only a planning task ready") from refused

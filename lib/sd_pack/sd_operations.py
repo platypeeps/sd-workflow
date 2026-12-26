@@ -8,7 +8,6 @@ import importlib
 import json
 import math
 import os
-import shutil
 import signal
 import sqlite3
 import subprocess
@@ -19,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import sd_handoff_rows
+import sd_notify
 from sd_notes import ITEM_HELP, item_id
 from sd_work import WorkRefusal
 
@@ -691,35 +691,67 @@ def own_checks(worktree: Path) -> list[list[str]]:
     return first + [list(found.commands[name]) for name in sd_lib._runs(found.commands)]
 
 
+#: Where the dashboard answers with no `dashboard.json`: loopback on its default port (`sd_dashboard.server`).
+DASHBOARD = "http://127.0.0.1:8767"
+
+
+def dashboard_origin(environ: dict[str, str] | None = None) -> str:
+    """The address the operator opens the dashboard at, as `dashboard.sh install` reports it: `ip_origin` of
+    `~/.config/sd/dashboard.json`, else its private `origin`, else loopback on its port. A file that does not read is
+    loopback on the default port: a push still names its item."""
+    home = Path((os.environ if environ is None else environ).get("HOME") or Path.home())
+    try:
+        config = json.loads((home / ".config" / "sd" / "dashboard.json").read_text(encoding="utf-8"))
+        origin = config.get("ip_origin") or config.get("origin") or f"http://127.0.0.1:{int(config.get('port', 8767))}"
+    except (OSError, ValueError, TypeError, AttributeError):
+        return DASHBOARD
+    return origin.rstrip("/") if isinstance(origin, str) else DASHBOARD
+
+
+def pushes_ends(environ: dict[str, str] | None = None) -> bool:
+    """Whether `sd.auto` names `push` on this machine (sd:15855). A config that does not read names nothing: the
+    failures still push."""
+    import sd_lib
+    try:
+        return "push" in (sd_lib.core_setting("auto", environ) or "").split(",")
+    except sd_lib.ConfigError:
+        return False
+
+
 def push_failures(connection: Any, environ: dict[str, str] | None = None) -> list[str]:
     """Push each lane entry or build run that failed or blocked, once, on ntfy (pack sd:6946); the keys sent.
 
-    The send goes through `SD_NOTIFY` or `notify` on PATH, as `sd db
-    backup` reports a failure. A key is recorded only once its send
-    landed, so a failed send is tried again next tick. Success pushes
-    nothing. Only the hub pushes, every host's failures: a satellite's tick
+    While `sd.auto` names `push`, a landing, a builder's end and a run over its budget go out the same way
+    (`today._ends_due`, sd:15855): the item's ref and what happened, with the item's dashboard link as the body.
+
+    The send goes through `sd_notify.notify_operator`: each plugin channel, else `SD_NOTIFY`
+    or `notify` on PATH as before. A key is recorded as pushed only once a send
+    landed, so a failed send is tried again next tick. Once the pushes of one
+    tick have taken a channel's bound (`sd_notify.SECONDS`), the rest wait for
+    the next, where a message tried before goes after each one never tried. Success pushes nothing. Only the hub pushes, every host's failures: a satellite's tick
     would send each one a second time (pack sd:7933).
     """
     import sd_lib
     sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
     from sd_db import build, today
-    from sd_db.writes import record_state
     if None not in build.lane_hosts(connection):
         return []
-    env = os.environ if environ is None else environ
-    notify = env.get("SD_NOTIFY") or shutil.which("notify", path=env.get("PATH"))
-    if not notify:
-        return []
     sent = []
-    for row in today.push_due(connection):
-        try:
-            done = subprocess.run([notify, "-t", row["title"], "-c", "ntfy", row["body"]], capture_output=True,
-                                  timeout=30, env=env, check=False, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if done.returncode == 0:
-            record_state(connection, "watermark", key=today.PUSHED + row["key"], body=row["title"])
+    began = time.monotonic()
+    # Review of sd:15861: in `push_due`'s order a message whose send hangs each tick was first each tick and took the
+    # bound, so the later ones never went out. The never tried go first, then the tried, the longest ago first.
+    tried = sd_notify.tried(connection)
+    for row in sorted(today.push_due(connection, ends=pushes_ends(environ)), key=lambda row: tried.get(row["key"], "")):
+        body = f"{dashboard_origin(environ)}/items/{row['item']}" if "item" in row else row["body"]
+        # sd:15772: through the hook, so each plugin channel gets it and Activity lists what went out and where.
+        said = sd_notify.notify_operator(connection, row["title"], body, key=row["key"],
+                              legacy=["-t", row["title"], "-c", "ntfy", body], environ=environ)
+        if "sent" in said.values():
             sent.append(row["key"])
+        if time.monotonic() - began > sd_notify.SECONDS:
+            # sd:15861: a channel that hangs costs the tick its bound once, not once for each due message; the rest
+            # are due again next tick. Only time stops the loop, so a message no channel takes holds none back.
+            break
     return sent
 
 

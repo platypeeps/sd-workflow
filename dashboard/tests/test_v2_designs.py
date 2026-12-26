@@ -1,10 +1,10 @@
 """The v2 Designs page (sd:2126).
 
 What this slice promises: `/designs` answers under the shared policy and loads the reader and its script before `shell.js`,
-the old listing is retired (sd:3402), and the files stay at `/designs/<path>`.
+the old listing is retired (sd:3402), and the files answer under the read's `served` address alone (sd:15861).
 `/api/designs` is `designs.ledger()`, the document the design's `data/designs-data.js` holds, read live. The page draws a
 row per drawn page and per brief with no page, marks a page uncommitted, without a screenshot or with a stale one, opens
-each page and screenshot at `/designs/<path>`, and registers the design's three commands, each copy only.
+each page and screenshot under that address, and registers the design's three commands, each copy only.
 
 `designs.js` runs under JavaScriptCore (osascript) against the stand-in page and shell `test_v2_tasks` uses, with the real
 reader (`read.js`). The browser half -- the look at 1440 and 375 px -- is a manual check.
@@ -20,9 +20,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import designs, server, v2
+from sd_dashboard import designs, places, server, v2
 from sd_db import writes
-from test_designs import tree
+from test_designs import tree, v2_tree
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
@@ -47,6 +47,7 @@ def page(path, **fields):
 
 #: A ledger with one page in each state and a product with a brief and no page.
 DOC = {
+    "served": "/designs/0123456789abcdef0123456789abcdef/",
     "read": "2026-09-23T12:00:00Z", "root": "~/repos/example/ui-design", "head": "abc1234", "branch": "main", "caution": 3,
     "products": [{"name": "brand", "title": "brand brief", "brief": "products/brand/README.md", "status": "extracted; no `redesign`.", "pages": 0,
                   "briefText": "# brand brief\n\n**Status:** extracted; no `redesign`.\n\nWho it is for.", "briefCut": False},
@@ -101,7 +102,24 @@ class ThePage(BrowserSession):
         self.assertEqual(v2.SECTIONS.get("Designs"), "/designs")
         # sd:3402 retired the classic listing; `test_classic_retired` holds the 404.
         self.assertEqual(self.request("/classic/designs")[0], 404)
-        self.assertEqual(self.request("/designs/products/system/designs/v1-today.html")[0], 200)
+        self.assertEqual(self.request(f"{designs.served()}products/system/designs/v1-today.html")[0], 200)
+
+    def test_a_design_file_answers_only_at_the_address_a_session_was_handed(self):
+        """sd:15861: the ledger answered at a fixed address with no session and a cross-origin resource policy, so a
+        page on any site could include it as a script and read every page path, commit and brief."""
+        v2_tree(self.root)
+        ledger = f"{PAGES}/data/designs-data.js"
+        for bare in (f"/designs/{ledger}", f"/designs/{'0' * 32}/{ledger}", f"/designs//{ledger}"):
+            status, _, body = self.request(bare)
+            self.assertEqual(status, 404, bare)
+            self.assertNotIn("window.DESIGNS", body, bare)
+        self.assertEqual(self.request(f"/designs/{ledger}", headers={"Cookie": self.cookie})[0], 404, "a session is no address")
+        served = json.loads(self.request("/api/designs", headers={"Cookie": self.cookie})[2])["served"]
+        self.assertRegex(served, r"\A/designs/[0-9a-f]{32}/\Z")
+        # A sandboxed mockup's own loads carry no cookie: the address alone opens them.
+        status, _, body = self.request(served + ledger)
+        self.assertEqual(status, 200)
+        self.assertIn("window.DESIGNS", body)
 
     def test_the_data_route_needs_a_session_takes_no_query_and_is_the_ledger(self):
         self.assertEqual(self.request("/api/designs")[0], 403)
@@ -112,9 +130,21 @@ class ThePage(BrowserSession):
         doc = json.loads(body)
         self.assertEqual([p["path"] for p in doc["pages"]], ["products/system/designs/v1-today.html"])
         self.assertEqual({p["name"]: p["pages"] for p in doc["products"]}, {"empty": 0, "system": 1})
-        self.assertEqual(set(doc), set(designs.ledger(self.root)) | {"store", "attention"})
+        self.assertEqual(set(doc), set(designs.ledger(self.root)) | {"store", "attention", "served"})
         self.assertEqual(doc["store"], {"available": True, "reason": ""})
         self.assertEqual([p["hidden"] for p in doc["pages"]], [False])
+
+    def test_a_product_named_as_an_area_is_that_areas_and_every_other_is_the_checkouts(self):
+        """sd:15772: `/api/designs` gives each product its area, which the page's Area pick reads."""
+        cookie = {"Cookie": self.cookie}
+        writes.set_setting(self.connection, "dashboard.realms", "realm|system|System|/nowhere/*\n")
+        self.connection.commit()
+        with mock.patch.object(places, "plugin_areas", return_value={"system": "System"}):
+            doc = json.loads(self.request("/api/designs", headers=cookie)[2])
+        self.assertEqual({p["name"]: p["area"] for p in doc["products"]}, {"empty": "personal", "system": "system"})
+        # Without the plugin there is no such area: the product is Personal's.
+        doc = json.loads(self.request("/api/designs", headers=cookie)[2])
+        self.assertEqual({p["name"]: p["area"] for p in doc["products"]}, {"empty": "personal", "system": "personal"})
 
     def test_every_page_shows_the_badge_the_last_read_carried(self):
         # sd:3446: the ledger runs git, so the rail never reads it; it shows the page's own last read, with its time.
@@ -153,7 +183,7 @@ const click = sel => DOC_LISTENERS.click.forEach(f => f({ target: { closest: s =
 location.pathname = '/designs'; OUT.counts = {}; OUT.replacedState = null;
 var history = { state: null, replaceState(s, t, u) { OUT.replacedState = u; const h = u.indexOf('#'), q = u.indexOf('?');
   location.hash = h < 0 ? '' : u.slice(h); location.search = q < 0 ? '' : u.slice(q, h < 0 ? undefined : h); } };
-window.shell.view = { current: () => 'pages', count: (id, n) => { OUT.counts[id] = n; } };
+window.shell.view = { ...window.shell.view, current: () => 'pages' };
 OUT.rowActs = []; C.rowActions = (id, o) => { OUT.rowActs.push([id, o || null]); return mk``; };
 OUT.opened = []; window.open = (u, t, f) => OUT.opened.push([u, t, f]);
 """
@@ -162,10 +192,10 @@ OUT.opened = []; window.open = (u, t, f) => OUT.opened.push([u, t, f]);
 class TheScript(unittest.TestCase):
     """designs.js against a ledger with a page in each state."""
 
-    def run_page(self, body, answer=None, search="", hash=""):
+    def run_page(self, body, answer=None, search="", hash="", pre=""):
         answer = answer or "(path) => [200, DOC]"
         script = (STAND_IN + f"location.search = {json.dumps(search)};\nvar DOC = {json.dumps(DOC)};\n" + MARKUP_JS
-                  + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + f"location.hash = {json.dumps(hash)};\n" + READ_SHELL + f"\nANSWER = {answer};\n" + PAGE_JS
+                  + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + pre + f"location.hash = {json.dumps(hash)};\n" + READ_SHELL + f"\nANSWER = {answer};\n" + PAGE_JS
                   + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.page_attention = window.PAGE_ATTENTION; OUT.html = Object.fromEntries(Object.entries(ELS).map(([k, e]) => [k, e.html]));"
@@ -205,7 +235,7 @@ class TheScript(unittest.TestCase):
                             f" R.off = C.offWhy(cmd('design.open'), C.get('{PAGES}/today.html'));"
                             f" shellRun(cmd('design.open'), C.get('{PAGES}/today.html')); await flush();")
         self.assertEqual((out["R"]["icon"], out["R"].get("bar"), out["R"]["off"]), ("arrow-up-right", None, ""))
-        self.assertEqual(out["opened"], [[f"/designs/{PAGES}/today.html", "_blank", "noopener"]])
+        self.assertEqual(out["opened"], [[f"{DOC['served']}{PAGES}/today.html", "_blank", "noopener"]])  # sd:15861: under the read's address
         self.assertEqual(out["toasts"], ["Opened in a new tab · designs/pages/today.html"])
         self.assertEqual({tuple(sorted((o or {}).items())) for _, o in out["rowActs"]}, {(("icons", True),)})
 
@@ -214,6 +244,23 @@ class TheScript(unittest.TestCase):
         doc["products"][0]["briefCut"] = True
         out = self.run_page("open('product:brand'); R.details = ELS.details.html;", answer=f"(path) => [200, {json.dumps(doc)}]")
         self.assertIn("The rest is in products/brand/README.md.", out["R"]["details"])
+
+    def test_the_area_pick_narrows_the_pages_to_the_products_of_one_area(self):
+        """sd:15772: a page is in its product's area; the Area pick keeps one area's pages and counts each area's."""
+        out = self.run_page("""R.declared = window.PAGE_AREAS; R.all = ELS.rows.html; R.count = OUT.counts.pages; R.areas = JSON.parse(JSON.stringify(OUT.areaCounts));
+window.shell.view.areaSet('mail'); await flush(); R.mail = ELS.rows.html; R.mailCount = OUT.counts.pages;
+window.shell.view.areaSet('personal'); await flush(); R.own = ELS.rows.html;
+window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""",
+                            pre="window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'mail', label: 'Mail' }];\n"
+                                + "DOC = JSON.parse(JSON.stringify(DOC)); DOC.products[0].area = 'mail'; DOC.products[1].area = 'personal';\n")
+        r = out["R"]
+        ids = lambda rows: re.findall(r'<tr data-id="([^"]+)"', rows)  # noqa: E731
+        self.assertEqual(r["declared"], "pages")
+        self.assertEqual((len(ids(r["all"])), r["count"], r["areas"]), (5, 5, {"pages": {"all": 5, "mail": 1, "personal": 4}}))
+        self.assertEqual((ids(r["mail"]), r["mailCount"]), (["product:brand"], 1))
+        self.assertEqual(len(ids(r["own"])), 4)
+        self.assertNotIn("product:brand", ids(r["own"]))
+        self.assertEqual(ids(r["back"]), ids(r["all"]))
 
     def test_rows_lamps_and_the_badge_come_from_the_ledger(self):
         out = self.run_page("")
@@ -421,7 +468,7 @@ class TheScript(unittest.TestCase):
         out = self.run_page(f"open('{PAGES}/today.html'); R.page = ELS.details.html; open('product:brand'); R.brief = ELS.details.html;")
         # sd:6678: Open as drawn left Details' text link for the command bar.
         self.assertNotIn('class="open"', out["R"]["page"])
-        self.assertIn('<img src="/designs/products/system/designs/shots/v2-today-1440.png"', out["R"]["page"])
+        self.assertIn(f'<img src="{DOC["served"]}products/system/designs/shots/v2-today-1440.png"', out["R"]["page"])
         self.assertIn('width="1440" height="900"', out["R"]["page"])
         self.assertIn("2, current", out["R"]["page"])
         self.assertIn("extracted; no redesign.", out["R"]["brief"])

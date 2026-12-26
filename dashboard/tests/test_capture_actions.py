@@ -43,6 +43,39 @@ class CaptureActions(BrowserSession):
         self.assertEqual(status, 201)
         self.assertEqual((result["item"]["priority"], result["item"]["repo"]), (3, "/repos/one"))
 
+    def test_a_capture_with_an_area_files_the_item_as_that_areas_own(self):
+        """A capture typed on an area's page with no repo is that area's, the row `sd task add --area` writes."""
+        status, _, result = self.post("/api/items", {"title": "Clean the gutters", "area": "home"})
+        self.assertEqual(status, 201)
+        self.assertEqual((result["item"]["kind"], result["item"]["repo"], workflow.item_area(result["item"])), ("task", None, "home"))
+        self.assertEqual(result, workflow.item_state(self.connection, result["item"]["id"]))
+        parent = workflow.capture_task(self.connection, title="The parent", who="operator")["item"]["id"]
+        status, _, result = self.post("/api/items", {"title": "Call the roofer", "kind": "followup", "followup_of": parent, "area": "home"})
+        self.assertEqual(status, 201)
+        self.assertEqual((result["item"]["kind"], json.loads(result["item"]["fields"])), ("followup", {"followup_of": parent, "area": "home"}))
+        # No area, or a null one as a serialised optional field arrives: filed as before, with no area of its own.
+        for payload in ({"title": "Plain"}, {"title": "Plain", "area": None}):
+            with self.subTest(payload=payload):
+                status, _, result = self.post("/api/items", payload)
+                self.assertEqual((status, workflow.item_area(result["item"]), result["item"]["fields"]), (201, None, None))
+
+    def test_an_area_that_is_no_area_id_or_rides_on_a_ref_is_refused_and_files_nothing(self):
+        upsert_repo(self.connection, "/repos/one")
+        before = self.snapshot()
+        for payload, words in (
+            ({"title": "x", "area": "all"}, "area must be an area id"),
+            ({"title": "x", "area": "Home Chores"}, "area must be an area id"),
+            ({"title": "x", "area": 7}, "area must be an area id"),
+            ({"title": "x", "kind": "followup", "area": "all"}, "area must be an area id"),
+            ({"title": "x", "area": "home", "ref": "github:example/project#12"}, "An area goes with a capture that names no ref."),
+            ({"title": "x", "area": "home", "repo": "/repos/one", "ref": "broken:row", "build": True}, "Build on capture takes"),
+        ):
+            with self.subTest(payload=payload):
+                status, _, result = self.post("/api/items", payload)
+                self.assertEqual(status, 400)
+                self.assertIn(words, result["error"])
+        self.assertEqual(self.snapshot(), before)
+
     def test_a_capture_with_a_ref_files_it_as_sd_task_add_ref_does(self):
         """sd:4840: Today's issue intake files an item under `github:<owner>/<repo>#N`, the row `sd task add --ref` writes."""
         upsert_repo(self.connection, "/repos/one")

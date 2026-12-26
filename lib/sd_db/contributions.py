@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import build, contribution_attention, paths, shadow_sync, teammate
+from .contribution_sync import store_reading
 from .database import transaction
 from .errors import SdDbError
 from .runner import OWNING
@@ -549,8 +550,7 @@ def snapshot(connection, key, latest=None) -> dict:
 
 
 def _save(connection, state: dict) -> dict:
-    body = {k: v for k, v in state.items() if k not in {"key", "revision"}}
-    record_state(connection, "checkpoint", key="contribution:" + state["key"], body=body)
+    store_reading(connection, "contribution:" + state["key"], {k: v for k, v in state.items() if k not in {"key", "revision"}})
     return snapshot(connection, state["key"])
 
 

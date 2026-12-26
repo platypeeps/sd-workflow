@@ -7,11 +7,16 @@ A run's own file names its tag, its time budget and its steps; this file names h
 
 - A question is routine when its options do not differ in money, risk, a standing ruling or scope.
 - Rule each routine question yourself and record it at once: `sd task note N "<ruling and reason>" --kind decision`.
+- While `sd config get sd.auto` names `rule`: a step can be undone when one command or one revert puts back all it changed, nothing it wrote left the managed repositories, and it reached no other person.
+- Take the option you recommend for such a step: file its question, answer it at once, do the step, and report it in one line.
+- Write the answer as `sd task note N $'Taken unasked: <option>. Reason: <why>. Cost if wrong: <cost>. Undo: <command>' --kind decision --answers <note>`. Before anyone carries out an `Undo:` line, check that the state its line names is the state now; if it is not, the step never ran or something changed it since: note that on the item and skip the Undo.
+- These always ask, whatever the setting: a delete, an irreversible action, publishing outside managed repositories, new spend, a security or privacy risk, reversing a standing ruling, and a scope two readings make different work.
+- An action that reaches another person always asks too: a message sent or drafted to a person, a post to a channel, a page in a shared space, a review request, a comment on someone's pull request or ticket.
 - Ask the operator every other question. File it first if no note holds it: `sd task note N $'<question>\nOption: <a> (Recommended)\nOption: <b>' --kind question`.
 - Ask one question per `AskUserQuestion` call: one or two lines of context, your recommended option first, marked "(Recommended)". With no such tool, ask it as a numbered text question.
 - Record each answer at once: `sd task note N "<ruling>" --kind decision --answers <note>`. A bare decision leaves the question waiting.
 - With no operator present, file each question and skip the asking; it waits on the dashboard.
-- End the run with a veto table of the routine rulings: item, ruling, reason. The operator vetoes a row by saying its item.
+- End the run with a veto table of the routine rulings and the steps taken unasked: item, ruling, reason. The operator vetoes a row by saying its item, or with Reverse on Decide.
 
 ## Tag what the run files
 

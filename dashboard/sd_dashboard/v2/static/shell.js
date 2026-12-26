@@ -67,32 +67,64 @@
   const GROUPS = [
     // sd:11203: Designs sits in Knowledge, after Studio (operator 2026-11-30).
     // build (sd:5781): the Now group by job: Today what wants you, Decide what waits on a ruling (Decisions, Scoring), then Briefs and Queue.
-    // sd:11382: Messages, the Slack watchers' feed, after Briefs.
+    // sd:11382: Messages, the watchers' feed; the framework's own page (operator 2026-12-24).
     ['Now',       [['Today', 'sunrise', 't'], ['Decide', 'list-checks', 'l'], ['Briefs', 'inbox', 'i'], ['Messages', 'message-square', 'j']]],
-    ['Work',      [['Tasks', 'list-todo', 'k'], ['GitHub', 'git-branch', 'b'], ['Issues', 'circle-dot', 'u'], ['Writing', 'pen-line', 'w'], ['Research', 'flask-conical', 'r'], ['Contributions', 'git-pull-request', 'c']]],
-    ['Knowledge', [['Documents', 'file-text', 'd'], ['Notes', 'notebook-pen', 'n'], ['Watches', 'eye', 'y'], ['Studio', 'mic', 'z'], ['Designs', 'palette', 'x']]],
-    // Operator 2026-11-20: realm places first (places:start below), then Home; HOA last.
-    ['Places',    [['Home', 'house', 'o'], ['HOA', 'droplets', 'h']]],
-    ['Fleet',     [['Intake', 'sparkles', 's'], ['Metrics', 'chart-no-axes-column', 'm'], ['Management', 'sun-moon', 'g'], ['Health', 'heart-pulse', 'e'], ['Activity', 'activity', 'a'], ['Reports', 'clipboard-list', 'p'], ['Settings', 'settings', 'v'], ['Help', 'circle-help', 'f']]],
+    ['Work',      [['Tasks', 'list-todo', 'k'], ['Tickets', 'circle-dot', 'u'], ['Writing', 'pen-line', 'w'], ['Research', 'flask-conical', 'r']]],
+    // Operator 2026-12-24 (sd:15772): Files is an entry of Knowledge, and what is made and kept sits under it, by name
+    // (the fourth field names the entry a page sits under). Books and Videos were views of Documents.
+    ['Knowledge', [['Notes', 'notebook-pen', 'n'], ['Watches', 'eye', 'y'], ['Skills', 'sparkles', 's'], ['Files', 'archive', ''],
+      ['Designs', 'palette', 'x', 'Files'], ['Documents', 'file-text', 'd', 'Files'], ['Learning', 'book-open', '', 'Files'],
+      ['Studio', 'mic', 'z', 'Files']]],
+    ['Fleet',     [['Metrics', 'chart-no-axes-column', 'm'], ['Management', 'sun-moon', 'g'], ['Health', 'heart-pulse', 'e'], ['Activity', 'activity', 'a'], ['Reports', 'clipboard-list', 'p', 'Activity'],
+      ['Brief Cadence', 'inbox', '', 'Activity']]], // operator 2026-12-24: the Briefs page's cadence strip, at /briefs/cadence
+    // sd:15772: Settings stands with no group name, and Help below it (operator 2026-12-24): the two keep this order.
+    // Settings' views are General and Plugins, with one per plugin under Plugins.
+    ['',          [['Settings', 'settings', 'v'], ['Help', 'circle-help', 'f']]],
   ];
   // sd:11305: the three GitHub-fed sections overlap by name, so each rail link says its scope in one line.
-  const SCOPE = { GitHub: 'Pull requests, Dependabot alerts and branch protection in your repos',
-    Issues: 'Jira and GitHub issues assigned to you, filed by you or watched',
-    Contributions: 'Pull requests and issues you opened, by who acts next' };
+  const SCOPE = { GitHub: 'Pull requests, the contributions you owe or wait on, Dependabot alerts and branch protection',
+    Tickets: 'Jira tickets and GitHub issues assigned to you, filed by you or watched' };
   // build: a page that is built sets window.SHELL_PAGES; a section missing from it shows as not built yet.
-  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Intake: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Help: 'help.html' };
+  // The feedback link (operator 2026-12-24): a plugin page's own repository, else the core's; a plugin with no origin has none.
+  const FB = window.SHELL_FEEDBACK || {}, fbPlugin = (window.SHELL_PLUGINS || []).some(p => p.label === document.body.dataset.page);
+  const fbUrl = fbPlugin ? (FB.pages || {})[document.body.dataset.page] : FB.core;
+  const FEEDBACK = /^https:\/\//.test(fbUrl || '') ? fbUrl.replace('__PAGE__', encodeURIComponent(document.body.dataset.page || '')) : '';
+  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Help: 'help.html' };
+  if (!PAGES.Files) PAGES.Files = PAGES.Documents; // Files opens the first of its pages a reader looks for
   // places:start
-  // sd:5663: a realm with a report family of its own id is a place (SHELL_REALMS place, the family's icon, from
-  // /ui/sections.js). It joins Places with no g key, at /places?realm=<id>. A label a core section holds, or one with a quote
-  // or a backslash (the rail finds an entry by [data-section="<label>"]), is left out. sd:14763: a plugin page's label does
-  // not hide a place; the place keeps it, and the plugin page keeps its route.
+  // sd:15772: a plugin page sits in the rail where its `area` says (pages.Area): in the Areas group, by name; or in the
+  // group `group` names, after that group's own entries; or under the rail entry `under` names, as its sub-entry: a core
+  // entry or another plugin's top entry. A page that names a realm takes that realm's place.
   const plugin = new Set((window.SHELL_PLUGINS || []).map(p => p && p.label));
-  let placeAt = 0;
-  for (const r of window.SHELL_REALMS || []) {
-    if (!r.place || !/^[a-z0-9][a-z0-9-]*$/.test(r.id) || !/^[a-z0-9-]+$/.test(r.place) || (PAGES[r.label] && !plugin.has(r.label)) || /["\\]/.test(r.label)) continue;
-    PAGES[r.label] = `/places?realm=${r.id}`;
-    GROUPS.find(([g]) => g === 'Places')[1].splice(placeAt++, 0, [r.label, r.place, '']);
+  const areas = (window.SHELL_PLUGINS || []).filter(p => p && p.area && typeof p.label === 'string' && p.label && !/["\\]/.test(p.label) && /^\/(?![/\\])/.test(p.route));
+  const core = new Set(GROUPS.flatMap(([, items]) => items.map(([n]) => n)));
+  const joined = [], PLACED = []; // PLACED: [entry, after, before, group], a plugin page's own position
+  // sd:15862: the rail has two levels, so only a top entry draws sub-entries. `above` is each core sub-entry's own top
+  // entry: a page that names a sub-entry (Reports, under Activity) sits beside it, under that top entry. Filed under
+  // the sub-entry itself, no entry drew the page.
+  const above = new Map(GROUPS.flatMap(([, items]) => items.filter(i => i[3]).map(i => [i[0], i[3]])));
+  const tops = new Set([...[...core].filter(n => !above.has(n)), 'Personal', ...areas.filter(a => !a.area.under).map(a => a.label)]); // every entry a sub-entry may sit under
+  // Operator 2026-12-24: the areas are the dashboards of the Areas group, after Knowledge and before Fleet, by name: Personal (the
+  // framework's own, the core's place page, always there) and each plugin page whose `area` names no group and no entry.
+  // An area is its plugin's: a realm with no plugin page has no entry (its place page stays at /places?realm=<id>).
+  const AREA_ITEMS = PAGES.Personal || plugin.has('Personal') ? [] : [['Personal', 'user', '']];
+  if (AREA_ITEMS.length) PAGES.Personal = '/places?realm=personal';
+  for (const p of areas) {
+    PAGES[p.label] = p.route;
+    if (core.has(p.label)) continue;
+    // A page that names the entry it follows or leads (`after`, `before`) and no group joins that entry's group.
+    const named = above.get(p.area.under) || p.area.under;
+    const under = tops.has(named) && named !== p.label ? named : '', near = [p.area.after, p.area.before].find(n => typeof n === 'string' && n);
+    const group = GROUPS.find(([g]) => g && g === p.area.group) || (near && GROUPS.find(([g, items]) => g && items.some(i => i[0] === near && !i[3])));
+    if (under && !core.has(under)) AREA_ITEMS.push([p.label, p.area.icon, p.area.key, under]); // the rail finds a sub-entry by its parent's name, in any group
+    else if (under || group) joined.push([p.label, p.area.icon, p.area.key, under, (group || GROUPS[0])[0]]);
+    else AREA_ITEMS.push([p.label, p.area.icon, p.area.key]);
+    if (near && !under) PLACED.push([p.label, p.area.after, p.area.before, group ? group[0] : 'Areas']);
   }
+  joined.sort(([a], [b]) => a.localeCompare(b));
+  for (const [name, icon, key, under, group] of joined) GROUPS.find(([g]) => g === group)[1].push([name, icon, key, under]);
+  AREA_ITEMS.sort(([a], [b]) => a.localeCompare(b));
+  GROUPS.splice(GROUPS.findIndex(([g]) => g === 'Fleet'), 0, ['Areas', AREA_ITEMS]);
   // places:end
   // plugins:start
   // sd:12383: the rail and the palette are built from GROUPS, so a plugin page (SHELL_PLUGINS, /ui/sections.js) joins
@@ -109,6 +141,28 @@
   }
   if (plugged.length) GROUPS.splice(GROUPS.findIndex(([g]) => g === 'Fleet'), 0, ['Plugins', plugged]);
   // plugins:end
+  // Operator 2026-12-24 (sd:15772): the order of each group's dashboards, and of an entry's sub-entries. By name; then the
+  // entries the core puts first (FIRST); then each plugin page after or before the entry its `area` names (PLACED); then
+  // the operator's own order (SHELL_ORDER, the dashboard.rail_order row that Settings' Sidebar order writes), which names
+  // a group's entries and leaves the rest in the order before it. The order the groups are written in above is not the
+  // rail's, but for the group with no name: Settings, then Help.
+  // RAIL_DEFAULT (sd:15785): each group's entries in the order before the operator's own, which Settings' Sidebar view
+  // compares a moved list with (shell.railDefault): a list in that order is saved as no line.
+  const FIRST = { Now: ['Today'] }, ORDER = window.SHELL_ORDER || {}, RAIL_DEFAULT = {};
+  GROUPS.forEach(([g, items]) => {
+    if (!g) return;
+    items.sort(([a], [b]) => a.localeCompare(b));
+    const lead = FIRST[g] || [];
+    let list = [...lead.map(n => items.find(i => i[0] === n)).filter(Boolean), ...items.filter(i => !lead.includes(i[0]))];
+    for (const [name, after, before] of PLACED.filter(p => p[3] === g)) {
+      const moved = list.splice(list.findIndex(i => i[0] === name), 1)[0], at = list.findIndex(i => i[0] === (after || before));
+      list.splice(at < 0 ? list.length : at + (after ? 1 : 0), 0, moved);
+    }
+    RAIL_DEFAULT[g] = list.filter(i => !i[3]).map(i => i[0]);
+    const own = [...new Set(Array.isArray(ORDER[g]) ? ORDER[g] : [])].filter(n => list.some(i => i[0] === n));
+    list = [...own.map(n => list.find(i => i[0] === n)), ...list.filter(i => !own.includes(i[0]))];
+    items.splice(0, items.length, ...list);
+  });
   const hrefOf = name => PAGES[name];
   const body = document.body;
   const page = body.dataset.page;
@@ -130,16 +184,26 @@
       <button class="icon-btn" type="button" id="reload" title="Reload this page (r)" aria-label="Reload this page (r)">${ICON('rotate-ccw')}</button>
       <button class="icon-btn" type="button" id="fold-rail" aria-expanded="true" aria-controls="sections" aria-label="Collapse sections ([)" title="Collapse sections ([)">${ICON('panel-left-close')}</button>
     </div>
-    <nav aria-label="Sections" id="sections">${GROUPS.map(([g, items]) => html`
-      <div><span class="label">${g}</span><ul>${items.map(([name, icon, key]) => {
-        const href = hrefOf(name) || '#';
-        return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}${hrefOf(name) ? '' : html` data-unbuilt`}>${ICON(icon)}<span class="nm">${name}</span>${badge(counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a></li>`;
+    <nav aria-label="Sections" id="sections">${GROUPS.filter(([, items]) => items.some(i => !i[3])).map(([g, items]) => html`
+      <div>${g ? html`<span class="label">${g}</span>` : ''}<ul>${items.filter(i => !i[3]).map(([name, icon, key]) => {
+        // The operator's own order of the entry's sub-entries: an order|<entry>|... line of the same row; the rest follow by name.
+        const mine = Array.isArray(ORDER[name]) ? ORDER[name] : [], at = n => (mine.indexOf(n) + 1) || mine.length + 1;
+        const href = hrefOf(name) || '#', under = GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort((a, b) => at(a[0]) - at(b[0]) || a[0].localeCompare(b[0]));
+        // sd:15772: the pages that sit under this entry (pages.Area `under`) are its sub-entries, each with its badge. They show
+        // while the entry is open (it or one of them is the shown page), as a page's views do (operator 2026-12-24). Closed,
+        // the entry carries the worst badge among its own and those it hides, each named, so a count is not lost with the list.
+        const open = name === page || under.some(([n]) => n === page), shows = c => c && c.n && c.state !== 'ok';
+        const all = open ? [] : [counts[name], ...under.map(([n]) => counts[n] && { ...counts[n], what: `${counts[n].what} in ${n}` })].filter(shows);
+        const held = all.find(c => c.state === 'warning') || all[0];
+        return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}${hrefOf(name) ? '' : html` data-unbuilt`}>${ICON(icon)}<span class="nm">${name}</span>${badge(held || counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a>${
+          under.length ? html`<ul class="subnav" aria-label="${name} pages"${open ? '' : html` hidden`}>${under.map(([n]) => html`<li><a href="${hrefOf(n)}" data-section="${n}"${n === page ? html` aria-current="page"` : ''}><span class="nm">${n}</span>${badge(counts[n])}</a></li>`)}</ul>` : ''}</li>`;
       })}</ul></div>`)}
     </nav>
     <div class="foot">
       <button class="cmd menu" type="button" id="open-menu" aria-expanded="false" aria-controls="sections">Sections</button>
       <button class="cmd" type="button" id="open-chat" aria-controls="pane" aria-label="Chat (c)">${ICON('message-square')}<span class="txt">Chat</span><kbd>c</kbd></button>
       <button class="cmd" type="button" id="open-palette" aria-label="Commands (⌘K)">${ICON('command')}<span class="txt">Commands</span><kbd>⌘K</kbd></button>
+      ${FEEDBACK ? html`<a class="cmd" id="open-feedback" href="${FEEDBACK}" target="_blank" rel="noopener noreferrer" aria-label="Feedback: open an issue about this page" title="Open an issue about this page in its repository">${ICON('send')}<span class="txt">Feedback</span></a>` : ''}
     </div>`);
   const shell = document.querySelector('.shell');
   shell.prepend(rail);
@@ -231,12 +295,54 @@
   //   'shell:view' fires on document with detail { id, first, api }: once at DOMContentLoaded, after the page's own listener,
   //   then on every change (a rail sub-entry, a key, back and forward). first is true the first time a view shows,
   //   so a page starts that view's reader (shell.read with source: api) then; the shell fetches nothing itself.
-  const viewHost = document.getElementById('viewswitch'), viewPanel = v => document.getElementById(`view-${v.id}`);
-  const VIEW_LIST = (window.PAGE_VIEWS || []).filter(v => /^[a-z0-9-]+$/.test(v.id) && (viewHost || viewPanel(v)));
+  // sd:15772: a dashboard's Area pick, first in its toolbar: All areas, Personal (the framework's own) and each area by name
+  // (SHELL_AREAS). A page whose rows carry `area` (places.placer) sets window.PAGE_AREAS: true, or the id or ids of the views
+  // it narrows, and the pick shows on those. The page filters with shell.view.inArea(row), counts with
+  // shell.view.split(id, rows) and draws again on 'shell:area' (detail { id }, '' for All); 'shell:view' fires again for the
+  // shown view too. The choice is the page's own, kept in localStorage. shell.view.area() is the choice, areaSet(id) makes
+  // it, as a link's ?realm= does on Tasks, and areaCounts(rows or { id: n }, view) puts each area's count beside its name.
+  const AREAS = [{ id: '', label: 'All areas' }, ...(window.SHELL_AREAS || []).filter(a => a.id)], AKEY = `sd.area.${location.pathname}`, areaN = {};
+  let areaNow = ''; try { areaNow = localStorage.getItem(AKEY) || ''; } catch (_) {}
+  if (!window.PAGE_AREAS || !AREAS.some(a => a.id === areaNow)) areaNow = '';
+  const areaBox = document.createElement('label');
+  areaBox.className = 'area-pick';
+  put(areaBox, html`<span class="sr">Area</span><select id="area-pick" title="Show all areas, your own items or one plugin's">${AREAS.map(a => html`<option value="${a.id}">${a.label}</option>`)}</select>`);
+  const areaSel = areaBox.querySelector('select');
+  areaSel.value = areaNow;
+  if (window.PAGE_AREAS) document.getElementById('toolbar')?.prepend(areaBox);
+  const areaOn = () => window.PAGE_AREAS === true || [].concat(window.PAGE_AREAS || []).includes(viewNow);
+  function areaLabels() {
+    areaBox.hidden = !areaOn();
+    const n = areaN[viewPanelId() || ''];
+    // A null count is an area whose rows were not read: its name alone, where "· 0" would say it holds nothing (sd:15869).
+    [...areaSel.options].forEach((o, i) => { const said = n && n[o.value] !== null ? `${AREAS[i].label} · ${n[o.value] ?? 0}` : AREAS[i].label; if (o.textContent !== said) o.textContent = said; });
+  }
+  function areaCounts(rows, id = viewPanelId() || '') {
+    const n = Array.isArray(rows) ? rows.reduce((m, r) => { if (r.area) m[r.area] = (m[r.area] || 0) + 1; return m; }, { '': rows.length }) : rows;
+    areaN[id] = n; areaLabels();
+  }
+  function areaSet(id) {
+    if (id === areaNow || !AREAS.some(a => a.id === id)) return;
+    areaNow = id; areaSel.value = id;
+    try { localStorage.setItem(AKEY, id); } catch (_) {}
+    document.dispatchEvent(new CustomEvent('shell:area', { detail: { id } }));
+    if (viewStarted && viewNow) viewFire(viewNow);
+  }
+  areaSel.addEventListener('change', () => areaSet(areaSel.value));
+  const viewHost = document.getElementById('viewswitch'), viewPanel = v => v && document.getElementById(`view-${v.id}`);
+  // The operator's own order of the page's views: its order|<page>|... line (Settings, Sidebar); the rest read by name
+  // (operator 2026-12-24: every sub menu is alphabetical). A view that names another in `under` follows it, by name too.
+  const viewAt = v => { const mine = Array.isArray(ORDER[page]) ? ORDER[page] : []; return (mine.indexOf(v.label) + 1) || mine.length + 1; };
+  const viewSort = (a, b) => viewAt(a) - viewAt(b) || a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true });
+  const VIEW_DECLARED = (window.PAGE_VIEWS || []).filter(v => /^[a-z0-9-]+$/.test(v.id) && (viewHost || viewPanel(v)));
+  const VIEW_LIST = VIEW_DECLARED.filter(v => !VIEW_DECLARED.some(t => t.id === v.under)).sort(viewSort)
+    .flatMap(t => [t, ...VIEW_DECLARED.filter(v => v.under === t.id).sort(viewSort)]);
   const viewKey = v => v.key || v.id[0];
   let viewNow = null, viewStarted = false, viewChord = 0;
   const viewSeen = new Set(), viewLinks = [], viewItems = [];
   const VKEY = `sd.view.${location.pathname}`;
+  // A page may mark the view that opens first (`first`); else the one it declared first does, wherever its name puts it.
+  const viewFirst = () => (VIEW_LIST.find(v => v.first) || VIEW_DECLARED[0]).id;
   const viewKept = () => { try { const id = localStorage.getItem(VKEY); return VIEW_LIST.some(v => v.id === id) ? id : null; } catch (_) { return null; } };
   const viewOf = h => { const m = /^#view=([a-z0-9-]+)$/.exec(h || ''); return m && VIEW_LIST.some(v => v.id === m[1]) ? m[1] : null; };
   function viewFire(id) {
@@ -246,11 +352,13 @@
   function viewApply(id) {
     if (id === viewNow) return;
     viewNow = id;
+    const shownPanel = viewPanel(VIEW_LIST.find(v => v.id === id));
     VIEW_LIST.forEach((v, i) => {
       const on = v.id === id;
-      const panel = viewPanel(v); if (panel) panel.hidden = !on;
+      const panel = viewPanel(v); if (panel) panel.hidden = panel !== shownPanel;
       if (viewLinks[i]) on ? viewLinks[i].setAttribute('aria-current', 'true') : viewLinks[i].removeAttribute('aria-current');
     });
+    areaLabels();
     if (viewStarted) viewFire(id);
   }
   const viewOpen = i => i >= 0 && !viewItems[i].hidden;
@@ -282,7 +390,12 @@
     if (on && viewNow === id) { const left = VIEW_LIST.find((v, j) => viewOpen(j)); if (left) viewApply(left.id); }
   }
   function viewNone() { viewNow = null; viewLinks.forEach(a => a.removeAttribute('aria-current')); }
-  const view = { current: () => viewNow, show: viewShow, count: viewCount, hide: viewHide, auto: viewAuto, none: viewNone };
+  const inArea = r => !areaNow || r.area === areaNow;
+  function viewSplit(id, rows) { viewCount(id, rows.filter(inArea).length); areaCounts(rows, id); }
+  // The panel shown, or null on a page with no views.
+  const viewPanelId = () => viewNow;
+  const view = { inArea, panel: viewPanelId, split: viewSplit, area: () => areaNow, areas: () => AREAS, areaSet, areaCounts,
+    current: () => viewNow, show: viewShow, count: viewCount, hide: viewHide, auto: viewAuto, none: viewNone };
   if (VIEW_LIST.length) {
     // pack sd:7084: the rail's sub-entries are the one view switch; the page draws no tab bar of its own.
     const sub = document.createElement('ul');
@@ -294,13 +407,32 @@
       a.append(nm, n);
       // On the page a sub-entry switches in place, so the page keeps its query (?job=); the href opens a new tab there.
       a.addEventListener('click', e => { e.preventDefault(); viewShow(v.id); });
-      li.append(a); sub.append(li); viewLinks.push(a); viewItems.push(li);
+      // A view that names another in `under` (PAGE_VIEWS) is that view's sub-entry, as each plugin's settings are Plugins'.
+      const over = v.under && viewItems[VIEW_LIST.findIndex(x => x.id === v.under)];
+      let box = over ? over.querySelector(':scope > ul') : sub;
+      if (!box) { box = document.createElement('ul'); box.className = 'subnav'; over.append(box); }
+      li.append(a); box.append(li); viewLinks.push(a); viewItems.push(li);
       // A panel the page did not label takes its view's name, as a tabpanel took its tab's.
       const panel = viewPanel(v); if (panel && !panel.getAttribute('aria-label') && !panel.getAttribute('aria-labelledby')) panel.setAttribute('aria-label', v.label);
     });
-    rail.querySelector(`[data-section="${page}"]`)?.closest('li')?.append(sub);
-    viewApply(viewOf(location.hash) || viewKept() || VIEW_LIST[0].id);
-    const follow = () => { const id = viewOf(location.hash); if (id) viewApply(id); else if (!location.hash) viewApply(VIEW_LIST[0].id); };
+    // A sub-entry with one view lists no view under it: a third level for one item says nothing (operator 2026-12-24).
+    const lone = VIEW_LIST.length === 1 && GROUPS.some(([, list]) => list.some(i => i[0] === page && i[3]));
+    if (!lone) rail.querySelector(`[data-section="${page}"]`)?.after(sub);
+    // One list (operator 2026-12-24: every sub menu is alphabetical): the pages under this entry (pages.Area `under`) join
+    // its views, in the operator's order, then by name.
+    const pages = lone ? null : sub.parentElement?.querySelector(':scope > ul.subnav[aria-label$=" pages"]');
+    if (pages) {
+      const nameOf = li => li.querySelector(':scope > a .nm')?.textContent || '';
+      sub.append(...pages.children); pages.remove();
+      sub.append(...[...sub.children].sort((a, b) => viewSort({ label: nameOf(a) }, { label: nameOf(b) })));
+    }
+    viewApply(viewOf(location.hash) || viewKept() || viewFirst());
+    // Settings sits low in the rail: bring the page's own entries into the rail's scroll, never the page's.
+    const nav = rail.querySelector('nav'); if (sub.offsetParent && nav.scrollHeight > nav.clientHeight) {
+      const over = sub.getBoundingClientRect().bottom - nav.getBoundingClientRect().bottom, head = sub.parentElement.getBoundingClientRect().top - nav.getBoundingClientRect().top;
+      if (over > 0) nav.scrollTop += Math.min(over + 8, head);
+    }
+    const follow = () => { const id = viewOf(location.hash); if (id) viewApply(id); else if (!location.hash) viewApply(viewFirst()); };
     addEventListener('hashchange', follow); addEventListener('popstate', follow);
     // v then the view's key. Registered before the shell's keys, so the second key (v r) does not also reload the page.
     document.addEventListener('keydown', e => {
@@ -411,7 +543,7 @@
         <p class="hint" id="shift-hint">→ changes the reading · Enter runs · Esc clears</p>
       </div>`);
     // sd:6693: the bar follows the row's segment groups (the view switch, a .vseg) and comes before its actions.
-    const segs = shiftRow.querySelectorAll(':scope > :is(#viewswitch, .place-switch, .vseg)');
+    const segs = shiftRow.querySelectorAll(':scope > :is(#viewswitch, .place-switch, .vseg, .area-pick)');
     const segEnd = segs[segs.length - 1], segHelp = segEnd?.nextElementSibling?.matches('.help') && segEnd.nextElementSibling;
     segEnd ? (segHelp || segEnd).after(el) : shiftRow.prepend(el);
     shiftIn = el.querySelector('#shift'); shiftPrev = el.querySelector('#shift-preview');
@@ -529,8 +661,8 @@
   if (store('sd.rail') === 'min') setRail(true);
   if (paneKept()) setPane(true);
   // Width: the rail's right edge is a separator (WAI-ARIA window splitter). Drag it, or step it with ← → (Home, End) when it
-  // has focus; a double-click goes back to the default. Hidden while the rail is folded, below 900px and on touch, where
-  // a page sets it through shell.railWidth instead.
+  // has focus; a double-click goes back to the default. Hidden while the rail is folded and below 900px. On touch the edge
+  // is wider and shows a handle (operator 2026-12-24: drag, not preset sizes). The pane's left edge is the same, below.
   const grip = document.createElement('div');
   grip.className = 'rail-grip'; grip.tabIndex = 0; grip.title = 'Drag to resize the sections; double-click resets';
   rail.append(grip);
@@ -550,15 +682,16 @@
   }
   // width:end
   setWidth(store('sd.rail.width'), false);
-  grip.addEventListener('pointerdown', e => {
+  // One drag for both edges: `to(x)` is the width the pointer's x asks for; `set(w, keep)` moves, and keeps at the end.
+  const dragEdge = (g, to, set) => g.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
-    e.preventDefault(); grip.setPointerCapture(e.pointerId); body.dataset.resizing = '';
-    const left = rail.getBoundingClientRect().left;
+    e.preventDefault(); g.setPointerCapture(e.pointerId); body.dataset.resizing = '';
     let last = null;
-    const move = m => { last = setWidth(m.clientX - left, false); };
-    const up = () => { ['pointermove', 'pointerup', 'pointercancel'].forEach((t, i) => grip.removeEventListener(t, i ? up : move)); delete body.dataset.resizing; if (last) setWidth(last); };
-    grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
+    const move = m => { last = set(to(m.clientX), false); };
+    const up = () => { ['pointermove', 'pointerup', 'pointercancel'].forEach((t, i) => g.removeEventListener(t, i ? up : move)); delete body.dataset.resizing; if (last) set(last); };
+    g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
   });
+  dragEdge(grip, x => x - rail.getBoundingClientRect().left, setWidth);
   grip.addEventListener('keydown', e => {
     const now = +grip.getAttribute('aria-valuenow');
     const to = { ArrowLeft: now - 16, ArrowRight: now + 16, Home: RAIL_BOUNDS[0], End: RAIL_BOUNDS[1] }[e.key];
@@ -566,6 +699,30 @@
     e.preventDefault(); e.stopPropagation(); setWidth(to);
   });
   grip.addEventListener('dblclick', () => setWidth(null));
+  // sd:15772: the docked pane's left edge resizes it the same way (1240px and wider, not folded). Each browser keeps the
+  // width as sd.pane.width; none leaves --drawer at its tokens.css default.
+  const PANE_BOUNDS = [320, 720];
+  const pgrip = document.createElement('div');
+  pgrip.className = 'rail-grip pane-grip'; pgrip.tabIndex = 0; pgrip.title = 'Drag to resize the panel; double-click resets';
+  pane.append(pgrip);
+  const paneWidth = v => { const n = Math.round(parseFloat(v)); return n > 0 ? Math.min(PANE_BOUNDS[1], Math.max(PANE_BOUNDS[0], n)) : null; };
+  function setPaneWidth(v, keep = true) {
+    const w = paneWidth(v), root = document.documentElement;
+    w ? root.style.setProperty('--drawer', `${w}px`) : root.style.removeProperty('--drawer');
+    if (keep) { store('sd.pane.width', w ? String(w) : ''); document.dispatchEvent(new CustomEvent('shell:pane-width', { detail: w })); }
+    for (const [k, x] of [['role', 'separator'], ['aria-orientation', 'vertical'], ['aria-controls', 'pane'], ['aria-label', 'Panel width'],
+      ['aria-valuemin', PANE_BOUNDS[0]], ['aria-valuemax', PANE_BOUNDS[1]], ['aria-valuenow', w || Math.round(pane.getBoundingClientRect().width)]]) pgrip.setAttribute(k, String(x));
+    return w;
+  }
+  setPaneWidth(store('sd.pane.width'), false);
+  dragEdge(pgrip, x => pane.getBoundingClientRect().right - x, setPaneWidth);
+  pgrip.addEventListener('keydown', e => {
+    const now = +pgrip.getAttribute('aria-valuenow');
+    const to = { ArrowLeft: now + 16, ArrowRight: now - 16, Home: PANE_BOUNDS[1], End: PANE_BOUNDS[0] }[e.key]; // the edge moves left to widen
+    if (to === undefined) return;
+    e.preventDefault(); e.stopPropagation(); setPaneWidth(to);
+  });
+  pgrip.addEventListener('dblclick', () => setPaneWidth(null));
   const wide = () => matchMedia('(min-width: 1240px)').matches;
   let paneReturn = null;
   // Below 1240 the pane is a bottom sheet, last in the DOM: focus moves into it, or 89 stops sit between the row and the sheet.
@@ -831,7 +988,8 @@
   }
   // A command without cli is dashboard-only (chat, navigation); it shows no CLI line.
   // A command with fields passes what the operator typed; the line shows each field's placeholder until then.
-  const cliOf = (c, o, v) => c.cli ? c.cli(o, v || {}) : '';
+  // A command may read its line from the row (`cli: o => o.cli`) and the row may hold none: that is no line, never undefined.
+  const cliOf = (c, o, v) => c.cli ? c.cli(o, v || {}) || '' : '';
   // A cli string that starts with "no CLI:" or "no sd verb:" is a reason, not a command.
   const noCli = s => !s || /^no (CLI|sd verb)\b/.test(s);
   const shownCli = (c, o) => { const s = cliOf(c, o); return noCli(s) ? '' : s; };
@@ -1025,7 +1183,7 @@
       ? html`<button class="btn quiet" type="button" data-cmd="${c.id}" data-obj="${id}" data-tip="${offWhy(c, o)}" disabled aria-busy="true">${ICON('rotate-ccw')}Running</button>`
       : html`<button class="btn${c === first ? '' : ' quiet'}${c.risk === 'confirm' ? ' risky' : ''}" type="button" data-cmd="${c.id}" data-obj="${id}" data-tip="${tipOf(c, o)}" aria-keyshortcuts="${c.key ? '. ' + c.key : ''}">${c.label}${c.key ? html`<kbd>${c.key}</kbd>` : ''}</button>`;
     return html`<div class="actions">${on.map(button)}</div>
-      <details class="cli-all"><summary>Same thing from the CLI</summary>${off.map(c => html`<p class="why off"><b>${c.label}</b> is off: ${offWhy(c, o)}</p>`)}${on.filter(c => noCli(cliOf(c, o))).map(c => html`<p class="why"><b>${c.label}</b> has no CLI${c.cli ? `: ${cliOf(c, o).replace(/^no (CLI|sd verb):?\s*/, '')}` : '; it is dashboard only'}.</p>`)}${on.filter(c => !noCli(cliOf(c, o))).map(c => html`<div class="cli fold"><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${cliOf(c, o)}</code></button><button class="icon-btn" type="button" data-copy="${cliOf(c, o)}" aria-label="Copy: ${cliOf(c, o)}">${ICON('copy')}</button></div>${executes(c, o) ? (c.sends ? html`<p class="why"><b>${c.label}</b> runs here and sends <code>${c.sends(o)}</code>.</p>` : '') : html`<p class="why"><b>${c.label}</b> is copy only: the dashboard does not run this line.</p>`}`)}</details>`;
+      <details class="cli-all"><summary>Same thing from the CLI</summary>${off.map(c => html`<p class="why off"><b>${c.label}</b> is off: ${offWhy(c, o)}</p>`)}${on.filter(c => noCli(cliOf(c, o))).map(c => html`<p class="why"><b>${c.label}</b> has no CLI${cliOf(c, o) ? `: ${cliOf(c, o).replace(/^no (CLI|sd verb):?\s*/, '')}` : '; it is dashboard only'}.</p>`)}${on.filter(c => !noCli(cliOf(c, o))).map(c => html`<div class="cli fold"><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${cliOf(c, o)}</code></button><button class="icon-btn" type="button" data-copy="${cliOf(c, o)}" aria-label="Copy: ${cliOf(c, o)}">${ICON('copy')}</button></div>${executes(c, o) ? (c.sends ? html`<p class="why"><b>${c.label}</b> runs here and sends <code>${c.sends(o)}</code>.</p>` : '') : html`<p class="why"><b>${c.label}</b> is copy only: the dashboard does not run this line.</p>`}`)}</details>`;
   }
   // menu:start
   // Action menu: opens from ⋯ or the "." key; letters run commands.
@@ -1147,11 +1305,16 @@
   const captureRepo = (list, hint) => { if (!hint) return ''; const h = String(hint), n = h.split('/').pop();
     return (list.find(r => r.path === h) || list.find(r => r.name === h) || list.find(r => r.name === n))?.path || ''; };
   const typedP = title => { const p = title.match(/\bp([1-4])\b/i); return p ? [+p[1], title.replace(/\bp[1-4]\b/gi, '').replace(/\s+/g, ' ').trim()] : [null, title]; };
+  // A capture with no repo on a page that stands for an area (Home, HOA, a plugin page whose Area names a realm) is that
+  // area's own item, as `sd task add --area` files it; elsewhere, and with a repo, the row is placed as before. A page
+  // under such a page (a pond page under Home) is its area's too, one level up, as places.owner_areas places its rows.
+  const pageArea = (label = document.body.dataset.page, up = true) => { const a = (window.SHELL_PLUGINS || []).find(p => p && p.label === label)?.area;
+    return a?.realm || (up && a?.under ? pageArea(a.under, false) : ''); };
   // The CLI files into the checkout it runs in, so a repo is a cd; with none, --no-repo.
   const captureCli = ({ kind, title, item, priority, repo }) => {
     if (kind === 'note') return `sd task note ${item} ${shq(title)} --kind comment`;
-    const [p, named] = typedP(title), where = repo ? `cd ${/^~?[\w./-]+$/.test(repo) ? repo : shq(repo)} && ` : '';
-    return `${where}sd task add${repo ? '' : ' --no-repo'}${kind === 'followup' ? ' --kind followup' : ''}${p || priority ? ` --priority ${p || priority}` : ''} ${shq(named)}`;
+    const [p, named] = typedP(title), where = repo ? `cd ${/^~?[\w./-]+$/.test(repo) ? repo : shq(repo)} && ` : '', area = repo ? '' : pageArea();
+    return `${where}sd task add${repo ? '' : ' --no-repo'}${area ? ` --area ${area}` : ''}${kind === 'followup' ? ' --kind followup' : ''}${p || priority ? ` --priority ${p || priority}` : ''} ${shq(named)}`;
   };
   async function fileCapture({ kind, title, item, priority = null, repo = '' }) {
     const unknown = why => new Error(`Not known if it filed: ${why}. Look in Tasks before you capture it again.`);
@@ -1162,8 +1325,8 @@
         await post(`/api/items/${item}/notes`, { body: title, kind: 'comment', revision });
         return `Note added to sd:${item}`;
       }
-      const [p, named] = typedP(title), pri = p || priority;
-      const out = await post('/api/items', { title: named, ...(pri ? { priority: pri } : {}), ...(repo ? { repo } : {}),
+      const [p, named] = typedP(title), pri = p || priority, area = repo ? '' : pageArea();
+      const out = await post('/api/items', { title: named, ...(pri ? { priority: pri } : {}), ...(repo ? { repo } : {}), ...(area ? { area } : {}),
         ...(kind === 'followup' ? { kind: 'followup', ...(item ? { followup_of: item } : {}) } : {}) });
       if (!out.item?.id) throw unknown('the server named no item');
       return `Captured sd:${out.item.id}: ${out.item.title || named}`;
@@ -2136,9 +2299,11 @@
   const read = window.SHELL_READ && window.SHELL_READ({ fetch: (...a) => fetch(...a), commands, state, row: rowParam, listen: (t, f) => document.addEventListener(t, f), afterBulk });
   // read:end
   // build: (sd:2418) `read` joins the shell's API; (view switch) so does `view`.
-  window.shell = { afterBulk, ready, ICON, aside, closeX: CLOSE_X, plural, state, read, post, getJSON, shown: stillShown, list, viewPick, tables, chording: () => !!chord && Date.now() - chord < 1500, openPane, closePane, showTab, openChat, setContext, suggest, send, toast, confirm: a => confirmAction(a).then(r => r.yes), ask: a => confirmAction(a).then(({ yes, values }) => ({ yes, values })), commands, capture: openCapture, fileCapture, filter, repos: readRepos, shq, itemHref, briefHref, openItem, openBrief, onDecide, time, attention, view, reconcile, url, row: (...a) => a.length ? writeRow(a[0]) : rowParam(), pages: PAGES, groups: GROUPS,
+  window.shell = { afterBulk, ready, ICON, aside, closeX: CLOSE_X, plural, state, read, post, getJSON, shown: stillShown, list, viewPick, tables, chording: () => !!chord && Date.now() - chord < 1500, openPane, closePane, showTab, openChat, setContext, suggest, send, toast, confirm: a => confirmAction(a).then(r => r.yes), ask: a => confirmAction(a).then(({ yes, values }) => ({ yes, values })), commands, capture: openCapture, fileCapture, filter, repos: readRepos, shq, itemHref, briefHref, openItem, openBrief, onDecide, time, attention, view, reconcile, url, row: (...a) => a.length ? writeRow(a[0]) : rowParam(), pages: PAGES, groups: GROUPS, railDefault: RAIL_DEFAULT,
     // sd:3445: the rail's width in px, or null at the default; railWidth(px) sets and keeps it, railWidth(null) resets it.
-    railWidth: (...a) => a.length ? setWidth(a[0]) : railWidth(store('sd.rail.width')) };
+    railWidth: (...a) => a.length ? setWidth(a[0]) : railWidth(store('sd.rail.width')),
+    // sd:15772: the docked pane's width, the same way.
+    paneWidth: (...a) => a.length ? setPaneWidth(a[0]) : paneWidth(store('sd.pane.width')) };
   if (location.hash === '#chat') openChat(); // screenshot hook
   if (location.hash === '#sheet') openPane('tab-details');
   if (location.hash === '#menu') setMenu(true);

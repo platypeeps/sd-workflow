@@ -22,12 +22,16 @@ import re
 import sqlite3
 import subprocess
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import briefs_screen, review_screen, server, v2
+from sd_dashboard import briefs_screen, places, review_screen, server, v2
+from sd_dashboard.v2.pages import briefs as briefs_page
+from sd_dashboard.v2.pages import cadence as cadence_page
 from sd_db import create_item, review, routine_briefs, workflow
+from sd_db.writes import set_setting
 from support import NOW, ScreenCase
 from test_run_actions import Run
 from test_v2_read import READ_SHELL
@@ -397,7 +401,7 @@ OUT.captures = []; OUT.opened = []; OUT.chat = []; OUT.urls = []; OUT.panes = []
 window.shell.row = () => ROW; window.shell.url = q => OUT.urls.push(q); window.shell.capture = (o, t) => OUT.captures.push([o && o.id, t]);
 window.shell.openChat = () => {}; window.shell.send = t => OUT.chat.push(t); window.shell.openPane = p => OUT.panes.push(p);
 window.open = (u, t, f) => OUT.opened.push([u, t, f]);
-OUT.shown = []; window.shell.view = { show: id => { OUT.shown.push(id); return true; }, current: () => 'list', count: (id, n) => { (OUT.counts = OUT.counts || {})[id] = n; } };
+OUT.shown = []; window.shell.view = { ...window.shell.view, show: id => { OUT.shown.push(id); return true; }, current: () => 'list' };
 """
 
 
@@ -408,10 +412,10 @@ class TheScript(BriefCase):
         super().setUp()
         self.page_doc = self.doc()
 
-    def run_page(self, body, answer=None, search="", row=None):
+    def run_page(self, body, answer=None, search="", row=None, pre=""):
         answer = answer or f"(p) => p === '/api/items' ? [201, {{ item: {{ id: 77, title: 'Read it' }} }}] : [200, {json.dumps(self.page_doc)}]"
         script = (STAND_IN + f"location.search = {json.dumps(search)}; var ROW = {json.dumps(row)};\n" + MARKUP_JS
-                  + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + READ_SHELL + f"\nANSWER = {answer};\n" + COMMANDS_JS + BRIEF_DETAILS_JS + BRIEFS_JS
+                  + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + pre + READ_SHELL + f"\nANSWER = {answer};\n" + COMMANDS_JS + BRIEF_DETAILS_JS + BRIEFS_JS
                   + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.attention = window.PAGE_ATTENTION;"
@@ -855,7 +859,8 @@ R.det = ELS.details.html;""", answer=f"() => [200, {json.dumps(cut)}]")
         self.assertNotIn("at least", full)
 
     def test_the_list_and_the_cadence_are_the_shells_views_with_the_range_in_each_filter_row(self):
-        """sd:5080: Briefs, Topics and Cadence are PAGE_VIEWS, in that order; the Range chips lead each filter row (pack sd:7084)."""
+        """sd:5080: Briefs and Topics are PAGE_VIEWS, in that order; the Range chips lead each filter row (pack sd:7084).
+        Operator 2026-12-24: the cadence strip is the rail's Brief Cadence, so /briefs lists no Cadence view."""
         page = (V2 / "briefs.html").read_text(encoding="utf-8")
         self.assertLess(page.index('id="view-list"'), page.index('id="view-topics"'))
         self.assertLess(page.index('id="view-topics"'), page.index('id="view-cadence"'))
@@ -863,10 +868,57 @@ R.det = ELS.details.html;""", answer=f"() => [200, {json.dumps(cut)}]")
 R.list = ELS.range.html; R.cad = ELS['range-cad'].html;
 ELS['range-cad'].listeners.click[0]({ target: { closest: () => ({ dataset: { r: '30d' } }) } }); await flush();
 R.after = [ELS.range.html, ELS['range-cad'].html]; R.urls = OUT.urls.slice(-1);""")
-        self.assertEqual(out["R"]["views"], [["list", "Briefs", "b"], ["topics", "Topics", None], ["cadence", "Cadence", None]])
+        self.assertEqual(out["R"]["views"], [["list", "Briefs", "b"], ["topics", "Topics", None]])
         self.assertIn('data-r="7d" aria-pressed="true"', out["R"]["list"])
         self.assertEqual(out["R"]["list"], out["R"]["cad"])
         self.assertTrue(all('data-r="30d" aria-pressed="true"' in h for h in out["R"]["after"]), out["R"]["after"])
+
+    #: The page as the rail's Brief Cadence opens it: the address, and the title and heading briefs.js renames.
+    CADENCE = ("location.pathname = '/briefs/cadence'; document.title = 'Briefs · system';\n"
+               "{ const q = document.querySelector, h1 = El('h1'); ELS.h1 = h1; document.querySelector = sel => sel === 'main h1' ? h1 : q(sel); }\n")
+
+    def test_brief_cadence_is_the_page_with_the_cadence_view_alone(self):
+        """Operator 2026-12-24, sd:15772: Brief Cadence is a rail entry under Activity, the Briefs page at /briefs/cadence."""
+        out = self.run_page("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label]); R.areas = window.PAGE_AREAS;
+R.named = [document.body.dataset.page, document.title, ELS.h1.textContent]; R.hidden = [ELS['view-list'].hidden, ELS['view-topics'].hidden];
+R.lanes = ELS.lanes.html;""", pre=self.CADENCE)
+        r = out["R"]
+        self.assertEqual(r["views"], [["cadence", "Cadence"]])
+        self.assertEqual(r["named"], ["Brief Cadence", "Brief Cadence · system", "Brief Cadence"])
+        self.assertEqual(r["hidden"], [True, True], "the list and the topics are not this page's")
+        self.assertIn("Intel Brief", r["lanes"], "the strip draws from the same read as Briefs")
+        self.assertEqual(out["gets"], ["/api/briefs"])
+        self.assertEqual((cadence_page.PAGE.section, cadence_page.PAGE.routes, cadence_page.PAGE.html), ("Brief Cadence", ("/briefs/cadence",), "briefs.html"))
+        self.assertEqual(v2.SECTIONS.get("Brief Cadence"), "/briefs/cadence")
+
+    def test_a_tick_or_a_source_on_brief_cadence_opens_the_list_on_briefs(self):
+        tick = "ELS.lanes.listeners.click[0]({ target: { closest: s => s === 'rect.tick' ? { dataset: { id: '2026-09-04 - Intel Brief' } } : null } });"
+        lane = "ELS.lanes.listeners.click[0]({ target: { closest: s => s === '.lane-btn' ? { dataset: { src: 'Fun Events' } } : null } });"
+        out = self.run_page(f"{tick} R.tick = location.href; {lane} R.lane = location.href; R.shown = OUT.shown.slice();", pre=self.CADENCE)
+        self.assertEqual(out["R"]["tick"], "/briefs?row=2026-09-04%20-%20Intel%20Brief")
+        self.assertEqual(out["R"]["lane"], "/briefs?src=Fun%20Events")
+        self.assertEqual(out["R"]["shown"], [], "there is no list view here to switch to")
+
+    def test_an_old_cadence_link_opens_brief_cadence(self):
+        out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id);", pre="location.pathname = '/briefs'; location.hash = '#view=cadence';\n")
+        self.assertEqual(out["replaced"], "/briefs/cadence")
+        plain = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id);", pre="location.pathname = '/briefs'; location.hash = '#view=topics';\n")
+        self.assertNotIn("replaced", plain)
+
+    def test_the_area_pick_narrows_the_briefs_and_counts_each_area(self):
+        """sd:15772: each brief carries its area; the Area pick keeps one area's briefs and goes back to the first page."""
+        for brief in self.page_doc["briefs"]:
+            brief["area"] = "mail" if brief["src"] == "Fun Events" else "personal"
+        out = self.run_page("""R.declared = window.PAGE_AREAS; R.all = ELS.rows.html; R.count = OUT.counts.list; R.areas = JSON.parse(JSON.stringify(OUT.areaCounts));
+window.shell.view.areaSet('mail'); await flush(); R.mail = ELS.rows.html; R.mailCount = OUT.counts.list;
+window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""",
+                            pre="window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'mail', label: 'Mail' }];\n")
+        r = out["R"]
+        ids = lambda rows: re.findall(r'<tr data-id="([^"]+)"', rows)  # noqa: E731
+        self.assertEqual(r["declared"], "list")
+        self.assertEqual((len(ids(r["all"])), r["count"], r["areas"]), (4, 4, {"list": {"all": 4, "mail": 1, "personal": 3}}))
+        self.assertEqual((ids(r["mail"]), r["mailCount"]), (["2026-09-06 - Fun Events"], 1))
+        self.assertEqual(ids(r["back"]), ids(r["all"]))
 
     def test_a_tick_or_a_lane_in_the_cadence_shows_the_list(self):
         out = self.run_page("""ELS.lanes.listeners.click[0]({ target: { closest: s => s === 'rect.tick' ? { dataset: { id: '2026-09-04 - Intel Brief' } } : null } });
@@ -1102,6 +1154,28 @@ class TheReadMark(BriefCase):
         self.assertEqual(briefs_screen.read_request({"items": [{"item": item, "sha256": "f" * 64}]})(self.connection),
                          {"marked": [], "already": [], "changed": [item]})
         self.assertEqual(self.doc()["attention"]["n"], 5)
+
+
+class TheAreas(BriefCase):
+    """sd:15772: `/api/briefs` gives each brief its area: its series' job family's when that family is an area, else its
+    repo's, else Personal."""
+
+    def read(self):
+        return briefs_page._read(types.SimpleNamespace(connection=self.connection, now=NOW))
+
+    def test_a_brief_is_in_the_area_of_its_series_job_else_its_repos(self):
+        self.assertEqual({brief["repo"] for brief in self.doc()["briefs"]}, {REPO}, "the read names each brief's repo")
+        set_setting(self.connection, "dashboard.report_families", "family|home|Home|house|fun-events\n")
+        set_setting(self.connection, "dashboard.realms", "realm|mail|Mail|/repos/*\n")
+        with mock.patch.object(places, "plugin_areas", return_value={"home": "Home", "mail": "Mail"}):
+            doc = self.read()
+        self.assertEqual({brief["id"]: brief["area"] for brief in doc["briefs"]}, {
+            "2026-09-06 - Fun Events": "home", "2026-09-06 - Intel Brief": "mail", "2026-09-04 - Intel Brief": "mail",
+            "2026-09-03 - Weekly Digest": "mail", "2026-08-20 - Intel Brief": "mail"})
+        self.assertFalse(any("repo" in brief for brief in doc["briefs"]), "the checkout path stays on the server")
+        # Without the plugins neither is an area: every brief is Personal's.
+        self.assertEqual({brief["area"] for brief in self.read()["briefs"]}, {"personal"})
+        self.assertEqual(places.series_job("Fun  Events "), "fun-events")
 
 
 class TheRegistration(Registers, unittest.TestCase):

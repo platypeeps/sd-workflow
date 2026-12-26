@@ -1480,5 +1480,128 @@ class LastRunLookup(unittest.TestCase):
         self.assertNotIn("'<tag>:'", text)
 
 
+class TakenUnasked(unittest.TestCase):
+    """sd:15856: while `sd.auto` names `rule`, a session takes the option it recommends for a step that can be
+    undone. Each test pins sentences, not a session's behaviour; the ask-class and the order of the steps are
+    what the sentences must keep."""
+
+    def decide(self) -> list[str]:
+        text = SHARED.read_text(encoding="utf-8")
+        return text.split("## Decide or ask\n", 1)[1].split("\n## ", 1)[0].strip().splitlines()
+
+    def line(self, start: str) -> str:
+        found = [line for line in self.decide() if line.startswith(start)]
+        self.assertEqual(len(found), 1, f"decide-ask-record.md holds {len(found)} lines that start {start!r}")
+        return found[0]
+
+    def test_the_ask_class_is_named_whatever_the_setting(self):
+        always = self.line("- These always ask, whatever the setting:")
+        for member in ("a delete", "an irreversible action", "publishing outside managed repositories", "new spend",
+                       "a security or privacy risk", "reversing a standing ruling",
+                       "a scope two readings make different work"):
+            with self.subTest(member=member):
+                self.assertIn(member, always)
+        taken = self.line("- While `sd config get sd.auto` names `rule`:")
+        for bound in ("one command or one revert puts back all it changed",
+                      "nothing it wrote left the managed repositories", "it reached no other person"):
+            with self.subTest(bound=bound):
+                self.assertIn(bound, taken)
+        # The sentence that forbids a veto-after proposal stays; the next one names the class the key covers.
+        self.assertIn("Do not replace required approval with a proposal that the user can veto afterward.\n"
+                      "A step `sd.auto` covers needs no approval; `skills/_shared/references/decide-ask-record.md` "
+                      "names that class and what always asks.\n", (ROOT / "WORKFLOW.md").read_text(encoding="utf-8"))
+
+    def test_an_action_that_reaches_a_person_always_asks(self):
+        person = self.line("- An action that reaches another person always asks too:")
+        for member in ("a message sent or drafted to a person", "a post to a channel", "a page in a shared space",
+                       "a review request", "a comment on someone's pull request or ticket"):
+            with self.subTest(member=member):
+                self.assertIn(member, person)
+
+    def test_the_question_is_filed_before_the_step(self):
+        take = self.line("- Take the option you recommend for such a step:")
+        steps = [take.index(step) for step in ("file its question", "answer it at once", "do the step",
+                                               "report it in one line")]
+        self.assertEqual(steps, sorted(steps), "the question is filed and answered before the step runs")
+        # In `$'...'`, as every drafted note: a double quote would run a command the `Undo:` text holds (sd:12338).
+        self.assertIn("`sd task note N $'Taken unasked: <option>. Reason: <why>. Cost if wrong: <cost>. Undo: <command>' "
+                      "--kind decision --answers <note>`", self.line("- Write the answer as"))
+        # The five lines stand before the rule that asks every other question, in the design's order.
+        lines = self.decide()
+        order = [lines.index(self.line(start)) for start in (
+            "- Rule each routine question yourself", "- While `sd config get sd.auto` names `rule`:",
+            "- Take the option you recommend for such a step:", "- Write the answer as",
+            "- These always ask, whatever the setting:", "- An action that reaches another person always asks too:",
+            "- Ask the operator every other question.")]
+        self.assertEqual(order, list(range(order[0], order[0] + 7)))
+        self.assertEqual(self.line("- End the run with a veto table"),
+                         "- End the run with a veto table of the routine rulings and the steps taken unasked: item, "
+                         "ruling, reason. The operator vetoes a row by saying its item, or with Reverse on Decide.")
+        skill = skill_text("sd-next")
+        for sentence in (
+                "4. Walk the waiting questions. Then start step 1 of Next steps yourself when "
+                "`references/decide-ask-record.md` lets you take it, and say so; else stop.\n",
+                "5. **Next steps**: a numbered list. Put the recommended step first and mark it. The operator "
+                "redirects by number; with no word, the session takes step 1 when it can be undone. ",
+                "- Never write anything but the question and decision notes of the walks above, a grill item's "
+                "close, and what the step it takes unasked writes; "):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, skill)
+        self.assertIn("carry out the ruling's `Undo:` line first", reference("sd-next", "triage.md"))
+
+    def test_an_undo_runs_only_on_the_state_its_line_names(self):
+        """sd:15856: the ruling, with its `Undo:`, is recorded before the step, so a stop between the two leaves an
+        Undo for a change nobody made. The shared rule and triage's reversal both check the state first."""
+        triage = [line for line in reference("sd-next", "triage.md").splitlines()
+                  if "carry out the ruling's `Undo:` line first" in line]
+        self.assertEqual(len(triage), 1)
+        for name, text in (("decide-ask-record.md", self.line("- Write the answer as")), ("triage.md", triage[0])):
+            for clause in ("check that the state its line names is the state now",
+                           "the step never ran or something changed it since",
+                           "note that on the item and skip the Undo"):
+                with self.subTest(name=name, clause=clause):
+                    self.assertIn(clause, text)
+
+    def test_an_unattended_run_files_and_does_not_take(self):
+        """The line for a run with no operator stays as it was, after the lines that let a session take a step:
+        such a run files the question, answers none, and so takes no step."""
+        lines = self.decide()
+        alone = self.line("- With no operator present,")
+        self.assertEqual(alone, "- With no operator present, file each question and skip the asking; it waits on "
+                                "the dashboard.")
+        self.assertGreater(lines.index(alone), lines.index(self.line("- Take the option you recommend")))
+
+
+class RunsNobodyTyped(unittest.TestCase):
+    """sd:15857, sd:15859: the collection the Stop hook starts, and a run with no operator. Each test pins
+    sentences, not a session's behaviour."""
+
+    def test_the_unprompted_collection_files_and_asks_nothing(self):
+        """`bin/sd-session-threads` sends a session to this section. It files each thread and question and asks
+        none; a session that stops halfway files the rest on a rerun, since the same ref refuses."""
+        text = reference("sd-next", "open-threads.md")
+        self.assertEqual(text.count("\n## Unprompted\n"), 1)
+        section = text.split("\n## Unprompted\n", 1)[1]
+        for phrase in ("`bin/sd-session-threads`", "while `sd.auto` names `threads`", "Skip step 0",
+                       "file each other question and do not ask it", "the same ref refuses and names the item",
+                       "Budget: about 5 minutes"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, section)
+
+    def test_a_run_with_no_operator_files_and_lists_what_needs_a_session(self):
+        """sd:15859: the morning run reads triage and machine health with no operator and holds no lane or review
+        tool. Each text says so once: file and answer none, no lane retry and no adjudication, and a named table."""
+        for name in ("triage.md", "health.md"):
+            with self.subTest(reference=name):
+                lines = [line for line in reference("sd-next", name).splitlines()
+                         if line.startswith("With no operator present")]
+                self.assertEqual(len(lines), 1, f"{name} holds {len(lines)} lines for a run with no operator")
+                for phrase in ("file each question as that file says and answer none",
+                               "run no lane retry and no adjudication", "the exact next action",
+                               'under "needs a session"'):
+                    with self.subTest(phrase=phrase):
+                        self.assertIn(phrase, lines[0])
+
+
 if __name__ == "__main__":
     unittest.main()

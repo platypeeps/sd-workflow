@@ -84,7 +84,7 @@ from .build_base import (
     work_kind,
     worktree,
 )
-from .build_closed import CLOSED, closed_refusal
+from .build_closed import CLOSED, buildable_row, closed_refusal, ready_first
 from .database import transaction
 from .needs_sweep import cap_waits
 from .runner import (
@@ -110,19 +110,17 @@ def _item(connection, item: int, *, lead: int | None = None, riding: Collection[
           lift: bool = False) -> dict:
     """The item a build may take, or the refusal that names why not; `lead` is the bundle a Retry queues again,
     whose lane `_route` reads (sd:8991); `riding`, designs of the same press that ride its bundle (`_riding`).
-    `lift`: read a build's park as the press will once it lifts it, at the status it left, for a read that
-    writes nothing (the Build dialog's plan, sd:11275)."""
-    row = connection.execute(_REPO, (item,)).fetchone()
-    if row is None:
-        raise BuildRefused(f"no item {item}")
-    if refused := no_build_kind(row):  # named before the status, as a press of a chore reads it
-        raise BuildRefused(refused)
+    `lift`: read a build's park as the press will once it lifts it, at the status it left, and a planning item as
+    ready, which Tasks' press sets first (sd:15858), for a read that writes nothing (the Build dialog's plan, sd:11275)."""
+    row = buildable_row(connection, item)
     status = row["status"]
     if status == writes.PARKED:  # a press lifts a build's park first (`queue`); what is left holds (sd:11275)
         record = writes.park_record(row) if lift and not hand_park(connection, item) else None
         if record is None:
             raise BuildRefused(f"item {item} {parked_why(connection, item)}")
         status = record["from"]
+    if lift and status == "planning":
+        status = "ready"
     away = split_left(connection, item) if status in ("in_progress", "blocked") else None
     # A member a hand split left behind builds fresh, as Fix's refusal names, from every Build: Tasks, its plan and
     # `queue_again` (lead review round 5 of sd:12374); its own held work still refuses it, the blocked lead's
@@ -172,7 +170,7 @@ def _press_refusal(connection, row, *, lead: int | None = None, riding: Collecti
         # too far ahead names the skew alone: its dispatcher may well tick (pack sd:7955).
         dead = "" if _ahead(connection, away) is not None else ": no dispatcher there would claim it"
         return f"item {item}'s lane runs on {away}, and {gone}{dead}"
-    if owned := _owned(connection, item):
+    if owned := _owned(connection, item) or reads.ticket_hold(connection, item):  # its ticket too (pack sd:15875)
         return owned
     if work_kind(connection, item) == DESIGN_KIND:
         if draft_design(connection, item) is None:
@@ -227,10 +225,12 @@ def _close(connection, items: list[int], builds: list[int]) -> None:
 
 
 def queue(connection, items: list[int], *, who: str, expected_revisions: dict | None = None,
-          closed: bool = False) -> list[dict]:
+          closed: bool = False, planning: bool = False) -> list[dict]:
     """The Build: one queued build per item, or the whole selection refused. `closed` (sd:14119) names the
     selection a closed bundle: one claim takes its rows together, and no other row with them (`CLOSED`). The
-    press refuses what that claim would not take whole (`closed_refusal`), so none is split unseen."""
+    press refuses what that claim would not take whole (`closed_refusal`), so none is split unseen.
+    `planning` (sd:9063, sd:15858): each planning item is set ready first, in this transaction, once every item
+    is one some build takes (`buildable_row`): the revision check and the ready step raise the workflow's own errors."""
     if not items or len(set(items)) != len(items) or any(type(item) is not int for item in items):
         raise BuildRefused("select one or more distinct items")
     if not isinstance(who, str) or not who.strip():
@@ -238,14 +238,17 @@ def queue(connection, items: list[int], *, who: str, expected_revisions: dict | 
     with transaction(connection):
         if restoration_pending(connection):
             raise BuildRefused(RESTORING)
+        from .workflow import item_state
+        for item in items if planning else ():
+            buildable_row(connection, item)
         if expected_revisions is not None:
-            from .workflow import item_state
             if {str(key) for key in expected_revisions} != {str(item) for item in items}:
                 raise BuildRefused("the press needs one expected revision per selected item")
             for item in items:
                 expected = expected_revisions.get(item, expected_revisions.get(str(item)))
                 if item_state(connection, item)["revision"] != expected:
                     raise BuildRefused(f"item {item} changed; refresh the selection")
+        ready_first(connection, items if planning else [], who)  # after the revision check: it moves the revision
         # A written design pressed with a code item that waits on it rides that item's bundle (review of sd:10096).
         riding = _pressed_rides(connection, items)
         for item in items:

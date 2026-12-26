@@ -790,11 +790,17 @@ def kept_citations(operation: Any) -> list[dict]:
 
 def ruling_reaches(row: dict, matches: list[dict], cited: list[str]) -> bool:
     """Whether the one ruling of `matches` answers `row`: a park or a filing judged the trigger it was shown
-    (sd:15149, sd:15526), and a filing only the files in `cited` (sd:15510)."""
+    (sd:15149, sd:15526), and a filing only the files in `cited` (sd:15510). A finding whose own family or summary
+    says a loss or a leak is one the build may not file, whatever its new trigger (`may_file_finding`, sd:15844).
+    Identity leaves the family out (`same_finding`), so the family is asked here: a loss or a leak that the park
+    or the filing was not shown under that family asks for a fresh ruling, its trigger the same or not."""
     fresh, parked = row["raw_finding"].get("trigger"), matches[0]["response_disposition"] == "parked"
     filed = bool(FILED.search(matches[0]["reason"]))
-    if (parked or filed) and not may_file(fresh) and any(
+    if (parked or filed) and not may_file_finding(row["raw_finding"]) and any(
             (fresh is None and not parked) or fresh != one["raw_finding"].get("trigger") for one in matches):
+        return False
+    if (parked or filed) and (grave := loss_family(row["raw_finding"])) and any(
+            one["raw_finding"].get("family") != grave for one in matches):
         return False
     return not filed or (
         cited_places(row["raw_finding"]) is not None and set(ruled_files([row]) or [""]) <= set(cited))
@@ -889,13 +895,22 @@ def lead_passed(operation: Any, head: str) -> str | None:
     return reviewed if merged else None
 
 
-def may_file(trigger: Any) -> bool:
-    """Whether a blocker of `trigger` may be filed: not one that loses or leaks data or crosses a trust
-    boundary, nor an unknown one (`FILED_TRIGGERS`)."""
+def may_file_finding(raw: dict) -> bool:
+    """Whether blocker `raw` may be filed, as the build files one past its cap (`fileable`): its trigger is one
+    to file, and neither its family nor its summary says it loses data or leaks a secret (sd:15852)."""
     sd_lib.import_sd_db()
-    from sd_db.build_run_review import FILED_TRIGGERS  # noqa: PLC0415
+    from sd_db.build_run_review import fileable  # noqa: PLC0415
 
-    return isinstance(trigger, str) and trigger in FILED_TRIGGERS
+    return fileable(raw)
+
+
+def loss_family(raw: dict) -> str | None:
+    """`raw`'s family when it says a loss or a leak, as `fileable` reads one (`LOSS_OR_LEAK`), else None."""
+    sd_lib.import_sd_db()
+    from sd_db.build_run_review import LOSS_OR_LEAK  # noqa: PLC0415
+
+    family = raw.get("family")
+    return family if isinstance(family, str) and LOSS_OR_LEAK.search(family) else None
 
 
 def cited_places(raw: dict) -> list[tuple[str, int | None]] | None:
@@ -914,11 +929,11 @@ def cited_places(raw: dict) -> list[tuple[str, int | None]] | None:
 
 
 def stands(root: pathlib.Path, head: str, raw: dict, changed: dict[str, set[int]]) -> bool:
-    """sd:15149. Whether blocker `raw` may be filed: its trigger is one to file (`may_file`), and `changed`,
+    """sd:15149. Whether blocker `raw` may be filed: it is one to file (`may_file_finding`), and `changed`,
     the lines the merges of the base changed, holds no place it cites. A place that is no line of a file at `head` was not compared, so it does
     not stand; nor does an earlier pass's blocker, which keeps the line number it had there."""
     places = cited_places(raw)
-    if places is None or not may_file(raw.get("trigger")) or raw.get("prior_blocker"):
+    if places is None or not may_file_finding(raw) or raw.get("prior_blocker"):
         return False
     for path, line in places:
         text = sd_lib.git_output(["cat-file", "blob", f"{head}:{path}"], root)
@@ -972,7 +987,7 @@ def filed_past_breaker(operation: Any, rows: list[dict]) -> dict | None:
     the breaker's round (`BREAKER_ROUND`, counted as `trip_breaker` counts it), while the lane runs an entry the
     operator released, a blocker that cites only files an earlier pass also blocked, by `path` and `instances`,
     is filed, so the rest of the item lands; a loss, leak or trust-boundary blocker still goes to the lead
-    (`may_file`, fleet sd:14514). All or none, as `filed_since_lead`."""
+    (`may_file_finding`, fleet sd:14514). All or none, as `filed_since_lead`."""
     item = getattr(operation.identity, "item", None)
     if item is None:
         return None
@@ -987,7 +1002,7 @@ def filed_past_breaker(operation: Any, rows: list[dict]) -> dict | None:
     earlier, round_ = blocked_paths(operation.state.get("passes")), len(entries)
     released = any(row.get("status") == "running" and row.get("released_trip") for row in entries)
     if round_ < sd_lane_base.BREAKER_ROUND or not released or not all(
-            may_file(row["raw_finding"].get("trigger")) and (places := cited_places(row["raw_finding"])) is not None
+            may_file_finding(row["raw_finding"]) and (places := cited_places(row["raw_finding"])) is not None
             and all(path in earlier for path, _line in places) for row in rows):
         return None
     repo = operation.connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()
@@ -1000,10 +1015,11 @@ def filed_past_breaker(operation: Any, rows: list[dict]) -> dict | None:
 
 def filed_past_cap(operation: Any, rows: list[dict]) -> dict | None:
     """sd:15146. `filed_since_lead` once an item this merge delivers is past its `ITEM_ROUNDS` blocking rounds,
-    builder and lane together, before this one: every one of `rows` that may be filed (`may_file`) is, as the build files it
-    (`ReviewSteps.file_past_cap`, operator ruling, fleet sd:14514). The review is recorded, so it counts too."""
+    builder and lane together, before this one: every one of `rows` that may be filed (`may_file_finding`) is, as
+    the build files it (`ReviewSteps.file_past_cap`, operator ruling, fleet sd:14514). The review is recorded, so
+    it counts too."""
     item = getattr(operation.identity, "item", None)
-    if item is None or not all(may_file(row["raw_finding"].get("trigger")) and cited_places(row["raw_finding"])
+    if item is None or not all(may_file_finding(row["raw_finding"]) and cited_places(row["raw_finding"])
                                for row in rows):
         return None
     from sd_db import reads  # noqa: PLC0415

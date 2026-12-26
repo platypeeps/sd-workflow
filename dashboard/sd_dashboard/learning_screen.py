@@ -33,7 +33,7 @@ import urllib.parse
 from sd_db.reads import document_view
 from sd_db.records import VIDEO_TITLE
 
-__all__ = ["BOOK_KINDS", "CATEGORIES", "READ", "WATCHED", "books", "videos"]
+__all__ = ["BOOK_KINDS", "CATEGORIES", "READ", "WATCHED", "books", "learning", "videos"]
 
 #: The learning stages in a book's words: to read, reading, done.
 READ = {"queued": "to read", "in-progress": "reading", "done": "done", "dropped": "dropped"}
@@ -89,11 +89,17 @@ def _url(value) -> tuple[str, str]:
     return (text, host) if parts.scheme in ("http", "https") and host else ("", "")
 
 
+def own(fields):
+    """A store row's own area (sd:15772): its `area` field, else the first of its `contexts`, the vault's Personal or Work."""
+    held = fields.get("contexts")
+    return fields.get("area") or (held[0] if isinstance(held, list) and held else held if isinstance(held, str) else None)
+
+
 def _base(row, words, names) -> dict:
     fields = row["fields"]
     url, host = _url(fields.get("url"))
     stage = row.get("stage") or ""
-    return {"id": row["id"], "title": row["title"], "stage": stage, "state": words.get(stage, stage),
+    return {"id": row["id"], "title": row["title"], "repo": row.get("repo"), "own": own(fields), "stage": stage, "state": words.get(stage, stage),
             "url": url, "host": host, "url_text": "" if url else _text(fields.get("url")),
             "description": _text(fields.get("description")), "added": _text(fields.get("dateCreated"))[:10],
             "category": _text(fields.get("category")), "filed": _filed(fields.get("category"), names)}
@@ -113,6 +119,16 @@ def books(connection, *, now: str) -> dict:
                     pages=_text(fields.get("total-pages")), isbn=_text(fields.get("isbn")))
         out.append(item)
     return {"read": now, "categories": list(CATEGORIES["books"]), "kinds": list(BOOK_KINDS), "rows": out}
+
+
+def learning(connection, *, now: str) -> dict:
+    """`/api/documents/learning` (operator 2026-12-24, sd:15772): the books, articles, courses and videos as one list. A
+    video's `kind` is video and its `by` its channel; a book's `date` is the day it was published."""
+    read, seen = books(connection, now=now), videos(connection, now=now)
+    rows = [*({**row, "date": row.get("published", "")[:10]} for row in read["rows"]),
+            *({**row, "kind": "video", "by": row.get("channel") or row.get("host") or ""} for row in seen["rows"])]
+    return {"read": now, "categories": [*read["categories"], *(name for name in seen["categories"] if name not in read["categories"])],
+            "kinds": [*read["kinds"], "video"], "rows": rows}
 
 
 def videos(connection, *, now: str) -> dict:

@@ -276,7 +276,11 @@ class PrepareSteps(ShipState):
         # sd:2998. A docs-only or pin-bump branch gets the gate alone; any other gets the review.
         if not self.gate_only(head):
             self.review(head)
-        self.save(warnings=lint_warnings + claims + closing_warnings + self.commit_warnings(head))
+        # sd:15772: a single round's blockers that no pass read again stay on the receipt, as warnings.
+        unread = [f"not read again after the branch's one review round: {line}"
+                  for line in (self.state.get("review_skipped") or {}).get("open") or []
+                  if (self.state.get("review_skipped") or {}).get("head") == head]
+        self.save(warnings=lint_warnings + claims + closing_warnings + self.commit_warnings(head) + unread)
         self.assert_scope()
         # Artifact exposure is checked again against the actual push target.
         mode = self.resolve_mode()

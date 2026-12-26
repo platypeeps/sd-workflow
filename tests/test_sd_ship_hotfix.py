@@ -410,6 +410,16 @@ class Pin(unittest.TestCase):
         self.refused("is done")
         self.assertEqual(self.calls, [])
 
+    def test_a_pin_on_the_default_branch_refuses_before_anything_runs(self):
+        """sd:15852: the pin pushes its head to the branch's own name on origin, and nothing named the default
+        branch: on `main`, with a review and a gate that pass, the push went to `origin/main` with no merge lane."""
+        git(self.repo, "checkout", "-q", "main")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", f"fix: on main\n\nCloses: sd:{self.item}")
+        refused = self.refused("HEAD is on main")
+        self.assertIn("never to main", str(refused))
+        self.assertEqual(self.calls, [], "a review, a gate or a push ran for a pin on the default branch")
+        self.assertIsNone(self.mark())
+
 
 class Command(unittest.TestCase):
     """`sd-ship hotfix pin`'s JSON: a fault of the machine's set-up is a refusal like any other, not a trace."""

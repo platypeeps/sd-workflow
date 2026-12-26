@@ -6,6 +6,7 @@ handing the prune its `now`; nothing sleeps.
 """
 
 import contextlib
+import importlib
 import io
 import os
 import re
@@ -29,6 +30,8 @@ from .test_retention import NOW, PruneCase, ago
 
 sys.path.insert(0, str(support.PACK / "bin"))
 sys.path.insert(1, str(support.PACK / "lib" / "sd_pack"))
+import sd_gate_fix  # type: ignore[import-not-found]  # noqa: E402
+import sd_gate_receipts  # type: ignore[import-not-found]  # noqa: E402
 import sd_lane  # type: ignore[import-not-found]  # noqa: E402
 
 QUEUE = contribution_sync.QUEUE
@@ -109,6 +112,100 @@ class TheLaneRule(CheckpointCase):
     def test_the_age_is_the_table_s(self):
         self.assertEqual(retention.LANE_IDLE_AGE, timedelta(days=30))
         self.assertGreater(retention.LANE_IDLE_AGE.days, sd_lane.TIMES_DAYS)
+
+
+class TheContributionRule(CheckpointCase):
+    """A `contribution:` key loses a superseded row once that row is a week old, however lately the key was written."""
+
+    KEY = "contribution:github:https://github.com/example/repo/pull/7"
+
+    def stamped(self, key, *days):
+        return [record_state(self.db, "checkpoint", key=key, body={"step": step}, timestamp=ago(days=age))
+                for step, age in enumerate(days)]
+
+    def test_a_key_written_today_loses_its_week_old_rows_and_keeps_the_younger_ones(self):
+        """An open pull request is read every day, so its key never sat a week: 17,842 rows on 58 keys on
+        2026-12-25. `build_claim._ended_after` reads the rows that stay, and dates an older end by its own time."""
+        ids = self.stamped(self.KEY, 40, 9, 8, 6, 1, 0)
+        self.assertEqual(self.compact(), 3)
+        self.assertEqual(self.ids(self.KEY), ids[3:])
+
+    def test_an_idle_key_keeps_its_newest_row_at_any_age(self):
+        ids = self.stamped(self.KEY, 60, 50, 40)
+        self.assertEqual(self.compact(), 2)
+        self.assertEqual(self.ids(self.KEY), ids[-1:])
+
+    def test_another_newest_only_key_written_today_keeps_every_row(self):
+        """`reads._review_streams` reads every row of a `review:` key written inside its window."""
+        ids = self.stamped("review:v1:example/repo:branch", 40, 9, 0)
+        queue = self.stamped("contribution-refresh-queue-other", 40, 9, 0)
+        self.assertEqual(self.compact(), 0)
+        self.assertEqual(self.ids("review:v1:example/repo:branch") + self.ids("contribution-refresh-queue-other"),
+                         ids + queue)
+
+
+class TheShipRule(CheckpointCase):
+    """A `ship:` key idle a day keeps its newest row only (sd:15852): `ship.save` appends the whole receipt before
+    each side effect, and at a week 4,656 superseded rows held 120 MB on 2026-12-25."""
+
+    def test_a_key_idle_a_day_keeps_its_newest_row_and_one_written_today_keeps_every_row(self):
+        idle, live = self.rows("ship:idle", days=2), self.rows("ship:live", days=0.5)
+        other = self.rows("ship-review-no-item:idle", days=2)  # its own prefix: still a week
+        self.assertEqual(self.compact(), 2)
+        self.assertEqual(self.ids("ship:idle"), idle[-1:])  # the row `ship.read` takes
+        self.assertEqual(self.ids("ship:live") + self.ids("ship-review-no-item:idle"), live + other)
+        self.assertEqual(retention.SHIP_IDLE_AGE, timedelta(days=1))
+
+    def test_the_blocker_checklist_still_answers_from_the_rows_that_stay(self):
+        """`sd-review`'s `BLOCKER_QUERY` is the one reader of an older `ship:` row: each receipt's newest row
+        before the reviewed base's commit time. For a base over a day old it loses the classes of a receipt
+        written after that base and idle a day since; the week's rule lost them six days later. It still answers
+        from every receipt whose newest row is before the base, and from one written today."""
+        # `bin/sd-review` as its own tests load it; by name, so mypy does not read that suite into this group.
+        sd_review = importlib.import_module("tests.test_sd_review").sd_review
+
+        def receipt(name, *written):
+            for days, summary in written:
+                finding = {"family": "correctness", "path": f"bin/{name}.py", "summary": summary,
+                           "disposition": "blocking"}
+                record_state(self.db, "checkpoint", key=f"ship:example/repo:{name}", timestamp=ago(days=days), body={
+                    "repository": "example/repo", "passes": [{"report": {"findings": [finding]}}]})
+
+        def asked():
+            window = (ago(days=3), ago(days=3 + sd_review.BLOCKER_DAYS), "example/repo")
+            return sorted(row[2] for row in self.db.execute(sd_review.BLOCKER_QUERY, window))
+
+        receipt("settled", (5, "its newest row is before the base"))
+        receipt("idle", (4, "superseded after the base, idle two days"), (2, "written after the base"))
+        receipt("live", (4, "superseded after the base, written today"), (0.1, "written today"))
+        before = asked()
+        self.assertEqual(len(before), 3)
+        self.assertEqual(self.compact(), 1)
+        self.assertEqual(asked(), ["its newest row is before the base", "superseded after the base, written today"])
+        self.assertLess(set(asked()), set(before))
+
+
+class TheGateRule(CheckpointCase):
+    """A gate receipt or a failed gate's record goes whole a day after its last write: no reader takes one that old."""
+
+    def test_a_key_idle_a_day_goes_whole_and_a_younger_one_keeps_every_row(self):
+        kept = {}
+        for prefix in (sd_gate_receipts.KEY_PREFIX, sd_gate_fix.FAILURE_PREFIX):
+            self.rows(prefix + "old", days=2, count=2)
+            kept[prefix] = [record_state(self.db, "checkpoint", key=prefix + "live", body={"step": step},
+                                         timestamp=ago(hours=hours)) for step, hours in enumerate((30, 23))]
+        self.assertEqual(self.compact(), 2 * 2)
+        for prefix, ids in kept.items():
+            with self.subTest(prefix=prefix):
+                self.assertEqual((self.ids(prefix + "old"), self.ids(prefix + "live")), ([], ids))
+
+    def test_the_age_outlasts_every_window_a_reader_honours(self):
+        self.assertEqual(retention.GATE_KEY_AGE, timedelta(days=1))
+        self.assertGreater(retention.GATE_KEY_AGE.total_seconds(), max(
+            sd_gate_receipts.REUSE_WINDOW_SECONDS, sd_gate_receipts.TREE_REUSE_WINDOW_SECONDS,
+            sd_gate_fix.FAILURE_WINDOW_SECONDS))
+        for prefix in (sd_gate_receipts.KEY_PREFIX, sd_gate_fix.FAILURE_PREFIX):
+            self.assertTrue(prefix.startswith(retention.GATE_CHECKPOINTS), prefix)
 
 
 class TheDelete(CheckpointCase):

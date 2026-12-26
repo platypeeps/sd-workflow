@@ -60,8 +60,14 @@
       <li><a class="cell" href="#view=queue" id="lamp-gate" data-state="unknown"><span class="lbl">Gate<svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg></span><span class="val">reading…</span></a></li>
     </ul></annunciator-strip>
 
+    <!-- sd:15855: Running now, the lane track and its table, from the builders, queues and lane of /api/now (today.js
+         runningBand). It shows with Needs you, the default view (today.css). -->
+    <section class="running" id="running" aria-labelledby="running-h"><div class="run-head"><h2 id="running-h">Running now</h2><p class="run-sum">Reading the runs…</p></div></section>
+
     <!-- The toolbar standard (sd:5281): the shell's Shapeshift bar (sd:5539) over every view; its text filters Needs you. -->
     <div class="toolbar" id="toolbar" data-shift></div>
+    <!-- sd:15772: Get started, on a machine with no repository yet (SHELL_FIRST_RUN): today.js fills it. -->
+    <section class="first-run" id="first-run" aria-labelledby="first-h" hidden></section>
 
     <section class="digest" id="view-digest" aria-labelledby="digest-h" hidden>
       <h2 id="digest-h">Since yesterday</h2>
@@ -69,6 +75,11 @@
     </section>
 
     <section class="daytrack" id="view-timeline" aria-labelledby="track-h" hidden>
+      <!-- pack sd:15867: the day dial, a 24-hour ring of meetings, job slots and builder runs; the list beside it is the same facts. -->
+      <section class="dial-day" id="dial" aria-labelledby="dial-h">
+        <div class="dial-head"><h2 id="dial-h">The day</h2><p class="dial-sum" id="dial-sum"></p></div>
+        <div class="dial-wrap"><div id="dial-ring"></div><div id="dial-side"><p class="why">Reading the day…</p></div></div>
+      </section>
       <!-- pack sd:7681: the 24h / 7d tiles pick the window the whole chart draws: Today's lanes and Activity's kinds. -->
       <div class="track-head"><h2 id="track-h">The last 24 hours</h2>
         <div class="vseg" id="track-range" role="group" aria-label="Range"><button type="button" data-range="24h" aria-pressed="true">24h</button><button type="button" data-range="7d" aria-pressed="false">7d</button></div></div>
@@ -76,7 +87,7 @@
       <ul class="flowkey" id="flowkey" aria-label="Where the work is"></ul>
       <p class="spend" id="spend">Reading spend…</p>
       <details class="track-table" id="track-table" hidden><summary>The marks as a table</summary>
-        <table class="ledger"><thead><tr><th>When</th><th>Lane</th><th>What</th></tr></thead><tbody id="track-rows"></tbody></table>
+        <table class="ledger" aria-labelledby="track-h"><thead><tr><th>When</th><th>Lane</th><th>What</th></tr></thead><tbody id="track-rows"></tbody></table>
       </details>
     </section>
 
@@ -112,6 +123,7 @@
         <thead><tr><th class="mk">Type</th><th>What</th><th>Detail <span class="keys"><abbr title="Merging: the lane runner claimed it and is merging it into main.">mrg<span class="sr"> Merging: the lane runner claimed it and is merging it into main.</span></abbr><abbr title="Review: the lane's merge review and gate run on the pull request.">rev<span class="sr"> Review: the lane's merge review and gate run on the pull request.</span></abbr><abbr title="Next: built and lead-reviewed, queued in the lane, waiting its turn.">nxt<span class="sr"> Next: built and lead-reviewed, queued in the lane, waiting its turn.</span></abbr><abbr title="Building: a builder is writing the code now.">bld<span class="sr"> Building: a builder is writing the code now.</span></abbr><abbr title="Working: a build queued for a builder slot, a live session or a lane gate.">wrk<span class="sr"> Working: a build queued for a builder slot, a live session or a lane gate.</span></abbr><abbr title="Blocked: a failed build or review, or a wait on another item.">blk<span class="sr"> Blocked: a failed build or review, or a wait on another item.</span></abbr><abbr title="Advisory: a review advisory filed for a later fix.">adv<span class="sr"> Advisory: a review advisory filed for a later fix.</span></abbr><abbr title="Suggested: ready, due or planned, with no build yet.">sug<span class="sr"> Suggested: ready, due or planned, with no build yet.</span></abbr><abbr title="Parked: set aside by hand or by the nightly prune.">prk<span class="sr"> Parked: set aside by hand or by the nightly prune.</span></abbr></span></th><th class="num">Age</th><th class="act"><span class="sr">Actions</span></th></tr></thead>
         <tbody id="queue"><tr class="empty"><td colspan="5">Reading the queue…</td></tr></tbody>
       </table>
+      <div class="flow" id="queue-flow" aria-labelledby="queue-h" hidden></div>
       <p class="filtered" id="queue-note" hidden></p>
     </section>
   </main>

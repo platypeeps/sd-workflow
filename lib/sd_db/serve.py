@@ -41,8 +41,9 @@ tailnet session opens the served database and nothing else.
 The server logs, per write transaction, the longest gap between two frames
 inside it, and on exit the longest across the run (gap (g) of the design).
 
-Step 5, the unknown outcome; the operator's ruling of 2026-10-04 builds it
-without the prune, so no row is ever deleted:
+Step 5, the unknown outcome. The operator's ruling of 2026-10-04 built it
+without a prune; since sd:13584 the nightly prune deletes a row past
+`retention.OUTCOME_AGE`, a week, and an id whose row went answers `absent`:
 
 - `BEGIN IMMEDIATE` carries a request id R. The session owns R from before
   the statement runs, and an id seen before is refused.
@@ -51,8 +52,8 @@ without the prune, so no row is ever deleted:
   at all. Each attempt checks for the row inside the transaction: a COMMIT
   a deferred foreign key failed leaves the transaction open, and a
   `ROLLBACK TO` can remove the row it inserted. A transaction that wrote
-  nothing gets no row: committed or not, it wrote nothing, and the table,
-  which is never pruned, does not grow on quiet ticks. "Wrote" is
+  nothing gets no row: committed or not, it wrote nothing, and the table
+  does not grow on quiet ticks. "Wrote" is
   measured two ways. `total_changes` counts every row an INSERT, UPDATE
   or DELETE changed, in any database, so a replay whose UPDATE matches
   nothing stays empty. Every other action that is not a read, in any

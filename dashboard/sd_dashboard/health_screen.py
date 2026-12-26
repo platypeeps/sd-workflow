@@ -186,10 +186,10 @@ def _worktree_rows(document) -> list[dict]:
 
 
 def _fleet_rows(document) -> tuple[list[dict], dict]:
-    """The Worktrees rows, dated by the fleet snapshot's `observed`, and `stale` with its reason after a failed refresh."""
+    """The Worktrees rows and each registration (`worktrees`, sd:15783), dated by the snapshot's `observed`; `stale` after a failed refresh."""
     rows = _worktree_rows(document)
-    extra = {"at": document["observed"]} if document.get("observed") else {}
-    return rows, {**extra, "stale": document["stale"]} if document.get("stale") else extra
+    extra = {"worktrees": [{key: tree.get(key) or "" for key in ("repo", "name", "branch", "path", "state")} for tree in document["worktrees"]]}
+    return rows, extra | {key: document[source] for key, source in (("at", "observed"), ("stale", "stale")) if document.get(source)}
 
 
 def _not_configured(key: str, name: str, reason: str) -> list[dict]:
@@ -222,7 +222,7 @@ def _port_rows(snapshot) -> tuple[list[dict], dict]:
     rows = []
     for port in found:
         listener = LISTENER[port["listener"]]
-        state = ("caution" if port["clash"] or port["busy"] else
+        state = ("caution" if port["clash"] or (port["busy"] and port["container"] != "running") else  # its own container is no conflict
                  ("ok" if port["configured"] else "queued") if port["listener"] == "listening" else
                  "unknown" if port["listener"] == "unknown" else "queued")
         holder = port["process"] or ("Listener inspection unavailable" if port["listener"] == "unknown" else listener)
@@ -1129,10 +1129,10 @@ class _Scans:
                 return held[0], held[1], True
             kept = last.get(key)
             if fresh is not None and kept and 0 <= (_when(now) - _when(kept[0])).total_seconds() < fresh:
-                future = Future()
+                future: Future = Future()
                 future.set_result(kept[1])
                 return kept[0], future, False
-            future: Future = Future()
+            future = Future()
             running[key] = (now, future)
 
         def scan():
@@ -1231,15 +1231,15 @@ def _settle(area: dict, name: str, read) -> None:
 
 
 def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None, protection=None, disk=None,
-             branches=None, credentials=None, doctor=None, services=None, served_commit=None) -> dict:
-    """Each area's reader, by id; `document` says what each seam is."""
+             branches=None, credentials=None, doctor=None, services=None, served_commit=None, keys=None) -> dict:
+    """Each area's reader, by id; `document` says what each seam is. `keys` names the areas a view reads; none is all."""
     try:
         known: list[str] | Exception = [row["path"] for row in repos.registered(connection)]
     except (SdDbError, sqlite3.Error) as failure:
         known = failure
     try:
-        # The lane entries the merged worktrees are read against, on this thread for the same reason (sd:5105).
-        heads: dict | Exception = health_collectors.merged_heads(connection) if branches is None else {}
+        # The lane entries the merged worktrees are read against, on this thread (sd:5105): 0.3 to 0.7 s, so Branches' views only (sd:15865).
+        heads: dict | Exception = health_collectors.merged_heads(connection) if branches is None and (keys is None or "br" in keys) else {}
     except (SdDbError, sqlite3.Error) as failure:
         heads = failure
     # The storage folders' row, on this thread too (sd:5109); a failed read is the answer's `problem`, never a raise.
@@ -1331,7 +1331,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
     keys = set(VIEW_AREAS[view]) if view else {key for key, *_ in AREAS}
     readers = _readers(connection, now=now, fleet=fleet, ports=ports, protection=protection, disk=disk,
                        branches=branches, credentials=credentials, doctor=doctor, services=services,
-                       served_commit=served_commit)
+                       served_commit=served_commit, keys=keys)
     snoozes, snooze_error = snooze.held(connection, now=now)
     try:
         flags = {os.path.expanduser(str(row["path"])): bool(row["managed"]) for row in repos.registered(connection)}

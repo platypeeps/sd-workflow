@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from . import contribution_github as github
 from .database import transaction
 from .workflow import WorkflowError
-from .writes import record_state, resolve_state
+from .writes import now, record_state, resolve_state
 
 QUEUE = "contribution-refresh-queue"
 MAX_NOTIFICATIONS = 5
@@ -35,6 +35,38 @@ DEPENDENCY_REQUESTS = {"item": 0, "merge": 1, "release": 7, "issue": 2}
 #: Open pulls no run has read, taken first each run (pack sd:7844). Capped so
 #: a pull whose read keeps failing cannot take the whole budget every run.
 UNREAD_SLOTS = 10
+
+
+def _but_read_time(body: object) -> object:
+    """`body` less the time of its observation's read, the one field a read that found nothing new changes."""
+    if isinstance(body, dict) and isinstance(body.get("observation"), dict):
+        return {**body, "observation": {k: v for k, v in body["observation"].items() if k != "observed_at"}}
+    return body
+
+
+def store_reading(connection, key: str, body: dict) -> None:
+    """Store `body` as contribution checkpoint `key`'s newest: a new row, or, when it differs from the newest row
+    only in the time its observation was read, that row moved in place, body and time (sd:15852).
+
+    The observer saves on every complete read, and `_order` takes the reads by `observed_at`, so the time must be
+    stored; a row per unchanged read held 90 MB on 2026-12-25. The row keeps its id, and the revision
+    `contributions.snapshot` gives it still moves, as its body did. A reading that changed anything appends, so
+    the reading before it stays for `build_claim._ended_after`, which dates an end by the last read that saw the
+    pull request open.
+    """
+    with transaction(connection):
+        newest = connection.execute("SELECT id, body FROM state WHERE kind = 'checkpoint' AND key = ? "
+                                    "ORDER BY id DESC LIMIT 1", (key,)).fetchone()
+        written = json.dumps(body, sort_keys=True)
+        try:
+            same = newest is not None and _but_read_time(json.loads(newest["body"])) == _but_read_time(
+                json.loads(written))
+        except (TypeError, ValueError, RecursionError):
+            same = False  # a newest row that does not read is not this reading: append
+        if same:
+            connection.execute("UPDATE state SET timestamp = ?, body = ? WHERE id = ?", (now(), written, newest["id"]))
+        else:
+            record_state(connection, "checkpoint", key=key, body=body)
 
 
 def _queue(connection):

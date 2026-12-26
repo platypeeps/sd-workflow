@@ -107,6 +107,21 @@ class ThreatModelTests(RepeatFixture):
             self.assertIn("A finding outside this threat model is advisory at most", prompt)
             self.assertNotIn(f"threat-model: {THREAT}", prompt)
 
+    def test_only_the_threat_model_line_of_the_block_reaches_a_reviewer(self) -> None:
+        """sd:15852: every key of the block went to every reviewer, a URL provider too: `reviewers` with its
+        recipients and fingerprints, `check`, `mode`, `guest_allow`. Only `threat-model` has a prompt rule, so it
+        alone is sent, and a block without one sends nothing."""
+        private = ("reviewers: codex@codex+3f9a1c2e, vendor@api.example.test", "check: make private-check",
+                   "mode: full", "guest_allow: docs/decisions")
+        self.local_block(self.root, f'threat-model: "{THREAT}"', *private)
+        rendered = sd_review.local_conventions(self.root)
+        self.assertIn(f"Threat model: {THREAT}\n", rendered)
+        for word in ("reviewers", "3f9a1c2e", "api.example.test", "private-check", "mode:", "guest_allow", "docs/decisions"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, rendered)
+        self.local_block(self.root, *private)
+        self.assertEqual(sd_review.local_conventions(self.root), "")
+
     def test_without_a_threat_model_line_the_prompt_says_nothing_of_one(self) -> None:
         for lines in ((), ('threat-model: "   "',)):
             with self.subTest(lines=lines):
@@ -418,6 +433,29 @@ class ReproRuleTests(unittest.TestCase):
                 [record] = sd_review.dispose([parsed], "high", repro=True)
                 self.assertEqual((record["disposition"], record["summary"]), ("blocking", "defect"))
 
+    def test_a_loss_or_a_leak_marked_out_of_model_still_blocks(self) -> None:
+        """sd:15844: `out_of_model` means "loses no data and leaks no secret", so a finding whose own family or
+        summary says it does either keeps the floor, read as the build reads one past its cap (`fileable`)."""
+        for words in ({"family": "data-loss"}, {"summary": "A kill between the two writes truncates the notes file."},
+                      {"summary": "The debug line leaks the API token."}):
+            with self.subTest(words=words):
+                parsed = sd_review._finding(finding(self.KILL, trigger="out_of_model", **words))
+                assert parsed is not None
+                [record] = sd_review.dispose([parsed], "high", repro=True)
+                self.assertEqual((record["disposition"], record["summary"]),
+                                 ("blocking", words.get("summary", "defect")))
+
+    def test_a_loss_or_a_leak_marked_synthetic_still_blocks(self) -> None:
+        """sd:15844 (lead ruling): the threat model blocks a loss or a leaked secret in a hypothetical setup too, so
+        a `synthetic` finding whose own family or summary says either keeps the floor; any other stays advisory."""
+        for words in ({"family": "data-loss"}, {"summary": "An empty row overwrites the saved notes."},
+                      {"summary": "The fixture prints the access token."}):
+            with self.subTest(words=words):
+                [record] = sd_review.dispose([finding(REPRO, trigger="synthetic", **words)], "high", repro=True)
+                self.assertEqual((record["disposition"], record["summary"]), ("blocking", words.get("summary", "defect")))
+        [plain] = sd_review.dispose([finding(REPRO, trigger="synthetic")], "high", repro=True)
+        self.assertEqual((plain["disposition"], plain["summary"]), ("advisory", f"defect {sd_review.SYNTHETIC_NOTE}"))
+
     def test_an_out_of_model_finding_keeps_the_floor_in_a_plan_and_in_the_lanes_own_answer(self) -> None:
         """A planning review keeps the floor alone, as for `synthetic`; so does the lane's own response path."""
         [plan] = sd_review.dispose([finding(self.KILL, trigger="out_of_model")], "high")
@@ -447,6 +485,13 @@ class ReproRuleTests(unittest.TestCase):
         self.assertIn("loses no data and leaks no secret", sd_review.TRIGGERS["out_of_model"])
         self.assertIn("trigger out_of_model", sd_review.OUT_OF_MODEL_RULE)
         self.assertEqual(sd_review._finding_error(finding(REPRO, trigger="out_of_model", instances=["src.py:1"])), "")
+
+    def test_the_prompt_says_a_loss_or_a_leak_wins_over_the_route_that_reaches_it(self) -> None:
+        """sd:15852: `trigger` asks where the input comes from, so `caller` fits a loss a real caller reaches, and
+        past the round cap a blocker on `caller` is filed and the merge goes on. The prompt names the one that wins."""
+        self.assertIn("is loss_or_leak, whatever route reaches it", sd_review.TRIGGER_ASK)
+        self.assertIn(sd_review.TRIGGER_ASK, sd_review.build_prompt(
+            sd_review.Subject("branch", "a" * 40, "b" * 40, ("src.py",), 1, "x"), False, ""))
 
     def test_a_synthetic_finding_below_the_floor_gets_no_note(self) -> None:
         [record] = sd_review.dispose([finding(REPRO, severity="medium", trigger="synthetic")], "high", repro=True)
@@ -541,7 +586,11 @@ class ReproRuleTests(unittest.TestCase):
                     ("unclosed frontmatter", "sd-2", 3, {}, "blocking"),
                     ("not at HEAD", "sd-3", 9, {}, "blocking"),
                     ("a line past the end", "sd-1", 99, {}, "blocking"),  # sd:11699
-                    ("a leak in prose", "sd-1", 9, {"trigger": "loss_or_leak"}, "blocking")):
+                    ("a leak in prose", "sd-1", 9, {"trigger": "loss_or_leak"}, "blocking"),
+                    # sd:15844: the words hold it, whatever trigger its reader gave.
+                    ("a leak in prose, by its words", "sd-1", 9, {"trigger": "caller", "summary": "The plan's command "
+                                                                  "prints the API token to the shared log."}, "blocking"),
+                    ("a loss in prose, by its family", "sd-1", 9, {"family": "data-loss"}, "blocking")):
                 with self.subTest(label):
                     row = finding(REPRO, path=f"docs/work/{doc}/design.md", line=line,
                                   instances=[f"docs/work/{doc}/design.md:{line}"], **extra)

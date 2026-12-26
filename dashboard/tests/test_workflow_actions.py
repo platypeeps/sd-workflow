@@ -295,6 +295,33 @@ class BrowserActions(BrowserSession):
                 self.assertEqual(headers["Content-Security-Policy"], server.CSP)
                 self.assertEqual(self.snapshot(), before)
 
+    def test_another_apps_cookie_beside_the_session_does_not_end_it(self):
+        """sd:15861: `SimpleCookie` stops at the first cookie it cannot read, and cookies ignore the port, so one cookie
+        of another local app ahead of the session's read as no session: every read and save answered 403, and a reload
+        did not help."""
+        brace, space, name = 'other={"a":1}', "tok=a b", "bad[name]=1"
+        for header in (f"{brace}; {self.cookie}", f"{space}; {self.cookie}", f"{name}; {self.cookie}",    # the session last
+                       f"{self.cookie}; {brace}", f"{self.cookie}; {space}",                               # first
+                       f"plain=1;{self.cookie};{brace}", f"plain=1 ;  {self.cookie} ; {space}", self.cookie):
+            with self.subTest(header=header):
+                self.assertEqual(self.request("/api/tasks", headers={"Cookie": header})[0], 200)
+        self.assertEqual(self.post("/api/items", {"title": "Kept"}, Cookie=f"{brace}; {space}; {self.cookie}")[0], 201)
+        before = self.snapshot()
+        value = self.cookie.split("=", 1)[1]
+        for header in (brace, space, f"{brace}; {space}", f"x{self.cookie}", f"{self.cookie}0", f"{self.cookie}.0",
+                       f"other={value}", f'other="{self.cookie}"', f"{brace}; sd_session=broken", f"sd_session = {value}"):
+            with self.subTest(header=header):
+                self.assertEqual(self.request("/api/tasks", headers={"Cookie": header})[0], 403)
+                self.assertEqual(self.post("/api/items", {"title": "Forbidden"}, Cookie=header)[0], 403)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_session_of_another_scope_ahead_of_this_one_does_not_hide_it(self):
+        """Two cookies of the session's name: the one this dashboard signed answers, wherever it sits."""
+        stale = f"{server.SESSION_COOKIE}=1.{'a' * 48}.{'b' * 64}"
+        for header in (f"{stale}; {self.cookie}", f"{self.cookie}; {stale}"):
+            self.assertEqual(self.request("/api/tasks", headers={"Cookie": header})[0], 200, header)
+        self.assertEqual(self.request("/api/tasks", headers={"Cookie": stale})[0], 403)
+
     def test_token_is_bound_to_the_session_not_just_a_random_header(self):
         _, headers, body = self.request("/")
         second_cookie = headers["Set-Cookie"].split(";", 1)[0]
@@ -523,7 +550,8 @@ class SettingAnArea(BrowserSession):
                 if area:
                     self.assertEqual(row["area"], area)
         state = workflow.item_state(self.connection, item)
-        status, _, result = self.post(f"/api/items/{item}", {"revision": state["revision"], "area": "garage"})
+        # sd:15785: any area id is taken, a plugin's too; a value that is no area id is refused.
+        status, _, result = self.post(f"/api/items/{item}", {"revision": state["revision"], "area": "The Garage"})
         self.assertEqual(status, 400, result)
 
 

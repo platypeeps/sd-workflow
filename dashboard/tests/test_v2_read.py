@@ -84,6 +84,20 @@ def run(body):
 
 
 class TheReader(unittest.TestCase):
+    def test_a_document_that_says_its_read_state_is_drawn_the_one_way_unless_the_page_gives_a_state(self):
+        """sd:15863: each plugin reader worded unset, down and partial its own way. A document says `state` and
+        `reason` (docs/plugins.md, Read state); a page whose `adopt` gives no `state` gets it drawn the one way."""
+        out = run("""const bare = { ...spec, adopt: doc => ({ objects: [] }) }, r = make()(bare);
+for (const [i, said] of [['unset', 'No printer is set.'], ['down', 'The printer does not answer.'], ['partial', 'Two lists were not read.'], ['read', ''], ['down', null]].entries()) {
+  r.load(); await flush(); HELD[i].ok(200, { state: said[0], reason: said[1] }); await flush(); }
+R.drawn = OUT.states.filter((s, i) => i % 2).map(s => s && [s.kind, s.title, s.text, s.source]);
+const own = make()(spec); own.load(); await flush(); HELD[5].ok(200, { n: 1, rows: ['a'], state: 'down', reason: 'ignored' }); await flush();
+R.own = OUT.states[OUT.states.length - 1];""")
+        self.assertEqual(out["R"]["drawn"], [["empty", "Not set up", "No printer is set.", "/api/rows"],
+                                             ["error", "Not reachable", "The printer does not answer.", "/api/rows"],
+                                             ["partial", "Partly read", "Two lists were not read.", "/api/rows"], None, None])
+        self.assertIsNone(out["R"]["own"], "a page that gives its own state keeps it")
+
     def test_an_older_answer_that_arrives_last_is_dropped(self):
         out = run("""const r = make()(spec);
 r.load(); r.load(); await flush();
@@ -95,6 +109,20 @@ R.selected = SELECTED;""")
         self.assertEqual(out["draws"], 1)
         self.assertEqual(out["shown"], ["b"])
         self.assertEqual(out["R"]["selected"], "b")
+
+    def test_a_read_the_operator_starts_over_a_chained_one_still_follows_its_own_aged_answer(self):
+        """sd:15865: a kept document the server is refreshing (`again`) starts one quiet read more. A manual read that
+        overtook that chained read left it marked as running, so the manual read's own aged answer started no
+        follow-up and the page stayed on "as of ..., refreshing"."""
+        out = run("""const kept = { ...spec, adopt: doc => ({ ...spec.adopt(doc), again: !!doc.again }) }, r = make()(kept);
+r.load(); await flush(); HELD[0].ok(200, { ...doc(1, ['a']), again: true }); await flush(); R.chained = OUT.gets.length;
+r.load(); await flush(); HELD[1].ok(200, doc(2, ['a'])); await flush();
+HELD[2].ok(200, { ...doc(3, ['a']), again: true }); await flush(); R.followed = OUT.gets.length;
+HELD[3]?.ok(200, { ...doc(4, ['a']), again: true }); await flush(); R.end = OUT.gets.length;""")
+        self.assertEqual(out["R"]["chained"], 2, "an aged answer starts one read more")
+        self.assertEqual(out["R"]["followed"], 4, "the manual read's own aged answer starts its follow-up")
+        self.assertEqual(out["R"]["end"], 4, "an aged answer to the follow-up starts no third")
+        self.assertEqual(out["adopted"], [1, 3, 4], "the overtaken chained read's answer is dropped")
 
     def test_an_older_failure_after_a_newer_success_changes_nothing(self):
         out = run("""const r = make()(spec);

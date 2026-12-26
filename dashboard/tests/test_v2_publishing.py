@@ -1096,7 +1096,13 @@ esac
         self.assertIn("mcp__notion__notion-create-file-upload", allowed)
         self.assertEqual([tool for tool in allowed if tool.startswith("Bash(")][-1], f"Bash({publish_drain_kit()} upload *)")
         prompt = Path(document["prompt"]).read_text(encoding="utf-8")
-        self.assertIn(f"{publish_drain_kit()} upload <request file name> <upload_url> <authorization>", prompt)
+        # sd:15785: the authorization is one line on the kit's stdin, a quoted heredoc of the one Bash call, never an
+        # argument: the kit's three-argument form exits 2. The lines start at the margin, as a heredoc's end must.
+        self.assertIn(f"\n{publish_drain_kit()} upload <request file name> <upload_url> <<'AUTH'\n<authorization>\nAUTH\n", prompt)
+        self.assertNotIn("<upload_url> <authorization>", prompt)
+        contract = (Path(__file__).resolve().parents[2] / "skills/_shared/references/publication-contract.md").read_text(encoding="utf-8")
+        self.assertIn("sd-research-kit upload <request file name> <upload_url> <<'AUTH'\n<authorization>\nAUTH\n", contract)
+        self.assertNotIn("<upload_url> <authorization>", contract)
         self.assertIn("{{archify-image}}", prompt)
 
     def test_a_request_with_no_image_gets_no_upload_tool(self):

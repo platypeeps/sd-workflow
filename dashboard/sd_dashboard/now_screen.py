@@ -366,6 +366,57 @@ def job_rows(jobs: list[dict], cron_root: Path | None) -> list[dict]:
     return out
 
 
+#: The most slots a day a job draws on the day dial; one that runs more often, hourly say, is a row with its count and
+#: no mark: nine hourly jobs are 216 marks a day, and the band then shows nothing else.
+DAY_SLOTS = 12
+
+
+def jobs_day(jobs: list[dict], now: str, error: str = "") -> dict:
+    """`{rows, error}` for Today's day dial (pack sd:15867): each job with a calendar slot, from the inventory the read
+    already holds, so this asks launchd and the database nothing.
+
+    A row is `{name, state, last_exit, last_signal, slots, per_day}`. `slots` are the instants its calendar names on
+    the machine's day before, day of and day after `now`, as launchd reads them: in the machine's zone, a missing key
+    being every value. The page keeps the ones on its own day in the display zone. `per_day` is how many the machine's
+    day of `now` holds; a job with more than `DAY_SLOTS` of them carries none, and the page counts a row with no
+    slot as one that runs too often. Each other day with more than `DAY_SLOTS` gives none of its own. So a job with
+    no slot left on the three days has no row. The result is the job's last one: launchd keeps no result per slot.
+    `error` is why the jobs were not read; the page then draws the band as not read, never as a day with no job.
+    """
+    if error:
+        return {"rows": [], "error": error}
+    today = datetime.fromisoformat(now.replace("Z", "+00:00")).astimezone().date()
+    rows = []
+    for job in jobs:
+        slots: dict = {today + timedelta(days=offset): set() for offset in (-1, 0, 1)}
+        for entry in job.get("schedule") or []:
+            hours = [entry["Hour"]] if "Hour" in entry else range(24)
+            minutes = [entry["Minute"]] if "Minute" in entry else range(60)
+            for day, found in slots.items():
+                # launchd counts Sunday as 0 and as 7; a day the month lacks has no slot.
+                if (entry.get("Month", day.month) != day.month or entry.get("Day", day.day) != day.day
+                        or entry.get("Weekday", day.isoweekday()) % 7 != day.isoweekday() % 7):
+                    continue
+                for hour in hours:
+                    for minute in minutes:
+                        try:
+                            at = datetime(day.year, day.month, day.day, hour, minute).astimezone(timezone.utc)
+                        except ValueError:
+                            continue
+                        found.add(at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        # The day's own slots are counted (closing review, sd:15862): counted over every entry, two times a day listed
+        # for each weekday were 14, and the job lost both marks. A job with no slot on the three days has no row.
+        # A day past `DAY_SLOTS` gives none (second review, sd:15862): read on a Saturday, a Monday to Friday hourly job
+        # sent Friday's 24 slots. With today past it the row has no slot; with no slot left there is no row.
+        per_day = len(slots[today])
+        kept = sorted(set().union(*(found for found in slots.values() if len(found) <= DAY_SLOTS)))
+        if kept or per_day > DAY_SLOTS:
+            rows.append({"name": job["name"], "state": job.get("state"), "last_exit": job.get("last_exit"),
+                         "last_signal": job.get("last_signal"), "per_day": per_day,
+                         "slots": kept if per_day <= DAY_SLOTS else []})
+    return {"rows": rows, "error": ""}
+
+
 def dark_row(source: str, reason: str) -> dict:
     """The row a collector that went dark raises: rank 0, the collector, the reason."""
     return {
@@ -467,11 +518,13 @@ def _prs(connection, today: str) -> list[dict]:
     return pr_rows(progress.tracker_items(connection, tracker="github"), today)
 
 
-def _jobs(connection, backend) -> list[dict]:
+def _jobs(connection, backend, listed: list | None = None) -> list[dict]:
     # `cron_root` only places the log; a backend without one still lists jobs.
     root = getattr(backend, "cron_root", None)
-    return job_rows(operations.inventory(connection, backend=backend)["jobs"],
-                    Path(root) if isinstance(root, (str, Path)) else None)
+    jobs = operations.inventory(connection, backend=backend)["jobs"]
+    if listed is not None:
+        listed.extend(jobs)  # the day dial's slots, from this one inventory read (pack sd:15867)
+    return job_rows(jobs, Path(root) if isinstance(root, (str, Path)) else None)
 
 
 def work_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
@@ -502,7 +555,7 @@ def work_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
              "item_kind": row["kind"], "revision": revisions[row["id"]],
              "repo": Path(column(row, "repo")).name if column(row, "repo") else "", "priority": column(row, "priority"),
              "recurring": bool(column(row, "recurrence")), "since": column(row, "status_since"),
-             # sd:11216: who owes a followup, as Decide's Followups splits them (`tasks_screen._owed_by`).
+             # sd:11216: who owes a followup, as Decide's Followups splits them (`tasks_screen.owed_by`).
              "owed_by": _owed_by(row),
              # sd:11218: a followup a run filed is Tasks' row, so Today lists it as work, not as one the operator owes.
              "machine": _machine(row)}
@@ -518,7 +571,7 @@ def _machine(row) -> bool:
 
 
 def _owed_by(row) -> str | None:
-    from .tasks_screen import _owed_by as owed
+    from .tasks_screen import owed_by as owed
 
     return owed(row) if "fields" in row.keys() else None
 
@@ -1215,6 +1268,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     `queues` is the Queues panel (pack sd:6946, `queues`): ready items, build queue and merge lane in one list.
     `advisories` is the Queue view's advisory filter (sd:10915, `advisories`): the open advisory items and its row.
     `builders` is the builder runs Details read (sd:6003, `builders`): each open build run's items, stage, start and ETA.
+    `jobs_day` is the day dial's job band (pack sd:15867, `jobs_day`): each job's slots around today and its last result.
     `digest` is Since yesterday (sd:6002, `digest`): merged per repo, failed with why and fix, questions waiting.
     The flaky heads (pack sd:7663, `flaky_rows`) are look rows in `needs`, a group of two or more; a lane read that failed,
     or lane entries it could not read (pack sd:7706), is the partial `dark:flaky` row.
@@ -1226,11 +1280,12 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
         return kept[area]
 
     rows: list[dict] = []
+    scheduled: list[dict] = []
     sources: dict[str, str] = {}
     for source, collect in (("repos", lambda: _repos(read)),
                             ("sessions", lambda: _sessions(read)),
                             ("prs", lambda: _prs(connection, now)),
-                            ("jobs", lambda: _jobs(connection, jobs or operations.LaunchdBackend()))):
+                            ("jobs", lambda: _jobs(connection, jobs or operations.LaunchdBackend(), scheduled))):
         try:
             found = collect()
         except (OSError, ValueError, TypeError, KeyError, SdDbError, sqlite3.Error) as failure:
@@ -1251,7 +1306,9 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     active = active_sessions.document(connection, now=now, sessions=kept.get("sessions") or {},
                                       sessions_error=sources["sessions"], herdr=herdr)
     # When each fleet area was read, and why its newest read failed, from the server's snapshot (sd:4955).
-    observed = {area: {"at": found.get("observed"), "stale": found.get("stale")} for area, found in kept.items()
+    # `refreshing`: the snapshot answered an area that aged out, and reads it again (sd:15865).
+    observed = {area: {"at": found.get("observed"), "stale": found.get("stale")} | ({"refreshing": True} if found.get("refreshing") else {})
+                for area, found in kept.items()
                 if isinstance(found, dict) and found.get("observed")}
     reported = today_reports.document(connection, now=now, snoozes=snoozes)
     mail = _mail(connection, now)
@@ -1300,6 +1357,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
                              unread=digest_unread(sources, queue)),
             "spend": spend(connection, now),
             "builders": builders(connection, now), "queues": queues(connection, now), "advisories": advisories(connection),
+            "jobs_day": jobs_day(scheduled, now, sources["jobs"]),
             "zone": display_zone(connection), "attention": _attention(listed), **mail, **reported}
 
 

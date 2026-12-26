@@ -215,7 +215,7 @@ class TheReads(Run):
 
         fake = type("MailIntake", (), {"Mcp": Mcp})
         with patch("sd_db.credentials.signin", lambda probe, env: "Sign workspace-mcp in"), \
-             patch("sd_dashboard.notes_screen._mail_intake", lambda: fake), \
+             patch("sd_dashboard.notes_screen.mail_intake", lambda: fake), \
              patch.object(fix_session, "_launch", lambda directory, label, text: launched.append(label) or "p1"):
             answers = [self.run_("credentials.signin", probe=f"google:{who}@example.test")[1] for who in "ab"]
         self.assertEqual(calls, [("start_google_auth", "a@example.test"), ("start_google_auth", "b@example.test")])

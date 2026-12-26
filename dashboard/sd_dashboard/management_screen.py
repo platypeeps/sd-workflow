@@ -18,9 +18,9 @@ source guarded on its own so one that fails is a reason and not an empty list
 - `git`: `fleet.collect("repos")`, v1 Operations > Repos, each row with
   `repos_screen.primary`'s state, headline, detail and remedy. Nothing fetches
   or pulls.
-- `sessions`: `fleet.collect("sessions")`: worktree counts, each worktree's
-  repo, name, branch, path and state, abandoned first, and the sd-* processes
-  it lists (pack sd:7517 retired Operations > Sessions, which listed them).
+- `sessions`: `fleet.collect("sessions")`: the sd-* processes it lists (pack
+  sd:7517 retired Operations > Sessions, which listed them). Its worktrees
+  are the Checkouts page's (sd:15783).
 - `claude`: `claude_sessions.document`, each Claude session on this Mac: its
   current task, the age of its last action, whether it waits on the operator
   and whether it is safe to exit (sd:5106).
@@ -82,7 +82,7 @@ from sd_db import (
 )
 from sd_db.errors import SdDbError
 
-from . import adversarial, claude_sessions, fix_session, upload_link
+from . import adversarial, claude_sessions, fix_session, place_tiles, upload_link
 from . import fleet as fleet_module
 from .repos_screen import primary
 
@@ -96,6 +96,9 @@ PIN_BYTES = 65536
 #: How much of a job's log the page shows, from its end: where a failing run says why.
 LOG_BYTES = 4096
 
+
+#: The realm name the Machines view's tiles carry in place-tiles.conf.
+MACHINES = "machines"
 
 def _issues(connection, path: str, reader: str = "issues_policy") -> str | None:
     """`policy.issues` for the row (pack sd:6849), or `policy.issues_scope` (pack sd:7672); None when the
@@ -365,7 +368,10 @@ def _dependabot_gate(remote: str | None) -> str | None:
 
 def _seen(document: dict) -> dict:
     """When the fleet snapshot read `document` and why its newest read failed; empty for a direct read (sd:4955)."""
-    return {"observed": document.get("observed"), "stale": document.get("stale")} if "observed" in document else {}
+    if "observed" not in document:
+        return {}
+    # `refreshing`: the snapshot answered a document that aged out, and reads it again (sd:15865).
+    return {"observed": document.get("observed"), "stale": document.get("stale")} | ({"refreshing": True} if document.get("refreshing") else {})
 
 
 def _git(read, now: str) -> dict:
@@ -387,24 +393,14 @@ def _git(read, now: str) -> dict:
 
 def _sessions(read) -> dict:
     document = read("sessions")
-    trees = document.get("worktrees") if isinstance(document, dict) else None
     procs = document.get("processes") if isinstance(document, dict) else None
-    if not isinstance(trees, list) or not isinstance(procs, list) or any(
-            not isinstance(tree, dict) or not isinstance(tree.get("live"), bool) for tree in trees):
+    if not isinstance(procs, list):
         raise ValueError("fleet collector returned an incomplete sessions document")
-    # By state, as fleet.collect_sessions counts: an unreadable registration is not known to be abandoned.
-    abandoned = sum(1 for tree in trees if tree.get("state") == "abandoned")
-    unreadable = sum(1 for tree in trees if tree.get("state") == "unknown")
-    # Each worktree's row, abandoned first, as Operations > Sessions listed them (pack sd:7517).
-    rank = {state: number for number, state in enumerate(fleet_module.STATES)}
-    rows = sorted(({key: tree.get(key) or "" for key in ("repo", "name", "branch", "path", "state")} for tree in trees),
-                  key=lambda row: (rank.get(row["state"], len(fleet_module.STATES)), row["repo"], row["name"]))
-    # A cut ps table is a floor and a missing root is no count, as Operations > Sessions said (pack sd:7517).
-    return {"registered": len(trees), "abandoned": abandoned, "unreadable": unreadable, "worktrees": rows,
-            "processes": [{key: proc.get(key) for key in ("pid", "elapsed", "command")} for proc in procs if isinstance(proc, dict)],
+    # The worktrees are the Checkouts page's (`health_screen._fleet_rows`, sd:15783): this document carries the commands.
+    # A cut ps table is a floor, as Operations > Sessions said (pack sd:7517).
+    return {"processes": [{key: proc.get(key) for key in ("pid", "elapsed", "command")} for proc in procs if isinstance(proc, dict)],
             "processes_error": document.get("processes_error") or "",
-            "processes_truncated": document.get("processes_truncated") is True, "processes_ceiling": fleet_module.CEILING,
-            "root": str(document.get("root") or ""), "root_exists": document.get("rootExists") is True} | _seen(document)
+            "processes_truncated": document.get("processes_truncated") is True, "processes_ceiling": fleet_module.CEILING} | _seen(document)
 
 
 def _services(connection, backend) -> list[dict]:
@@ -467,7 +463,8 @@ def job_log(cron_root, name: str, limit: int = LOG_BYTES) -> dict:
 
     `state` is `read`, `none` (no log yet) or `unread`, with `reason` for the
     last two. `text` is the last `limit` bytes at most, from the first whole
-    line in them; `cut` says the log is longer. The file is opened without
+    line in them; `cut` says the log is longer; `written` is when a log that
+    was read was last written, in UTC (sd:15783). The file is opened without
     blocking and checked to be a regular file before any read, as a pin file
     is (sd:2911): a FIFO in its place would hang `/api/management`.
     """
@@ -476,13 +473,15 @@ def job_log(cron_root, name: str, limit: int = LOG_BYTES) -> dict:
         return out | {"reason": "the jobs backend names no logs folder"}
     if not isinstance(name, str) or not operations.JOB_NAME.fullmatch(name):
         return out | {"reason": "the job name is not one a log file can have"}
+    path = Path(cron_root) / "logs" / f"{name}.log"
     try:
-        _, raw, start = log_tail(Path(cron_root) / "logs" / f"{name}.log", limit)
+        _, raw, start = log_tail(path, limit)
+        written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except FileNotFoundError:
         return out | {"state": "none", "reason": "no log: the job has not run through the cron-jobs wrapper"}
     except OSError as error:
         return out | {"reason": unreadable(error)}
-    return out | {"state": "read", "text": raw.decode("utf-8", "replace"), "cut": bool(start)}
+    return out | {"state": "read", "text": raw.decode("utf-8", "replace"), "cut": bool(start), "written": written}
 
 
 class NotRegular(OSError):
@@ -579,6 +578,9 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
                             ("services", lambda: _services(connection, services)),
                             ("jobs", lambda: scheduled_jobs(connection, jobs or operations.LaunchdBackend())),
                             ("satellites", lambda: _satellite_refresh().document(connection)),
+                            # The Machines view's own tiles (place-tiles.conf, realm `machines`): each runs on the machine
+                            # its line names; the tile `fallback` marks the fallback hub and holds its test (sd:15772).
+                            ("tiles", lambda: place_tiles.document(MACHINES, now=now, connection=connection)),
                             ("upload", lambda: upload_link.document(connection, now=now))):
         try:
             out[source] = collect()

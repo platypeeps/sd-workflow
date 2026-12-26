@@ -16,6 +16,7 @@ import io
 import json
 import os
 import pathlib
+import runpy
 import shlex
 import signal
 import subprocess
@@ -647,6 +648,41 @@ class WorkerSetting(unittest.TestCase):
             result = subprocess.run([sys.executable, str(SLOTS), "workers"], capture_output=True, text=True,
                                     env=clean_environment(XDG_CONFIG_HOME=tmp), timeout=60)
         self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+
+
+class OtherGates(unittest.TestCase):
+    """pack sd:15860: `run-tests.py` counts the gates holding a slot or waiting for one, so a test run alone on
+    the machine can take the free slots' share of the cores and give it back when a second gate comes."""
+
+    def gates(self, where: pathlib.Path) -> str:
+        program = runpy.run_path(str(REPO_ROOT / ".github/scripts/run-tests.py"))["GATES"]
+        result = subprocess.run([sys.executable, "-c", program, str(SLOTS.parent)], capture_output=True, text=True,
+                                env=clean_environment(SD_GATE_SLOTS_DIR=str(where), SD_GATE_SLOTS="3",
+                                                      XDG_CONFIG_HOME=str(where.parent)), timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_it_counts_each_held_slot_and_each_waiter_and_creates_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            where = pathlib.Path(tmp) / "slots"
+            self.assertEqual(self.gates(where), "0\n")
+            self.assertFalse(where.exists(), "a count is a read: it makes no slot directory")
+            handles = sd_gate_slots.open_slot_files(where, 3)
+            try:
+                self.assertEqual(self.gates(where), "0\n", "three free slots")
+                self.assertTrue(sd_gate_slots.try_lock(handles[1].fileno()))
+                self.assertEqual(self.gates(where), "1\n")
+                self.assertTrue(sd_gate_slots.try_lock(handles[2].fileno()))
+                ticket = sd_gate_slots.Queue(where).enter("a waiting gate", tmp)
+                try:
+                    self.assertEqual(self.gates(where), "3\n", "two holders and one waiter")
+                finally:
+                    ticket.drop()
+                self.assertEqual(self.gates(where), "2\n", "a waiter that left is no gate")
+            finally:
+                for handle in handles:
+                    handle.close()
+            self.assertEqual(self.gates(where), "0\n")
 
 
 #: Imports a test package, then prints what the run holds: its `SD_GATE_SLOTS` and the slots taken under the dir.

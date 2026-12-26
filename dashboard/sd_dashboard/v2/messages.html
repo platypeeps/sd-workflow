@@ -22,7 +22,7 @@
 <link rel="stylesheet" href="/ui/shell.css">
 <link rel="stylesheet" href="/ui/messages.css">
 </head>
-<body data-page="Messages" data-scope="messages" data-scope-note="the Slack watchers' messages">
+<body data-page="Messages" data-scope="messages" data-scope-note="the watchers' messages">
 <script src="/ui/icons.js"></script>
 <div class="shell">
   <main id="main">
@@ -33,6 +33,7 @@
         <p id="digest" hidden></p>
       </div>
     </header>
+    <div class="toolbar" id="toolbar" data-shift></div>
     <div class="chips" id="tools" role="group" aria-label="Filter"></div>
     <div id="state" hidden></div>
     <div id="groups" class="msg-groups"></div>

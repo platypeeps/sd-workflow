@@ -9,7 +9,8 @@ and launchd jobs placed at their log time, and commands are the execution
 journal v1 Operations > Commands listed, older records too for the "All read"
 range; palette and runner runs alike (sd:2183). Reviews are the review each
 merge carried, read from the same delivery note's `review_selection` and
-`review_clearance` (sd:2211): clean or advisory is ok, blocking findings whose
+`review_clearance` (sd:2211); a review fewer readers answered than were asked says
+so, as "1 of 2 asked" (`asked_reviews`, sd:15852). Clean or advisory is ok, blocking findings whose
 dispositions were accepted are a caution, and a merge with no review record is
 counted, not drawn. A review that never reached a merge is not recorded, and a
 review's time is its merge's. The design's deploy and mail kinds are left out:

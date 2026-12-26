@@ -258,6 +258,8 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
             delivering = lane_holding(connection, item)
             if delivering:
                 raise TeammateRefused(delivering)
+            if ticketed := reads.ticket_hold(connection, item):  # another person holds its ticket (pack sd:15875)
+                raise TeammateRefused(ticketed)
             active = connection.execute(
                 f"SELECT id, status, scope FROM build WHERE item = ? AND status IN {build.ACTIVE} LIMIT 1",
                 (item,)).fetchone()

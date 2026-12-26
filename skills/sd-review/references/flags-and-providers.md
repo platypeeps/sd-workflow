@@ -42,9 +42,9 @@ Do not truncate input or count the advisory plan as completed review coverage.
 
 ## Local conventions reach the prompt
 
-The ordinary review prompt includes this checkout's `CLAUDE.local.md` block through `local_conventions` (R10-D7).
-The receipt reports `local_block_prepended`.
-A `threat-model:` line there gets its own paragraph: a finding outside it is advisory at most.
+The ordinary review prompt includes the `threat-model:` line of this checkout's `CLAUDE.local.md` block through `local_conventions` (R10-D7): a finding outside it is advisory at most.
+No other key of the block is sent: `reviewers` names recipients, and no reader needs `mode` or `check`.
+The receipt reports `local_block_prepended`, false for a block with no `threat-model:` line.
 Every prompt, with or without that line, rates a finding that needs an odd setup, rare timing or a hypothetical environment, and loses no data and leaks no secret, as advisory, and asks for its `trigger` as `out_of_model`; that field, not the reader's severity, makes it advisory (pack sd:14157).
 The prompt also lists this branch's rebutted findings from `sd-ship adjudicate`, newest first, capped; a reviewer raises one again only with new evidence in either form: a check run, or `path:line` and a quote of the current code.
 Synthetic provider preflight excludes that block.

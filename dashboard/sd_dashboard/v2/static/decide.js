@@ -5,6 +5,7 @@
 // the tab's count. The rail badge is the sum of the known Decisions and Scoring counts, the rule pages/decide.py serves for
 // the other pages: an idea or a followup waits on no ruling, so its tab counts it and the badge does not.
 // Read again reads every view.
+window.PAGE_AREAS = 'decisions';
 window.PAGE_VIEWS = [{ id: 'decisions', label: 'Decisions' }, { id: 'scoring', label: 'Scoring' },
   { id: 'ideas', label: 'Ideas' }, { id: 'followups', label: 'Followups' }];
 (() => {

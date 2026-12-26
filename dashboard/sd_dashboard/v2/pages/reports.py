@@ -10,8 +10,12 @@ from . import Api, Page
 
 def _read(read):
     from ... import reports_screen
+    from ...places import placer, report_area
 
-    return reports_screen.document(read.connection, now=read.now, jobs=read.jobs)
+    doc, area = reports_screen.document(read.connection, now=read.now, jobs=read.jobs), placer(read.connection)
+    for report in doc["reports"] or []:
+        report["area"] = report_area(area, report["job"], report["basis"])
+    return doc
 
 
 PAGE = Page(

@@ -96,7 +96,8 @@ operator checkout. Review proposals carry the source snapshot and the actual
 reviewer's identity. The reviewer never shares a vendor with any of the latest authors.
 
 The dashboard queues one kind of run: Build on Tasks posts
-`/api/tasks/build`, which is `sd builds build`, then kickstarts the
+`/api/tasks/build`, which sets a planning item ready and queues one build
+for each item in one transaction (pack sd:15858), then kickstarts the
 `build-dispatch` job. Queue's Builds panel queues a blocked or cancelled
 bundle again at `/api/queue/builds/retry`: Retry, or Send to builder
 , which first notes a finding on each item; the bundle keeps

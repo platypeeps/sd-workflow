@@ -86,6 +86,11 @@ def seed(case):
     return {"plan": plan, "ask": ask, "port": port, "old": old}
 
 
+def without_targets(row):
+    """`row` less `issue_targets`: the list read holds a repository's targets once; Details and a place page keep them on the row."""
+    return {key: value for key, value in row.items() if key != "issue_targets"}
+
+
 class TheDocuments(ScreenCase):
     """`tasks_screen` builds both documents from library reads."""
 
@@ -417,10 +422,11 @@ class TheDocuments(ScreenCase):
                          {self.ids["old"]: "done before the week", quiet: "a report that needs no attention",
                           bare: "a report that needs no attention",
                           piece: "a parked writing piece, which revives through its own workflow",
-                          video: "a document: it shows under Documents > Videos"})
+                          video: "a document: it shows under Files > Videos"})
         self.assertEqual({item for item in every if got[item]["left_out"] is None}, set(rows))
         for item in rows:
-            self.assertEqual(got[item]["row"], rows[item], item)
+            # sd:15863: the list read holds a repository's targets once; Details and a place page keep them on the row.
+            self.assertEqual(got[item]["row"], {**rows[item], "issue_targets": got[item]["row"]["issue_targets"]}, item)
         old = got[self.ids["old"]]["row"]
         self.assertEqual((old["id"], old["status"], old["revision"]), (self.ids["old"], "done", got[self.ids["old"]]["revision"]))
 
@@ -445,7 +451,7 @@ class TheDocuments(ScreenCase):
         self.assertEqual(pick(rows[self.ids["plan"]]), (None, None, False))
         # Details' row is the list's row, scheduled or not.
         for item in (later, now):
-            self.assertEqual(tasks_screen.details(self.connection, item, now=NOW)["row"], rows[item])
+            self.assertEqual(without_targets(tasks_screen.details(self.connection, item, now=NOW)["row"]), rows[item])
 
     def test_a_scheduled_row_lights_no_badge_until_it_opens(self):
         """sd:5649: a scheduled occurrence due tomorrow is not on the Tasks list, so it is not caution on the rail either."""
@@ -464,7 +470,7 @@ class TheDocuments(ScreenCase):
         self.assertFalse(doc["lead"])
         # Without a lead the occurrence opens on its due date, 09-09: the pack's rule for a store before 041.
         self.assertEqual((row["recurrence_lead"], row["opens_on"], row["scheduled"]), (None, "2026-09-09", True))
-        self.assertEqual(tasks_screen.details(self.connection, item, now=NOW)["row"], row)
+        self.assertEqual(without_targets(tasks_screen.details(self.connection, item, now=NOW)["row"]), row)
         real = reads.backlog_items
 
         def before_5648(connection, **arguments):
@@ -508,6 +514,9 @@ class ThePage(BrowserSession):
     def test_a_row_revision_is_the_one_the_status_write_accepts(self):
         cookie = {"Cookie": self.cookie}
         status, _, body = self.request("/api/tasks", headers=cookie)
+        # sd:15863: Decide asks for its own rows with `decide=1`; the read takes no other query.
+        self.assertEqual([self.request(f"/api/tasks?{query}", headers=cookie)[0] for query in ("decide=1", "decide=2", "x=1")],
+                         [200, 400, 400])
         self.assertEqual(status, 200)
         row = next(r for r in json.loads(body)["rows"] if r["id"] == self.ids["ask"])
         status, _, state = self.post(f"/api/items/{row['id']}/status", {"status": "ready", "revision": row["revision"]})
@@ -602,7 +611,29 @@ window.shell = { afterBulk, commands: C, post, getJSON, shown: stillShown, itemH
   // The Shapeshift bar's text (shell.filter, sd:5539): a page sets it with this and hears it as shell:filter.
   filter: q => (OUT.shift = String(q ?? '').trim()),
   state: s => OUT.states.push(s), attention: a => OUT.attention.push(a),
-  view: { current: () => null, show: () => true, hide() {}, count: (id, n) => { (OUT.counts = OUT.counts || {})[id] = n; } },
+  // shell.view as shell.js answers a page with no view of its own, and its Area pick (sd:15772): All areas, then
+  // SHELL_AREAS, which /ui/sections.js starts with Personal. area() is the choice, '' for All areas, and opens on what the
+  // page kept (KEPT_AREA, shell.js's localStorage); areaSet(id) makes it (OUT.picked) and fires shell:area, then shell:view
+  // for the shown view, as the pick's change does. areaCounts(rows or { id: n }, view) is each area's count beside its name:
+  // OUT.areaCounts[view], All areas under 'all'. split(id, rows) counts the view's rows in the area and each area's.
+  view: (() => { let now = null;
+    const areas = () => [{ id: '', label: 'All areas' }, ...(window.SHELL_AREAS || [{ id: 'personal', label: 'Personal' }]).filter(a => a.id)];
+    const area = () => now !== null ? now : typeof KEPT_AREA === 'string' && areas().some(a => a.id === KEPT_AREA) ? KEPT_AREA : '';
+    const inArea = r => !area() || r.area === area();
+    const count = (id, n) => { (OUT.counts = OUT.counts || {})[id] = n; };
+    function areaCounts(rows, id) {
+      const n = Array.isArray(rows) ? rows.reduce((m, r) => { if (r.area) m[r.area] = (m[r.area] || 0) + 1; return m; }, { '': rows.length }) : rows;
+      (OUT.areaCounts = OUT.areaCounts || {})[id || ''] = Object.fromEntries(Object.entries(n).map(([k, c]) => [k || 'all', c]));
+    }
+    function areaSet(id) {
+      if (id === area() || !areas().some(a => a.id === id)) return;
+      now = id; (OUT.picked = OUT.picked || []).push(id);
+      document.dispatchEvent(new CustomEvent('shell:area', { detail: { id } }));
+      const shown = window.shell.view.current();
+      if (shown) document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: shown, first: false, api: null } }));
+    }
+    return { current: () => null, show: () => true, hide() {}, count, areas, area, inArea, areaSet, areaCounts,
+      split(id, rows) { count(id, rows.filter(inArea).length); areaCounts(rows, id); } }; })(),
   viewPick: (() => { const { html, put } = window.markup;
 """ + VIEWPICK_JS + r"""
     return viewPick; })(),
@@ -620,13 +651,17 @@ const lastUndo = () => OUT.toasts.filter(t => t.undo).pop();
 """
 # The view switch as shell.js answers a page with PAGE_VIEWS (sd:6263): the shown view is #view=<id> when the page
 # declares it, else the first; show(id) shows a declared view and fires shell:view, as a tab click does; none() shows none.
-VIEW_SHELL = """window.shell.view = { now: undefined, ids: () => (window.PAGE_VIEWS || []).map(v => v.id),
+# The Area pick stays the shared stand-in's.
+VIEW_SHELL = """window.shell.view = Object.assign({}, window.shell.view, { now: undefined, ids: () => (window.PAGE_VIEWS || []).map(v => v.id),
   current() { if (this.now === undefined) { const h = (/^#view=([a-z0-9-]+)$/.exec(location.hash || '') || [])[1]; this.now = this.ids().includes(h) ? h : this.ids()[0] || null; } return this.now; },
   show(id) { if (!this.ids().includes(id)) return false; if (this.current() !== id) { this.now = id; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id, first: true, api: null } })); } return true; },
-  none() { this.now = null; }, hide() {}, count: (id, n) => { (OUT.counts = OUT.counts || {})[id] = n; } };
+  none() { this.now = null; }, hide() {}, count: (id, n) => { (OUT.counts = OUT.counts || {})[id] = n; } });
 """
-# What Tasks adds to the shared stand-in: shell.row() as shell.js answers it, its realm tabs, and the real reader (sd:2484).
+# What Tasks adds to the shared stand-in: shell.row() as shell.js answers it, the address an old #view=<area> link is
+# replaced with (OUT.address; Tasks declares no view, sd:15772), and the real reader (sd:2484).
 TASKS_SHELL = """window.shell.row = () => new URLSearchParams(location.search).get('row');
+location.pathname = '/tasks';
+var history = { state: null, replaceState(s, t, url) { OUT.address = url; location.hash = ''; } };
 """ + VIEW_SHELL + READ_SHELL
 # A landed write's readback moves the stored row with it, as the server's next read lists it: the page rereads after each
 # landed write, and a reread that brought back the row as it was before would undo the write on the page.
@@ -1051,8 +1086,8 @@ class TheScript(ScreenCase):
         """Load tasks.js at `search` and `hash`, fire DOMContentLoaded, run `body` (async), and return OUT plus what `body`
         set on R.
 
-        Each address the page writes is in OUT.urls, as shell.url() received it. The page opens on Personal, the first realm
-        tab, unless the address names another; without realms.conf every row sits there (pack sd:7216).
+        Each address the page writes is in OUT.urls, as shell.url() received it. The page opens on All areas (sd:15772),
+        unless the address or the kept pick names an area; without a plugin area every row is Personal's (pack sd:7216).
         """
         script = (prelude + STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + TASKS_SHELL
                   + f"\nconst DOC = {json.dumps(self.doc)}, DETAILS = {json.dumps(self.details)};\n"
@@ -1192,7 +1227,7 @@ R.pick = [menu.hidden, btn.attrs['aria-label'], OUT.focus.at(-1)];""")
         self.assertIn('<select id="f-p" class="fsel" data-pick="p"><option value="" selected>All</option><option value="1">P1</option>', filters)
         self.assertIn('<option value="unset">unset</option></select>', filters)
         self.assertIn("Port the page", out["R"]["board"])
-        self.assertEqual(out["counts"]["personal"], 3, "sd:5524, sd:6263: the Personal tab carries the count")
+        self.assertEqual(out["areaCounts"][""], {"all": 3, "personal": 3}, "sd:5524, sd:15772: each area of the pick carries its count")
         self.assertNotIn("3 tasks", out["R"]["sub"])
         # The badge is the read's own (sd:3446): at NOW the seeded due date is 3 days off, so nothing is due yet.
         self.assertEqual(out["attention"][-1], {"state": "ok", "n": 0, "what": "nothing due"})
@@ -1208,13 +1243,13 @@ pick('p', ''); R.url2 = OUT.urls[OUT.urls.length - 1];""", search="?kind=task,wo
         self.assertIn("p=1", out["R"]["url"])
         self.assertNotIn("p=", out["R"]["url2"])
 
-    def test_a_realm_tab_counts_open_rows_only(self):
-        """sd:8018: a done row (a cancelled one is done too) stays on the board but leaves the tab's count."""
+    def test_an_areas_count_is_of_open_rows_only(self):
+        """sd:8018: a done row (a cancelled one is done too) stays on the board but leaves its area's count."""
         row = self.doc["rows"][0]
         self.doc["rows"] = [*self.doc["rows"], {**row, "id": 903, "key": "903", "title": "Done this week", "status": "done"}]
         out = self.run_page("R.board = ELS['view-board'].html;", search="?done=1")
         self.assertIn("Done this week", out["R"]["board"])
-        self.assertEqual(out["counts"]["personal"], 3, "sd:8018: the tab counted a done row")
+        self.assertEqual(out["areaCounts"][""], {"all": 3, "personal": 3}, "sd:8018: an area counted a done row")
 
     def test_a_landing_row_reads_landing_not_blocked(self):
         """sd:11468: a blocked task a live lane entry holds (`landing`) is no Blocked card or row, and Today's
@@ -1275,7 +1310,7 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
                 self.assertFalse({"idea", "followup", "base:blog-idea"} & set(options) - {search.partition("=")[2]}, options)
                 self.assertIn('<a href="/decide#view=ideas">Ideas 2</a>', out["R"]["link"])
                 self.assertIn('<a href="/decide#view=followups">Followups 1</a>', out["R"]["link"])
-        self.assertEqual(out["counts"]["personal"], 2, "the seeded task and work row; its followup is Decide's")
+        self.assertEqual(out["areaCounts"][""]["personal"], 2, "the seeded task and work row; its followup is Decide's")
 
     def test_a_followup_a_run_filed_stays_on_the_tasks_board(self):
         """Lane review of build/sd-3311 (sd:11218): TD.shape dropped the row's `machine` flag, so the page's onDecide
@@ -2652,7 +2687,7 @@ R.after = ELS.details.html; R.views2 = views(); R.obj = C.get(String(ITEM)) && C
                 for drawn in out["R"]["views"] + out["R"]["views2"]:
                     self.assertNotIn(item, keys(drawn))
                     self.assertNotIn(title, drawn)
-                self.assertTrue(out["R"]["sub"].startswith("read "), out["R"]["sub"])
+                self.assertTrue(out["R"]["sub"].startswith("All areas · read "), out["R"]["sub"])
                 # A filter change keeps it selected though no row shows it, and a reread after a write keeps it in Details.
                 kept = out["R"]["kept"]
                 self.assertEqual(set(zip(kept[::2], kept[1::2], strict=False)), {(str(item), True)})
@@ -2691,7 +2726,7 @@ R.after = ELS.details.html; R.views2 = views(); R.obj = C.get(String(ITEM)) && C
 R.seg = ELS['parked-seg'].html; {self.PARK_SEG % 'aside'}
 R.parked = ELS['view-board'].html; R.url = OUT.urls[OUT.urls.length - 1];""")
         self.assertIn("1 parked · read", out["R"]["sub"])
-        self.assertEqual(out["counts"]["personal"], 3)
+        self.assertEqual(out["areaCounts"][""]["personal"], 3)
         self.assertNotIn("Parked by the prune", out["R"]["board"])
         self.assertIn("Plan the review", out["R"]["board"])
         # sd:5643's Scope keeps Scheduled only (sd:5649); Parked is the toolbar's segment now. On the board, Open and done
@@ -2845,7 +2880,7 @@ ELS.filters.listeners.change[0]({ target: { dataset: { pick: 'active' }, value: 
 R.scheduled = ELS['view-board'].html; R.url = OUT.urls[OUT.urls.length - 1]; R.chips = ELS.filters.html;
 document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await flush(); R.list = ELS['view-list'].html;""")
         self.assertIn("1 scheduled · read", out["R"]["sub"])
-        self.assertEqual(out["counts"]["personal"], 2, "a scheduled row is not counted on a realm tab")
+        self.assertEqual(out["areaCounts"][""]["personal"], 2, "a scheduled row is not counted in its area")
         self.assertNotIn("Plan the review", out["R"]["board"])
         self.assertIn("Plan the review", out["R"]["scheduled"])
         self.assertIn('<span class="opens">opens Sep 7</span>', out["R"]["scheduled"])
@@ -3162,7 +3197,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         out = self.run_page(f"R.on = cmd('item.build').when(C.get('{held}'));"
                             f" R.off = cmd('item.build').when(C.get('{other}'));", "() => [404, {}]")
         self.assertIs(out["R"]["on"], True)
-        self.assertIn("a build takes a ready task", out["R"]["off"])
+        self.assertIn("a build takes a ready or planning task", out["R"]["off"])
 
     def test_build_is_on_for_an_item_a_build_parked_and_off_for_a_hand_park(self):
         """Lead review of build/sd-3003: parked became a status, so the row's Build read `ready` alone and stayed off
@@ -3178,7 +3213,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         out = self.run_page(f"R.on = cmd('item.build').when(C.get('{lifted}'));"
                             f" R.off = cmd('item.build').when(C.get('{held}'));", "() => [404, {}]")
         self.assertIs(out["R"]["on"], True)
-        self.assertIn("a build takes a ready task", out["R"]["off"])
+        self.assertIn("a build takes a ready or planning task", out["R"]["off"])
 
     def test_build_is_on_for_a_blocked_item_its_own_build_left_behind(self):
         """Review of build/sd-1867: the press takes an item its own build blocked once its bundle shipped
@@ -3193,7 +3228,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         out = self.run_page(f"R.on = cmd('item.build').when(C.get('{left}'));"
                             f" R.off = cmd('item.build').when(C.get('{other}'));", "() => [404, {}]")
         self.assertIs(out["R"]["on"], True)
-        self.assertIn("a build takes a ready task", out["R"]["off"])
+        self.assertIn("a build takes a ready or planning task", out["R"]["off"])
 
     def test_build_is_off_for_a_kind_no_build_takes_and_names_the_edit(self):
         """Pack sd:8532. build._item refuses a kind outside runner.RUNNABLE_KINDS, so a ready followup with a repository
@@ -3224,7 +3259,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         out = self.run_page(f"R.on = cmd('item.build').when(C.get('{plan}')); R.off = cmd('item.build').when(C.get('{port}'));\n"
                             + self.BUILD.replace("ITEM", str(plan)), answer)
         self.assertTrue(out["R"]["on"])
-        self.assertIn("a build takes a ready task", out["R"]["off"])
+        self.assertEqual(out["R"]["off"], "an agent run is running for it")  # a planning row with a running build (sd:15858)
         shown = out["R"]["shown"]
         self.assertIn("4 of 6 builders free now", shown)
         self.assertIn("alpha <small>opus · branch build/sd-&lt;lead build&gt; · 2 may start now</small>", shown)
@@ -3235,6 +3270,27 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         self.assertEqual([post[:2] for post in out["posts"]],
                          [["/api/tasks/build", {"items": [plan], "revisions": {str(plan): "c" * 64}}]])
         self.assertEqual(out["toasts"][-1][0], f"Queued #{plan} for build · the dispatcher was started")
+
+    def test_build_on_a_planning_item_sets_it_ready_and_queues_it(self):
+        """sd:15858. Build is on for a planning row; its dialog says the press sets the item ready, and the press posts
+        it with the revision the plan read. A blocked row stays off."""
+        draft = self.item("Draft the plan", kind="task", repo=self.repo())
+        held = self.item("Wait for the trial", kind="task", repo=self.repo())
+        self.connection.execute("UPDATE item SET status = 'blocked' WHERE id = ?", (held,))
+        self.doc = self.read()
+        shown = self.build_plan(draft)
+        shown["bundles"][0]["items"][0]["planning"] = True
+        queued = f"[200, {{ queued: [{{ id: 9, item: {draft}, status: 'queued' }}], kickstart: {{ ok: true, why: '' }} }}]"
+        answer = (f"(path, body) => path.startsWith('/api/tasks/build/plan') ? [200, {json.dumps(shown)}] : "
+                  f"path === '/api/tasks/build' ? {queued} : [404, {{ error: 'no answer' }}]")
+        out = self.run_page(f"R.on = cmd('item.build').when(C.get('{draft}')); R.off = cmd('item.build').when(C.get('{held}'));\n"
+                            + self.BUILD.replace("ITEM", str(draft)), answer)
+        self.assertIs(out["R"]["on"], True)
+        self.assertEqual(out["R"]["off"], "a build takes a ready or planning task; this one is blocked")
+        self.assertIn("planning now: Build sets it ready and queues one build", out["R"]["shown"])
+        self.assertEqual([post[:2] for post in out["posts"]],
+                         [["/api/tasks/build", {"items": [draft], "revisions": {str(draft): "c" * 64}}]])
+        self.assertEqual(out["toasts"][-1][0], f"Queued #{draft} for build · the dispatcher was started")
 
     def test_build_shows_an_already_queued_bundle_member_and_sends_only_the_pressed(self):
         """Pack sd:9484. The plan lists the repository's queued builds the claim bundles in; the press skips them."""
@@ -3336,11 +3392,14 @@ const before = OUT.gets.length; shellRun(cmd('item.email'), C.get('{plan}')); aw
     def test_file_issue_is_offered_only_where_the_repo_enables_it(self):
         """sd:5103. Each command is on where the row's repo enables its tracker, and off with the server's reason."""
         plan, ask = self.ids["plan"], self.ids["ask"]
-        self.row("plan")["issue_targets"] = self.GITHUB_ONLY
+        # sd:15863: the read holds each repository's targets once, under its path; no row carries them.
+        self.assertNotIn("issue_targets", self.row("plan"))
+        self.doc["issue_targets"][self.row("plan")["repo_path"]] = self.GITHUB_ONLY
         out = self.run_page(f"""R.on = [{plan}, {ask}].map(i => ['github', 'jira'].map(k => cmd(`item.file-${{k}}-issue`).when(C.get(String(i)))));""")
-        why = self.row("ask")["issue_targets"]["github"]["why"]
+        none = self.doc["issue_targets"][self.row("ask")["repo_path"] or ""]
+        why = none["github"]["why"]
         self.assertEqual(out["R"]["on"], [[True, "no Jira project is set for this repository (Management)"],
-                                          [why, self.row("ask")["issue_targets"]["jira"]["why"]]])
+                                          [why, none["jira"]["why"]]])
         self.assertEqual(why, "the item names no repository")
 
     def test_file_issue_drafts_and_previews_and_files_once_only_on_file_issue_with_the_previewed_digest(self):

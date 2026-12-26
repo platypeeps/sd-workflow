@@ -17,9 +17,8 @@ from collections.abc import Callable, Collection, Mapping
 from datetime import date
 from typing import Any
 
-from . import hygiene, paths, repos, status_notes
+from . import hygiene, paths, repos, status_notes, tickets, writes
 from .answers import PARK_IT, SWEEP_WAIT_QUESTION, closes_sweep_wait, picks  # noqa: F401 - re-exported
-from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
 from .lane_rows import LANE_PREFIX, lane_enqueue_order, lane_store, lane_stored
@@ -41,7 +40,6 @@ from .writes import (
     now,
     park,
     park_record,
-    read_settings,
     refuse_base_status,
     resolve_note,
     set_item_fields,
@@ -73,11 +71,11 @@ BRANCH_FIELDS = frozenset({"branch"})
 #: A writing piece parks and revives through `sd writing park`, which also moves its file.
 PARK_FIELDS = frozenset({"parked"})
 
-#: `area`, an item's own place (pack sd:8010): `home`, `hoa`, `personal` or a
-#: realm id of the `dashboard.realms` setting row (pack sd:8062), kept as
-#: `item.fields.area` rather than a column. The dashboard's `places.area_of`
-#: reads it ahead of the repository rule, so a vault task can sit in Home
-#: alone. `edit_item` sets and clears it against `areas`; `item_area` reads it.
+#: `area`, an item's own place (pack sd:8010): `home`, `hoa`, `personal` or
+#: another area's id, a plugin's or a `dashboard.realms` line's (pack sd:8062),
+#: kept as `item.fields.area` rather than a column. The dashboard's
+#: `places.area_of` reads it ahead of the repository rule, so a vault task can
+#: sit in Home alone. `edit_item` sets and clears it; `item_area` reads it.
 AREA_FIELDS = frozenset({"area"})
 #: `urgent` (sd:11327), kept as `item.fields.urgent`: true lets the item open a
 #: second branch beside its repository's bundle; false drops the key. Priority
@@ -111,28 +109,10 @@ DEPENDENCY_FIELDS = frozenset({"blocked_by"})
 #: `design` makes it a design item (sd:12044), which nothing here replaces.
 WORK_KIND_FIELDS = frozenset({"work_kind"})
 WORK_KINDS = ("mechanical", "normal", "design")
+#: The three core area ids. Plugins import the name; `edit_item` checks no list (`AREA_ID`).
 AREAS = ("home", "hoa", "personal")
-#: A realm id, as the dashboard's `places.parse_realms` takes one.
+#: An area id, as the dashboard's `places.parse_realms` and its plugin loader take one.
 AREA_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
-REALMS_KEY = "dashboard.realms"
-
-
-def areas(connection: sqlite3.Connection) -> tuple[str, ...]:
-    """`AREAS` and then each realm id the `dashboard.realms` row names, in
-    line order (pack sd:8062): its `realm|<id>|<label>|<glob>` lines, less
-    ids that are `AREAS` or `all`. A row never held, cleared or unreadable
-    names no realm."""
-    try:
-        text = read_settings(connection, [REALMS_KEY]).get(REALMS_KEY) or ""
-    except SdDbError:
-        text = ""
-    found = dict.fromkeys(AREAS)
-    for line in text.splitlines():
-        fields = [field.strip() for field in line.split("|")]
-        if (len(fields) == 4 and fields[0] == "realm" and all(fields[1:]) and AREA_ID.fullmatch(fields[1])
-                and fields[1] != "all"):
-            found.setdefault(fields[1])
-    return tuple(found)
 
 
 def is_item_id(value: Any) -> bool:
@@ -167,6 +147,17 @@ def item_area(item: Any) -> str | None:
         return None
     area = fields.get("area") if isinstance(fields, dict) else None
     return area if isinstance(area, str) and AREA_ID.fullmatch(area) else None
+
+
+def item_asset(fields: Any) -> int | None:
+    """The home asset an item's `fields` JSON names, or None: no fields, unreadable fields, or no whole-number
+    `asset`. A care task names the asset it tends there, and its next occurrence keeps it (pack sd:8053)."""
+    try:
+        value = json.loads(fields or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    asset = value.get("asset") if isinstance(value, dict) else None
+    return asset if type(asset) is int else None
 
 def hotfix_scope(item: Any) -> str | None:
     """Why an item row's repository takes no hotfix mark (`HOTFIX_REPOS`), or None."""
@@ -615,10 +606,10 @@ def _fields(connection: sqlite3.Connection, changes: dict, *, pinned: str | None
             raise WorkflowError("branch must be one name without spaces")
     if "parked" in result and type(result["parked"]) is not bool:
         raise WorkflowError("parked must be true (park) or false (unpark)")
-    if "area" in result and result["area"] is not None:
-        known = areas(connection)
-        if not isinstance(result["area"], str) or result["area"] not in known:
-            raise WorkflowError(f"area must be one of {', '.join(known)}, or null")
+    # sd:15785: any area id but `all`. A plugin's area is on no `dashboard.realms` line, so no list is read here.
+    area = result.get("area")
+    if area is not None and (not isinstance(area, str) or not AREA_ID.fullmatch(area) or area == "all"):
+        raise WorkflowError("area must be an area id (lower-case letters, digits and hyphens, not all), or null")
     if URGENT in result and type(result[URGENT]) is not bool:
         raise WorkflowError("urgent must be true or false")
     if HOTFIX in result and result[HOTFIX] not in HOTFIX_VALUES:
@@ -856,13 +847,13 @@ def folder_row(row) -> bool:
 def edit_item(
     connection: sqlite3.Connection, item: int, changes: dict, *,
     who: str, expected_revision: str | None = None, park_reason: str | None = None,
-    bundle: list[int] | None = None, pinned: str | None = None,
+    bundle: list[int] | None = None, pinned: str | None = None, repark: bool = False,
 ) -> dict:
     """Edit user fields without exposing status or internal source metadata.
 
-    `park_reason` rides on a park alone, one line, and the audit note
-    reads `Parked by {who}: {reason}`, so a job can prove a park was its
-    own (sd:9520); a park the item already had writes nothing.
+    `park_reason` rides on a park alone, one line, and the audit note reads `Parked by {who}: {reason}`, so a job
+    can prove a park was its own (sd:9520); a park the item already had writes nothing. `repark` marks an unpark
+    that a park follows in the same transaction (`rule_question`): the item ends parked, so no ticket is asked.
 
     `kind` is the one field a row outside `DETAIL_KINDS` may have edited,
     alone or with `repo` cleared, since a repository-less kind needs that in
@@ -952,6 +943,8 @@ def edit_item(
                     if parking:
                         park(connection, item, who=who, reason=park_reason, hand=line, session=who)
                     else:
+                        if not repark and status_under_park(row) == "in_progress" and (held := tickets.ticket_hold(connection, item)):
+                            raise TransitionRefused(held)  # back into in_progress is a take (pack sd:15875)
                         unpark(connection, item, who=who, session=who)
                 except TransitionRefused as error:
                     raise WorkflowError(str(error)) from None
@@ -1602,9 +1595,9 @@ def change_status(
             # is a park by hand, which only Unpark ends, as `edit_item`'s (review of build/sd-3003).
             line = f"Parked by {who}" + (f": {reason}" if reason else "")
             if row["status"] == "done" and restore:
-                # The Undo of a close from a park: a done item does not park, so it reopens to the status its park
-                # left first, then parks with that record (lead review of build/sd-3003).
-                transition(connection, item, restore["from"], who=who, session=session, unpark=True)
+                # The Undo of a close from a park: a done item does not park, so it reopens to the status its park left
+                # first, then parks with that record (build/sd-3003). It ends parked: no take, so no ticket is asked.
+                writes._transition(connection, item, restore["from"], who=who, session=session, unpark=True)
             if park(connection, item, who=who, reason=reason, hand=line, session=session, restore=restore) and reason:
                 # The reason is no part of the status note, which readers scan for phrases; the history keeps it here.
                 add_note(connection, item, "comment", line, session=session or who)
@@ -1629,6 +1622,13 @@ def change_status(
         spawned, ended = _next_occurrence(connection, row, who=who)
         return {**item_state(connection, item), **left, "next_occurrence": spawned,
                 "next_occurrence_reason": ended}
+
+
+def ready_planning(connection: sqlite3.Connection, item: int, *, who: str) -> None:
+    """Set a `planning` item ready, as the press that starts its build does (sd:9063); another status stays."""
+    state = item_state(connection, item)
+    if state["item"]["status"] == "planning":
+        change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
 
 
 def _unmark_receipt(connection: sqlite3.Connection, item: int, stamp: str) -> None:
@@ -1839,7 +1839,7 @@ def rule_question(
         elif (held["status"] != "done" and picks(PARK_IT, ruling) and not hand_park(connection, item)
               and not held["piece"]):  # a writing piece parks only through its own control, which moves its file
             # By hand, so only Unpark ends it. It replaces a park the build left, which Retry lifts (sd:15493).
-            state = edit_item(connection, item, {"parked": False}, who=who, expected_revision=state["revision"])
+            state = edit_item(connection, item, {"parked": False}, who=who, expected_revision=state["revision"], repark=True)
             state = edit_item(connection, item, {"parked": True}, who=who, expected_revision=state["revision"],
                               park_reason=f"ruling #{ruled['note']['id']} on question #{note}")
         state["ruling"] = ruled["note"]

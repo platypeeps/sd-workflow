@@ -18,7 +18,9 @@
 
   // LIST is the last read; null when it failed. RULED and REFUSED hold what a click did to a row until the next read.
   // REVIEW counts the questions on review batches (sd:3709): Scoring asks them, so Decisions draws one line that opens it.
-  let LIST = [], REVIEW = 0, RULINGS = [], DRAFTS = [], reads = 0, failed = '';
+  let LIST = [], REVIEW = 0, EVERY = [], DRAFTS = [], reads = 0, failed = '';
+  // sd:15863: the read holds the newest sessions' rulings; MORE counts the older ones, and Show older (ALL) reads every one.
+  let MORE = { sessions: 0, rulings: 0 }, ALL = false;
   // READY holds the drafted items a tap moved to ready, MARKING those in flight, UNREADY a refusal's words.
   const READY = new Set(), MARKING = new Set(), UNREADY = new Map();
   const RULED = new Map(), REFUSED = new Map(), BUSY = new Set(), DRAFT = new Map();
@@ -60,17 +62,22 @@
     if (!r.answers) return html`<span class="why" title="This ruling answered no question note: note the item to change it">answered no question</span>`;
     return html`<button type="button" class="btn quiet sm" data-reverse="${r.note}"${BUSY.has(-r.note) ? html` disabled` : ''}>Reverse</button>`;
   }
+  // sd:15772: the shown area's rows; the counts below stay every area's.
+  const mine = r => window.shell.view.inArea(r);
+  document.addEventListener('shell:view', () => draw());
   function drawRulings() {
+    const RULINGS = EVERY.map(g => ({ ...g, rulings: g.rulings.filter(mine) })).filter(g => g.rulings.length);
     const box = $('rulings'); if (!box) return;
     const n = RULINGS.reduce((sum, g) => sum + g.rulings.length, 0);
     put($('rulings-tally'), n ? html`<span>${n} in ${RULINGS.length} ${RULINGS.length === 1 ? 'session' : 'sessions'}</span>` : html``);
+    const more = MORE.sessions ? html`<p class="more"><button type="button" class="linkbtn" data-more>Show ${MORE.sessions} older ${MORE.sessions === 1 ? 'session' : 'sessions'} · ${MORE.rulings} ${MORE.rulings === 1 ? 'ruling' : 'rulings'}</button></p>` : '';
     put(box, !LIST ? html`` : RULINGS.length ? html`${RULINGS.map((g, i) => html`<details class="ruling-group"${(FOLD.has(g.session) ? FOLD.get(g.session) : !i) ? html` open` : ''}><summary class="ruling-session" data-session="${g.session}">${session(g)} · ${g.rulings.length} ${g.rulings.length === 1 ? 'ruling' : 'rulings'} · <time class="rel" datetime="${g.at}"></time></summary>
       <table class="ledger decisions rulings" aria-label="${`Rulings of ${session(g).toLowerCase()}`}"><tbody>${g.rulings.map(r => html`<tr data-item="${r.item}">
         <td class="g ${r.reversed ? 'g-queued' : 'g-ok'}" title="${r.reversed ? 'reversed' : 'ruled'}">${r.reversed ? '○' : '●'}</td>
         <td class="what"><a href="${window.shell.itemHref(r.item)}"><span class="id">#${r.item}</span> ${r.title}</a><span class="repo">${repoName(r.repo)} · ${r.state}</span></td>
         <td class="question">${r.question ? html`${r.question} → ` : ''}<b>${r.ruling}</b><span class="asked-at">note #${r.note} · <time class="rel" datetime="${r.at}"></time></span></td>
-        <td class="act">${reversal(r)}</td></tr>`)}</tbody></table></details>`)}`
-      : html`<p class="filtered">No ruling in the last 7 days.</p>`);
+        <td class="act">${reversal(r)}</td></tr>`)}</tbody></table></details>`)}${more}`
+      : html`<p class="filtered">${MORE.sessions ? 'No ruling in the newest sessions.' : 'No ruling in the last 7 days.'}</p>${more}`);
   }
 
   function readiness(d) {
@@ -80,7 +87,7 @@
   }
   function drawDrafts() {
     const box = $('drafts'); if (!box) return;
-    const list = LIST ? DRAFTS : [];
+    const list = LIST ? DRAFTS.filter(mine) : [];
     $('drafts-sec').hidden = !list.length;
     const open = list.filter(d => d.questions && !READY.has(d.item)).length;
     put($('drafts-tally'), list.length ? html`<span>${list.length} drafted</span>${open ? html`<span class="g-caution">▲ ${open} with questions</span>` : ''}` : html``);
@@ -122,7 +129,8 @@
       put($('decisions-tally'), html``); window.decideCount?.('decisions', null);
       return;
     }
-    put(tb, LIST.length ? html`${sorted(LIST).map(d => { const ruled = RULED.has(d.note); return html`<tr data-item="${d.item}"${BUSY.has(d.note) ? html` aria-busy="true"` : ''}>
+    const LISTED = LIST.filter(mine);
+    put(tb, LISTED.length ? html`${sorted(LISTED).map(d => { const ruled = RULED.has(d.note); return html`<tr data-item="${d.item}"${BUSY.has(d.note) ? html` aria-busy="true"` : ''}>
       <td class="g ${ruled ? 'g-ok' : 'g-caution'}" title="${ruled ? 'ruled' : 'waiting'}">${ruled ? '●' : '▲'}</td>
       <td class="what"><a href="${window.shell.itemHref(d.item)}"><span class="id">#${d.item}</span> ${d.title}</a><span class="repo">${repoName(d.repo)}</span></td>
       <td class="question">${d.question}${advice(d)}<span class="asked-at">note #${d.note} · asked <time class="rel" datetime="${d.asked}"></time></span></td>
@@ -130,6 +138,7 @@
       : html`<tr class="empty"><td colspan="4">No decision waits on you. An open question note appears here; one with two Option: lines gets a button each.</td></tr>`);
     const waiting = LIST.filter(d => !RULED.has(d.note)).length;
     put($('decisions-tally'), LIST.length ? html`<span class="g-caution">▲ ${waiting} waiting</span>${RULED.size ? html`<span class="g-ok">● ${RULED.size} ruled</span>` : ''}` : html``);
+    window.shell.view.split('decisions', LIST.filter(d => !RULED.has(d.note)));
     window.decideCount?.('decisions', waiting); // the Decisions tab's count, and its part of Decide's badge
   }
 
@@ -137,9 +146,9 @@
   async function load() {
     const n = ++reads;
     try {
-      const doc = await window.shell.getJSON('/api/decisions');
+      const doc = await window.shell.getJSON(ALL ? '/api/decisions?rulings=all' : '/api/decisions');
       if (n !== reads) return;
-      LIST = doc.decisions; REVIEW = doc.review || 0; RULINGS = doc.rulings || []; RULED.clear(); REFUSED.clear(); BUSY.clear();
+      LIST = doc.decisions; REVIEW = doc.review || 0; EVERY = doc.rulings || []; MORE = doc.rulings_more || { sessions: 0, rulings: 0 }; RULED.clear(); REFUSED.clear(); BUSY.clear();
       DRAFTS = doc.drafts || []; READY.clear(); MARKING.clear(); UNREADY.clear();
     } catch (e) {
       if (n !== reads) return;
@@ -172,7 +181,7 @@
 
   // A ruling's busy mark is its negated note id, so it never meets a question's.
   async function reverse(note) {
-    const r = RULINGS.flatMap(g => g.rulings).find(x => x.note === note);
+    const r = EVERY.flatMap(g => g.rulings).find(x => x.note === note);
     if (!r || !r.answers || r.reversed || BUSY.has(-note)) return;
     BUSY.add(-note); say(''); draw();
     try {
@@ -202,6 +211,7 @@
       if (b && !b.disabled) markReady(+b.dataset.ready);
     });
     $('rulings').addEventListener('click', e => {
+      if (e.target.closest('button[data-more]')) { ALL = true; load(); return; }
       const b = e.target.closest('button[data-reverse]');
       if (b && !b.disabled) reverse(+b.dataset.reverse);
     });

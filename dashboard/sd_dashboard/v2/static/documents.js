@@ -9,12 +9,27 @@ const shq = s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`; // shell-safe: s
 const shPath = p => (p.startsWith('~/') ? `~/${shq(p.slice(2))}` : shq(p)); // ~ stays outside the quotes, so the shell expands it
 // The tab carries the list's count (sd:5524); the panel is the list's section, view-documents. Books (sd:6260) reads its
 // own document when it first shows; learning.js draws it.
-window.PAGE_VIEWS = [{ id: 'documents', label: 'Documents' }, { id: 'books', label: 'Books and courses', api: '/api/documents/books' },
-  { id: 'videos', label: 'Videos', api: '/api/documents/videos' }];
+// sd:15772: Learning is a page of its own on this HTML, at /learning: books, articles, courses and videos in one list (operator
+// 2026-12-24). The older /books and /videos addresses open it, /videos on its videos; so does an old /documents#view= link.
+const LISTS = { documents: 'Documents', learning: 'Learning' };
+const old = /^#view=(books|videos)$/.exec(location.hash);
+if (old && location.pathname === '/documents') location.replace(old[1] === 'videos' ? '/learning?kind=video' : '/learning');
+if (location.pathname === '/videos') history.replaceState(history.state, '', '/learning?kind=video');
+if (location.pathname === '/books') history.replaceState(history.state, '', '/learning');
+const LISTED = location.pathname === '/learning' ? 'learning' : 'documents';
+window.PAGE_AREAS = LISTED;
+window.PAGE_VIEWS = [{ id: LISTED, label: LISTS[LISTED], ...(LISTED === 'documents' ? {} : { api: `/api/documents/${LISTED}` }) }];
+for (const id of Object.keys(LISTS)) document.getElementById(`view-${id}`).hidden = id !== LISTED;
+if (LISTED !== 'documents') {
+  document.body.dataset.page = LISTS[LISTED]; document.title = `${LISTS[LISTED]} · system`;
+  document.querySelector('h1').textContent = LISTS[LISTED];
+  document.getElementById('subhead').textContent = "From the vault's Learning base.";
+  document.getElementById('shift').placeholder = 'Search';
+}
 // sd:6260: Books shares #details, so this list draws Details only while its view shows, and again when it shows again.
-const onDocs = () => (window.shell?.view?.current?.() || 'documents') === 'documents';
+const onDocs = () => LISTED === 'documents';
 // build: the page claims nothing for the rail until /api/documents answers; load() sets it from the rows.
-window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'documents not read' };
+if (onDocs()) window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'documents not read' };
 // build: the reading arrives by fetch, not as data/documents-data.js globals. OBSERVED is its time; ROOTS and DOCS its rows.
 let OBSERVED = Date.now(), ROOTS = [], LABEL = {}, DOCS = [], STORE = '', DOC = null, FOLD = false;
 const KINDS = ['report', 'research', 'design', 'dashboard'];
@@ -43,7 +58,8 @@ const F = { repo: new Set(), kind: new Set(), fresh: new Set(), dest: new Set(),
 const LIST = { sort: 'mod', dir: -1, size: 50 }, L = { ...LIST, page: 1 };
 let selected = null, picked = [];
 
-function matches(d) {
+const matches = d => window.shell.view.inArea({ area: ROOTS.find(r => r.key === d.key)?.area }) && fits(d);
+function fits(d) {
   if (!window.shell.aside.shows(F.hidden, d.hidden)) return false;
   if (F.pinned && !d.pinned) return false;
   if (F.repo.size && !F.repo.has(d.key)) return false;
@@ -76,26 +92,19 @@ function facetCount(field, value) {
 // build: no reader tells a dashboard or a design document yet; kind is research (a checkout with research.conf.py) or report.
 const KIND_OFF = k => (k === 'design' || k === 'dashboard') && !DOCS.some(d => d.kind === k) ? `No ${k} documents: kind is derived as research (a checkout with research.conf.py) or report until the document index stores it.` : '';
 function renderFacets() {
-  let offs = 0;
-  const chip = (field, v, label, extra = '') => {
-    const on = F[field].has(v), n = facetCount(field, v);
-    const off = field === 'kind' ? KIND_OFF(v) : '';
-    // build: aria-disabled, not disabled: a disabled button leaves the tab order, and its reason with it. The reason is
-    // an element the chip describes itself by, shown on focus; a title alone is a hover tooltip.
-    const id = off ? `facet-off-${++offs}` : '';
-    const dis = off ? html` aria-disabled="true" aria-describedby="${id}" title="${off}"` : '';
-    const chipEl = html`<button class="chip" type="button" data-f="${field}" data-v="${v}" aria-pressed="${String(on)}"${dis}>${extra}${label} <span class="n">${n}</span></button>`;
-    return off ? html`${chipEl}<span class="offwhy" id="${id}">${off}</span>` : chipEl;
-  };
-  // sd:6701: Open | Hidden, the shell's one set-aside group, in the Show facet beside Pinned only.
-  const hid = DOCS.filter(d => d.hidden).length;
-  put(facets, html`
-    <div class="facet">${window.shell.list.pick('repo', 'Repo', shownRoots().map(r => [r.key, LABEL[r.key] || r.key, facetCount('repo', r.key), r.n === 0 ? `Nothing generated yet in ${r.path}` : '']), F.repo, { multi: true, help: hiddenRoots() })}</div>
-    <div class="facet"><span class="label">Kind <button class="help" type="button" aria-label="Help: Kind" data-help="<b>Research</b>: a document from a research project (a repo with research.conf.py). <b>Report</b>: every other document. Design and dashboard need a per-file record that is not built yet.">${I('circle-help')}</button></span><div class="chips">${KINDS.map(k => chip('kind', k, k))}</div></div>
-    <div class="facet"><span class="label">Freshness</span><div class="chips">${Object.entries(FRESH).map(([k, l]) => chip('fresh', k, l, k === 'stale' ? html`<span class="g-caution" aria-hidden="true">▲</span>` : ''))}</div></div>
-    <div class="facet"><span class="label">Destination</span><div class="chips">${Object.entries(DEST).map(([k, [l, i]]) => chip('dest', k, l, i ? I(i) : ''))}</div></div>
-    <div class="facet"><span class="label">Show</span><div class="chips">${window.shell.aside.seg('hidden', 'Hidden', F.hidden, { open: DOCS.length - hid, aside: hid })}
-      <button class="chip" type="button" id="f-pinned" aria-pressed="${String(F.pinned)}">${I('pin')}Pinned only <span class="n">${DOCS.filter(d => d.pinned && !d.hidden).length}</span></button></div></div>`);
+  // sd:6701: Open | Pinned | Hidden, the shell's one set-aside group. sd:15772: Kind, Freshness and Destination are
+  // picks as Repo is, so the bar is one row of the shell's filter controls, not a panel of four.
+  const hid = DOCS.filter(d => d.hidden).length, P = window.shell.list.pick;
+  // Operator 2026-12-24: Pinned is the middle choice of the set-aside group, the open rows that are pinned, not a chip beside it.
+  const now = F.hidden === 'aside' ? 'aside' : F.pinned ? 'pinned' : 'open';
+  const seg = html`<div class="vseg" role="group" aria-label="Open, pinned or hidden rows">${[['open', 'Open', DOCS.length - hid], ['pinned', 'Pinned', DOCS.filter(d => d.pinned && !d.hidden).length], ['aside', 'Hidden', hid]].map(([v, label, n]) =>
+    html`<button type="button" data-aside="hidden" data-v="${v}" aria-pressed="${String(v === now)}">${v === 'pinned' ? I('pin') : ''}${label} <span class="n">${String(n)}</span></button>`)}</div>`;
+  const kindHelp = html`<button class="help" type="button" aria-label="Help: Kind" data-help="<b>Research</b>: a document from a research project (a repo with research.conf.py). <b>Report</b>: every other document. Design and dashboard need a per-file record that is not built yet.">${I('circle-help')}</button>`;
+  put(facets, html`${P('repo', 'Repo', shownRoots().map(r => [r.key, LABEL[r.key] || r.key, facetCount('repo', r.key), r.n === 0 ? `Nothing generated yet in ${r.path}` : '']), F.repo, { multi: true, help: hiddenRoots() })}${
+    P('kind', 'Kind', KINDS.map(k => [k, k, facetCount('kind', k), KIND_OFF(k)]), F.kind, { multi: true, help: kindHelp })}${
+    P('fresh', 'Freshness', Object.entries(FRESH).map(([k, l]) => [k, l, facetCount('fresh', k)]), F.fresh, { multi: true })}${
+    P('dest', 'Destination', Object.entries(DEST).map(([k, [l]]) => [k, l, facetCount('dest', k)]), F.dest, { multi: true })}${
+    seg}`);
 }
 // The fold of hidden roots, each with Unhide root; it stays open across a reread while the operator has it open.
 function hiddenRoots() {
@@ -107,12 +116,10 @@ function hiddenRoots() {
 facets.addEventListener('change', e => window.shell.list.pickChange(e, F, () => { L.page = 1; render(); }));
 facets.addEventListener('click', e => {
   const b = e.target.closest('button[data-aside="hidden"]');
-  if (b) { F.hidden = b.dataset.v; L.page = 1; render(); return; }
+  if (b) { F.pinned = b.dataset.v === 'pinned'; F.hidden = b.dataset.v === 'aside' ? 'aside' : 'open'; L.page = 1; render(); return; }
   const c = e.target.closest('.chip');
   if (!c && e.target.closest('.rootfold summary')) { FOLD = !FOLD; return; }
   if (!c || c.getAttribute('aria-disabled') === 'true') return;
-  if (c.id === 'f-pinned') F.pinned = !F.pinned;
-  else { const s = F[c.dataset.f]; s.has(c.dataset.v) ? s.delete(c.dataset.v) : s.add(c.dataset.v); }
   L.page = 1; render();
 });
 
@@ -166,7 +173,7 @@ function render() {
   put(document.getElementById('chips'), L_.chips(activeFilters(), list.length, DOCS.filter(d => window.shell.aside.shows(F.hidden, d.hidden)).length));
   put(document.getElementById('pager'), L_.pager(list.length, L, 'documents'));
   put(document.getElementById('list-help'), L_.help('', legend()));
-  window.shell?.view.count('documents', list.length);
+  window.shell?.view.split('documents', DOCS.filter(fits).map(d => ({ area: ROOTS.find(r => r.key === d.key)?.area })));
   // A filter that hides the selected row moves the selection to the first shown row, or clears it (design.md, Page contract).
   // No selection counts too: after an empty filter clears it, the next non-empty list selects its first row again.
   if (onDocs()) shell.reconcile({ rows: tbody.querySelectorAll('tr[data-id]'), current: selected, select: id => show(id),
@@ -300,8 +307,9 @@ function registerCommands() {
   );
 }
 document.addEventListener('shell:open', e => { if (DOCS.some(d => d.id === e.detail)) select(e.detail, true); });
+document.addEventListener('shell:view', () => { L.page = 1; if (DOC) render(); });
 document.addEventListener('shell:view', e => {
-  if (e.detail.id !== 'documents' || !DOC) return;
+  if (!onDocs() || !DOC) return;
   const id = DOCS.some(d => d.id === selected) && ordered().some(d => d.id === selected) ? selected : shownPage()[0]?.id;
   if (id) show(id); else unselect();
 });
@@ -360,7 +368,7 @@ function readURL() {
   F.kind = new Set(list('kind').filter(v => KINDS.includes(v)));
   F.fresh = new Set(list('fresh').filter(v => v in FRESH));
   F.dest = new Set(list('dest').filter(v => v in DEST));
-  F.text = (q.get('q') || '').trim().toLowerCase(); F.pinned = q.get('pinned') === '1'; F.hidden = window.shell.aside.mode('hidden', q);
+  F.text = (q.get('q') || '').trim().toLowerCase(); F.hidden = window.shell.aside.mode('hidden', q); F.pinned = q.get('pinned') === '1' && F.hidden !== 'aside';
   // A page is decimal digits: ?page=1.5 sliced mid-page and pressed no pager button, and Number('0x2') is 2 (sd:2427).
   window.shell.list.listParams(q, L, { sorts: SORTS, size: LIST.size });
   const [col, dir] = (q.get('sort') || '').split('.'); if (dir && SORTS.includes(col)) { L.sort = col; L.dir = dir === 'asc' ? 1 : -1; } // an older link's ?sort=col.dir
@@ -556,5 +564,5 @@ document.addEventListener('DOMContentLoaded', () => {
     unselect,
     active: onDocs,
   });
-  load();
+  if (onDocs()) load();
 });

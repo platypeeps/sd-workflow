@@ -4,22 +4,41 @@
 // the Run sweep settings, and Dashboard (sd:5109) the dashboard lists and the adversarial review's model, from /api/settings.
 // It loads before shell.js, so it reads the shell once the page has loaded.
 window.PAGE_ATTENTION = { state: 'ok', n: 0, what: 'settings' };
+// sd:15772: one view per registered plugin, under Plugins in the rail, sorted by name (SHELL_INSTALLED). Its id carries `p-`, so
+// no prefix meets a core view's; its key is a digit, as several plugins share a first letter.
+const PLUGINS = (window.SHELL_INSTALLED || []).filter(p => /^[a-z]{2,8}$/.test(p.id)).sort((a, b) => String(a.label).localeCompare(String(b.label), undefined, { sensitivity: 'base', numeric: true }));
+// Sidebar, right after General (operator 2026-12-24): the order of each rail group's dashboards, a view of its own.
+window.PAGE_VIEWS = [{ id: 'general', label: 'General' }, { id: 'sidebar', label: 'Sidebar' }, { id: 'plugins', label: 'Plugins' },
+  ...PLUGINS.map((p, i) => ({ id: `p-${p.id}`, label: p.label, key: '123456789'[i] || '-', under: 'plugins' }))];
+{
+  const { html, put } = window.markup;
+  put(document.getElementById('plugin-views'), html`${PLUGINS.map(p => html`<div id="view-p-${p.id}" hidden>
+    <ul class="settings" id="about-${p.id}"></ul>
+    <section class="group" aria-labelledby="keys-${p.id}-h"><h2 class="label" id="keys-${p.id}-h">Settings</h2>
+      <p class="note" id="keys-${p.id}-note"></p>
+      <ul class="settings" id="plugins-${p.id}"></ul><ul class="settings" id="dashboard-${p.id}"></ul></section></div>`)}`);
+}
 document.addEventListener('DOMContentLoaded', () => {
-  const S = window.shell, set = document.getElementById('rail-width'), out = document.getElementById('rail-width-out');
-  // A preset's value is its width in px; Default's is empty (tokens.css --rail, 216 px). A dragged width checks no preset.
-  // A change autosaves and says so quietly (foundation patterns.md § Forms).
-  const show = (w, saved) => {
-    for (const r of set.querySelectorAll('input')) r.checked = r.value === (w ? String(w) : '');
-    out.textContent = (w ? `${w} px` : 'default, 216 px') + (saved ? ' · Saved' : '');
-  };
-  set.addEventListener('change', e => show(S.railWidth(e.target.value || null), true));
-  // The rail's edge and its keys set the width too; the shell says so once the width is kept.
-  document.addEventListener('shell:rail-width', e => show(e.detail, true));
+  const S = window.shell, out = document.getElementById('widths-out');
+  // Operator 2026-12-24: the widths are dragged at the panels' edges (shell.js), not picked from presets; this row shows
+  // the two kept widths and resets both. A change autosaves and says so quietly (foundation patterns.md § Forms).
+  const px = w => (w ? `${w} px` : 'default');
+  const show = saved => { out.textContent = `Sections ${px(S.railWidth())}, panel ${px(S.paneWidth())}` + (saved ? ' · Saved' : ''); };
+  document.getElementById('widths-reset').addEventListener('click', () => { S.railWidth(null); S.paneWidth(null); show(true); });
+  // The shell says so once a dragged width is kept.
+  ['shell:rail-width', 'shell:pane-width'].forEach(t => document.addEventListener(t, () => show(true)));
   // theme.js stores the choice on its own click listener; this one only says Saved.
   document.getElementById('theme').addEventListener('click', e => {
     if (e.target.closest('[data-theme-choice]')) document.getElementById('theme-saved').textContent = 'Saved';
   });
-  show(S.railWidth());
+  show();
+  const SUB = { general: 'Fleet, Sweeps and Dashboard settings serve every machine. The rest stay in this browser.',
+    plugins: 'What extends the framework: install, update and remove.' };
+  document.addEventListener('shell:view', e => {
+    const p = PLUGINS.find(x => `p-${x.id}` === e.detail.id);
+    document.querySelector('h1').textContent = p ? `${p.label} settings` : e.detail.id === 'plugins' ? 'Plugins' : e.detail.id === 'sidebar' ? 'Sidebar settings' : 'General settings';
+    document.getElementById('subhead').textContent = p ? `The ${p.id} plugin.` : SUB[e.detail.id];
+  });
   sections(S);
 });
 
@@ -29,6 +48,8 @@ document.addEventListener('DOMContentLoaded', () => {
 // either way the row says so, and the page reads the values again. A row post names the row value shown; an empty value
 // unsets. A list (lines) saves on its Save button through /api/settings/list with the digest of what the page showed; a
 // text its grammar refuses keeps what was typed and names each problem.
+// FIRST is the page's first read of /api/settings: the Sidebar view saves against the row it held (sd:15865).
+let FIRST;
 function sections(S) {
   const { html, put } = window.markup;
   const SECTIONS = {
@@ -80,14 +101,21 @@ function sections(S) {
   // saved in another section stays as typed (review of build/sd-4700). A section drawn keeps its unsaved fields.
   async function read(said = {}, only = Object.keys(SECTIONS)) {
     let doc;
-    try { doc = await S.getJSON('/api/settings'); } catch (err) { doc = { reason: `the page did not read it: ${err.message}` }; }
+    const asked = S.getJSON('/api/settings');
+    if (FIRST === undefined) FIRST = asked;
+    try { doc = await asked; } catch (err) { doc = { reason: `the page did not read it: ${err.message}` }; }
     for (const [id, section] of Object.entries(SECTIONS).filter(([id]) => only.includes(id))) {
       // An unsaved row stays as it was drawn, with its value and digest, so its save still finds a change made elsewhere.
       // A key the read skipped keeps such a row; a key a whole read leaves out is gone, with its plugin or its manifest.
       const now = doc[id] || [], part = !doc[id] || doc[`${id}_reason`];
       const held = edits(id, said).filter(h => part || now.some(k => k.key === h.k.key)), keys = held.map(h => h.k);
       KEYS[id] = [...now.map(k => keys.find(o => o.key === k.key) || k), ...keys.filter(o => !now.some(k => k.key === o.key))];
-      put(document.getElementById(id), html`${KEYS[id].map(k => row(k, section.name(k)))}`);
+      // A plugin's row is on its own view; one with no view yet (installed since the start) stays in the section's list.
+      const home = k => document.getElementById(`${id}-${k.plugin || k.prefix}`) || document.getElementById(id) || document.getElementById('plugin-list');
+      const lists = [document.getElementById(id), ...PLUGINS.map(p => document.getElementById(`${id}-${p.id}`))].filter(Boolean);
+      const shownKeys = KEYS[id].filter(k => lists.includes(home(k)));
+      for (const ul of lists) put(ul, html`${shownKeys.filter(k => home(k) === ul).map(k => row(k, section.name(k)))}`);
+      KEYS[id] = shownKeys;
       for (const k of KEYS[id]) k.drawn = document.getElementById(`f-${k.key}`).value;
       held.forEach(putBack);
       // A read section can still name a part it skipped (one plugin's keys): the note says both.
@@ -104,35 +132,94 @@ function sections(S) {
   const served = p => p.skipped ? `Not served: ${p.skipped}` : !p.loaded ? 'Not loaded yet'
     : p.loaded_head ? `Loaded at ${p.loaded_head.slice(0, 12)}` : 'Loaded, from a folder outside git';
   function drawPlugins(doc) {
-    put(document.getElementById('plugin-list'), html`${(doc.installed || []).map(p => html`<li>
-      <div class="what"><h3>${p.prefix || p.root}</h3><p>${p.description || 'No description'}</p>
-      <p class="src">${p.root}</p><p class="src">${served(p)}</p>${p.problem ? html`<p class="src">${p.problem}</p>` : ''}</div>
+    const named = p => PLUGINS.find(x => x.id === p.prefix)?.label || p.prefix || p.root;
+    const about = (p, own) => html`<li>
+      <div class="what">${own ? '' : html`<h3>${PLUGINS.some(x => x.id === p.prefix) ? html`<a href="#view=p-${p.prefix}">${named(p)}</a>` : named(p)}</h3>`}<p>${p.description || 'No description'}</p>
+      ${own ? html`<p class="src">${p.root}</p>` : ''}<p class="src">${served(p)}</p>${p.problem ? html`<p class="src">${p.problem}</p>` : ''}</div>
       <div class="control act"><button class="btn quiet" type="button" data-update="${p.root}" data-label="${p.prefix || p.root}">Update</button>
-      <button class="btn quiet" type="button" data-remove="${p.root}" data-label="${p.prefix || p.root}">Remove</button></div></li>`)}`);
-    put(document.getElementById('plugin-install'), html`${(doc.available || []).map(a => html`<li>
+      <button class="btn quiet" type="button" data-remove="${p.root}" data-label="${p.prefix || p.root}">Remove</button></div></li>`;
+    const all = [...doc.installed || []].sort((a, b) => named(a).localeCompare(named(b)));
+    put(document.getElementById('plugin-list'), html`${all.map(p => about(p, false))}`);
+    for (const p of PLUGINS) {
+      const mine = all.filter(x => x.prefix === p.id), none = !document.querySelector(`#plugins-${p.id} li, #dashboard-${p.id} li`);
+      put(document.getElementById(`about-${p.id}`), mine.length ? html`${mine.map(x => about(x, true))}` : html`<li><p>Removed. It leaves the sidebar at the next restart.</p></li>`);
+      document.getElementById(`keys-${p.id}-note`).textContent = none ? 'This plugin declares no settings.' : 'A field saves at once; a list saves on Save.';
+    }
+    put(document.getElementById('plugin-repos'), html`${(doc.repos || []).map(r => html`<li>
+      <div class="what"><h3>${r.name}</h3><p class="src">${r.url}</p></div>
+      <div class="control act"><button class="btn quiet" type="button" data-forget="${r.root}" data-label="${r.name}">Remove</button></div></li>`)}`);
+    const offers = doc.available || [], groups = [...new Set(offers.map(a => a.repo || a.root))].sort((a, b) => a.localeCompare(b));
+    const tail = path => path.split('/').filter(Boolean).pop();
+    put(document.getElementById('plugin-install'), html`${groups.map(g => html`<h3 class="repo">${tail(g)}</h3><ul class="settings">${offers.filter(a => (a.repo || a.root) === g).sort((a, b) => (a.prefix || a.root).localeCompare(b.prefix || b.root)).map(a => html`<li>
       <div class="what"><h3>${a.prefix || a.root}</h3><p>${a.description || 'No description'}</p>
       <p class="src">${a.root}</p><p class="src">Declares ${declares(a)}</p></div>
       <div class="control">${a.why ? html`<span class="src">${a.why}</span>`
-        : html`<button class="btn" type="button" data-install="${a.root}">Install</button>`}</div></li>`)}`);
+        : html`<button class="btn" type="button" data-install="${a.root}">Install</button>`}</div></li>`)}</ul>`)}`);
     const changes = doc.restart || [];
     put(document.getElementById('plugin-restart'), changes.length ? html`<p class="note">Restart pending: ${changes.map(c => `${c.name} ${c.change}`).join(', ')}.
       The dashboard reads its plugins when it starts.</p><button class="btn" type="button" data-restart>Restart dashboard</button>` : html``);
   }
   // As in save: only a 4xx says nothing changed; no answer or a 5xx leaves the outcome unknown.
   const failed = (done, err) => err.status && err.status < 500 ? `Not ${done}: ${err.message}` : `Outcome unknown: ${err.message}`;
-  const DONE = { add: 'Installed', update: 'Updated', remove: 'Removed' };
+  const DONE = { add: 'Installed', update: 'Updated', remove: 'Removed', clone: 'Added', forget: 'Removed' };
   // A row names its plugin by folder: two folders can hold one prefix (sd:2540), and sd takes a prefix as the earlier.
+  // What the gate's dialog says, as plain lines: the commit, what changes, which files run here, and the manifest's commands.
+  const few = (list, n, more = 0) => [...list.slice(0, n).map(x => `  ${x}`), ...(list.length > n || more ? [`  … ${list.length - n + more} more`] : [])];
+  function gate(p, follow) {
+    const d = p.declares || {}, runs = (p.files || []).filter(f => f.runs), moved = p.from && p.to !== p.from, n = (p.commits || []).length + (p.more || 0);
+    return ['A plugin\'s code runs inside the dashboard, with your rights. Read what comes in.', '',
+      moved ? `Commit ${p.from.slice(0, 12)} to ${p.to.slice(0, 12)}: ${n} ${n === 1 ? 'commit' : 'commits'}${p.back ? `, and ${p.back} taken back` : ''}, ${p.files_total} ${p.files_total === 1 ? 'file' : 'files'}, ${p.runs} of them ${p.runs === 1 ? 'runs' : 'run'}.`
+        : `Commit ${p.to ? p.to.slice(0, 12) : 'none'}${p.dirty ? ', with changes not committed' : ''}.`,
+      ...few(p.commits || [], 8, p.more), ...(runs.length ? ['Files that run:', ...few(runs.map(f => `${f.change} ${f.path}`), 12)] : []),
+      ...(p.verb === 'add' ? (d.code?.length ? [`Code the dashboard runs (${d.code_total} files):`, ...few(d.code, 8, d.code_total - d.code.length)] : ['It adds no dashboard code.']) : []),
+      ...(d.commands?.length ? ['Commands it may run:', ...few(d.commands, 8)] : []),
+      // sd:15862: what the next sd_install.py --user copies for the agents, or links beside the sd commands.
+      ...[['skills', 'Skills it installs for your agents:'], ['agents', 'Agents it installs:'], ['bin', 'Commands it puts on your PATH:']]
+        .flatMap(([k, says]) => d[k]?.length ? [says, ...few(d[k], 8)] : []),
+      ...(p.moves?.length ? [`Also moves ${p.moves.join(', ')}: they share this checkout.`] : []), ...(p.note ? [p.note] : []),
+      follow ? 'It then follows Latest: the hub\'s refresh job moves it to each new commit without asking. Pick a version to pin it.'
+        : moved || p.verb === 'update' ? 'Its checkout is then pinned at this commit until you update it here.' : 'The dashboard loads it at the next restart, as the folder stands.'].join('\n');
+  }
+  const previewOf = (v, name, commit) => S.getJSON(`/api/settings/plugins/preview?verb=${v}&name=${encodeURIComponent(name)}${commit ? `&commit=${commit}` : ''}`);
   async function verb(v, name, label = name) {
     const out = document.getElementById('plugins-out');
     if (v === 'remove' && !await S.confirm({ title: `Remove ${label}?`, ok: 'Remove',
       body: 'Its checkout and its settings stay. The dashboard drops its pages at the next restart.' })) return;
-    out.textContent = `${{ add: 'Installing', update: 'Updating', remove: 'Removing' }[v]} ${label}…`;
+    if (v === 'forget' && !await S.confirm({ title: `Remove the repository ${label}?`, ok: 'Remove', body: 'Moves the clone into .removed beside the added repositories on this machine: nothing is deleted. A repository with an installed plugin, a changed or ignored file, an unpushed commit, an annotated tag its remote does not hold or a stash stays.' })) return;
+    // sd:15772, the install gate: Install and Update first show what comes in, and run at that commit only. Version picks
+    // what comes in: Latest, the default, or one of the newest tags; each version's preview is read before the dialog opens.
+    let commit, follow = false;
+    if (v === 'add' || v === 'update') {
+      out.textContent = `Reading what ${v === 'add' ? 'installing' : 'updating'} ${label} brings in…`;
+      let p;
+      try { p = await previewOf(v, name); }
+      catch (err) { out.textContent = failed(DONE[v].toLowerCase(), err); return; }
+      if (p.why) { out.textContent = `Not ${DONE[v].toLowerCase()}: ${p.why}`; return; }
+      // Each version is one choice: Latest follows new commits, a tag pins. Two of them may name one commit.
+      const all = { [p.to]: p }, versions = p.versions || [];
+      await Promise.all([...new Set(versions.map(x => x.commit))].filter(c => !all[c]).map(c => previewOf(v, name, c).then(q => { if (!q.why) all[c] = q; }, () => {})));
+      const key = x => `${x.follow ? 'follow' : 'pin'}:${x.commit}`, offered = versions.filter(x => all[x.commit]);
+      const now = offered.find(x => x.commit === p.from && x.follow === p.following);
+      const options = offered.map(x => ({ value: key(x), label: `${x.label} · ${x.commit.slice(0, 12)} · ${x.follow ? 'follows new commits' : 'pinned'}${x === now ? ' · as now' : ''}` }));
+      const pick = vals => offered.find(x => key(x) === vals?.version) || offered[0] || { commit: p.to, follow: p.verb === 'add' && p.following };
+      const said = await S.ask({ title: `${v === 'add' ? 'Install' : 'Update'} ${label}?`, ok: v === 'add' ? 'Install' : 'Update', danger: false,
+        fields: options.length > 1 ? [{ name: 'version', label: 'Version', options, value: options[0].value }] : [],
+        body: vals => gate(all[pick(vals).commit] || p, pick(vals).follow) });
+      if (!said.yes) { out.textContent = ''; return; }
+      const chosen = pick(said.values);
+      if (v === 'update' && chosen === now) { out.textContent = `${label} is at ${chosen.commit.slice(0, 12)} already${chosen.follow ? ', and follows Latest' : ', pinned'}.`; return; }
+      commit = chosen.commit; follow = chosen.follow;
+    }
+    out.textContent = `${{ add: 'Installing', update: 'Updating', remove: 'Removing', clone: 'Adding', forget: 'Removing' }[v]} ${label}…`;
     try {
-      await S.post('/api/settings/plugins', { verb: v, name });
-      out.textContent = `${DONE[v]} ${label}.`;
+      const done = await S.post('/api/settings/plugins', commit === undefined ? { verb: v, name } : { verb: v, name, commit, ...(follow ? { follow: true } : {}) });
+      // A removed repository is moved aside, never deleted (sd:15862): the answer says where its clone is.
+      out.textContent = v === 'forget' && done?.said?.length ? `${DONE[v]} ${label}: ${done.said.join(' ')}` : `${DONE[v]} ${label}.`;
+      if (v === 'clone') document.getElementById('repo-url').value = '';
     } catch (err) { out.textContent = failed(DONE[v].toLowerCase(), err); }
     await read({}, ['plugins']);
   }
+  // The page outside its lists: a plugin's rows sit on its own view, so one listener serves them all.
   // The names of the fields whose text differs from what the page drew: a list not saved, or a value sd refused.
   const unsaved = () => [...document.querySelectorAll('[data-list], input[data-key]')].filter(f => f.value !== f.defaultValue)
     .map(f => document.getElementById(`${f.id}-h`).textContent).join(', ');
@@ -162,12 +249,15 @@ function sections(S) {
     out.textContent = 'The dashboard did not answer within 90 seconds. Health names its kickstart line.';
   }
   const on = (id, f) => document.getElementById(id).addEventListener('click', f);
-  on('plugin-list', e => {
+  on('main', e => {
+    const gone = e.target.closest?.('[data-forget]'); if (gone) return verb('forget', gone.dataset.forget, gone.dataset.label);
     const up = e.target.closest?.('[data-update]'), rm = e.target.closest?.('[data-remove]');
     if (up) verb('update', up.dataset.update, up.dataset.label); else if (rm) verb('remove', rm.dataset.remove, rm.dataset.label);
   });
   on('plugin-install', e => { const b = e.target.closest?.('[data-install]'); if (b) verb('add', b.dataset.install); });
   on('plugin-restart', e => { if (e.target.closest?.('[data-restart]')) restart(); });
+  on('plugin-get', () => { document.getElementById('install-h').scrollIntoView(); document.querySelector('#plugin-install button, #plugin-path')?.focus({ preventScroll: true }); });
+  on('repo-add', () => { const url = document.getElementById('repo-url').value.trim(); if (url) verb('clone', url); });
   on('plugin-path-add', () => { const path = document.getElementById('plugin-path').value.trim(); if (path) verb('add', path); });
   // One answer for every write: a 409 reads again, another refusal keeps what was typed, a failure past the bound is unknown.
   // A draw can replace the row while the write runs, so its status is found again each time.
@@ -183,16 +273,16 @@ function sections(S) {
     await read({ [key]: set.was === shown ? 'Saved' : `Saved · it held ${set.was ?? 'unset'}, not ${shown ?? 'unset'} as shown` });
   }
   for (const [id, section] of Object.entries(SECTIONS)) {
-    const list = document.getElementById(id);
+    const list = document.getElementById('main');
     list.addEventListener('change', e => {
-      const key = e.target.dataset?.key, shown = KEYS[id].find(k => k.key === key);
+      const key = e.target.dataset?.key, shown = KEYS[id]?.find(k => k.key === key);
       if (!shown || shown.lines) return;
       shown.sent = e.target.value;
       save(key, section.before ? shown.row : shown.value,
            () => S.post(section.post, section.before ? { key, value: e.target.value, before: shown.row } : { key, value: e.target.value }));
     });
     list.addEventListener('click', e => {
-      const key = e.target.closest?.('[data-save]')?.dataset.save, shown = KEYS[id].find(k => k.key === key);
+      const key = e.target.closest?.('[data-save]')?.dataset.save, shown = KEYS[id]?.find(k => k.key === key);
       if (!shown) return;
       const text = document.getElementById(`f-${key}`).value;
       // The list's `was` is its row; an unset list had none, so Saved compares with the row shown.
@@ -202,5 +292,108 @@ function sections(S) {
   }
   // A link to one row, as Health's and Today's to the status services and usage providers lists (pack sd:9260),
   // names its field: the rows draw after the read, so the browser's own jump to the anchor finds nothing.
-  read().then(() => location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)))?.focus());
+  read().then(() => {
+    const at = location.hash ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null, view = at?.closest('[id^="view-"]');
+    if (view && at !== view) S.view.show(view.id.slice(5));
+    at?.focus();
+  });
 }
+
+// Sidebar order (sd:15772), the Sidebar view: each rail group's dashboards with Up and Down. A move shows in the rail at once and saves the
+// moved list's line to dashboard.rail_order through /api/settings/list, as the Dashboard list's Save does, with the digest of
+// the row this page read. An entry the row does not name follows the named ones, so a new plugin's dashboard still shows. An entry
+// with two or more sub-entries (the pages under it) lists them indented under its own row, and a plugin dashboard with two
+// or more views lists those the same way; both are saved as one line under the entry's name. The group with no name (Settings, Help) is not moved here.
+document.addEventListener('DOMContentLoaded', () => {
+  const { html, put } = window.markup, S = window.shell, KEY = 'dashboard.rail_order';
+  const box = document.getElementById('order'), out = document.getElementById('order-out');
+  const groups = () => [...document.querySelectorAll('#sections > div')].filter(d => d.querySelector(':scope > .label'))
+    .map(d => ({ name: d.querySelector(':scope > .label').textContent, list: d.querySelector(':scope > ul') }));
+  const nameOf = li => li.querySelector(':scope > a[data-section]')?.dataset.section;
+  const names = g => [...g.list.children].map(nameOf).filter(Boolean);
+  // An entry's sub-entry lists: the pages under it, its leading ones first; the shown page's own views are not among them.
+  const pagesOf = li => [...li.querySelectorAll(':scope > ul.subnav')].filter(u => / pages$/.test(u.getAttribute('aria-label') || ''));
+  const subs = li => pagesOf(li).flatMap(u => [...u.children].filter(nameOf));
+  const parents = () => groups().flatMap(g => [...g.list.children]).filter(li => nameOf(li) && subs(li).length > 1);
+  // A plugin dashboard's own views (SHELL_PLUGINS `views`), in the operator's order then as declared: listed under its row
+  // when it has two or more. `sub` is 1 for a sub-entry, 'view' for a view; a view's row sits one step deeper than its page's.
+  const ORDER = window.SHELL_ORDER || {}, VIEWS = {}, BY_NAME = {};
+  for (const p of window.SHELL_PLUGINS || []) if ((p.views || []).length > 1) {
+    const mine = Array.isArray(ORDER[p.label]) ? ORDER[p.label] : [], at = n => (mine.indexOf(n) + 1) || mine.length + 1;
+    BY_NAME[p.label] = [...p.views].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }));
+    VIEWS[p.label] = [...BY_NAME[p.label]].sort((a, b) => at(a) - at(b));
+  }
+  // sd:15785: a move saves its own list's line among the lines the row holds, and no other: a line for every list pinned
+  // them all, so a view or a plugin that came later sat last. A list in its default order (no `list`) is no line. The
+  // line takes the place of the one the row had, else it comes last; every other line stays as it was read, a comment too.
+  const lineSet = (text, key, list) => {
+    const mine = l => { const f = l.split('|').map(x => x.trim()); return f[0] === 'order' && f[1] === key; };
+    const lines = text ? text.split('\n') : [], at = lines.findIndex(mine), line = list ? [`order|${key}|${list.join(', ')}`] : [];
+    return (at < 0 ? [...lines, ...line] : [...lines.slice(0, at), ...line, ...lines.slice(at + 1).filter(l => !mine(l))]).join('\n');
+  };
+  const row = (group, sub, deep) => ([n, up, down]) => html`<li${sub ? html` class="${deep ? 'sub deep' : 'sub'}"` : ''}>
+      <div class="what"><h3>${n}</h3></div>
+      <div class="control act"><button class="btn quiet" type="button" data-move="up" data-group="${group}" data-name="${n}"${sub ? html` data-sub="${sub}"` : ''} aria-label="Move ${n} up"${up ? '' : html` disabled`}>Up</button>
+      <button class="btn quiet" type="button" data-move="down" data-group="${group}" data-name="${n}"${sub ? html` data-sub="${sub}"` : ''} aria-label="Move ${n} down"${down ? '' : html` disabled`}>Down</button></div></li>`;
+  const edges = list => list.map((n, i) => [n, i > 0, i < list.length - 1]);
+  function draw() {
+    const views = (n, deep) => edges(VIEWS[n] || []).map(row(n, 'view', deep));
+    const under = li => subs(li).length > 1 ? pagesOf(li).flatMap(u => edges([...u.children].map(nameOf).filter(Boolean))).map(e => html`${row(nameOf(li), 1)(e)}${views(e[0], true)}`) : [];
+    put(box, html`${groups().map(g => html`<h3 class="repo">${g.name}</h3><ul class="settings">${
+      edges(names(g)).map(e => html`${row(g.name)(e)}${views(e[0])}${under([...g.list.children].find(li => nameOf(li) === e[0]))}`)}</ul>`)}`);
+  }
+  // sd:15865: the row as this page read it, then as each save here left it: its text and that text's digest. A move changes
+  // its own line in that text and sends that digest, so a save made elsewhere since is refused and never written over; a
+  // fresh digest read for each save let a move erase the other lists' lines. The page's first read of the settings holds
+  // the row; when it did not, the row is read at the first move.
+  let held = null;
+  const rowIn = doc => (doc?.dashboard || []).find(k => k.key === KEY);
+  async function readRow() {
+    const first = FIRST; FIRST = null;
+    const found = rowIn(await Promise.resolve(first).catch(() => null)) || rowIn(await S.getJSON('/api/settings'));
+    if (!found) throw new Error('the order setting was not read');
+    return { text: found.value || '', digest: found.digest };
+  }
+  // One save at a time, so a fast second move sends the digest the first one answered. A refusal for a change made
+  // elsewhere (409) says so and reloads, as a list's Save reads again; any other failure says so and changes nothing else.
+  let queue = Promise.resolve();
+  function store(edit) {
+    out.textContent = 'Saving…';
+    queue = queue.then(async () => {
+      held = held || await readRow();
+      // The row here changes only once the save answered: a save that failed left its unsaved text for the next move.
+      const text = edit(held.text), set = await S.post('/api/settings/list', { key: KEY, text, before: held.digest });
+      held = set.digest ? { text, digest: set.digest } : null;
+    }).then(() => { out.textContent = 'Saved'; return true; }, err => {
+      out.textContent = `Not saved: ${err.message}`;
+      if (err.status === 409) location.reload();
+      return false;
+    });
+    return queue;
+  }
+  box.addEventListener('click', e => {
+    const b = e.target.closest('button[data-move]'); if (!b) return;
+    const g = groups().find(x => x.name === b.dataset.group);
+    if (b.dataset.sub === 'view') {
+      const list = VIEWS[b.dataset.group] || [], i = list.indexOf(b.dataset.name), j = i + (b.dataset.move === 'up' ? -1 : 1);
+      if (i < 0 || j < 0 || j >= list.length) return;
+      [list[i], list[j]] = [list[j], list[i]];
+    } else {
+      const li = b.dataset.sub ? subs(parents().find(x => nameOf(x) === b.dataset.group) || document.createElement('li')).find(x => nameOf(x) === b.dataset.name)
+        : g && [...g.list.children].find(x => nameOf(x) === b.dataset.name);
+      if (!li) return;
+      if (b.dataset.move === 'up') li.previousElementSibling?.before(li); else li.nextElementSibling?.after(li);
+    }
+    draw();
+    const again = [...box.querySelectorAll('button[data-move]')].filter(x => x.dataset.group === b.dataset.group && x.dataset.name === b.dataset.name && x.dataset.sub === b.dataset.sub);
+    (again.find(x => x.dataset.move === b.dataset.move && !x.disabled) || again.find(x => !x.disabled))?.focus();
+    // The moved list's line. An entry's holds its sub-entries, then its views: each list reads its own names from the line.
+    // The default order is the shell's for a group (railDefault), and by name for sub-entries and for views.
+    const key = b.dataset.group, own = b.dataset.sub ? subs(parents().find(x => nameOf(x) === key) || document.createElement('li')).map(nameOf) : [];
+    const list = b.dataset.sub ? [...own, ...(VIEWS[key] || [])] : names(g);
+    const usual = b.dataset.sub ? [...[...own].sort((x, y) => x.localeCompare(y)), ...(BY_NAME[key] || [])] : (S.railDefault || {})[key] || [];
+    store(text => lineSet(text, key, list.join('\n') === usual.join('\n') ? null : list));
+  });
+  document.getElementById('order-reset').addEventListener('click', () => store(() => '').then(ok => { if (ok) location.reload(); }));
+  draw();
+});

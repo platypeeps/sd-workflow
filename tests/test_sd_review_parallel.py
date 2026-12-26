@@ -612,6 +612,24 @@ class OneReaderCrashesAtRuntime(ParallelFixture):
         import sd_ship_history  # noqa: PLC0415 - the lane's own reading of a whole pass
         self.assertTrue(sd_ship_history.completed_depth(result))
 
+    @staticmethod
+    def completed_line(result: dict[str, Any]) -> str:
+        stream = io.StringIO()
+        sd_review.render(result, stream)
+        return next(line.strip() for line in stream.getvalue().splitlines() if "completed  " in line)
+
+    def test_the_report_keeps_the_depth_the_policy_asked(self) -> None:
+        """sd:15852: `requested_reviews` falls to the readers that answered (sd:12530), so a deep change one reader
+        read looked like a standard one. `asked_reviews` keeps the asked depth, and the text output names it."""
+        short = self.run_with(CLEAN)
+        self.assertEqual((short.get("asked_reviews"), short["requested_reviews"]), (2, 1))
+        self.assertEqual(self.completed_line(short), "completed   1/1 reviews of 2 asked (codex)")
+
+    def test_a_whole_review_names_no_asked_depth_in_its_text(self) -> None:
+        whole = self.review(self.prepare(), FakeRunner())
+        self.assertEqual((whole.get("asked_reviews"), whole["requested_reviews"]), (2, 2))
+        self.assertEqual(self.completed_line(whole), "completed   2/2 reviews (codex, second)")
+
 
 class AParallelReportIsVerified(ParallelFixture):
     """sd:12757 (third sd:12530 advisory): the report a parallel pass writes, with a blocker two readers

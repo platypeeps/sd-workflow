@@ -14,6 +14,7 @@ take the real split names, which is the only way into the split path.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import pathlib
@@ -117,6 +118,20 @@ from tests.test_sd_ship import Plain
 
 def load_tests(loader, standard_tests, pattern):
     return loader.loadTestsFromTestCase(Plain)
+"""
+
+# A shard that takes two seconds and leaves when it began and ended, to count how many ran at once.
+SLOW_SHARD = """import os
+import pathlib
+import time
+import unittest
+
+
+class Slow(unittest.TestCase):
+    def test_slow(self):
+        began = time.time()
+        time.sleep(2)
+        pathlib.Path(os.environ["FIXTURE_MARKS"], __name__).write_text(f"{began} {time.time()}")
 """
 
 # Prints the `git` a shard finds first on PATH, through any link (sd:3179).
@@ -251,11 +266,74 @@ class SplitModuleFixtures(unittest.TestCase):
             with self.subTest(value=value, environment=environment):
                 environment = dict(environment)
                 result = self.run_harness(workers=environment.pop("TEST_WORKERS", None),
-                                          environment={"XDG_CONFIG_HOME": str(self.root / "config"), **environment})
+                                          environment={"XDG_CONFIG_HOME": str(self.root / "config"),
+                                                       "SD_GATE_SLOTS_DIR": str(self.root / "slots"), **environment})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"test runner: workers={workers} ", result.stdout)
                 if value in ("0", "many"):
                     self.assertIn("sd.gate_workers", result.stderr)
+
+    def test_a_lone_gate_takes_the_free_slots_share_and_no_more_than_five_eighths(self) -> None:
+        """pack sd:15860: one gate ran 5 shards at once on 16 CPUs whether or not another gate ran. The choice,
+        as the two pure functions that make it."""
+        harness = runpy.run_path(str(HARNESS))
+        lone, limit = harness["lone_workers"], harness["shard_limit"]
+        for share, pool, cores, expected in ((5, 3, 16, 10),   # this machine: sd.gate_workers 5, three slots
+                                             (4, 3, 16, 10),   # the slot rule's share of three slots
+                                             (3, 4, 16, 10), (5, 2, 16, 10),
+                                             (10, 1, 16, 10),  # one slot: its share is the whole already
+                                             (2, 2, 16, 4),    # a share set low by hand: the slots' sum, no more
+                                             (12, 3, 16, 12),  # a share set past five eighths is kept
+                                             (1, 64, 16, 10), (2, 3, 4, 3), (1, 2, 1, 1)):
+            with self.subTest(share=share, pool=pool, cores=cores):
+                self.assertEqual(lone(share, pool, cores), expected)
+        for gates, expected in ((0, 10), (1, 10),  # no gate, or this run's own
+                                (2, 5), (3, 5),    # another gate holds a slot or waits for one
+                                (None, 5)):        # the helper gave no count
+            with self.subTest(gates=gates):
+                self.assertEqual(limit(5, 10, gates), expected)
+
+    def peak(self, where: pathlib.Path, pool: str = "3", share: int = 4) -> tuple[int, str]:
+        """The most shards a fixture run of six slow modules ran at once on 16 CPUs, and its stderr: under a
+        holder's cap of `pool` slots, or under no gate's slot where `pool` is empty."""
+        (self.root / "lib/sd_pack").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / "lib/sd_pack/sd_gate_slots.py", self.root / "lib/sd_pack/sd_gate_slots.py")
+        marks = self.root / "marks"
+        shutil.rmtree(marks, ignore_errors=True)
+        marks.mkdir()
+        for number in range(6):
+            (self.root / "tests" / f"test_slow_{number}.py").write_text(SLOW_SHARD)
+        result = self.run_harness(workers=None, environment={
+            "FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": pool, "SD_GATE_SLOTS": "0", "FIXTURE_MARKS": str(marks),
+            "SD_GATE_SLOTS_DIR": str(where), "XDG_CONFIG_HOME": str(self.root / "config")})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"test runner: workers={share} ", result.stdout, "the share, which the plan splits by")
+        spans = sorted(tuple(map(float, mark.read_text().split())) for mark in marks.iterdir())
+        self.assertEqual(len(spans), 6, result.stdout + result.stderr)
+        return max(sum(1 for start, end in spans if start <= moment < end) for moment, _ in spans), result.stderr
+
+    def test_a_gate_alone_runs_more_shards_at_once_and_a_second_gate_keeps_it_at_its_share(self) -> None:
+        """pack sd:15860: with three slots on 16 CPUs a gate's share is 4 shards. While it holds the only
+        taken slot it runs up to 10; while another gate holds one too, 4 as before."""
+        where = self.root / "slots"
+        where.mkdir()
+        handles = [open(where / f"slot.{number}.lock", "a") for number in (1, 2, 3)]
+        self.addCleanup(lambda: [handle.close() for handle in handles])
+        fcntl.flock(handles[0], fcntl.LOCK_EX | fcntl.LOCK_NB)  # the holder this run is under
+        alone, said = self.peak(where)
+        self.assertGreater(alone, 4, said)
+        self.assertIn("no other gate holds a slot: up to 10 shards at once", said)
+        fcntl.flock(handles[1], fcntl.LOCK_EX | fcntl.LOCK_NB)  # a second gate
+        beside, said = self.peak(where)
+        self.assertLessEqual(beside, 4, said)
+        self.assertNotIn("no other gate", said)
+        # Under no gate's slot, as with the cap lifted by hand, nothing says who else runs: the share of a
+        # cap of two, as before, though no slot is held here at all.
+        for handle in handles:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        unheld, said = self.peak(where, pool="", share=5)
+        self.assertLessEqual(unheld, 5, said)
+        self.assertNotIn("no other gate", said)
 
     def test_a_failing_worker_helper_keeps_the_slot_rule(self) -> None:
         """Build review round 7: the helper failing reads the slot rule, not a fixed count."""

@@ -528,7 +528,9 @@ class TodayDraws(ScreenCase):
             " ? { dataset: { v } } : null } });\n"
             "const repos = () => [...ELS.queue.html.matchAll(/<tr class=\"repo\" data-repo=\"([^\"]*)\"[\\s\\S]*?class=\"pick\""
             " data-open=\"[^\"]*\">([^<]*)</g)].map(m => m[1] && m[2]);\n")
-    AFTER = "\nANSWER = p => p === '/api/now' ? [200, DOC0] : [404, { error: 'not served here' }];\n"
+    #: sd:15772: the Queue hides its table while Flow or Stages shows, so the rows' body answers its table, as the page's does.
+    TABLE = "\ndocument.getElementById('queue').closest = sel => sel === 'table' ? document.getElementById('queue-table') : null;\n"
+    AFTER = "\nANSWER = p => p === '/api/now' ? [200, DOC0] : [404, { error: 'not served here' }];\n" + TABLE
 
     def draw(self, body, search="?show="):
         # pack sd:7314: Suggested is on with no `show` key; these draws start from every filter off, as `?show=` keeps it.
@@ -576,7 +578,7 @@ class TodayDraws(ScreenCase):
                             " ELS['queue-filters'].listeners.click[0]({ target: { closest: s => s === 'button[data-pickup]'"
                             " ? { dataset: { pickup: 'on' }, disabled: false } : null } }); await flush(); await flush();"
                             " R.said = ELS['queue-said'].textContent;",
-                            search="?show=", after="")
+                            search="?show=", after=self.TABLE)
         self.assertRegex(out["R"]["line"], r'^<button [^>]*data-pickup="on" aria-pressed="false" title="Auto-pickup is off\.')
         self.assertTrue(out["R"]["line"].endswith(">Auto-pickup: off</button>"))
         self.assertNotIn("until", out["R"]["line"], "On has no end")
@@ -591,7 +593,7 @@ class TodayDraws(ScreenCase):
                   "pickup": {"on": False, "value": None, "error": "the <setting> row does not read"}}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                   f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
-        out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after="")
+        out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after=self.TABLE)
         self.assertEqual(out["R"]["line"], '<button class="btn quiet sm" type="button" title="Auto-pickup not read: '
                                            'the &lt;setting&gt; row does not read" disabled>Auto-pickup ?</button>')
 
@@ -610,7 +612,7 @@ class TodayDraws(ScreenCase):
                             " ELS.queue.listeners.click[0]({ target: { closest: s => s === 'button[data-pause]'"
                             " ? { dataset: { pause: 'resume', repoPath: '/repos/alpha' }, disabled: false } : null } });"
                             " await flush(); await flush(); R.said = ELS['queue-said'].textContent;",
-                            search="?show=", after="")
+                            search="?show=", after=self.TABLE)
         def act(repo):
             return out["R"]["rows"].split(f'<tr class="repo" data-repo="{repo}"')[1].split('<td class="act">')[1]
         alpha, beta = act("/repos/alpha").split("</td>")[0], act("/repos/beta").split("</td>")[0]
@@ -635,7 +637,7 @@ class TodayDraws(ScreenCase):
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                   f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
         out = self.run_page(answer + self.SHOW + "R.repos = repos(); R.rows = ELS.queue.html;",
-                            search="?show=", after="")
+                            search="?show=", after=self.TABLE)
         self.assertEqual(sorted(out["R"]["repos"]), sorted(["beta", "alpha", "gamma", "delta", ""]))
         for repo in ("/repos/gamma", "/repos/delta"):
             act = out["R"]["rows"].split(f'<tr class="repo" data-repo="{repo}"')[1].split('<td class="act">')[1]
@@ -649,7 +651,7 @@ class TodayDraws(ScreenCase):
                   "pickup": {"on": True, "value": "on", "error": ""}}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                   f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
-        out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after="")
+        out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after=self.TABLE)
         self.assertIn('title="Auto-pickup is on:', out["R"]["line"])
         self.assertIn('data-pickup="off" aria-pressed="true"', out["R"]["line"])
         self.assertIn(">Auto-pickup: on</button>", out["R"]["line"])
@@ -666,7 +668,7 @@ class TodayDraws(ScreenCase):
             builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
             answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                       f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
-            out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after="")
+            out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after=self.TABLE)
             with self.subTest(who=pickup["who"]):
                 self.assertIn("Auto-pickup is off. Set ", out["R"]["line"])
                 self.assertIn(wanted, out["R"]["line"])
@@ -680,7 +682,7 @@ class TodayDraws(ScreenCase):
         builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                   f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
-        out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after="")
+        out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after=self.TABLE)
         self.assertIn("Builds of gamma resumed ", out["R"]["line"])
         self.assertIn("by dashboard: &lt;i&gt;hold&lt;/i&gt; over.", out["R"]["line"])
 
@@ -693,14 +695,14 @@ class TodayDraws(ScreenCase):
         builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                   f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
-        out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after="")
+        out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after=self.TABLE)
         self.assertRegex(out["R"]["line"], r"Builds of gamma resumed 2026-09-0[567] \d\d:\d\d by dashboard")
         self.assertRegex(out["R"]["line"], r"Set 2026-09-0[567] \d\d:\d\d by operator")
         today = ("const nowIso = new Date().toISOString(), live = JSON.parse(JSON.stringify(" + json.dumps(builds) + "));\n"
                  "live.pickup.lifted[0].at = nowIso; live.pickup.since = nowIso;\n"
                  "ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                  " ? [200, live] : [404, { error: 'not served here' }];\n")
-        out = self.run_page(today + self.SHOW + self.PICKUP, search="?show=", after="")
+        out = self.run_page(today + self.SHOW + self.PICKUP, search="?show=", after=self.TABLE)
         self.assertRegex(out["R"]["line"], r"resumed \d\d:\d\d by dashboard")
         self.assertRegex(out["R"]["line"], r"Set \d\d:\d\d by operator")
 

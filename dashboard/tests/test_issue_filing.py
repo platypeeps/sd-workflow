@@ -165,18 +165,30 @@ class TheSetting(FilingCase):
         self.assertEqual((status, got["value"]), (200, "off"))
         self.assertIsNone(repos.jira_project(self.connection, str(self.checkout)))
 
-    def test_tasks_rows_carry_each_target_or_why_it_is_off(self):
-        item = self.task()
-        row = {r["id"]: r for r in tasks_screen.document(self.connection, now=self.now)["rows"]}[item]
-        self.assertFalse(row["issue_targets"]["github"]["ok"])
-        self.assertIn("not ask for this repository", row["issue_targets"]["github"]["why"])
-        self.assertIn("no Jira project", row["issue_targets"]["jira"]["why"])
+    def test_the_tasks_read_carries_each_repositorys_targets_once_or_why_each_is_off(self):
+        """sd:15863: every row carried its repository's targets, 560 KB of a 3.4 MB read; the read holds them once
+        under the repository's path ("" for none), and a row's Details still carry its own."""
+        item, other = self.task(), self.task()
+
+        def read():
+            doc = tasks_screen.document(self.connection, now=self.now)
+            rows = {r["id"]: r for r in doc["rows"]}
+            self.assertEqual([key for row in doc["rows"] for key in row if key == "issue_targets"], [])
+            self.assertEqual(sorted(doc["issue_targets"]), sorted({row["repo_path"] or "" for row in doc["rows"]}))
+            self.assertEqual(rows[item]["repo_path"], rows[other]["repo_path"])
+            found = doc["issue_targets"][rows[item]["repo_path"]]
+            self.assertEqual(tasks_screen.details(self.connection, item, now=self.now)["row"]["issue_targets"], found)
+            return found, rows[item]
+
+        targets, row = read()
+        self.assertFalse(targets["github"]["ok"])
+        self.assertIn("not ask for this repository", targets["github"]["why"])
+        self.assertIn("no Jira project", targets["jira"]["why"])
         self.assertIsNone(row["issue_link"])
         self.enable(github="ask", jira="EXAMPLE")
-        row = {r["id"]: r for r in tasks_screen.document(self.connection, now=self.now)["rows"]}[item]
-        self.assertEqual(row["issue_targets"]["github"], {"ok": True, "target": {"kind": "github", "repo": "example/tool"},
-                                                          "why": None})
-        self.assertEqual(row["issue_targets"]["jira"]["target"], {"kind": "jira", "project": "EXAMPLE"})
+        targets, row = read()
+        self.assertEqual(targets["github"], {"ok": True, "target": {"kind": "github", "repo": "example/tool"}, "why": None})
+        self.assertEqual(targets["jira"]["target"], {"kind": "jira", "project": "EXAMPLE"})
 
     def test_an_off_target_refuses_the_start_and_drafts_nothing(self):
         item = self.task()

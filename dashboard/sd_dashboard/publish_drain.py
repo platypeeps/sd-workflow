@@ -58,7 +58,8 @@ try:
 except ImportError:  # run as a script by its own runner (`run`), so this folder is on sys.path
     from claude_env import SHELL_ENV
 
-__all__ = ["DRAIN_SECONDS", "STARTUP", "allowed", "brief_request", "request", "run", "start", "status"]
+__all__ = ["DRAIN_SECONDS", "STARTUP", "alive", "allowed", "brief_request", "iso", "request", "run", "start", "status",
+           "write_json"]
 
 #: The bound on one drain, in seconds.
 DRAIN_SECONDS = 900
@@ -102,10 +103,15 @@ End with one line per request: `<request file name>: delivered <url>`, `<request
 """
 NEVER = "Never delete, move, trash or share a page or file, and change no permission."
 #: For a drain that holds an image request (sd:6066): the contract's image step, with the kit's verb spelled out.
+#: sd:15785: the authorization is one line on the kit's stdin, never an argument, which a process list shows. The
+#: command's lines start at the margin: a heredoc ends only on a line that is its word alone.
 IMAGE = ("- Step 3, the image: a request with `image` follows the contract's \"A Notion request with an image\": call "
-         "`notion-create-file-upload`, run `{kit} upload <request file name> <upload_url> <authorization>` with the "
-         "URL and the authorization header it returned, and write the content with the line `upload` printed in place "
-         "of the line `{marker}`. An upload that fails leaves the request; never write the page with the marker in it.\n")
+         "`notion-create-file-upload`, then run the three lines below as one Bash call, with the URL it returned and "
+         "the value of the authorization header it returned as the one line between the two `AUTH` lines. Never pass "
+         "that value as an argument.\n"
+         "{kit} upload <request file name> <upload_url> <<'AUTH'\n<authorization>\nAUTH\n"
+         "  Write the content with the line `upload` printed in place of the line `{marker}`. An upload that fails "
+         "leaves the request; never write the page with the marker in it.\n")
 #: For a drain that holds a Drive update (sd:7252): the contract's "An update marks what changed", with the kit spelled out.
 DRIVE_UPDATE_STEP = ("- Step 3, a Drive request that names its `file`: follow the contract's \"An update marks what changed\". Read "
           "the Doc with `get_doc_as_markdown` (`comment_mode: \"none\"`) and Write it to `{work}previous.md`, Write the "
@@ -123,11 +129,11 @@ def state_dir() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "system" / "publish-drain"
 
 
-def _iso(now: datetime.datetime) -> str:
+def iso(now: datetime.datetime) -> str:
     return now.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _write(path: Path, document: dict) -> None:
+def write_json(path: Path, document: dict) -> None:
     partial = path.with_name(path.name + ".partial")
     partial.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(partial, path)
@@ -230,8 +236,8 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
                     "work": str(folder) if work else None,
                     "servers": servers(),
                     "timeout": DRAIN_SECONDS,
-                    "started": _iso(now), "finished": None, "pid": None}
-        _write(record, document)
+                    "started": iso(now), "finished": None, "pid": None}
+        write_json(record, document)
         handle.seek(0)
         handle.truncate()
         handle.write(run_id)
@@ -243,8 +249,8 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
                            pass_fds=(handle.fileno(),), start_new_session=True, cwd=str(state),
                            env={**runner_environment(), **pack})
         except OSError as problem:
-            _write(record, {**document, "state": "failed", "reason": f"the runner did not start: {problem}",
-                            "finished": _iso(datetime.datetime.now(datetime.timezone.utc))})
+            write_json(record, {**document, "state": "failed", "reason": f"the runner did not start: {problem}",
+                                "finished": iso(datetime.datetime.now(datetime.timezone.utc))})
             raise
         # Reaped here when it ends, so a long-lived server keeps no zombie.
         threading.Thread(target=runner.wait, name=f"publish drain {run_id}", daemon=True).start()
@@ -294,7 +300,7 @@ def public(document: dict) -> dict:
             if key not in ("pid", "allowed", "servers", "timeout", "prompt", "receipts", "references")}
 
 
-def _alive(pid) -> bool:
+def alive(pid) -> bool:
     if type(pid) is not int or pid <= 0:
         return False
     try:
@@ -317,7 +323,7 @@ def status(run_id: str, *, now: datetime.datetime | None = None):
     except (OSError, ValueError) as problem:
         return 503, {"error": f"The state of run {run_id} could not be read: {problem}"}
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    if document["state"] == "running" and not _alive(document.get("pid")):
+    if document["state"] == "running" and not alive(document.get("pid")):
         document.update(state="failed", reason=f"the runner (pid {document.get('pid')}) stopped without recording an "
                                                f"outcome; the queue still holds what was not delivered")
     elif document["state"] == "queued":
@@ -360,7 +366,7 @@ def run(record: Path, lock: int | None = None) -> int:
     """The runner: claude on the prompt, then the outcome from the queue; 0 when every request was delivered."""
     document = json.loads(record.read_text(encoding="utf-8"))
     document.update(state="running", pid=os.getpid())
-    _write(record, document)
+    write_json(record, document)
     log = record.with_suffix(".log")
     argv = ["sh", "-c", CLAUDE, "sh", document["queue"], document["checkout"], document["references"], document["allowed"],
             # A run queued before sd:5942 names no servers: it loads none and leaves its requests, as it did then.
@@ -390,11 +396,11 @@ def run(record: Path, lock: int | None = None) -> int:
         said = [line for line in log.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
         reason = f"claude exited {code}" + (f" ({said[-1][:300]})" if said else "") + f"; {reason}"
     document.update(state="failed" if reason else "done", reason=reason, results=results,
-                    finished=_iso(datetime.datetime.now(datetime.timezone.utc)))
+                    finished=iso(datetime.datetime.now(datetime.timezone.utc)))
     # Claude has exited, so this is the lock's last descriptor: free it before the write a page reads as settled.
     if lock is not None:
         os.close(lock)
-    _write(record, document)
+    write_json(record, document)
     return 1 if reason else 0
 
 
@@ -403,3 +409,7 @@ if __name__ == "__main__":
     if len(sys.argv) != 4 or sys.argv[1] != "run":
         sys.exit("usage: publish_drain.py run <state file> <lock descriptor>")
     sys.exit(run(Path(sys.argv[2]), int(sys.argv[3])))
+
+
+#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
+_alive, _iso, _write = alive, iso, write_json

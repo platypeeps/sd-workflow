@@ -257,6 +257,56 @@ class TheDefaultCapture(unittest.TestCase):
         self.assertEqual(out["posts"][:2], [{"title": "Fix it", "priority": 3, "repo": "~/repos/one"},
                                             {"title": "Fix it", "priority": 1, "kind": "followup", "followup_of": 5}])
 
+    def test_a_capture_with_no_repo_on_an_areas_page_is_that_areas(self):
+        # The Home page stands for the home area (`Area(realm="home")`), so what is typed there with no repo is Home's and
+        # not Personal's. A repo picked there, or any other page, files as before, and the command line says the same.
+        out = run_capture(self, """ANSWER = (path, body) => [201, { item: { id: 79, title: body.title } }];
+  window.SHELL_PLUGINS = [{ label: 'Home', route: '/home', area: { icon: 'house', realm: 'home' } },
+    { label: 'Studio', route: '/studio', area: { icon: 'rocket' } }];
+  const at = async page => { document.body.dataset.page = page; OUT.posts.length = 0;
+    await fileCapture({ kind: 'task', title: 'Clean the gutters', priority: 3, repo: '' });
+    await fileCapture({ kind: 'followup', title: 'Call the roofer', item: 5, priority: 3, repo: '' });
+    await fileCapture({ kind: 'task', title: 'Fix the page', priority: 3, repo: '~/repos/one' });
+    return { posts: OUT.posts.map(p => p[1]), lines: [captureCli({ kind: 'task', title: 'x', priority: 3, repo: '' }),
+      captureCli({ kind: 'followup', title: 'x', item: 5, priority: 3, repo: '' }),
+      captureCli({ kind: 'task', title: 'x', priority: 3, repo: '~/repos/one' }), captureCli({ kind: 'note', title: 'x', item: 5 })] }; };
+  R.home = await at('Home'); R.studio = await at('Studio'); R.tasks = await at('Tasks');""")
+        self.assertEqual(out["home"]["posts"], [{"title": "Clean the gutters", "priority": 3, "area": "home"},
+                                                {"title": "Call the roofer", "priority": 3, "area": "home", "kind": "followup", "followup_of": 5},
+                                                {"title": "Fix the page", "priority": 3, "repo": "~/repos/one"}])
+        self.assertEqual(out["home"]["lines"], ["sd task add --no-repo --area home --priority 3 'x'",
+                                                "sd task add --no-repo --area home --kind followup --priority 3 'x'",
+                                                "cd ~/repos/one && sd task add --priority 3 'x'", "sd task note 5 'x' --kind comment"])
+        for page in ("studio", "tasks"):
+            with self.subTest(page):
+                self.assertEqual(out[page]["posts"], [{"title": "Clean the gutters", "priority": 3},
+                                                      {"title": "Call the roofer", "priority": 3, "kind": "followup", "followup_of": 5},
+                                                      {"title": "Fix the page", "priority": 3, "repo": "~/repos/one"}])
+                self.assertEqual(out[page]["lines"], ["sd task add --no-repo --priority 3 'x'", "sd task add --no-repo --kind followup --priority 3 'x'",
+                                                      "cd ~/repos/one && sd task add --priority 3 'x'", "sd task note 5 'x' --kind comment"])
+
+    def test_a_capture_on_a_page_under_an_areas_page_is_that_areas_too(self):
+        # A page that names no realm and sits under an area's page (a pond page under Home) is that area's, by the rule
+        # `places.owner_areas` places its rows by: one level up, and only an entry that stands for an area.
+        out = run_capture(self, """ANSWER = (path, body) => [201, { item: { id: 80, title: body.title } }];
+  window.SHELL_PLUGINS = [{ label: 'Home', route: '/home', area: { icon: 'house', realm: 'home' } },
+    { label: 'Pond', route: '/pond', area: { icon: 'waves', under: 'Home' } },
+    { label: 'Fish', route: '/fish', area: { icon: 'waves', under: 'Pond' } },
+    { label: 'Agenda', route: '/agenda', area: { icon: 'calendar', under: 'Today' } }];
+  const at = async page => { document.body.dataset.page = page; OUT.posts.length = 0;
+    await fileCapture({ kind: 'task', title: 'Clean the filter', priority: 3, repo: '' });
+    await fileCapture({ kind: 'task', title: 'Fix the page', priority: 3, repo: '~/repos/one' });
+    return { posts: OUT.posts.map(p => p[1]), line: captureCli({ kind: 'task', title: 'x', priority: 3, repo: '' }) }; };
+  R.pond = await at('Pond'); R.fish = await at('Fish'); R.agenda = await at('Agenda');""")
+        self.assertEqual(out["pond"], {"posts": [{"title": "Clean the filter", "priority": 3, "area": "home"},
+                                                 {"title": "Fix the page", "priority": 3, "repo": "~/repos/one"}],
+                                       "line": "sd task add --no-repo --area home --priority 3 'x'"})
+        for page in ("fish", "agenda"):
+            with self.subTest(page):
+                self.assertEqual(out[page], {"posts": [{"title": "Clean the filter", "priority": 3},
+                                                       {"title": "Fix the page", "priority": 3, "repo": "~/repos/one"}],
+                                             "line": "sd task add --no-repo --priority 3 'x'"})
+
     def test_the_page_repo_resolves_by_path_or_name_and_an_unknown_one_is_no_default(self):
         out = run_capture(self, """const LIST = [{ path: '~/repos/one', name: 'one' }, { path: '~/repos/two', name: 'two' }];
   R.byPath = captureRepo(LIST, '~/repos/two'); R.byName = captureRepo(LIST, 'one'); R.byOwner = captureRepo(LIST, 'someone/two');
@@ -399,6 +449,21 @@ const OBJ = new Map([['job:a', { type: 'job', running: true }], ['job:b', { type
         self.assertTrue(turn, "no rule turns a busy button's icon")
         still = re.search(r"@media \(prefers-reduced-motion: reduce\) \{[^@]*?\[aria-busy=\"true\"\][^{]*svg[^{]*\{ animation: none; \}", SHELL_CSS)
         self.assertIsNotNone(still, "reduced motion does not hold the busy icon still")
+
+    def test_a_row_that_holds_no_line_for_its_command_draws_the_bar_and_says_dashboard_only(self):
+        """sd:15862: Health's "merge not read" row holds no `cli`, and Re-check reads the row's (`cli: o => o.cli`). The
+        bar then called `.replace` on undefined and the Machine view drew nothing. No line is no CLI, never a throw."""
+        bar = re.search(r"  function bar\(id\) \{.*?\n  \}\n", SHELL_JS, re.S).group(0)
+        own = "".join(re.search(rf"  const {name} = .*\n", SHELL_JS).group(0) for name in ("cliOf", "noCli"))
+        R = run_js("const tipOf = c => c.label, executes = () => true, offWhy = () => '';\n" + own + """
+const REGS = [{ id: 'check.recheck', on: 'check', label: 'Re-check', key: 'e', cli: o => o.cli },
+  { id: 'check.note', on: 'check', label: 'Note', cli: () => 'no CLI: view state' }];
+const OBJ = new Map([['build:unread', { type: 'check' }], ['aws', { type: 'check', cli: 'sd health' }]]), cmdsFor = o => REGS.filter(c => c.on === o.type);
+""" + bar + "R.none = String(bar('build:unread')); R.line = String(bar('aws'));")
+        self.assertIn('<p class="why"><b>Re-check</b> has no CLI; it is dashboard only.</p>', R["none"])
+        self.assertIn('<p class="why"><b>Note</b> has no CLI: view state.</p>', R["none"])
+        self.assertIn("sd health", R["line"])
+        self.assertNotIn("<b>Re-check</b> has no CLI", R["line"])
 
     def test_a_help_icon_with_a_command_copies_it_when_pressed(self):
         click = re.search(r"document\.addEventListener\('click', e => \{\n(?:    .*\n)?    const b = e\.target\.closest\('\.help'\);.*?\}, true\);", SHELL_JS, re.S)
@@ -692,8 +757,11 @@ class OneLayoutOnEveryPage(unittest.TestCase):
             heads.feed(page)
             with self.subTest(name):
                 self.assertFalse({"chips", "vseg", "fseg"} & set(heads.seen))
+        # Operator 2026-12-24: a place's tickets list on Tickets alone, by its Area pick; the place says how many and links there.
         places = (STATIC / "places.js").read_text(encoding="utf-8")
-        self.assertIn('<div class="filters toolbar-2" id="place-issues-filters">${window.shell.aside.seg(\'issues-hidden\'', places)
+        self.assertNotIn("place-issues-filters", places)
+        self.assertIn('html`<p class="note place-issues-head"><a href="/issues" data-area-pick="${document.body.dataset.place || \'\'}">'
+                      "${plural(doc.issues.filter(r => !r.hidden).length, 'open ticket')}</a> in this area, listed on Tickets.</p>`", places)
 
 
 class EveryFoldControlIsALink(unittest.TestCase):
@@ -1113,12 +1181,17 @@ class TheTableGrammar(unittest.TestCase):
         # A page's own count wins: shell.view.count marks the view owned.
         self.assertIn("function viewCount(id, n) { viewOwned.add(id);", js)
         # The pages that printed a separate count put it on a tab, and the two pages without views have one now.
-        for page, call in [("designs.js", "shell.view.count('pages', rows.length);"),
-                           ("activity.js", "window.shell.view.count('timeline', shown);"),
-                           ("briefs.js", "shell.view.count('list', all.length);"),
+        # sd:15772: a page with an Area pick counts through shell.view.split, which puts the rows in the pick on the tab
+        # (viewCount) and each area's count in the pick.
+        self.assertIn("function viewSplit(id, rows) { viewCount(id, rows.filter(inArea).length); areaCounts(rows, id); }", js)
+        for page, call in [("designs.js", "shell.view.split('pages', ROWS.filter(fits).map(r => ({ area: areaOf(r) })));"),
+                           ("activity.js", "window.shell.view.split('timeline', EVENTS.filter(fits));"),
+                           ("briefs.js", "shell.view.split('list', BRIEFS.filter(fits));"),
                            ("intake.js", "window.shell.view?.count('catalog', DOC ? v.length : null);"),
                            ("management.js", "shell.view.count('repos', rows.length);"),
-                           ("documents.js", "window.PAGE_VIEWS = [{ id: 'documents', label: 'Documents' }, { id: 'books', label: 'Books and courses', api: '/api/documents/books' },")]:
+                           ("documents.js", "window.shell?.view.split('documents', DOCS.filter(fits).map(d => ({ area: ROOTS.find(r => r.key === d.key)?.area })));"),
+                           # Learning (books, articles, courses and videos in one list) reads its own document when it shows.
+                           ("documents.js", "window.PAGE_VIEWS = [{ id: LISTED, label: LISTS[LISTED], ...(LISTED === 'documents' ? {} : { api: `/api/documents/${LISTED}` }) }];")]:
             self.assertIn(call, (STATIC / page).read_text(encoding="utf-8"), page)
 
     def test_a_kept_state_that_is_malformed_falls_back_field_by_field(self):
@@ -1359,7 +1432,8 @@ class TheToolbarStandard(unittest.TestCase):
 
     def test_the_shell_draws_the_view_switch_in_the_rail_alone(self):
         # pack sd:7084: the rail's sub-entries are the one view switch; no page gets a tab row.
-        self.assertIn("rail.querySelector(`[data-section=\"${page}\"]`)?.closest('li')?.append(sub);", SHELL_JS)
+        # Operator 2026-12-24: the list follows the page's link, ahead of the pages under the entry, which then join it.
+        self.assertIn("if (!lone) rail.querySelector(`[data-section=\"${page}\"]`)?.after(sub);", SHELL_JS)
         self.assertNotIn("role', 'tablist'", SHELL_JS)
         self.assertNotIn("toolbar.prepend(bar)", SHELL_JS)
 
@@ -1441,7 +1515,8 @@ class EveryToolbarHasOneOrder(unittest.TestCase):
 
     def test_the_shell_puts_its_filters_after_the_segments_and_before_the_actions(self):
         js = (STATIC / "shell.js").read_text(encoding="utf-8")
-        self.assertIn("const segs = shiftRow.querySelectorAll(':scope > :is(#viewswitch, .place-switch, .vseg)');", js)
+        # sd:15772: the Area pick is first in row 1, so the bar goes after it too.
+        self.assertIn("const segs = shiftRow.querySelectorAll(':scope > :is(#viewswitch, .place-switch, .vseg, .area-pick)');", js)
         self.assertIn("segEnd ? (segHelp || segEnd).after(el) : shiftRow.prepend(el);", js)
         self.assertIn("tools = row?.querySelector(':scope > .tools');", js)
         self.assertIn("tools ? tools.before(bar) : row ? row.append(bar) : twrap(t).before(bar);", js)
@@ -1461,8 +1536,8 @@ class EverySetAsideIsOneSegmentGroup(unittest.TestCase):
     set rows aside their own way. Every one is now shell.aside: a .vseg of Open | Parked or Hidden with its counts.
     Pack sd:7263 (operator 2026-11-02) dropped All; an older <key>=all link lands on Open."""
 
-    PAGES = {"contributions.js": "hidden", "designs.js": "hidden", "issues.js": "hidden",
-             "places.js": "issues-hidden", "documents.js": "hidden", "tasks.js": "parked"}
+    # Operator 2026-12-24: a place's issues list on Tickets alone, so places.js sets no rows aside any more.
+    PAGES = {"contributions.js": "hidden", "designs.js": "hidden", "issues.js": "hidden", "tasks.js": "parked"}
 
     def test_the_shell_reads_the_choice_from_the_url_and_counts_each_segment(self):
         found = re.search(r"\n  // aside:start\n(.*?)\n  // aside:end\n", SHELL_JS, re.S)
@@ -1490,6 +1565,23 @@ class EverySetAsideIsOneSegmentGroup(unittest.TestCase):
             with self.subTest(page=name):
                 self.assertRegex(PAGE_JS[name], r"shell\.aside\.(seg|buttons)\('" + re.escape(key) + "'")
                 self.assertRegex(PAGE_JS[name], rf"shell\.aside\.mode\('{key}'[,)]")
+        self.assertNotIn("issues-hidden", PAGE_JS["places.js"])
+
+    def test_documents_group_has_pinned_between_open_and_hidden_in_the_shells_shape(self):
+        """Operator 2026-12-24: Pinned is the middle choice of Documents' set-aside group, the open rows that are pinned,
+        not a chip beside it. The shell's group has two choices, so the page draws this one: the same .vseg, the same
+        buttons (data-aside, data-v, aria-pressed, a count), and the shell still reads and writes ?hidden=."""
+        js = PAGE_JS["documents.js"]
+        self.assertIn('<div class="vseg" role="group" aria-label="Open, pinned or hidden rows">'
+                      "${[['open', 'Open', DOCS.length - hid], ['pinned', 'Pinned', DOCS.filter(d => d.pinned && !d.hidden).length], ['aside', 'Hidden', hid]].map(([v, label, n]) =>", js)
+        self.assertIn('html`<button type="button" data-aside="hidden" data-v="${v}" aria-pressed="${String(v === now)}">${v === \'pinned\' ? I(\'pin\') : \'\'}${label} <span class="n">${String(n)}</span></button>`', js)
+        # The shell's own button, but for the pin icon.
+        self.assertIn('html`<button type="button" data-aside="${key}" data-v="${v}" aria-pressed="${String(v === mode)}">${label} <span class="n">${String(c)}</span></button>`', SHELL_JS)
+        for call in ("window.shell.aside.mode('hidden', q)", "window.shell.aside.param(F.hidden)", "window.shell.aside.shows(F.hidden, d.hidden)"):
+            self.assertIn(call, js)
+        self.assertIn("const now = F.hidden === 'aside' ? 'aside' : F.pinned ? 'pinned' : 'open';", js)
+        self.assertIn("if (b) { F.pinned = b.dataset.v === 'pinned'; F.hidden = b.dataset.v === 'aside' ? 'aside' : 'open'; L.page = 1; render(); return; }", js)
+        self.assertNotIn("f-pinned", js)
 
 
 class EveryPageHasOneReadAgain(unittest.TestCase):
@@ -1539,12 +1631,16 @@ RAIL_FOOT = re.search(r'<div class="foot">(.*?)</div>\s*$', RAIL, re.S).group(1)
 
 
 class TheScopeNotes(unittest.TestCase):
-    """sd:11305: GitHub, Issues and Contributions each say their scope in one line on the rail link."""
+    """sd:11305: the GitHub-fed sections each say their scope in one line on the rail link. Operator 2026-12-24: Issues is
+    Tickets, and Contributions is a view of the GitHub plugin's page, so GitHub's line names it."""
 
     def test_each_github_fed_section_has_a_one_line_scope(self):
         notes = re.search(r"const SCOPE = \{(.*?)\};", SHELL_JS, re.S)
         self.assertIsNotNone(notes, "the rail has no scope notes")
-        self.assertEqual(re.findall(r"(\w+): '", notes.group(1)), ["GitHub", "Issues", "Contributions"])
+        scope = notes.group(1)
+        self.assertEqual(re.findall(r"(\w+): '", scope), ["GitHub", "Tickets"])
+        self.assertIn("GitHub: 'Pull requests, the contributions you owe or wait on, Dependabot alerts and branch protection'", scope)
+        self.assertIn("Tickets: 'Jira tickets and GitHub issues assigned to you, filed by you or watched'", scope)
         self.assertIn('title="${SCOPE[name]}"', RAIL)
 
 
@@ -1633,6 +1729,117 @@ class TheRailWidth(unittest.TestCase):
         self.assertEqual([r for r in rules if re.search(r"\d+px", r)], [])
 
 
+
+
+EDGES = re.search(r"^  const grip = document\.createElement\('div'\);\n.*?^  pgrip\.addEventListener\('dblclick', \(\) => setPaneWidth\(null\)\);$", SHELL_JS, re.S | re.M)
+
+
+class TheDraggedEdges(unittest.TestCase):
+    """Operator 2026-12-24 (sd:15772): the sections and the docked panel are sized by dragging their edge, not by preset
+    sizes. Each edge is a separator: a drag moves it and keeps the width at the end, the arrow keys move it by 16 px, a
+    double-click resets it. The panel's width is kept per browser as sd.pane.width, within 320 to 720 px."""
+
+    def run_edges(self, body, stored=None):
+        if EDGES is None:
+            raise AssertionError("shell.js no longer holds the edge lines this test cuts out")
+        script = ("var OUT = {}, STORE = " + json.dumps(stored or {}) + ", PROPS = {}, EVENTS = [], MADE = [];\n"
+                  "function CustomEvent(type, o) { this.type = type; this.detail = o.detail; }\n"
+                  "const El = () => { const e = { attrs: {}, listeners: {}, captured: null, setAttribute: (k, v) => { e.attrs[k] = v; }, getAttribute: k => e.attrs[k] ?? null,\n"
+                  "  addEventListener: (t, f) => { (e.listeners[t] = e.listeners[t] || []).push(f); },\n"
+                  "  removeEventListener: (t, f) => { e.listeners[t] = (e.listeners[t] || []).filter(x => x !== f); },\n"
+                  "  setPointerCapture: id => { e.captured = id; },\n"
+                  "  fire: (t, ev = {}) => { const said = { stopped: false, prevented: false }; (e.listeners[t] || []).slice().forEach(f => f(Object.assign({ type: t,\n"
+                  "    preventDefault() { said.prevented = true; }, stopPropagation() { said.stopped = true; } }, ev))); return said; } }; MADE.push(e); return e; };\n"
+                  "var document = { createElement: El, documentElement: { style: { setProperty: (k, v) => { PROPS[k] = v; }, removeProperty: k => { delete PROPS[k]; } } },\n"
+                  "  dispatchEvent: e => EVENTS.push([e.type, e.detail]) };\n"
+                  "const store = (k, v) => { if (v === undefined) return k in STORE ? STORE[k] : null; STORE[k] = v; return v; };\n"
+                  "const body = { dataset: {} }, HELD = { rail: [], pane: [] };\n"
+                  "const rail = { append: c => HELD.rail.push(c), getBoundingClientRect: () => ({ left: 0, width: 216 }) };\n"
+                  "const pane = { append: c => HELD.pane.push(c), getBoundingClientRect: () => ({ right: 1400, width: 384 }) };\n"
+                  + EDGES.group(0) + "\nvar R = {};\nconst live = g => Object.fromEntries(Object.entries(g.listeners).map(([t, fs]) => [t, fs.length]));\n" + body
+                  + "\nfunction run() { return JSON.stringify({ R, STORE, PROPS, EVENTS, RAIL: grip.attrs, PANE: pgrip.attrs, resizing: 'resizing' in body.dataset }); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        return json.loads(result.stdout)
+
+    def test_each_panel_gets_one_edge_a_focusable_separator_that_says_what_it_does(self):
+        out = self.run_edges("R.held = [HELD.rail[0] === grip, HELD.pane[0] === pgrip, HELD.rail.length, HELD.pane.length];"
+                             " R.said = [grip, pgrip].map(g => [g.className, g.tabIndex, g.title]);")
+        self.assertEqual(out["R"]["held"], [True, True, 1, 1])
+        self.assertEqual(out["R"]["said"], [["rail-grip", 0, "Drag to resize the sections; double-click resets"],
+                                            ["rail-grip pane-grip", 0, "Drag to resize the panel; double-click resets"]])
+        self.assertEqual(out["PANE"], {"role": "separator", "aria-orientation": "vertical", "aria-controls": "pane", "aria-label": "Panel width",
+                                       "aria-valuemin": "320", "aria-valuemax": "720", "aria-valuenow": "384"})
+        self.assertEqual((out["RAIL"]["aria-controls"], out["RAIL"]["aria-label"], out["RAIL"]["aria-valuenow"]), ("sections", "Sections width", "216"))
+        self.assertEqual((out["PROPS"], out["EVENTS"], out["STORE"]), ({}, [], {}), "with no kept width the tokens' defaults stand")
+
+    def test_the_panels_width_is_clamped_set_on_the_root_and_kept(self):
+        out = self.run_edges("R.set = setPaneWidth(500.4); R.low = paneWidth(20); R.high = paneWidth('900'); R.junk = [paneWidth('wide'), paneWidth(0), paneWidth(null)];")
+        self.assertEqual(out["R"], {"set": 500, "low": 320, "high": 720, "junk": [None, None, None]})
+        self.assertEqual(out["PROPS"], {"--drawer": "500px"})
+        self.assertEqual(out["STORE"], {"sd.pane.width": "500"})
+        self.assertEqual(out["EVENTS"], [["shell:pane-width", 500]])
+        self.assertEqual(out["PANE"]["aria-valuenow"], "500")
+
+    def test_the_kept_widths_are_applied_on_load_and_tell_no_page(self):
+        out = self.run_edges("", stored={"sd.pane.width": "640", "sd.rail.width": "300"})
+        self.assertEqual(out["PROPS"], {"--rail": "300px", "--drawer": "640px"})
+        self.assertEqual(out["EVENTS"], [])
+        self.assertEqual((out["RAIL"]["aria-valuenow"], out["PANE"]["aria-valuenow"]), ("300", "640"))
+        junk = self.run_edges("", stored={"sd.pane.width": "9999", "sd.rail.width": "wide"})
+        self.assertEqual(junk["PROPS"], {"--drawer": "720px"}, "a kept value past the bounds is clamped, and one that is no number is none")
+
+    def test_a_drag_moves_the_edge_and_keeps_the_width_once_at_the_end(self):
+        out = self.run_edges("R.down = grip.fire('pointerdown', { button: 0, pointerId: 7 }).prevented; R.captured = grip.captured; R.during = 'resizing' in body.dataset;\n"
+                             "grip.fire('pointermove', { clientX: 250 }); grip.fire('pointermove', { clientX: 301.6 });\n"
+                             "R.moved = [Object.assign({}, PROPS), Object.assign({}, STORE), EVENTS.length]; grip.fire('pointerup'); R.left = live(grip);\n"
+                             "grip.fire('pointermove', { clientX: 200 });")
+        self.assertEqual((out["R"]["down"], out["R"]["captured"], out["R"]["during"]), (True, 7, True))
+        self.assertEqual(out["R"]["moved"], [{"--rail": "302px"}, {}, 0], "a drag in progress stores nothing and tells no page")
+        self.assertEqual((out["PROPS"], out["STORE"], out["EVENTS"]), ({"--rail": "302px"}, {"sd.rail.width": "302"}, [["shell:rail-width", 302]]))
+        self.assertEqual((out["R"]["left"]["pointermove"], out["R"]["left"]["pointerup"], out["R"]["left"]["pointercancel"]), (0, 0, 0))
+        self.assertIs(out["resizing"], False)
+
+    def test_the_panels_edge_widens_to_the_left_and_a_drag_past_a_bound_stops_there(self):
+        out = self.run_edges("pgrip.fire('pointerdown', { button: 0, pointerId: 1 }); pgrip.fire('pointermove', { clientX: 900 }); R.at = PROPS['--drawer'];\n"
+                             "pgrip.fire('pointermove', { clientX: 100 }); R.far = PROPS['--drawer']; pgrip.fire('pointercancel');\n"
+                             "grip.fire('pointerdown', { button: 0, pointerId: 2 }); grip.fire('pointermove', { clientX: 40 }); grip.fire('pointerup');")
+        self.assertEqual((out["R"]["at"], out["R"]["far"]), ("500px", "720px"))
+        self.assertEqual(out["STORE"], {"sd.pane.width": "720", "sd.rail.width": "176"}, "a drag that is cancelled keeps the last width too")
+        self.assertEqual(out["EVENTS"], [["shell:pane-width", 720], ["shell:rail-width", 176]])
+
+    def test_another_button_or_a_press_with_no_move_changes_nothing(self):
+        out = self.run_edges("R.other = pgrip.fire('pointerdown', { button: 2, pointerId: 1 }).prevented; R.live = live(pgrip).pointermove || 0;\n"
+                             "pgrip.fire('pointerdown', { button: 0, pointerId: 1 }); pgrip.fire('pointerup');", stored={"sd.pane.width": "400"})
+        self.assertEqual((out["R"]["other"], out["R"]["live"]), (False, 0))
+        self.assertEqual((out["STORE"], out["EVENTS"], out["PROPS"]), ({"sd.pane.width": "400"}, [], {"--drawer": "400px"}))
+        self.assertIs(out["resizing"], False)
+
+    def test_the_arrow_keys_move_an_edge_by_16_px_and_home_and_end_go_to_its_bounds(self):
+        out = self.run_edges("const key = (g, k) => { const said = g.fire('keydown', { key: k }); return [PROPS['--drawer'] || null, PROPS['--rail'] || null, said.prevented && said.stopped]; };\n"
+                             "R.pane = ['ArrowLeft', 'ArrowRight', 'ArrowRight', 'Home', 'End', 'a'].map(k => key(pgrip, k)[0]); R.other = key(pgrip, 'a')[2];\n"
+                             "R.rail = ['ArrowRight', 'ArrowLeft', 'ArrowLeft', 'Home', 'End'].map(k => key(grip, k)[1]); R.took = key(grip, 'End')[2];")
+        # The panel's edge is its left one: Left widens it, and Home is its widest. The sections' edge is their right one.
+        self.assertEqual(out["R"]["pane"], ["400px", "384px", "368px", "720px", "320px", "320px"])
+        self.assertEqual(out["R"]["rail"], ["232px", "216px", "200px", "176px", "384px"])
+        self.assertEqual((out["R"]["other"], out["R"]["took"]), (False, True), "a key the edge does not use stays the page's")
+        self.assertEqual(out["STORE"], {"sd.pane.width": "320", "sd.rail.width": "384"})
+
+    def test_a_double_click_resets_the_edge_to_the_default(self):
+        out = self.run_edges("pgrip.fire('dblclick'); R.pane = [Object.assign({}, PROPS), pgrip.attrs['aria-valuenow']]; grip.fire('dblclick');",
+                             stored={"sd.pane.width": "640", "sd.rail.width": "300"})
+        self.assertEqual(out["R"]["pane"], [{"--rail": "300px"}, "384"])
+        self.assertEqual((out["PROPS"], out["STORE"]), ({}, {"sd.pane.width": "", "sd.rail.width": ""}))
+        self.assertEqual(out["EVENTS"], [["shell:pane-width", None], ["shell:rail-width", None]])
+
+    def test_the_shell_hands_pages_both_widths_and_the_panels_edge_shows_only_on_a_docked_open_panel(self):
+        self.assertIn("paneWidth: (...a) => a.length ? setPaneWidth(a[0]) : paneWidth(store('sd.pane.width')) };", SHELL_JS)
+        self.assertIn(".pane-grip { right: auto; left: calc(var(--space-xs) / -2); }", SHELL_CSS)
+        self.assertIn('body[data-pane="min"] .pane-grip { display: none; }', SHELL_CSS)
+        self.assertIn("@media (max-width: 1239px) { .pane-grip { display: none; } }", SHELL_CSS)
+        # While an edge is dragged the page selects no text and the panels do not animate to the pointer.
+        self.assertRegex(SHELL_CSS, r"body\[data-resizing\][^{]*\{[^}]*user-select: none")
 
 
 PANE = re.search(r"^  // pane:start\n(.*?)^  // pane:end$", SHELL_JS, re.S | re.M)
@@ -1740,40 +1947,60 @@ class TheRowWalk(unittest.TestCase):
 # pushState writes the hash. Events on window (hashchange, popstate) and document (DOMContentLoaded, keydown, shell:view)
 # are recorded, so a test fires them as the browser would.
 VIEW_STAND_IN = r"""
-var window = globalThis, OUT = { events: [], pushed: [], error: null };
+var window = globalThis, OUT = { events: [], areas: [], pushed: [], error: null };
 var WIN = {}, DOC = {};
 function addEventListener(t, f) { (WIN[t] = WIN[t] || []).push(f); }
 const fireWin = t => (WIN[t] || []).forEach(f => f({ type: t }));
+// A <select> as markup drew it: its options, its value and its change listeners.
+const Select = markup => { const s = El('select'); s.value = '';
+  s.options = [...String(markup).matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map(m => ({ value: m[1], textContent: m[2] })); return s; };
 function El(tag) { const e = { tagName: tag, id: '', attrs: {}, hidden: false, dataset: {}, children: [], listeners: {}, textContent: '', className: '', tabIndex: 0,
   setAttribute(k, v) { e.attrs[k] = String(v); if (k === 'id') e.id = String(v); }, getAttribute(k) { return k in e.attrs ? e.attrs[k] : null; },
-  removeAttribute(k) { delete e.attrs[k]; }, append(...cs) { e.children.push(...cs); }, before(c) { OUT.before = [c.getAttribute('role'), e.id]; },
+  removeAttribute(k) { delete e.attrs[k]; }, before(c) { OUT.before = [c.getAttribute('role'), e.id]; },
+  // append and prepend move a child, as in a browser: a child listed again leaves its old place.
+  append(...cs) { for (const c of cs) { c.remove(); e.children.push(c); c.parentElement = e; } },
+  prepend(c) { c.remove(); e.children.unshift(c); c.parentElement = e; },
+  remove() { const p = e.parentElement; if (p) p.children.splice(p.children.indexOf(e), 1); e.parentElement = null; },
+  replaceChildren(markup) { e.html = String(markup); },
+  querySelector(sel) {
+    if (sel === 'select') return e.select || (e.select = Select(e.html));
+    if (sel === ':scope > ul') return e.children.find(c => c.tagName === 'ul') || null;
+    if (sel === ':scope > a .nm') return e.children.find(c => c.tagName === 'a')?.children.find(c => c.className === 'nm') || null;
+    if (sel === ':scope > ul.subnav[aria-label$=" pages"]') return e.children.find(c => c.tagName === 'ul' && / pages$/.test(c.attrs['aria-label'] || '')) || null;
+    return null; },
   addEventListener(t, f) { (e.listeners[t] = e.listeners[t] || []).push(f); }, fire(t, ev) { (e.listeners[t] || []).forEach(f => f(Object.assign({ type: t, target: e, preventDefault() {} }, ev))); },
   focus() { OUT.focused = e.id; }, closest() { return null; } };
   return e; }
-var PANELS = {}, MADE = [], HOST = WITH_HOST ? El('div') : null;
+var PANELS = {}, MADE = [], HOST = WITH_HOST ? El('div') : null, TOOLBAR = El('div');
 ['reports', 'cadence'].forEach(id => { const p = El('section'); p.id = 'view-' + id; PANELS[p.id] = p; });
 var document = { readyState: 'loading', activeElement: null,
-  getElementById: id => (id === 'viewswitch' ? HOST : PANELS[id]) || null, createElement: tag => { const e = El(tag); MADE.push(e); return e; },
+  getElementById: id => (id === 'viewswitch' ? HOST : id === 'toolbar' ? TOOLBAR : PANELS[id]) || null,
+  // markup.js's put() parses its markup in a <template>; here the markup is kept as text.
+  createElement: tag => { if (tag === 'template') return { set innerHTML(v) { this.content = v; } }; const e = El(tag); MADE.push(e); return e; },
   querySelector: () => null,
   addEventListener(t, f) { (DOC[t] = DOC[t] || []).push(f); },
-  dispatchEvent(e) { if (e.type === 'shell:view') OUT.events.push(e.detail); (DOC[e.type] || []).forEach(f => f(e)); } };
+  dispatchEvent(e) { if (e.type === 'shell:view') OUT.events.push(e.detail); if (e.type === 'shell:area') OUT.areas.push(e.detail);
+    (DOC[e.type] || []).forEach(f => f(e)); } };
 function CustomEvent(type, o) { this.type = type; this.detail = o && o.detail; }
 var location = { hash: HASH, pathname: '/reports', search: '?job=nightly' };
 var history = { state: null, pushState(s, t, u) { OUT.pushed.push(u); location.hash = u.slice(u.indexOf('#')); } };
 var STORE = KEPT_STORE;
 var localStorage = STORE === null ? undefined : { getItem: k => k in STORE ? STORE[k] : null, setItem: (k, v) => { STORE[k] = String(v); } };
+// The rail entry of the page: its link, and what follows the link in its <li> (the view list; the pages under it).
 var LI = El('li'), LINK = El('a');
 LINK.closest = sel => sel === 'li' ? LI : null;
+LINK.after = c => LI.append(c);
 var rail = { querySelector: sel => sel === '[data-section="Reports"]' ? LINK : null };
 var page = 'Reports', hrefOf = name => name === 'Reports' ? '/reports' : undefined;
+// The rail's names in the shell's scope: the operator's order (SHELL_ORDER) and the groups, each entry [name, icon, key, under].
+var ORDER = {}, GROUPS = [['Knowledge', [['Activity', 'activity', 'a'], ['Reports', 'file-text', 'r', 'Activity']]]];
 window.PAGE_KEYS = [['/', 'Filter reports']];
 window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }, { id: 'cadence', label: 'Cadence', api: '/api/reports/cadence' }, { id: 'gone', label: 'No panel' }];
 """
 
 
-class TheViewSwitch(unittest.TestCase):
-    """The view switch, cut out of shell.js: one declaration, window.PAGE_VIEWS, draws the rail's sub-entries, the one
-    switch (pack sd:7084)."""
+class ViewCase(unittest.TestCase):
+    """The view block of shell.js (view:start to view:end) over the stand-in page; it holds the Area pick too."""
 
     def run_view(self, body, hash="", host=False, store=None, before=""):
         block = re.search(r"^  // view:start\n(.*?)^  // view:end$", SHELL_JS, re.S | re.M)
@@ -1781,10 +2008,12 @@ class TheViewSwitch(unittest.TestCase):
         stand_in = (VIEW_STAND_IN.replace("HASH", json.dumps(hash)).replace("WITH_HOST", json.dumps(host))
                     .replace("KEPT_STORE", json.dumps({} if store is None else store or None)))
         # `before` runs ahead of the block: a page's own listeners, registered before shell.js's.
-        script = (stand_in + before + "\n" + block.group(1) + r"""
+        script = (stand_in + MARKUP_JS + "\nconst { html, put } = window.markup;\n" + before + "\n" + block.group(1) + r"""
 var R = {};
 const shown = () => Object.values(PANELS).filter(p => !p.hidden).map(p => p.id);
+// The rail's entries under the page, in the order shown: each view's link. ENTRY(id) is one view's.
 const RAIL = () => LI.children.length ? LI.children[0].children.map(li => li.children[0]) : [];
+const ENTRY = id => RAIL().find(a => a.getAttribute('href').endsWith('#view=' + id));
 try {
 (DOC.DOMContentLoaded || []).forEach(f => f({ type: 'DOMContentLoaded' }));
 """ + body + """
@@ -1796,6 +2025,11 @@ function run() { OUT.R = R; OUT.STORE = STORE; return JSON.stringify(OUT); }
         out = json.loads(result.stdout)
         self.assertIsNone(out["error"])
         return out
+
+
+class TheViewSwitch(ViewCase):
+    """The view switch, cut out of shell.js: one declaration, window.PAGE_VIEWS, draws the rail's sub-entries, the one
+    switch (pack sd:7084)."""
 
     def test_the_last_chosen_view_is_kept_per_page_and_the_address_wins(self):
         # sd:5064: a view the reader picked opens again when the address names none; #view= in the address wins.
@@ -1813,7 +2047,7 @@ function run() { OUT.R = R; OUT.STORE = STORE; return JSON.stringify(OUT); }
 
     def test_a_hidden_view_does_not_show_and_hiding_the_shown_one_shows_the_first_left(self):
         # sd:5064: Writing hides a realm view no piece is in: its rail entry goes, and v-keys and show() skip it.
-        out = self.run_view("view.hide('reports', true); R.cur = view.current(); R.li = MADE.filter(e => e.tagName === 'li')[0].hidden;"
+        out = self.run_view("view.hide('reports', true); R.cur = view.current(); R.li = ENTRY('reports').parentElement.hidden;"
                             " R.back = view.show('reports'); R.cur2 = view.current(); view.hide('reports', false); R.again = view.show('reports');")
         r = out["R"]
         self.assertEqual((r["cur"], r["li"], r["back"], r["cur2"], r["again"]), ("cadence", True, False, "cadence", True))
@@ -1829,7 +2063,7 @@ function run() { OUT.R = R; OUT.STORE = STORE; return JSON.stringify(OUT); }
                             host=True, before="document.addEventListener('DOMContentLoaded', () => view.none());")
         r = out["R"]
         self.assertEqual((r["cur"], r["links"]), (None, [None, None, None]))
-        self.assertEqual((r["back"], r["cur2"], r["links2"]), (True, "reports", ["true", None, None]))
+        self.assertEqual((r["back"], r["cur2"], r["links2"]), (True, "reports", [None, None, "true"]))
         self.assertEqual(out["events"], [{"id": "reports", "first": True, "api": None}])
 
     def test_storage_that_throws_is_no_view(self):
@@ -1844,8 +2078,9 @@ function run() { OUT.R = R; OUT.STORE = STORE; return JSON.stringify(OUT); }
                             " R.labels = Object.values(PANELS).map(p => [p.getAttribute('role'), p.getAttribute('aria-label')]);")
         self.assertEqual(out["R"]["cur"], "reports")
         self.assertEqual(out["R"]["shown"], ["view-reports"])
-        # A view whose page has no panel is not drawn.
-        self.assertEqual(out["R"]["links"], [["/reports#view=reports", "true"], ["/reports#view=cadence", None]])
+        # A view whose page has no panel is not drawn. The entries read by name (operator 2026-12-24: every sub menu is
+        # alphabetical); the view the page declared first still opens first.
+        self.assertEqual(out["R"]["links"], [["/reports#view=cadence", None], ["/reports#view=reports", "true"]])
         # A panel the page did not label takes its view's name; it is no tabpanel, as no tab names it.
         self.assertEqual(out["R"]["labels"], [[None, "Reports"], [None, "Cadence"]])
         # No tab row goes on the page, and the page hears the first view once, at DOMContentLoaded.
@@ -1872,28 +2107,28 @@ R.unknown = view.show('nope');""", hash="#view=cadence")
                                          {"id": "reports", "first": False, "api": None}])
 
     def test_a_rail_entry_and_a_v_chord_switch_the_view(self):
-        out = self.run_view("""RAIL()[1].fire('click'); R.click = view.current();
+        out = self.run_view("""ENTRY('cadence').fire('click'); R.click = view.current();
 const key = k => (DOC.keydown || []).forEach(f => f({ type: 'keydown', key: k, target: { matches: () => false }, preventDefault() {}, stopImmediatePropagation() {} }));
 key('v'); key('r'); R.chord = view.current(); R.keys = window.PAGE_KEYS;""")
         self.assertEqual(out["R"]["click"], "cadence")
         self.assertEqual(out["R"]["chord"], "reports")
-        self.assertEqual(out["R"]["keys"], [["/", "Filter reports"], ["v r / v c", "Reports or Cadence view"]])
+        self.assertEqual(out["R"]["keys"], [["/", "Filter reports"], ["v c / v r", "Cadence or Reports view"]])
 
     def test_the_rail_lists_the_views_under_the_page_and_marks_the_current_one(self):
         out = self.run_view("""const links = () => LI.children[0].children.map(li => li.children[0]);
 R.links = links().map(a => [a.getAttribute('href'), a.children[0].textContent, a.getAttribute('aria-current')]);
-let stopped = false; links()[1].fire('click', { preventDefault() { stopped = true; } }); R.after = [view.current(), stopped, location.hash];
+let stopped = false; links()[0].fire('click', { preventDefault() { stopped = true; } }); R.after = [view.current(), stopped, location.hash];
 R.marked = links().map(a => a.getAttribute('aria-current'));""")
-        self.assertEqual(out["R"]["links"], [["/reports#view=reports", "Reports", "true"], ["/reports#view=cadence", "Cadence", None]])
+        self.assertEqual(out["R"]["links"], [["/reports#view=cadence", "Cadence", None], ["/reports#view=reports", "Reports", "true"]])
         # On the page a sub-entry switches in place, so the page keeps its filters (?job=); the href opens a new tab there.
         self.assertEqual(out["R"]["after"], ["cadence", True, "#view=cadence"])
-        self.assertEqual(out["R"]["marked"], [None, "true"])
+        self.assertEqual(out["R"]["marked"], ["true", None])
 
     def test_a_count_shows_on_its_rail_entry_and_null_hides_it(self):
-        out = self.run_view("""view.count('cadence', 7); const n = RAIL()[1].children[1]; R.on = [n.textContent, n.hidden];
-view.count('cadence', null); R.off = n.hidden; R.label = RAIL()[1].children[0].textContent;""")
+        out = self.run_view("""view.count('cadence', 7); const n = ENTRY('cadence').children[1]; R.on = [n.textContent, n.hidden];
+view.count('cadence', null); R.off = n.hidden; R.label = ENTRY('cadence').children[0].textContent; R.other = ENTRY('reports').children[1].hidden;""")
         self.assertEqual(out["R"]["on"], ["7", False])
-        self.assertEqual((out["R"]["off"], out["R"]["label"]), (True, "Cadence"))
+        self.assertEqual((out["R"]["off"], out["R"]["label"], out["R"]["other"]), (True, "Cadence", True))
 
     def test_a_page_with_a_marker_keeps_views_without_a_panel_and_gets_no_tab_row(self):
         out = self.run_view("""R.hostEmpty = HOST.children.length === 0;
@@ -1904,10 +2139,70 @@ view.show('cadence'); R.back = shown();""", host=True)
         # them; the rail lists them, and the marker stays empty (pack sd:7084).
         self.assertTrue(out["R"]["hostEmpty"], "a tab row went in the page's #viewswitch")
         self.assertNotIn("before", out)
-        self.assertEqual(out["R"]["links"], ["/reports#view=reports", "/reports#view=cadence", "/reports#view=gone"])
+        self.assertEqual(out["R"]["links"], ["/reports#view=cadence", "/reports#view=gone", "/reports#view=reports"])
         self.assertEqual(out["R"]["gone"], ["gone", [], "#view=gone"])
         self.assertEqual(out["R"]["back"], ["view-cadence"])
         self.assertEqual([e["id"] for e in out["events"]], ["reports", "gone", "cadence"])
+
+    def test_the_views_read_by_name_whatever_order_the_page_declared_them_in(self):
+        """Operator 2026-12-24: every sub menu is alphabetical, case and digits read as a person does."""
+        views = ("window.PAGE_VIEWS = [{ id: 'reports', label: 'reports' }, { id: 'cadence', label: 'View 10' }, { id: 'b', label: 'View 9' },"
+                 " { id: 'a', label: 'Alarms' }, { id: 'z', label: 'Zones' }];\n")
+        out = self.run_view("R.names = RAIL().map(a => a.children[0].textContent); R.cur = view.current(); R.keys = window.PAGE_KEYS.at(-1);", host=True, before=views)
+        self.assertEqual(out["R"]["names"], ["Alarms", "reports", "View 9", "View 10", "Zones"])
+        self.assertEqual(out["R"]["cur"], "reports", "the view declared first opens first, wherever its name puts it")
+        self.assertEqual(out["R"]["keys"], ["v a / v r / v b / v c / v z", "Alarms, reports, View 9, View 10 or Zones view"])
+
+    def test_a_view_the_page_marks_first_opens_first(self):
+        views = "window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }, { id: 'cadence', label: 'Cadence' }, { id: 'pulls', label: 'Pull requests', first: true }];\n"
+        out = self.run_view("R.cur = view.current();", host=True, before=views)
+        self.assertEqual(out["R"]["cur"], "pulls")
+        self.assertEqual(self.run_view("R.cur = view.current();", host=True, before=views, hash="#view=cadence")["R"]["cur"], "cadence")
+
+    def test_the_operators_order_of_the_pages_views_wins_and_the_rest_follow_by_name(self):
+        """Settings > Sidebar saves `order|<page>|<view>, …` (SHELL_ORDER): the views it names lead, in its order."""
+        out = self.run_view("R.names = RAIL().map(a => a.children[0].textContent); R.cur = view.current();", host=True,
+                            before="ORDER.Reports = ['Reports', 'A view that left', 'No panel']; ORDER.Tasks = ['Cadence'];\n")
+        self.assertEqual(out["R"]["names"], ["Reports", "No panel", "Cadence"])
+        self.assertEqual(out["R"]["cur"], "reports")
+        junk = self.run_view("R.names = RAIL().map(a => a.children[0].textContent);", host=True, before="ORDER.Reports = 'Reports';\n")
+        self.assertEqual(junk["R"]["names"], ["Cadence", "No panel", "Reports"], "an order that is no list is no order")
+
+    def test_a_view_that_names_another_in_under_is_that_views_sub_entry(self):
+        """sd:15772: each plugin's settings view sits under Plugins. A sub-view follows its view, by name among its own."""
+        views = ("window.PAGE_VIEWS = [{ id: 'general', label: 'General' }, { id: 'p-bb', label: 'Beta', under: 'plugins' }, { id: 'sidebar', label: 'Sidebar' },"
+                 " { id: 'plugins', label: 'Plugins' }, { id: 'p-aa', label: 'Alpha', under: 'plugins' }, { id: 'lost', label: 'Lost', under: 'no-such-view' }];\n")
+        body = ("const tree = ul => ul.children.map(li => { const box = li.querySelector(':scope > ul'); const name = li.children[0].children[0].textContent;"
+                " return box ? [name, box.className, tree(box)] : name; });\n"
+                "R.tree = tree(LI.children[0]); R.keys = window.PAGE_KEYS.at(-1)[1]; R.shown = view.show('p-aa') && view.current();"
+                " R.marked = MADE.filter(e => e.tagName === 'a' && e.getAttribute('aria-current')).map(a => a.getAttribute('href'));")
+        out = self.run_view(body, host=True, before=views)
+        self.assertEqual(out["R"]["tree"], ["General", "Lost", ["Plugins", "subnav", ["Alpha", "Beta"]], "Sidebar"])
+        self.assertEqual(out["R"]["keys"], "General, Lost, Plugins, Alpha, Beta or Sidebar view")
+        self.assertEqual((out["R"]["shown"], out["R"]["marked"]), ("p-aa", ["/reports#view=p-aa"]))
+
+    def test_a_sub_entry_with_one_view_lists_no_view_under_it(self):
+        """Operator 2026-12-24: a third level for one item says nothing. Reports is a sub-entry under Activity here."""
+        one = "window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }];\n"
+        out = self.run_view("R.under = LI.children.length; R.cur = view.current(); R.shown = !PANELS['view-reports'].hidden;", before=one)
+        self.assertEqual((out["R"]["under"], out["R"]["cur"], out["R"]["shown"]), (0, "reports", True))
+        self.assertEqual(out["events"], [{"id": "reports", "first": True, "api": None}], "the view still shows and fires")
+        # A top-level entry keeps its one view, and a sub-entry with two lists both.
+        top = self.run_view("R.names = RAIL().map(a => a.children[0].textContent);", before=one + "GROUPS[0][1][1].length = 3;\n")
+        self.assertEqual(top["R"]["names"], ["Reports"])
+        self.assertEqual(self.run_view("R.names = RAIL().map(a => a.children[0].textContent);")["R"]["names"], ["Cadence", "Reports"])
+
+    def test_the_pages_under_the_entry_join_its_views_in_one_list_by_name(self):
+        """Operator 2026-12-24: views and sub-pages are one alphabetical list under the open entry, not two."""
+        pages = ("{ const ul = El('ul'); ul.className = 'subnav'; ul.setAttribute('aria-label', 'Reports pages');\n"
+                 "  for (const name of ['Ponytail Board', 'Brief Cadence']) { const li = El('li'), a = El('a'), nm = El('span'); nm.className = 'nm'; nm.textContent = name;"
+                 " a.setAttribute('href', '/' + name[0]); a.append(nm); li.append(a); ul.append(li); }\n  LI.append(ul); }\n")
+        body = "R.lists = LI.children.map(ul => ul.getAttribute('aria-label')); R.names = LI.children[0].children.map(li => li.children[0].children[0].textContent);"
+        out = self.run_view(body, before=pages)
+        self.assertEqual(out["R"]["lists"], ["Reports views"], "the pages' own list is gone")
+        self.assertEqual(out["R"]["names"], ["Brief Cadence", "Cadence", "Ponytail Board", "Reports"])
+        ordered = self.run_view(body, before=pages + "ORDER.Reports = ['Reports', 'Ponytail Board'];\n")
+        self.assertEqual(ordered["R"]["names"], ["Reports", "Ponytail Board", "Brief Cadence", "Cadence"])
 
     def test_the_palette_lists_the_page_views_and_the_saved_view_chips_are_gone(self):
         # sd:5064: "views" are the page's panels only; the saved-view chips (shell.views) and their CSS are gone.
@@ -1922,6 +2217,251 @@ view.show('cadence'); R.back = shown();""", host=True)
         self.assertIn('.rail nav .subnav a[aria-current="true"]', SHELL_CSS)
         self.assertIn(".rail nav .subnav .n { margin-left: auto;", SHELL_CSS)
 
+
+
+#: The rail's own lines, cut out of shell.js: the groups, where a plugin page joins them, their order, and the markup.
+RAIL_GROUPS = re.search(r"^  const GROUPS = \[\n.*?^  const hrefOf = name => PAGES\[name\];$", SHELL_JS, re.S | re.M)
+RAIL_BADGES = re.search(r"^  const counts = Object\.assign.*?^  const badge = [^\n]*$", SHELL_JS, re.S | re.M)
+RAIL_NAV = re.search(r'<nav aria-label="Sections" id="sections">.*?\n    </nav>', SHELL_JS, re.S)
+
+
+class TheRail(unittest.TestCase):
+    """Operator 2026-12-24 (sd:15772): the sidebar's groups are Now, Work, Knowledge, Areas and Fleet, then Settings and
+    Help with no group name. A group's dashboards read by name, but for the entries the core puts first and a plugin
+    page's own place; the operator's order (Settings > Sidebar, SHELL_ORDER) wins. A page that sits under an entry is its
+    sub-entry, listed by name and shown only while that entry is open."""
+
+    def rail(self, page="Today", before=""):
+        """The rail drawn on `page`: `[[group, [entry | [entry, shown, [sub, ...]], ...]], ...]` and the markup."""
+        cuts = [cut.group(0) for cut in (RAIL_GROUPS, RAIL_BADGES, RAIL_NAV) if cut]
+        self.assertEqual(len(cuts), 3, "shell.js no longer holds the rail lines this test cuts out")
+        groups_js, badges_js, nav_js = cuts
+        script = ("var window = globalThis, OUT = { error: null };\n" + MARKUP_JS + "\nconst { html } = window.markup;\n"
+                  f"var document = {{ body: {{ dataset: {{ page: {json.dumps(page)} }} }} }};\n"
+                  "const ICON = n => html`<svg data-icon=\"${n}\"></svg>`;\n" + before + "\ntry {\n"
+                  + groups_js + "\nconst page = document.body.dataset.page;\n" + badges_js
+                  + "\nOUT.nav = html`" + nav_js + "`.text; OUT.feedback = FEEDBACK; OUT.usual = RAIL_DEFAULT;\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; }\n"
+                  "function run() { return JSON.stringify(OUT); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertIsNone(out["error"])
+        groups = []
+        for chunk in out["nav"].split("<div>")[1:]:
+            label = re.match(r'<span class="label">([^<]*)</span>', chunk)
+            entries: list = []
+            under = None
+            for sub, hidden, close, name in re.findall(r'<ul class="subnav" aria-label="([^"]*) pages"( hidden)?>|(</ul>)|<a href="[^"]*" data-section="([^"]*)"', chunk):
+                if sub:
+                    self.assertEqual(sub, entries[-1], "a sub-entry list is named for the entry it follows")
+                    under = entries[-1] = [sub, not hidden, []]
+                elif close:
+                    under = None
+                elif under:
+                    under[2].append(name)
+                else:
+                    entries.append(name)
+            groups.append([label.group(1) if label else "", entries])
+        self.feedback, self.usual = out["feedback"], out["usual"]
+        return groups, out["nav"]
+
+    def test_the_groups_are_now_work_knowledge_areas_fleet_and_each_reads_by_name(self):
+        groups, _ = self.rail()
+        self.assertEqual(groups, [
+            ["Now", ["Today", "Briefs", "Decide", "Messages"]],  # Today leads Now: the core puts it first
+            ["Work", ["Research", "Tasks", "Tickets", "Writing"]],
+            ["Knowledge", [["Files", False, ["Designs", "Documents", "Learning", "Studio"]], "Notes", "Skills", "Watches"]],
+            ["Areas", ["Personal"]],
+            ["Fleet", [["Activity", False, ["Brief Cadence", "Reports"]], "Health", "Management", "Metrics"]],
+            ["", ["Settings", "Help"]]])  # the group with no name keeps its written order
+
+    def test_sub_entries_show_only_while_their_entry_or_one_of_them_is_the_page(self):
+        def shown(page):
+            return {entry[0]: entry[1] for _, entries in self.rail(page)[0] for entry in entries if isinstance(entry, list)}
+
+        self.assertEqual(shown("Today"), {"Files": False, "Activity": False})
+        self.assertEqual(shown("Files"), {"Files": True, "Activity": False})
+        self.assertEqual(shown("Learning"), {"Files": True, "Activity": False})
+        self.assertEqual(shown("Brief Cadence"), {"Files": False, "Activity": True})
+        _, nav = self.rail("Reports")
+        self.assertIn('<ul class="subnav" aria-label="Files pages" hidden>', nav)
+        self.assertIn('<ul class="subnav" aria-label="Activity pages">', nav)
+        # The sub-entry that is the page is the current one; its entry is not.
+        self.assertRegex(nav, r'data-section="Reports" aria-current="page"><span class="nm">Reports</span>')
+        self.assertNotRegex(nav, r'data-section="Activity"[^>]*aria-current')
+        self.assertIn('.rail nav .subnav[hidden] { display: none; }', SHELL_CSS)
+
+    def test_the_operators_order_wins_and_what_it_does_not_name_follows_in_the_default_order(self):
+        order = ("window.SHELL_ORDER = { Work: ['Writing', 'Tasks', 'Writing', 'Today', 'No such page'], Now: ['Decide'], Files: ['Studio', 'Documents'],"
+                 " Fleet: 'Metrics', '': ['Help', 'Settings'] };\n")
+        groups = dict(self.rail(before=order)[0])
+        self.assertEqual(groups["Work"], ["Writing", "Tasks", "Research", "Tickets"])
+        self.assertEqual(groups["Now"], ["Decide", "Today", "Briefs", "Messages"], "the operator's order outranks the core's first entry")
+        self.assertEqual(groups["Knowledge"][0], ["Files", False, ["Studio", "Documents", "Designs", "Learning"]])
+        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Health", "Management", "Metrics"], "an order that is no list is no order")
+        self.assertEqual(groups[""], ["Settings", "Help"], "the group with no name is not ordered")
+        # sd:15785: the order before the operator's own goes to Settings' Sidebar view, each group's entries without the sub-entries.
+        self.assertEqual(self.usual, {"Now": ["Today", "Briefs", "Decide", "Messages"], "Work": ["Research", "Tasks", "Tickets", "Writing"],
+                                      "Knowledge": ["Files", "Notes", "Skills", "Watches"], "Areas": ["Personal"],
+                                      "Fleet": ["Activity", "Health", "Management", "Metrics"]})
+        self.assertIn("groups: GROUPS, railDefault: RAIL_DEFAULT,", SHELL_JS)
+
+    PLUGINS = ("window.SHELL_PLUGINS = [\n"
+               " { label: 'Zebra', route: '/zb', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: '' } },\n"
+               " { label: 'Alpha', route: '/aa', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: '' } },\n"
+               " { label: 'Boards', route: '/bd', views: [], area: { icon: 'package', key: '', realm: '', group: 'Work', under: '', after: 'Tasks', before: '' } },\n"
+               " { label: 'Zoo', route: '/zo', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: 'Health' } },\n"
+               " { label: 'Albums', route: '/al', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: 'Files', after: '', before: '' } },\n"
+               " { label: 'Plain', route: '/pl', views: [] }];\n")
+
+    def test_a_plugin_page_sits_where_its_area_says_by_name_unless_it_names_its_neighbour(self):
+        groups = dict(self.rail(before=self.PLUGINS)[0])
+        self.assertEqual(groups["Areas"], ["Alpha", "Personal", "Zebra"], "an area with no group is a dashboard of Areas, by name")
+        self.assertEqual(groups["Work"], ["Research", "Tasks", "Boards", "Tickets", "Writing"], "after: right behind the entry it names")
+        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Zoo", "Health", "Management", "Metrics"],
+                         "before, with no group: the group of the entry it names, right ahead of it")
+        self.assertEqual(groups["Knowledge"][0], ["Files", False, ["Albums", "Designs", "Documents", "Learning", "Studio"]], "under: a sub-entry, by name")
+        self.assertEqual(groups["Plugins"], ["Plain"], "a page with no area keeps the Plugins group")
+        self.assertEqual(list(groups), ["Now", "Work", "Knowledge", "Areas", "Plugins", "Fleet", ""])
+
+    def test_the_operators_order_moves_a_plugin_page_off_its_own_place(self):
+        groups = dict(self.rail(before=self.PLUGINS + "window.SHELL_ORDER = { Work: ['Boards'], Areas: ['Zebra', 'Personal'] };\n")[0])
+        self.assertEqual(groups["Work"], ["Boards", "Research", "Tasks", "Tickets", "Writing"])
+        self.assertEqual(groups["Areas"], ["Zebra", "Personal", "Alpha"])
+
+    def test_a_closed_entry_carries_the_badge_its_hidden_sub_entries_would_show(self):
+        """A count is not lost with the list: closed, the entry shows the worst badge among its own and its sub-entries',
+        and says which page it is of. Open, each shows its own."""
+        counts = ("window.SHELL_COUNTS = { pages: { Reports: { n: 2, state: 'warning', what: 'late' }, 'Brief Cadence': { n: 5, state: 'info', what: 'due' },"
+                  " Documents: { n: 1, state: 'ok', what: 'new' } } };\n")
+        _, closed = self.rail(before=counts)
+        self.assertIn('data-section="Activity"><svg data-icon="activity"></svg><span class="nm">Activity</span><span class="count warning" title="2 late in Reports">2', closed)
+        self.assertNotIn('title="1 new', closed, "a badge whose state is ok does not show")
+        _, opened = self.rail("Activity", before=counts)
+        self.assertIn('<span class="nm">Activity</span><kbd>g a</kbd>', opened)
+        self.assertIn('data-section="Reports"><span class="nm">Reports</span><span class="count warning" title="2 late">2', opened)
+        self.assertIn('data-section="Brief Cadence"><span class="nm">Brief Cadence</span><span class="count info" title="5 due">5', opened)
+
+    def test_files_opens_the_first_of_its_pages_and_personal_its_place(self):
+        pages = "window.SHELL_PAGES = { Today: '/', Documents: '/documents', Designs: '/designs' };\n"
+        _, nav = self.rail(before=pages)
+        self.assertIn('<a href="/documents" data-section="Files">', nav)
+        self.assertIn('<a href="/places?realm=personal" data-section="Personal">', nav)
+        self.assertIn('<a href="#" data-section="Notes" data-unbuilt>', nav, "a section no page serves shows as not built")
+
+    def test_the_feedback_link_opens_an_issue_in_the_repository_of_the_page_shown(self):
+        """Operator 2026-12-24: the rail's foot links to the new-issue page of the page's own repository (SHELL_FEEDBACK,
+        /ui/sections.js): the core's for a core page, the plugin's for a plugin page, with the page's name in the text."""
+        core = "https://example.test/pack/issues/new?body=Dashboard%20page%3A%20__PAGE__%0A"
+        said = ("window.SHELL_PLUGINS = [{ label: 'Boards', route: '/bd', views: [] }, { label: 'No Origin', route: '/no', views: [] }];\n"
+                f"window.SHELL_FEEDBACK = {{ core: '{core}', pages: {{ Boards: 'https://example.test/boards/issues/new?body=__PAGE__' }} }};\n")
+        self.rail("Brief Cadence", before=said)
+        self.assertEqual(self.feedback, core.replace("__PAGE__", "Brief%20Cadence"))
+        self.rail("Boards", before=said)
+        self.assertEqual(self.feedback, "https://example.test/boards/issues/new?body=Boards")
+        self.rail("No Origin", before=said)
+        self.assertEqual(self.feedback, "", "a plugin with no origin has no link, not the core's")
+        # `{}` is what a request without a session gets (sd:15865).
+        for none in ("", "window.SHELL_FEEDBACK = {};\n", "window.SHELL_FEEDBACK = { core: null, pages: {} };\n", "window.SHELL_FEEDBACK = { core: 'javascript:alert(1)' };\n",
+                     "window.SHELL_FEEDBACK = { core: 'http://example.test/new' };\n"):
+            self.rail(before=none)
+            self.assertEqual(self.feedback, "", none)
+        self.assertIn('${FEEDBACK ? html`<a class="cmd" id="open-feedback" href="${FEEDBACK}" target="_blank" rel="noopener noreferrer" '
+                      'aria-label="Feedback: open an issue about this page" title="Open an issue about this page in its repository">'
+                      "${ICON('send')}<span class=\"txt\">Feedback</span></a>` : ''}", SHELL_JS)
+        self.assertIn(".rail .foot a.cmd { text-decoration: none; }", SHELL_CSS)
+
+
+class TheAreaPick(ViewCase):
+    """sd:15772: a dashboard's Area pick, first in its toolbar: All areas, Personal and each plugin area by name
+    (SHELL_AREAS). A page that sets PAGE_AREAS filters with shell.view.inArea(row) and draws again on 'shell:area'; the
+    pick is the page's own, kept in localStorage. Cut out of shell.js with the view switch, which it shares a scope with."""
+
+    AREAS = ("window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'print', label: '3D-Printing' }, { id: 'sdw', label: 'Writing' }, { id: '', label: 'No id' }];\n"
+             "window.PAGE_AREAS = true;\n")
+    SEL = "const BOX = MADE[0], SEL = BOX.select, labels = () => SEL.options.map(o => o.textContent);\n"
+
+    def run_view(self, body, hash="", host=False, store=None, before=None):
+        return super().run_view(self.SEL + body, hash, host, store, self.AREAS if before is None else before)
+
+    def test_the_pick_is_first_in_the_toolbar_and_lists_all_areas_personal_and_each_area(self):
+        out = self.run_view("R.first = TOOLBAR.children[0] === BOX; R.box = [BOX.tagName, BOX.className, BOX.hidden]; R.html = BOX.html;"
+                            " R.options = SEL.options.map(o => [o.value, o.textContent]); R.areas = view.areas(); R.now = [view.area(), SEL.value];")
+        r = out["R"]
+        self.assertEqual((r["first"], r["box"]), (True, ["label", "area-pick", False]))
+        self.assertIn('<span class="sr">Area</span><select id="area-pick" title="Show all areas, your own items or one plugin\'s">', r["html"])
+        self.assertEqual(r["options"], [["", "All areas"], ["personal", "Personal"], ["print", "3D-Printing"], ["sdw", "Writing"]])
+        self.assertEqual(r["areas"], [{"id": "", "label": "All areas"}, {"id": "personal", "label": "Personal"},
+                                      {"id": "print", "label": "3D-Printing"}, {"id": "sdw", "label": "Writing"}])
+        self.assertEqual(r["now"], ["", ""])
+        self.assertEqual(out["areas"], [], "opening the page is no pick")
+
+    def test_a_page_that_declares_no_areas_gets_no_pick_and_every_row_is_in(self):
+        out = self.run_view("R.toolbar = TOOLBAR.children.length; R.area = view.area(); R.in = view.inArea({ area: 'print' });",
+                            before="window.SHELL_AREAS = [{ id: 'print', label: '3D-Printing' }];\n", store={"sd.area./reports": "print"})
+        self.assertEqual(out["R"], {"toolbar": 0, "area": "", "in": True})
+
+    def test_a_pick_filters_rows_is_kept_and_tells_the_page_and_the_shown_view(self):
+        out = self.run_view("const rows = [{ area: 'print' }, { area: 'personal' }, {}, { area: 'sdw' }];\n"
+                            "R.all = rows.filter(view.inArea).length; SEL.value = 'print'; SEL.fire('change');\n"
+                            "R.now = [view.area(), SEL.value]; R.in = rows.filter(view.inArea);")
+        self.assertEqual((out["R"]["all"], out["R"]["now"], out["R"]["in"]), (4, ["print", "print"], [{"area": "print"}]))
+        self.assertEqual(out["STORE"], {"sd.area./reports": "print"})
+        self.assertEqual(out["areas"], [{"id": "print"}])
+        # 'shell:view' fires again for the shown view, so a page that reads on it draws the narrowed rows.
+        self.assertEqual(out["events"], [{"id": "reports", "first": True, "api": None}, {"id": "reports", "first": False, "api": None}])
+
+    def test_area_set_makes_the_pick_and_the_same_or_an_unknown_one_does_nothing(self):
+        out = self.run_view("view.areaSet('sdw'); R.set = [view.area(), SEL.value]; view.areaSet('sdw'); view.areaSet('nope'); view.areaSet('No id');"
+                            " R.kept = view.area(); view.areaSet(''); R.all = [view.area(), SEL.value];")
+        self.assertEqual((out["R"]["set"], out["R"]["kept"], out["R"]["all"]), (["sdw", "sdw"], "sdw", ["", ""]))
+        self.assertEqual(out["areas"], [{"id": "sdw"}, {"id": ""}])
+        self.assertEqual(out["STORE"], {"sd.area./reports": ""})
+
+    def test_the_kept_pick_opens_the_page_and_one_no_area_has_is_all_areas(self):
+        out = self.run_view("R.now = [view.area(), SEL.value]; R.in = [{ area: 'print' }, { area: 'sdw' }].filter(view.inArea).length;", store={"sd.area./reports": "print"})
+        self.assertEqual((out["R"]["now"], out["R"]["in"], out["areas"]), (["print", "print"], 1, []))
+        for kept in ({"sd.area./tasks": "print"}, {"sd.area./reports": "removed-plugin"}, {"sd.area./reports": "<b>"}):
+            self.assertEqual(self.run_view("R.now = view.area();", store=kept)["R"]["now"], "", kept)
+        # Storage off (a private window): the pick still works for the visit.
+        off = self.run_view("view.areaSet('print'); R.now = view.area();", store=False)
+        self.assertEqual((off["R"]["now"], off["areas"]), ("print", [{"id": "print"}]))
+
+    def test_area_counts_put_each_areas_count_beside_its_name_for_the_view_they_are_of(self):
+        out = self.run_view("const rows = [{ area: 'print' }, { area: 'print' }, { area: 'personal' }, {}];\n"
+                            "R.bare = labels(); view.areaCounts(rows); R.counted = labels();\n"
+                            "view.show('cadence'); R.other = labels(); view.areaCounts({ '': 9, sdw: 4 }); R.given = labels();\n"
+                            "view.show('reports'); R.back = labels(); view.areaCounts([], 'cadence'); R.still = labels();")
+        r = out["R"]
+        self.assertEqual(r["bare"], ["All areas", "Personal", "3D-Printing", "Writing"])
+        self.assertEqual(r["counted"], ["All areas · 4", "Personal · 1", "3D-Printing · 2", "Writing · 0"])
+        self.assertEqual(r["other"], r["bare"], "a view that was not counted shows the names alone")
+        self.assertEqual(r["given"], ["All areas · 9", "Personal · 0", "3D-Printing · 0", "Writing · 4"])
+        self.assertEqual((r["back"], r["still"]), (r["counted"], r["counted"]))
+
+    def test_an_area_whose_count_is_null_shows_its_name_alone_and_never_a_zero(self):
+        # A page whose read failed for one area passes null for it (sd:15869): "· 0" would say the area holds nothing.
+        out = self.run_view("view.areaCounts({ '': 3, print: 3, sdw: null }); R.given = labels();")
+        self.assertEqual(out["R"]["given"], ["All areas · 3", "Personal · 0", "3D-Printing · 3", "Writing"])
+
+    def test_split_counts_a_views_rows_in_the_pick_on_its_entry_and_every_area_in_the_pick(self):
+        out = self.run_view("const rows = [{ area: 'print' }, { area: 'print' }, { area: 'sdw' }];\n"
+                            "view.split('reports', rows); R.all = [ENTRY('reports').children[1].textContent, labels()];\n"
+                            "view.areaSet('print'); view.split('reports', rows); R.print = [ENTRY('reports').children[1].textContent, labels()];")
+        self.assertEqual(out["R"]["all"], ["3", ["All areas · 3", "Personal · 0", "3D-Printing · 2", "Writing · 1"]])
+        self.assertEqual(out["R"]["print"], ["2", ["All areas · 3", "Personal · 0", "3D-Printing · 2", "Writing · 1"]])
+
+    def test_a_page_that_names_the_views_it_narrows_shows_the_pick_on_those_alone(self):
+        before = self.AREAS.replace("window.PAGE_AREAS = true;", "window.PAGE_AREAS = ['cadence'];")
+        out = self.run_view("R.start = BOX.hidden; view.show('cadence'); R.on = BOX.hidden; view.show('reports'); R.off = BOX.hidden;", before=before)
+        self.assertEqual(out["R"], {"start": True, "on": False, "off": True})
+        one = self.run_view("R.start = BOX.hidden;", before=self.AREAS.replace("window.PAGE_AREAS = true;", "window.PAGE_AREAS = 'reports';"))
+        self.assertIs(one["R"]["start"], False)
+
+    def test_the_shell_hands_pages_the_area_api_and_styles_the_pick_as_a_toolbar_select(self):
+        self.assertIn("const view = { inArea, panel: viewPanelId, split: viewSplit, area: () => areaNow, areas: () => AREAS, areaSet, areaCounts,", SHELL_JS)
+        self.assertRegex(SHELL_CSS, r"\.toolbar \.area-pick select \{")
+        self.assertIn(".area-pick[hidden] { display: none; }", SHELL_CSS)
 
 
 SHIFT = re.search(r"^  // shift:start\n(.*?)^  // shift:end$", SHELL_JS, re.S | re.M)
@@ -1964,9 +2504,11 @@ class TheShapeshiftBar(unittest.TestCase):
         # Reports, Activity, Briefs and Today drew the bar in their markup and wired it in their script; the shell draws it
         # now on every page that marks row 1 (data-shift). The pages whose own bar has readings of its own keep theirs.
         marked = [p for p in sorted(V2.glob("*.html")) if "data-shift" in p.read_text(encoding="utf-8")]
-        for name in ("reports", "activity", "briefs", "today", "health", "contributions", "designs", "management", "decide",
-                     "github"):
+        # sd:15772: Contributions and GitHub are the GitHub plugin's documents now, so the pack holds neither.
+        for name in ("reports", "activity", "briefs", "today", "health", "designs", "management", "decide"):
             self.assertIn(V2 / f"{name}.html", marked)
+        for name in ("contributions", "github"):
+            self.assertFalse((V2 / f"{name}.html").exists(), name)
         for page in marked:
             text = page.read_text(encoding="utf-8")
             files = [(page.name, text)] + [(f"{n}.js", (STATIC / f"{n}.js").read_text(encoding="utf-8"))
@@ -2091,7 +2633,10 @@ class TheSelect(unittest.TestCase):
                 names = [n for n in names if not n.startswith(":where(") and "tile-f" not in n and ":not(select)" not in n]
                 if names and redraw.search(body):
                     found.append(f"{path.name}: {', '.join(names)}")
-        self.assertEqual(found, [])
+        # sd:15772: the shell's own Area pick stands beside the search field in row 1, so it takes the field's corners
+        # and text size, not a filter row's pill. That one rule, with those two properties and no other, is the shell's.
+        self.assertIn("\n.toolbar .area-pick select { border-radius: var(--radius-md); font-size: var(--text-sm); }\n", SHELL_CSS)
+        self.assertEqual(found, ["shell.css: .toolbar .area-pick select"])
 
 
 class TheOneViewModel(unittest.TestCase):
@@ -2109,18 +2654,27 @@ class TheOneViewModel(unittest.TestCase):
     TAB = re.compile(r"""role=["']?tab(list|panel)?\b|'role', 'tab|class="(subviews|sv)\b|\bsv-[a-z]""")
 
     def declared(self, stem):
+        """The view ids `stem`'s script declares, and whether the script keeps only those whose panel its document holds."""
         js = (STATIC / f"{stem}.js").read_text(encoding="utf-8") if (STATIC / f"{stem}.js").exists() else ""
-        block = re.search(r"PAGE_VIEWS = \[(.*?)\];", js, re.S)
+        # The whole statement: Briefs declares one list for /briefs and one for /briefs/cadence (`? [...] : [...]`).
+        block = re.search(r"PAGE_VIEWS = (.*?\])(\.filter\(v => [^\n]*\))?;", js, re.S)
         # A view that names another view's panel (panel: 'reports', sd:5461) has no panel of its own.
         own = [m.group(1) for m in re.finditer(r"\{ id: '([a-z0-9-]+)'[^}]*\}", block.group(1)) if "panel:" not in m.group(0)] if block else []
-        return set(own) | \
-            set(re.findall(r'data-place-view="([a-z0-9-]+)"', self.PAGES[stem]))
+        # Documents' one view is the list its address names (`id: LISTED`), each a panel of documents.html (sd:15772).
+        lists = re.search(r"const LISTS = \{([^}]*)\};", js)
+        if block and lists and "{ id: LISTED," in block.group(1):
+            own += re.findall(r"(\w+): '", lists.group(1))
+        return (set(own) | set(re.findall(r'data-place-view="([a-z0-9-]+)"', self.PAGES[stem])), bool(block and block.group(2)))
 
     def test_every_rail_page_is_read(self):
         from sd_dashboard import v2
         # A page served only under another section's route (watch.html, sd:11214) is not a rail page.
         more = {html.removesuffix(".html") for entry in v2.registry.PAGES for _, html in entry.more}
-        self.assertEqual(len(set(self.PAGES) - more), len(v2.SECTIONS), "a page joined the rail without this test reading it")
+        # sd:15772: two rail pages share another's document: Brief Cadence is on briefs.html and Learning on documents.html.
+        self.assertEqual(set(self.PAGES) - more, {entry.html.removesuffix(".html") for entry in v2.registry.PAGES},
+                         "a page joined the rail without this test reading it")
+        self.assertEqual({entry.section: entry.html for entry in v2.registry.PAGES if entry.html != f"{entry.name}.html"},
+                         {"Brief Cadence": "briefs.html", "Learning": "documents.html"})
 
     def test_no_page_draws_tabs_outside_the_shells_view_switch(self):
         found = [(name, m.group(0)) for name, text in [*((f"{k}.html", v) for k, v in self.PAGES.items()), *PAGE_JS.items()]
@@ -2129,13 +2683,20 @@ class TheOneViewModel(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_every_view_panel_is_a_declared_view_and_every_declared_view_has_its_panel(self):
-        stray, missing = [], []
+        stray, missing, elsewhere = [], [], {}
         for stem, page in sorted(self.PAGES.items()):
-            views, panels = self.declared(stem), set(re.findall(r'id="view-([a-z0-9-]+)"', page)) - self.LAYOUT.get(stem, set())
+            (views, kept), panels = self.declared(stem), set(re.findall(r'id="view-([a-z0-9-]+)"', page)) - self.LAYOUT.get(stem, set())
             stray += [f"{stem}: view-{p}" for p in sorted(panels - views)]
-            if 'id="viewswitch"' not in page:
+            # sd:15784: a view is on the page that holds its panel. A script that two documents load (Health's, with the
+            # GitHub plugin's Checkouts; Management's, with its Repos) keeps the views whose panel its document holds.
+            if 'id="viewswitch"' not in page and not kept:
                 missing += [f"{stem}: {v}" for v in sorted(views - panels)]
+            elif kept:
+                elsewhere[stem] = sorted(views - panels)
         self.assertEqual((stray, missing), ([], []))
+        self.assertEqual(elsewhere, {"health": ["checkouts"], "management": ["repos"]})
+        for stem in elsewhere:
+            self.assertRegex((STATIC / f"{stem}.js").read_text(encoding="utf-8"), r"\]\.filter\(v => (document\.getElementById\(`view-\$\{v\.id\}`\)|HAS\(v\.id\))\);")
 
 
 class TheFilterBar(unittest.TestCase):

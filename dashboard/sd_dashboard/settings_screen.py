@@ -44,6 +44,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 from . import pack_call, pack_library
 
@@ -56,6 +57,11 @@ VERB_SECONDS = 300.0
 
 #: The plugin verbs Settings runs (sd:15418).
 VERBS = ("add", "update", "remove")
+
+#: A plugin repository's address (sd:15772): https with no login in it, or ssh. No other git transport: `ext::` runs a command.
+REPO_URL = re.compile(r"(?:https://[A-Za-z0-9.-]+(?::[0-9]+)?/|ssh://git@[A-Za-z0-9.-]+(?::[0-9]+)?/|git@[A-Za-z0-9.-]+:)"
+                      r"((?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*?)(?:\.git)?/?")
+CLONE_SECONDS = 120.0
 
 #: One verb at a time: two updates of one checkout would each move it and put it back under the other.
 VERB_LOCK = threading.Lock()
@@ -79,7 +85,7 @@ PREFIX = re.compile(r"[a-z]{2,8}")
 
 #: The pack's `sd_lib.FLEET_KEYS`, in the order the page lists them; `test_v2_settings` pins the two equal.
 FLEET = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "status_companions",
-         "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks")
+         "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks", "ticket_guard")
 
 #: Plain names for the deep review's settings, where the key's last word is not one.
 DEEP_NAMES = {"bound_minutes": "time limit", "agents": "most helper agents at once"}
@@ -216,6 +222,180 @@ def _bounded(reads: dict, seconds: float) -> dict:
     return {key: started[key][1][0] if key in started and started[key][1] else None for key in reads}
 
 
+def clones_folder():
+    """Where Add repository clones (sd:15772). The folder is the list of added repositories: there is no other store.
+    Its `.removed` child holds each clone Remove moved aside (`_aside`); nothing lists it and nothing empties it."""
+    import os
+    from pathlib import Path
+
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "sd-ai-command-pack" / "plugin-repos"
+
+
+def clones() -> list:
+    folder = clones_folder()
+    return sorted(p for p in folder.iterdir() if (p / ".git").is_dir() and not p.name.startswith(".")) if folder.is_dir() else []
+
+
+def _git(*args: str, cwd=None, seconds: float = 20.0):
+    import os
+
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=seconds, check=False,
+                          stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https:ssh"})
+
+
+def repositories() -> list[dict]:
+    """Each added repository: its folder and the address it came from."""
+    return [{"root": str(p), "name": p.name, "url": _git("config", "--get", "remote.origin.url", cwd=p).stdout.strip()} for p in clones()]
+
+
+def _clone(url: str):
+    """Clone a plugin repository, whose plugins the Install list then offers. Nothing in it runs until one is installed."""
+    import shutil
+    import tempfile
+
+    name = "-".join(REPO_URL.fullmatch(url)[1].split("/")[-2:])
+    folder = clones_folder()
+    target = folder / name
+    with VERB_LOCK:
+        if target.exists():
+            raise ValueError(f"{name} is already added, at {target}")
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder, prefix=".clone-") as tmp:
+            fresh = f"{tmp}/repo"
+            try:
+                done = _git("clone", "--quiet", "--", url, fresh, seconds=CLONE_SECONDS)
+            except subprocess.TimeoutExpired:
+                raise ValueError(f"git clone of {url} ran past {CLONE_SECONDS:g} seconds; nothing was added") from None
+            if done.returncode:
+                raise ValueError(f"git clone of {url} failed: {(done.stderr.strip().splitlines() or ['no reason given'])[-1]}")
+            from pathlib import Path
+
+            found = _in_checkout(Path(fresh), {}, set())
+            if not found:
+                raise ValueError(f"{url} holds no {MANIFEST} at its top or one folder below; nothing was added")
+            shutil.move(fresh, target)
+    return {"verb": "clone", "name": str(target), "said": [f"added {name}: {len(found)} plugins"]}
+
+
+def _keep_tags(clone: Path) -> None:
+    """Refuse a clone with an annotated tag its remote does not hold (second review, sd:15862). The tag object, its
+    message and signature, is in no commit the unpushed read sees, and git records no fetch of a tag: only the remote
+    can say. A clone with no annotated tag asks nothing."""
+    tags = _git("for-each-ref", "--format=%(objecttype) %(objectname)%09%(refname)", "refs/tags", cwd=clone)
+    mine = {line[4:] for line in tags.stdout.splitlines() if line.startswith("tag ")}
+    if not (tags.returncode or mine):
+        return
+    held = None
+    if not tags.returncode:
+        try:
+            held = _git("ls-remote", "--tags", "--refs", "origin", cwd=clone, seconds=30)
+        except subprocess.TimeoutExpired:
+            pass
+    if held is None or held.returncode:
+        raise ValueError(f"{clone.name} may hold an annotated tag of its own: its tags could not be checked: {clone}")
+    only = sorted(mine - set(held.stdout.splitlines()))
+    if only:
+        raise ValueError(f"{clone.name} holds the tag {only[0].partition('refs/tags/')[2]}, which its remote does not: "
+                         f"push it, or delete the clone by hand: {clone}")
+
+
+def _keep_worktrees(clone: Path) -> None:
+    """Refuse a clone with a linked worktree (lead review, sd:15862): its commits and its records are in the clone's
+    git directory, and Remove's other reads see the clone's own HEAD, branches, tags and stash only."""
+    listed = _git("worktree", "list", "--porcelain", cwd=clone)
+    others = [line[len("worktree "):] for line in listed.stdout.splitlines() if line.startswith("worktree ")][1:]
+    if others:
+        raise ValueError(f"{clone.name} has a linked worktree, {others[0]}: remove it first (git worktree remove), "
+                         f"or delete the clone by hand: {clone}")
+    if listed.returncode:
+        raise ValueError(f"{clone.name} has worktrees git could not list: {clone}")
+
+
+def _keep_submodules(clone: Path) -> None:
+    """Refuse a clone with an initialized submodule (lead review, sd:15862): its commits, stash and branches are under
+    the clone's `.git/modules`, where none of Remove's reads looks, and Remove does not walk in to judge them. A
+    submodule `.gitmodules` names and nobody initialized has no folder there."""
+    modules = clone / ".git" / "modules"
+    held = sorted(p.name for p in modules.iterdir()) if modules.is_dir() else []
+    if held:
+        raise ValueError(f"{clone.name} has an initialized submodule, {held[0]}: its work is not read, so delete the "
+                         f"clone by hand: {clone}")
+
+
+def _keep_flagged(clone: Path) -> None:
+    """Refuse a clone with a file the index hides from `git status` (lead review, sd:15862): marked skip-worktree or
+    assume-unchanged, an edit to it is in no read of Remove's. The flag alone refuses; the file is not compared.
+    `git ls-files -v` tags a skip-worktree entry `S` and writes the tag of an assume-unchanged one in lower case."""
+    # ls-files-form: plain -- each entry's tag is read; an unmerged path listed once per stage changes no answer.
+    listed = _git("ls-files", "-v", "-z", cwd=clone)
+    hidden = [entry[2:] for entry in listed.stdout.split("\0") if entry[:1].islower() or entry[:1] == "S"]
+    if hidden:
+        raise ValueError(f"{clone.name} hides {hidden[0]} from git status (skip-worktree or assume-unchanged), so an edit "
+                         f"to it is not seen: clear the flag, or delete the clone by hand: {clone}")
+    if listed.returncode:
+        raise ValueError(f"{clone.name} has files git could not list: {clone}")
+
+
+def _aside(clone: Path) -> Path:
+    """Move a clone into `.removed` beside the clones and answer where it is (lead ruling, sd:15862): Remove deletes
+    nothing. Review after review found one more thing in a clone that Remove's reads do not see, last a hook under
+    `.git/hooks`; a clone moved whole keeps them all. The same folder's child, so the rename stays on one volume."""
+    import os
+    import time
+
+    dest = clones_folder() / ".removed" / f"{clone.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    try:
+        dest.parent.mkdir(exist_ok=True)
+        if os.path.lexists(dest):  # a rename replaces an empty folder: never over, and never into, one that is there
+            raise FileExistsError(f"{dest} exists")
+        clone.rename(dest)
+    except OSError as error:
+        raise ValueError(f"{clone.name} was not moved, and is where it was: {error}") from None
+    return dest
+
+
+def _forget(root: str):
+    """Take an added repository off the list: move its clone aside (`_aside`), never delete it. Only one of `clones()`,
+    with no plugin registered from it. A clone with work of its own is refused first, as an early warning and no longer
+    the last guard: a changed or ignored file, a file an index flag hides, an unpushed commit, a stash, a linked
+    worktree, an initialized submodule, an annotated tag its remote does not hold."""
+    with VERB_LOCK:
+        clone = next((p for p in clones() if str(p) == root), None)
+        if clone is None:
+            raise ValueError(f"{root} is not an added repository")
+        real = str(clone.resolve())
+        used = [str(e.get("prefix") or e["root"]) for e in _entries() if f"{e['root']}/".startswith(f"{real}/")]
+        if used:
+            raise ValueError(f"{clone.name} still has installed plugins: {', '.join(used)}. Remove them first.")
+        _keep_worktrees(clone)  # first: the unpushed read sees a worktree's commit too, and this one names the worktree
+        # Outside review (sd:15862): a file git ignores and a stash are in neither of the first two reads, and each can
+        # be the only copy of someone's work. A compiled file in a `__pycache__` is the dashboard's own, written when it
+        # loads a plugin's pages.
+        # `--untracked-files=all` (lead review, sd:15862): the clone's `status.showUntrackedFiles=no` hid an untracked draft.
+        for args, what in ((("status", "--porcelain", "--ignored", "--untracked-files=all"), "changed files"),
+                           (("stash", "list"), "stashed work"),  # before the next read, which sees a stash as a ref
+                           # `--all --reflog` (lead review, sd:15862): a commit under any ref of the clone's, or one only
+                           # a reflog still names (made on a pinned HEAD before another version was picked), is unpushed.
+                           (("log", "--oneline", "-1", "HEAD", "--all", "--reflog", "--not", "--remotes"), "unpushed commits")):
+            done = _git(*args, cwd=clone)
+            # A compiled file only (lead review, sd:15862): any other file under a `__pycache__` is someone's. Git
+            # quotes a path with a space or a letter that is not ASCII, so the quotes come off before the name is read.
+            found = [line for line in done.stdout.splitlines()
+                     if not (line.startswith("!! ") and line.rstrip('"').endswith(".pyc")
+                             and "__pycache__" in line[3:].strip('"').split("/")[:-1])]
+            if not done.returncode and found and all(line.startswith("!! ") for line in found):
+                raise ValueError(f"{clone.name} holds {found[0][3:]}, a file git ignores and no remote keeps: "
+                                 f"move it, or delete the clone by hand: {clone}")
+            if done.returncode or found:
+                raise ValueError(f"{clone.name} has {what}, or git could not say: {clone}")
+        _keep_flagged(clone)
+        _keep_submodules(clone)
+        _keep_tags(clone)
+        dest = _aside(clone)
+    return {"verb": "forget", "name": root,
+            "said": [f"moved {root} to {dest}: nothing was deleted; delete that folder by hand when you no longer need it"]}
+
+
 def available(connection: sqlite3.Connection, entries: list[dict]) -> list[dict]:
     """The Install list (sd:15418): each `sd-plugin.json` at a repository row's checkout or one folder below it that no
     registration names, by folder. No store of its own: the manifests the checkouts hold. A folder that resolves
@@ -232,13 +412,14 @@ def available(connection: sqlite3.Connection, entries: list[dict]) -> list[dict]
         except (ValueError, paths.PathRefused):
             continue
         tops[str(top)] = top
+    tops.update((str(p), p) for p in clones())
     read = _bounded({key: (lambda top=top: _in_checkout(top, held, registered)) for key, top in tops.items()},
                     CHECKOUT_SECONDS)
     found: dict[str, dict] = {}
     for key, answer in sorted(read.items()):
         if isinstance(answer, dict):
             for root, offer in answer.items():
-                found.setdefault(root, offer)
+                found.setdefault(root, {**offer, "repo": key})
             continue
         why = f"did not answer within {CHECKOUT_SECONDS:g}s" if answer is None else f"does not read: {answer}"
         found.setdefault(key, {"root": key, "prefix": None, "description": None, "pages": False, "kinds": [],
@@ -286,7 +467,7 @@ def document(*, now: str, connection: sqlite3.Connection | None = None) -> dict:
     except ValueError as failed:
         return {**doc, "plugins": None, "plugins_reason": str(failed), "installed": None, "available": None, "restart": []}
     doc = {**doc, "plugins": plugins, "plugins_reason": reason, "installed": installed(entries), "restart": pending(entries)}
-    return {**doc, "available": available(connection, entries) if connection is not None else None}
+    return {**doc, "available": available(connection, entries) if connection is not None else None, "repos": repositories()}
 
 
 def _unset_hint(name: str) -> str:
@@ -319,26 +500,340 @@ def request_plugin(payload) -> object:
     return lambda connection: _set(found[1], found[2], value)
 
 
+#: A full commit id, as the preview names it and the verb takes it back.
+COMMIT = re.compile(r"[0-9a-f]{40}")
+#: The files of a plugin's checkout that run on this machine: its pages' code, its manifest's commands, its scripts, and
+#: the skills and agents the next `sd_install.py --user` copies for the operator's agents to follow (sd:15862).
+RUNS = re.compile(r"(?:^|/)(?:sd-plugin\.json|bin/[^/]+|(?:skills|agents)/.+|[^/]+\.(?:py|js|sh))$")
+PREVIEW_COMMITS = 30
+PREVIEW_FILES = 80
+PREVIEW_VERSIONS = 5
+
+
+def _head(folder: str) -> tuple[str | None, str | None]:
+    """The git checkout `folder` is in and its HEAD commit, or None for each: a folder outside git has no commit to pin.
+    Git that did not answer is a refusal, not that folder: read as one, Install ran with no commit (outside review, sd:15862)."""
+    if not Path(folder).is_dir():  # git has nowhere to start; sd refuses the folder itself
+        return None, None
+    try:
+        top, head = _git("rev-parse", "--show-toplevel", cwd=folder), _git("rev-parse", "HEAD", cwd=folder)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError(f"git did not answer for {folder}: read it again") from error
+    if top.returncode or head.returncode or not COMMIT.fullmatch(head.stdout.strip()):
+        return None, None
+    return top.stdout.strip(), head.stdout.strip()
+
+
+def _versions(top: str, latest: str | None) -> list[dict]:
+    """The versions a checkout offers: Latest, its upstream's head, then its newest tags, each with its commit."""
+    found = [{"label": "Latest", "commit": latest, "follow": True}] if latest else []
+    listed = _git("for-each-ref", "--sort=-version:refname", f"--count={PREVIEW_VERSIONS}",
+                  "--format=%(refname:short)%09%(objectname)%09%(*objectname)", "refs/tags", cwd=top)
+    for line in listed.stdout.splitlines():
+        name, plain, peeled = (line.split("\t") + ["", ""])[:3]
+        if COMMIT.fullmatch(peeled or plain):
+            found.append({"label": name, "commit": peeled or plain, "follow": False})
+    return found
+
+
+def _default(top: str) -> str:
+    """origin's default branch, by its short name ("main"), or "" when the checkout names none."""
+    head = _git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", cwd=top).stdout.strip()
+    if head.startswith("origin/"):
+        return head[len("origin/"):]
+    return next((name for name in ("main", "master")
+                 if _git("rev-parse", "-q", "--verify", f"refs/remotes/origin/{name}", cwd=top).returncode == 0), "")
+
+
+def _following(top: str) -> bool:
+    """Whether the checkout follows Latest: on origin's default branch, tracking it. The hub's refresh job (repo-sync's
+    plugin step) moves such a checkout to each new commit; any other state, a detached HEAD first, it leaves alone."""
+    branch = _default(top)
+    tracked = _git("rev-parse", "--symbolic-full-name", "@{upstream}", cwd=top).stdout.strip()
+    return bool(branch) and _on(top) == branch and tracked == f"refs/remotes/origin/{branch}"
+
+
+def _on(top: str) -> str:
+    """The branch the checkout's HEAD is on, or "" when it is detached."""
+    return _git("symbolic-ref", "-q", "--short", "HEAD", cwd=top).stdout.strip()
+
+
+def _attach(top: str, commit: str) -> None:
+    """Put a checkout on origin's default branch at `commit`, tracking origin: it follows Latest. A clone the dashboard
+    made, or one that was on that branch before `sd plugin update --commit` pinned it (`_update_at`). A branch that
+    holds a commit `commit` does not is refused, never moved."""
+    branch = _default(top)
+    if not branch:
+        raise ValueError(f"{top} names no default branch on origin, so it cannot follow Latest: pick a version.")
+    # Lead review (sd:15862): `-B` moves the branch, and a commit only it holds is then under no ref. A pinned clone is
+    # detached, so no check of HEAD sees the branch: a commit made on it before the pin was lost here.
+    if not _git("show-ref", "--verify", "--quiet", f"refs/heads/{branch}", cwd=top).returncode:
+        ahead = _git("rev-list", "--count", f"{commit}..refs/heads/{branch}", cwd=top).stdout.strip()
+        if ahead != "0":
+            raise ValueError(f"Not moved: {branch} in {top} holds {ahead or 'some'} commit{'s' * (ahead != '1')} that "
+                             f"{commit[:12]} does not. Merge or reset it by hand, or pick a version.")
+    for args in (("checkout", "--no-overwrite-ignore", "-B", branch, commit), ("branch", f"--set-upstream-to=origin/{branch}", branch)):
+        done = _git(*args, cwd=top, seconds=60)
+        if done.returncode:
+            raise ValueError(f"git did not put {top} on {branch}: {(done.stderr.strip().splitlines() or ['no reason given'])[-1]}")
+
+
+def _managed(top: str | None) -> bool:
+    """Whether the dashboard cloned this checkout (Plugin repositories), so it may move it to a picked version."""
+    return bool(top) and Path(top).resolve().is_relative_to(clones_folder().resolve())
+
+
+def preview(parameters: dict) -> object:
+    """`GET /api/settings/plugins/preview?verb=&name=[&commit=]` (sd:15772): what Install or Update would bring in, read
+    before it runs. Plugin code runs in the dashboard's process, so the operator sees the commit, the commits and files
+    that change, which of them run, and the commands the manifest declares; the verb then runs at that commit only.
+    `versions` is what may be picked: Latest, the default, then the newest tags. An Install picks one only in a
+    repository the dashboard cloned; your own folder installs as it stands."""
+    one = lambda key: (parameters.get(key) or [None])[0] if isinstance(parameters.get(key), list) else parameters.get(key)  # noqa: E731 - parse_qs lists
+    verb, name, want = one("verb"), one("name"), one("commit")
+    if (verb not in ("add", "update") or not isinstance(name, str) or not name.startswith("/") or len(name) > 4096
+            or (want is not None and not COMMIT.fullmatch(want))):
+        raise ValueError("Expected ?verb=add|update&name=<a plugin's folder, as an absolute path>, and commit as 40 hex digits.")
+    top, head = _head(name)
+    out: dict = {"verb": verb, "name": name, "checkout": top, "from": head, "to": head, "commits": [], "more": 0, "back": 0,
+                 "files": [], "files_total": 0, "runs": 0, "dirty": False, "declares": {}, "versions": [], "moves": [],
+                 "following": False, "managed": False,
+                 "why": "", "note": ""}
+    try:
+        if not top:
+            if verb == "update":
+                return {**out, "why": f"{name} is not in a git checkout, so it has nothing to update."}
+            own = _declares(Path(name))
+            return {**out, "declares": own, "note": "This folder is not under git, so no commit pins what you install.",
+                    "why": "" if own else UNREAD.format(at="in its folder")}
+        out["dirty"] = bool(_git("status", "--porcelain", "--", name, cwd=top).stdout.strip())
+        out.update(following=_following(top), managed=_managed(top))
+        moves = verb == "update" or _managed(top)
+        latest = None
+        if moves:
+            if _git("fetch", "--quiet", "--tags", cwd=top, seconds=30).returncode:
+                out["note"] = "git fetch failed, so this compares with what was fetched before."
+            for spec in ("@{upstream}^{commit}", "origin/HEAD^{commit}"):
+                found = _git("rev-parse", "--verify", "--quiet", spec, cwd=top)
+                if found.returncode == 0 and COMMIT.fullmatch(found.stdout.strip()):
+                    latest = found.stdout.strip()
+                    break
+            out["versions"] = _versions(top, latest)
+        to = want or (latest if moves else None) or head
+        siblings: list[dict] = []
+        if verb == "update" and not (want or latest):
+            return {**out, "why": "Its checkout follows no upstream branch and has no tag, so there is no commit to move to."}
+        if to != head:
+            if not moves:
+                return {**out, "why": "This folder is your own checkout, so it installs as it stands: move it yourself to install another version."}
+            if _git("cat-file", "-e", f"{to}^{{commit}}", cwd=top).returncode:
+                return {**out, "why": f"This checkout holds no commit {to[:12]}."}
+            log = _git("log", "--format=%h %s", f"--max-count={PREVIEW_COMMITS + 1}", f"{head}..{to}", cwd=top).stdout.splitlines()
+            back = _git("rev-list", "--count", f"{to}..{head}", cwd=top).stdout.strip()
+            # `-z` (lead review, sd:15862): git quotes a path that is not ASCII, and the closing quote hid its extension.
+            # A rename or a copy is its status and two paths, any other change one; the last is the path that comes in.
+            names = iter(_git("diff", "--name-status", "-z", head, to, cwd=top).stdout.split("\0"))
+            changed = [[status, *(next(names, "") for _ in range(2 if status[:1] in "RC" else 1))] for status in names if status]
+            files = [{"change": parts[0][:1], "path": parts[-1], "runs": bool(RUNS.search(parts[-1]))} for parts in changed]
+            siblings = [e for e in _entries() if e.get("checkout") == top and e.get("root") != name]
+            others = [str(e.get("prefix") or e["root"]) for e in siblings]
+            out.update(to=to, commits=log[:PREVIEW_COMMITS], more=max(0, len(log) - PREVIEW_COMMITS), back=int(back or 0),
+                       files=sorted(files, key=lambda f: (not f["runs"], f["path"]))[:PREVIEW_FILES], files_total=len(files),
+                       runs=sum(f["runs"] for f in files), moves=others)
+        # For an Update too (lead review, sd:15862): a commit that adds a channel's command showed none in the question.
+        own = _declares(Path(name)) if to == head else _declares_at(top, to, Path(name).resolve().relative_to(Path(top).resolve()))
+        out["declares"] = _with_siblings(top, str(to), own, siblings)
+        if not out["declares"]:
+            return {**out, "why": UNREAD.format(at="in its folder" if to == head else f"at {str(to)[:12]}")}
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {**out, "why": f"git did not answer: {type(error).__name__}"}
+    return out
+
+
+#: Why a preview asks nothing (lead review, sd:15862): `_declares` and `_declares_at` answer `{}` for a manifest they cannot
+#: read, and the question then showed no command, while the install follows a link and the pack runs what it finds.
+UNREAD = (f"{MANIFEST} of this plugin, or of one that moves with it, {{at}} is a link, is missing or is not a JSON object, so the "
+          "commands it would run cannot be shown. Read it, then use `sd plugin add` or `sd plugin update` in a terminal.")
+
+
+def _with_siblings(top: str, commit: str, own: dict, siblings: list[dict]) -> dict:
+    """`own`, the picked plugin's `declares`, with what each registered plugin the move takes along declares at `commit`
+    (lead review, sd:15929): the move puts every plugin of the checkout there, and a command it adds to a sibling runs as
+    the picked one's does. Same keys, so the page reads it as before; a sibling's entry names it: `bb: bin/x send`."""
+    out = dict(own)
+    for entry in siblings:
+        label = str(entry.get("prefix") or entry["root"])
+        theirs = _declares_at(top, commit, Path(entry["root"]).resolve().relative_to(Path(top).resolve()))
+        if not (own and theirs):
+            return {}
+        for key, found in theirs.items():
+            out[key] = out.get(key, 0) + found if key == "code_total" else [*out.get(key, []), *(f"{label}: {one}" for one in found if one)]
+    return out
+
+
+def _declares_at(top: str, commit: str, folder: Path) -> dict:
+    """`_declares` for a version not checked out: its manifest and its pages' code files, read from the commit."""
+    at = "" if str(folder) == "." else f"{folder.as_posix()}/"
+    shown = _git("show", f"{commit}:{at}{MANIFEST}", cwd=top)
+    linked = _git("ls-tree", commit, "--", f"{at}{MANIFEST}", cwd=top).stdout.startswith("120000")  # `show` prints a link's target
+    try:
+        body = json.loads(shown.stdout) if shown.returncode == 0 and not linked else None
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return {}
+    dashboard = body.get("dashboard") if isinstance(body.get("dashboard"), dict) else {}
+    pages = f"{at}{dashboard['pages']}" if isinstance(dashboard.get("pages"), str) and dashboard["pages"] else ""
+    listed = _git("ls-tree", "-r", "--name-only", "-z", commit, "--", pages, cwd=top).stdout.split("\0") if pages else []
+    code = sorted(path[len(at):] for path in listed if path.endswith((".py", ".js")))
+    return _runs(body, code)
+
+
+def _declares(root: Path) -> dict:
+    """What a manifest says the plugin runs: its pages' code files, and each channel's command."""
+    try:
+        body = None if (root / MANIFEST).is_symlink() else json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    dashboard = body.get("dashboard") if isinstance(body.get("dashboard"), dict) else {}
+    pages = root / str(dashboard.get("pages") or "") if dashboard.get("pages") else None
+    code = sorted(str(p.relative_to(root)) for p in pages.rglob("*") if p.suffix in (".py", ".js") and "__pycache__" not in p.parts) \
+        if pages and pages.is_dir() else []
+    return _runs(body, code)
+
+
+def _runs(body: dict, code: list[str]) -> dict:
+    """What a manifest says the plugin runs, with its pages' code files: the gate's `declares`. `skills`, `agents` and `bin`
+    are the names the next `sd_install.py --user` copies beside the pack's or links on PATH (sd:15862)."""
+    named = lambda key: [n for n in body[key] if isinstance(n, str)] if isinstance(body.get(key), list) else []  # noqa: E731
+    channels = body.get("channels") if isinstance(body.get("channels"), list) else []
+    # Lead review (sd:15862): a `send` that is no list of strings is a line that says so; joined, a number raised TypeError.
+    said = lambda send: (" ".join(send) if isinstance(send, list) and all(isinstance(word, str) for word in send)  # noqa: E731
+                         else "no command: its send is not a list of strings")
+    return {"code": code[:PREVIEW_FILES], "code_total": len(code),
+            "commands": [said(c.get("send", [])) for c in channels if isinstance(c, dict)],
+            "skills": named("skills"), "agents": named("agents"), "bin": named("bin"),
+            "config": sorted(k for k in body["config"] if isinstance(k, str)) if isinstance(body.get("config"), dict) else [],
+            "kinds": sorted(k for k in body["kinds"] if isinstance(k, str)) if isinstance(body.get("kinds"), dict) else []}
+
+
 def request_plugins(payload) -> object:
     """`POST /api/settings/plugins {verb, name}` (sd:15418): each verb takes a plugin's absolute folder. Not a prefix:
     two folders can hold one (sd:2540), and `sd plugin remove <prefix>` takes the earlier, not the row chosen.
     `ValueError` (400) before sd runs; sd's refusal answers 400 with its reason."""
-    verb, name = payload.get("verb"), payload.get("name")
-    if set(payload) != {"verb", "name"} or verb not in VERBS or not isinstance(name, str):
-        raise ValueError("Expected {verb, name}, the verb add, update or remove.")
+    verb, name, commit, follow = payload.get("verb"), payload.get("name"), payload.get("commit"), payload.get("follow") is True
+    if set(payload) - {"commit", "follow"} != {"verb", "name"} or verb not in (*VERBS, "clone", "forget") or not isinstance(name, str):
+        raise ValueError("Expected {verb, name}, the verb add, update, remove, clone or forget; add and update take the "
+                         "commit their preview named.")
     name = name.strip()
+    if verb == "clone":
+        if len(name) > 500 or not REPO_URL.fullmatch(name):
+            raise ValueError("Add takes a git address: https://host/owner/repo with no login in it, or git@host:owner/repo.")
+        return lambda connection: _clone(name)
     folder = name.startswith("/") and len(name) <= 4096 and not any(ord(c) < 32 or ord(c) == 127 for c in name)
     if not folder:
         raise ValueError(f"{verb.capitalize()} takes a plugin's folder, as an absolute path.")
-    return lambda connection: _verb(verb, name)
+    # sd:15772, the install gate: Install and Update run at the commit the preview showed, and at no other.
+    if verb == "update":
+        if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
+            raise ValueError("Update takes the commit its preview named: read what changes first.")
+        return lambda connection: _update_at(name, commit, follow)
+    if verb == "add":
+        top, head = _head(name)
+        # A picked mode is applied to a clone the dashboard made also when HEAD has nowhere to move (outside review,
+        # sd:15862): a version at the clone's commit detaches it, or the nightly refresh moves what the operator pinned.
+        if head != commit or (_managed(top) and follow != _following(top)):
+            if not isinstance(commit, str) or not COMMIT.fullmatch(commit) or not _managed(top):
+                raise ValueError("Not installed: the folder is not at the commit the preview named. Read the preview again.")
+            return lambda connection: _add_at(name, top, commit, follow)
+    return lambda connection: _forget(name) if verb == "forget" else _verb(verb, name)
 
 
-def _verb(verb: str, name: str):
+def _update_at(name: str, commit: str, follow: bool):
+    """Update to the commit the preview named. A version pins the checkout there, detached. Latest (`follow`) leaves it
+    on origin's default branch, where the hub's refresh job moves it to each new commit: a checkout already there
+    fast-forwards, a clone the dashboard made is pinned at the commit and then put on the branch, and your own checkout
+    in another state is left to you.
+
+    Every move is `sd plugin update --commit`, at the commit shown (sd:15862). A plain `sd plugin update` fetches first
+    and moves to whatever is newest by then, a commit no preview showed; so a checkout on the branch is pinned at the
+    commit too and put back on its branch, which must fast-forward there, as sd asks of a plain update."""
+    top, head = _head(name)
+    if not follow or not top or not head:  # `_head` names both or neither
+        return _verb("update", name, "--commit", commit)
+    if _following(top):
+        if _git("rev-parse", "--verify", "--quiet", "@{upstream}^{commit}", cwd=top).stdout.strip() != commit:
+            raise ValueError("Not updated: the repository moved since you read the preview. Read it again.")
+        if head == commit:
+            return {"verb": "update", "name": name, "said": [f"at {commit[:12]}, following Latest"]}
+        if _git("merge-base", "--is-ancestor", head, commit, cwd=top).returncode:
+            raise ValueError(f"Not updated: {_on(top)} in {top} does not fast-forward to {commit[:12]}. Merge or reset it by "
+                             "hand, or pick a version.")
+    elif not _managed(top):
+        raise ValueError(f"Not updated: {top} is your own checkout and is not on origin's default branch. Switch it "
+                         "there to follow Latest, or pick a version.")
+    branch = _on(top)
+    moved = _verb("update", name, "--commit", commit) if head != commit else {"verb": "update", "name": name, "said": []}
+    if isinstance(moved, tuple):
+        return moved
+    try:
+        _attach(top, commit)
+    except ValueError as refused:
+        raise ValueError(f"{str(refused).rstrip('.')}.{_back(top, head, branch)}") from None
+    return {**moved, "said": [*moved["said"], "following Latest"]}
+
+
+def _back(top: str, head: str | None, branch: str) -> str:
+    """Put a checkout that a refused Install or Update moved back at `head`, on `branch` when it was on one (sd:15862),
+    and say which it is. Left where the refusal found it, its registered plugins load at the refused commit on the next
+    restart, under a page that said nothing was installed."""
+    if not head:
+        return ""
+    try:
+        if (_head(top)[1], _on(top)) == (head, branch):
+            return ""
+        done = _git("checkout", "--no-overwrite-ignore", *(("-B", branch, head) if branch else ("--detach", head)), cwd=top, seconds=60)
+        why = (done.stderr.strip().splitlines() or ["no reason given"])[-1] if done.returncode else ""
+    except (OSError, subprocess.TimeoutExpired, ValueError) as error:  # ValueError: `_head`, over the same two
+        why = type(error.__cause__ or error).__name__
+    return f" {top} was not put back at {head[:12]}: {why}" if why else f" {top} is back at {head[:12]}."
+
+
+def _add_at(name: str, top: str, commit: str, follow: bool = False):
+    """Install a picked version from a repository the dashboard cloned: move the clone to `commit`, then register.
+
+    A clone that holds registered plugins moves through `sd plugin update`, which validates each of them and rolls back;
+    one that holds none is switched when it has no changed file: detached for a version, on origin's default branch for
+    Latest (`follow`). A refused Install puts the clone back where it was (`_back`): the plugins registered from it moved with it."""
+    head, branch = _head(top)[1], _on(top)
+    members = [e for e in _entries() if e.get("checkout") == top]
+    if members:
+        moved = _update_at(str(members[0]["root"]), commit, follow)
+        if isinstance(moved, tuple):
+            return moved
+    else:
+        if _git("status", "--porcelain", cwd=top).stdout.strip():
+            raise ValueError(f"Not installed: {top} has changed files, so it was not moved to {commit[:12]}.")
+        if follow:
+            _attach(top, commit)
+        else:
+            done = _git("checkout", "--no-overwrite-ignore", "--detach", commit, cwd=top, seconds=60)
+            if done.returncode:
+                raise ValueError(f"Not installed: git did not move {top} to {commit[:12]}: {(done.stderr.strip().splitlines() or ['no reason given'])[-1]}")
+    try:
+        return _verb("add", name)
+    except ValueError as refused:
+        raise ValueError(f"{str(refused).rstrip('.')}.{_back(top, head, branch)}") from None
+
+
+def _verb(verb: str, name: str, *more: str):
     """`sd plugin <verb>` as a child process with its own bound: an update's git steps can hang, which `pack_call` leaves
     out (sd:15112). Nothing on stdin: `sd plugin remove` reads its question's answer there, and no answer is no."""
     try:
         with VERB_LOCK:
-            done = subprocess.run([sys.executable, str(pack_library().parent / "bin" / "sd"), "plugin", verb, name],
+            done = subprocess.run([sys.executable, str(pack_library().parent / "bin" / "sd"), "plugin", verb, name, *more],
                                   capture_output=True, text=True, timeout=VERB_SECONDS, check=False, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return 504, {"error": f"sd plugin {verb} ran past its {VERB_SECONDS:g} seconds, so whether {name} changed is "
@@ -425,6 +920,24 @@ def _declared(lines: bool) -> dict:
     return {key: entry for key, entry in v2.settings().items() if entry.lines is lines}
 
 
+def _owner(key: str) -> dict:
+    """`{"plugin": prefix}` for a row a plugin's page declares, which Settings shows on that plugin's view (sd:15772)."""
+    from . import v2
+
+    page = next((p for p in v2.registry.PAGES[len(v2.CORE):] if any(entry.key == key for entry in p.settings)), None)
+    if page is None and (key in _github_keys() or OWNER_KEY.fullmatch(key)):
+        # Stage 1 of GitHub as a plugin (operator 2026-12-24): these rows keep their core keys until the forge work
+        # renames them, and sit on the plugin's view while it is installed.
+        page = next((p for p in v2.registry.PAGES[len(v2.CORE):] if p.routes[0] == "/github"), None)
+    return {"plugin": page.routes[0].split("/")[1]} if page else {}
+
+
+def _github_keys() -> set[str]:
+    from sd_db.contribution_github import AUTOMATION_SETTINGS
+
+    return set(AUTOMATION_SETTINGS)
+
+
 def _list(key: str):
     """A core list's parser: text to problems."""
     from sd_db import messages
@@ -434,15 +947,17 @@ def _list(key: str):
         places,
         reports_screen,
         usage_screen,
+        v2,
     )
 
-    return {"dashboard.realms": lambda text: places.parse_realms(text)[1],
+    return {"dashboard.rail_order": lambda text: v2.parse_rail_order(text)[1],
+            "dashboard.realms": lambda text: places.parse_realms(text)[1],
             "dashboard.report_families": lambda text: reports_screen.parse_families(text)[1],
             "dashboard.disk_storage": lambda text: health_collectors.parse_storage(text)[1],
             # pack sd:9257, sd:9260: system's agent-meter reads these two.
             "dashboard.usage_providers": lambda text: usage_screen.parse_providers(text)[1],
             "dashboard.status_services": lambda text: usage_screen.parse_services(text)[1],
-            # sd:11382: sd_db.messages reads the row alone.
+            # sd:11382: sd_db.messages reads the row; a plugin's own list is its watchers key (sd:15772).
             "dashboard.message_watchers": lambda text: messages.parse_watchers(text)[1],
             # sd:11997: the Messages read matches its names.
             "dashboard.operator_mentions": lambda text: messages.parse_mentions(text)[1]}[key]
@@ -486,15 +1001,15 @@ def rows(connection) -> dict:
             lists.append({"key": key, "value": found, "lines": True,
                           "source": "database" if found is not None else "unset",
                           "problem": "", "digest": setting_rows.digest(origin, found),
-                          "description": text, "choices": None})
+                          "description": text, "choices": None, **_owner(key)})
         lists.append(issues.settings_row(connection))
     except (SdDbError, sqlite3.Error, LookupError) as failed:
         out.update(dashboard=None, dashboard_reason=f"the workflow database did not answer: {failed}")
     else:
         known = _scalars()
         out.update(dashboard=lists + [scalar(DISPLAY_ZONE_KEY, DISPLAY_ZONE_TEXT, held), scalar(ADVISORY_KEY, ADVISORY_TEXT, held)]
-                   + [scalar(key, entry.text, held, entry.pattern) for key, entry in singles.items()]
-                   + [scalar(key, text, held) for key, (text, _) in AUTOMATION_SETTINGS.items()] + [scalar(key, text, held) for key, text in REVIEW.items()]
+                   + [{**scalar(key, entry.text, held, entry.pattern), **_owner(key)} for key, entry in singles.items()]
+                   + [{**scalar(key, text, held), **_owner(key)} for key, (text, _) in AUTOMATION_SETTINGS.items()] + [scalar(key, text, held) for key, text in REVIEW.items()]
                    + [scalar(key, known[key][0], held, known[key][1]) for key in DEEP] + owner_rows(connection),
                    dashboard_reason="")
     return out
@@ -513,7 +1028,7 @@ def owner_rows(connection) -> list[dict]:
     keys = writes.setting_keys(connection, "policy.owner.")
 
     held = writes.read_settings(connection, [key for key in keys if OWNER_KEY.fullmatch(key)])
-    return [{"key": key, "value": value, "row": value, "source": "database", "choices": None,
+    return [{"key": key, "value": value, "row": value, "source": "database", "choices": None, **_owner(key),
              "description": OWNER_TEXT.format(owner=key.removeprefix("policy.owner."))}
             for key, value in held.items() if value is not None]
 

@@ -12,7 +12,11 @@
 // after it ends draws every view from what it stored, Pull requests and Dependabot too (githubPulls.again,
 // githubDependabot.again; pack sd:7515: Dependabot is dependabot.js's own read, /api/github/dependabot), and Tracked
 // (githubTracked.again; pack sd:7525: tracked.js's own read, /api/github/tracked).
-window.PAGE_VIEWS = [{ id: 'pulls', label: 'Pull requests' }, { id: 'dependabot', label: 'Dependabot' }, { id: 'tracked', label: 'Tracked' }, { id: 'protection', label: 'Protection' }];
+// sd:15772: the rail's Area pick narrows each list of both pages; every row carries its `area` (pages/github.py).
+window.PAGE_AREAS = ['pulls', 'dependabot', 'tracked', 'issues', 'intake'];
+// By name (operator 2026-12-24); Pull requests still opens first. Settled is Reports' GitHub Settled view (settled.js).
+window.PAGE_VIEWS = [{ id: 'open', label: 'Contributions' }, { id: 'dependabot', label: 'Dependabot' }, { id: 'protection', label: 'Protection' },
+  { id: 'pulls', label: 'Pull requests', first: true }, { id: 'tracked', label: 'Tracked' }];
 // moved:start
 // pack sd:7682: an old /github address of Your issues or Intake opens the Issues page, keeping its query (?row=, ?hidden=).
 {

@@ -29,7 +29,7 @@ class URLContractTests(ReviewFixture):
         (root / "CLAUDE.local.md").write_text(
             "<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\n"
             "reviewers: first@first.example, second@second.example, third@third.example\n"
-            "review_context: keep-the-complete-local-provenance\n"
+            "threat-model: keep-the-complete-local-provenance\n"
             "<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n")
         registry = self.registry_home / ".local/share/sd/providers.yaml"
         registry.write_text("bills:\n  fixture: {cost: subscription}\nproviders:\n"
@@ -66,7 +66,8 @@ class URLContractTests(ReviewFixture):
         self.assertGreater(len(prefix.encode()), 150000)
         self.assertIn(json.dumps([{"id": "B1", **prior["findings"][0]}], sort_keys=True), prompt)
         self.assertIn((root / "prior.py").read_text(), prompt)
-        self.assertIn("keep-the-complete-local-provenance", prompt)
+        self.assertIn("Threat model: keep-the-complete-local-provenance\n", prompt)
+        self.assertNotIn("second@second.example", prompt)  # sd:15852: the block's other keys stay on the machine
         self.assertIn("+# first input marker", material)
         self.assertIn("+# final input marker", material)
         for sent in client.sent:

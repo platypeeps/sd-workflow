@@ -19,14 +19,15 @@
 // sd:5881: an old address of the Skills view opens Skills' Usage view, keeping its query (?row=).
 {
   // sd:11196: the six panels became four groups; an old view's address opens the group that holds it.
-  const moved = { skills: '/intake#view=usage', providers: '#view=spend', ci: '#view=flow', times: '#view=flow',
+  const moved = { skills: '/skills#view=usage', providers: '#view=spend', ci: '#view=flow', times: '#view=flow',
     phases: '#view=flow', age: '#view=flow' }[(/^#view=([a-z]+)$/.exec(location.hash) || [])[1]];
   if (moved) location.replace(moved.replace('#', `${location.search}#`));
 }
 // moved:end
 // sd:11196: four groups below Readings, each at most three headline lines over closed <details>.
-window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Delivery flow' },
-  { id: 'review', label: 'Review quality' }, { id: 'cost', label: 'Cost and attention' }];
+// By name (operator 2026-12-24); Spend still opens first.
+window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', label: 'Delivery flow' },
+  { id: 'review', label: 'Review quality' }, { id: 'spend', label: 'Spend', first: true }];
 (() => {
   const { html, put, plural, cells } = window.markup;
   const $ = id => document.getElementById(id);

@@ -33,7 +33,7 @@ from sd_db import repos as sd_repos
 from sd_db.config import label_prefix
 from sd_db.database import transaction
 from sd_db.errors import SdDbError
-from sd_db.writes import SettingStale
+from sd_db.writes import SettingStale, status_under_park
 
 __all__ = ["ENDED_MAX", "JOB", "QUIET_SECONDS", "answer", "file_and_build", "fix_flaky", "kickstart", "lane_fix_state", "panel",
            "pickup", "plan", "queue", "retry"]
@@ -195,6 +195,8 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
                             "branch": "build/sd-<lead build>",
                             "items": [{"id": row["id"], "title": row["title"], "queued": True} if row["queued"] else
                                       {"id": row["id"], "title": row["title"], "queued": False,
+                                       # The dialog says the press sets it ready first (sd:15858).
+                                       "planning": status_under_park(row) == "planning",
                                        "revision": revisions[row["id"]], **waits[row["id"]]}
                                       for row in chunk]})
     return {"read": now, "bundles": bundles, "refused": refused,
@@ -241,7 +243,8 @@ def queue(payload: dict, *, start=None):
 
     def write(connection):
         try:
-            queued = build.queue(connection, items, who="dashboard", expected_revisions=revisions)
+            # A planning item is set ready first, in the same transaction (sd:15858); Retry and Fix keep their controls.
+            queued = build.queue(connection, items, who="dashboard", expected_revisions=revisions, planning=True)
         except build.BuildRefused as refusal:
             # A refused Build wrote nothing (`build.queue`'s one transaction): a 409, so the page reads again.
             return 409, {"error": f"Nothing queued: {refusal}.", "reload": True}

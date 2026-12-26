@@ -12,8 +12,12 @@ RECOMMENDATIONS = r"/api/briefs/([1-9][0-9]{0,18})/recommendations"
 
 def _read(read):
     from ... import briefs_screen
+    from ...places import placer, series_job
 
-    return briefs_screen.document(read.connection, now=read.now)
+    doc, area = briefs_screen.document(read.connection, now=read.now), placer(read.connection)
+    for brief in doc["briefs"]:
+        brief["area"] = area(repo=brief.pop("repo"), job=series_job(str(brief["src"] or "")))
+    return doc
 
 
 def _recommendations(read):

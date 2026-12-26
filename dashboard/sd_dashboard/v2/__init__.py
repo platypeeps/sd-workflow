@@ -34,7 +34,7 @@ import os
 import re
 import sys
 import threading
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from .. import caching
@@ -85,21 +85,79 @@ def herdr() -> str:
     return "" if os.access(HERDR, os.X_OK) and HERDR.is_file() else "herdr not installed: local-herdr/herdr.sh is missing"
 
 
-def sections(badges: dict | None = None, realms: list | None = None, pins: list | None = None) -> bytes:
+def parse_rail_order(text: str) -> tuple[dict[str, list[str]], list[str]]:
+    """The `dashboard.rail_order` row's `order|<group>|<entry>, <entry>` lines as `{group: [entry, ...]}`, and one problem
+    per line that was not read (sd:15772)."""
+    from ..documents import pipe_lines
+
+    found: dict[str, list[str]] = {}
+    problems = []
+    for number, line, fields in pipe_lines(text):
+        if len(fields) != 3 or fields[0] != "order" or not fields[1] or not fields[2]:
+            problems.append(f"line {number}: not order|<group>|<entry>, <entry>: {line}")
+        else:
+            found[fields[1]] = [name.strip() for name in fields[2].split(",") if name.strip()]
+    return found, problems
+
+
+def rail_order(connection) -> dict[str, list[str]]:
+    """The operator's own order of the rail's dashboards, by group; none when the row is unset or did not read."""
+    from .. import setting_rows
+
+    try:
+        text, _, problem = setting_rows.text(connection, "dashboard.rail_order")
+    except Exception:  # noqa: BLE001 - the rail then keeps its default order
+        return {}
+    return {} if problem or not text else parse_rail_order(text)[0]
+
+
+def first_run(connection) -> bool:
+    """Whether this is a machine before its first repository (sd:15772): Today then leads with Get started."""
+    from sd_db import repos
+
+    try:
+        return not repos.registered(connection)
+    except Exception:  # noqa: BLE001 - a store that did not read is no first run
+        return False
+
+
+def sections(badges: dict | None = None, realms: list | None = None, pins: list | None = None, order: dict | None = None,
+             first: bool = False, feedback: bool = True) -> bytes:
     """`/ui/sections.js`: the rail's section map, as `SHELL_COUNTS` each page's kept badge from `Badges.read`, and as
     `SHELL_REALMS` the realms the dashboard.realms row names (sd:5064), each `{id, label, place}`, which Tasks and Writing
     draw as views; `place` is the icon of a realm with a report family of its id, which the rail lists as a place (sd:5663).
-    `SHELL_PLUGINS` names each plugin page, `{label, route}`, which the rail and the palette list under Plugins (sd:12383).
+    `SHELL_PLUGINS` names each plugin page, `{label, route, views}`, which the rail and the palette list under Plugins (sd:12383),
+    or where the page's `pages.Area` says (sd:15772). `SHELL_INSTALLED` names each registered plugin, `{id, label}`,
+    each a view of Settings.
+    `SHELL_ORDER` is the operator's own order of the rail's dashboards, by group (`rail_order`).
     `TODAY_PINS` is each `documents.conf` pin that is served now, `{id, label, href}`, which Today draws as a view (sd:14637);
-    the pins name the operator's own documents, so the server passes them only to a request with a session."""
+    the pins name the operator's own documents, so the server passes them only to a request with a session.
+    `SHELL_FEEDBACK` names the repository of the core's code and of each plugin page's, so it is empty without
+    `feedback`, which the server sets only for a request with a session (sd:15865)."""
     lines = ["// The rail's section map, written by sd_dashboard/v2/__init__.py from the page registry in sd_dashboard/v2/pages/ (sd:2418),",
              "// and each page's rail badge, written on this request (sd:3446)."]
+    from .. import forge, places
+    from . import plugins
+
+    roots = {row["prefix"]: row["root"] for row in plugins.LOADED if row.get("root")}
+    #: A realm an area page stands for goes by the page's name, on every page that lists realms (sd:15772).
+    named = places.plugin_areas()
     for key, value in (("SHELL_PAGES", SECTIONS),
                        ("SHELL_COUNTS", {"pages": badges or {}}),
-                       ("SHELL_REALMS", [{"id": r["id"], "label": r["label"], "place": r.get("place")} for r in realms or []]),
+                       ("SHELL_REALMS", [{"id": r["id"], "label": named.get(r["id"], r["label"]), "place": r.get("place")} for r in realms or []]),
                        ("SHELL_HERDR", herdr()),
-                       ("SHELL_PLUGINS", [{"label": entry.section, "route": entry.routes[0]}
+                       ("SHELL_PLUGINS", [{"label": entry.section, "route": entry.routes[0], "views": plugins.views(entry.html),
+                                           **({"area": asdict(entry.area)} if entry.area else {})}
                                           for entry in registry.PAGES[len(CORE):]]),
+                       ("SHELL_INSTALLED", plugins.menu()),
+                       ("SHELL_AREAS", [{"id": "personal", "label": "Personal"}, *({"id": key, "label": label} for key, label in sorted(
+                           named.items(), key=lambda pair: pair[1].lower()))]),
+                       ("SHELL_ORDER", order or {}),
+                       ("SHELL_FIRST_RUN", bool(first)),
+                       # The feedback link (operator 2026-12-24): the core's repository, and each plugin page's own.
+                       ("SHELL_FEEDBACK", {"core": forge.feedback_url(str(Path(__file__).resolve().parents[3])), "pages": {
+                           entry.section: url for entry in registry.PAGES[len(CORE):]
+                           for url in [forge.feedback_url(roots.get(entry.routes[0].split("/")[1], ""))] if url}} if feedback else {}),
                        ("TODAY_PINS", pins or [])):
         lines.append(f"window.{key} = {json.dumps(value)};")
     return ("\n".join(lines) + "\n").encode("utf-8")
