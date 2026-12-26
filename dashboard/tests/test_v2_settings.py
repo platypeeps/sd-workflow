@@ -577,6 +577,21 @@ class TheInstallGateRead(unittest.TestCase):
         declared = settings_screen._declares_at(self.top, found["to"], Path("."))
         self.assertEqual(declared["code"], ["pages/caf\u00e9.py", "pages/shown.py"])
 
+    def test_an_update_names_what_the_commit_it_moves_to_declares(self):
+        """Lead review (sd:15862): the preview filled `declares` for Install only. An Update to a commit whose manifest
+        adds a channel showed no command, and the pack then runs that channel's `send` with each notice."""
+        channels = [*self.MANIFEST["channels"], {"send": ["bin/demo", "page", "--loud"]}]
+        (self.upstream / "sd-plugin.json").write_text(json.dumps({**self.MANIFEST, "channels": channels}), encoding="utf-8")
+        git(self.upstream, "add", "-A")
+        git(self.upstream, "commit", "-q", "-m", "Second")
+        git(self.clone, "fetch", "-q", "--tags")
+        found = self.preview("update")
+        self.assertEqual((found["from"], found["why"]), (self.first, ""))
+        self.assertEqual(found["declares"].get("commands"), ["bin/demo send", "bin/demo page --loud"])
+        self.assertEqual(found["declares"].get("code"), ["pages/demo.py"])
+        # At the commit the folder is at, nothing moves and the folder itself is read, as an Install reads it.
+        self.assertEqual(self.preview("update", commit=self.first)["declares"].get("commands"), ["bin/demo send"])
+
     def test_the_versions_are_latest_then_the_tags_and_latest_follows(self):
         second = self.move_upstream()
         git(self.upstream, "tag", "-a", "v1.1.0", "-m", "v1.1.0")

@@ -602,8 +602,8 @@ def preview(parameters: dict) -> object:
             out.update(to=to, commits=log[:PREVIEW_COMMITS], more=max(0, len(log) - PREVIEW_COMMITS), back=int(back or 0),
                        files=sorted(files, key=lambda f: (not f["runs"], f["path"]))[:PREVIEW_FILES], files_total=len(files),
                        runs=sum(f["runs"] for f in files), moves=others)
-        if verb == "add":
-            out["declares"] = _declares(Path(name)) if to == head else _declares_at(top, to, Path(name).resolve().relative_to(Path(top).resolve()))
+        # For an Update too (lead review, sd:15862): a commit that adds a channel's command showed none in the question.
+        out["declares"] = _declares(Path(name)) if to == head else _declares_at(top, to, Path(name).resolve().relative_to(Path(top).resolve()))
     except (OSError, subprocess.TimeoutExpired) as error:
         return {**out, "why": f"git did not answer: {type(error).__name__}"}
     return out
