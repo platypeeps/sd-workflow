@@ -53,8 +53,12 @@ These pages go deeper. Read them when a page above points you there.
 - [Database reference](sd-db-reference.md): hub and satellites, refusals, lane hosts and the record kinds.
 - [Domain packs](domain-packs.md): every manifest block a plugin may declare.
 - [Advanced](advanced.md): many repositories, and a dedicated serving tree.
-- [Provider registry detail](providers.md): the controls of a reviewer entry.
+- [Providers](providers.md): reviewer roles and the controls of a reviewer entry.
+- [Installation](installation.md): what the pack renders and writes, installer modes and commands.
+- [Configuration](configuration.md): local models, security, modes, settings and standing permission.
+- [Current architecture](current-architecture.md): the lane and gates, reviews and parallel work.
+- [Tasks and contributions](tasks.md): task commands in detail and contribution records.
 
-The longest reference is the dashboard's own Help page.
+The dashboard's own Help page covers daily use: pages, machines, queue states and recovery.
 Open Help in the sidebar, or read its
 [source](https://github.com/platypeeps/sd-workflow/blob/main/dashboard/sd_dashboard/v2/help.md).

@@ -64,7 +64,8 @@ import sd_registry  # noqa: E402
 
 SKILL = REPO_ROOT / "skills/sd-ship/references/procedure.md"
 #: The workflow rules in full; WORKFLOW.md summarizes them (sd:11290).
-WORKFLOW = REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md"
+DEFAULTS = REPO_ROOT / "docs" / "configuration.md"
+CHANGE_PATH = REPO_ROOT / "docs" / "current-architecture.md"
 RULE = REPO_ROOT / ".claude/rules/sd-planning-adversarial-review.md"
 
 SKILL_TEXT = SKILL.read_text(encoding="utf-8")
@@ -518,8 +519,8 @@ class TheNeededByTrailer(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        # Help's Defaults: the installer section above it names the trailer too.
-        defaults = WORKFLOW.read_text(encoding="utf-8").split("\n## Defaults\n", 1)[1].split("\n## ", 1)[0]
+        # The Defaults section alone.
+        defaults = DEFAULTS.read_text(encoding="utf-8").split("\n## Defaults\n", 1)[1].split("\n## ", 1)[0]
         self.policy = bullet_containing(defaults, "Needed-by:")
         self.passage = next(
             body for body in steps().values() if "Needed-by:" in body
@@ -1071,7 +1072,7 @@ class TheMergeNotRebasePin(unittest.TestCase):
 
     def test_the_policy_says_merge_never_rebase(self) -> None:
         self.assertIn("take a newer default branch with `git merge origin/<base>`, never a rebase",
-                      " ".join(WORKFLOW.read_text(encoding="utf-8").split()))
+                      " ".join(CHANGE_PATH.read_text(encoding="utf-8").split()))
 
     def test_a_policy_edit_selects_no_sd_ship_shard(self) -> None:
         path = REPO_ROOT / ".github/scripts/select-tests.py"
@@ -1079,7 +1080,7 @@ class TheMergeNotRebasePin(unittest.TestCase):
         assert spec is not None and spec.loader is not None
         selector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(selector)
-        selection, reason = selector.select(REPO_ROOT, [WORKFLOW.relative_to(REPO_ROOT).as_posix()])
+        selection, reason = selector.select(REPO_ROOT, [CHANGE_PATH.relative_to(REPO_ROOT).as_posix()])
         self.assertIsNotNone(selection, reason)
         self.assertIn("tests.test_sd_ship_skill", selection)
         self.assertNotIn("tests.test_sd_ship", selection)

@@ -15,7 +15,7 @@ Hand-narrowing was the wrong instrument. The repository already states what it
 runs, in three places that are maintained for other reasons:
 
 * the Makefile's public `.PHONY` targets,
-* Help's `bin/sd_install.py` list (dashboard/sd_dashboard/v2/help.md, Installer modes), one bullet per mode,
+* the installation page's `bin/sd_install.py` list (docs/installation.md, Installer modes), one bullet per mode,
   with the mode's effect written in the bullet,
 * the `mcp__github__*` tools a shipped skill's `SKILL.md` names.
 
@@ -121,9 +121,9 @@ def public_make_targets() -> list[str]:
 
 
 def readme_install_modes() -> list[tuple[str, str]]:
-    """Every `sd_install.py` mode Help documents, as (mode, what it does)."""
+    """Every `sd_install.py` mode the installation page documents, as (mode, what it does)."""
 
-    return INSTALL_ROW.findall((REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8"))
+    return INSTALL_ROW.findall((REPO_ROOT / "docs" / "installation.md").read_text(encoding="utf-8"))
 
 
 def grantable_install_modes() -> list[str]:

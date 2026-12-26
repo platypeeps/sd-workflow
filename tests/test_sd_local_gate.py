@@ -2187,7 +2187,9 @@ class PostSlotTimeout(Repository):
         told = " ".join(done.stdout.split())
         self.assertNotIn("as long as it takes", told)
         self.assertIn(f"default: {sd_lib.GATE_SLOT_SECONDS}", told)
-        reference = " ".join((REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8").split())
+        pages = [REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md", REPO_ROOT / "docs" / "configuration.md",
+                 REPO_ROOT / "docs" / "current-architecture.md", REPO_ROOT / "docs" / "installation.md"]
+        reference = " ".join(" ".join(page.read_text(encoding="utf-8") for page in pages).split())
         self.assertNotIn("the wait is as long as it takes", reference)
 
     def test_a_wait_that_ran_out_after_the_precheck_says_the_precheck_ran(self) -> None:

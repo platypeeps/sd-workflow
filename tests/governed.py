@@ -20,7 +20,7 @@ repository joins the greps by existing.
   changelog entry naming a cut symbol is asking for the record to be
   falsified, which is the one thing a record must not permit.
 * `docs/spec` is the exception inside the exception: a specification governs,
-  so it comes back by name. It is the only subtree of `docs/` that does.
+  so it comes back by name, as do the site pages that state the pack's rules.
 
 The exclusion is by top-level name rather than by pattern because that is what
 a reader of the greps can check: `git ls-files | cut -d/ -f1 | sort -u` beside
@@ -37,8 +37,10 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 #: Top-level entries that record rather than govern. See the module docstring.
 HISTORY = ("CHANGELOG.md", "docs")
 
-#: Governed subtrees living inside a `HISTORY` entry, added back by name.
-GOVERNED_INSIDE_HISTORY = ("docs/spec",)
+#: Governed paths living inside a `HISTORY` entry, added back by name. The site pages hold the rules that
+#: moved out of Help (sd:15970), which the greps read there.
+GOVERNED_INSIDE_HISTORY = ("docs/spec", "docs/configuration.md", "docs/current-architecture.md",
+                           "docs/installation.md", "docs/providers.md", "docs/tasks.md")
 
 
 def top_level(root: pathlib.Path | None = None) -> list[str]:

@@ -61,7 +61,9 @@ class DocClaims(unittest.TestCase):
 
     def test_a_cited_rule_file_is_here_or_named_as_the_system_checkouts(self) -> None:
         for page in (DASHBOARD / "README.md", DASHBOARD / "REFERENCE.md", DASHBOARD / "RUNTIME.md",
-                     DASHBOARD / "RUNTIME-REFERENCE.md", ROOT / "README.md", ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md"):
+                     DASHBOARD / "RUNTIME-REFERENCE.md", ROOT / "README.md", ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md",
+                     *(ROOT / "docs" / f"{name}.md" for name in
+                       ("configuration", "current-architecture", "installation", "providers", "tasks"))):
             for line in page.read_text(encoding="utf-8").splitlines():
                 for rule in re.findall(r"`(\.claude/rules/[^`]+\.md)`", line):
                     with self.subTest(page=page.name, rule=rule):
