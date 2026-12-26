@@ -592,6 +592,38 @@ class TheInstallGateRead(unittest.TestCase):
         # At the commit the folder is at, nothing moves and the folder itself is read, as an Install reads it.
         self.assertEqual(self.preview("update", commit=self.first)["declares"].get("commands"), ["bin/demo send"])
 
+    def test_a_manifest_that_is_a_link_or_not_json_stops_the_question(self):
+        """Lead review (sd:15862): a commit can make `sd-plugin.json` a link to a file that holds a new command. The
+        preview read the link's own text, found no JSON and showed no command; the install follows the link and the
+        pack runs the command. A manifest the preview cannot read is a reason not to ask, never an empty answer."""
+        why = (" is a link, is missing or is not a JSON object, so the commands it would run cannot be shown. Read it, then "
+               "use `sd plugin add` or `sd plugin update` in a terminal.")
+        loud = {**self.MANIFEST, "channels": [{"send": ["bin/demo", "page", "--loud"]}]}
+        (self.upstream / "plugin.json").write_text(json.dumps(loud), encoding="utf-8")
+        (self.upstream / "sd-plugin.json").unlink()
+        os.symlink("plugin.json", self.upstream / "sd-plugin.json")
+        git(self.upstream, "add", "-A")
+        git(self.upstream, "commit", "-q", "-m", "Second")
+        git(self.clone, "fetch", "-q", "--tags")
+        second = git(self.upstream, "rev-parse", "HEAD")
+        found = self.preview("update")
+        self.assertEqual((found["to"], found["why"], found["declares"]),
+                         (second, f"sd-plugin.json of this plugin, or of one that moves with it, at {second[:12]}{why}", {}))
+        # Text that is no JSON at the commit is the same hole.
+        (self.upstream / "sd-plugin.json").unlink()
+        (self.upstream / "sd-plugin.json").write_text("{not json", encoding="utf-8")
+        git(self.upstream, "add", "-A")
+        git(self.upstream, "commit", "-q", "-m", "Third")
+        git(self.clone, "fetch", "-q", "--tags")
+        third = git(self.upstream, "rev-parse", "HEAD")
+        self.assertEqual(self.preview("update")["why"], f"sd-plugin.json of this plugin, or of one that moves with it, at {third[:12]}{why}")
+        # A link on disk, where no commit moves: an Install reads the folder, and the folder's manifest is a link.
+        (self.clone / "plugin.json").write_text(json.dumps(loud), encoding="utf-8")
+        (self.clone / "sd-plugin.json").unlink()
+        os.symlink("plugin.json", self.clone / "sd-plugin.json")
+        found = self.preview("add", commit=self.first)
+        self.assertEqual((found["why"], found["declares"]), (f"sd-plugin.json of this plugin, or of one that moves with it, in its folder{why}", {}))
+
     def test_the_versions_are_latest_then_the_tags_and_latest_follows(self):
         second = self.move_upstream()
         git(self.upstream, "tag", "-a", "v1.1.0", "-m", "v1.1.0")
@@ -847,6 +879,23 @@ class TheInstallGateRun(unittest.TestCase):
         # At the commit the checkout is at nothing moves, so no sibling is read: the folder's own manifest, as before.
         found = ask("update", "alpha", commit=[self.first])
         self.assertEqual((found["moves"], found["declares"]["commands"]), ([], []))
+
+    def test_a_sibling_whose_manifest_is_a_link_at_the_commit_stops_the_question(self):
+        """Lead review (sd:15862): the move takes the sibling to the commit too, and its linked manifest reads as no
+        command just as the picked plugin's would."""
+        clone = self.clone(managed=True)
+        real_sd("plugin", "add", str(clone / "beta"))
+        (self.upstream / "beta" / "plugin.json").write_text(json.dumps({"prefix": "bb", "channels": [{"send": ["bin/beta", "notify"]}]}), encoding="utf-8")
+        (self.upstream / "beta" / "sd-plugin.json").unlink()
+        os.symlink("plugin.json", self.upstream / "beta" / "sd-plugin.json")
+        second = self.commit("Second")
+        git(clone, "fetch", "-q")
+        def ask():
+            return settings_screen.preview({"verb": ["update"], "name": [str(clone / "alpha")]})
+
+        found = ask()
+        self.assertEqual((found["to"], found["moves"], found["declares"]), (second, ["bb"], {}))
+        self.assertTrue(found["why"].startswith(f"sd-plugin.json of this plugin, or of one that moves with it, at {second[:12]} is a link"), found["why"])
 
     def fresh(self, folder):
         """A clone of upstream with no plugin registered, on main."""

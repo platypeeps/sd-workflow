@@ -603,7 +603,9 @@ def preview(parameters: dict) -> object:
         if not top:
             if verb == "update":
                 return {**out, "why": f"{name} is not in a git checkout, so it has nothing to update."}
-            return {**out, "declares": _declares(Path(name)), "note": "This folder is not under git, so no commit pins what you install."}
+            own = _declares(Path(name))
+            return {**out, "declares": own, "note": "This folder is not under git, so no commit pins what you install.",
+                    "why": "" if own else UNREAD.format(at="in its folder")}
         out["dirty"] = bool(_git("status", "--porcelain", "--", name, cwd=top).stdout.strip())
         out.update(following=_following(top), managed=_managed(top))
         moves = verb == "update" or _managed(top)
@@ -641,9 +643,17 @@ def preview(parameters: dict) -> object:
         # For an Update too (lead review, sd:15862): a commit that adds a channel's command showed none in the question.
         own = _declares(Path(name)) if to == head else _declares_at(top, to, Path(name).resolve().relative_to(Path(top).resolve()))
         out["declares"] = _with_siblings(top, str(to), own, siblings)
+        if not out["declares"]:
+            return {**out, "why": UNREAD.format(at="in its folder" if to == head else f"at {str(to)[:12]}")}
     except (OSError, subprocess.TimeoutExpired) as error:
         return {**out, "why": f"git did not answer: {type(error).__name__}"}
     return out
+
+
+#: Why a preview asks nothing (lead review, sd:15862): `_declares` and `_declares_at` answer `{}` for a manifest they cannot
+#: read, and the question then showed no command, while the install follows a link and the pack runs what it finds.
+UNREAD = (f"{MANIFEST} of this plugin, or of one that moves with it, {{at}} is a link, is missing or is not a JSON object, so the "
+          "commands it would run cannot be shown. Read it, then use `sd plugin add` or `sd plugin update` in a terminal.")
 
 
 def _with_siblings(top: str, commit: str, own: dict, siblings: list[dict]) -> dict:
@@ -654,6 +664,8 @@ def _with_siblings(top: str, commit: str, own: dict, siblings: list[dict]) -> di
     for entry in siblings:
         label = str(entry.get("prefix") or entry["root"])
         theirs = _declares_at(top, commit, Path(entry["root"]).resolve().relative_to(Path(top).resolve()))
+        if not (own and theirs):
+            return {}
         for key, found in theirs.items():
             out[key] = out.get(key, 0) + found if key == "code_total" else [*out.get(key, []), *(f"{label}: {one}" for one in found if one)]
     return out
@@ -663,8 +675,9 @@ def _declares_at(top: str, commit: str, folder: Path) -> dict:
     """`_declares` for a version not checked out: its manifest and its pages' code files, read from the commit."""
     at = "" if str(folder) == "." else f"{folder.as_posix()}/"
     shown = _git("show", f"{commit}:{at}{MANIFEST}", cwd=top)
+    linked = _git("ls-tree", commit, "--", f"{at}{MANIFEST}", cwd=top).stdout.startswith("120000")  # `show` prints a link's target
     try:
-        body = json.loads(shown.stdout) if shown.returncode == 0 else None
+        body = json.loads(shown.stdout) if shown.returncode == 0 and not linked else None
     except ValueError:
         body = None
     if not isinstance(body, dict):
@@ -679,7 +692,7 @@ def _declares_at(top: str, commit: str, folder: Path) -> dict:
 def _declares(root: Path) -> dict:
     """What a manifest says the plugin runs: its pages' code files, and each channel's command."""
     try:
-        body = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+        body = None if (root / MANIFEST).is_symlink() else json.loads((root / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     if not isinstance(body, dict):
