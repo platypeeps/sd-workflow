@@ -151,7 +151,9 @@ function sections(S) {
     const asked = S.getJSON('/api/settings');
     if (FIRST === undefined) FIRST = asked;
     try { doc = await asked; } catch (err) { doc = { reason: `the page did not read it: ${err.message}` }; }
-    REGISTERED = Array.isArray(doc.registered) ? doc.registered : null;
+    // A read that brings no registry (a failed one after a plugin action draws the Plugins part alone) keeps the one
+    // held: the Fleet row stays drawn, and its picker still reads it.
+    if (Array.isArray(doc.registered)) REGISTERED = doc.registered;
     for (const [id, section] of Object.entries(SECTIONS).filter(([id]) => only.includes(id))) {
       // An unsaved row stays as it was drawn, with its value and digest, so its save still finds a change made elsewhere.
       // A key the read skipped keeps such a row; a key a whole read leaves out is gone, with its plugin or its manifest.

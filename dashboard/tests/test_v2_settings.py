@@ -2014,13 +2014,16 @@ class TheCompanionsPicker(unittest.TestCase):
     def run_page(self, body, answer):
         return TheFleetSection("run_page").run_page(body, answer)
 
-    def answer(self, value=STORED, refuse=None, registered=REGISTERED):
-        """The read answers the stored value, which a post replaces unless `refuse` names the 400 it answers."""
+    def answer(self, value=STORED, refuse=None, registered=REGISTERED, reads=None):
+        """The read answers the stored value, which a fleet post replaces unless `refuse` names the 400 it answers.
+        Only the first `reads` reads answer, and no other post does: the hub is down."""
         doc = json.dumps({**FLEET_DOC, "fleet": [], "registered": registered})
         post = (f"return [400, {{ error: {json.dumps(refuse)} }}];" if refuse
                 else "const was = held; held = body.value; return [200, { key: body.key, value: held, was, database: true }];")
-        return (f"(() => {{ let held = {json.dumps(value)}; return (path, body) => {{"
-                f" if (path === '/api/settings') return [200, {{ ...{doc}, fleet: [{{ ...{json.dumps(COMPANIONS)}, value: held }}] }}];"
+        return (f"(() => {{ let held = {json.dumps(value)}; const down = [500, {{ error: 'the hub is down' }}]; return (path, body) => {{"
+                f" if (path === '/api/settings') return OUT.gets.length > {'Infinity' if reads is None else reads} ? down"
+                f" : [200, {{ ...{doc}, fleet: [{{ ...{json.dumps(COMPANIONS)}, value: held }}] }}];"
+                f" if (path !== '/api/settings/fleet') return down;"
                 f" {post} }}; }})()")
 
     def posted(self, out):
@@ -2127,6 +2130,21 @@ class TheCompanionsPicker(unittest.TestCase):
         out = self.run_page(tick("beta", False) + tick("beta"), self.answer(self.TWO, registered=self.FOUR))
         self.assertEqual(self.posted(out), [f"{EX}gamma={EX}delta", f"{EX}gamma={EX}delta;{EX}alpha={EX}beta"])
         self.assertIn(f'<option value="{EX}alpha" selected>', out["list"])
+
+    def test_a_plugin_refresh_that_fails_leaves_the_picker_its_registry(self):
+        """Review of sd:15913: a plugin action reads again for the Plugins part alone. A read that failed cleared the
+        registry under the Fleet row still drawn, and the next filter, pick or tick threw."""
+        body = ("document.getElementById('repo-url').value = 'https://example.test/example/extras.git'; ELS['repo-add'].listeners.click[0]({});"
+                " await flush(); R.plugins = ELS['plugins-out'].textContent;"
+                " fire('input', { dataset: { companions: 'filter' }, value: 'gam' }); R.some = ELS['f-status_companions-list'].html;"
+                " fire('input', { dataset: { companions: 'filter' }, value: '' }); " + PICK_ALPHA
+                + " R.boxes = ELS['f-status_companions-list'].html;")
+        out = self.run_page(body, self.answer(reads=1))
+        self.assertEqual((out["R"]["plugins"], out["gets"]), ("Outcome unknown: the hub is down", ["/api/settings"] * 2))
+        self.assertIn('data-companions="repo"', out["list"], "the Fleet row is no longer the picker")
+        self.assertEqual(re.findall(BOXES, out["R"]["some"]), [(EX + "gamma", "")])
+        self.assertEqual(re.findall(BOXES, out["R"]["boxes"]),
+                         [(EX + "beta", " checked"), (EX + "lost", " checked"), (EX + "gamma", ""), (EX + "gone", "")])
 
 
 #: The /api/settings document the plugin script tests draw (sd:15418): two registered plugins, one with a description and
