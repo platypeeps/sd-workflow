@@ -75,7 +75,8 @@
     ['Knowledge', [['Notes', 'notebook-pen', 'n'], ['Watches', 'eye', 'y'], ['Skills', 'sparkles', 's'], ['Files', 'archive', ''],
       ['Designs', 'palette', 'x', 'Files'], ['Documents', 'file-text', 'd', 'Files'], ['Learning', 'book-open', '', 'Files'],
       ['Studio', 'mic', 'z', 'Files']]],
-    ['Fleet',     [['Metrics', 'chart-no-axes-column', 'm'], ['Management', 'sun-moon', 'g'], ['Health', 'heart-pulse', 'e'], ['Activity', 'activity', 'a'], ['Reports', 'clipboard-list', 'p', 'Activity'],
+    // Operator 2026-12-26 (sd:15969): Health and Management are the two pages of one entry, Operations.
+    ['Fleet',     [['Metrics', 'chart-no-axes-column', 'm'], ['Operations', 'heart-pulse', ''], ['Management', 'sun-moon', 'g', 'Operations'], ['Health', 'heart-pulse', 'e', 'Operations'], ['Activity', 'activity', 'a'], ['Reports', 'clipboard-list', 'p', 'Activity'],
       ['Brief Cadence', 'inbox', '', 'Activity']]], // operator 2026-12-24: the Briefs page's cadence strip, at /briefs/cadence
     // sd:15772: Settings stands with no group name, and Help below it (operator 2026-12-24): the two keep this order.
     // Settings' views are General and Plugins, with one per plugin under Plugins.
@@ -188,14 +189,16 @@
       <div>${g ? html`<span class="label">${g}</span>` : ''}<ul>${items.filter(i => !i[3]).map(([name, icon, key]) => {
         // The operator's own order of the entry's sub-entries: an order|<entry>|... line of the same row; the rest follow by name.
         const mine = Array.isArray(ORDER[name]) ? ORDER[name] : [], at = n => (mine.indexOf(n) + 1) || mine.length + 1;
-        const href = hrefOf(name) || '#', under = GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort((a, b) => at(a[0]) - at(b[0]) || a[0].localeCompare(b[0]));
+        const under = GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort((a, b) => at(a[0]) - at(b[0]) || a[0].localeCompare(b[0]));
+        // An entry with no page of its own (Files, Operations) opens its first sub-entry: a click must not answer "not built".
+        const href = hrefOf(name) || (under[0] && hrefOf(under[0][0])) || '#';
         // sd:15772: the pages that sit under this entry (pages.Area `under`) are its sub-entries, each with its badge. They show
         // while the entry is open (it or one of them is the shown page), as a page's views do (operator 2026-12-24). Closed,
         // the entry carries the worst badge among its own and those it hides, each named, so a count is not lost with the list.
         const open = name === page || under.some(([n]) => n === page), shows = c => c && c.n && c.state !== 'ok';
         const all = open ? [] : [counts[name], ...under.map(([n]) => counts[n] && { ...counts[n], what: `${counts[n].what} in ${n}` })].filter(shows);
         const held = all.find(c => c.state === 'warning') || all[0];
-        return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}${hrefOf(name) ? '' : html` data-unbuilt`}>${ICON(icon)}<span class="nm">${name}</span>${badge(held || counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a>${
+        return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}${href === '#' ? html` data-unbuilt` : ''}>${ICON(icon)}<span class="nm">${name}</span>${badge(held || counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a>${
           under.length ? html`<ul class="subnav" aria-label="${name} pages"${open ? '' : html` hidden`}>${under.map(([n]) => html`<li><a href="${hrefOf(n)}" data-section="${n}"${n === page ? html` aria-current="page"` : ''}><span class="nm">${n}</span>${badge(counts[n])}</a></li>`)}</ul>` : ''}</li>`;
       })}</ul></div>`)}
     </nav>

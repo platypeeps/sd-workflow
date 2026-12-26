@@ -2272,17 +2272,20 @@ class TheRail(unittest.TestCase):
             ["Work", ["Research", "Tasks", "Tickets", "Writing"]],
             ["Knowledge", [["Files", False, ["Designs", "Documents", "Learning", "Studio"]], "Notes", "Skills", "Watches"]],
             ["Areas", ["Personal"]],
-            ["Fleet", [["Activity", False, ["Brief Cadence", "Reports"]], "Health", "Management", "Metrics"]],
+            # Operator 2026-12-26 (sd:15969): Health and Management are the two pages of Operations.
+            ["Fleet", [["Activity", False, ["Brief Cadence", "Reports"]], "Metrics", ["Operations", False, ["Health", "Management"]]]],
             ["", ["Settings", "Help"]]])  # the group with no name keeps its written order
 
     def test_sub_entries_show_only_while_their_entry_or_one_of_them_is_the_page(self):
         def shown(page):
             return {entry[0]: entry[1] for _, entries in self.rail(page)[0] for entry in entries if isinstance(entry, list)}
 
-        self.assertEqual(shown("Today"), {"Files": False, "Activity": False})
-        self.assertEqual(shown("Files"), {"Files": True, "Activity": False})
-        self.assertEqual(shown("Learning"), {"Files": True, "Activity": False})
-        self.assertEqual(shown("Brief Cadence"), {"Files": False, "Activity": True})
+        self.assertEqual(shown("Today"), {"Files": False, "Activity": False, "Operations": False})
+        self.assertEqual(shown("Files"), {"Files": True, "Activity": False, "Operations": False})
+        self.assertEqual(shown("Learning"), {"Files": True, "Activity": False, "Operations": False})
+        self.assertEqual(shown("Brief Cadence"), {"Files": False, "Activity": True, "Operations": False})
+        self.assertEqual(shown("Health"), {"Files": False, "Activity": False, "Operations": True})
+        self.assertEqual(shown("Management"), {"Files": False, "Activity": False, "Operations": True})
         _, nav = self.rail("Reports")
         self.assertIn('<ul class="subnav" aria-label="Files pages" hidden>', nav)
         self.assertIn('<ul class="subnav" aria-label="Activity pages">', nav)
@@ -2291,6 +2294,24 @@ class TheRail(unittest.TestCase):
         self.assertNotRegex(nav, r'data-section="Activity"[^>]*aria-current')
         self.assertIn('.rail nav .subnav[hidden] { display: none; }', SHELL_CSS)
 
+    def test_an_entry_with_no_page_opens_its_first_sub_entry(self):
+        """sd:15969: Files and Operations have no page. A click on one answered "not built yet"; it now opens the first
+        sub-entry, in the operator's order. An entry with a page keeps it, and one with neither stays unbuilt."""
+        pages = "window.SHELL_PAGES = { Health: '/health', Management: '/management', Designs: '/designs', Studio: '/studio', Activity: '/activity', Reports: '/reports' };\n"
+
+        def link(nav, name):
+            found = re.search(rf'<a href="([^"]*)" data-section="{name}"([^>]*)>', nav)
+            return found.group(1), "data-unbuilt" in found.group(2)
+
+        _, nav = self.rail(before=pages)
+        self.assertEqual(link(nav, "Operations"), ("/health", False))
+        self.assertEqual(link(nav, "Files"), ("/designs", False))
+        self.assertEqual(link(nav, "Activity"), ("/activity", False), "an entry's own page wins over its sub-entries")
+        self.assertEqual(link(nav, "Watches"), ("#", True), "no page and no sub-entry: still unbuilt")
+        _, ordered = self.rail(before=pages + "window.SHELL_ORDER = { Operations: ['Management'], Files: ['Studio'] };\n")
+        self.assertEqual(link(ordered, "Operations"), ("/management", False))
+        self.assertEqual(link(ordered, "Files"), ("/studio", False))
+
     def test_the_operators_order_wins_and_what_it_does_not_name_follows_in_the_default_order(self):
         order = ("window.SHELL_ORDER = { Work: ['Writing', 'Tasks', 'Writing', 'Today', 'No such page'], Now: ['Decide'], Files: ['Studio', 'Documents'],"
                  " Fleet: 'Metrics', '': ['Help', 'Settings'] };\n")
@@ -2298,19 +2319,19 @@ class TheRail(unittest.TestCase):
         self.assertEqual(groups["Work"], ["Writing", "Tasks", "Research", "Tickets"])
         self.assertEqual(groups["Now"], ["Decide", "Today", "Briefs", "Messages"], "the operator's order outranks the core's first entry")
         self.assertEqual(groups["Knowledge"][0], ["Files", False, ["Studio", "Documents", "Designs", "Learning"]])
-        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Health", "Management", "Metrics"], "an order that is no list is no order")
+        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Metrics", ["Operations", False, ["Health", "Management"]]], "an order that is no list is no order")
         self.assertEqual(groups[""], ["Settings", "Help"], "the group with no name is not ordered")
         # sd:15785: the order before the operator's own goes to Settings' Sidebar view, each group's entries without the sub-entries.
         self.assertEqual(self.usual, {"Now": ["Today", "Briefs", "Decide", "Messages"], "Work": ["Research", "Tasks", "Tickets", "Writing"],
                                       "Knowledge": ["Files", "Notes", "Skills", "Watches"], "Areas": ["Personal"],
-                                      "Fleet": ["Activity", "Health", "Management", "Metrics"]})
+                                      "Fleet": ["Activity", "Metrics", "Operations"]})
         self.assertIn("groups: GROUPS, railDefault: RAIL_DEFAULT,", SHELL_JS)
 
     PLUGINS = ("window.SHELL_PLUGINS = [\n"
                " { label: 'Zebra', route: '/zb', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: '' } },\n"
                " { label: 'Alpha', route: '/aa', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: '' } },\n"
                " { label: 'Boards', route: '/bd', views: [], area: { icon: 'package', key: '', realm: '', group: 'Work', under: '', after: 'Tasks', before: '' } },\n"
-               " { label: 'Zoo', route: '/zo', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: 'Health' } },\n"
+               " { label: 'Zoo', route: '/zo', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: 'Metrics' } },\n"
                " { label: 'Albums', route: '/al', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: 'Files', after: '', before: '' } },\n"
                " { label: 'Plain', route: '/pl', views: [] }];\n")
 
@@ -2318,7 +2339,7 @@ class TheRail(unittest.TestCase):
         groups = dict(self.rail(before=self.PLUGINS)[0])
         self.assertEqual(groups["Areas"], ["Alpha", "Personal", "Zebra"], "an area with no group is a dashboard of Areas, by name")
         self.assertEqual(groups["Work"], ["Research", "Tasks", "Boards", "Tickets", "Writing"], "after: right behind the entry it names")
-        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Zoo", "Health", "Management", "Metrics"],
+        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Zoo", "Metrics", ["Operations", False, ["Health", "Management"]]],
                          "before, with no group: the group of the entry it names, right ahead of it")
         self.assertEqual(groups["Knowledge"][0], ["Files", False, ["Albums", "Designs", "Documents", "Learning", "Studio"]], "under: a sub-entry, by name")
         self.assertEqual(groups["Plugins"], ["Plain"], "a page with no area keeps the Plugins group")
