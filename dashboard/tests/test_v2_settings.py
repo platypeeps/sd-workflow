@@ -1101,6 +1101,24 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         self.assertTrue((other / ".gitmodules").is_file())
         self.assertEqual(plugin_verb({"verb": "forget", "name": str(other)})["said"], [f"removed {other}"])
 
+    def test_remove_keeps_a_clone_whose_ignored_file_under_pycache_is_not_compiled(self):
+        """Lead review (sd:15862): every ignored path under a `__pycache__` folder was taken for the dashboard's own,
+        so a draft kept there went with the clone. Only a compiled file there is the dashboard's."""
+        target = Path(self.add()["name"])
+        forget = {"verb": "forget", "name": str(target)}
+        (target / ".git" / "info" / "exclude").write_text("__pycache__/\n", encoding="utf-8")
+        (target / "__pycache__").mkdir()
+        (target / "__pycache__" / "draft.txt").write_text("mine\n", encoding="utf-8")
+        (target / "__pycache__" / "mod.cpython-312.pyc").write_bytes(b"x")
+        with self.assertRaises(ValueError) as said:
+            plugin_verb(forget)
+        self.assertEqual(str(said.exception), "example-extras holds __pycache__/draft.txt, a file git ignores and no remote "
+                                              f"keeps: move it, or delete the clone by hand: {target}")
+        self.assertEqual((target / "__pycache__" / "draft.txt").read_text(encoding="utf-8"), "mine\n")
+        # With the compiled file alone, the folder holds nothing of anyone's.
+        (target / "__pycache__" / "draft.txt").unlink()
+        self.assertEqual(plugin_verb(forget)["said"], [f"removed {target}"])
+
     def test_remove_keeps_a_clone_whose_untracked_file_its_git_config_hides(self):
         """Lead review (sd:15862): with `status.showUntrackedFiles=no` the status read named no untracked file, and
         Remove deleted a draft no commit holds."""

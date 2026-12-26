@@ -337,7 +337,8 @@ def _forget(root: str):
             raise ValueError(f"{clone.name} still has installed plugins: {', '.join(used)}. Remove them first.")
         _keep_worktrees(clone)  # first: the unpushed read sees a worktree's commit too, and this one names the worktree
         # Outside review (sd:15862): a file git ignores and a stash are in neither of the first two reads, and each can
-        # be the only copy of someone's work. A `__pycache__` is the dashboard's own, written when it loads a plugin's pages.
+        # be the only copy of someone's work. A compiled file in a `__pycache__` is the dashboard's own, written when it
+        # loads a plugin's pages.
         # `--untracked-files=all` (lead review, sd:15862): the clone's `status.showUntrackedFiles=no` hid an untracked draft.
         for args, what in ((("status", "--porcelain", "--ignored", "--untracked-files=all"), "changed files"),
                            (("stash", "list"), "stashed work"),  # before the next read, which sees a stash as a ref
@@ -345,8 +346,11 @@ def _forget(root: str):
                            # a reflog still names (made on a pinned HEAD before another version was picked), is unpushed.
                            (("log", "--oneline", "-1", "HEAD", "--all", "--reflog", "--not", "--remotes"), "unpushed commits")):
             done = _git(*args, cwd=clone)
+            # A compiled file only (lead review, sd:15862): any other file under a `__pycache__` is someone's. Git
+            # quotes a path with a space or a letter that is not ASCII, so the quotes come off before the name is read.
             found = [line for line in done.stdout.splitlines()
-                     if not (line.startswith("!! ") and "__pycache__" in line[3:].rstrip("/").split("/"))]
+                     if not (line.startswith("!! ") and line.rstrip('"').endswith(".pyc")
+                             and "__pycache__" in line[3:].strip('"').split("/")[:-1])]
             if not done.returncode and found and all(line.startswith("!! ") for line in found):
                 raise ValueError(f"{clone.name} holds {found[0][3:]}, a file git ignores and no remote keeps: "
                                  f"move it, or delete the clone by hand: {clone}")
