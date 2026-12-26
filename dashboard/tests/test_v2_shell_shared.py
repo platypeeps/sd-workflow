@@ -341,17 +341,25 @@ class TheDefaultCapture(unittest.TestCase):
         self.assertNotIn("'Captured'", close.group(0))
         self.assertNotIn("Note added", close.group(0))
 
-    def test_only_tasks_and_review_keep_a_page_hook_and_review_files_tasks_through_the_shell(self):
-        # Today's and Briefs' hooks filed the same POST the shell now files; Tasks keeps its own to reread its board.
-        # Review (sd:3709, merged from main) keeps one for a note on a question, a comment on its batch; a task or a
-        # followup goes through the shell's fileCapture, so the box's priority and repo (sd:3521) reach the item.
-        # The item page (sd:11382) files through fileCapture too, then reads its item again for the new revision.
-        hooks = sorted(name for name, js in PAGE_JS.items() if re.search(r"window\.SHELL_CAPTURE\s*=", js))
-        self.assertEqual(hooks, ["item.js", "review.js", "tasks.js"])
-        self.assertIn("await window.shell.fileCapture(o); await load();", PAGE_JS["item.js"])
-        # The whole request goes on: a hook that names the fields it knows drops the priority, the repo or a feedback (sd:15969).
-        self.assertIn("return window.shell.fileCapture(o);", PAGE_JS["review.js"])
-        self.assertIn("const said = await window.shell.fileCapture(o);\n    await reread();", PAGE_JS["tasks.js"])
+    #: The pages that do more than file (every other page files through the shell), and whether each reads again after a
+    #: note, a task and a feedback. Today's and Briefs' hooks filed the same POST the shell now files (sd:3520). A feedback
+    #: is never about the item an item page shows, and reading a brief there again marks it read (sd:15969).
+    HOOKS = {"item.js": {"note": 1, "task": 1, "feedback": 0}, "review.js": {"task": 0, "feedback": 0}, "tasks.js": {"task": 1, "feedback": 1}}
+
+    def test_each_page_hook_forwards_the_whole_request_and_reads_again_only_what_it_changed(self):
+        self.assertEqual(sorted(name for name, js in PAGE_JS.items() if re.search(r"SHELL_CAPTURE\s*=[^=]", js)), sorted(self.HOOKS))
+        asked = {"note": {"kind": "note", "title": "Seen", "item": 5}, "task": {"kind": "task", "title": "Fix it", "item": 5, "priority": 2, "repo": "~/repos/one"},
+                 "feedback": {"kind": "feedback", "feedback": {"text": "It jumped", "page": "Tasks", "snapshot": "<p>x</p>"}}}
+        for name, reads in self.HOOKS.items():
+            hook = re.search(r"^  window\.SHELL_CAPTURE = .*?\};$", PAGE_JS[name], re.S | re.M)
+            assert hook, f"{name} sets no hook"
+            for kind, count in reads.items():
+                with self.subTest(name, kind=kind):
+                    out = run_js(f"""let reads = 0; const load = async () => {{ reads += 1; }}, reread = load;
+  window.shell = {{ fileCapture: async o => {{ R.sent = JSON.parse(JSON.stringify(o)); R.filed = typeof o.filed; return 'Filed sd:7'; }} }};
+{hook.group(0)}
+  R.said = await window.SHELL_CAPTURE({{ ...{json.dumps(asked[kind])}, filed: () => {{}} }}); R.reads = reads;""")
+                    self.assertEqual(out, {"sent": asked[kind], "filed": "function", "said": "Filed sd:7", "reads": count})
 
 
 class TheChat(unittest.TestCase):

@@ -181,6 +181,14 @@ class TheDialog(unittest.TestCase):
   openFeedback(); await press('yes', 'It broke'); R.toasts = TOASTS;""")
         self.assertEqual((out.get("after"), out["toasts"]), (1, ["Filed sd:7 with a snapshot of the page"]))
 
+    def test_feedback_that_filed_never_opens_again_though_the_pages_hook_fails_or_hangs(self):
+        """Fix verification of sd:15969: a hook that failed after the 201 opened the filled form over a filed item."""
+        for then in ("throw new TypeError('null is not an object')", "return new Promise(() => {})"):
+            with self.subTest(then):
+                out = self.run_block(f"window.SHELL_CAPTURE = async o => {{ await fileCapture(o); {then}; }};\n"
+                                     "openFeedback(); await press('yes', 'It broke'); R.seen = [OUT.posts.length, OPEN.length, TOASTS];")
+                self.assertEqual(out["seen"], [1, 1, ["Filed sd:7 with a snapshot of the page"]])
+
     def test_unchecked_posts_no_snapshot_and_cancel_posts_nothing(self):
         out = self.run_block("""openFeedback(); dlg().querySelector('#fb-snap').checked = false; await press('yes', 'It broke');
   openFeedback(); await press('no', 'Typed'); openFeedback(); await press('', 'Typed'); R.posts = OUT.posts;""")

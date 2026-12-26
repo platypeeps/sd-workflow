@@ -1317,10 +1317,10 @@
     const [p, named] = typedP(title), where = repo ? `cd ${/^~?[\w./-]+$/.test(repo) ? repo : shq(repo)} && ` : '', area = repo ? '' : pageArea();
     return `${where}sd task add${repo ? '' : ' --no-repo'}${area ? ` --area ${area}` : ''}${kind === 'followup' ? ' --kind followup' : ''}${p || priority ? ` --priority ${p || priority}` : ''} ${shq(named)}`;
   };
-  async function fileCapture({ kind, title, item, priority = null, repo = '', feedback }) {
+  async function fileCapture({ kind, title, item, priority = null, repo = '', feedback, filed }) {
     const unknown = why => new Error(`Not known if it filed: ${why}. Look in Tasks before you capture it again.`);
     try {
-      if (kind === 'feedback') return (await post('/api/feedback', feedback)).message;
+      if (kind === 'feedback') { const { message } = await post('/api/feedback', feedback); filed(message); return message; }
       if (kind === 'note') {
         if (!item) throw Object.assign(new Error('select a row that has an item first'), { status: 0 });
         const { revision } = await getJSON(`/api/items/${item}/capture-context`).catch(e => { throw Object.assign(e, { status: 0 }); });
@@ -1465,9 +1465,11 @@
     fb.onclose = () => {
       if (fb.returnValue !== 'yes' || !inp.value.trim()) return;
       const said = inp.value, { snapshot, ...where } = now;
-      // Through a capture's hook, so a page that reads again after a capture does so after feedback.
-      (window.SHELL_CAPTURE || fileCapture)({ kind: 'feedback', feedback: { text: said, ...where, ...(box.checked ? { snapshot } : {}) } })
-        .then(toast, e => openFeedback(said, box.checked, now, e.message));
+      let done = false;
+      // Through a capture's hook, so a page that lists items reads its list again. The filing ends at the server's answer, which
+      // `filed` says: what the page does after it can fail or hang, and never opens the form again over an item that is filed.
+      (window.SHELL_CAPTURE || fileCapture)({ kind: 'feedback', filed: m => { done = true; toast(m); }, feedback: { text: said, ...where, ...(box.checked ? { snapshot } : {}) } })
+        .catch(e => done ? console.error('The page did not read again after feedback', e) : openFeedback(said, box.checked, now, e.message));
     };
     modal(fb, inp);
   }

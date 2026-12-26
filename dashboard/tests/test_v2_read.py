@@ -279,6 +279,17 @@ r.load(); await flush(); HELD[1].ok(502, null); await flush();""")
         self.assertEqual(out["states"][0], {"kind": "loading", "text": "Reading the rows. Rows appear when the read finishes.",
                                             "source": "/api/rows"})
 
+    def test_a_200_whose_body_cannot_be_read_is_a_failed_read_not_a_document(self):
+        """sd:15969: the page was given null, threw on it, and stayed on Reading; the throw reached whoever reread."""
+        out = run("""const r = make()(spec);
+r.load(); await flush(); HELD[0].ok(200, null); await flush(); R.first = OUT.states[OUT.states.length - 1];
+r.load(); await flush(); HELD[1].ok(200, doc(1, ['a'])); await flush();
+const p = r.reread(); await flush(); HELD[2].ok(200, null); R.result = await p;""")
+        self.assertEqual((out["adopted"], out["shown"], out["R"]["result"]), ([1], ["a"], False))
+        self.assertEqual(out["R"]["first"]["kind"], "error")
+        self.assertIn("the answer (HTTP 200) could not be read", out["R"]["first"]["text"])
+        self.assertEqual(out["states"][-1]["kind"], "partial")
+
 
 class TheShellWiring(unittest.TestCase):
     def test_shell_js_builds_shell_read_from_read_js_with_a_build_mark(self):
