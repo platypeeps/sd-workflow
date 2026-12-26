@@ -406,9 +406,9 @@ bless a changed draft. Publication is not a generic dashboard action.
 
 ## Governing references
 
-The [work-item guide](work/README.md) owns planning layout, status, registration, and archive rules.
-The [contributor guide](../CONTRIBUTING.md) owns documentation, validation, and delivery rules.
-The [archive index](work/archive/README.md) records cleanup boundaries and recovery instructions.
+The [work-item guide](https://github.com/platypeeps/sd-workflow/blob/main/docs/work/README.md) owns planning layout, status, registration, and archive rules.
+The [contributor guide](https://github.com/platypeeps/sd-workflow/blob/main/CONTRIBUTING.md) owns documentation, validation, and delivery rules.
+The [archive index](https://github.com/platypeeps/sd-workflow/blob/main/docs/work/archive/README.md) records cleanup boundaries and recovery instructions.
 
 The pre-commit hook has an 8-second wall-time budget for a one-file diff.
 It takes its interpreter from this worktree's `.venv`, then from the clone's

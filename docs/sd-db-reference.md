@@ -219,7 +219,7 @@ With it set, the hub builds the fresh rows of a repository it has checked out, a
 A retry of such a bundle builds on the hub again, where its commits are.
 Each lane runs in its own child; up to three run at once while the gate has a free slot and load is under its limit.
 A lane that gets work while the run lasts starts then, on the same terms, not at the next scheduled run.
-[WORKFLOW.md § Parallel work](../WORKFLOW.md#parallel-work) covers the lane from the ship side.
+[WORKFLOW.md § Parallel work](https://github.com/platypeeps/sd-workflow/blob/main/WORKFLOW.md#parallel-work) covers the lane from the ship side.
 
 ## Channels
 

@@ -437,11 +437,25 @@ MOVED_SECTIONS = {
 
 def slug(title: str) -> str:
     """The anchor kramdown's GFM input and GitHub give a heading."""
-    return re.sub(r"[^a-z0-9 -]", "", title.lower()).replace(" ", "-")
+    return re.sub(r"[^a-z0-9 _-]", "", title.lower()).replace(" ", "-")
 
 
 def anchors(page: Path) -> set[str]:
     return {slug(title) for title in re.findall(r"^#{1,3} (.+)$", page.read_text(encoding="utf-8"), re.M)}
+
+
+#: A file of this repository that the site does not publish is linked here, on the default branch.
+REPOSITORY = "https://github.com/platypeeps/sd-workflow/blob/main/"
+
+
+def published(path: Path) -> bool:
+    """Whether the site builds `path`: inside docs/ and under no `exclude` entry of docs/_config.yml."""
+    if not path.is_relative_to(DOCS):
+        return False
+    config = (DOCS / "_config.yml").read_text(encoding="utf-8")
+    name = path.relative_to(DOCS).as_posix()
+    return not any(name == entry or entry.endswith("/") and name.startswith(entry)
+                   for entry in re.findall(r"^  - (.+)$", config.split("\nexclude:\n", 1)[1], re.M))
 
 
 class TheDocsPages(unittest.TestCase):
@@ -478,13 +492,19 @@ class TheDocsPages(unittest.TestCase):
                 # A live token, a Liquid tag or a dashboard path reads as itself, or as a 404, on the site.
                 self.assertIsNone(re.search(r"\{(live|item|count):|\{\{|\{%|\]\(/", text))
 
-    def test_each_link_between_the_pages_names_a_file_and_a_heading(self):
-        for page in [*MOVED, DOCS / "index.md", DOCS / "advanced.md"]:
-            for target, anchor in re.findall(r"\]\((?!https?:)([^)\s#]*)(?:#([^)\s]+))?\)",
-                                             page.read_text(encoding="utf-8")):
-                found = (page.parent / target).resolve() if target else page
-                with self.subTest(page=page.name, link=f"{target}#{anchor}"):
-                    self.assertTrue(found.is_file(), target)
+    def test_each_link_on_a_published_page_opens_a_published_file_and_a_heading(self):
+        # GitHub Pages builds docs/ alone: a relative link out of it, or into an excluded path, is a 404.
+        for page in filter(published, sorted(DOCS.glob("*.md"))):
+            for url, anchor in re.findall(r"\]\(([^)\s#]*)(?:#([^)\s]+))?\)", page.read_text(encoding="utf-8")):
+                with self.subTest(page=page.name, link=f"{url}#{anchor}"):
+                    if url.startswith(REPOSITORY):
+                        found = DOCS.parent / url.removeprefix(REPOSITORY)
+                    elif re.match(r"[a-z]+:", url):
+                        continue
+                    else:
+                        found = (page.parent / url).resolve() if url else page
+                        self.assertTrue(published(found), f"not published: {url}")
+                    self.assertTrue(found.is_file(), url)
                     if anchor:
                         self.assertIn(anchor, anchors(found))
 

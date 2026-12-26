@@ -1,7 +1,7 @@
 # Advanced: many repositories, a serving tree
 
 A single machine with one repository needs nothing on this page.
-The [quick start](../README.md#quick-start-one-machine) covers it.
+The [quick start](https://github.com/platypeeps/sd-workflow/blob/main/README.md#quick-start-one-machine) covers it.
 Read on when you manage many repositories, or want the commands served
 from a checkout nobody works in.
 
