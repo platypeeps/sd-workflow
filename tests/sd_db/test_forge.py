@@ -15,6 +15,7 @@ from sd_db.writes import add_note, create_item, transition, upsert_repo, upsert_
 
 SLUG = "example-org/benchmark"
 PATH = "/srv/example/benchmark"
+OTHER = "/srv/example/benchmark-other"
 SHA = "a" * 40
 
 
@@ -98,6 +99,11 @@ class LoopCase(unittest.TestCase):
     def policy(self, word, path=PATH):
         self.connection.execute("UPDATE repo SET declarations = ? WHERE path = ?",
                                 (json.dumps({"policy": {"issues": word}}), path))
+
+    def checkout(self, word, path=OTHER, slug=SLUG):
+        """Register a second checkout, `SLUG`'s unless told, whose policy is `word`. `OTHER` sorts after `PATH`."""
+        upsert_repo(self.connection, path, remote=f"git@github.com:{slug}.git")
+        self.policy(word, path)
 
     def issue(self, number, *, title="a title", kind="issue", author="stranger", slug=SLUG, state="open"):
         upsert_shadow(self.connection, tracker="github", repo=slug, number=number, kind=kind, title=title, state=state,
@@ -266,6 +272,17 @@ class TheIntake(LoopCase):
         self.assertEqual(self.items(), [])
         self.assertEqual(len(self.run_loop().filed), 1)
 
+    def test_an_issue_of_a_repository_with_two_file_checkouts_is_filed_once(self):
+        """sd:15825: both checkouts list the issue; it is read once, filed once, and counts once against the limit."""
+        self.checkout("file")
+        self.issue(12)
+        self.issue(13)
+        first = self.run_loop(limit=1)
+        self.assertEqual((len(first.filed), first.waiting, len(self.forge.named("issue"))), (1, 1, 1))
+        self.assertEqual((len(self.run_loop().filed), self.run_loop().filed), (1, []))
+        self.assertEqual({row["external_id"] for row in self.items()}, {f"github:{SLUG}#12", f"github:{SLUG}#13"})
+        self.assertEqual(len(self.items()), 2)
+
     def test_a_failed_read_files_nothing_and_the_next_run_files_it(self):
         self.issue(12)
         self.forge.fail.append("issue")
@@ -425,6 +442,42 @@ class TheCloseBack(CloseCase):
         self.delivered(7, slug="example-org/other")
         self.done(f"delivered at {SHA} on main")
         self.assertEqual(self.links(), [])
+
+    def test_an_item_of_either_file_checkout_of_one_repository_keeps_its_links(self):
+        """sd:15825: the loop kept one checkout per repository, the last by path, and compared the item's with it, so
+        the comment of the other checkout's item lost its pull request and commit."""
+        self.checkout("file")
+        self.pull(40)
+        self.delivered(40)
+        self.done(f"delivered at {SHA} on main")
+        self.assertEqual(self.links(), [f"Pull request: https://github.com/{SLUG}/pull/40",
+                                        f"Commit: https://github.com/{SLUG}/commit/{SHA}"])
+
+    def test_an_item_moved_to_another_repository_closes_its_issue_and_links_nothing(self):
+        self.checkout("off", slug="example-org/other")
+        self.connection.execute("UPDATE item SET repo = ? WHERE id = ?", (OTHER, self.item))
+        self.done(f"delivered at {SHA} on main")
+        self.assertEqual(self.links(), [])
+        self.assertEqual(self.forge.closed, {12: "completed"})
+
+    def test_another_checkouts_file_policy_closes_no_issue_of_an_item_whose_own_is_not_file(self):
+        """sd:15825: the item's own checkout decides, at the start of the run and before each item's writes."""
+        self.checkout("file")
+        self.policy("ask")
+        self.done()
+        self.assertEqual((self.run_loop().closed, self.forge.calls), ([], []))
+        self.policy("file")
+        real = forge.file_repos
+
+        def switched(*args):
+            served = real(*args)
+            self.policy("ask")
+            return served
+
+        with patch.object(forge, "file_repos", switched):
+            self.assertEqual((self.run_loop().closed, self.forge.calls), ([], []))
+        self.policy("file")
+        self.assertEqual(len(self.run_loop().closed), 1)
 
     def test_the_machines_bookkeeping_is_no_part_of_the_reason(self):
         self.done("fixed the lock; resolved open note 9")
