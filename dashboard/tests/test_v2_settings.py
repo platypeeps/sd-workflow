@@ -823,6 +823,31 @@ class TheInstallGateRun(unittest.TestCase):
         self.assertEqual(self.where(target), (self.first, "main"))
         self.assertIn("reserved by the backbone", str(said.exception))
 
+    def test_the_question_names_what_a_sibling_the_move_takes_along_declares(self):
+        """Lead review (sd:15929): a move takes every registered plugin of the checkout to the commit, and the
+        question read the picked plugin's manifest only. A command the commit adds to a sibling was not in it, and
+        the pack runs that command with each notice. A sibling's entry names the sibling."""
+        clone = self.clone(managed=True)
+        second = self.commit("Second", **{f"{folder}/sd-plugin.json": json.dumps({"prefix": prefix, "channels": [{"send": [f"bin/{folder}", "notify"]}]})
+                                          for folder, prefix in (("alpha", "aa"), ("beta", "bb"))})
+        git(clone, "fetch", "-q")
+        def ask(verb, folder, **more):
+            return settings_screen.preview({"verb": [verb], "name": [str(clone / folder)], **more})
+
+        shown = {}
+        # Installing another version of beta moves alpha, which is registered, with it.
+        found = ask("add", "beta", commit=[second])
+        shown["add"] = (found["to"], found["moves"], found["declares"]["commands"])
+        # With beta registered too, an update of alpha moves beta.
+        real_sd("plugin", "add", str(clone / "beta"))
+        found = ask("update", "alpha")
+        shown["update"] = (found["to"], found["moves"], found["declares"]["commands"])
+        self.assertEqual(shown, {"add": (second, ["aa"], ["bin/beta notify", "aa: bin/alpha notify"]),
+                                 "update": (second, ["bb"], ["bin/alpha notify", "bb: bin/beta notify"])})
+        # At the commit the checkout is at nothing moves, so no sibling is read: the folder's own manifest, as before.
+        found = ask("update", "alpha", commit=[self.first])
+        self.assertEqual((found["moves"], found["declares"]["commands"]), ([], []))
+
     def fresh(self, folder):
         """A clone of upstream with no plugin registered, on main."""
         folder.parent.mkdir(parents=True, exist_ok=True)

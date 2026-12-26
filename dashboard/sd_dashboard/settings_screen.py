@@ -599,6 +599,7 @@ def preview(parameters: dict) -> object:
                     break
             out["versions"] = _versions(top, latest)
         to = want or (latest if moves else None) or head
+        siblings: list[dict] = []
         if verb == "update" and not (want or latest):
             return {**out, "why": "Its checkout follows no upstream branch and has no tag, so there is no commit to move to."}
         if to != head:
@@ -613,14 +614,29 @@ def preview(parameters: dict) -> object:
             names = iter(_git("diff", "--name-status", "-z", head, to, cwd=top).stdout.split("\0"))
             changed = [[status, *(next(names, "") for _ in range(2 if status[:1] in "RC" else 1))] for status in names if status]
             files = [{"change": parts[0][:1], "path": parts[-1], "runs": bool(RUNS.search(parts[-1]))} for parts in changed]
-            others = [str(e.get("prefix") or e["root"]) for e in _entries() if e.get("checkout") == top and e.get("root") != name]
+            siblings = [e for e in _entries() if e.get("checkout") == top and e.get("root") != name]
+            others = [str(e.get("prefix") or e["root"]) for e in siblings]
             out.update(to=to, commits=log[:PREVIEW_COMMITS], more=max(0, len(log) - PREVIEW_COMMITS), back=int(back or 0),
                        files=sorted(files, key=lambda f: (not f["runs"], f["path"]))[:PREVIEW_FILES], files_total=len(files),
                        runs=sum(f["runs"] for f in files), moves=others)
         # For an Update too (lead review, sd:15862): a commit that adds a channel's command showed none in the question.
-        out["declares"] = _declares(Path(name)) if to == head else _declares_at(top, to, Path(name).resolve().relative_to(Path(top).resolve()))
+        own = _declares(Path(name)) if to == head else _declares_at(top, to, Path(name).resolve().relative_to(Path(top).resolve()))
+        out["declares"] = _with_siblings(top, str(to), own, siblings)
     except (OSError, subprocess.TimeoutExpired) as error:
         return {**out, "why": f"git did not answer: {type(error).__name__}"}
+    return out
+
+
+def _with_siblings(top: str, commit: str, own: dict, siblings: list[dict]) -> dict:
+    """`own`, the picked plugin's `declares`, with what each registered plugin the move takes along declares at `commit`
+    (lead review, sd:15929): the move puts every plugin of the checkout there, and a command it adds to a sibling runs as
+    the picked one's does. Same keys, so the page reads it as before; a sibling's entry names it: `bb: bin/x send`."""
+    out = dict(own)
+    for entry in siblings:
+        label = str(entry.get("prefix") or entry["root"])
+        theirs = _declares_at(top, commit, Path(entry["root"]).resolve().relative_to(Path(top).resolve()))
+        for key, found in theirs.items():
+            out[key] = out.get(key, 0) + found if key == "code_total" else [*out.get(key, []), *(f"{label}: {one}" for one in found if one)]
     return out
 
 
