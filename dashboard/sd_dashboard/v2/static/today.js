@@ -250,6 +250,7 @@ window.TODAY_PINNED = [];
     pulls: 'Pull requests waiting on you. Press to list them in Needs you.',
     mail: 'Mail waiting for you. Press to list it in Needs you.',
     repos: 'Checkouts to tidy: ahead of origin, dirty or pinned. Press to list them in Needs you.',
+    running: 'Builder runs at Build or Review, the changes in the lane and the count landed today; a run past its due time turns it amber. Press to open the Queue view.',
     sessions: 'Work items with a live session; the small count is sessions. Press to open the Queue view.',
     gate: 'Gate slots running of the cap, and runs waiting for one; load5 is the machine load. Press to open the Queue view.',
   };
@@ -296,6 +297,16 @@ window.TODAY_PINNED = [];
     tip(gate, 'gate', off);
     put(gate.querySelector('.val'), off ? html`<span class="ph">not read</span>`
       : html`<b>${gates.running}/${gates.cap}</b> ${gates.waiting} waiting${load != null ? html`<small>load5 ${load}</small>` : ''}`);
+    // sd:15969: Running now as a lamp, so every view of Today holds its summary, the Queue view too (operator 2026-12-26);
+    // the band under the strip keeps the track and shows with Needs you alone. The counts are runningRows', as the band's.
+    // A part that was not read leaves the lamp unknown with the counts of the part that was: never ok on half a read.
+    const run = $('lamp-running'), RB = DOC.builders || {}, RQ = DOC.queues || {}, all = runningRows(DOC), runs = all.filter(r => !r.lane);
+    const lateOf = k => runs.filter(r => r.late === k).length, lateN = runs.filter(r => r.over).length, landedN = L.landed;
+    const unreadRun = [RB.error && `The build runs were not read: ${RB.error}`, RQ.error && `The lane was not read: ${RQ.error}`].filter(Boolean);
+    run.dataset.state = unreadRun.length ? 'unknown' : lateN ? 'caution' : 'ok';
+    tip(run, 'running', [...unreadRun, ...['over budget', 'past its usual time'].filter(lateOf).map(k => `${lateOf(k)} ${k}`)].join('\n'));
+    put(run.querySelector('.val'), unreadRun.length === 2 ? html`<span class="ph">not read</span>`
+      : html`<b>${runs.length}</b> ${runs.length === 1 ? 'builder' : 'builders'}<small>${all.length - runs.length} in lane${lateN ? ` · ${lateN} late` : ''}${Number.isFinite(landedN) ? ` · ${landedN} landed` : ''}</small>`);
   }
 
   // build (sd:2483): one object per row, for shell.read to put, and to retire once a read stops listing the row.

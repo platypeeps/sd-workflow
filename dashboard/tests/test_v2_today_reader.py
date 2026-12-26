@@ -57,8 +57,8 @@ ROWS_EL.querySelectorAll = () => {
       e.setAttribute = (k, v) => { attrs[k] = String(v); }; e.getAttribute = k => k in attrs ? attrs[k] : null; return e; }); }
   return ROW_CACHE.els; };
 ROWS_EL.querySelector = () => ROWS_EL.querySelectorAll()[0] || null;
-// The Sessions and Gate lamps are links today.js fills in place: each holds a value.
-['lamp-sessions', 'lamp-gate'].forEach(id => { const c = document.getElementById(id), v = El(id + '-val'); c.querySelector = () => v; c.val = v; });
+// The Running, Sessions and Gate lamps are links today.js fills in place: each holds a value.
+['lamp-running', 'lamp-sessions', 'lamp-gate'].forEach(id => { const c = document.getElementById(id), v = El(id + '-val'); c.querySelector = () => v; c.val = v; });
 // today.html holds <tbody id="queue"> inside the Queue's table, which the Flow and Stages views hide whole (operator 2026-12-24).
 { const table = document.getElementById('queue-table'); document.getElementById('queue').closest = sel => sel === 'table' ? table : null; }
 """
@@ -214,6 +214,7 @@ class TheList(ReaderCase):
                                  ("timeline", "Timeline", "t")])
         for view, _, _ in views:
             self.assertIn(f'id="view-{view}"', page)
+        self.assertIn('href="#view=queue" id="lamp-running"', page)
         self.assertIn('href="#view=queue" id="lamp-sessions"', page)
         self.assertIn('href="#view=queue" id="lamp-gate"', page)
         self.assertIn("if (srcFilter) window.shell.view.show('needs');", TODAY_JS)
@@ -768,6 +769,29 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
         band = self.band("DOC0.builders = { rows: [], error: 'x' }; DOC0.queues.rows = [];")
         self.assertIn("The build runs were not read", band)
         self.assertNotIn("Nothing is running", band)
+
+    LAMP = "refresh(); await flush(); { const c = ELS['lamp-running']; R.lamp = [c.dataset.state, c.val.html, c.title.split('\\n').slice(1)]; }"
+
+    def lamp(self, more=""):
+        return self.run_page(self.RUNS + more + self.LAMP)["R"]["lamp"]
+
+    def test_the_running_lamp_holds_the_summary_on_every_view(self):
+        """sd:15969 (operator 2026-12-26): the Running now summary is a lamp of the strip, which heads every view of
+        Today, the Queue view too. It counts what the band counts; a run past its due time turns it amber."""
+        self.assertEqual(self.lamp(), ["caution", "<b>3</b> builders<small>4 in lane · 1 late · 7 landed</small>", ["1 over budget"]])
+        self.assertEqual(self.lamp("DOC0.builders.rows[2].teammate = false;")[2], ["1 past its usual time"])
+        self.assertEqual(self.lamp("DOC0.builders.rows = DOC0.builders.rows.slice(0, 1); DOC0.queues.rows = [];"),
+                         ["ok", "<b>1</b> builder<small>0 in lane · 7 landed</small>", []])
+        self.assertEqual(self.lamp("DOC0.builders.rows = []; DOC0.queues.rows = []; delete DOC0.lane.landed;"),
+                         ["ok", "<b>0</b> builders<small>0 in lane</small>", []])
+
+    def test_the_running_lamp_is_unknown_on_a_part_that_was_not_read(self):
+        """Half a read is never ok: the lamp keeps the counts of the part that was read and names the part that was not."""
+        self.assertEqual(self.lamp("DOC0.queues = { error: 'the lane store did not answer', rows: [] };"),
+                         ["unknown", "<b>3</b> builders<small>0 in lane · 1 late · 7 landed</small>",
+                          ["The lane was not read: the lane store did not answer", "1 over budget"]])
+        self.assertEqual(self.lamp("DOC0.builders = { error: 'no runs', rows: [] }; DOC0.queues = { error: 'no lane', rows: [] };"),
+                         ["unknown", '<span class="ph">not read</span>', ["The build runs were not read: no runs", "The lane was not read: no lane"]])
 
     def test_a_run_past_its_budget_draws_over_budget(self):
         band = self.band()
