@@ -85,9 +85,10 @@
   const SCOPE = { GitHub: 'Pull requests, the contributions you owe or wait on, Dependabot alerts and branch protection',
     Tickets: 'Jira tickets and GitHub issues assigned to you, filed by you or watched' };
   // build: a page that is built sets window.SHELL_PAGES; a section missing from it shows as not built yet.
-  // The feedback link (operator 2026-12-24): a plugin page's own repository, else the core's; a plugin with no origin has none.
+  // Feedback (sd:15969): the server names SHELL_FEEDBACK's `core` only for a request with a session, which filing needs. FEEDBACK
+  // is the dialog's public link: a plugin page's own repository, else the core's; a plugin with no origin has none.
   const FB = window.SHELL_FEEDBACK || {}, fbPlugin = (window.SHELL_PLUGINS || []).some(p => p.label === document.body.dataset.page);
-  const fbUrl = fbPlugin ? (FB.pages || {})[document.body.dataset.page] : FB.core;
+  const FB_ON = 'core' in FB, fbUrl = fbPlugin ? (FB.pages || {})[document.body.dataset.page] : FB.core;
   const FEEDBACK = /^https:\/\//.test(fbUrl || '') ? fbUrl.replace('__PAGE__', encodeURIComponent(document.body.dataset.page || '')) : '';
   const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Help: 'help.html' };
   if (!PAGES.Files) PAGES.Files = PAGES.Documents; // Files opens the first of its pages a reader looks for
@@ -203,7 +204,7 @@
       <button class="cmd menu" type="button" id="open-menu" aria-expanded="false" aria-controls="sections">Sections</button>
       <button class="cmd" type="button" id="open-chat" aria-controls="pane" aria-label="Chat (c)">${ICON('message-square')}<span class="txt">Chat</span><kbd>c</kbd></button>
       <button class="cmd" type="button" id="open-palette" aria-label="Commands (⌘K)">${ICON('command')}<span class="txt">Commands</span><kbd>⌘K</kbd></button>
-      ${FEEDBACK ? html`<a class="cmd" id="open-feedback" href="${FEEDBACK}" target="_blank" rel="noopener noreferrer" aria-label="Feedback: open an issue about this page" title="Open an issue about this page in its repository">${ICON('send')}<span class="txt">Feedback</span></a>` : ''}
+      ${FB_ON ? html`<button class="cmd" type="button" id="open-feedback" aria-haspopup="dialog" aria-label="Feedback on this page" title="File feedback on this page">${ICON('send')}<span class="txt">Feedback</span></button>` : ''}
     </div>`);
   const shell = document.querySelector('.shell');
   shell.prepend(rail);
@@ -1390,6 +1391,72 @@
         .then(toast, e => { const m = String(e.message || e); toast(m); if (m.startsWith('Not filed')) openCapture(o, v, picks); }); };
     modal(cap, inp);
   }
+
+  // ---------- Feedback ----------
+  // feedback:start
+  // sd:15969: Feedback files a private item with a copy of the page (feedback.py), taken when the button is pressed, so it
+  // shows what the operator saw. A public issue is the link beside it, and carries no snapshot.
+  const FB_CAP = 2 * 1024 * 1024; // feedback.SNAPSHOT_BYTES
+  // Every rule the page may read, an @media sheet's under its condition; a sheet of another origin is left out.
+  const cssOf = sheet => { try {
+    const rules = [...sheet.cssRules].map(r => r.cssText).join('\n'), media = sheet.media && sheet.media.mediaText;
+    return sheet.disabled ? '' : media ? `@media ${media} {\n${rules}\n}` : rules;
+  } catch { return ''; } };
+  // The page as one document with no script: the copy's templates may hold one, and its CSRF token is the session's, so
+  // both go. A field's typed value is not in its markup, so it is written there; a password or a file name never is.
+  function pageSnapshot() {
+    const root = document.documentElement, copy = root.cloneNode(true), FIELDS = 'input, textarea, option';
+    const held = [...copy.querySelectorAll(FIELDS)];
+    [...root.querySelectorAll(FIELDS)].forEach((e, i) => {
+      const c = held[i], type = String(e.type || '').toLowerCase();
+      if (c.matches('option')) c.toggleAttribute('selected', e.selected);
+      else if (c.matches('textarea')) c.textContent = e.value;
+      else if (type === 'checkbox' || type === 'radio') c.toggleAttribute('checked', e.checked);
+      else if (type === 'password') c.removeAttribute('value');
+      else if (type !== 'file') c.setAttribute('value', e.value);
+    });
+    copy.querySelectorAll('script, template, style, link, meta[name="sd-csrf"], dialog[data-feedback]').forEach(e => e.remove());
+    const style = document.createElement('style');
+    style.textContent = [...document.styleSheets].map(cssOf).join('\n');
+    copy.querySelector('head').append(style);
+    const text = `<!doctype html>\n${copy.outerHTML}`;
+    // An emoji a page cut in half is no UTF-8. One character over the cap is enough for the server to say it is too large.
+    return (text.toWellFormed ? text.toWellFormed() : text).slice(0, FB_CAP + 1);
+  }
+  const pageNow = () => {
+    let snapshot = ''; try { snapshot = pageSnapshot(); } catch (e) { console.error('The page was not copied for feedback', e); } // sent empty, which the server refuses with a reason
+    return { page: body.dataset.page || '', address: `${location.pathname}${location.search}${location.hash}`,
+      window: `${innerWidth} × ${innerHeight}`, scroll: `${Math.round(scrollX)}, ${Math.round(scrollY)}`, agent: navigator.userAgent, snapshot };
+  };
+  const fb = document.createElement('dialog');
+  fb.className = 'palette confirm'; fb.setAttribute('aria-labelledby', 'fb-h'); fb.setAttribute('data-feedback', '');
+  put(fb, html`<h2 id="fb-h"></h2>`);
+  body.append(fb); trap(fb);
+  // Feedback that did not file opens again with its text, its pick and the page as it was, and says why.
+  function openFeedback(text = '', snap = true, now = pageNow(), why = '') {
+    put(fb, html`<form method="dialog" class="confirm-body">
+      <h2 id="fb-h">Feedback on ${now.page || 'this page'}</h2>${CLOSE_X}
+      ${why ? html`<p role="alert">${why}</p>` : ''}
+      <label class="label" for="fb-in">What happened, and what you expected</label>
+      <textarea id="fb-in" class="cap-in" rows="5" maxlength="20000" required aria-required="true"></textarea>
+      <label class="cap-pick"><input type="checkbox" id="fb-snap"${snap ? html` checked` : ''} aria-describedby="fb-says"> Include a snapshot of this page</label>
+      <p class="why" id="fb-says">Files a private item. The snapshot shows what is on this page, and stays on the dashboard's machine.</p>
+      ${FEEDBACK ? html`<p class="why"><a class="ext" id="fb-public" href="${FEEDBACK}" target="_blank" rel="noopener noreferrer">Open a public issue instead</a></p>` : ''}
+      <div class="actions"><button class="btn quiet" value="no" formnovalidate data-cancel>Cancel</button><button class="btn" value="yes">File feedback</button></div></form>`);
+    const inp = fb.querySelector('#fb-in'), box = fb.querySelector('#fb-snap'), yes = fb.querySelector('[value="yes"]');
+    const ready = () => { yes.disabled = !inp.value.trim(); };
+    inp.value = text; inp.addEventListener('input', ready); ready();
+    fb.returnValue = '';
+    fb.onclose = () => {
+      if (fb.returnValue !== 'yes' || !inp.value.trim()) return;
+      const said = inp.value, { snapshot, ...where } = now;
+      post('/api/feedback', { text: said, ...where, ...(box.checked ? { snapshot } : {}) }).then(out => toast(out.message),
+        e => openFeedback(said, box.checked, now, e.status === undefined ? `Not known if it filed: ${e.message}. Look in Tasks before you file it again.` : `Not filed: ${e.message}`));
+    };
+    modal(fb, inp);
+  }
+  rail.querySelector('#open-feedback')?.addEventListener('click', () => openFeedback());
+  // feedback:end
 
   // ---------- Palette ----------
   // why:start

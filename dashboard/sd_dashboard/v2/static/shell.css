@@ -290,7 +290,6 @@ body[data-pane="min"] .pane-grip { display: none; }
 .rail nav a[aria-current="page"] { color: var(--color-ink); background: var(--color-panel); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); font-weight: 500; }
 .rail nav a[aria-current="page"] .i { color: var(--color-accent); }
 .rail .foot { margin-top: auto; display: grid; gap: var(--space-xs); }
-.rail .foot a.cmd { text-decoration: none; }
 
 /* Buttons */
 .btn {
@@ -648,6 +647,7 @@ body[data-rail="min"] .rail nav .subnav { display: none; }
 .cap-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); margin: 0; padding: 0; border: 0; min-width: 0; }
 .cap-pick .seg { flex: 0 1 auto; }
 .cap-pick select { flex: 1 1 10rem; min-width: 0; min-height: var(--row-touch); }
+label.cap-pick { min-height: var(--row-touch); font-size: var(--text-sm); } /* Feedback's checkbox */
 .cap-pick:disabled { opacity: 0.5; }
 .cap-pick:disabled .seg input, .cap-pick:disabled select { cursor: not-allowed; }
 .bulkbar {

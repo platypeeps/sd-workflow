@@ -917,7 +917,7 @@
       return html`${desc}${unread}${baseOf(t, d)}${pull(d)}${waitsOn(t, d.blocked_by || [])}
         <h3>Documents ${src('Documents', `The files linked to this task: its path, its work folder, design files that name sd:${t.id}, and paths its notes name.`)}</h3>
         ${docs.length ? html`<ol class="rec">${docs.map(x => html`<li><span>${x.url ? html`<a class="ext" href="${x.url}" target="_blank" rel="noopener noreferrer">${x.path}</a>` : html`<code>${x.path}</code>`} <small>${x.why}</small></span></li>`)}</ol>` : html`<p class="why">No design or document names this item.</p>`}
-        ${published(t, d.published || [])}
+        ${published(t, d.published || [])}${snapshot(d.snapshot)}
         ${experiment(t, d.experiment)}
         <h3>Status history ${src('Status history', 'Every status change, from the task\'s history.', `sd task show ${t.id} --json`)}</h3>
         ${d.history.length ? html`<ol class="rec">${d.history.map(n => html`<li><time class="rel" datetime="${n.at}"></time><span>${n.body}</span></li>`)}</ol>` : html`<p class="why">This item has never changed status.</p>`}
@@ -939,6 +939,14 @@
       if (!list.length) return '';
       return html`<h3>Waits on ${src('Waits on', 'The items this one waits on; no build takes it until each is done.', `sd task show ${t.id}`)}</h3>
         <ol class="rec">${list.map(x => html`<li><span><b>sd:${String(x.id)}</b> ${x.title ? html`${x.title} ` : ''}<small>${x.status ? `${x.status}${x.repo ? ` · ${String(x.repo).split('/').pop()}` : ''}` : 'no such item'}</small></span></li>`)}</ol>`;
+    }
+    // sd:15969: the page a feedback item was filed from. The frame's sandbox and the address's own policy both refuse script.
+    function snapshot(s) {
+      if (!s) return '';
+      return html`<h3>Snapshot ${src('Snapshot', 'The page as it was when the feedback was filed. It is a copy, and nothing in it runs.')}</h3>
+        ${s.href ? html`<iframe class="snapshot" src="${s.href}" sandbox title="Snapshot of the page" referrerpolicy="no-referrer" loading="lazy"></iframe>
+          <p class="why"><a class="ext" href="${s.href}" target="_blank" rel="noopener noreferrer">Open the snapshot</a></p>`
+          : html`<p class="why">${s.here ? 'The snapshot file is no longer on this machine.' : `The snapshot is on ${s.host}: open this item on that machine's dashboard.`}</p>`}`;
     }
     function published(t, list) {
       if (!list.length) return '';

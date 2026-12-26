@@ -808,9 +808,9 @@ class EveryDialogHasAClose(unittest.TestCase):
                 if not self.X.search(m.group(0)) or len(cancels) != 1:
                     wrong.append(f"{name}: {m.group(0)[:100]}")
         self.assertEqual(wrong, [])
-        # Confirm and capture, Start next, Build (commands.js, Tasks' and Today's, pack sd:7271), the three Tasks prompts
+        # Confirm, capture and feedback, Start next, Build (commands.js, Tasks' and Today's, pack sd:7271), the three Tasks prompts
         # and Quick notes; Writing's correction left with its page for the sdw plugin (pack sd:11262).
-        self.assertEqual(sorted(forms), sorted(["shell.js"] * 2 + ["tasks.js", "commands.js", "notes.html"] + ["task-details.js"] * 3))
+        self.assertEqual(sorted(forms), sorted(["shell.js"] * 3 + ["tasks.js", "commands.js", "notes.html"] + ["task-details.js"] * 3))
         # The key sheet is the shell's one dialog without a form; its Close is the Cancel the X presses.
         keys = re.search(r"put\(keys, html`(.*?)`\);", SHELL_JS, re.S).group(1)
         self.assertRegex(keys, self.X)
@@ -2240,7 +2240,7 @@ class TheRail(unittest.TestCase):
                   f"var document = {{ body: {{ dataset: {{ page: {json.dumps(page)} }} }} }};\n"
                   "const ICON = n => html`<svg data-icon=\"${n}\"></svg>`;\n" + before + "\ntry {\n"
                   + groups_js + "\nconst page = document.body.dataset.page;\n" + badges_js
-                  + "\nOUT.nav = html`" + nav_js + "`.text; OUT.feedback = FEEDBACK; OUT.usual = RAIL_DEFAULT;\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; }\n"
+                  + "\nOUT.nav = html`" + nav_js + "`.text; OUT.feedback = FEEDBACK; OUT.button = FB_ON; OUT.usual = RAIL_DEFAULT;\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; }\n"
                   "function run() { return JSON.stringify(OUT); }\n")
         result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2262,7 +2262,7 @@ class TheRail(unittest.TestCase):
                 else:
                     entries.append(name)
             groups.append([label.group(1) if label else "", entries])
-        self.feedback, self.usual = out["feedback"], out["usual"]
+        self.feedback, self.button, self.usual = out["feedback"], out["button"], out["usual"]
         return groups, out["nav"]
 
     def test_the_groups_are_now_work_knowledge_areas_fleet_and_each_reads_by_name(self):
@@ -2349,8 +2349,8 @@ class TheRail(unittest.TestCase):
         self.assertIn('<a href="/places?realm=personal" data-section="Personal">', nav)
         self.assertIn('<a href="#" data-section="Notes" data-unbuilt>', nav, "a section no page serves shows as not built")
 
-    def test_the_feedback_link_opens_an_issue_in_the_repository_of_the_page_shown(self):
-        """Operator 2026-12-24: the rail's foot links to the new-issue page of the page's own repository (SHELL_FEEDBACK,
+    def test_the_public_link_opens_an_issue_in_the_repository_of_the_page_shown(self):
+        """Operator 2026-12-24: Feedback's public link opens the new-issue page of the page's own repository (SHELL_FEEDBACK,
         /ui/sections.js): the core's for a core page, the plugin's for a plugin page, with the page's name in the text."""
         core = "https://example.test/pack/issues/new?body=Dashboard%20page%3A%20__PAGE__%0A"
         said = ("window.SHELL_PLUGINS = [{ label: 'Boards', route: '/bd', views: [] }, { label: 'No Origin', route: '/no', views: [] }];\n"
@@ -2366,10 +2366,14 @@ class TheRail(unittest.TestCase):
                      "window.SHELL_FEEDBACK = { core: 'http://example.test/new' };\n"):
             self.rail(before=none)
             self.assertEqual(self.feedback, "", none)
-        self.assertIn('${FEEDBACK ? html`<a class="cmd" id="open-feedback" href="${FEEDBACK}" target="_blank" rel="noopener noreferrer" '
-                      'aria-label="Feedback: open an issue about this page" title="Open an issue about this page in its repository">'
-                      "${ICON('send')}<span class=\"txt\">Feedback</span></a>` : ''}", SHELL_JS)
-        self.assertIn(".rail .foot a.cmd { text-decoration: none; }", SHELL_CSS)
+
+    def test_the_feedback_button_shows_for_every_request_with_a_session(self):
+        """sd:15969: filing needs a session, not a forge address, so a repository with no public link still has the button."""
+        for said, shown in (("", False), ("window.SHELL_FEEDBACK = {};\n", False),
+                            ("window.SHELL_FEEDBACK = { core: null, pages: {} };\n", True)):
+            self.rail(before=said)
+            self.assertEqual(self.button, shown, said)
+        self.assertIn("${FB_ON ? html`<button class=\"cmd\" type=\"button\" id=\"open-feedback\" aria-haspopup=\"dialog\"", SHELL_JS)
 
 
 class TheAreaPick(ViewCase):

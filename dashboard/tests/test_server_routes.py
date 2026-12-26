@@ -20,6 +20,8 @@ LISTED = {
     ("GET", "/api/usage/strip", "shell"),
     ("GET", "/api/capture-repos", "shell"),
     ("GET", r"/api/items/([1-9][0-9]{0,18})/capture-context", "shell"),
+    ("GET", r"/api/feedback/([1-9][0-9]{0,18})", "shell"),
+    ("POST", "/api/feedback", "shell"),
     ("POST", "/api/adversarial", "shell"),
     ("POST", "/api/chat", "shell"),
     ("POST", "/api/actions/run", "shell"),
