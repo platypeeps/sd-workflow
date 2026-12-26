@@ -248,6 +248,7 @@ def file_repos(connection: sqlite3.Connection, providers: dict, skipped: list[st
 
     A `file` repository whose remote kind has no provider, or whose remote names no repository, goes to `skipped`
     with that reason; so does one whose policy does not read, since a policy that cannot be read grants no write.
+    Of two `file` checkouts of one repository the last by path is the one named: intake files each issue there, once.
     """
     found: dict[str, tuple[str, object]] = {}
     for row in connection.execute("SELECT path, remote FROM repo ORDER BY path").fetchall():
@@ -277,6 +278,15 @@ def _on(connection: sqlite3.Connection, path: str) -> bool:
         return repos.issues_policy(connection, path) == FILE
     except (SdDbError, ValueError):
         return False
+
+
+def _governing(connection: sqlite3.Connection, item, slug: str, provider, path: str) -> str:
+    """The checkout whose policy decides a write to `item`'s issue in `slug` (sd:15825): the item's own when it is a
+    checkout of that repository, set to `file` or not; `path`, the one `file_repos` names, for any other item."""
+    own = connection.execute("SELECT path, remote FROM repo WHERE path = ?", (item["repo"],)).fetchone()
+    remote = repos.parse_remote(own["remote"] if own else None)
+    return own["path"] if own and (remote.kind, f"{remote.owner}/{remote.name}".lower()) == (
+        provider.kind, slug.lower()) else path
 
 
 def _line(text: str, limit: int | None = None) -> str:
@@ -502,9 +512,11 @@ def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, ch
         held = forge.get("close")
         state: dict = dict(held) if isinstance(held, dict) else {}
         path, provider = served.get(ref[1].lower(), (None, None))
-        if (state.get("state") in ("closed", "moved") or provider is None or provider.tracker != ref[0]
-                or not _on(connection, path)):
-            continue  # settled, or its repository is not `file` now: the policy is read again before each item
+        if state.get("state") in ("closed", "moved") or provider is None or provider.tracker != ref[0]:
+            continue  # settled, or no checkout of its repository is `file`
+        path = _governing(connection, row, ref[1], provider, path)
+        if not _on(connection, path):
+            continue  # its checkout is not `file` now: the policy is read again before each item
         name = f"{row['external_id']} (sd:{row['id']})"
         try:
             closed = _close_one(connection, row, ref, provider, path, state, result, check)
