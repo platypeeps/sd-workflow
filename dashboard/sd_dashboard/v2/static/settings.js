@@ -88,7 +88,8 @@ function sections(S) {
   // Every repository the picker offers: the registered ones, then each the value names that the registry does not hold.
   const offered = value => [...new Set([...REGISTERED, ...lines(value).flatMap(l => [l.name, ...l.others])])];
   const withLine = value => [...new Set(lines(value).map(l => l.name))].filter(r => companionsOf(value, r).length);
-  const picked = k => offered(k.value).includes(PICKED) ? PICKED : withLine(k.value)[0] || REGISTERED[0];
+  // The repository shown stays picked while the picker offers it: its last companion gone, it is still the one edited.
+  const picked = k => (PICKED = offered(k.value).includes(PICKED) ? PICKED : withLine(k.value)[0] || REGISTERED[0]);
   function boxes(k) {
     const repo = picked(k), on = companionsOf(k.value, repo), q = FILTER.trim().toLowerCase();
     const shown = [...on, ...offered(k.value).filter(r => r !== repo && !on.includes(r))].filter(r => r.toLowerCase().includes(q));

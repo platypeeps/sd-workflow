@@ -2117,6 +2117,17 @@ class TheCompanionsPicker(unittest.TestCase):
             self.assertIn(f'<input class="fld" id="f-status_companions" data-key="status_companions" type="text" value="{STORED}"', out["list"])
             self.assertNotIn("data-companion", out["list"])
 
+    #: Four registered repositories, two of them with a line.
+    FOUR = [EX + name for name in ("alpha", "beta", "gamma", "delta")]
+    TWO = f"{EX}alpha={EX}beta;{EX}gamma={EX}delta"
+
+    def test_the_repository_shown_stays_picked_once_its_last_companion_goes(self):
+        """Review of sd:15913: nothing was picked until the select changed, so the picker moved on to the next
+        repository with a line, and the next tick wrote under that one."""
+        out = self.run_page(tick("beta", False) + tick("beta"), self.answer(self.TWO, registered=self.FOUR))
+        self.assertEqual(self.posted(out), [f"{EX}gamma={EX}delta", f"{EX}gamma={EX}delta;{EX}alpha={EX}beta"])
+        self.assertIn(f'<option value="{EX}alpha" selected>', out["list"])
+
 
 #: The /api/settings document the plugin script tests draw (sd:15418): two registered plugins, one with a description and
 #: one without, and an Install list of one installable manifest and one whose prefix another plugin holds.
