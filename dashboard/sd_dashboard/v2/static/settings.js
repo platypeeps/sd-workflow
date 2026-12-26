@@ -341,8 +341,8 @@ function sections(S) {
     });
   }
   // sd:15913, the companions picker: a repository picked or a filter typed draws the boxes again and saves nothing. A tick
-  // saves under the repository picked when it was made, one save at a time, so a second tick builds on the value the
-  // first one left. A save the row did not take (save says why) leaves the box as the row holds it.
+  // saves under the repository picked when it was made, one save at a time, each on a read of its own, so a second tick
+  // builds on the value the first one left. A save the row did not take (save says why) leaves the box as the row holds it.
   const companions = () => (KEYS.fleet || []).find(k => k.key === COMPANIONS);
   const drawBoxes = k => put(document.getElementById(`f-${COMPANIONS}-list`), boxes(k));
   let ticks = Promise.resolve();
@@ -358,11 +358,17 @@ function sections(S) {
     if (path === undefined) return;
     const repo = picked(k), on = box.checked, focused = document.activeElement === box;
     ticks = ticks.then(async () => {
-      const now = companions();
-      if (!now) return;
-      const others = companionsOf(now.value, repo).filter(o => o !== path);
-      const value = withCompanions(now.value, repo, on ? [...others, path] : others);
-      await save(COMPANIONS, now.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value }));
+      if (!companions()) return;
+      // The value a tick changes is the one read now, never the one the page drew: a line another session changed since
+      // would go back to what the page first saw. A read that fails saves nothing and says why, as a refused save does.
+      const fresh = await S.getJSON('/api/settings').then(
+        doc => (doc.fleet || []).find(x => x.key === COMPANIONS) || { why: doc.reason || 'it holds no such row' }, err => ({ why: err.message }));
+      if (fresh.why) say(COMPANIONS, `Not saved: the value was not read again first: ${fresh.why}`);
+      else {
+        const others = companionsOf(fresh.value, repo).filter(o => o !== path);
+        const value = withCompanions(fresh.value, repo, on ? [...others, path] : others);
+        await save(COMPANIONS, fresh.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value }));
+      }
       box.checked = companionsOf(companions()?.value, repo).includes(path);
       // The read after a save drew the row again: the focus goes to the same repository's new box.
       if (focused && !box.isConnected) [...document.querySelectorAll(`#f-${COMPANIONS}-list input`)].find(b => b.dataset.companion === path)?.focus();

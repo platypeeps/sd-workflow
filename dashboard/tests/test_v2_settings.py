@@ -2014,15 +2014,18 @@ class TheCompanionsPicker(unittest.TestCase):
     def run_page(self, body, answer):
         return TheFleetSection("run_page").run_page(body, answer)
 
-    def answer(self, value=STORED, refuse=None, registered=REGISTERED, reads=None):
+    def answer(self, value=STORED, refuse=None, registered=REGISTERED, reads=None, elsewhere=None,
+               down="[500, { error: 'the hub is down' }]"):
         """The read answers the stored value, which a fleet post replaces unless `refuse` names the 400 it answers.
-        Only the first `reads` reads answer, and no other post does: the hub is down."""
+        Only the first `reads` reads answer it; a later one answers `down`, as every other post does. `elsewhere` is
+        the value another session stores right after the page's first read."""
         doc = json.dumps({**FLEET_DOC, "fleet": [], "registered": registered})
         post = (f"return [400, {{ error: {json.dumps(refuse)} }}];" if refuse
                 else "const was = held; held = body.value; return [200, { key: body.key, value: held, was, database: true }];")
-        return (f"(() => {{ let held = {json.dumps(value)}; const down = [500, {{ error: 'the hub is down' }}]; return (path, body) => {{"
-                f" if (path === '/api/settings') return OUT.gets.length > {'Infinity' if reads is None else reads} ? down"
-                f" : [200, {{ ...{doc}, fleet: [{{ ...{json.dumps(COMPANIONS)}, value: held }}] }}];"
+        return (f"(() => {{ let held = {json.dumps(value)}; const down = {down}; return (path, body) => {{"
+                f" if (path === '/api/settings') {{ if (OUT.gets.length > {'Infinity' if reads is None else reads}) return down;"
+                f" const read = [200, {{ ...{doc}, fleet: [{{ ...{json.dumps(COMPANIONS)}, value: held }}] }}];"
+                f" if (OUT.gets.length === 1) held = {json.dumps(elsewhere)} ?? held; return read; }}"
                 f" if (path !== '/api/settings/fleet') return down;"
                 f" {post} }}; }})()")
 
@@ -2064,7 +2067,8 @@ class TheCompanionsPicker(unittest.TestCase):
     def test_a_tick_posts_the_picked_repositorys_line_and_leaves_the_others(self):
         out = self.run_page(PICK_ALPHA + tick("gamma"), self.answer())
         self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma"])
-        self.assertEqual((out["R"]["out"], out["gets"]), ("Saved", ["/api/settings"] * 2))
+        # Three reads: the page's, the tick's own before it builds the value, and the one after the save.
+        self.assertEqual((out["R"]["out"], out["gets"]), ("Saved", ["/api/settings"] * 3))
         # The row drawn from the read after: alpha is still the repository picked, and gamma is ticked. No mirror line.
         self.assertIn(f'<option value="{EX}alpha" selected>', out["list"])
         self.assertEqual(re.findall(BOXES, out["list"]),
@@ -2092,7 +2096,7 @@ class TheCompanionsPicker(unittest.TestCase):
         self.assertEqual(self.posted(out), [f"{EX}gone={EX}alpha;{EX}alpha={EX}beta,{EX}lost,{EX}gamma"])
         self.assertEqual(out["R"]["out"], "Not saved: sd config set sd.status_companions refused: no")
         self.assertIs(out["R"]["checked"], False, "the box still shows a tick that was not saved")
-        self.assertEqual(out["gets"], ["/api/settings"])
+        self.assertEqual(out["gets"], ["/api/settings"] * 2, "a refusal read again after it and dropped the row's reason")
 
     def test_the_last_companion_of_all_posts_an_empty_value_which_the_row_refuses_as_the_field_did(self):
         hint = "sd.status_companions takes a value; unset the shared row with sd config unset --shared sd.status_companions"
@@ -2145,6 +2149,24 @@ class TheCompanionsPicker(unittest.TestCase):
         self.assertEqual(re.findall(BOXES, out["R"]["some"]), [(EX + "gamma", "")])
         self.assertEqual(re.findall(BOXES, out["R"]["boxes"]),
                          [(EX + "beta", " checked"), (EX + "lost", " checked"), (EX + "gamma", ""), (EX + "gone", "")])
+
+    def test_a_tick_builds_on_the_value_read_now_not_the_one_the_page_drew(self):
+        """Review of sd:15913: the page built the whole value from its read at load, so a line another session had
+        changed since went back to what the page first saw."""
+        out = self.run_page(tick("delta"), self.answer(self.TWO, registered=self.FOUR, elsewhere=f"{EX}alpha={EX}beta;{EX}gamma={EX}alpha"))
+        self.assertEqual(self.posted(out), [f"{EX}alpha={EX}beta,{EX}delta;{EX}gamma={EX}alpha"])
+        self.assertEqual((out["R"]["out"], out["gets"]), ("Saved", ["/api/settings"] * 3))
+        # The row drawn after shows the other session's line too: gamma now lists alpha.
+        self.assertEqual(re.findall(r'<optgroup label="With companions">(.*?)</optgroup>', out["list"])[0].count("<option"), 2)
+
+    def test_a_tick_whose_read_fails_posts_nothing_puts_the_box_back_and_says_why(self):
+        unread = "[200, { fleet: null, reason: 'sd config list sd exited 1' }]"
+        for down, why in ((None, "the hub is down"), (unread, "sd config list sd exited 1")):
+            answer = self.answer(reads=1) if down is None else self.answer(reads=1, down=down)
+            out = self.run_page(PICK_ALPHA + tick("gamma"), answer)
+            self.assertEqual(out["posts"], [], "a tick saved a value built from what the page drew")
+            self.assertEqual((out["R"]["out"], out["R"]["checked"], out["gets"]),
+                             (f"Not saved: the value was not read again first: {why}", False, ["/api/settings"] * 2))
 
 
 #: The /api/settings document the plugin script tests draw (sd:15418): two registered plugins, one with a description and
