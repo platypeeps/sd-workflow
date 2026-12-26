@@ -109,7 +109,7 @@ class TheDialog(unittest.TestCase):
         copy = sent.pop("snapshot")
         self.assertEqual(sent, {"text": "It broke", "page": "Tasks", "address": "/tasks?area=home#view=list", "window": "1440 × 900", "scroll": "0, 320",
                                 "agent": "Example/1.0"})
-        self.assertTrue(copy.startswith('<!doctype html>\n<html data-theme="dark">'), copy[:60])
+        self.assertTrue(copy.startswith('<!DOCTYPE HTML>\n<html data-theme="dark">'), copy[:60])
         self.assertIn("Zoë’s row", copy)
         for gone in ("<script", "<template", "<dialog", "fb-in", "<link", "sd-csrf", "c" * 64, "hush", "hunter2"):
             self.assertNotIn(gone, copy)

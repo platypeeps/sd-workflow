@@ -1416,10 +1416,8 @@
       else if (type !== 'file') c.setAttribute('value', e.value);
     });
     copy.querySelectorAll('script, template, style, link, meta[name="sd-csrf"], dialog[data-feedback]').forEach(e => e.remove());
-    const style = document.createElement('style');
-    style.textContent = [...document.styleSheets].map(cssOf).join('\n');
-    copy.querySelector('head').append(style);
-    const text = `<!doctype html>\n${copy.outerHTML}`;
+    const css = [...document.styleSheets].map(cssOf).join('\n');
+    const text = `<!DOCTYPE HTML>\n${copy.outerHTML.replace('</head>', () => `<style>${css}</style></head>`)}`;
     // An emoji a page cut in half is no UTF-8. One character over the cap is enough for the server to say it is too large.
     return (text.toWellFormed ? text.toWellFormed() : text).slice(0, FB_CAP + 1);
   }
