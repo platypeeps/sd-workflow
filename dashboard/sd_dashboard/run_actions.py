@@ -282,7 +282,7 @@ def _google_consent(account: str) -> Callable[[], tuple]:
         from . import notes_screen
 
         url, _, _ = notes_screen.workspace()
-        client = notes_screen._mail_intake().Mcp(url, timeout=30)
+        client = notes_screen.mail_intake().Mcp(url, timeout=30)
         try:
             client.connect()
             said = client.call("start_google_auth", {"service_name": "Google Workspace", "user_google_email": account})

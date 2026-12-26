@@ -23,12 +23,14 @@ import json
 import re
 import subprocess
 import tempfile
+import types
 import unittest
 from datetime import timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import reports_screen, server, v2
+from sd_dashboard import places, reports_screen, server, v2
+from sd_dashboard.v2.pages import reports as reports_page
 from sd_db import reporting, workflow
 from sd_db.writes import set_setting
 from support import ScreenCase
@@ -45,6 +47,7 @@ REPORTS_JS = (V2 / "static" / "reports.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
 REPORT_DETAILS_JS = (V2 / "static" / "report-details.js").read_text(encoding="utf-8")
+SETTLED_JS = (V2 / "static" / "settled.js").read_text(encoding="utf-8")
 #: A family list, as the `dashboard.report_families` row or its old file holds it (sd:5109); the job names are examples.
 FAMILIES = """family|backups|Backups|hard-drive-download|db-backup-nightly,offsite-verify
 family|repos|Repos & setup|git-compare|repo-sync-nightly,brew-doctor-nightly
@@ -333,6 +336,41 @@ class TheDocument(ScreenCase):
         # A job twice within one line is refused too: the cadence table would list it twice and the lamp count it twice.
         self.assertIn("six is listed twice in the family f", problems[5])
 
+class TheAreas(ScreenCase):
+    """sd:15772: `/api/reports` gives each report its area: its job family's when that family is an area, a pr-attention
+    report's pull repo's, else Personal."""
+
+    def setUp(self):
+        super().setUp()
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ids = seed(self)
+        self.enterContext(mock.patch.object(reports_screen, "_html_folders", lambda: 0))
+
+    def read(self):
+        doc = reports_page._read(types.SimpleNamespace(connection=self.connection, now=LATER, jobs=self.jobs))
+        return {report["id"]: report["area"] for report in doc["reports"]}
+
+    def test_a_report_is_in_the_area_its_job_family_names_else_personal(self):
+        set_setting(self.connection, "dashboard.report_families", "family|home|Home|house|nightly-sync\n" + FAMILIES)
+        with mock.patch.object(places, "plugin_areas", return_value={"home": "Home"}):
+            self.assertEqual(self.read(), {self.ids["failed"]: "home", self.ids["clean"]: "personal", self.ids["done"]: "personal"})
+        # Without the plugin there is no such area: its reports are Personal's.
+        self.assertEqual(set(self.read().values()), {"personal"})
+
+    def test_a_pull_request_report_is_in_the_area_of_the_pulls_repo(self):
+        from sd_db.pr_attention import JOB
+
+        self.repo("/srv/mail/post")
+        self.connection.execute("UPDATE repo SET remote = 'git@github.com:example-org/post.git' WHERE path = '/srv/mail/post'")
+        pull = reporting.ingest(self.connection, job=JOB, run_id="p1", started="2026-09-09T08:00:00Z", ended="2026-09-09T08:01:00Z",
+                                exit_code=0, text="a pull waits", source_path="sd db scan", attention=True,
+                                attention_basis="changes requested https://github.com/example-org/post/pull/12")["item"]["id"]
+        set_setting(self.connection, "dashboard.realms", "realm|mail|Mail|/srv/mail/*\n")
+        with mock.patch.object(places, "plugin_areas", return_value={"mail": "Mail"}):
+            areas = self.read()
+        self.assertEqual((areas[pull], areas[self.ids["failed"]]), ("mail", "personal"))
+
+
 class ThePage(BrowserSession):
     def setUp(self):
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -347,7 +385,7 @@ class ThePage(BrowserSession):
         self.assertIn("<title>Reports · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "report-details.js", "reports.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "report-details.js", "reports.js", "settled.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
@@ -483,7 +521,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q); window.shell.setContext
 window.shell.commands.pick = id => OUT.picks.push(id); window.shell.commands.list = () => REG;
 window.shell.row = () => new URLSearchParams(location.search).get('row');
 OUT.views = []; OUT.counts = {};
-window.shell.view = { show: id => { OUT.views.push(id); return true; }, count: (id, n) => { OUT.counts[id] = n; }, current: () => 'reports' };
+window.shell.view = { ...window.shell.view, show: id => { OUT.views.push(id); return true; }, current: () => 'reports' };
 """
 
 
@@ -503,11 +541,12 @@ class TheScript(ScreenCase):
              mock.patch.object(reports_screen, "TAIL_BYTES", tail or reports_screen.TAIL_BYTES):
             return reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ)
 
-    def run_page(self, body, answer=None, doc=None, prelude=""):
+    def run_page(self, body, answer=None, doc=None, prelude="", after=""):
+        """reports.js on the stand-in page; `prelude` runs before the page's scripts and `after` is a script that loads after reports.js."""
         doc = doc or self.doc
         answer = answer or f"(path, body) => path === '/api/reports' ? [200, {json.dumps(doc)}] : [200, {{}}]"
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n"
-                  + SHELL + SHELL_MORE + "\n" + READ_SHELL + f"\nANSWER = {answer};\n" + prelude + "\n" + COMMANDS_JS + REPORT_DETAILS_JS + REPORTS_JS
+                  + SHELL + SHELL_MORE + "\n" + READ_SHELL + f"\nANSWER = {answer};\n" + prelude + "\n" + COMMANDS_JS + REPORT_DETAILS_JS + REPORTS_JS + after
                   + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.attention = window.PAGE_ATTENTION;"
@@ -529,7 +568,8 @@ class TheScript(ScreenCase):
         """sd:11304: Health is the one jobs view. Reports keeps the cadence for its family lamps and drops its Cadence
         table, linking to Health > Jobs; an old #view=cadence link lands there."""
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id); R.lamps = ELS.annunciator.html;")
-        self.assertEqual(out["R"]["views"], ["reports"])
+        self.assertEqual(out["R"]["views"], ["settled", "reports"])
+        self.assertNotIn("cadence", out["R"]["views"])
         self.assertIn('data-fam=', out["R"]["lamps"], "the family lamps still read the cadence")
         page = (V2 / "reports.html").read_text(encoding="utf-8")
         self.assertNotIn('id="view-cadence"', page)
@@ -881,15 +921,104 @@ TB.querySelector = () => TB.querySelectorAll()[0] || null;"""
         self.assertGreater(out["R"]["shown"], out["R"]["open"], "the fixture needs an acknowledged report")
         self.assertEqual(out["R"]["counts"]["reports"], out["R"]["open"], "sd:8018: the tab counted an acknowledged report")
 
+    def test_the_area_pick_narrows_the_reports_and_the_tab_counts_each_areas_open_ones(self):
+        """sd:15772: each report carries its area; the Area pick keeps one area's reports and goes back to the first page."""
+        doc = json.loads(json.dumps(self.doc))
+        for report in doc["reports"]:
+            report["area"] = "home" if report["job"] == "nightly-sync" else "personal"
+        out = self.run_page("""R.declared = window.PAGE_AREAS; R.all = shown.map(r => [r.job, r.area]); R.count = OUT.counts.reports;
+R.areas = JSON.parse(JSON.stringify(OUT.areaCounts)); L.page = 3;
+window.shell.view.areaSet('home'); await flush(); R.home = shown.map(r => r.job); R.homeCount = OUT.counts.reports; R.page = L.page; R.rows = ELS.rows.html;
+window.shell.view.areaSet(''); await flush(); R.back = shown.length;""", doc=doc,
+                            prelude="window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'home', label: 'Home' }];\n")
+        r = out["R"]
+        self.assertEqual(r["declared"], "reports")
+        self.assertEqual(sorted(r["all"]), [["nightly-sync", "home"], ["weekly-scan", "personal"], ["weekly-scan", "personal"]])
+        # The tab counts the open reports: the acknowledged weekly-scan one is on the list and not in the count.
+        self.assertEqual((r["count"], r["areas"]), (2, {"reports": {"all": 2, "home": 1, "personal": 1}}))
+        self.assertEqual((r["home"], r["homeCount"], r["page"]), (["nightly-sync"], 1, 1))
+        self.assertNotIn("weekly-scan", r["rows"])
+        self.assertEqual(r["back"], 3)
+
+    SETTLED = {"read": "2026-01-20T12:00:00Z", "github_dates": True,
+               "settled": [{"repo": "example-org/system", "merged": 3, "closed": 1}, {"repo": "example-org/tools", "merged": 0, "closed": 2}],
+               "settled_other": {"internal": {"merged": 1, "closed": 0}, "external": {"merged": 0, "closed": 4}},
+               # The read's own hour on other days, so each is one whole local day apart in any zone.
+               "settled_recent": [{"at": "2026-01-20T12:00:00Z", "how": "merged"}, {"at": "2026-01-19T12:00:00Z", "how": "merged"},
+                                  {"at": "2026-01-19T12:00:00Z", "how": "closed"}, {"at": "2025-12-24T12:00:00Z", "how": "merged"},
+                                  {"at": "2025-12-01T12:00:00Z", "how": "closed"}],
+               "settled_older": {"internal": 2, "external": 1}, "settled_undated": {"internal": 1}}
+    #: The page with settled.js loaded; `showView('settled')` is the shell's switch to the view, and the two charts keep their labels.
+    SETTLED_PAGE = """var SHOWN = 'reports'; window.shell.view.current = () => SHOWN;
+const STRIP = El('annunciator-strip'); { const q = document.querySelector; document.querySelector = sel => sel === 'annunciator-strip' ? STRIP : q(sel); }
+['tp', 'bars'].forEach(id => { const e = document.getElementById(id); e.attrs = {}; e.setAttribute = (k, v) => { e.attrs[k] = v; }; });
+const showView = id => { SHOWN = id; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id } })); };
+"""
+    SETTLED_READ = ("R.tally = ELS['settled-tally'].textContent; R.note = ELS['tp-note'].textContent; R.tp = ELS.tp.html; R.days = ELS.tp.attrs['aria-label'];"
+                    " R.bars = ELS.bars.html; R.repos = ELS.bars.attrs['aria-label']; R.strip = STRIP.style.display;")
+
+    def settled(self, body, page=None, status=200):
+        answer = (f"(path, body) => path === '/api/reports' ? [200, {json.dumps(self.doc)}]"
+                  f" : path === '/api/contributions/page' ? [{status}, {json.dumps(self.SETTLED if page is None else page)}] : [404, {{}}]")
+        return self.run_page(body, answer=answer, prelude=self.SETTLED_PAGE, after=SETTLED_JS)
+
+    def test_github_settled_reads_the_contributions_when_it_first_shows_and_counts_them(self):
+        """Operator 2026-12-24: GitHub Settled is a view of Reports, the GitHub page's Settled view until then."""
+        out = self.settled("R.before = OUT.gets.slice(); showView('settled'); await flush(); " + self.SETTLED_READ
+                           + " showView('reports'); await flush(); R.back = STRIP.style.display; showView('settled'); await flush();")
+        r = out["R"]
+        self.assertEqual(r["before"], ["/api/reports"], "the view reads nothing until it shows")
+        self.assertEqual(out["gets"], ["/api/reports", "/api/contributions/page"], "showing it again reads nothing more")
+        # 6 named rows and 5 the document folded into other repositories.
+        self.assertEqual(r["tally"], "11 rows · 4 merged · 7 closed")
+        self.assertRegex(r["days"], r"^3 merged and 1 closed from \w{3} \d+ to \w{3} \d+; busiest day \w{3} \d+ with 2$")
+        self.assertEqual(len(re.findall(r'<rect class="m"', r["tp"])), 28)
+        self.assertEqual(len(re.findall(r": 1 merged, 1 closed</title>", r["tp"])), 1)
+        # One row settled before the 28 days, beside the three the document already counted as older.
+        self.assertIn("4 settled before this window.", r["note"])
+        self.assertIn("1 settled row has no merge or close date.", r["note"])
+        self.assertEqual(r["repos"], "Settled contributions per repository: example-org/system 4, example-org/tools 2, other repositories 5")
+        self.assertIn('<span class="name" title="example-org/system">example-org/system</span><span class="v">4</span>', r["bars"])
+        self.assertIn('width="80.0%"', r["bars"], "a bar is its share of the longest")
+        # The job family lamps filter the report list; they hide on this view and come back with the list.
+        self.assertEqual((r["strip"], r["back"]), ("none", ""))
+
+    def test_github_settled_says_what_it_cannot_show(self):
+        cases = (({**self.SETTLED, "github_dates": False}, 200, "Settle dates not recorded", "update the command pack"),
+                 ({"read": "2026-01-20T12:00:00Z", "github_dates": True, "settled": []}, 200, r"^0 merged and 0 closed from ", "days are local"),
+                 ({"error": "no such table: contribution"}, 500, "Settle dates not read", ""))
+        for page, status, days, note in cases:
+            with self.subTest(days=days):
+                r = self.settled("showView('settled'); await flush(); " + self.SETTLED_READ, page=page, status=status)
+                self.assertRegex(r["R"]["days"], days)
+                self.assertIn(note, r["R"]["note"])
+        self.assertEqual((r["R"]["tally"], r["R"]["repos"], r["R"]["bars"]), ("", "Settled contributions not read", ""))
+        self.assertIn({"kind": "error", "text": "The settled contributions were not read: no such table: contribution. Reload retries it.",
+                       "source": "/api/contributions/page"}, r["states"])
+        empty = self.settled("showView('settled'); await flush(); " + self.SETTLED_READ, page=cases[1][0])["R"]
+        self.assertEqual((empty["tally"], empty["repos"]), ("0 rows · 0 merged · 0 closed", "No settled contributions"))
+        self.assertIn("none in this window", empty["tp"])
+        self.assertIn('<span class="name">No settled rows</span>', empty["bars"])
+
+    def test_read_again_reads_the_view_that_shows(self):
+        out = self.settled("await window.PAGE_AGAIN.run(); await flush(); R.list = OUT.gets.slice();"
+                           " showView('settled'); await flush(); await window.PAGE_AGAIN.run(); await flush();"
+                           " R.walk = [window.PAGE_LIST.when(), (SHOWN = 'reports', window.PAGE_LIST.when())];")
+        self.assertEqual(out["R"]["list"], ["/api/reports", "/api/reports"])
+        self.assertEqual(out["gets"][2:], ["/api/contributions/page", "/api/contributions/page"])
+        # j and k walk the report rows; on GitHub Settled there is no row to walk.
+        self.assertEqual(out["R"]["walk"], [False, True])
+
     def test_the_page_declares_its_view_and_a_family_lamp_shows_the_reports(self):
-        """The shell's view switch: Reports, the list, alone (the Cadence table moved to Health > Jobs, sd:11304). A lamp
-        filters the list; the segment counts the rows shown."""
+        """The shell's view switch: Reports, the list, opens first, and GitHub Settled sits beside it by name (operator
+        2026-12-24); the Cadence table moved to Health > Jobs (sd:11304). A lamp filters the list; the segment counts the
+        rows shown."""
         lamp = "ELS.annunciator.listeners.click[0]({ target: { closest: s => s === 'button.cell' ? { id: '', dataset: { fam: 'sync' } } : null } });"
         doc = json.loads(json.dumps(self.doc))
         doc["families"]["list"] = [{"key": "sync", "label": "Sync", "icon": "bot", "jobs": ["nightly-sync"]}]
         out = self.run_page(f"R.decl = window.PAGE_VIEWS || null; R.before = OUT.views.slice(); {lamp} R.lamp = [OUT.views.slice(), F.fam, shown.length];"
                             " R.counts = OUT.counts;", doc=doc)
-        self.assertEqual(out["R"]["decl"], [{"id": "reports", "label": "Reports"}])
+        self.assertEqual(out["R"]["decl"], [{"id": "settled", "label": "GitHub Settled"}, {"id": "reports", "label": "Reports", "first": True}])
         self.assertEqual(out["R"]["before"], [])
         self.assertEqual(out["R"]["lamp"], [["reports"], "sync", 1])
         self.assertEqual({k: v for k, v in out["R"]["counts"].items() if k != "attention"}, {"reports": 1})
@@ -1048,7 +1177,8 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id); R.filter = Object.keys(window.PAGE_FILTER);"
                             + self.CLICK % ("filters", "'[data-f]'", "{ f: 'status', v: 'act' }")
                             + " R.a = [F.status, shown.every(r => r.act), shown.length];")
-        self.assertEqual(out["R"]["views"], ["reports"])
+        self.assertNotIn("attention", out["R"]["views"])
+        self.assertEqual(out["R"]["views"], ["settled", "reports"])
         self.assertEqual(out["R"]["filter"], ["reports"])
         self.assertEqual(out["R"]["a"][:2], ["act", True])
         self.assertGreater(out["R"]["a"][2], 0)

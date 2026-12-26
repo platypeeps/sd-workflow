@@ -67,6 +67,8 @@ The selector splits the list on whitespace and can miss the intended tests.
 The selector runs matching modules and an always-run set of checks.
 It cannot detect dependencies that tests do not name.
 An empty list, unknown path, or broad change selects the full suite.
+In a change inside `dashboard/sd_dashboard/` and the test modules beside it alone, a path the selector cannot narrow runs the dashboard's tests, the modules that name `sd_dashboard`, a command that loads it or that command's verb, the test modules that import one of those, and the always-run set, not the full suite (sd:15860).
+On 2026-12-25 that area was 209 of 424 modules, 11 under the half rule; past it a dashboard package change runs the full suite again, and the first number of `changed-files fast path: N of M modules` in the gate's log is the one to watch (sd:15860).
 Read `.github/scripts/select-tests.py` for the selection rules.
 
 A narrowed run skips coverage combination and the installer coverage gate, then exits 2.
@@ -83,6 +85,7 @@ The gate narrows only behind a nightly pass from the last 48 h; otherwise it run
 `.github/scripts/run-tests.py` runs the shards at `nice -n 10` locally.
 Its local workers are `sd.gate_workers` when set, else five eighths of the CPUs over the gate cap, rounded up (sd:11819).
 No cap reads as a cap of two.
+While its gate is the only one that holds a slot or waits for one, it runs the free slots' share too, up to five eighths of the CPUs; it asks every few seconds and returns to its own share when a second gate comes (sd:15860).
 It uses every CPU when `CI` or `GITHUB_ACTIONS` has a non-empty value.
 Set `TEST_WORKERS` to override either default.
 Each shard reports its name, elapsed seconds, and exit status.

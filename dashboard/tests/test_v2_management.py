@@ -22,6 +22,7 @@ import json
 import re
 import subprocess
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -151,8 +152,9 @@ class TheDocument(ScreenCase):
     def test_every_source_is_read_and_says_so(self):
         doc = self.document()
         # pack sd:7115: the lane's builds moved to Queue, so the page reads no lane.
+        # sd:15772: Machines' own tiles are a source (place-tiles.conf, realm `machines`).
         self.assertEqual(doc["sources"], {k: "" for k in ("repos", "pulls", "deep", "git", "sessions",
-                                                          "claude", "services", "jobs", "satellites", "upload")})
+                                                          "claude", "services", "jobs", "satellites", "tiles", "upload")})
         self.assertEqual(doc["read"], NOW)
         # sd:3041: the runner stopped, so no archive refresh from runner.sh and no runner heartbeat.
         self.assertNotIn("archive", doc)
@@ -240,6 +242,8 @@ class TheDocument(ScreenCase):
         import threading
 
         (self.jobs.cron_root / "logs" / "nightly-sync.log").write_text("one run\nFAILED rc=7\n")
+        at = datetime.datetime(2026, 9, 6, 2, 16, 30, tzinfo=datetime.timezone.utc).timestamp()
+        os.utime(self.jobs.cron_root / "logs" / "nightly-sync.log", (at, at))
         os.mkfifo(self.jobs.cron_root / "logs" / "quiet.log")
         alone = {}
         # The connection belongs to this thread, so the bounded read is tried alone in another first.
@@ -249,8 +253,11 @@ class TheDocument(ScreenCase):
         self.assertFalse(reader.is_alive(), "reading a FIFO log blocked the document")
         got = {job["name"]: job["log"] for job in self.document()["jobs"]}
         self.assertEqual(alone, got["quiet"])
-        self.assertEqual(got["nightly-sync"], {"state": "read", "text": "one run\nFAILED rc=7\n", "cut": False, "reason": ""})
+        # sd:15783: `written` is when the log was last written, the age Health > Machine's Cron jobs table showed.
+        self.assertEqual(got["nightly-sync"], {"state": "read", "text": "one run\nFAILED rc=7\n", "cut": False, "reason": "",
+                                               "written": "2026-09-06T02:16:30Z"})
         self.assertEqual((got["quiet"]["state"], got["quiet"]["reason"]), ("unread", "the log is not a regular file"))
+        self.assertNotIn("written", got["quiet"])
         self.assertEqual(management_screen.job_log(None, "quiet")["reason"], "the jobs backend names no logs folder")
 
     def test_a_job_carries_the_last_request_and_launchctls_answer(self):
@@ -361,34 +368,28 @@ class TheDocument(ScreenCase):
         self.assertNotIn("merges", lane)
         # sd:8651: blocked builds are live work for Queue, not history.
         self.assertEqual(sorted(lane), ["blocked", "live"])
-        self.assertEqual((doc["sessions"]["registered"], doc["sessions"]["abandoned"]), (2, 1))
         jobs = {job["name"]: job for job in doc["jobs"]}
         self.assertEqual((jobs["nightly-sync"]["state"], jobs["nightly-sync"]["capabilities"]["retry"]["allowed"]), ("failed", True))
 
-    def test_sessions_carry_each_worktree_abandoned_first(self):
-        """pack sd:7517: the rows Operations > Sessions listed, so Management can carry them alone."""
+    def test_sessions_carry_the_running_commands_and_no_worktree(self):
+        """sd:15783: worktrees have one home, the Checkouts page (`/api/health/checkouts`): this document carries no row,
+        count or root of them. The rows moved to `test_v2_health`
+        (`test_worktrees_carry_each_registration_abandoned_first_from_the_one_fleet_read`), the missing root too
+        (`test_a_checkout_root_that_does_not_exist_is_not_read_rather_than_healthy`)."""
         unread = dict(tree("odd", live=False), state="unknown", path="")
         doc = self.document(read=lambda area: fleet(area) if area == "repos"
                             else fleet_document(area, trees=[tree("here"), unread, tree("gone", live=False)]))
-        rows = doc["sessions"]["worktrees"]
-        self.assertEqual([(row["name"], row["state"]) for row in rows],
-                         [("gone", "abandoned"), ("odd", "unknown"), ("here", "live")])
-        self.assertEqual(rows[0], {"repo": "system", "name": "gone", "branch": "gone", "path": "/wt/gone",
-                                   "state": "abandoned"})
-        # An unreadable registration is not known to be abandoned (fleet.STATES): Prune would not clear it.
-        self.assertEqual((doc["sessions"]["registered"], doc["sessions"]["abandoned"], doc["sessions"]["unreadable"]),
-                         (3, 1, 1))
+        self.assertEqual(sorted(set(doc["sessions"]) - {"observed", "stale"}),
+                         ["processes", "processes_ceiling", "processes_error", "processes_truncated"])
 
-    def test_sessions_say_a_cut_process_table_and_a_missing_root(self):
-        """pack sd:7517: the guards Operations > Sessions kept: a cut ps table is a floor; a missing root is no count."""
+    def test_sessions_say_a_cut_process_table(self):
+        """pack sd:7517: the guard Operations > Sessions kept: a cut ps table is a floor."""
         def read(area):
             if area == "repos":
                 return fleet(area)
             return dict(fleet_document(area, trees=[]), processes_truncated=True, rootExists=False, root="/nowhere")
-        sess = self.document(read=read)["sessions"]
-        self.assertEqual((sess["processes_truncated"], sess["root_exists"], sess["root"]), (True, False, "/nowhere"))
-        self.assertEqual((self.document()["sessions"]["processes_truncated"], self.document()["sessions"]["root_exists"]),
-                         (False, True))
+        self.assertIs(self.document(read=read)["sessions"]["processes_truncated"], True)
+        self.assertIs(self.document()["sessions"]["processes_truncated"], False)
 
     def test_a_service_carries_its_last_request(self):
         """pack sd:7517: Operations > Services showed each service's last request; Management's Details now does."""
@@ -435,6 +436,9 @@ class TheDocument(ScreenCase):
         self.assertEqual((doc["git"]["observed"], doc["git"]["stale"]), ("2026-09-06T11:52:00Z", None))
         self.assertEqual((doc["sessions"]["observed"], doc["sessions"]["stale"]), ("2026-09-06T11:52:00Z", "git did not answer"))
         self.assertNotIn("observed", self.document()["git"])
+        # sd:15865: a section the snapshot answered aged says it is being read again; another has no such key.
+        doc = self.document(read=lambda area: dict(kept(area), **({"refreshing": True} if area == "repos" else {})))
+        self.assertEqual((doc["git"].get("refreshing"), "refreshing" in doc["sessions"]), (True, False))
 
     def test_the_repo_verb_writes_and_refuses_a_stale_before(self):
         got = management_screen.set_repo(self.connection, "runner-merge", self.ids["checkout"], "auto", "manual")
@@ -1326,8 +1330,12 @@ var MAIN = El('main');
 var baseQuery = document.querySelector;
 document.querySelector = sel => sel === 'main' ? MAIN : baseQuery(sel);
 // A sub-view lamp's value is a child the page fills: each element answers querySelector with one child per selector.
+// sd:15784: a document holds the panels of its own views only (PANELS, set per page in run_page); management.js draws
+// a view where its panel is, so a panel of another document is not there to find.
+var PANELS = [];
 var baseById = document.getElementById;
-document.getElementById = id => { var e = baseById.call(document, id);
+document.getElementById = id => { if (/^view-/.test(id) && !PANELS.includes(id.slice(5))) return null;
+  var e = baseById.call(document, id);
   if (!e.kids) { e.kids = {}; e.querySelector = sel => { if (!e.kids[sel]) { e.kids[sel] = El(id + ' ' + sel);
     e.kids[sel].after = f => { e.html = (e.html || '') + (f.html || ''); }; } return e.kids[sel]; }; } return e; };
 """
@@ -1340,10 +1348,29 @@ window.shell.url = p => { OUT.urls.push({ view: VIEW_NOW, p: p.get('page'), q: p
 // The shell's view switch (shell.js, view:start) as management.js meets it: the hash's view, else the first; show() fires
 // 'shell:view' on a change, as a tab, a v key or a lamp does.
 var VIEW_NOW = null; OUT.shown = [];
-window.shell.view = { current: () => VIEW_NOW || (/^#view=([a-z]+)$/.exec(location.hash || '') || [])[1] || window.PAGE_VIEWS[0].id,
+// The Area pick (areas, area, inArea, areaSet, areaCounts) stays the shared stand-in's (sd:15772).
+window.shell.view = { ...window.shell.view,
+  current: () => VIEW_NOW || (/^#view=([a-z]+)$/.exec(location.hash || '') || [])[1] || window.PAGE_VIEWS[0].id,
   show: id => { OUT.shown.push(id); const was = window.shell.view.current(); VIEW_NOW = id;
-    if (was !== id) document.dispatchEvent(new CustomEvent('shell:view', { detail: { id } })); return true; }, count() {} };
+    if (was !== id) document.dispatchEvent(new CustomEvent('shell:view', { detail: { id } })); return true; },
+  count: (id, n) => { (OUT.counts = OUT.counts || {})[id] = n; } };
 """
+# The two documents that load management.js (sd:15784): Management holds Machines and Sessions; Repos is the GitHub
+# plugin's page, whose document holds the one panel. Each entry is the address and the panels.
+PAGES = {"management": ("/management", ["machines", "sessions"]), "repos": ("/github/repos", ["repos"])}
+# Health's Machine document of one machine as Machines reads it (/api/health/machine): the hub alone, nothing to watch.
+HUB = "hub-a"
+
+
+def press_card(host):
+    """The click on a machine's card, as the Machines panel hears it."""
+    return (" ELS['view-machines'].listeners.click.forEach(f => f({ target: { closest: s => s === '.machine[data-id]'"
+            f" ? {{ dataset: {{ id: 'machine:{host}' }} }} : null }} }}));")
+
+
+def machine_doc(*, hosts=(HUB,), state="ok", n=0, what="", areas=()):
+    return {"read": NOW, "machines": {"hub": HUB, "hosts": list(hosts)}, "attention": {"state": state, "n": n, "what": what},
+            "areas": list(areas)}
 
 
 class PageScript(ScreenCase):
@@ -1356,15 +1383,25 @@ class PageScript(ScreenCase):
         stamp(jobs, "nightly-sync", "started=2026-09-06T02:15:00Z\nended=2026-09-06T02:16:30Z\nexit=7\n")
         self.doc = management_screen.document(self.connection, now=NOW, fleet=fleet, jobs=jobs, services=NoServices())
 
-    def run_page(self, body, answer="null", doc=None, search="", extra="", hash=""):
+    #: The document a test of this class loads the script in, unless it names one (PAGES).
+    page = "management"
+
+    def run_page(self, body, answer="null", doc=None, search="", extra="", hash="", page=None, machines=None, answers=""):
+        """`page` names the document (PAGES); `machines` is Health's Machine document per host, the hub's first (a string
+        is a host whose read fails with that reason). `answers` runs once ANSWER is set, before the page's script."""
+        pathname, panels = PAGES[page or self.page]
         script = (STAND_IN + EXTRA + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_EXTRA + READ_SHELL + extra
                   + f"\nconst DOC0 = {json.dumps(doc or self.doc)};\n"
+                  + f"const MACHINES0 = {json.dumps(machines or {HUB: machine_doc()})};\n"
                   + "const WRITE = " + answer + ";\n"
                   + f"location.search = {json.dumps(search)}; location.hash = {json.dumps(hash)};\n"
+                  + f"location.pathname = location.pathname || {json.dumps(pathname)}; PANELS = {json.dumps(panels)};\n"
                   + """ANSWER = (path, body) => {
   if (path === '/api/management') return [200, DOC0];
+  if (path.split('?')[0] === '/api/health/machine') { const host = new URLSearchParams(path.split('?')[1] || '').get('host') || Object.keys(MACHINES0)[0];
+    const got = MACHINES0[host]; return typeof got === 'string' ? [503, { error: got }] : [200, got]; }
   return WRITE ? WRITE(path, body) : [200, {}];
-};\n""" + COMMANDS_JS + PAGE_JS + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
+};\n""" + answers + COMMANDS_JS + PAGE_JS + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]); return JSON.stringify(OUT); }\n")
         result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script],
@@ -1376,6 +1413,11 @@ class PageScript(ScreenCase):
 
 
 class TheScript(PageScript):
+    """Most of these draw Repos or run a repo's command: the Repos document is the default, and a Sessions case names
+    Management's (sd:15784)."""
+
+    page = "repos"
+
     def test_every_command_is_registered_with_its_risk_key_and_run_path(self):
         out = self.run_page("""R.reg = REG.map(c => [c.id, c.on, c.risk, c.key || null,
   typeof c.executes === 'boolean' ? c.executes : null, typeof c.undo === 'function']);""")
@@ -1393,7 +1435,6 @@ class TheScript(PageScript):
             ["declaration.write", "declaration change", "undo", "p", True, True],
             ["sddb.withdraw", "sd db change", "safe", None, False, False],
             ["declaration.withdraw", "declaration change", "safe", None, False, False],
-            ["wt.prune", "worktrees", "confirm", "p", None, False],
             ["repos.refresh", "git state", "safe", None, True, False],
             ["sats.refresh", "satellite refresh", "confirm", None, True, False],
             ["upload.regenerate", "upload link", "confirm", None, True, False],
@@ -1619,17 +1660,20 @@ R.label = c.label; R.does = c.does; R.got = await c.run(C.get('repos:git')); awa
 
     def test_a_source_that_failed_renders_unknown_with_its_reason(self):
         doc = dict(self.doc, git=None, sessions=None, sources=dict(self.doc["sources"], git="stopped at its budget", sessions="stopped at its budget"))
-        out = self.run_page("R.repos = ELS['view-repos'].html; R.sess = ELS['view-sessions'].html;", doc=doc)
+        out = self.run_page("R.repos = ELS['view-repos'].html;", doc=doc)
         self.assertEqual(out["states"][-1]["kind"], "partial")
         self.assertIn("git, sessions", out["states"][-1]["text"])
         self.assertIn("git state not read: stopped at its budget", out["R"]["repos"])
+        out = self.run_page("R.sess = ELS['view-sessions'].html;", doc=doc, page="management")
+        self.assertEqual(out["states"][-1]["kind"], "partial")
+        self.assertIn("git, sessions", out["states"][-1]["text"])
         self.assertIn("Sessions were not read", out["R"]["sess"])
 
     def test_claude_sessions_list_waiting_first_light_the_lamp_and_open_their_facts(self):
         """sd:5106: task, last action, waits on you and safe to exit per session; Details say why it is not safe."""
         out = self.run_page("""R.sess = ELS['view-sessions'].html; const cell = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=')[0];
 R.lamp = [/data-state="([a-z]+)"/.exec(cell)[1], cell];
-selectRow('cs:s-wait', false); R.details = ELS.details.html;""", search="?view=sessions")
+selectRow('cs:s-wait', false); R.details = ELS.details.html;""", search="?view=sessions", page="management")
         sess = out["R"]["sess"]
         self.assertLess(sess.index('data-id="cs:s-wait"'), sess.index('data-id="cs:s-idle"'))
         self.assertIn("#7 Port the page", sess)
@@ -1653,7 +1697,7 @@ selectRow('cs:s-wait', false); R.details = ELS.details.html;""", search="?view=s
         wait["watches"] = [{"pid": 900, "command": "sd-ship lane watch"}]
         out = self.run_page("""R.sess = ELS['view-sessions'].html; const o = C.get('cs:s-wait');
 R.why = cmd('cs.end').consequence(o); R.cli = cmd('cs.end').cli(o); R.primary = [cmd('cs.end').primary(o), cmd('cs.end').primary(C.get('cs:s-idle'))];
-C.run(cmd('cs.end'), o); await flush();""", doc=doc, search="?view=sessions",
+C.run(cmd('cs.end'), o); await flush();""", doc=doc, search="?view=sessions", page="management",
                             answer="(p, b) => [200, {id: 's-wait', pid: 100, name: 'hoa', ended: 'SIGTERM sent'}]")
         claude = out["R"]["sess"].split('id="agents-h"')[0]
         self.assertIn('<th scope="col">Safe to exit</th><th scope="col" class="act">', claude)
@@ -1666,45 +1710,48 @@ C.run(cmd('cs.end'), o); await flush();""", doc=doc, search="?view=sessions",
         self.assertEqual(out["R"]["primary"], [True, False])
         self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/claude-sessions/end", {"id": "s-wait", "pid": 100})])
         self.assertEqual(out["toasts"][0], ["End requested · hoa", False])
-        self.assertEqual(out["gets"], ["/api/management", "/api/management"])
+        # sd:15772: Management reads the machines once, for its Machines view; a write reads the document again, not them.
+        self.assertEqual(out["gets"], ["/api/management", "/api/health/machine", "/api/management"])
 
     def test_end_session_is_off_without_a_pid(self):
         doc = json.loads(json.dumps(self.doc))
         doc["claude"]["sessions"][1]["pid"] = None
-        out = self.run_page("R.when = cmd('cs.end').when(C.get('cs:s-idle'));", doc=doc, search="?view=sessions")
+        out = self.run_page("R.when = cmd('cs.end').when(C.get('cs:s-idle'));", doc=doc, search="?view=sessions", page="management")
         self.assertEqual(out["R"]["when"], "claude agents gave no pid, so there is nothing to signal")
 
     def test_claude_sessions_not_read_render_unknown_with_the_reason(self):
         doc = dict(self.doc, claude=None, sources=dict(self.doc["sources"], claude="claude is not on PATH"))
         out = self.run_page("""R.sess = ELS['view-sessions'].html;
-R.lamp = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=')[0];""", doc=doc, search="?view=sessions")
+R.lamp = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=')[0];""", doc=doc, search="?view=sessions", page="management")
         self.assertIn("Claude sessions were not read", out["R"]["sess"])
         self.assertIn("claude is not on PATH", out["R"]["sess"])
         self.assertNotIn("on you", out["R"]["lamp"])
 
     def test_sessions_or_a_status_not_read_leave_the_lamp_unknown_not_ok(self):
         """Review class (sd:5106 round 1): a wait that was not read is not "nobody waits"."""
-        quiet = dict(self.doc["sessions"], abandoned=0)
+        quiet = self.doc["sessions"]
         cell = """R.lamp = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=')[0]; R.sess = ELS['view-sessions'].html;"""
-        out = self.run_page(cell, doc=dict(self.doc, sessions=quiet, claude=None), search="?view=sessions")
+        out = self.run_page(cell, doc=dict(self.doc, sessions=quiet, claude=None), search="?view=sessions", page="management")
         self.assertIn('data-state="unknown"', out["R"]["lamp"])
         self.assertIn("Claude sessions not read", out["R"]["lamp"])
         unheard = dict(CLAUDE, sessions=[dict(claude_row("s-mute", "mute", status="unknown", safe="unknown"), waiting=None)])
-        out = self.run_page(cell, doc=dict(self.doc, sessions=quiet, claude=unheard), search="?view=sessions")
+        out = self.run_page(cell, doc=dict(self.doc, sessions=quiet, claude=unheard), search="?view=sessions", page="management")
         self.assertIn('data-state="unknown"', out["R"]["lamp"])
         self.assertIn("not known to wait", out["R"]["lamp"])
         self.assertIn("▨</span> not read</td>", out["R"]["sess"])
         out = self.run_page(cell, doc=dict(self.doc, sessions=quiet, claude=dict(CLAUDE, sessions=[claude_row("s-idle", "system")])),
-                            search="?view=sessions")
+                            search="?view=sessions", page="management")
         self.assertIn('data-state="ok"', out["R"]["lamp"])
 
     def test_a_snapshot_section_says_when_it_was_observed_and_a_stale_one_is_not_green(self):
         git = dict(self.doc["git"], observed="2026-09-06T11:52:00Z", stale=None)
         sess = dict(self.doc["sessions"], observed="2026-09-06T11:31:00Z", stale="git did not answer")
-        out = self.run_page("""R.repos = ELS['view-repos'].html; R.sess = ELS['view-sessions'].html;
-R.lamp = /data-view="sessions" data-state="(\\w+)"/.exec(ELS.annunciator.html)[1];""", doc=dict(self.doc, git=git, sessions=sess, claude=dict(self.doc["claude"], sessions=[])))
-        self.assertIn("git read 11:52 UTC", out["R"]["repos"])
-        self.assertNotIn("stale", out["R"]["repos"])
+        doc = dict(self.doc, git=git, sessions=sess, claude=dict(self.doc["claude"], sessions=[]))
+        repos = self.run_page("R.repos = ELS['view-repos'].html;", doc=doc)["R"]["repos"]
+        self.assertIn("git read 11:52 UTC", repos)
+        self.assertNotIn("stale", repos)
+        out = self.run_page("""R.sess = ELS['view-sessions'].html;
+R.lamp = /data-view="sessions" data-state="(\\w+)"/.exec(ELS.annunciator.html)[1];""", doc=doc, page="management")
         self.assertIn("fleet · 11:31 UTC · <span class=\"g-unknown\">▨</span> stale: git did not answer", out["R"]["sess"])
         self.assertEqual(out["R"]["lamp"], "unknown")
 
@@ -2152,17 +2199,25 @@ C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; aw
 class TheFindings(PageScript):
     """The Copilot and CodeQL findings on PR #50, one test each."""
 
+    page = "repos"
+
     def test_a_page_past_the_last_is_clamped_before_the_slice_and_the_url_follows(self):
         out = self.run_page("R.repos = ELS['view-repos'].html;", search="?view=repos&p=3")
         self.assertIn("busy", out["R"]["repos"])
         self.assertEqual(out["urls"][-1]["p"], None)
 
-    def test_a_view_name_from_the_url_is_one_of_five_or_repos(self):
+    def test_a_view_name_from_the_url_is_one_the_document_holds_or_its_first(self):
+        """sd:15784: the names are the views whose panel the document holds; any other opens the document's first."""
         for name in ("constructor", "toString", "__proto__", "nope"):
             with self.subTest(name=name):
                 out = self.run_page("R.view = view; R.repos = ELS['view-repos'].html;", search=f"?view={name}")
                 self.assertEqual(out["R"]["view"], "repos")
                 self.assertIn("busy", out["R"]["repos"])
+        for name in ("constructor", "nope", "repos", "deploys"):
+            with self.subTest(name=name, page="management"):
+                out = self.run_page("R.view = view; R.drawn = ELS['view-machines'].html;", search=f"?view={name}", page="management")
+                self.assertEqual((out["R"]["view"], out["shown"]), ("machines", []))
+                self.assertIn('id="machines-h"', out["R"]["drawn"])
         out = self.run_page("view = 'constructor'; try { render(); R.drew = true; } catch (e) { R.refused = e.message; }")
         self.assertEqual(out["R"], {"refused": "no such view: constructor"})
 
@@ -2184,6 +2239,8 @@ await flush(); R.group = OUT.toasts.map(t => t.msg); await lastUndo().undo(); aw
 
 class TheSecondRound(PageScript):
     """Copilot's review of f06cbf5 on PR #50: the review-declaration proposal. The schedule's words moved to Health (sd:11304)."""
+
+    page = "repos"
 
     LAST = '{\n  "copilot_review": {\n    "automatic_deep": false\n  },\n  "severity_floor": "high"\n}\n'
 
@@ -2332,6 +2389,19 @@ R.line = JSON.parse(cmd('declaration.write').cli(pending[0]).split(' review ')[1
         next(r for r in doc["repos"] if r["path"] == self.ids["checkout"])["review"] = review
         return self.run_page(body, doc=doc, search=f"?repo={self.ids['checkout']}", hash="#view=repos")
 
+    def test_a_repos_protection_links_the_github_pages_protection_view_only_where_that_page_is(self):
+        """sd:15785: the GitHub page is its plugin's (SHELL_PAGES); without it the note and its link are not drawn."""
+        doc = json.loads(json.dumps(self.doc))
+        next(r for r in doc["repos"] if r["path"] == self.ids["checkout"])["protection"] = {
+            "status": "protected", "gaps": [], "default_branch": "main", "observed_at": NOW, "borrowed_from": None}
+        kw = {"doc": doc, "search": f"?repo={self.ids['checkout']}", "hash": "#view=repos"}
+        there = self.run_page("R.html = ELS['view-repos'].html;", extra="window.SHELL_PAGES = { GitHub: '/github' };\n", **kw)["R"]["html"]
+        self.assertIn('Every repo\'s gaps side by side: <a href="/github#view=protection">GitHub, Protection</a>.', there)
+        bare = self.run_page("R.html = ELS['view-repos'].html;", **kw)["R"]["html"]
+        self.assertIn("none found", bare)
+        self.assertNotIn("side by side", bare)
+        self.assertNotIn('href="/github', bare)
+
     def test_a_row_without_a_declaration_offers_the_starter_line(self):
         click = "ELS['view-repos'].listeners.click.forEach(f => f({ target: { closest: s => s === '[data-create-review]' ? {} : null } }));"
         out = self.settings_page({"declaration": None}, f"R.html = ELS['view-repos'].html; {click} R.cli = cmd('declaration.write').cli(pending[0]);")
@@ -2373,54 +2443,70 @@ const answerNewestFirst = async () => { while (held.length) { held.pop()(); awai
 
 class TheSharedReader(PageScript):
     """sd:2485: the page reads through shell.read (read.js, sd:2418), so it gets the reader's guards. Its rows here are
-    Deploys' satellites: the schedule rows these guards first used moved to Health (sd:11304)."""
+    Sessions' Claude sessions: the schedule rows these guards first used moved to Health (sd:11304), and the satellites'
+    rows they used next became Machines' cards (sd:15772)."""
 
     WHAT = "repos, sessions, services and jobs"
 
-    def setUp(self):
-        super().setUp()
-        sats = [{"host": host, "state": "unread", "reason": "not answered", "result": None}
-                for host in ("sat-a", "sat-b")]
-        self.doc = dict(self.doc, satellites={"request": None, "satellites": sats})
+    DROP = "claude.sessions = {0}.claude.sessions.filter(x => x.id !== 's-idle');"
 
-    DROP = "satellites.satellites = {0}.satellites.satellites.filter(x => x.host !== 'sat-b');"
+    #: The first read answers Sessions as a kept document the server refreshes; each later read waits for `held[n](doc)`.
+    AGED = """const held = [], copy = d => JSON.parse(JSON.stringify(d)), was = ANSWER; let reads = 0;
+const aged = copy(DOC0); aged.sessions.observed = '2026-09-06T09:15:00Z'; aged.sessions.refreshing = true;
+const fresh = copy(DOC0); fresh.sessions.observed = '2026-09-06T11:59:00Z';
+ANSWER = (path, body) => path !== '/api/management' ? was(path, body)
+  : ++reads === 1 ? [200, aged] : new Promise(ok => held.push(doc => ok([200, doc])));
+"""
+
+    def test_a_refreshing_section_shows_its_time_and_the_page_reads_once_more(self):
+        """sd:15865: the server answers a fleet document that aged out at once and refreshes it. The page says so with the
+        document's time and reads once more, which waits for the refresh; an answer that is refreshing again is the last."""
+        body = "R.first = ELS['view-sessions'].html; R.reads = reads; held[0]({0}); await flush(); R.then = ELS['view-sessions'].html; R.all = reads;"
+        out = self.run_page(body.replace("{0}", "fresh"), answers=self.AGED)["R"]
+        self.assertIn("as of 09:15 UTC, refreshing", out["first"])
+        self.assertEqual((out["reads"], out["all"]), (2, 2))
+        self.assertIn("11:59 UTC", out["then"])
+        self.assertNotIn("refreshing", out["then"])
+        again = self.run_page(body.replace("{0}", "aged"), answers=self.AGED)["R"]
+        self.assertEqual((again["all"], "as of 09:15 UTC, refreshing" in again["then"]), (2, True))
 
     def test_only_the_newest_read_draws(self):
         out = self.run_page(HELD + "after." + self.DROP.format("after") + """ wrote = true;
 load(); await flush(); wrote = false; load(); await flush();
 held[0](); await flush(); held[1](); await flush();
-R.dep = ELS['view-deploys'].html; R.type = C.get('sat:sat-b').type;""")
-        self.assertIn(">sat-b<", out["R"]["dep"], "the newest read lists sat-b")
-        self.assertEqual(out["R"]["type"], "satellite")
+R.sess = ELS['view-sessions'].html; R.type = C.get('cs:s-idle').type;""")
+        self.assertIn('data-id="cs:s-idle"', out["R"]["sess"], "the newest read lists s-idle")
+        self.assertEqual(out["R"]["type"], "claude session")
         out = self.run_page(HELD + "after." + self.DROP.format("after") + """
 load(); await flush(); wrote = true; load(); await flush();
 held[1](); await flush(); held[0](); await flush();
-R.dep = ELS['view-deploys'].html; R.type = C.get('sat:sat-b').type;""")
-        self.assertNotIn(">sat-b<", out["R"]["dep"], "an older read answered last and drew over the newest")
+R.sess = ELS['view-sessions'].html; R.type = C.get('cs:s-idle').type;""")
+        self.assertNotIn('data-id="cs:s-idle"', out["R"]["sess"], "an older read answered last and drew over the newest")
         self.assertEqual(out["R"]["type"], "not listed")
 
     def test_a_row_the_read_no_longer_lists_runs_no_command(self):
         out = self.run_page("DOC0." + self.DROP.format("DOC0") + """ await load(); await flush();
-R.obj = [C.get('sat:sat-b').type, C.get('sat:sat-b').label]; R.kept = C.get('sat:sat-a').type;""")
-        self.assertEqual(out["R"]["obj"], ["not listed", "sat-b (no longer listed)"])
-        self.assertEqual(out["R"]["kept"], "satellite")
+R.obj = [C.get('cs:s-idle').type, C.get('cs:s-idle').label]; R.kept = C.get('cs:s-wait').type;""")
+        self.assertEqual(out["R"]["obj"], ["not listed", "system (no longer listed)"])
+        self.assertEqual(out["R"]["kept"], "claude session")
 
     def test_a_selection_whose_row_is_gone_moves_to_the_first_row(self):
-        out = self.run_page("""selectRow('sat:sat-b', false); R.before = ELS.details.html.includes('<h2>sat-b</h2>');
+        out = self.run_page("""selectRow('cs:s-idle', false); R.before = ELS.details.html.includes('<h2>system</h2>');
 DOC0.""" + self.DROP.format("DOC0") + """ await load(); await flush();
-R.details = ELS.details.html; R.row = ROW;""", search="?view=deploys", extra=ROWS_QUERY)
+R.details = ELS.details.html; R.row = ROW;""", search="?view=sessions", extra=ROWS_QUERY)
         self.assertTrue(out["R"]["before"])
-        self.assertIn("Refresh satellites", out["R"]["details"], "Details still shows a satellite the read no longer lists")
-        self.assertEqual(out["R"]["row"], "sats:request")
+        self.assertIn("<h2>hoa</h2>", out["R"]["details"], "Details still shows a session the read no longer lists")
+        self.assertEqual(out["R"]["row"], "cs:s-wait")
 
     def test_the_first_read_selects_the_linked_row_in_its_view_only(self):
         """A guard: the link's row is the reader's first-read ask; a row of another view is not selected."""
-        out = self.run_page("R.details = ELS.details.html;", search="?view=deploys&row=sat:sat-b",
-                            extra=ROWS_QUERY + "\nROW = 'sat:sat-b';\n")
-        self.assertIn("<h2>sat-b</h2>", out["R"]["details"])
-        out = self.run_page("R.details = ELS.details.html;", search="?view=deploys&row=wt:abandoned",
-                            extra=ROWS_QUERY + "\nROW = 'wt:abandoned';\n")
-        self.assertIn("<h2>Refresh satellites</h2>", out["R"]["details"])
+        out = self.run_page("R.details = ELS.details.html;", search="?view=sessions&row=cs:s-idle",
+                            extra=ROWS_QUERY + "\nROW = 'cs:s-idle';\n")
+        self.assertIn("<h2>system</h2>", out["R"]["details"])
+        other = f"repo:{self.ids['checkout']}"  # a row of Repos, which this document does not hold
+        out = self.run_page("R.details = ELS.details.html;", search=f"?view=sessions&row={other}",
+                            extra=ROWS_QUERY + f"\nROW = {json.dumps(other)};\n")
+        self.assertIn("<h2>hoa</h2>", out["R"]["details"])
 
     def test_a_reread_waits_for_the_read_its_write_overtook(self):
         """The write barrier: a read in flight when the write lands answers with the old row, so it must not be the last."""
@@ -2429,7 +2515,7 @@ R.details = ELS.details.html; R.row = ROW;""", search="?view=deploys", extra=ROW
 load(); await flush();
 C.run(cmd('repo.runner-merge'), C.get('repo:{path}')); await flush();
 await answerNewestFirst();
-R.merge = C.get('repo:{path}').row.merge; R.toasts = OUT.toasts.map(t => t.msg);""")
+R.merge = C.get('repo:{path}').row.merge; R.toasts = OUT.toasts.map(t => t.msg);""", page="repos")
         self.assertEqual(out["R"]["merge"], "auto", "the page settled on a read that started before its write landed")
         self.assertEqual(out["R"]["toasts"], [f"runner_merge auto · {path}"])
 
@@ -2437,30 +2523,42 @@ R.merge = C.get('repo:{path}').row.merge; R.toasts = OUT.toasts.map(t => t.msg);
         path = self.ids["checkout"]
         out = self.run_page(f"""ANSWER = p => p === '/api/management' ? [500, {{error: 'database is busy'}}] : [200, {{}}];
 C.run(cmd('repo.runner-merge'), C.get('repo:{path}')); await flush();
-R.dep = ELS['view-deploys'].html; R.type = C.get('sat:sat-b').type;""")
+R.sess = ELS['view-sessions'].html; R.type = C.get('cs:s-idle').type;""")
         self.assertEqual(out["states"][-1]["kind"], "partial")
         self.assertEqual(out["states"][-1]["text"],
                          f"The change landed; {self.WHAT} were not read again: database is busy. Reload reads them.")
-        self.assertIn("sat-b", out["R"]["dep"])
+        self.assertIn('data-id="cs:s-idle"', out["R"]["sess"])
         self.assertEqual(out["R"]["type"], "not listed")
         self.assertEqual(out["toasts"][-1], [f"runner_merge auto · {path}", True])
 
     def test_a_failed_load_clears_the_rows_and_their_commands(self):
-        out = self.run_page("""ANSWER = () => [500, {error: 'database is busy'}]; await load(); await flush();
-R.dep = ELS['view-deploys'].html; R.repos = ELS['view-repos'].html; R.type = C.get('sat:sat-b').type;
-R.lamps = ['repos', 'sessions', 'deploys'].map(v => new RegExp(`data-view="${v}" data-state="([a-z]+)"`).exec(ELS.annunciator.html)[1]);""")
-        self.assertEqual(out["states"][-1], {"kind": "error", "source": "/api/management",
-                                             "text": "Repos, sessions, services and jobs were not read: database is busy. Reload retries it."})
-        self.assertNotIn("sat-b", out["R"]["dep"])
-        self.assertIn("database is busy", out["R"]["dep"])
-        self.assertNotIn("busy</button>", out["R"]["repos"])
+        body = """ANSWER = () => [500, {error: 'database is busy'}]; await load(); await flush();
+R.sess = ELS['view-sessions'].html; R.mac = ELS['view-machines'].html; R.type = C.get('cs:s-idle').type;
+R.lamps = PAGE_VIEWS.map(v => [v.id, new RegExp(`data-view="${v.id}" data-state="([a-z]+)"`).exec(ELS.annunciator.html)[1]]);"""
+        failed = {"kind": "error", "source": "/api/management",
+                  "text": "Repos, sessions, services and jobs were not read: database is busy. Reload retries it."}
+        out = self.run_page(body)
+        self.assertEqual(out["states"][-1], failed)
+        for key in ("sess", "mac"):
+            self.assertNotIn("data-id=", out["R"][key], key)
+            self.assertIn("database is busy", out["R"][key], key)
         self.assertEqual(out["R"]["type"], "not listed")
-        self.assertEqual(out["R"]["lamps"], ["unknown"] * 3)
+        # sd:15772: the Machines lamp is Health's reading of each machine, which this failed read did not touch.
+        self.assertEqual(out["R"]["lamps"], [["machines", "ok"], ["sessions", "unknown"]])
+        self.assertEqual(out["attention"][-1]["state"], "unknown")
+        out = self.run_page("""ANSWER = () => [500, {error: 'database is busy'}]; await load(); await flush();
+R.repos = ELS['view-repos'].html; R.type = C.get('repos:git').type;
+R.lamps = PAGE_VIEWS.map(v => [v.id, new RegExp(`data-view="${v.id}" data-state="([a-z]+)"`).exec(ELS.annunciator.html)[1]]);""", page="repos")
+        self.assertEqual(out["states"][-1], failed)
+        self.assertNotIn("busy</button>", out["R"]["repos"])
+        self.assertIn("database is busy", out["R"]["repos"])
+        self.assertEqual((out["R"]["type"], out["R"]["lamps"]), ("not listed", [["repos", "unknown"]]))
         self.assertEqual(out["attention"][-1]["state"], "unknown")
 
 
 class TheViews(PageScript):
-    """sd:5080: the five areas are the shell's views (PAGE_VIEWS); the page draws no tabs of its own."""
+    """sd:5080: the areas are the shell's views (PAGE_VIEWS); the page draws no tabs of its own. sd:15784: a view is
+    declared where its panel is, so Management declares Machines and Sessions, and the Repos document Repos alone."""
 
     def test_the_areas_are_page_views_and_the_page_has_no_tabs_of_its_own(self):
         page = (V2 / "management.html").read_text(encoding="utf-8")
@@ -2468,7 +2566,11 @@ class TheViews(PageScript):
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]);")
         # pack sd:7115: the Ship lane view folded into Queue (its Overview since pack sd:7217).
         # sd:11304 moved Schedules to Health > Jobs.
-        self.assertEqual(out["R"]["views"], [["repos", "Repos", None], ["sessions", "Sessions", None], ["deploys", "Deploys", None]])
+        # sd:15772 folded Deploys into Machines; sd:15784 moved Repos to the GitHub plugin's page.
+        self.assertEqual(out["R"]["views"], [["machines", "Machines", None], ["sessions", "Sessions", None]])
+        self.assertEqual(re.findall(r'<section id="view-(\w+)"', page), ["machines", "sessions"])
+        out = self.run_page("R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]); R.areas = window.PAGE_AREAS;", page="repos")
+        self.assertEqual((out["R"]["views"], out["R"]["areas"]), ([["repos", "Repos", None]], "repos"))
         # sd:11202 moved Machine to Health.
         self.assertNotIn('id="view-lane"', page)
 
@@ -2477,18 +2579,17 @@ class TheViews(PageScript):
 ELS.annunciator.listeners.click.forEach(f => f({ target: { closest: s => s === 'button.cell' ? { id: '', dataset: { view: 'sessions' } } : null } }));
 await flush(); R.shown = OUT.shown.slice(); R.view = view; R.after = ELS.annunciator.html;""")
         self.assertEqual(re.findall(r'data-view="(\w+)" data-state="(\w+)" aria-pressed="(\w+)"', out["R"]["before"]),
-                         [("repos", "ok", "true"), ("sessions", "caution", "false"),
-                          ("deploys", "ok", "false")])
+                         [("machines", "ok", "true"), ("sessions", "caution", "false")])
         self.assertNotIn('id="refresh"', out["R"]["before"])
         self.assertEqual((out["R"]["shown"], out["R"]["view"]), (["sessions"], "sessions"))
         self.assertIn('data-view="sessions" data-state="caution" aria-pressed="true"', out["R"]["after"])
 
     def test_an_older_view_query_opens_its_view_and_the_address_drops_it(self):
-        out = self.run_page("R.view = view;", search="?view=deploys")
-        self.assertEqual((out["R"]["view"], out["shown"]), ("deploys", ["deploys"]))
+        out = self.run_page("R.view = view;", search="?view=sessions")
+        self.assertEqual((out["R"]["view"], out["shown"]), ("sessions", ["sessions"]))
         self.assertFalse(any("view=" in q for q in out["qs"]), out["qs"])
-        out = self.run_page("R.view = view;", search="?view=deploys", hash="#view=sessions")
-        self.assertEqual((out["R"]["view"], out["shown"]), ("sessions", []))
+        out = self.run_page("R.view = view;", search="?view=sessions", hash="#view=machines")
+        self.assertEqual((out["R"]["view"], out["shown"]), ("machines", []))
 
 
 class TheMachineMove(PageScript):
@@ -2496,7 +2597,7 @@ class TheMachineMove(PageScript):
 
     def test_management_has_no_machine_tab_and_an_old_machine_link_opens_health(self):
         out = self.run_page("R.views = PAGE_VIEWS.map(v => v.id); R.lamps = ELS.annunciator.html;")
-        self.assertEqual(out["R"]["views"], ["repos", "sessions", "deploys"])
+        self.assertEqual(out["R"]["views"], ["machines", "sessions"])
         self.assertNotIn('data-view="machine"', out["R"]["lamps"])
         self.assertNotIn("replaced", out)
         for search, hash in (("", "#view=machine"), ("?view=machine", "")):
@@ -2508,18 +2609,19 @@ class TheMachineMove(PageScript):
 
 class TheHealthMove(PageScript):
     """sd:11304: Health is the one machine and jobs view. Management's Schedules view and Deploys' services table moved
-    there; Management links to Health instead, and an old Schedules link lands on Health > Jobs."""
+    there; Management links to Health instead, and an old Schedules link lands on Health > Jobs. sd:15772: the links are
+    in a machine's Details, under Open."""
 
     def test_management_draws_links_to_health_not_its_own_services_or_schedules(self):
-        out = self.run_page("R.views = PAGE_VIEWS.map(v => v.id); window.shell.view.show('deploys'); await flush();"
-                            " R.deploys = ELS['view-deploys'].html; R.lamps = ELS.annunciator.html;")
-        self.assertEqual(out["R"]["views"], ["repos", "sessions", "deploys"])
+        out = self.run_page("R.views = PAGE_VIEWS.map(v => v.id); R.machines = ELS['view-machines'].html; R.lamps = ELS.annunciator.html;"
+                            + press_card(HUB) + " R.det = ELS.details.html;")
+        self.assertEqual(out["R"]["views"], ["machines", "sessions"])
         self.assertNotIn('data-view="schedules"', out["R"]["lamps"])
-        deploys = out["R"]["deploys"]
-        self.assertIn('href="/health#view=machine"', deploys)
-        self.assertIn('href="/health#view=jobs"', deploys)
-        self.assertNotIn('data-id="svc:', deploys)
-        self.assertNotIn('id="svc-h"', deploys)
+        self.assertIn(f'<a href="/health#view=machine" data-machine-health="{HUB}">Health of {HUB}</a>', out["R"]["det"])
+        self.assertIn('<a href="/health#view=jobs">Jobs</a>', out["R"]["det"])
+        for where in (out["R"]["machines"], out["R"]["det"]):
+            self.assertNotIn('data-id="svc:', where)
+            self.assertNotIn('id="svc-h"', where)
 
     def test_an_old_schedules_link_opens_health_jobs(self):
         for search, hash in (("", "#view=schedules"), ("?view=schedules", "")):
@@ -2529,6 +2631,8 @@ class TheHealthMove(PageScript):
 
 class TheResearchFilter(PageScript):
     """pack sd:7527: Operations > Resources > Research is the Repos filter ?research=yes|no."""
+
+    page = "repos"
 
     ANSWER = """(path) => path === '/api/management/research' ? (OUT.research = (OUT.research || 0) + 1, RESEARCH_ANSWER) : [200, {}]"""
 
@@ -2602,7 +2706,7 @@ class TheLastRun(PageScript):
     def test_the_merge_setting_reads_lane_merge_in_the_column_the_group_the_tally_the_chip_and_the_details(self):
         """sd:5472: the label only; the setting key runner_merge and the merge: token stay."""
         out = self.run_page("""R.repos = ELS['view-repos'].html;
-selectRow('repo:' + DOC0.repos[0].path, false); R.details = ELS.details.html;""", search="?view=repos&merge=manual")
+selectRow('repo:' + DOC0.repos[0].path, false); R.details = ELS.details.html;""", search="?view=repos&merge=manual", page="repos")
         repos = out["R"]["repos"]
         self.assertRegex(repos, r'data-sort="merge"[^>]*>Lane merge')
         self.assertIn('aria-label="Lane merge"', repos)
@@ -2618,20 +2722,23 @@ selectRow('repo:' + DOC0.repos[0].path, false); R.details = ELS.details.html;"""
 class TheOperationsRows(PageScript):
     """pack sd:7517: the rows Operations > Sessions and > Services showed, drawn on Management alone."""
 
-    def test_sessions_list_each_worktree_with_its_branch_and_path_abandoned_first(self):
-        out = self.run_page("R.sess = ELS['view-sessions'].html; selectRow('tree:0', false); R.det = ELS.details.html;",
-                            search="?view=sessions")
+    def test_sessions_draw_no_worktree_and_the_lamp_speaks_for_sessions_and_commands_alone(self):
+        """sd:15783: worktrees have one home, the Checkouts page. Sessions draws no worktree row, table or Prune, and its
+        lamp counts the running commands. The table's cases moved to `test_v2_health`
+        (`test_checkouts_lists_each_worktree_in_its_worktrees_area`)."""
+        doc = dict(self.doc, claude=dict(CLAUDE, sessions=[claude_row("s-idle", "system")]))
+        out = self.run_page("""R.sess = ELS['view-sessions'].html; R.lamp = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=')[0];
+R.ids = objects().map(o => o.id).filter(id => /^(wt|tree):/.test(id)); R.cmds = REG.map(c => c.id).filter(id => id.startsWith('wt.'));""", doc=doc, search="?view=sessions")
         sess = out["R"]["sess"]
-        self.assertIn("<dt>Path</dt><dd class=\"mono\">/wt/gone</dd>", out["R"]["det"])
-        table = sess[sess.index('id="wts-h"'):]
-        self.assertIn("<th scope=\"col\">Branch</th>", table)
-        rows = re.findall(r'<tr data-id="tree:(\d+)">(.*?)</tr>', table)
-        self.assertEqual([index for index, _ in rows], ["0", "1"])
-        self.assertIn("/wt/gone", rows[0][1])
-        self.assertIn("/wt/here", rows[1][1])
-        self.assertIn("abandoned", rows[0][1])
-        self.assertIn("system", rows[0][1])
-        self.assertIn('<td class="d mono">gone</td>', rows[0][1])
+        for gone in ("worktree", "Worktree", 'id="wt-h"', 'id="wts-h"', 'data-id="wt:', 'data-id="tree:', "/wt/gone"):
+            self.assertNotIn(gone, sess)
+        self.assertEqual((out["R"]["ids"], out["R"]["cmds"]), ([], []))
+        self.assertIn('data-state="ok"', out["R"]["lamp"])
+        self.assertIn("<b>0</b> sd-*", out["R"]["lamp"])
+        self.assertNotIn("abandoned", out["R"]["lamp"])
+        # The other two sections stay.
+        self.assertIn('id="claude-h"', sess)
+        self.assertIn('id="agents-h"', sess)
 
     def test_a_cut_process_table_is_a_floor_and_never_says_nothing_runs(self):
         """The guard sessions_screen held (Codex review of PR #500): a cut table cannot support an absence."""
@@ -2646,28 +2753,9 @@ class TheOperationsRows(PageScript):
                 self.assertIn(said, sess)
                 self.assertNotIn("No sd-* command is running.", sess)
 
-    def test_a_missing_root_is_said_and_counts_no_worktrees(self):
-        doc = json.loads(json.dumps(self.doc))
-        doc["sessions"].update(root_exists=False, root="/nowhere", registered=0, abandoned=0, unreadable=0, worktrees=[])
-        sess = self.run_page("R.sess = ELS['view-sessions'].html;", doc=doc, search="?view=sessions")["R"]["sess"]
-        self.assertIn("The checkout root /nowhere does not exist", sess)
-        self.assertNotIn("0 live worktrees", sess)
-
-    def test_an_unreadable_worktree_is_neither_abandoned_nor_live(self):
-        doc = json.loads(json.dumps(self.doc))
-        doc["sessions"].update(registered=3, abandoned=1, unreadable=1)
-        sess = self.run_page("R.sess = ELS['view-sessions'].html;", doc=doc, search="?view=sessions")["R"]["sess"]
-        self.assertIn("1 live worktrees", sess)
-        self.assertIn("1 unreadable", sess)
-
-    def test_a_worktree_with_no_readable_path_says_so(self):
-        doc = json.loads(json.dumps(self.doc))
-        doc["sessions"]["worktrees"][0]["path"] = ""
-        out = self.run_page("R.sess = ELS['view-sessions'].html;", doc=doc, search="?view=sessions")
-        self.assertIn("(unreadable registration)", out["R"]["sess"])
-
 class TheSatellites(PageScript):
-    """sd:5108: Deploys lists each satellite's last refresh result and sends Refresh satellites."""
+    """sd:5108: Refresh satellites and each satellite's last refresh result. sd:15772: they are Machines' (Deploys until
+    then): a satellite's result is on its card and in its Details, the request in the note under the cards."""
 
     def doc_with(self, *satellites, request=None):
         return dict(self.doc, satellites={"request": request, "satellites": list(satellites)})
@@ -2676,7 +2764,17 @@ class TheSatellites(PageScript):
     def sat(host, state, **result):
         return {"host": host, "state": state, "reason": "", "result": result or None}
 
-    def test_deploys_draws_each_result_and_the_lamp_counts_a_failure(self):
+    @staticmethod
+    def machines(*satellites):
+        """Health's Machine document of the hub and of each satellite it lists."""
+        hosts = (HUB, *satellites)
+        return {host: machine_doc(hosts=hosts) for host in hosts}
+
+    @staticmethod
+    def card(html, host):
+        return html.split(f'data-id="machine:{host}"')[1].split("</article>")[0]
+
+    def test_machines_draws_each_result_on_its_card_and_the_lamp_counts_a_failure(self):
         request = {"id": "ab12cd34ef56ab78", "at": "2026-09-06T02:00:00Z"}
         doc = self.doc_with(self.sat("sat-a", "done", request=request["id"], attempt=1, started="2026-09-06T02:01:00Z",
                                      finished="2026-09-06T02:04:00Z", exit=0, step="machine-setup", line="done: 0 failures"),
@@ -2684,66 +2782,419 @@ class TheSatellites(PageScript):
                                      finished="2026-09-06T02:09:00Z", exit=1, step="machine-setup", line="1 stage failed: cron"),
                             {"host": "sat-c", "state": "unread", "reason": "Expecting value", "result": None},
                             request=request)
-        out = self.run_page("R.dep = ELS['view-deploys'].html; R.lamps = ELS.annunciator.html; selectRow('sat:sat-b', false); R.det = ELS.details.html;",
-                            doc=doc, search="?view=deploys")
-        dep = out["R"]["dep"]
-        self.assertIn("3 satellites", dep)
-        self.assertIn('<tr data-id="sats:request">', dep)
-        self.assertIn("ab12cd34ef56ab78", dep)
-        self.assertIn("machine-setup: done: 0 failures", dep)
-        self.assertIn("done · attempt 2", dep)
-        self.assertIn("machine-setup: 1 stage failed: cron", dep)
-        self.assertIn("Expecting value", dep)
-        self.assertIn('data-view="deploys" data-state="warning"', out["R"]["lamps"])
-        self.assertIn("■ 1 failed", out["R"]["lamps"])
-        self.assertIn("<dt>Exit</dt><dd>1</dd>", out["R"]["det"])
-        self.assertIn("1 stage failed: cron", out["R"]["det"])
+        out = self.run_page("R.mac = ELS['view-machines'].html; R.lamps = ELS.annunciator.html;" + press_card("sat-b")
+                            + " R.det = ELS.details.html; R.opened = ELS['view-machines'].html;",
+                            doc=doc, machines=self.machines("sat-a", "sat-b", "sat-c"))
+        mac = out["R"]["mac"]
+        self.assertIn("<span>4 machines</span><span>3 satellites</span>", mac)
+        self.assertEqual(re.findall(r'data-id="machine:([\w-]+)"', mac), [HUB, "sat-a", "sat-b", "sat-c"])
+        self.assertIn('Last refresh request sent <time class="rel" datetime="2026-09-06T02:00:00Z"></time>', mac)
+        self.assertNotIn("<dt>Refresh</dt>", self.card(mac, HUB), "the hub is asked for no refresh")
+        self.assertIn('<dt>Refresh</dt><dd><span class="g-ok" aria-hidden="true">●</span> done <time class="rel" datetime="2026-09-06T02:04:00Z"></time></dd>',
+                      self.card(mac, "sat-a"))
+        self.assertIn('<dt>Refresh</dt><dd><span class="g-warning" aria-hidden="true">■</span> done <time class="rel" datetime="2026-09-06T02:09:00Z"></time></dd>',
+                      self.card(mac, "sat-b"))
+        self.assertIn('<dt>Refresh</dt><dd><span class="g-unknown" aria-hidden="true">▨</span> unread</dd>', self.card(mac, "sat-c"))
+        self.assertIn('data-view="machines" data-state="warning"', out["R"]["lamps"])
+        self.assertIn("<b>4</b> machines · ■ 1 refresh failed", out["R"]["lamps"])
+        det = out["R"]["det"]
+        self.assertIn("<h2>sat-b</h2>", det)
+        self.assertIn('<dt>Last refresh</dt><dd>done · <time class="rel" datetime="2026-09-06T02:09:00Z" data-long></time> · exit 1</dd>', det)
+        self.assertIn('<dt>Step</dt><dd>machine-setup</dd><dt>Last line</dt><dd class="mono">1 stage failed: cron</dd>', det)
+        self.assertIn('<h3>Act</h3><div class="bar"></div>', det)
 
     def test_a_satellites_read_that_failed_is_unknown_with_its_reason(self):
         doc = dict(self.doc, satellites=None, sources=dict(self.doc["sources"], satellites="the hub did not answer"))
-        out = self.run_page("R.dep = ELS['view-deploys'].html;", doc=doc, search="?view=deploys")
-        self.assertIn("Satellites were not read", out["R"]["dep"])
-        self.assertIn("the hub did not answer", out["R"]["dep"])
+        out = self.run_page("R.mac = ELS['view-machines'].html;", doc=doc, machines=self.machines("sat-a"))
+        self.assertIn("Satellites were not read", out["R"]["mac"])
+        self.assertIn("the hub did not answer", out["R"]["mac"])
+        self.assertNotIn("<dt>Refresh</dt>", out["R"]["mac"])
+        self.assertNotIn("Satellites were not read", self.run_page("R.mac = ELS['view-machines'].html;")["R"]["mac"])
 
-    def test_with_no_satellite_deploys_links_to_health_only(self):
+    def test_with_no_satellite_machines_draws_the_hub_alone_and_offers_no_refresh(self):
         """sd:11303: no satellite listed: no Refresh satellites and no history panel; sd:11304: the services are
-        Health's, which Deploys links, and the lamp says so."""
-        out = self.run_page("R.dep = ELS['view-deploys'].html; R.lamps = ELS.annunciator.html;"
-                            " R.ids = [...OBJ.keys()].filter(k => k.startsWith('sat'));",
-                            doc=self.doc_with(), search="?view=deploys")
-        dep = out["R"]["dep"]
-        self.assertNotIn("Refresh satellites", dep)
-        self.assertNotIn("sats:request", dep)
-        self.assertNotIn("deploy history", dep.lower())
-        self.assertNotIn('id="sat-h"', dep)
-        self.assertIn('href="/health#view=machine"', dep)
+        Health's, which the hub's Details link."""
+        out = self.run_page("R.mac = ELS['view-machines'].html; R.lamps = ELS.annunciator.html;"
+                            " R.ids = [...OBJ.keys()].filter(k => k.startsWith('sat'));" + press_card(HUB) + " R.det = ELS.details.html;",
+                            doc=self.doc_with())
+        mac = out["R"]["mac"]
+        self.assertNotIn("Refresh satellites", mac)
+        self.assertNotIn("sats:request", mac)
+        self.assertNotIn("deploy history", mac.lower())
+        self.assertNotIn('id="sat-h"', mac)
+        self.assertIn("<span>1 machine</span></p>", mac)
+        self.assertEqual(re.findall(r'data-id="machine:([\w-]+)"', mac), [HUB])
+        for part in ("fleet-links", "fleet-sats", "fleet-note"):
+            self.assertNotIn(part, mac)
+        self.assertIn('href="/health#view=machine"', out["R"]["det"])
+        self.assertNotIn("<h3>Act</h3>", out["R"]["det"])
         self.assertEqual(out["R"]["ids"], [])
+        self.assertIn("<b>1</b> machine · nothing to watch", out["R"]["lamps"])
         self.assertNotIn("no deploy source", out["R"]["lamps"])
 
-    def test_a_request_never_sent_shows_a_neutral_glyph(self):
-        """sd:11303: "none sent" is not ok: the request row takes no green glyph."""
-        out = self.run_page("R.dep = ELS['view-deploys'].html;",
-                            doc=self.doc_with(self.sat("sat-a", "unread")), search="?view=deploys")
-        row = out["R"]["dep"].split('<tr data-id="sats:request">')[1].split("</tr>")[0]
-        self.assertIn("none sent", row)
-        self.assertNotIn("g-ok", row)
-        self.assertNotIn("deploy history", out["R"]["dep"].lower())
+    def test_a_request_never_sent_is_not_said_to_be_sent(self):
+        """sd:11303: "none sent" is not ok: with no request the note names none, and no card says a refresh ran."""
+        out = self.run_page("R.mac = ELS['view-machines'].html;",
+                            doc=self.doc_with(self.sat("sat-a", "unread")), machines=self.machines("sat-a"))
+        mac = out["R"]["mac"]
+        self.assertIn('<p class="fleet-note">Each satellite reaches the hub\'s database over the tailnet.</p>', mac)
+        self.assertNotIn("Last refresh request sent", mac)
+        self.assertNotIn("g-ok", self.card(mac, "sat-a").split("<dt>Refresh</dt>")[1].split("</dd>")[0])
+        self.assertNotIn("deploy history", mac.lower())
 
     def test_refresh_satellites_confirms_then_posts_and_toasts_after_the_write(self):
-        out = self.run_page("R.why = cmd('sats.refresh').consequence(C.get('sats:request'));"
+        out = self.run_page("R.mac = ELS['view-machines'].html; R.why = cmd('sats.refresh').consequence(C.get('sats:request'));"
                             " C.run(cmd('sats.refresh'), C.get('sats:request')); R.early = OUT.toasts.length; await flush();",
-                            doc=self.doc_with(self.sat("sat-a", "unread")), search="?view=deploys",
+                            doc=self.doc_with(self.sat("sat-a", "unread")), machines=self.machines("sat-a"),
                             answer="(p, b) => [200, {id: 'ab12cd34ef56ab78', at: '2026-09-06T02:00:00Z'}]")
+        self.assertIn('<button class="btn quiet" type="button" data-cmd="sats.refresh" data-obj="sats:request">Refresh satellites</button>',
+                      out["R"]["mac"])
         self.assertEqual(out["confirms"], ["sats.refresh"])
         self.assertIn("updates to the hub's versions", out["R"]["why"])
         self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/satellites/refresh", {})])
         self.assertEqual(out["R"]["early"], 0, "the toast came before the write landed")
         self.assertEqual(out["toasts"][0], ["Refresh requested · ab12cd34ef56ab78", False])
-        self.assertEqual(out["gets"], ["/api/management", "/api/management"])
+        self.assertEqual([g for g in out["gets"] if not g.startswith("/api/health/machine")], ["/api/management", "/api/management"])
+        self.assertEqual([g for g in out["gets"] if g.startswith("/api/health/machine")], ["/api/health/machine", "/api/health/machine?host=sat-a"])
+
+
+class TheMachines(PageScript):
+    """sd:15772: Machines is the hub and its satellites in one picture, each card what Health last read on that machine;
+    the fallback hub is marked and holds its test, a tile of the realm `machines`. sd:15784: a view is drawn where its
+    panel is, and a link to Repos is there only where the Repos page is."""
+
+    SAT = "sat-b"
+    #: The stand-ins this class needs past the shared ones: the address bar, the browser's store and the Area pick.
+    BROWSER = ("var history = { state: null, replaceState: (s, t, u) => { OUT.address = u; } };\n"
+               "var STORE = {}, localStorage = { getItem: k => (k in STORE ? STORE[k] : null), setItem: (k, v) => { STORE[k] = String(v); } };\n")
+    PRESS = """var B = { dataset: { tile: 'fallback', tileAct: 'Test fallback' }, disabled: false, setAttribute: (k, v) => { B[k] = v; } };
+const pressTile = () => ELS.details.listeners.click.forEach(f => f({ target: { closest: s => s === 'button[data-tile-act]' ? B : null } }));
+"""
+
+    def fleet(self):
+        """Health's Machine document of the hub, with a disk and two services, and of one satellite with a full disk."""
+        hosts = (HUB, self.SAT)
+        disk = {"id": "disk", "name": "Disk", "at": "2026-09-06T11:50:00Z", "rows": [{"state": "caution", "what": "Mac data is 85% full"}],
+                "extra": {"volumes": [{"name": "Spare", "capacity": 40}, {"name": "Mac data", "capacity": 85}]}}
+        svc = {"id": "svc", "name": "Services", "at": "2026-09-06T11:55:00Z",
+               "rows": [{"state": "ok", "what": "dashboard running"}, {"state": "warning", "what": "telemetry is down"}]}
+        full = {"id": "disk", "name": "Disk", "rows": [], "extra": {"volumes": [{"name": "Data", "capacity": 93.4}]}}
+        return {HUB: machine_doc(hosts=hosts, areas=[disk, svc], state="warning", n=2, what="findings want you"),
+                self.SAT: machine_doc(hosts=hosts, areas=[full])}
+
+    def tiled(self, last=None, host=SAT):
+        """The page's document with the fallback tile on `host` ("" is a line that names none: the hub's)."""
+        tile = {"id": "fallback", "label": "Fallback hub", "url": "", "probe": None, "here": False, "host": host, "why": "",
+                "actions": [{"label": "Test fallback", "command": "sh promote.sh --rehearse", "help": "Rehearses the takeover.",
+                             "last": last or {"state": "none", "host": host}}]}
+        return dict(self.doc, tiles={"read": NOW, "area": "machines", "state": "read", "reason": "", "problems": [], "rows": [tile]})
+
+    card = staticmethod(lambda html, host: html.split(f'data-id="machine:{host}"')[1].split("</article>")[0])
+
+    def test_the_hub_and_each_satellite_are_cards_in_one_picture(self):
+        doc = json.loads(json.dumps(self.doc))
+        doc["repos"][0].update(managed="yes", lane_host=self.SAT)
+        out = self.run_page("R.m = ELS['view-machines'].html; R.counts = OUT.counts;", doc=doc, machines=self.fleet())
+        html = out["R"]["m"]
+        self.assertEqual(out["gets"][:3], ["/api/management", "/api/health/machine", "/api/health/machine?host=sat-b"])
+        self.assertIn('<p class="tally"><span>2 machines</span><span>1 satellite</span></p>', html)
+        top, below = html.split('<div class="fleet-sats">')
+        self.assertIn(f'<div class="fleet-hub"><article class="machine" data-id="machine:{HUB}"', top)
+        self.assertIn(f'data-id="machine:{self.SAT}"', below)
+        # One line down from the hub, one across, and one to each satellite.
+        self.assertIn('<svg class="fleet-links" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">'
+                      '<path d="M 50 0 V 20 M 50 20 H 50 M 50 20 V 40"/></svg>', top)
+        self.assertIn("Each satellite reaches the hub's database over the tailnet.", below)
+        hub, sat = self.card(html, HUB), self.card(html, self.SAT)
+        self.assertIn('<span class="g-warning" aria-hidden="true">', hub)
+        self.assertIn(f'<h3><button type="button">{HUB}</button></h3><span class="tag">hub</span></header>', hub)
+        self.assertIn('<p class="said">2 findings want you</p>', hub)
+        # The fullest volume is the bar, and the newest area reading is when the card was read.
+        self.assertIn('role="img" aria-label="Mac data: 85% used"><rect class="track" width="100" height="4"/><rect class="fill" width="85" height="4"/></svg>Mac data · 85% used', hub)
+        self.assertIn("<dt>Services</dt><dd>1 of 2 running</dd>", hub)
+        self.assertIn("<dt>Lanes</dt><dd>none</dd>", hub)
+        self.assertIn('<dt>Read</dt><dd><time class="rel" datetime="2026-09-06T11:55:00Z"></time></dd>', hub)
+        self.assertIn(f'<h3><button type="button">{self.SAT}</button></h3><span class="tag">satellite</span></header>', sat)
+        self.assertIn('<p class="said">nothing to watch</p>', sat)
+        self.assertIn('aria-label="Data: 93% used"><rect class="track" width="100" height="4"/><rect class="fill high" width="93" height="4"/>', sat)
+        self.assertIn("<dt>Services</dt><dd>none read</dd>", sat)
+        self.assertIn("<dt>Lanes</dt><dd>1 repo lands here</dd>", sat)
+        self.assertIn(f'<dt>Read</dt><dd><time class="rel" datetime="{NOW}"></time></dd>', sat)
+        self.assertEqual(out["R"]["counts"]["machines"], 2)
+
+    #: Each machine read waits until the test answers it: `held.get(host)(doc)`, the hub's under ''.
+    HELD = """const held = new Map(), was = ANSWER;
+ANSWER = (path, body) => path.split('?')[0] !== '/api/health/machine' ? was(path, body)
+  : new Promise(ok => held.set(new URLSearchParams(path.split('?')[1] || '').get('host') || '', () => ok(was(path, body))));
+"""
+
+    #: The page's own read waits until the test answers it: `page[0]()`, or `page[0]([500, { error }])` to fail it.
+    PAGE_HELD = """const page = [], own = ANSWER;
+ANSWER = (path, body) => path !== '/api/management' ? own(path, body) : new Promise(ok => page.push(got => ok(got || own(path, body))));
+"""
+    MACHINE_READS = "OUT.gets.filter(g => g.split('?')[0] === '/api/health/machine').length"
+
+    def test_the_machine_reads_start_when_the_pages_own_read_has_answered_or_failed(self):
+        """sd:15865: the Machines view started the hub's Machine read, 3.7 s of git and du, with the page, and the two
+        reads competed: `/api/management` took 3.4 s against 2.5 s. The page's own content is read first."""
+        body = f"R.before = {self.MACHINE_READS}; page[0]({{0}}); await flush(); R.after = {self.MACHINE_READS}; R.cards = ELS['view-machines'].html;"
+        out = self.run_page(body.replace("{0}", ""), machines=self.fleet(), answers=self.PAGE_HELD)["R"]
+        self.assertEqual((out["before"], out["after"] > 0), (0, True))
+        self.assertIn(f'data-id="machine:{self.SAT}"', out["cards"])
+        failed = self.run_page(body.replace("{0}", "[500, { error: 'the store did not answer' }]"), machines=self.fleet(),
+                               answers=self.PAGE_HELD)["R"]
+        self.assertEqual((failed["before"], failed["after"] > 0), (0, True))
+
+    def test_each_machines_card_is_drawn_at_once_and_filled_by_its_own_read(self):
+        """sd:15785: the page waited for the hub's Machine read, the slow one, and then every other machine's before it
+        drew a card. Each card is drawn with the page and says it is being read until its own read answers."""
+        machines = {**self.fleet(), "sat-c": "no reading of sat-c is stored"}
+        machines[HUB]["machines"]["hosts"] = [HUB, self.SAT, "sat-c"]
+        # The page's own read lists the satellites that refresh: sat-b, and one the hub's read does not list.
+        doc = dict(self.doc, satellites={"request": None, "satellites": [{"host": host, "state": "never", "reason": "", "result": None}
+                                                                          for host in (self.SAT, "sat-gone")]})
+        out = self.run_page("""R.sessions = ELS['view-sessions'].html; R.before = ELS['view-machines'].html; R.lamp0 = ELS.annunciator.html;"""
+                            + press_card("this machine") + """ R.here = ELS.details.html;
+held.get('sat-gone')(); held.get('')(); await flush(); R.hub = ELS['view-machines'].html; R.lamp1 = ELS.annunciator.html; R.count = OUT.counts.machines;
+R.named = ELS.details.html;""" + press_card(self.SAT) + """ R.det = ELS.details.html;
+held.get('sat-c')(); await flush(); R.failed = ELS['view-machines'].html;
+held.get('sat-b')(); await flush(); R.all = ELS['view-machines'].html; R.lamp2 = ELS.annunciator.html; R.filled = ELS.details.html;""",
+                            doc=doc, machines=machines, answers=self.HELD)
+        self.assertEqual(sorted(g for g in out["gets"] if g.startswith("/api/health/machine")),
+                         ["/api/health/machine", "/api/health/machine?host=sat-b", "/api/health/machine?host=sat-c", "/api/health/machine?host=sat-gone"],
+                         "each machine is read once")
+        out = out["R"]
+        self.assertIn('id="claude-h"', out["sessions"], "Sessions is drawn while no machine is read")
+        # Before any machine's read answers: the hub's card with no name yet, and the satellites the page's read lists.
+        self.assertEqual(re.findall(r'data-id="machine:([\w -]+)"', out["before"]), ["this machine", self.SAT, "sat-gone"])
+        for host in ("this machine", self.SAT):
+            card = self.card(out["before"], host)
+            self.assertIn('<span class="g-queued" aria-hidden="true">◌</span>', card)
+            self.assertIn('<p class="said">reading</p>', card)
+            self.assertNotIn("not read", card)
+        self.assertIn('<span class="tag">hub</span>', self.card(out["before"], "this machine"))
+        self.assertIn("◌ reading", out["lamp0"])
+        self.assertIn("Hub · reading</p><h2>this machine</h2>", out["here"])
+        # The hub's read names the hub and lists the machines: its card is filled, and each other waits for its own read.
+        self.assertEqual(re.findall(r'data-id="machine:([\w -]+)"', out["hub"]), [HUB, self.SAT, "sat-c"], "a machine the hub does not list has no card")
+        self.assertIn('<p class="said">2 findings want you</p>', self.card(out["hub"], HUB))
+        self.assertIn(f"Hub · 2 findings want you</p><h2>{HUB}</h2>", out["named"], "the shown hub's Details take its name")
+        for host in (self.SAT, "sat-c"):
+            self.assertIn('<p class="said">reading</p>', self.card(out["hub"], host))
+        self.assertEqual(out["count"], 3)
+        self.assertIn("<b>3</b> machines · ■ 1 to look at", out["lamp1"])
+        self.assertIn("Satellite · reading</p><h2>sat-b</h2>", out["det"])
+        # One machine's failed read fills its card alone; the other still waits for its own.
+        self.assertIn('<p class="said">not read: no reading of sat-c is stored</p>', self.card(out["failed"], "sat-c"))
+        self.assertIn('<p class="said">reading</p>', self.card(out["failed"], self.SAT))
+        self.assertIn('<p class="said">nothing to watch</p>', self.card(out["all"], self.SAT))
+        self.assertNotIn("reading", out["lamp2"])
+        self.assertIn("Satellite · nothing to watch</p><h2>sat-b</h2>", out["filled"], "the shown machine's Details fill with its card")
+
+    def test_the_lamp_counts_the_machines_still_being_read_when_none_read_wants_a_look(self):
+        machines = self.fleet()
+        machines[HUB] = machine_doc(hosts=(HUB, self.SAT))
+        out = self.run_page("held.get('')(); await flush(); R.lamp = ELS.annunciator.html;", machines=machines, answers=self.HELD)["R"]
+        self.assertIn('data-view="machines" data-state="queued"', out["lamp"])
+        self.assertIn("<b>2</b> machines · ◌ 1 reading", out["lamp"])
+
+    def test_a_hub_read_that_failed_says_why_and_draws_no_card(self):
+        out = self.run_page("R.m = ELS['view-machines'].html; R.lamp = ELS.annunciator.html;", machines={HUB: "the store is locked"})["R"]
+        self.assertIn("The machines were not read", out["m"])
+        self.assertIn("the store is locked", out["m"])
+        self.assertNotIn('class="machine"', out["m"])
+        self.assertIn("▨ not read", out["lamp"])
+
+    def test_read_again_reads_the_machines_again_and_a_writes_reread_does_not(self):
+        """sd:15865: the machines were read once a page load, so a hub read that failed at load stayed "The machines
+        were not read" until the browser reloaded: Read again read the page's own document alone."""
+        body = (f"R.was = ELS['view-machines'].html; MACHINES0[{json.dumps(HUB)}] = {json.dumps(machine_doc())};"
+                f" await reread(); await flush(); R.write = {self.MACHINE_READS}; window.PAGE_AGAIN.run(); await flush(); await flush();"
+                f" R.reads = {self.MACHINE_READS}; R.m = ELS['view-machines'].html;")
+        out = self.run_page(body, machines={HUB: "the store is locked"})["R"]
+        self.assertIn("The machines were not read", out["was"])
+        self.assertEqual(out["write"], 1, "a write's reread reads the page's document alone")
+        self.assertEqual(out["reads"], 2, "Read again asks the hub again")
+        self.assertNotIn("The machines were not read", out["m"])
+        self.assertIn('class="machine', out["m"])
+
+    #: Each hub read waits until the test answers it: `hubs[i]()`, or `hubs[i]([503, { error }])` to fail it.
+    HUBS = """const hubs = [], real = ANSWER;
+ANSWER = (path, body) => path !== '/api/health/machine' ? real(path, body) : new Promise(ok => hubs.push(got => ok(got || real(path, body))));
+"""
+
+    def test_of_two_hub_reads_the_newer_answer_shows_whenever_the_older_one_fails(self):
+        """sd:15865: Read again starts a second read of the machines while the first is out. The older read's failure
+        cleared the machines: after the newer answer it put "The machines were not read" over the cards, and before it
+        the newer answer read the cleared machines and drew nothing."""
+        failed = "hubs[0]([503, { error: 'the store is locked' }]); await flush();"
+        for order in ("hubs[1](); await flush(); " + failed, failed + " hubs[1](); await flush();"):
+            out = self.run_page("window.PAGE_AGAIN.run(); await flush(); R.reads = hubs.length; " + order + " R.m = ELS['view-machines'].html;",
+                                machines=self.fleet(), answers=self.HUBS)["R"]
+            self.assertEqual(out["reads"], 2, order)
+            self.assertNotIn("The machines were not read", out["m"], order)
+            self.assertIn(f'data-id="machine:{HUB}"', out["m"], order)
+
+    def test_a_machine_that_was_not_read_is_unknown_with_its_reason(self):
+        machines = {**self.fleet(), self.SAT: "no reading of sat-b is stored"}
+        out = self.run_page("R.m = ELS['view-machines'].html;" + press_card(self.SAT) + " R.det = ELS.details.html;", machines=machines)
+        sat = self.card(out["R"]["m"], self.SAT)
+        self.assertIn('<span class="g-unknown" aria-hidden="true">', sat)
+        self.assertIn('<p class="said">not read: no reading of sat-b is stored</p>', sat)
+        self.assertIn("<dt>Disk</dt><dd>not read</dd>", sat)
+        self.assertIn("Satellite · not read: no reading of sat-b is stored", out["R"]["det"])
+
+    def test_a_machines_details_show_its_services_findings_and_what_runs_here(self):
+        out = self.run_page(press_card(HUB) + " R.hub = ELS.details.html; R.sel = ELS['view-machines'].html;" + press_card(self.SAT) + " R.sat = ELS.details.html;",
+                            machines=self.fleet())
+        hub, sat = out["R"]["hub"], out["R"]["sat"]
+        self.assertIn(f"Hub · 2 findings want you</p><h2>{HUB}</h2>", hub)
+        self.assertIn("<dt>Role</dt><dd>Holds the workflow database and lands every lane not given to a satellite.</dd>", hub)
+        self.assertIn('<h3>Services</h3><ul class="reasons"><li><span class="g-ok" aria-hidden="true">●</span> dashboard running</li>', hub)
+        self.assertRegex(hub, r'<h3>Findings</h3><ul class="reasons"><li><span class="g-caution" aria-hidden="true">.</span> Disk: Mac data is 85% full</li>'
+                              r'<li><span class="g-warning" aria-hidden="true">.</span> Services: telemetry is down</li></ul>')
+        self.assertIn("<h3>Here</h3><dl><dt>Sessions</dt><dd>", hub)
+        self.assertIn(f"Satellite · nothing to watch</p><h2>{self.SAT}</h2>", sat)
+        self.assertIn("<dt>Role</dt><dd>Reaches the hub&#39;s database over the tailnet.</dd>", sat)
+        self.assertIn('<p class="why">Nothing to watch on this machine.</p>', sat)
+        self.assertNotIn("<h3>Here</h3>", sat)
+        self.assertNotIn('<a href="/health#view=jobs">Jobs</a>', sat)
+
+    def test_the_health_link_of_a_machine_says_which_machine_health_opens_on(self):
+        """Health's Machine view shows the machine its chooser last kept (`health.machine`): the hub is no name."""
+        press = "ELS.details.listeners.click.forEach(f => f({ target: { closest: s => s === 'a[data-machine-health]' ? { dataset: { machineHealth: '%s' } } : null } }));"
+        out = self.run_page(press % self.SAT + " R.sat = STORE['health.machine'];" + press % HUB + " R.hub = STORE['health.machine'];",
+                            machines=self.fleet(), extra=self.BROWSER)
+        self.assertEqual((out["R"]["sat"], out["R"]["hub"]), (self.SAT, ""))
+
+    def test_the_fallback_hub_is_marked_on_its_card_and_holds_its_test(self):
+        cases = (({"state": "none", "host": self.SAT}, "not run yet", ""),
+                 ({"state": "pending", "host": self.SAT, "requested": "2026-09-06T11:59:00Z"},
+                  '<dd>asked <time class="rel" datetime="2026-09-06T11:59:00Z"></time>; sat-b starts it within five minutes</dd>', ' aria-busy="true" disabled'),
+                 ({"state": "running", "host": self.SAT, "started": "2026-09-06T11:59:30Z"},
+                  '<dd>running on sat-b since <time class="rel" datetime="2026-09-06T11:59:30Z"></time></dd>', ' aria-busy="true" disabled'),
+                 ({"state": "done", "host": self.SAT, "exit": 0, "ended": "2026-09-06T11:40:00Z", "output": "rehearsed <ok>\n", "cut": True},
+                  '</span> passed <time class="rel" datetime="2026-09-06T11:40:00Z"></time></dd>', ""),
+                 ({"state": "done", "host": self.SAT, "exit": 3, "ended": "2026-09-06T11:40:00Z"}, "</span> failed, exit 3 <time", ""),
+                 ({"state": "refused", "host": self.SAT, "reason": "the folder is not here"}, "</span> not run: the folder is not here</dd>", ""),
+                 ({"state": "unknown", "host": self.SAT, "reason": "the rows were not read"}, "<dd>not known: the rows were not read</dd>", ""))
+        for last, said, off in cases:
+            with self.subTest(last=last["state"], exit=last.get("exit")):
+                out = self.run_page("R.m = ELS['view-machines'].html;" + press_card(self.SAT) + " R.det = ELS.details.html;",
+                                    doc=self.tiled(last), machines=self.fleet())
+                hub, sat, det = self.card(out["R"]["m"], HUB), self.card(out["R"]["m"], self.SAT), out["R"]["det"]
+                self.assertIn('<span class="tag">satellite</span><span class="tag fallback" title="Takes over as hub when the hub is lost">fallback hub</span></header>', sat)
+                self.assertNotIn("allback", hub)
+                self.assertIn("<dt>Fallback test</dt>", sat)
+                self.assertIn(said, sat)
+                self.assertIn('<h3>Fallback hub</h3><p class="why">sat-b takes over as hub when the hub is lost. The test rehearses that on sat-b and leaves it as it is.</p>', det)
+                self.assertIn('<button class="btn" type="button" data-tile="fallback" data-tile-act="Test fallback" title="Rehearses the takeover."'
+                              f"{off}>Test fallback</button>", det)
+                if last.get("output"):
+                    self.assertIn('<details><summary>Output, the end</summary><pre class="mono">rehearsed &lt;ok&gt;\n</pre></details>', det)
+        # A line that names no host is the hub's; a document that carries no tile marks no machine.
+        out = self.run_page("R.m = ELS['view-machines'].html;", doc=self.tiled(host=""), machines=self.fleet())
+        self.assertIn("fallback hub", self.card(out["R"]["m"], HUB))
+        self.assertNotIn("allback", self.card(out["R"]["m"], self.SAT))
+        self.assertNotIn("allback", self.run_page("R.m = ELS['view-machines'].html;", machines=self.fleet())["R"]["m"])
+
+    def test_test_fallback_posts_the_tile_action_and_says_who_runs_it(self):
+        """The button posts what an Overview tile posts; this test answers the post itself, and no machine runs anything."""
+        body = press_card(self.SAT) + self.PRESS + """OUT.gets = []; pressTile(); R.held = [B.disabled, B['aria-busy']]; await flush();
+R.posts = OUT.posts.map(p => p.slice(0, 2)); R.toast = lastToast().msg; R.reads = OUT.gets.filter(g => g === '/api/management').length; R.det = ELS.details.html;"""
+        for answer, toast in (("[202, { host: 'sat-b', state: 'pending' }]", "Test fallback: asked sat-b; it starts within five minutes"),
+                              ("[202, { state: 'starting' }]", "Test fallback started"),
+                              ("[409, { error: 'Test fallback already runs' }]", "Test fallback did not start: Test fallback already runs")):
+            with self.subTest(answer=answer):
+                out = self.run_page(body, answer=f"(path, body) => path === '/api/place/tiles' ? {answer} : [200, {{}}]",
+                                    doc=self.tiled(), machines=self.fleet())
+                self.assertEqual(out["R"]["posts"], [["/api/place/tiles", {"realm": "machines", "tile": "fallback", "action": "Test fallback"}]])
+                self.assertEqual(out["R"]["held"], [True, "true"])
+                self.assertEqual(out["R"]["toast"], toast)
+                # The page reads again after the answer, and the machine's Details are drawn from that reading.
+                self.assertEqual(out["R"]["reads"], 1)
+                self.assertIn(f"<h2>{self.SAT}</h2>", out["R"]["det"])
+        # A button that is off posts nothing.
+        out = self.run_page(press_card(self.SAT) + self.PRESS + "B.disabled = true; pressTile(); await flush(); R.posts = OUT.posts;",
+                            doc=self.tiled(), machines=self.fleet())
+        self.assertEqual(out["R"]["posts"], [])
+
+    def test_the_document_carries_the_machines_tiles_and_no_other_realms(self):
+        conf = Path(self.tmp.name) / "place-tiles.conf"
+        conf.write_text("tile|machines|fallback|Fallback hub|/nowhere/system|-|sat-b\nact|fallback|Test fallback|sh promote.sh --rehearse|Rehearses the takeover.\n"
+                        "tile|hoa|site|Site|/nowhere/site|-\nact|site|Deploy|make deploy\n")
+        jobs = JobsBackend(self.tmp.name, jobs=[])
+        with patch.object(management_screen.place_tiles, "CONFIG", conf):
+            doc = management_screen.document(self.connection, now=NOW, fleet=fleet, jobs=jobs, services=NoServices())
+        self.assertEqual(doc["sources"]["tiles"], "")
+        self.assertEqual([(row["id"], row["host"], [a["label"] for a in row["actions"]]) for row in doc["tiles"]["rows"]],
+                         [("fallback", "sat-b", ["Test fallback"])])
+        self.assertEqual(doc["tiles"]["rows"][0]["actions"][0]["last"], {"state": "none", "host": "sat-b"})
+
+    def test_a_link_to_repos_is_there_only_where_the_repos_page_is(self):
+        """sd:15784: Repos is the GitHub plugin's page. Without the plugin, Management names no Repos link and no command
+        that opens one; with it, both open the plugin's page."""
+        body = (press_card(HUB) + " R.det = ELS.details.html; R.labels = window.PAGE_COMMANDS.map(c => c.label);"
+                " (window.PAGE_COMMANDS.find(c => c.label === 'Open system repo settings') || { run() {} }).run(); R.href = location.href || null;")
+        bare = self.run_page(body, machines=self.fleet())["R"]
+        self.assertNotIn("Repos</a>", bare["det"])
+        self.assertIn('<a href="#view=sessions">Sessions</a>', bare["det"])
+        self.assertEqual(bare["labels"], ["Show scheduled jobs in Health"])
+        self.assertIsNone(bare["href"])
+        there = self.run_page(body, machines=self.fleet(), extra="window.SHELL_PAGES = { Repos: '/github/repos' };\n")["R"]
+        self.assertIn(' · <a href="/github/repos#view=repos">Repos</a> · <a href="#view=sessions">Sessions</a>', there["det"])
+        self.assertEqual(there["labels"], ["Show scheduled jobs in Health", "Open system repo settings"])
+        self.assertEqual(there["href"], "/github/repos?repo=~%2Frepos%2Fsystem#view=repos")
+        # On the Repos page itself the command opens the repo there.
+        own = self.run_page("R.labels = window.PAGE_COMMANDS.map(c => c.label); window.PAGE_COMMANDS[1].run(); R.href = location.href;", page="repos")["R"]
+        self.assertEqual((own["labels"][1], own["href"]), ("Open system repo settings", "?repo=~%2Frepos%2Fsystem#view=repos"))
+
+    def test_each_document_draws_its_own_views_and_reads_what_they_need(self):
+        """sd:15784: the script draws a view where its panel is. Management holds Machines and Sessions; the Repos document
+        holds Repos alone, declares the Area pick for it and asks Health for no machine."""
+        body = "R.drawn = ['machines', 'repos', 'sessions'].filter(v => (ELS['view-' + v] || {}).html); R.views = PAGE_VIEWS.map(v => v.id); R.areas = window.PAGE_AREAS || null;"
+        here = self.run_page(body, machines=self.fleet())
+        self.assertEqual((here["R"]["drawn"], here["R"]["views"], here["R"]["areas"]), (["machines", "sessions"], ["machines", "sessions"], None))
+        repos = self.run_page(body, page="repos")
+        self.assertEqual((repos["R"]["drawn"], repos["R"]["views"], repos["R"]["areas"]), (["repos"], ["repos"], "repos"))
+        self.assertEqual(repos["gets"], ["/api/management"])
+
+    def test_an_old_deploys_link_opens_machines(self):
+        """sd:15772: Deploys is inside Machines. The old address is rewritten on Management only, before the views are named."""
+        moved = self.run_page("", hash="#view=deploys", search="?q=x", extra=self.BROWSER + "location.pathname = '/management';\n")
+        self.assertEqual(moved["address"], "/management?q=x#view=machines")
+        for hash, page in (("#view=sessions", "management"), ("#view=deploys", "repos")):
+            self.assertNotIn("address", self.run_page("", hash=hash, page=page, extra=self.BROWSER), (hash, page))
+
+    def test_repos_narrow_to_the_area_picked_and_every_area_is_counted(self):
+        """sd:15772: the rail's Area pick narrows the Repos rows; the counts are of every row, whichever area shows."""
+        pick = "window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'work', label: 'Work' }];\n"
+        doc = json.loads(json.dumps(self.doc))
+        doc["repos"] = [dict(doc["repos"][0], path=f"/repos/{name}", area=area) for name, area in (("one", "personal"), ("two", "work"), ("three", "work"))]
+        out = self.run_page("""const rows = () => [...ELS['view-repos'].html.matchAll(/data-repo="([^"]+)"/g)].map(m => m[1]).sort();
+R.all = rows(); window.shell.view.areaSet('work'); R.work = rows(); R.n = OUT.counts.repos;""",
+                            doc=doc, page="repos", extra=pick)
+        # The fleet's two checkouts are rows too; no registration gives them an area.
+        self.assertEqual(out["R"]["all"], ["/repos/busy", "/repos/one", "/repos/system", "/repos/three", "/repos/two"])
+        self.assertEqual((out["R"]["work"], out["R"]["n"]), (["/repos/three", "/repos/two"], 2))
+        self.assertEqual((out["picked"], out["areaCounts"]["repos"]), (["work"], {"all": 5, "personal": 1, "work": 2}))
+
+    def test_the_route_gives_each_repo_its_area(self):
+        """sd:15772: `/api/management` tags each repo with the area the rail's pick narrows by (`places.placer`)."""
+        page = next(entry for entry in v2.registry.PAGES if entry.section == "Management")
+        route = next(api for api in page.api if api.path == "/api/management")
+        assert route.read is not None
+        read = types.SimpleNamespace(connection=self.connection, now=NOW, fleet=fleet, jobs=JobsBackend(self.tmp.name, jobs=[]), services=NoServices())
+        with patch("sd_dashboard.places.placer", return_value=lambda repo=None, **_: f"area of {repo}") as placer:
+            doc = route.read(read)
+        placer.assert_called_once_with(self.connection)
+        self.assertEqual([repo["area"] for repo in doc["repos"]], [f"area of {repo['path']}" for repo in doc["repos"]])
+        self.assertTrue(doc["repos"])
 
 
 class TheSharedUpload(PageScript):
-    """sd:5405: Deploys shows the bucket's console link, the current upload link and Regenerate."""
+    """sd:5405: the bucket's console link, the current upload link and Regenerate. sd:15772: they sit under Machines'
+    cards (Deploys until then)."""
 
     LINK = {"url": "https://example-bucket.s3.us-east-1.amazonaws.com/", "expiry": "2026-09-13T11:00:00Z",
             "signed": "2026-09-06T11:00:00+00:00", "temporary": None,
@@ -2761,8 +3212,8 @@ class TheSharedUpload(PageScript):
         return dict(self.doc, upload={**up, **over})
 
     def test_a_current_link_shows_its_console_link_curl_line_and_expiry(self):
-        out = self.run_page("R.dep = ELS['view-deploys'].html; selectRow('upload:link', false); R.det = ELS.details.html;",
-                            doc=self.up(), search="?view=deploys")
+        out = self.run_page("R.dep = ELS['view-machines'].html; selectRow('upload:link', false); R.det = ELS.details.html;",
+                            doc=self.up())
         dep, det = out["R"]["dep"], out["R"]["det"]
         self.assertIn('<h2 id="up-h">Shared upload', dep)
         self.assertIn('href="https://s3.console.aws.amazon.com/s3/buckets/example-bucket?region=us-east-1&amp;tab=objects"', dep)
@@ -2782,7 +3233,7 @@ class TheSharedUpload(PageScript):
 
     def test_the_help_says_no_upload_replaces_another(self):
         """Review of build/sd-2328: the section never said where an upload lands; each one gets its own folder."""
-        out = self.run_page("R.dep = ELS['view-deploys'].html;", doc=self.up(), search="?view=deploys")
+        out = self.run_page("R.dep = ELS['view-machines'].html;", doc=self.up())
         self.assertIn("each upload lands in its own folder, so none replaces another", out["R"]["dep"])
         self.assertIn("Each link has a folder of its own, so it cannot replace a file another link uploaded",
                       out["R"]["dep"])
@@ -2790,33 +3241,33 @@ class TheSharedUpload(PageScript):
 
     def test_not_set_up_is_a_plain_line_naming_the_config_path(self):
         remedy = "SHARED_UPLOAD_BUCKET is not set. Export it, or copy local-shared-upload/.env.example to /config/shared-upload/.env and fill it in."
-        out = self.run_page("R.dep = ELS['view-deploys'].html; R.has = !!C.get('upload:link');",
-                            doc=self.up(set_up=False, remedy=remedy, link=None, link_state="none"), search="?view=deploys")
+        out = self.run_page("R.dep = ELS['view-machines'].html; R.has = !!C.get('upload:link');",
+                            doc=self.up(set_up=False, remedy=remedy, link=None, link_state="none"))
         self.assertIn(f'<p class="empty">Not set up. {remedy}</p>', out["R"]["dep"])
         self.assertNotIn('data-id="upload:link"', out["R"]["dep"])
         self.assertFalse(out["R"]["has"])
 
     def test_an_unread_link_and_an_unread_source_are_unknown(self):
-        out = self.run_page("R.dep = ELS['view-deploys'].html;", search="?view=deploys",
+        out = self.run_page("R.dep = ELS['view-machines'].html;",
                             doc=self.up(link=None, link_state="unread", link_reason="the dashboard.shared_upload_link row does not read; Regenerate replaces it"))
         self.assertIn('<td class="g g-unknown">▨<span class="sr">unread</span></td>', out["R"]["dep"])
         self.assertIn("row does not read; Regenerate replaces it", out["R"]["dep"])
         doc = dict(self.doc, upload=None, sources=dict(self.doc["sources"], upload="UnicodeDecodeError: utf-8"))
-        out = self.run_page("R.dep = ELS['view-deploys'].html;", doc=doc, search="?view=deploys")
+        out = self.run_page("R.dep = ELS['view-machines'].html;", doc=doc)
         self.assertIn("Shared upload was not read", out["R"]["dep"])
         self.assertIn("UnicodeDecodeError: utf-8", out["R"]["dep"])
 
     def test_regenerate_confirms_then_posts_and_toasts_the_expiry_not_the_link(self):
         out = self.run_page("R.why = cmd('upload.regenerate').consequence(C.get('upload:link'));"
                             " C.run(cmd('upload.regenerate'), C.get('upload:link')); R.early = OUT.toasts.length; await flush();",
-                            doc=self.up(), search="?view=deploys",
+                            doc=self.up(),
                             answer="(p, b) => [200, {prefix: 'inbox/', expiry: '2026-09-13T11:05:00Z', temporary: null}]")
         self.assertEqual(out["confirms"], ["upload.regenerate"])
         self.assertIn("Links already handed out keep working until they expire.", out["R"]["why"])
         self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/shared-upload/regenerate", {})])
         self.assertEqual(out["R"]["early"], 0, "the toast came before the write landed")
         self.assertEqual(out["toasts"][0], ["Upload link signed · expires 2026-09-13 11:05 UTC", False])
-        self.assertEqual(out["gets"], ["/api/management", "/api/management"])
+        self.assertEqual(out["gets"], ["/api/management", "/api/health/machine", "/api/management"])
 
 
 class TheRegistration(Registers, unittest.TestCase):

@@ -884,7 +884,7 @@ def document(connection, *, now: str = "") -> dict:
     from .places import checkout, realm_of, realms
 
     found = realms(connection)
-    rules = found["list"] if found["state"] in ("read", "partial") else None
+    rules = None if found["state"] == "error" else found["list"]  # a row never set names no realm: Personal (sd:15785)
     hoa = checkout(connection)[0]
     clock = _when(now) or time.time()
     managed = {os.path.expanduser(row["path"]): row for row in repos.registered(connection) if row["managed"]}

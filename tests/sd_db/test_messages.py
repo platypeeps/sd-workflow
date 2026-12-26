@@ -2,11 +2,13 @@
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from typing import Any
 
@@ -169,6 +171,37 @@ class TheReadState(Case):
         self.assertEqual(json.loads(json.dumps(doc))["list"], "dashboard.message_watchers")
 
 
+class ThePluginLists(Case):
+    """Pack sd:15772: Messages is the framework's, and a plugin registers its message tracking with its `watchers`
+    config key, the setting row `<prefix>.watchers`: names separated by commas. Its watchers file and show as the
+    core's do, and each group names the list that owns it, which the page's Area pick reads."""
+
+    def test_a_plugins_row_lists_its_watchers_and_owns_them(self):
+        writes.set_setting(self.db, "demo.watchers", "demo-incidents, proj-other-watch")
+        owned = {"proj-example-watch": "", "proj-other-watch": "demo", "demo-incidents": "demo"}
+        self.assertEqual(messages.owners(self.db), (owned, []))
+        self.assertEqual(messages.add(self.db, {"watcher": "demo-incidents", "messages": [msg(1)]})["added"], 1)
+        doc = messages.read(self.db)
+        self.assertEqual({g["watcher"]: g["owner"] for g in doc["watchers"]}, owned)
+        self.assertEqual([g["unread"] for g in doc["watchers"] if g["watcher"] == "demo-incidents"], [1])
+
+    def test_a_cleared_row_lists_nothing_and_a_bad_name_is_a_problem_that_names_the_row(self):
+        writes.set_setting(self.db, "demo.watchers", "Bad Name, demo-a")
+        owned, problems = messages.owners(self.db)
+        self.assertEqual(owned["demo-a"], "demo")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("demo.watchers", problems[0])
+        writes.set_setting(self.db, "demo.watchers", None)
+        self.assertEqual(messages.owners(self.db), ({"proj-example-watch": "", "proj-other-watch": ""}, []))
+        with self.assertRaises(messages.MessageRefused):
+            messages.add(self.db, {"watcher": "demo-a", "messages": [msg(1)]})
+
+    def test_a_row_that_is_no_plugins_key_lists_nothing(self):
+        writes.set_setting(self.db, "dashboard.watchers", "core-is-not-a-plugin")
+        writes.set_setting(self.db, "demo.other.watchers", "nested-key")
+        self.assertEqual(sorted(messages.owners(self.db)[0]), ["proj-example-watch", "proj-other-watch"])
+
+
 class TheMentions(Case):
     """sd:11997: a message mentions the operator when its text or author names one of the names on
     `dashboard.operator_mentions`: a handle, a user id or a display name, whole words, any case."""
@@ -194,6 +227,61 @@ class TheMentions(Case):
         self.assertEqual(group["unread"], messages.PAGE_LIMIT + 1)
         self.assertNotIn("@operator look", [m["text"] for m in group["messages"]])
         self.assertEqual([m["text"] for m in group["mentioned"]], ["@operator look"])
+
+    def test_the_mention_scan_reads_a_watchers_newest_rows_and_no_more(self):
+        """sd:15861: no message row is ever deleted, and the scan paged through every row of a watcher on each read of
+        the page: half a second for each 50,000 rows. It reads the newest `SCAN_ROWS`, and the group says so.
+
+        Review of that fix: the pages were ordered by row id, which the table has no index for with a watcher, so
+        SQLite still read and sorted every row of the watcher for each page. The rows a statement hands back do not
+        show that; its query plan does. The scan pages along `message_by_watcher (watcher, at)`, newest sent first."""
+        writes.set_setting(self.db, messages.MENTIONS_KEY, "@operator\n")
+        texts = ["@operator oldest"] + [f"plain {n}" for n in range(20)] + ["@operator newest"]
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [
+            {"id": f"1.{n:04d}", "text": text, "at": "2026-11-30T10:00:00Z"} for n, text in enumerate(texts)]})
+        # Filed last, sent first: the oldest row to a scan by the time sent.
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [
+            {"id": "0.1", "text": "@operator sent first", "at": "2026-11-29T09:00:00Z"}]})
+        messages.add(self.db, {"watcher": "proj-other-watch", "messages": [
+            {"id": "2.1", "text": "@operator in a short list", "at": "2026-11-30T10:00:00Z"}]})
+
+        class Planned:
+            """The connection, keeping the query plan of each statement as SQLite gives it."""
+
+            def __init__(self, connection):
+                self.connection, self.plans = connection, []
+
+            def execute(self, sql, parameters=()):
+                self.plans.append(" / ".join(row[3] for row in self.connection.execute("EXPLAIN QUERY PLAN " + sql, parameters)))
+                return self.connection.execute(sql, parameters)
+
+        def scan(rows: int) -> tuple[list[str], bool, list[str]]:
+            with unittest.mock.patch.multiple(messages, SCAN_ROWS=rows, SCAN_PAGE=5):
+                planned: Any = Planned(self.db)
+                found, cut = messages._mentioned(planned, "proj-example-watch", re.compile("@operator"))
+            return [row["text"] for row in found], cut, planned.plans
+
+        found, cut, plans = scan(12)
+        with self.subTest("the newest 12 by the time sent, in pages of 5, 5 and 2"):
+            self.assertEqual((found, cut, len(plans)), (["@operator newest"], True, 3))
+        with self.subTest("each page walks the index and sorts nothing"):
+            for plan in plans:
+                self.assertIn("USING INDEX message_by_watcher (watcher=?", plan)
+                self.assertNotIn("TEMP B-TREE", plan, "the watcher's rows are read to be sorted")
+            for plan in plans[1:]:
+                self.assertIn("(watcher=? AND at<?)", plan, "a later page starts where the one before ended")
+        with self.subTest("the bound's edge: one row past it cuts the scan, as many rows as the bound do not"):
+            self.assertEqual(scan(22)[:2], (["@operator newest", "@operator oldest"], True))
+            self.assertEqual(scan(23)[:2], (["@operator newest", "@operator oldest", "@operator sent first"], False))
+        with unittest.mock.patch.multiple(messages, SCAN_ROWS=12, SCAN_PAGE=5):
+            groups = {group["watcher"]: group for group in messages.read(self.db)["watchers"]}
+        self.assertEqual([m["text"] for m in groups["proj-example-watch"]["mentioned"]], ["@operator newest"])
+        self.assertEqual((groups["proj-example-watch"]["mention_scan"], groups["proj-other-watch"]["mention_scan"]), (12, None))
+        self.assertEqual([m["text"] for m in groups["proj-other-watch"]["mentioned"]], ["@operator in a short list"])
+        # Under the bound, as every watcher is today, the scan reads each row and the group names no bound.
+        group = messages.read(self.db)["watchers"][0]
+        self.assertEqual(([m["text"] for m in group["mentioned"]], group["mention_scan"]),
+                         (["@operator newest", "@operator oldest", "@operator sent first"], None))
 
     def test_names_match_whole_words_any_case_in_text_or_author(self):
         names = messages.parse_mentions("@operator\nOpe Rator\nU0OPERATOR\n")[0]

@@ -83,7 +83,7 @@ Inspect `sd-review --explain --json` with the same scope, database, history inpu
 Existing independence, capability, availability, consent, and spending checks still apply.
 A conflicting selection cannot replace a completed receipt or grant another pass.
 Omitting the flag preserves automatic selection for new dispatches and permits reuse of existing valid evidence.
-Results report `review_selection.requested_provider` and the actual `reviewed_by` list from the retained report.
+Results report `review_selection.requested_provider`, the actual `reviewed_by` list and `asked_reviews`, the depth the route asked for, from the retained report.
 Read the recovery reference before retries, fix verification, or additional reviews with an explicit provider.
 
 `--copilot-review auto` is the prepare default.

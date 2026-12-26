@@ -77,6 +77,34 @@ class TheSections(TodayCase):
         found = today.sections(self.connection)
         self.assertEqual((found["summary"]["delivered"], found["summary"]["closed_by_hand"]), (2, 1))
 
+    def test_a_delivery_keeps_its_own_time_beside_a_later_close(self):
+        """Outside review (sd:15862): an item the lane delivered on the 20th and someone closed by hand on the 23rd is
+        one row, stamped the 23rd. `at` stays the newest note's, which `sd today` reads; `landed` is the newest
+        note's that carries the delivery, which the wins wall counts by."""
+        def stamp(item, when):
+            self.connection.execute("UPDATE note SET timestamp = ? WHERE id = (SELECT max(id) FROM note WHERE item = ?)", (when, item))
+
+        noted = self.item("Merged, then closed by hand", status="in_progress")
+        add_note(self.connection, noted, "comment", f"Code delivery https://github.com/o/r/pull/7 at {self.SHA}")
+        stamp(noted, "2026-12-20T10:00:00+00:00")
+        transition(self.connection, noted, "done", who="operator", reason="closed by hand")
+        stamp(noted, "2026-12-23T10:00:00+00:00")
+        shipped = self.item("Shipped, reopened, closed by hand", status="in_progress")
+        transition(self.connection, shipped, "done", who="sd-ship", reason=f"delivered at {self.OTHER} on origin/main")
+        stamp(shipped, "2026-12-21T10:00:00+00:00")
+        transition(self.connection, shipped, "in_progress", who="operator", reason="one more thing")
+        transition(self.connection, shipped, "done", who="operator", reason="closed by hand")
+        stamp(shipped, "2026-12-23T11:00:00+00:00")
+        by_hand = self.item("Closed by hand", status="in_progress")
+        transition(self.connection, by_hand, "done", who="operator", reason="test")
+        stamp(by_hand, "2026-12-23T09:00:00+00:00")
+        now, week = "2026-12-23T12:00:00Z", 24 * 7
+        self.assertEqual([(row["id"], row["at"], row["landed"]) for row in today.delivered(self.connection, now=now, hours=week)],
+                         [(shipped, "2026-12-23T11:00:00+00:00", "2026-12-21T10:00:00+00:00"),
+                          (noted, "2026-12-23T10:00:00+00:00", "2026-12-20T10:00:00+00:00")])
+        self.assertEqual([(row["id"], row["landed"]) for row in today.closed_by_hand(self.connection, now=now, hours=week)],
+                         [(by_hand, None)])
+
     def test_a_hand_close_that_names_a_commit_is_no_delivery(self):
         """pack sd:14488: Today read `delivered at <sha>` anywhere in a status note, so "duplicate, never delivered
         at <sha>" listed a hand close as delivered."""
@@ -100,6 +128,47 @@ class TheSections(TodayCase):
         self.assertEqual(today.delivered(self.connection), [])
         row = self.connection.execute(f"SELECT {today._WAIT_COLUMNS} FROM item WHERE id = ?", (moved,)).fetchone()
         self.assertEqual((row["moved"], row["blocked_at"]), (None, None))
+
+    def test_the_lane_list_looks_each_delivered_item_up_by_its_id(self):
+        """sd:15865: the read walked a failed row's items once per done item in the store, 1.1 s of Today's read over
+        13 000 done items and 59 lanes. Each item named is one lookup, whatever the store holds."""
+        first = self.item("Delivered")
+        columns = ", ".join(row["name"] for row in self.connection.execute("PRAGMA table_info(item)") if row["name"] != "id")
+        self.connection.execute(
+            f"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) "  # noqa: S608 - column names
+            f"INSERT INTO item ({columns}) SELECT {columns} FROM item, n WHERE item.id = ?", (first,))
+        self.connection.execute("UPDATE item SET status = 'done'")
+        rows = [{"id": "e0", "item": first, "closes": list(range(first + 1, first + 300)), "status": "failed"},
+                {"id": "e1", "item": first, "closes": [first + 5000], "status": "failed"}]
+        steps = []
+        self.connection.set_progress_handler(lambda: steps.append(1), 1000)
+        self.addCleanup(self.connection.set_progress_handler, None, 0)
+        self.assertEqual([row["id"] for row in reads.undelivered_lane(self.connection, rows)], ["e1"])
+        self.assertLess(len(steps), 100)
+
+    def test_the_lane_states_read_three_fields_of_each_entry_and_no_body(self):
+        """sd:15865: each of Today's seven lane reads took every entry's whole body out of the store and parsed it,
+        49 MB a read over 7 806 entries. The store answers the status, the item and `closes`; the answer is the same
+        for a body that does not parse, one that is no object, and an item or a `closes` of another shape."""
+        import tracemalloc
+
+        lead, member, other = (self.item(title) for title in ("Lead", "Member", "Other"))
+        key = f"{today.LANE_KEY_PREFIX}example-owner/app:"
+        bodies: list[tuple[str, str | None]]
+        bodies = [(f"big{number}", json.dumps({"item": lead, "status": "merged", "log": "x" * 100_000})) for number in range(40)]
+        bodies += [("e0", json.dumps({"item": lead, "closes": [member, "x", True, 0], "status": "running"})),
+                  ("e1", "{not json"), ("e2", json.dumps([lead])), ("e3", None),
+                  ("e4", json.dumps({"item": True, "closes": [other], "status": "pending"})),
+                  ("e5", json.dumps({"item": other, "closes": member})),
+                  ("e6", json.dumps({"item": 2**70, "closes": {"a": 1}, "status": "pending"}))]
+        for entry, body in bodies:
+            self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                    (key + entry, WHEN, body))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        found = today._lane_states(self.connection)
+        self.assertEqual(found, ({lead, member}, {lead: "running", member: "running", other: "unknown"}))
+        self.assertLess(tracemalloc.get_traced_memory()[1], 1_000_000)
 
     def test_landing_is_each_items_newest_live_entry_with_its_place(self):
         first, second, third, finished, failed, delivered = (
@@ -295,6 +364,16 @@ class TheSections(TodayCase):
         self.assertEqual(rows, {two: "merge · reviewers @reviewer-a, @reviewer-b",
                                 none: "merge · reviewers: none requested"})
 
+    def test_a_lane_row_keeps_its_step_beside_a_reason(self):
+        """sd:15855: `detail` is an entry's reason, else its step, so a held entry named no step. The lane track puts
+        an entry in Gate or Merge by its step, so each lane row carries the entry's own."""
+        held, merging = self.item("Held", repo=APP), self.item("Merging", repo=APP)
+        self.lane("example-owner/app", "e1", item=held, status="pending", held=True, step="prepare", position=1)
+        self.lane("example-owner/app", "e2", item=merging, status="running", step="merge", position=2)
+        rows = {row["id"]: row for row in today.queues(self.connection, now=NOW) if row["queue"] == "lane"}
+        self.assertEqual(rows[held]["detail"], f"sd-ship lane release {held}")
+        self.assertEqual({item: row["step"] for item, row in rows.items()}, {held: "prepare", merging: "merge"})
+
     def test_a_merge_its_pull_request_holds_waits_on_the_pr_and_pushes_nothing(self):
         """sd:15119: a missing approval and a running check read `failed (merge)`, and each pushed `Lane failed`. Any
         other refusal at the merge, and either code at another step, is still a failure."""
@@ -344,6 +423,57 @@ class TheSections(TodayCase):
         self.connection.execute("INSERT INTO state(kind, key, timestamp) VALUES ('watermark', ?, ?)",
                                 (today.PUSHED + due[0]["key"], WHEN))
         self.assertEqual(today.push_due(self.connection, now=NOW), [])
+
+    def ended_run(self, title, *, ended=None, started="2026-09-06T10:00:00+00:00", beat=None, budget=60, repo=APP):
+        """A teammate run of a new item, started and last beaten when asked; with `ended`, ended by its lead then."""
+        from sd_db import teammate
+
+        upsert_repo(self.connection, repo, remote=f"https://github.com/example-owner/{repo.rpartition('/')[2]}")
+        item = self.item(title, repo=repo)
+        run = teammate.start(self.connection, [item], worktree=f"/srv/worktrees/{item}", branch=f"fix/sd-{item}",
+                             budget_minutes=budget, owner="builder")["id"]
+        if ended:
+            teammate.end(self.connection, item)
+        self.connection.execute("UPDATE runner_run SET created_at = ?, heartbeat_at = ?, released_at = ? WHERE id = ?",
+                                (started, beat or started, ended, run))
+        return item, run
+
+    def test_each_end_is_due_for_a_push_with_its_item_ref_and_no_title(self):
+        """sd:15855: a landing, a builder run its lead ended and an open run past its budget and grace are each one
+        row, only when the caller asks for the ends. A row names the item's ref and what happened, and holds its item
+        for the caller's link: a push leaves the machine, so it carries no item title."""
+        landed = self.item("A private title", repo=APP)
+        self.lane("example-owner/app", "e1", item=landed, status="merged", position=1, finished_at="2026-09-06T11:30:00Z")
+        self.connection.execute("UPDATE state SET timestamp = '2026-09-06T11:30:00+00:00'")
+        ended, run = self.ended_run("Ended", ended="2026-09-06T11:40:00+00:00")
+        # Budget 60 and grace 30: silent since 10:15, it reads overdue from 11:45.
+        late, open_run = self.ended_run("Late", started="2026-09-06T10:00:00+00:00", beat="2026-09-06T10:15:00+00:00", repo=LIB)
+        self.ended_run("In time", started="2026-09-06T11:30:00+00:00", repo="~/repos/example.test/other")
+        self.assertEqual(today.push_due(self.connection, now=NOW), [])
+        self.assertEqual(today.push_due(self.connection, now=NOW, ends=True), [
+            {"key": "landed:example-owner/app:e1", "title": f"app sd:{landed} landed", "item": landed, "body": f"sd:{landed}"},
+            {"key": f"ended:{run}", "title": f"app sd:{ended} builder ended", "item": ended, "body": f"sd:{ended}"},
+            {"key": f"overdue:{open_run}", "title": f"lib sd:{late} builder over budget", "item": late, "body": f"sd:{late}"}])
+        # Each key is due once: the caller's mark takes it out, as for a failure.
+        for key in ("landed:example-owner/app:e1", f"ended:{run}", f"overdue:{open_run}"):
+            self.connection.execute("INSERT INTO state(kind, key, timestamp) VALUES ('watermark', ?, ?)", (today.PUSHED + key, WHEN))
+        self.assertEqual(today.push_due(self.connection, now=NOW, ends=True), [])
+
+    def test_an_end_older_than_two_hours_is_not_pushed(self):
+        """The first tick after `sd.auto` names `push` sends no day of landings: an end older than `END_HOURS` is no
+        news. A later checkpoint of an old landing is none either, nor a run that went overdue hours ago."""
+        old, moved = self.item("Old", repo=APP), self.item("Moved", repo=APP)
+        self.lane("example-owner/app", "e1", item=old, status="merged", position=1, finished_at="2026-09-06T09:00:00Z")
+        self.connection.execute("UPDATE state SET timestamp = '2026-09-06T09:00:00+00:00'")
+        # Its release mark rewrote the entry now; it landed in the morning.
+        self.lane("example-owner/app", "e2", item=moved, status="merged", position=2, finished_at="2026-09-06T08:00:00Z")
+        self.connection.execute("UPDATE state SET timestamp = '2026-09-06T11:59:00+00:00' WHERE key LIKE '%:e2'")
+        self.ended_run("Ended", ended="2026-09-06T09:59:00+00:00")
+        self.ended_run("Late", started="2026-09-06T05:00:00+00:00", repo=LIB)
+        # A beat stamped ahead of this clock reads overdue (sd:7986): that is a clock to check, not a budget passed.
+        self.ended_run("Ahead", started="2026-09-06T10:00:00+00:00", beat="2026-09-06T18:00:00+00:00",
+                       repo="~/repos/example.test/other")
+        self.assertEqual(today.push_due(self.connection, now=NOW, ends=True), [])
 
     def test_a_failed_health_check_is_due_for_a_push(self):
         """Pack sd:6097: a health check failed after an auto-pickup merge is a critical push, once."""

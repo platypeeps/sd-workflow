@@ -90,7 +90,9 @@ import sd_fleet
 import sd_gate_slots
 import sd_handoff_rows
 import sd_lib
+import sd_notify
 import sd_operations
+import sd_plugin_new
 import sd_repo_detect as sd_repo_detect
 import sd_repo_policy as sd_repo_policy
 import sd_restore
@@ -169,6 +171,12 @@ def build_parser() -> argparse.ArgumentParser:
     adder = verbs.add_parser("add", help=f"register the plugin whose {MANIFEST_NAME} is at PATH")
     adder.add_argument("path", help=f"plugin checkout, or the {MANIFEST_NAME} itself")
     adder.set_defaults(handler=add)
+
+    starter = verbs.add_parser("new", help="write a starter plugin at PATH: a manifest and one dashboard page")
+    starter.add_argument("path", help="the folder to make; it must not hold anything yet")
+    starter.add_argument("--prefix", help="2 to 8 lower-case letters; default: the folder's name")
+    starter.add_argument("--name", help="what the plugin is called; default: the folder's name")
+    starter.set_defaults(handler=sd_plugin_new.plugin_new)
 
     lister = verbs.add_parser("list", help="list registered plugins")
     lister.add_argument("--json", action="store_true", help="machine-readable")
@@ -353,6 +361,15 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("prefix", help="a registered plugin prefix")
     listing.add_argument("--json", action="store_true", help="machine-readable")
     listing.set_defaults(handler=config_list)
+
+    notifier = groups.add_parser(
+        "notify", help="send the operator one message through each plugin channel, and record it",
+        description="Hand one message to every channel a registered plugin declares, and record what each said; "
+                    "Activity lists it. Exit 1 when no channel took it.")
+    notifier.add_argument("title")
+    notifier.add_argument("body", nargs="?", default="")
+    notifier.add_argument("--key", help="send once: a key that went out before sends nothing")
+    notifier.set_defaults(handler=sd_notify.notify_verb)
 
     shadow = groups.add_parser(
         "shadow",

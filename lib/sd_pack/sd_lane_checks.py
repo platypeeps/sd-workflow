@@ -53,7 +53,7 @@ from sd_lane_base import (
     this_host,
 )
 from sd_lane_git import at_head, catch_up_of, caught_up, read_git
-from sd_lane_owners import refuse_teammate, refuse_unowned_manual
+from sd_lane_owners import refuse_delivered, refuse_unowned_manual
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,
@@ -153,7 +153,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
         refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
-        on_hub(queue, lambda connection: refuse_teammate(connection, entry))  # the whole set
+        on_hub(queue, lambda connection: refuse_delivered(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
     return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None)

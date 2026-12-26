@@ -17,8 +17,9 @@ import subprocess
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import issues, now_screen, tasks_screen, v2
-from sd_dashboard.v2.pages import Read
+from sd_dashboard import issues, now_screen, places, tasks_screen, v2
+from sd_dashboard.v2 import pages as registry
+from sd_dashboard.v2.pages import Area, Page, Read
 from sd_db import progress, repos, upsert_shadow, workflow, writes
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend, fleet_document
@@ -316,15 +317,21 @@ window.shell = { aside: (() => { const { html } = window.markup;
                 {"repo": "upstream/tool", "tracker": "GitHub", "ref": "#6", "key": "github:upstream/tool#6", "title": "Old crash",
                  "reason": "upstream", "url": None, "state": "closed"}]
         # A list stand-in that writes each State item as the page passed it, beside the real set-aside group.
+        # sd:15772: the Tracker pick ends the bar; the stand-in writes each option as the page passed it, with its count.
         lists = ("window.shell.list = { fbar: x => x, fseg: (k, n, items) => window.markup.html`${items.map(i =>"
-                 " window.markup.html`<i data-f=\"${k}\" data-v=\"${i.v}\" data-p=\"${String(!!i.pressed)}\">${i.label}</i>`)}` };")
+                 " window.markup.html`<i data-f=\"${k}\" data-v=\"${i.v}\" data-p=\"${String(!!i.pressed)}\">${i.label}</i>`)}`,"
+                 " pick: (k, n, opts, on) => window.markup.html`<u data-pick=\"${k}\" data-name=\"${n}\" data-on=\"${on}\">${opts.map(o =>"
+                 " window.markup.html`<b>${o[0]} ${o[1]} ${String(o[2])}</b>`)}</u>` };")
         chip = r'data-f="iss" data-v="(\w+)" data-p="(\w+)">([^<]+)<span class="n">(\d+)</span>'
-        for search, want in (("", [("closed", "false", "with closed ", "1")]), ("?iss=closed", [("open", "true", "with closed ", "1")])):
+        for search, want, trackers in (("", [("closed", "false", "with closed ", "1")], ["GitHub GitHub 0", "Jira Jira 1"]),
+                                       ("?iss=closed", [("open", "true", "with closed ", "1")], ["GitHub GitHub 1", "Jira Jira 1"])):
             script = (self.PAGE + lists + f"location.search = '{search}';" + ISSUES_JS
                       + f"listeners['issues:read']({{ detail: {json.dumps({'issues': rows, 'error': ''})} }}); JSON.stringify(sunk)")
             bar = dict(run_js(self, script))["issues-filters"]
             self.assertEqual(re.findall(chip, bar), want, search)
             self.assertEqual(bar.count(">Open <"), 1, search)
+            self.assertIn('<u data-pick="tracker" data-name="Tracker" data-on="">', bar, search)
+            self.assertEqual(re.findall(r"<b>([^<]+)</b>", bar), trackers, search)
 
     WATCHED = [{"repo": "anvil", "tracker": "Jira", "ref": "EXAMPLE-8", "key": "jira:EXAMPLE-8", "title": "Fix",
                 "reason": "filed", "url": None, "state": None},
@@ -906,16 +913,201 @@ class TheGitHubPage(ScreenCase):
         self.assertEqual([p[0] for p in out["posts"]], ["/api/jobs/shadow-sync-nightly/retry"])
         self.assertEqual(out["again"], 1)
 
-    def test_github_puts_refresh_in_each_section_heads_tools_and_its_line_under_it(self):
+    def test_tickets_puts_sync_in_each_section_heads_tools_and_its_line_under_it(self):
         """Pack sd:7084: a view's actions sit in its section head's tools; the line under the head says what it did. Pack
         sd:7214: the tally is the head's own item, beside .tools, so Refresh ends the row."""
         # pack sd:7682: Your issues and Issue Intake are on the Issues page, which keeps Sync from GitHub too.
-        for page, view, tally in (("github", "pulls", "github-tally"), ("issues", "issues", "issues-tally"), ("issues", "intake", "intake-tally")):
+        # sd:15772: the GitHub page (github.html, its Pull requests head) is the github plugin's; the pack holds Tickets' two.
+        for page, view, tally in (("issues", "issues", "issues-tally"), ("issues", "intake", "intake-tally")):
             html = (V2 / f"{page}.html").read_text(encoding="utf-8")
             cats = '<span id="issues-cats"></span>' if view == "issues" else ""
             self.assertIn(f'<p class="tally" id="{tally}"></p>\n          <div class="tools">{cats}<span id="{view}-sync"></span></div>', html)
             self.assertIn(f'<p class="why" id="{view}-said"></p>', html)
         self.assertIn('id="intake-filters"', (V2 / "issues.html").read_text(encoding="utf-8"))
+
+
+AREA_ROWS = [
+    {"repo": "anvil", "tracker": "Jira", "ref": "EXAMPLE-8", "key": "jira:EXAMPLE-8", "title": "Fix the widget", "reason": "filed",
+     "url": None, "state": None, "hidden": False, "area": "work"},
+    {"repo": "kiln", "tracker": "GitHub", "ref": "#12", "key": "github:example/project#12", "title": "Crash on start",
+     "reason": "assigned", "url": None, "state": "open", "hidden": False, "area": "personal"},
+    {"repo": "kiln", "tracker": "GitHub", "ref": "#13", "key": "github:example/project#13", "title": "Closed last week",
+     "reason": "assigned", "url": None, "state": "closed", "hidden": False, "area": "personal"},
+    {"repo": "kiln", "tracker": "GitHub", "ref": "#14", "key": "github:example/project#14", "title": "Put aside",
+     "reason": "assigned", "url": None, "state": "open", "hidden": True, "area": "personal"},
+    # A plugin's own row (github_routes._contributed): its tracker and repo are the plugin's name, its area the plugin's.
+    {"repo": "3D-Printing", "repo_path": None, "tracker": "3D-Printing", "ref": "P-4", "key": "print:P-4", "title": "Nozzle order",
+     "reason": "filed", "url": None, "state": "open", "hidden": False, "area": "print", "plugin": "3D-Printing"}]
+AREA_INTAKE = [
+    {"repo": "anvil", "repo_path": "/home/example/repos/acme/anvil", "ref": f"#{n}", "key": f"github:example/project#{n}",
+     "title": title, "author": "octocat", "url": None, "hidden": hidden, "area": area}
+    for n, title, hidden, area in ((21, "Docs typo", False, "work"), (22, "Odd link", False, "personal"), (23, "Crash in CLI", True, "work"))]
+
+
+class TheTicketsAreas(ScreenCase):
+    """sd:15772 on the stand-in page: both of Tickets' lists hold the rows of the area the shell's Area pick shows, and
+    each area's count beside its name is of every area's open rows; a plugin's own rows list beside Jira's and GitHub's;
+    Tracker picks one tracker and keeps it in ?isstr=."""
+
+    run_page = TheGitHubPage.run_page
+
+    #: The areas /ui/sections.js names, the groups a list draws, a pick of the Area pick, and a change of the Tracker pick.
+    SETUP = ("window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'print', label: '3D-Printing' }, { id: 'work', label: 'Work' }];\n"
+             "const groups = () => [...ELS.issues.html.matchAll(/<tr class=\"repo\" data-cat=\"([^\"]+)\"/g)].map(m => m[1]).sort();\n"
+             "const area = async id => { window.shell.view.areaSet(id); await flush(); };\n"
+             "const track = async (value, pick = 'tracker') => { ELS['issues-filters'].listeners.change[0]({ target: { dataset: { pick }, value } }); await flush(); };\n")
+
+    def page(self, body, **kwargs):
+        return self.run_page(self.SETUP + body, issues_rows=AREA_ROWS, intake_rows=AREA_INTAKE, **kwargs)
+
+    def test_the_area_pick_narrows_your_tickets_and_each_area_counts_every_areas_open_rows(self):
+        out = self.page("show('issues'); await flush(); R.all = groups(); R.n = OUT.counts.issues; R.tally = ELS['issues-tally'].html;"
+                        " R.counts = JSON.stringify(OUT.areaCounts.issues);"
+                        " await area('work'); R.work = groups(); R.nWork = OUT.counts.issues; R.tallyWork = ELS['issues-tally'].html;"
+                        " R.countsWork = JSON.stringify(OUT.areaCounts.issues); R.bar = ELS['issues-filters'].html;"
+                        " await area('print'); R.print = groups(); await area('personal'); R.personal = groups();"
+                        " await area(''); R.back = groups();")
+        r = out["R"]
+        self.assertEqual(r["all"], ["none", "repo:3D-Printing", "repo:kiln"])
+        self.assertEqual((r["work"], r["print"], r["personal"]), (["none"], ["repo:3D-Printing"], ["repo:kiln"]))
+        self.assertEqual(r["back"], r["all"])
+        # The view's count and the tally are of the area shown; the pick's counts stay every area's, open and not hidden.
+        self.assertEqual((r["n"], r["nWork"]), (3, 1))
+        self.assertIn("<span>3 open</span>", r["tally"])
+        self.assertIn("<span>1 open</span>", r["tallyWork"])
+        self.assertEqual(json.loads(r["counts"]), {"all": 3, "work": 1, "personal": 1, "print": 1})
+        self.assertEqual(r["countsWork"], r["counts"])
+        # The bar's own counts are the area's too: Work holds no hidden row and one Jira ticket.
+        self.assertIn('data-aside="hidden" data-v="aside" aria-pressed="false">Hidden <span class="n">0</span>', r["bar"])
+        self.assertEqual(re.findall(r'<option value="([^"]+)">', r["bar"]), ["Jira"])
+        self.assertEqual(out["gets"], ["/api/github/issues"], "a pick read the list again")
+
+    def test_the_area_pick_narrows_ticket_intake_and_a_read_keeps_it(self):
+        out = self.page("show('intake'); await flush(); R.all = ELS.intake.html; R.n = OUT.counts.intake;"
+                        " await area('work'); R.work = ELS.intake.html; R.nWork = OUT.counts.intake; R.bar = ELS['intake-filters'].html;"
+                        " window.PAGE_AGAIN.run(); await flush(); R.again = ELS.intake.html;"
+                        " await area('personal'); R.personal = ELS.intake.html;")
+        r = out["R"]
+        self.assertEqual([t in r["all"] for t in ("Docs typo", "Odd link")], [True, True])
+        self.assertEqual([t in r["work"] for t in ("Docs typo", "Odd link")], [True, False])
+        self.assertEqual([t in r["again"] for t in ("Docs typo", "Odd link")], [True, False])
+        self.assertEqual([t in r["personal"] for t in ("Docs typo", "Odd link")], [False, True])
+        self.assertEqual((r["n"], r["nWork"]), (2, 1))
+        # Work's hidden intake row is under its Hidden; the pick's counts leave a hidden row out, in every area.
+        self.assertIn('data-aside="hidden" data-v="aside" aria-pressed="false">Hidden <span class="n">1</span>', r["bar"])
+        self.assertEqual(out["areaCounts"]["intake"], {"all": 2, "work": 1, "personal": 1})
+
+    def test_a_failed_read_counts_no_area(self):
+        out = self.run_page(self.SETUP + "ANSWER = () => [500, { error: 'database is locked' }]; show('issues'); await flush();"
+                            " R.rows = ELS.issues.html;", issues_rows=AREA_ROWS)
+        self.assertIn("Issues could not be read: database is locked", out["R"]["rows"])
+        self.assertEqual(out["areaCounts"]["issues"], {"all": 0})
+        self.assertEqual(out["areaCounts"]["intake"], {"all": 0})
+
+    def test_a_plugins_row_lists_under_its_plugins_name_with_its_own_tracker(self):
+        # pack sd:7753: the first group, by name, is the one open at the first draw.
+        out = self.page("show('issues'); await flush(); R.rows = ELS.issues.html;")
+        rows = out["R"]["rows"]
+        self.assertIn('<tr class="repo" data-cat="repo:3D-Printing" aria-expanded="true">', rows)
+        self.assertIn('data-cat-open="repo:3D-Printing">3D-Printing</button>', rows)
+        self.assertIn("3D-Printing P-4", rows)
+        self.assertIn('data-iss-open="iss:print:P-4">Nozzle order</button>', rows)
+
+    def test_tracker_picks_one_tracker_and_keeps_it_in_the_address(self):
+        out = self.page("ELS['issues-filters'].querySelector = sel => ({ focus() { R.focused = sel; } });"
+                        " show('issues'); await flush(); R.bar = ELS['issues-filters'].html;"
+                        " await track('Jira'); R.search = location.search; R.jira = groups(); R.bar2 = ELS['issues-filters'].html;"
+                        " R.n = OUT.counts.issues; R.tally = ELS['issues-tally'].html;"
+                        " await track('1', 'p'); R.other = location.search;"
+                        " await track(''); R.cleared = location.search; R.back = groups();")
+        r = out["R"]
+        # One option per tracker a row names, by name, each with its open rows in view: the closed and the hidden GitHub rows are not counted.
+        self.assertIn('<label class="label" for="f-tracker">Tracker</label><select id="f-tracker" class="fsel" data-pick="tracker">'
+                      '<option value="" selected>All</option><option value="3D-Printing">3D-Printing · 1</option>'
+                      '<option value="GitHub">GitHub · 1</option><option value="Jira">Jira · 1</option></select>', r["bar"])
+        self.assertEqual(r["search"], "?isstr=Jira")
+        self.assertEqual(r["focused"], 'select[data-pick="tracker"]', "the redraw replaced the select, so the pick lost the keyboard")
+        self.assertEqual(r["jira"], ["none"])
+        self.assertIn('<option value="Jira" selected>Jira · 1</option>', r["bar2"])
+        self.assertIn("<span>1 open</span>", r["tally"])
+        self.assertEqual(r["n"], 3, "the view's count is of every tracker")
+        self.assertEqual(r["other"], "?isstr=Jira", "a change of another control moved the tracker")
+        self.assertEqual((r["cleared"], r["back"]), ("", ["none", "repo:3D-Printing", "repo:kiln"]))
+
+    def test_a_page_opened_with_a_tracker_lists_that_tracker(self):
+        out = self.page("location.search = '?isstr=GitHub&iss=closed'; show('issues'); await flush(); R.groups = groups(); R.tally = ELS['issues-tally'].html;"
+                        " R.bar = ELS['issues-filters'].html;")
+        self.assertEqual(out["R"]["groups"], ["repo:kiln"])
+        self.assertIn('<option value="GitHub" selected>GitHub · 2</option>', out["R"]["bar"])
+        self.assertIn("1 closed in 7 d", out["R"]["tally"])
+
+
+class ThePluginRows(ScreenCase):
+    """sd:15772: /api/github/issues gives each row the area of its checkout, for the Area pick, and adds the rows each
+    plugin page's `issues` read returns, in the list's shape, each with its plugin's area and name."""
+
+    REALMS = "realm|work|Work|/home/example/repos/acme/*\n"
+
+    def read(self, *pages):
+        with stub(return_value=FOUND), mock.patch.object(registry, "PAGES", [*v2.CORE, *pages]), \
+                mock.patch.object(places, "plugin_repos", return_value={}):
+            return github_issues(self.connection)
+
+    @staticmethod
+    def plugin(section="3D-Printing", route="/print", realm="print", issues=None):
+        return Page(section=section, routes=(route,), html="x.html", item="sd:15772", area=Area("box", realm=realm), issues=issues)
+
+    def test_each_row_carries_the_area_of_its_checkout_and_a_realm_with_no_plugin_page_is_personal(self):
+        writes.set_setting(self.connection, "dashboard.realms", self.REALMS)
+        def areas(found):
+            return {row["ref"]: row["area"] for row in found["issues"]}
+
+        self.assertEqual(areas(self.read(self.plugin("Work", "/wk", "work"))), {"EXAMPLE-8": "work", "#12": "work", "#3": "personal"})
+        self.assertEqual(areas(self.read()), {"EXAMPLE-8": "personal", "#12": "personal", "#3": "personal"})
+
+    def test_without_a_realm_list_a_checkouts_area_is_personal(self):
+        """sd:15785: a realm list never set names no realm, so each checkout's row is Personal's; `places.placer`'s own
+        tests hold a list that did not read to unknown."""
+        self.assertEqual({row["area"] for row in self.read(self.plugin("Work", "/wk", "work"))["issues"]}, {"personal"})
+
+    def test_a_plugins_rows_join_the_list_in_its_shape_with_the_plugins_area_and_name(self):
+        seen = []
+
+        def rows(read):
+            seen.append(read.connection)
+            return [{"key": "print:P-4", "title": "Nozzle order", "ref": "P-4", "url": "https://example.test/p/4", "reason": "waiting",
+                     "updated_at": "2026-09-05T08:00:00Z"},
+                    {"key": "print:P-5", "title": "Odd link", "url": "javascript:alert(1)", "tracker": "Shop", "state": "closed"},
+                    {"key": "print:P-4", "title": "The same key again"}, {"key": 7, "title": "No key"}, {"key": "print:P-6"}, "junk"]
+
+        found = self.read(self.plugin(issues=rows))
+        self.assertEqual(seen, [self.connection])
+        self.assertEqual([row["ref"] for row in found["issues"][:3]], ["EXAMPLE-8", "#12", "#3"], "the plugin's rows follow the list's own")
+        mine = found["issues"][3:]
+        self.assertEqual([(r["key"], r["title"], r["tracker"], r["ref"], r["url"], r["state"], r["reason"], r["area"], r["plugin"], r["repo"])
+                          for r in mine],
+                         [("print:P-4", "Nozzle order", "3D-Printing", "P-4", "https://example.test/p/4", "open", "waiting", "print", "3D-Printing", "3D-Printing"),
+                          ("print:P-5", "Odd link", "Shop", "", None, "closed", "filed", "print", "3D-Printing", "3D-Printing")])
+        # The list's shape: every field a row of the list has, so the page draws, hides and opens it as any other.
+        self.assertEqual(set(found["issues"][0]) - set(mine[0]), set())
+        self.assertEqual((mine[0]["updated_at"], mine[0]["hidden"], mine[0]["item"], mine[0]["repo_path"]), ("2026-09-05T08:00:00Z", False, None, None))
+
+    def test_a_row_whose_key_the_list_holds_is_left_out_and_a_page_with_no_realm_is_personal(self):
+        held = self.read()["issues"][0]["key"]
+        bare = Page(section="Bare", routes=("/bare",), html="x.html", item="sd:15772",
+                    issues=lambda read: [{"key": held, "title": "A copy"}, {"key": "bare:1", "title": "Its own"}])
+        found = self.read(bare, self.plugin(issues=None))
+        self.assertEqual([(r["key"], r["area"], r["plugin"]) for r in found["issues"][3:]], [("bare:1", "personal", "Bare")])
+
+    def test_a_plugin_whose_read_fails_adds_one_row_that_says_so_and_the_rest_still_list(self):
+        def broken(read):
+            raise OSError("the printer did not answer")
+
+        found = self.read(self.plugin(issues=broken), self.plugin("Studio", "/songs", "songs", issues=lambda read: [{"key": "songs:1", "title": "Mix"}]))
+        self.assertEqual(found["issues_error"], "")
+        self.assertEqual([(r["key"], r["title"], r["reason"], r["area"]) for r in found["issues"][3:]],
+                         [("plugin:3D-Printing", "3D-Printing's issues were not read: OSError: the printer did not answer", "not read", "print"),
+                          ("songs:1", "Mix", "filed", "songs")])
 
 
 INTAKE_ROWS = [
@@ -1075,7 +1267,7 @@ class TheIntakeBulk(ScreenCase):
             intake_rows=INTAKE_ROWS, issues_rows=rows[3:], refuse={"github:example/project#23": REFUSED_23})
         r = out["R"]
         self.assertEqual((r["on"], r["inBar"]), ("", True))
-        self.assertEqual(r["mine"], "only an Issue Intake row files an item here")
+        self.assertEqual(r["mine"], "only a Ticket Intake row files an item here")
         self.assertEqual(r["cli"], "cd '/home/example/repos/acme/anvil' && sd task add --ref 'github:example/project#21' 'Docs typo'")
         self.assertEqual(r["toast"], "Filed sd:921 · GitHub #21 Docs typo")
         self.assertNotIn("Docs typo", r["rows"])

@@ -1,0 +1,313 @@
+---
+title: Team ownership: the tracker stays the shared store, and a shared database waits for a named trigger
+created: 2026-12-25
+item: sd:15875
+---
+
+# Design: team-hub
+
+The operator asked where the team's information lives, and whether it needs a deployed database.
+It needs none now. The team's shared state stays where the team already works:
+
+- the tracker holds who owns a ticket;
+- the forge holds reviews and merges;
+- the team's wiki holds decisions and the wall;
+- the chat tool holds messages.
+
+Each person keeps their own hub. This page adds one guard to it: work on a ticket that another person holds is refused.
+A shared database is a later option. This page says what it buys, what it costs, and which trigger would justify it.
+
+This is the fifth of ten team features the operator asked for on 2026-12-25, all opt-in.
+The other nine are the Team plugin (sd-plugins sd:15870).
+
+## Problem
+
+The pack already knows who holds a ticket. It does not act on it.
+
+- The `shadow` table keeps one row per ticket: its tracker, url, title, state, status, author and `assignee`, and when it was last seen.
+  The table is in `lib/sd_db/schema/050_baseline.sql`.
+  Its `reason` is `assigned` when the ticket is the operator's (`source:lib/sd_db/shadow_sync.py::REASONS`).
+- Jira's assignee is a name, empty for nobody, and null when it did not read (`source:lib/sd_db/shadow_jira.py::normalize`).
+  GitHub's is the logins, joined (`source:lib/sd_db/shadow_sync.py::assignees`).
+- Tasks shows a ticket item's owner from that row (`source:lib/sd_db/tickets.py::shadow_people`).
+  Until slice 1 that read was the Tasks screen's `_issue_people`.
+- The Jira move job assigns an unassigned ticket to its own account before a transition (`source:lib/sd_db/jira_moves.py::_assign`).
+  It never replaces an assignee.
+- That job asks only whether an assignee exists (`source:lib/sd_db/jira_moves.py::_assigned`).
+  So `source:lib/sd_db/jira_moves.py::move` also moves a ticket that another person holds.
+- No path that takes work reads an assignee. There are three:
+  - `source:lib/sd_db/writes.py::transition`, the one function that writes an item's status;
+  - `source:lib/sd_db/build_queue.py::_item`, which decides whether a build may take an item, for a press and for auto-pickup;
+  - `source:lib/sd_db/teammate.py::start`, which registers an in-session builder.
+- The forge provider has no assign call: it reads the viewer and an issue, comments and closes (`source:lib/sd_db/forge.py::GitHub`).
+
+So a build or a session can start work on a colleague's ticket. The hourly job then moves that ticket.
+The operator's standing rule covers this by hand: assign an unassigned ticket to yourself first, and never replace an assignee.
+
+What the shadow can tell differs by tracker:
+
+- **An intake repository on GitHub.** That is a repository whose `policy.issues` is `read`, `ask` or `file`.
+  The sync stores every open issue there, whoever holds it (`docs/sd-db-reference.md:297`).
+  It reads a stored issue that left the open list, and closes its row (`source:lib/sd_db/shadow_sync.py::confirm_absent`).
+- **Any other GitHub repository.** It stores only what a search for the operator returns (`source:lib/sd_db/shadow_sync.py::BUCKETS`).
+  Those are the rows assigned to the operator, written by them, or naming them.
+- **Jira.** By default it stores the tickets that involve the operator, open or closed (`source:lib/sd_db/shadow_jira.py::DEFAULT_JQL`).
+  The owner of any other ticket reads unknown.
+- A closed row stays while an item names it (`source:lib/sd_db/retention.py::age_rows`).
+- A GitHub issue and a pull request share one number series. With no row, nothing says which of them a ref names.
+- A GitHub row that only the open sweep found has no reason, or keeps an old one (`source:lib/sd_db/writes.py::upsert_shadow`).
+- Each row is as old as the last sync, which runs hourly (the docstring of `lib/sd_db/jira_moves.py`).
+
+Between the operator's own sessions a claim already holds.
+A `claimed:` note refuses another session for 24 hours (`source:lib/sd_pack/sd_work.py::_held_claim`).
+On 2026-12-25 the hub's `note` table held 325 such notes on 282 items. How many items name a ticket is not checked.
+
+## Approach
+
+Four options, the recommended first:
+
+1. **The tracker is the shared store.** No shared database. An item's owner is its ticket's assignee, and a claim is "assign yourself on the ticket".
+   Cost: no claim for an item without a ticket, and a window of one sync.
+2. **A team hub: a second database for the team's areas.** Atomic claims, with a ticket or without.
+   Cost: a host, a network path, a person at the listener, backups and an owner.
+3. **One hub with a permission per person.** One file for all.
+   Cost: the wire carries SQL, so a row rule needs a new wire of verbs. One missed read shows a personal row.
+4. **Views only.** The Team plugin shows who holds what. Cost: nothing refuses.
+
+Chosen: option 1. The code supports it: the read exists, the assign exists, and only the refusal is missing.
+
+**Owner.** For an item whose ref names a ticket, the owner is the shadow row's `assignee`.
+`jira:<KEY-N>` and `github:<owner>/<repo>#N` are such refs.
+So the database needs no person, no new field and no schema change.
+"Mine" is read per tracker:
+
+- Jira: the row's `reason` is `assigned`. Each read restates it from the ticket's own fields.
+- GitHub: the operator's login is among the row's assignees. The reason does not serve there, since it can be absent or old.
+  The login is the author of the `filed` rows, as `source:lib/sd_db/repos.py::intake_issues` reads it.
+
+`_issue_people` moves from the Tasks screen into `sd_db.reads`, beside `issue_shadows`. The guard and Tasks then read one function.
+Built: the code is in `lib/sd_db/tickets.py`, and `sd_db.reads` names it, since `reads.py` is at its line ceiling.
+`_issue_people` is `shadow_people` there, and both it and the guard read `source:lib/sd_db/tickets.py::issue_rows`.
+
+**The guard.** One function, `sd_db.reads.ticket_hold(connection, item)`, answers nothing or a refusal.
+`writes` already imports `reads`, so each of the three call sites can reach it.
+In slice 1 it refuses on one thing: a row that shows an open ticket held by other people only.
+Every other case passes, and the guard says nothing.
+
+| The item's ref | What the shadow can tell | Answer in slice 1 |
+| --- | --- | --- |
+| No ticket ref | Nothing to read | Pass |
+| A row: open, and unassigned or the operator's | The ticket is free, or mine | Pass |
+| A row: open, assigned to other people only | Another person holds it | Refuse; name the ticket and the assignee |
+| A row: closed or done | Nobody holds a closed ticket | Pass |
+| `github:`, a repository outside intake | At most a row that involves the operator. The operator cannot assign there, so no claim exists | Pass, whatever a row says |
+| `github:`, an intake repository, no issue row | Every open issue there has a row. So the ref names a closed issue, a pull request, or an issue newer than the last sync | Pass |
+| `jira:`, no row, or an assignee that did not read | Nothing: another person's ticket, a closed one, or one the operator took since the last sync | Pass; slice 2 reads the ticket |
+| Two rows for one ref | Neither is known to be the ticket | Pass |
+| `github:`, while no `filed` row names the operator's login | Not which login is the operator's | Pass |
+
+So the guard never refuses a ticket that the sync cannot read. Three cases follow from the table:
+
+- **A repository outside intake.** The guard has no say there, and never will.
+  To put a repository in reach, the operator turns its intake on (`sd db repo github-issues PATH read`).
+- **A closed ticket.** A closed row passes. An intake repository's closed issue with no row passes too.
+- **A pull request.** `_issue_people` already reads a ref that only pull request rows name as a pull request.
+  With no row, a pull request and an issue need no telling apart: both pass.
+
+Only one case cannot be told without a tracker call: a Jira ref with no row.
+It may be another person's ticket, which is the case the guard is for. Slice 1 passes it, and the unknown rule moves to slice 2.
+
+Three places call the guard, where work is taken:
+
+- `transition` into `in_progress`;
+- `_item`, whose refusal stops a press and leaves the item out of auto-pickup;
+- `teammate.start`.
+
+The Unpark of an item that was parked from `in_progress` is a take too, so the task controls ask the guard before it.
+The claim of a queued build moves its item into `in_progress` too, and it is no new take: an item that an open build owns passes.
+So a ticket that changes hands after the press stops no build.
+
+It replaces the hand check of the operator's standing rule, and adds no verb.
+
+**The Jira job (slice 2).** `move` already reads a ticket's status and assignee from the tracker before a transition. With the setting on:
+
+- it leaves a ticket whose assignee is not the sync's own account, and writes one note on the item;
+- it assigns an unassigned ticket as today, then reads the assignee back.
+  When the read names another person, the item gets a note that starts `ticket-taken:`;
+- it makes the same read for each open item whose Jira ticket has no row, and stores the row.
+  The reads are capped per run, as `REVISIT_LIMIT` caps the GitHub revisits;
+- a ticket the tracker will not give gets one note that starts `ticket-unread:`.
+  A move that fails for good gets one note today, in the same way.
+
+The first of these narrows the ruling of sd:8117, which has the job move every linked ticket.
+So slice 2 waits for the operator's answer to the open question.
+
+**The unknown rule (slice 2).** With those reads, the guard also refuses a Jira ref that has no row yet.
+The refusal is bounded: the next sync reads the ticket, and `sd shadow sync` on the hub shortens that.
+A ticket with a `ticket-unread:` note passes, since the sync cannot read it.
+The rule covers Jira alone. On GitHub, a missing row already says enough.
+
+**Assign yourself.** The job assigns at the item's next status move, so a colleague sees the take within one sync.
+Rejected: assign at the take, by a tracker call from the status writer.
+The operator ruled on 2026-11-08 for a hub job, not a hook in every status writer (the docstring of `lib/sd_db/jira_moves.py`).
+The tracker login is that job's.
+
+**GitHub issues (slice 3).** The provider gains `assign`, with the same two rules, for a repository whose `policy.issues` is `file`.
+
+**What only a shared database buys.**
+
+1. A claim on an item that has no ticket.
+2. An atomic claim between agents of different people. The tracker's assign is last writer wins, and the window is one sync.
+3. A team view that does not depend on each person's hub.
+
+**What it costs.**
+
+- An always-on host that every teammate reaches, and an owner for that host.
+- A network path to it.
+- A person at the listener. `serve` admits a session by its TCP peer, or by a local token.
+  It knows no person (the docstring of `lib/sd_db/serve.py`).
+- A file of its own. An admitted session sends SQL and may take the whole file (`source:lib/sd_db/serve.py::_serve`).
+  So teammates cannot share the operator's database.
+- Backups of that file.
+
+**The trigger.** That design starts when one of these holds:
+
+- a second person runs `sd` on each working day for two weeks;
+- three items get a `ticket-taken:` note within 30 days.
+
+The operator reads both on 2027-03-31. Until one holds, nothing of option 2 is built.
+
+**The shape, if the trigger fires.** The code already settles this much:
+
+- A second file, served by a second `serve --database PATH --port N`. The operator's hub stays personal.
+- Admission by a members file beside the database. A row would not do: a session can write every row.
+- A person from the peer's verified login, and an owner in `item.fields.owner`, as `area` is kept.
+  The `claimed:` note stays the claim.
+- Only items of the team's areas move, and their notes stay behind.
+
+That design brings its own questions: the host, the network, a second writer, and the operator's two databases.
+
+## Opt-in and off switch
+
+- `sd config set sd.ticket_guard on` turns the guard on. The key is a shared row, unset by default.
+- Unset: `ticket_hold` reads the key and returns. It reads no shadow row, and the job behaves as today.
+- Off again: `sd config unset sd.ticket_guard`. The guard stores nothing. The notes and rows that slice 2 wrote stay.
+- So slice 1 may join the large merge. With the key unset, it is one read of one setting.
+
+## Privacy and security
+
+- Slice 1 sends nothing. It reads the shadow, which this hub already holds.
+- Slice 2 reads tickets that items already name, with the job's own login. It writes what the job writes today.
+- Slice 3 adds one write: the operator as the assignee of an issue in a `file` repository.
+- No personal row can reach the tracker. The guard and the job act only on an item whose ref names a ticket.
+- No teammate reaches any hub. The listener still admits the operator's own nodes alone (`source:lib/sd_db/serve.py::refusal`).
+- A refusal names the assignee to the operator, as Tasks already does.
+- The threat model stays: one operator on their own machines.
+
+## Non-goals
+
+- No shared database, no members list, no person in the database, no `fields.owner`.
+- No claim for an item without a ticket. The `claimed:` note still orders the operator's own sessions.
+- No reassignment: the guard never replaces an assignee, and offers no way to.
+- No atomic claim across people.
+- No tracker call from a build or a session. The guard reads the shadow alone, and only the hub job calls the tracker.
+- No guard for a GitHub repository outside intake.
+- No fix here for the dashboard's note route, which skips the `claimed:` check (`source:dashboard/sd_dashboard/routes.py::_post_item`).
+  That is a separate fix.
+
+## Failure table
+
+| Case | Today | With this | Test |
+| --- | --- | --- | --- |
+| The setting is unset | No take path reads an assignee | The same: `ticket_hold` returns after one read, the setting's | `test_with_the_key_unset_the_guard_reads_the_setting_alone` |
+| The ticket is assigned to another person | The take passes, and the hourly job moves their ticket | The take refuses and names the ticket and the assignee; from slice 2 the job leaves the ticket | `test_a_take_of_another_persons_ticket_refuses_and_names_them` |
+| The ticket is unassigned | The take passes; the job assigns it at the next move | The same; slice 2 reads the assignee back | `test_an_unassigned_ticket_passes_and_its_assign_is_read_back` |
+| Two claims at once: two people take one unassigned ticket within one sync | Both pass, and neither learns of it | Both pass; the tracker keeps the last assignee; the other hub's next sync writes `ticket-taken:` and leaves the ticket | `test_a_lost_assign_writes_one_ticket_taken_note_and_moves_nothing` |
+| A claim by a second session of the owner | The `claimed:` note refuses it for 24 hours | Unchanged: the ticket is the operator's, so the guard passes and the note rule decides | `test_the_operators_own_ticket_leaves_the_claim_note_rule_alone` |
+| A `github:` ref to a repository outside intake, such as one where the operator only reported the issue | The take passes | The same, whatever a row says: the guard says nothing | `test_a_ref_outside_the_intake_repositories_passes_whatever_its_row_says` |
+| The ticket is closed or done | The take passes | The same: a closed row passes, and so does an intake repository's ref with no row | `test_a_closed_row_and_an_intake_ref_with_no_row_pass` |
+| A `github:` ref to a pull request | Tasks reads it as a pull request when rows exist | The take passes, with rows and with none | `test_a_pull_request_ref_passes_with_rows_and_with_none` |
+| A Jira ref with no row | Tasks shows "unknown", and the take passes | Slice 1: the same. From slice 2 the take refuses until the job read the ticket | `test_a_jira_ref_with_no_row_passes_until_the_job_reads_tickets` |
+| A Jira ticket that the tracker will not give | The same | From slice 2: one `ticket-unread:` note, and the take passes | `test_an_unreadable_jira_ticket_gets_one_note_and_passes` |
+| The operator's own old GitHub issue, whose row has no reason | Tasks shows its assignee | The take passes: the login decides, not the reason | `test_my_login_among_the_assignees_passes_with_no_reason` |
+| The operator's GitHub issue went to another person | The row keeps `reason = assigned` | The take refuses: the login decides, not the reason | `test_a_reassigned_row_is_not_mine` |
+| An item without a ticket | The take passes | The same: the guard has no say | `test_an_item_with_no_ticket_ref_passes` |
+| A teammate asks for a personal row | Their login is refused at the listener | Unchanged: no teammate is admitted, and nothing personal goes to the tracker | `test_the_guard_writes_nothing_and_calls_no_tracker` |
+| The hub is unreachable | `HubUnreachable`; nothing is created (`docs/sd-db-reference.md:103`) | The same: the take fails, since the guard reads the hub's shadow | none new |
+| The tracker is unreachable | The sync fails and says so; the shadow keeps its rows | The guard decides from the last row, and a refusal names the row's age; the job holds its cursor, as today | `test_a_stale_row_decides_and_the_refusal_names_its_age` |
+| A person removed from the team | Their tickets keep them as assignee | The guard refuses those tickets until the tracker names another assignee, or none | `test_a_ticket_reassigned_in_the_tracker_passes_after_the_next_sync` |
+| Unpark of an item parked from `in_progress`, whose ticket went to another person | The item comes back in progress | Unpark refuses with the take's words, and the item stays parked | `test_an_unpark_into_in_progress_of_another_persons_ticket_refuses` |
+| Undo of the close of an item that was parked from `in_progress` | The park comes back | The same: the item ends parked, so no ticket is asked; its Unpark then refuses | `test_an_undo_of_a_close_restores_the_park_and_the_unpark_then_refuses` |
+| A `Park it` ruling on an item whose park, from `in_progress`, was not made by hand | The ruling is recorded and the park becomes one by hand | The same: the item ends parked, so no ticket is asked; its Unpark then refuses | `test_a_park_it_ruling_replaces_a_park_and_takes_nothing` |
+| The ticket changes hands between the press and the claim | The claim passes | The same: an open build owns the item, so the tick claims it and does not raise | `test_a_queued_builds_claim_passes_after_the_ticket_changed_hands` |
+| The ticket changes hands while a build runs | The job moves it | From slice 2 the job leaves it and writes the note; the build is not stopped | `test_a_ticket_taken_mid_build_stops_the_moves_and_keeps_the_build` |
+
+## Slices
+
+1. **The guard (pack sd:15875).** `ticket_hold` and `_issue_people` in `sd_db.reads`, the three call sites, and the key.
+   It may join the large merge: unset, it is inert. On, it refuses only on a row that the shadow already holds.
+   It depends on no open question.
+2. **The Jira job respects the assignee.** It is not built until the operator answers the open question below.
+   Its leave narrows the ruling of sd:8117.
+   With the recommended answer, `move` leaves another person's ticket.
+   With either answer, the job reads each linked ticket that has no row.
+   It also reads its own assign back, and writes `ticket-taken:`.
+   The guard then gets its unknown rule for Jira.
+3. **GitHub issues.** `assign` in the forge provider, with the same rules.
+
+Each lands alone on main and leaves every machine working. A shared database is no slice: it waits for the trigger.
+
+## Acceptance criteria
+
+- [ ] `make check` exits 0 on the slice's head.
+- [ ] On a fresh database, `sd config get sd.ticket_guard` prints no value.
+- [ ] With the key unset, a statement trace of `ticket_hold` holds one statement, the setting's read.
+      The existing tests of the three call sites pass with no edit.
+- [ ] With the key on and a fixture ticket assigned to another name, `sd task status N in_progress` exits non-zero.
+      Its message names the ticket and that name, and the item keeps its status.
+- [ ] A press of that item then refuses with the same words, and `eligible` leaves the item out.
+- [ ] Each of these fixture items moves to `in_progress`: one with no ref, one whose ticket is the operator's, and one whose row is closed.
+- [ ] So does each of these: a Jira ref with no row, an intake repository's ref with no row, and a ref to a pull request.
+- [ ] So does a ref to a repository outside intake, though its row names another assignee.
+- [ ] A GitHub row with `reason = assigned` and one other login as its assignee refuses the take.
+- [ ] Tasks shows the same owner as before for each fixture row: `_issue_people` moved and did not change.
+- [ ] Slice 2: a Jira ref with no row refuses until the test transport's read stores its row.
+      One with a `ticket-unread:` note passes.
+- [ ] Slice 2: against the test transport, `move` posts no transition for a ticket assigned to another account.
+
+## Risks
+
+- Slice 1 passes a Jira ticket that the shadow does not hold. Cost: a colleague's ticket that never involved the operator is not refused.
+- A build queued before the key went on passes with no check. Cost: one build of a colleague's ticket. Go back: cancel that build.
+  Slice 2 closes this, and slice 2 waits for the operator's answer.
+- From slice 2, a new Jira item waits up to one sync for its first take. Go back: `sd shadow sync` on the hub, or unset the key.
+- The shadow is up to one sync old. Cost: a take passes on a ticket a colleague took minutes ago.
+  Slice 2's read back finds it within one sync.
+- Accepted: the tracker's assign is last writer wins. Cost: two people start one ticket. The `ticket-taken:` note counts it, and the trigger reads the count.
+- Accepted: an item without a ticket has no shared owner.
+- Accepted: an issue filed in an intake repository since the last sync has no row, and passes.
+- The GitHub rule needs one `filed` row to name the operator's login. Cost: until the operator files an issue, each GitHub ref passes.
+- A Jira row that the query no longer returns keeps its last assignee and reason. Whether the Jira sync reads such a row again is not checked.
+  Cost: a pass on a ticket that changed hands unseen. Slice 2's `move` reads the live assignee before it moves anything.
+- What ties the pass to its subject: the guard reads the item's ref and that ref's shadow row inside the take's own transaction.
+
+## Measurement
+
+**Lost takes:** the items that got a `ticket-taken:` note, per 30 days. Slice 2 writes the note; before it, no number exists.
+Three in 30 days is the trigger for the shared database. The operator reads it on 2027-03-31.
+Slice 2's pull request body holds the query.
+
+## Open questions
+
+1. **Whether the Jira job may leave a ticket where it is.** The ruling of sd:8117 has the job bring each linked ticket to its item's status.
+   - With the key on, the job leaves a ticket another person holds, and notes it on the item (Recommended).
+   - The job keeps moving every linked ticket, and only the take is guarded.
+
+   Slice 2 is not built until the operator answers. Slice 1 does not depend on it.
+
+The lead session ruled two more questions on 2026-12-25. Each is a default that the operator may veto:
+
+| Question | Ruling | The other options |
+| --- | --- | --- |
+| The trigger for a shared database | Wait for the trigger as written: a second daily user for two weeks, or three lost takes in 30 days | Design it now, which needs a host, a network path and an answer on the second writer; or never |
+| When the ticket is assigned | The hourly job assigns it, and the ruling of 2026-11-08 stands | The take assigns it by a tracker call. That reverses the ruling, and each machine that takes work then needs the tracker login |

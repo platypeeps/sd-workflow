@@ -271,11 +271,10 @@ CORE_CONFIG = {
     "external_reviews": {"pattern": "configured|deny",
                          "description": "Standing private-code/context review authorization; unset uses local consent."},
     "review_tool_changes": {"pattern": "keep|strict",
-                            "description": "What a change to the review tools alone does to a recorded review and "
-                                           "its rebuttals. keep (the default): both stand, and a policy change "
-                                           "still re-reviews; strict: a tool change voids rebuttals and "
-                                           "re-reviews unless the reviewers would be asked the same "
-                                           "(sd:1397, sd:10929)."},
+                            "description": "What a change to the review tools alone does to a recorded review and its rebuttals. "
+                                           "keep (the default): both stand, and a policy change still re-reviews; "
+                                           "strict: a tool change voids rebuttals and re-reviews unless the "
+                                           "reviewers would be asked the same (sd:1397, sd:10929)."},
     "copilot_review": {"pattern": "|".join(COPILOT_REVIEW_POLICIES),
                        "description": "When a merge asks GitHub for a Copilot review on its own. deep (the default): only "
                                       "changes that get a deep review; always: every reviewed change; never: none. "
@@ -317,6 +316,11 @@ CORE_CONFIG = {
                         "description": "on: the shell commands of each unattended builder this machine starts run in "
                                        "Claude Code's sandbox; the supervisor, its gate, the lane and your own "
                                        "sessions do not. Unset reads off (sd:15156). It grants nothing."},
+    "auto": {"pattern": "(threads|push|rule|enqueue)(,(threads|push|rule|enqueue))*",
+             "description": "What this machine does with no word from the operator, comma-separated: threads (a session "
+                            "files its open threads when it stops), push (the hub pushes a landing and a builder's end), "
+                            "rule (a session takes the option it recommends for a step that can be undone), enqueue (a "
+                            "lead enqueues its build). Unset names none (sd:15856)."},
     "secrets_file": {"pattern": r"[~/][^\x00\n]*",
                      "description": "A file of secrets, such as a shell file that exports keys, that a sandboxed "
                                     "builder's shell commands may not read. Unset names none (sd:15156). It grants "
@@ -381,21 +385,18 @@ CORE_CONFIG = {
                          "description": "The privacy-pattern file a pull request body is checked against, one "
                                         "extended regular expression per line. It grants nothing."},
     "notion_private_folder": {"pattern": NOTION_PAGE,
-                              "description": "The Notion page (id or URL) where private briefs publish, for "
-                                             "a notion= mirror. Unset reads $SD_NOTION_PRIVATE_FOLDER while "
-                                             "no row exists. It grants nothing."},
+                              "description": "The Notion page (id or URL) where private briefs publish, for a notion= mirror. "
+                                             "Unset reads $SD_NOTION_PRIVATE_FOLDER while no row exists. It grants nothing."},
     "notion_team_folder": {"pattern": NOTION_PAGE,
-                           "description": "The Notion page (id or URL) where team briefs publish, for a "
-                                          "notion=dict(team=True) mirror. Unset reads $SD_NOTION_TEAM_FOLDER "
-                                          "while no row exists. It grants nothing."},
+                           "description": "The Notion page (id or URL) where team briefs publish, for a notion=dict(team=True) "
+                                          "mirror. Unset reads $SD_NOTION_TEAM_FOLDER while no row exists. It grants nothing."},
     "notion_experiments": {"pattern": NOTION_DATA_SOURCE,
-                           "description": "The team's Notion experiments database (data source id) that research "
-                                          "projects add rows to. Unset reads $SD_NOTION_EXPERIMENTS while no row "
-                                          "exists. It grants nothing."},
+                           "description": "The team's Notion experiments database (data source id) that research projects add "
+                                          "rows to. Unset reads $SD_NOTION_EXPERIMENTS while no row exists. It grants nothing."},
     "notion_experiment_tasks": {"pattern": NOTION_DATA_SOURCE,
-                                "description": "The team's Notion experiment tasks database (data source id) that "
-                                               "research projects add rows to. Unset reads $SD_NOTION_EXPERIMENT_TASKS while "
-                                               "no row exists. It grants nothing."},
+                                "description": "The team's Notion experiment tasks database (data source id) that research projects add "
+                                               "rows to. Unset reads $SD_NOTION_EXPERIMENT_TASKS while no row exists. It grants nothing."},
+    "ticket_guard": {"pattern": "on|off", "description": "on: no build or session starts an item whose open ticket another person holds. Unset reads off."},
 }
 
 WORK_DIR = "docs/work"
@@ -1084,12 +1085,11 @@ def review_slot(result: dict[str, Any], environ: Mapping[str, str], root: pathli
     return sd_review_slots.hold_review_slot(result, environ, root, bound_seconds)
 
 
-#: The `sd.*` keys whose one value serves every machine: `setting` rows in the
-#: workflow database, not `config.json` (sd:3989). `external_reviews` stays per
-#: machine until each machine's value is known to match: it is the consent to
-#: send private code out, and the work satellite holds the work repositories.
+#: The `sd.*` keys whose one value serves every machine: `setting` rows in the workflow database, not
+#: `config.json` (sd:3989). `external_reviews` stays per machine until each machine's value is known to match:
+#: it is the consent to send private code out, and the work satellite holds the work repositories.
 FLEET_KEYS = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "status_companions",
-              "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks")
+              "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks", "ticket_guard")
 
 
 def fleet_connection(environ: Mapping[str, str] | None = None, *, write: bool = False) -> Any:

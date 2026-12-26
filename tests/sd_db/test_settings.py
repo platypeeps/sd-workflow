@@ -285,6 +285,25 @@ class TheFleetVerbs(FleetCase):
         bad = self.run_sd("config", "set", "sd.status_companions", "app=lib")
         self.assertNotEqual(bad.returncode, 0)
 
+    def test_the_ticket_guard_is_a_row_unset_on_a_fresh_database(self):
+        """pack sd:15875: opt-in. A fresh database holds no value; `on` is a row every machine reads, never a
+        file line, which would show here and guard nothing."""
+        done = self.run_sd("config", "set", "sd.ticket_guard", "on")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("sd.ticket_guard lives in the workflow database", done.stderr)
+        self.assertFalse(self.config_path.exists())
+        path = self.database()
+        got = self.run_sd("config", "get", "sd.ticket_guard")
+        self.assertEqual((got.returncode != 0, got.stdout), (True, ""))
+        self.assertIn("sd.ticket_guard is not set", got.stderr)
+        self.assertNotEqual(self.run_sd("config", "set", "sd.ticket_guard", "yes").returncode, 0)
+        done = self.run_sd("config", "set", "sd.ticket_guard", "on")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        connection = connect(path)
+        self.addCleanup(connection.close)
+        self.assertEqual(read_settings(connection, ["sd.ticket_guard"]), {"sd.ticket_guard": "on"})
+        self.assertEqual(self.run_sd("config", "get", "sd.ticket_guard").stdout, "on\n")
+
     def test_the_publish_settings_are_rows_and_refused_on_a_machine_with_no_database(self):
         """sd:5141: the Notion ids `sd-research-kit` publishes to are rows; the reader never reads the file."""
         page, source = "3c9f52b1-5782-81a7-a466-fb0e2df4d928", "collection://3cff52b1-5782-806a-acb0-ca0c8f41524b"

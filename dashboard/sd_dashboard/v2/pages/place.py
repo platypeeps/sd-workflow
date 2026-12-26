@@ -17,7 +17,7 @@ def view(kind: str) -> Api:
         from ... import places
 
         realm = read.path.split("/")[3]
-        if realm in places.RESERVED:
+        if realm in places.RESERVED and realm != "personal":  # Personal is a place of its own (sd:15772)
             return 404, {"error": f"{realm} is not a realm id"}
         if kind == "overview":
             from ... import place_tiles

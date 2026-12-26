@@ -1,5 +1,5 @@
 // Decide's Ideas and Followups (sd:11216), the tabs beside Scoring. It loads after decide.js and before shell.js.
-// One read, /api/tasks (tasks_screen.document), feeds both: Tasks lists neither kind (tasks_screen.decide_queue).
+// One read, /api/tasks?decide=1 (tasks_screen.document, the rows these tabs list and no other: sd:15863), feeds both: Tasks lists neither kind (tasks_screen.decide_queue).
 // A done, parked or scheduled idea or followup is Tasks' again (tasks_screen.on_decide), where Unpark reaches it.
 // Ideas: one card at a time, the oldest first, every idea kind (a vault plugin row by its base), a chip per sub-kind.
 // The card is the item formatted to read (item-view.js, the item page's renderer), from /api/tasks/<id>, and its age.
@@ -247,7 +247,7 @@ addEventListener('DOMContentLoaded', () => {
   function draw() { drawIdeas(); drawStale(); drawFollowups(); }
   async function load() {
     try {
-      const doc = await S.getJSON('/api/tasks');
+      const doc = await S.getJSON('/api/tasks?decide=1');
       ROWS = doc.rows || []; IDEAS = new Set(doc.ideas || []); FAILED = '';
       // Promote's repository choice (sd:11219); a failed read leaves the idea's own repository the only choice.
       if (!REPOS && S.repos) S.repos().then(list => { REPOS = list; }, () => {});

@@ -19,7 +19,7 @@ machine's own time zone, from records the library already keeps:
   note says where it looked, and a vault that is not set says so: neither is
   shown as text.
 
-The page lists no mail and no runner runs (sd:5289). `workspace`, `_mail_intake`
+The page lists no mail and no runner runs (sd:5289). `workspace`, `mail_intake`
 and `close_session` stay for the mail plugin's Draft email and Today's mail read
 (sd:13652): workspace-mcp at `WORKSPACE_MCP_URL`, as `EMAIL_FROM`, the
 account `local-notify` sends from, each exported, else from
@@ -58,8 +58,8 @@ from sd_db.errors import SdDbError
 
 from . import activity_screen, pack_call
 
-__all__ = ["DAILY_MAX", "DAYS", "QUICK_KIND", "QUICK_MAX", "KindMissing", "daily_notes",
-           "document", "quick_add", "quick_notes", "quick_text", "workspace"]
+__all__ = ["DAILY_MAX", "DAYS", "QUICK_KIND", "QUICK_MAX", "KindMissing", "close_session", "daily_notes",
+           "document", "mail_intake", "quick_add", "quick_notes", "quick_text", "workspace"]
 
 #: Days the document carries, today included.
 DAYS = 7
@@ -213,7 +213,7 @@ def daily_notes(days, environ=None) -> dict:
 
 
 @functools.lru_cache(maxsize=1)
-def _mail_intake():
+def mail_intake():
     # `local-mail-intake`'s workspace-mcp client and parsers, loaded by path from the system checkout (sd:5987), as
     # the screens load `collectors.py`. Once per process (sd:3532): a load per read recompiled it and rebound `sys.modules` under a read in another tab. A change to the file is a build change,
     # which restarts the server.
@@ -319,3 +319,7 @@ def document(connection: sqlite3.Connection, *, now: str) -> dict:
         "days": days,
         "sources": sources,
     }
+
+
+#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
+_mail_intake = mail_intake

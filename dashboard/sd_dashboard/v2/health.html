@@ -4,7 +4,7 @@
   products/system/designs/v2/health.{html,css,js} at d82daa1, with design.md and commands.md.
   Data: /api/health/summary (every lamp and the badge, waiting on no walker) and /api/health/<view> (one view's areas,
   health_screen.part: Checkouts, Machine, Jobs, Service status; Machine adds /api/health/toolbox, the
-  launchd jobs, other agents and drift, sd:11202; Jobs adds the scheduled jobs' table, sd:11304), each read the first time its view opens and on Refresh. Every fix is a CLI line for Copy. The write is
+  other agents and drift, sd:11202, less its Cron jobs table, sd:15783; Jobs adds the scheduled jobs' table, sd:11304), each read the first time its view opens and on Refresh. Every fix is a CLI line for Copy. The write is
   Snooze (sd:1896): /ui/snooze.js; a row's Snooze or Unsnooze posts /api/snooze, and Health reads again; Ignore and
   Unignore (sd:5470) post the same route with no end.
   Nothing here is sample data.
@@ -39,9 +39,9 @@
     <annunciator-strip><ul class="annunciator" id="annunciator"></ul></annunciator-strip>
     <!-- The toolbar standard (sd:5281): row 1, the shell's Shapeshift bar (sd:5539); the views and their counts sit in the rail (pack sd:7084). -->
     <div class="toolbar" id="toolbar" data-shift></div>
-    <section id="view-checkouts" aria-label="Checkouts"><div id="state-checkouts" hidden></div><div id="body-checkouts"></div></section>
+    <!-- Checkouts is the GitHub plugin's page (sd:15784): its lamps here open it. -->
     <section id="view-machine" aria-label="Machine" hidden><div id="state-machine" hidden></div><div id="body-machine"></div></section>
-    <section id="view-jobs" aria-label="Jobs" hidden><div id="state-jobs" hidden></div><div id="body-jobs"></div></section>
+    <section id="view-jobs" aria-label="Jobs"><div id="state-jobs" hidden></div><div id="body-jobs"></div></section>
     <section id="view-status" aria-label="Service status" hidden><div id="state-status" hidden></div><div id="body-status"></div></section>
     <div id="snoozed"></div>
   </main>

@@ -37,10 +37,13 @@ from sd_dashboard import (
     documents,
     documents_screen,
     learning_screen,
+    places,
     server,
     source_intake,
     v2,
 )
+from sd_dashboard.v2.pages import documents as documents_page
+from sd_dashboard.v2.pages import learning as learning_page
 from sd_db import connect, create_item, records, writes
 from support import NOW, ScreenCase
 from test_run_actions import Run
@@ -55,6 +58,9 @@ DOCUMENTS_JS = (V2 / "static" / "documents.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
 LEARNING_JS = (V2 / "static" / "learning.js").read_text(encoding="utf-8")
+#: learning.js asks the shell which view shows (`shell.view.panel()`, shell.js's shown view id); the shared stand-in's
+#: view switch names it `current()`.
+PANEL = "window.shell.view.panel = () => window.shell.view.current();\n"
 
 #: The design's Documents commands (design source products/system/designs/pages/documents.js): id, object type, label, key, risk.
 COMMANDS = [
@@ -533,7 +539,7 @@ class TheScript(ScreenCase):
         out = self.run_page("R.help = String(ELS['list-help'].html); R.render = Object.values(RENDER);"
                             " R.pub = Object.entries(window.commands.PUB_STATE);")
         keys = re.findall(r'<span class="key">(.*?)</span>(?=<span class="key">|</p>)', out["R"]["help"])
-        meanings = [re.search(r"</span> ([^<]+)$", k).group(1) for k in keys]
+        meanings = [re.findall(r"</span> ([^<]+)$", k)[0] for k in keys]
         self.assertEqual(meanings, [w for _, _, w in out["R"]["render"]] + ["pinned"] + [w for _, w in out["R"]["pub"]])
         for cls, glyph, word in out["R"]["render"]:
             self.assertIn(f'<span class="g-{cls}" aria-hidden="true">{glyph}</span> {word}', keys)
@@ -541,7 +547,7 @@ class TheScript(ScreenCase):
         for state, word in out["R"]["pub"]:
             self.assertRegex(out["R"]["help"], rf'<span class="pub-notion {state}"[^>]*>.*?</span></span> {word}</span>')
         # The rows draw from the same maps: no glyph or publish-state word is spelled out a second time.
-        row = re.search(r"^function row\(d\) \{\n(.*?)^\}", DOCUMENTS_JS, re.S | re.M).group(1)
+        [row] = re.findall(r"^function row\(d\) \{\n(.*?)^\}", DOCUMENTS_JS, re.S | re.M)
         self.assertIn("RENDER[", row)
         self.assertNotRegex(row, "[▲●▨]")
         self.assertNotIn("designated, no copy yet`", COMMANDS_JS)
@@ -710,7 +716,7 @@ FIELD_VALUES.tag = 'Board Q1'; shellRun(tag, other); await flush();""", answer=s
         self.assertEqual([t[0] for t in out["toasts"]], ["Tagged q4 · The plan", "Tagged q4 · Overview", "Tagged board-q1 · Overview"])
 
     def test_hidden_shows_the_hidden_documents_alone_and_open_the_rest(self):
-        """Open | Hidden sits in the filter area, beside Pinned only (operator 2026-11-01; pack sd:7263 dropped All)."""
+        """Open | Pinned | Hidden is one group in the filter bar (operator 2026-11-01 and 2026-12-24; pack sd:7263 dropped All)."""
         self.rows_of(**{"civic/brief.html": {"hidden": True}, "lab/plan.html": {"pinned": True}})
         def click(v):
             return ("ELS.facets.listeners.click[0]({ target: { closest: s => s === 'button[data-aside=\"hidden\"]'"
@@ -724,6 +730,9 @@ R.hidden = ELS.rows.html; R.url = {self.URL};
         self.assertEqual(ids(out["R"]["rows"]), ["lab/plan.html", "lab/orphan.html", "lab/overview.html"])
         self.assertIn('data-v="aside" aria-pressed="false">Hidden <span class="n">1</span>', out["R"]["seg"])
         self.assertNotIn('data-v="all"', out["R"]["seg"])
+        self.assertEqual(re.findall(r'<button type="button" data-aside="hidden" data-v="([a-z]+)" aria-pressed="(true|false)">', out["R"]["seg"]),
+                         [("open", "true"), ("pinned", "false"), ("aside", "false")])
+        self.assertIn('<div class="vseg" role="group" aria-label="Open, pinned or hidden rows">', out["R"]["seg"])
         self.assertEqual(ids(out["R"]["hidden"]), ["civic/brief.html"])
         self.assertIn('class="hid"', out["R"]["hidden"])
         self.assertEqual(out["R"]["url"], "hidden=1")
@@ -731,6 +740,64 @@ R.hidden = ELS.rows.html; R.url = {self.URL};
         # A link to the hidden view opens it.
         out = self.run_page("R.rows = ELS.rows.html;", search="?hidden=1")
         self.assertEqual(ids(out["R"]["rows"]), ["civic/brief.html"])
+
+    def test_pinned_is_the_middle_choice_of_the_group_and_shows_the_open_rows_that_are_pinned(self):
+        """Operator 2026-12-24: "Pinned only" was a chip beside Open | Hidden; it is the group's middle choice, with its count."""
+        self.rows_of(**{"civic/brief.html": {"hidden": True, "pinned": True}, "lab/plan.html": {"pinned": True}})
+        def click(v):
+            return ("ELS.facets.listeners.click[0]({ target: { closest: s => s === 'button[data-aside=\"hidden\"]'"
+                    f" ? {{ dataset: {{ v: '{v}' }} }} : null }} }});")
+        out = self.run_page(f"""R.seg = ELS.facets.html; {click('pinned')} R.pinned = ELS.rows.html; R.url = {self.URL}; R.seg2 = ELS.facets.html;
+{click('aside')} R.hidden = ELS.rows.html; R.url2 = {self.URL}; R.f = [F.pinned, F.hidden];
+{click('open')} R.open = ELS.rows.html; R.url3 = {self.URL};""")
+        def ids(rows):
+            return re.findall(r'data-id="([^"]+)"', rows)
+        self.assertNotIn('id="f-pinned"', out["R"]["seg"])
+        self.assertNotIn("Pinned only", out["R"]["seg"])
+        # The count is of the open rows that are pinned: the hidden pinned one is Hidden's.
+        self.assertIn('data-v="pinned" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-pin"/></svg>Pinned <span class="n">1</span>',
+                      out["R"]["seg"])
+        self.assertEqual(ids(out["R"]["pinned"]), ["lab/plan.html"])
+        self.assertEqual(out["R"]["url"], "pinned=1")
+        self.assertEqual(re.findall(r'data-v="([a-z]+)" aria-pressed="true"', out["R"]["seg2"]), ["pinned"])
+        # Hidden leaves Pinned: the hidden rows show, pinned or not.
+        self.assertEqual(ids(out["R"]["hidden"]), ["civic/brief.html"])
+        self.assertEqual((out["R"]["url2"], out["R"]["f"]), ("hidden=1", [False, "aside"]))
+        self.assertEqual(ids(out["R"]["open"]), ["lab/plan.html", "lab/orphan.html", "lab/overview.html"])
+        self.assertEqual(out["R"]["url3"], "")
+        # A link opens on Pinned; one that asks for both opens on Hidden, as the group can show one choice.
+        out = self.run_page("R.rows = ELS.rows.html; R.seg = ELS.facets.html;", search="?pinned=1")
+        self.assertEqual(ids(out["R"]["rows"]), ["lab/plan.html"])
+        self.assertEqual(re.findall(r'data-v="([a-z]+)" aria-pressed="true"', out["R"]["seg"]), ["pinned"])
+        out = self.run_page("R.rows = ELS.rows.html; R.seg = ELS.facets.html; R.pinned = F.pinned;", search="?pinned=1&hidden=1")
+        self.assertEqual((ids(out["R"]["rows"]), out["R"]["pinned"]), (["civic/brief.html"], False))
+        self.assertEqual(re.findall(r'data-v="([a-z]+)" aria-pressed="true"', out["R"]["seg"]), ["aside"])
+
+    def test_the_area_pick_narrows_the_list_to_a_roots_area_and_counts_each_area(self):
+        """sd:15772: each root carries its checkout's area; the Area pick, first in the toolbar, keeps the documents of one."""
+        for root in self.doc["roots"]:
+            root["area"] = {"civic": "mail", "lab": "personal"}.get(root["key"], "personal")
+        areas = "window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'mail', label: 'Mail' }];\n"
+        out = self.run_page("""R.declared = window.PAGE_AREAS; R.all = ELS.rows.html; R.counts = { ...OUT.counts }; R.areas = JSON.parse(JSON.stringify(OUT.areaCounts));
+window.shell.view.areaSet('mail'); await flush(); R.mail = ELS.rows.html; R.mailCount = OUT.counts.documents; R.facets = ELS.facets.html;
+window.shell.view.areaSet('personal'); await flush(); R.own = ELS.rows.html; R.tally = ELS.tally.html;
+window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""", shell_more=areas + VIEW_SHELL)
+        def ids(rows):
+            return re.findall(r'data-id="([^"]+)"', rows)
+        r = out["R"]
+        self.assertEqual(r["declared"], "documents", "the page declares the view the Area pick narrows")
+        self.assertEqual(len(ids(r["all"])), 4)
+        self.assertEqual(r["counts"], {"documents": 4})
+        self.assertEqual(r["areas"], {"documents": {"all": 4, "mail": 1, "personal": 3}})
+        self.assertEqual(ids(r["mail"]), ["civic/brief.html"])
+        self.assertEqual(r["mailCount"], 1)
+        # The picks count the area's rows: Lab's three are not Mail's.
+        self.assertIn('value="lab"><span class="nm">Lab</span><span class="n">0</span>', r["facets"])
+        self.assertEqual(sorted(ids(r["own"])), ["lab/orphan.html", "lab/overview.html", "lab/plan.html"])
+        self.assertEqual(len(ids(r["back"])), 4)
+        # The page opens on the area it kept.
+        kept = self.run_page("R.rows = ELS.rows.html;", shell_more="var KEPT_AREA = 'mail';\n" + areas + VIEW_SHELL)
+        self.assertEqual(ids(kept["R"]["rows"]), ["civic/brief.html"])
 
     def test_disable_render_is_off_with_its_reason(self):
         out = self.run_page("""const plan = C.get('lab/plan.html');
@@ -918,7 +985,11 @@ box('lab', true); await flush(); R.two = ELS.rows.html; R.after = ELS.facets.htm
             return re.findall(r'data-id="([^"]+)"', out["R"]["rows"])
         out = self.run_page("R.rows = ELS.rows.html; R.facets = ELS.facets.html;", search="?dest=notion")
         self.assertEqual(ids(out), ["lab/plan.html"])
-        self.assertIn('data-f="dest" data-v="none"', out["R"]["facets"])
+        # sd:15772: Destination is a pick as Repo is, each choice with its count; None counts the rows with neither.
+        self.assertIn('<input type="checkbox" data-pick="dest" value="notion" checked><span class="nm">Notion</span><span class="n">1</span>',
+                      out["R"]["facets"])
+        self.assertIn('<input type="checkbox" data-pick="dest" value="none"><span class="nm">None</span><span class="n">2</span>',
+                      out["R"]["facets"])
         self.assertEqual(sorted(ids(self.run_page("R.rows = ELS.rows.html;", search="?dest=drive,notion"))), ["lab/overview.html", "lab/plan.html"])
         self.assertEqual(sorted(ids(self.run_page("R.rows = ELS.rows.html;", search="?dest=none"))), ["civic/brief.html", "lab/orphan.html"])
 
@@ -955,29 +1026,52 @@ box('lab', true); await flush(); R.two = ELS.rows.html; R.after = ELS.facets.htm
         out = self.run_page("R.rows = ELS.rows.html;", search="?repo=lab", shell_more=throws)
         self.assertNotIn("civic/brief.html", out["R"]["rows"])
 
-    def test_an_unavailable_chip_stays_focusable_says_why_and_does_nothing(self):
-        box = ("ELS.facets.listeners.change[0]({ currentTarget: ELS.facets, target: { dataset: { pick: 'repo' }, type: 'checkbox',"
-               " value: 'quiet', checked: true, getAttribute: a => a === 'aria-disabled' ? 'true' : null } });\n")
-        out = self.run_page("""R.facets = ELS.facets.html;
-const chip = (f, v) => ({ id: '', dataset: { f: f, v: v }, getAttribute: a => a === 'aria-disabled' ? 'true' : null });
-ELS.facets.listeners.click.forEach(h => h({ target: { closest: () => chip('kind', 'design') } }));
-""" + box + "R.picked = [...F.kind, ...F.repo];")
+    def test_an_unavailable_choice_stays_focusable_says_why_and_does_nothing(self):
+        """sd:15772: Kind is a pick as Repo is, so a kind with no document is a choice that is off, not a chip."""
+        box = ("const box = (pick, value) => ELS.facets.listeners.change[0]({ currentTarget: ELS.facets, target: { dataset: { pick },"
+               " type: 'checkbox', value, checked: true, getAttribute: a => a === 'aria-disabled' ? 'true' : null } });\n")
+        out = self.run_page(box + """R.facets = ELS.facets.html; box('kind', 'design'); box('repo', 'quiet'); await flush();
+R.picked = [...F.kind, ...F.repo]; R.rows = ELS.rows.html;""")
         facets = out["R"]["facets"]
-        # A native disabled button leaves the tab order, and its title with it; the reason must stay reachable.
+        # A native disabled input leaves the tab order, and its title with it; the reason must stay reachable.
         self.assertNotRegex(facets, r"<(button|input)[^>]*\sdisabled[\s>]")
-        design = re.search(r'<button[^>]*data-v="design"[^>]*>', facets).group(0)
-        quiet = re.search(r'<input[^>]*value="quiet"[^>]*>', facets).group(0)
+        self.assertNotIn('class="chip"', facets, "Kind, Freshness and Destination are picks, not chips")
+        [design] = re.findall(r'<input[^>]*value="design"[^>]*>', facets)
+        [quiet] = re.findall(r'<input[^>]*value="quiet"[^>]*>', facets)
         for tag in (design, quiet):
             self.assertIn('aria-disabled="true"', tag)
-        # A title is a hover tooltip only; the reason is an element the chip names, so focus and a screen reader reach it.
+        # A title is a hover tooltip only; the reason is an element the choice names, so focus and a screen reader reach it.
         for tag, reason in ((design, "No design documents"), (quiet, "Nothing generated yet in ~/repos/quiet/docs/dashboard")):
             ref = re.search(r'aria-describedby="([^"]+)"', tag)
             self.assertIsNotNone(ref, tag)
             said = re.search(rf'<(span|small)[^>]*id="{re.escape(ref.group(1))}"[^>]*>([^<]*)</(span|small)>', facets)
             self.assertIsNotNone(said, ref.group(1))
             self.assertIn(reason, said.group(2))
-        self.assertNotIn("aria-disabled", re.search(r'<button[^>]*data-v="research"[^>]*>', facets).group(0))
+        self.assertNotIn("aria-disabled", re.findall(r'<input[^>]*value="research"[^>]*>', facets)[0])
         self.assertEqual(out["R"]["picked"], [])
+        self.assertEqual(len(re.findall(r'data-id="', out["R"]["rows"])), 4, "a choice that is off narrowed the list")
+
+    def test_kind_freshness_and_destination_are_picks_that_narrow_the_list_and_carry_their_counts(self):
+        """sd:15772: the filter bar is one row of the shell's picks; each takes several values, as Repo does."""
+        box = ("const box = (pick, value, checked) => ELS.facets.listeners.change[0]({ currentTarget: ELS.facets, target: { dataset: { pick },"
+               " type: 'checkbox', value, checked, getAttribute: () => null } });\n")
+        out = self.run_page(box + f"""R.before = ELS.facets.html; box('kind', 'report', true); await flush(); R.report = ELS.rows.html; R.url = {self.URL};
+box('kind', 'research', true); await flush(); R.both = ELS.rows.html;
+box('kind', 'report', false); box('fresh', 'stale', true); await flush(); R.stale = ELS.rows.html; R.url2 = {self.URL}; R.after = ELS.facets.html;""")
+        def ids(rows):
+            return re.findall(r'data-id="([^"]+)"', rows)
+        before = out["R"]["before"]
+        self.assertEqual(re.findall(r'<details class="fpick" data-pick="([a-z]+)"', before), ["repo", "kind", "fresh", "dest"])
+        self.assertEqual(re.findall(r'data-pick="kind" value="([^"]+)"[^>]*><span class="nm">[^<]*</span><span class="n">(\d+)</span>', before),
+                         [("report", "1"), ("research", "3"), ("design", "0"), ("dashboard", "0")])
+        self.assertEqual(re.findall(r'data-pick="fresh" value="([^"]+)"', before), ["today", "week", "older", "stale"])
+        self.assertIn('aria-label="Help: Kind"', before)
+        self.assertEqual(ids(out["R"]["report"]), ["civic/brief.html"])
+        self.assertEqual(out["R"]["url"], "kind=report")
+        self.assertEqual(len(ids(out["R"]["both"])), 4)
+        self.assertEqual(ids(out["R"]["stale"]), ["lab/plan.html"])
+        self.assertEqual(out["R"]["url2"], "kind=research&fresh=stale")
+        self.assertIn('<input type="checkbox" data-pick="fresh" value="stale" checked>', out["R"]["after"])
 
     def test_the_row_in_the_address_is_selected_and_details_name_its_facts(self):
         out = self.run_page("R.det = ELS.details.html;", row="'lab/plan.html'")
@@ -1049,7 +1143,10 @@ R.rows = ELS.rows.html; R.type = C.get('lab/plan.html').type; R.att = window.PAG
         self.assertNotIn("innerHTML", DOCUMENTS_JS)
         self.assertNotIn("setAttribute('style'", DOCUMENTS_JS)
         self.assertNotRegex(DOCUMENTS_JS, r"style=\\?\"")
-        self.assertNotIn("history.replaceState", DOCUMENTS_JS)
+        # The list's own address goes through shell.url; the script rewrites the address only for the two retired ones
+        # that open Learning (sd:15772).
+        self.assertEqual(re.findall(r"history\.replaceState\(history\.state, '', '([^']*)'\)", DOCUMENTS_JS), ["/learning?kind=video", "/learning"])
+        self.assertEqual(DOCUMENTS_JS.count("history.replaceState"), 2)
         self.assertNotRegex(DOCUMENTS_JS, r"e\.key !?== '[jk]'")
         self.assertNotIn("127.0.0.1", DOCUMENTS_JS)
         self.assertIn("window.PAGE_LIST", DOCUMENTS_JS)
@@ -1143,7 +1240,7 @@ class TheBooks(ScreenCase):
 
     def test_the_route_reads_the_books(self):
         seed_learning(self.connection)
-        doc = v2.pages.documents._books(types.SimpleNamespace(connection=self.connection, now=NOW))
+        doc = documents_page._books(types.SimpleNamespace(connection=self.connection, now=NOW))
         self.assertEqual(doc["read"], NOW)
         self.assertEqual(sorted(r["title"] for r in doc["rows"]), ["A Bare Book", "A Course", "Agile Retrospectives", "On Queues"])
 
@@ -1168,7 +1265,7 @@ class TheVideos(ScreenCase):
     def test_the_route_reads_the_videos_and_writes_nothing(self):
         ids = seed_learning(self.connection)
         before = self.connection.execute("SELECT id, kind, status, stage FROM item ORDER BY id").fetchall()
-        doc = v2.pages.documents._videos(types.SimpleNamespace(connection=self.connection, now=NOW))
+        doc = documents_page._videos(types.SimpleNamespace(connection=self.connection, now=NOW))
         self.assertEqual(doc["read"], NOW)
         self.assertEqual(sorted(r["id"] for r in doc["rows"]), sorted([ids["video"], ids["named"]]))
         self.assertEqual(self.connection.execute("SELECT id, kind, status, stage FROM item ORDER BY id").fetchall(), before)
@@ -1190,17 +1287,90 @@ class TheMovedRows(ScreenCase):
         self.assertEqual(videos, {ids["named"]})
 
 
-class TheLearningScript(ScreenCase):
-    """sd:6260: learning.js draws the Books view beside the Documents list, in the shared Details pane."""
+class TheLearning(ScreenCase):
+    """sd:15772, operator 2026-12-24: `/api/documents/learning` is the books, articles, courses and videos as one list,
+    each row with its kind and its area; `/api/documents` gives each root its checkout's area."""
 
-    def run_view(self, body, docs):
-        """documents.js and learning.js with the shell's view switch; /api/documents answers with no roots, each view's api with `docs`."""
+    def read(self, route=None):
+        return (route or documents_page._all)(types.SimpleNamespace(connection=self.connection, now=NOW))
+
+    def test_the_one_list_holds_each_book_and_video_with_its_kind_who_it_is_by_and_its_date(self):
+        ids = seed_learning(self.connection)
+        doc = learning_screen.learning(self.connection, now=NOW)
+        rows = {r["id"]: r for r in doc["rows"]}
+        self.assertEqual(sorted(rows), sorted(ids.values()))
+        self.assertEqual({name: (rows[ids[name]]["kind"], rows[ids[name]]["by"], rows[ids[name]]["date"]) for name in ids}, {
+            "book": ("book", "A. Writer, B. Writer", "2006"), "article": ("article", "Example Weekly", ""),
+            "bare": ("book", "press.example.test", ""), "course": ("course", "course.example.test", ""),
+            # A video's kind is video whatever its content type; it is by its channel, the one its name gives when no field does.
+            "video": ("video", "Example Channel", "2016-06-06"), "named": ("video", "Other Channel", "2024-02-03")})
+        self.assertEqual((rows[ids["book"]]["state"], rows[ids["video"]]["state"]), ("reading", "watching"))
+        self.assertEqual(doc["kinds"], [*learning_screen.BOOK_KINDS, "video"])
+        books, videos = learning_screen.CATEGORIES["books"], learning_screen.CATEGORIES["videos"]
+        self.assertEqual(doc["categories"], [*books, *(name for name in videos if name not in books)])
+        self.assertEqual(len(doc["categories"]), len(set(doc["categories"])), "a category both sets name is listed once")
+        self.assertEqual(doc["read"], NOW)
+
+    def test_a_video_with_no_channel_is_by_its_host(self):
+        made = learning(self.connection, "A Clip", "queued", **{"content-type": "video", "url": "https://media.example.test/clip"})
+        [row] = [r for r in learning_screen.learning(self.connection, now=NOW)["rows"] if r["id"] == made]
+        self.assertEqual((row["kind"], row["by"]), ("video", "media.example.test"))
+
+    def test_a_rows_area_is_its_own_then_its_first_context_else_personal(self):
+        ids = seed_learning(self.connection)
+        made = {name: learning(self.connection, name, "queued", **{"content-type": "book", **fields}) for name, fields in (
+            ("Own", {"area": "Mail", "contexts": ["Personal"]}), ("Context", {"contexts": ["Mail", "Personal"]}),
+            ("Word", {"contexts": "mail"}), ("Vault", {"contexts": ["Personal"]}), ("Unknown", {"area": "Nowhere"}),
+            ("Empty", {"contexts": []}))}
+        # An area is a realm the operator lists, or HOA or Home, that a registered plugin page stands for.
+        writes.set_setting(self.connection, "dashboard.realms", "realm|mail|Mail|/srv/mail/*\n")
+        with mock.patch.object(places, "plugin_areas", return_value={"mail": "Mail"}):
+            for route in (documents_page._all, documents_page._books):
+                with self.subTest(route=route.__name__):
+                    rows = {r["id"]: r for r in self.read(route)["rows"]}
+                    self.assertEqual({name: rows[made[name]]["area"] for name in made},
+                                     {"Own": "mail", "Context": "mail", "Word": "mail", "Vault": "personal", "Unknown": "personal", "Empty": "personal"})
+                    self.assertEqual(rows[ids["book"]]["area"], "personal")
+                    # The page reads the area; what it came from stays on the server.
+                    self.assertFalse({"own", "repo"} & set(rows[ids["book"]]))
+            self.assertEqual({r["area"] for r in self.read(documents_page._videos)["rows"]}, {"personal"})
+        # Without the plugin there is no such area: its rows are Personal's.
+        rows = {r["id"]: r for r in self.read()["rows"]}
+        self.assertEqual({rows[made[name]]["area"] for name in made}, {"personal"})
+
+    def test_a_document_root_carries_the_area_of_its_checkout(self):
+        writes.set_setting(self.connection, "dashboard.realms", "realm|mail|Mail|/srv/mail/*\n")
+        listed = {"read": NOW, "documents": [], "roots": [{"key": "post", "checkout": "/srv/mail/post"}, {"key": "lab", "checkout": "/srv/lab"}]}
+        with mock.patch.object(documents_screen, "document", return_value=listed), \
+                mock.patch.object(places, "plugin_areas", return_value={"mail": "Mail"}):
+            doc = self.read(documents_page._read)
+        self.assertEqual({root["key"]: root["area"] for root in doc["roots"]}, {"post": "mail", "lab": "personal"})
+        with mock.patch.object(documents_screen, "document", return_value=listed):
+            doc = self.read(documents_page._read)
+        self.assertEqual({root["key"]: root["area"] for root in doc["roots"]}, {"post": "personal", "lab": "personal"})
+
+
+class TheLearningScript(ScreenCase):
+    """sd:6260, sd:15772: learning.js draws the Learning list, one list of the books, articles, courses and videos, on
+    documents.html opened at /learning, in the Details pane the Documents list uses at /documents."""
+
+    #: What documents.js reads of the page when it opens as Learning: the address, the history it rewrites an older
+    #: address through (OUT.address), and the h1 it names. The shell then fires shell:view once for the shown view.
+    PAGE = ("location.pathname = %s; location.search = %s; location.hash = '';\n"
+            "var history = { state: null, replaceState: (state, title, address) => { OUT.address = address; } };\n"
+            "{ const csrf = document.querySelector, h1 = El('h1'); ELS.h1 = h1; document.querySelector = sel => sel === 'h1' ? h1 : csrf(sel); }\n")
+    FIRST = ("{ const shown = window.shell.view.current(), api = (window.PAGE_VIEWS.find(v => v.id === shown) || {}).api || null;\n"
+             "  document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: shown, first: true, api } })); }\nawait flush();\n")
+
+    def run_view(self, body, docs, path="/learning", search="", before="", wrap=""):
+        """documents.js and learning.js at `path` with the shell's view switch and Area pick; each read answers from `docs`,
+        through `wrap` when a test changes an answer."""
         answer = ("(p) => p === '/api/documents' ? [200, { read: '2026-09-06T12:00:00Z', roots: [], documents: [], store: { available: true } }]"
                   f" : ({json.dumps(docs)})[p] || [404, {{ error: 'no ' + p }}]")
-        script = (STAND_IN + "location.search = ''; location.origin = 'http://dash.example.test';\nvar ROW = null;\n"
-                  + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + VIEW_SHELL + "\n" + READ_SHELL
-                  + f"\nANSWER = {answer};\n" + COMMANDS_JS + DOCUMENTS_JS + LEARNING_JS
-                  + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
+        script = (STAND_IN + "location.origin = 'http://dash.example.test';\nvar ROW = null;\n" + self.PAGE % (json.dumps(path), json.dumps(search))
+                  + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + before + VIEW_SHELL + PANEL + "\n" + READ_SHELL
+                  + f"\nANSWER = {answer};\n" + wrap + COMMANDS_JS + DOCUMENTS_JS + LEARNING_JS
+                  + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n" + self.FIRST
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]); return JSON.stringify(OUT); }\n")
         result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
@@ -1209,81 +1379,121 @@ class TheLearningScript(ScreenCase):
         self.assertIsNone(out["error"])
         return out
 
-    def books(self):
+    def learning(self):
+        """The seeded Learning base as `/api/documents/learning` answers it, each row with its area."""
         seed_learning(self.connection)
-        return {"/api/documents/books": [200, learning_screen.books(self.connection, now=NOW)]}
+        return {"/api/documents/learning": [200, documents_page._all(types.SimpleNamespace(connection=self.connection, now=NOW))]}
 
-    def test_books_is_a_view_that_reads_when_it_first_shows(self):
-        out = self.run_view("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.api || null]); R.before = OUT.gets.slice();
-R.details0 = ELS.details.html; window.shell.view.show('books'); await flush();
-R.rows = ELS['books-rows'].html; R.head = ELS['books-head'].html; R.filters = ELS['books-filters'].html; R.details = ELS.details.html;
-R.facets = ELS.facets.hidden; R.tally = ELS['books-tally'].html;""", self.books())
+    PICK = ("const pick = (key, value) => ELS['learning-filters'].listeners.change[0]({ currentTarget: ELS['learning-filters'],"
+            " target: { dataset: { pick: key }, type: 'select-one', value, getAttribute: () => null } });\n")
+    STATE = "ELS['learning-filters'].listeners.click[0]({ target: { closest: s => s === '[data-f=\"state\"]' ? { dataset: { f: 'state', v: '%s' } } : null } });"
+
+    def test_learning_is_a_page_of_its_own_that_reads_one_list_and_no_documents(self):
+        out = self.run_view("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.api || null]);
+R.rows = ELS['learning-rows'].html; R.head = ELS['learning-head'].html; R.filters = ELS['learning-filters'].html; R.details = ELS.details.html;
+R.facets = ELS.facets.hidden; R.tally = ELS['learning-tally'].html; R.shown = [ELS['view-documents'].hidden, ELS['view-learning'].hidden];
+R.named = [ELS.h1.textContent, document.title, document.body.dataset.page, ELS.subhead.textContent, ELS.shift.placeholder];
+R.areas = window.PAGE_AREAS; R.attention = window.PAGE_ATTENTION || null;""", self.learning())
         r = out["R"]
-        self.assertEqual(r["views"], [["documents", "Documents", None], ["books", "Books and courses", "/api/documents/books"],
-                                      ["videos", "Videos", "/api/documents/videos"]])
-        self.assertEqual(r["before"], ["/api/documents"], "Books reads only when it first shows")
-        self.assertEqual(out["gets"], ["/api/documents", "/api/documents/books"])
+        self.assertEqual(r["views"], [["learning", "Learning", "/api/documents/learning"]])
+        self.assertEqual(out["gets"], ["/api/documents/learning"], "Learning reads its own list and not the documents")
+        self.assertEqual(r["shown"], [True, False], "the Documents list hides and the Learning list shows")
+        self.assertEqual(r["named"], ["Learning", "Learning · system", "Learning", "From the vault's Learning base.", "Search"])
+        self.assertEqual(r["areas"], "learning")
+        self.assertIsNone(r["attention"], "the Documents list's rail claim is not Learning's")
         rows = r["rows"]
-        # Title, author or source, URL and read state, each row.
-        self.assertIn("<button type=\"button\">Agile Retrospectives</button><span class=\"file\">Making Good Teams Great</span>", rows)
+        # Title with its kind, author or channel, date, URL and state, each row; a book and a video in one list.
+        self.assertIn("<button type=\"button\">Agile Retrospectives</button><span class=\"file\">book · Making Good Teams Great</span>", rows)
+        self.assertIn("<button type=\"button\">A Talk</button><span class=\"file\">video</span>", rows)
+        self.assertIn("<button type=\"button\">A Course</button><span class=\"file\">course</span>", rows)
         self.assertIn(">A. Writer, B. Writer</td>", rows)
+        self.assertIn(">Example Channel</td>", rows)
+        self.assertIn('<td class="num">2016-06-06</td>', rows)
         self.assertIn('<a class="ext" href="https://books.example.test/retro" target="_blank" rel="noopener noreferrer">books.example.test</a>', rows)
-        self.assertIn('<td class="kind">reading</td>', rows)
-        self.assertIn('<td class="kind">to read</td>', rows)
+        # A row's state is in its kind's words: a book is read, a video watched.
+        for said in ("reading", "to read", "watching", "to watch"):
+            self.assertIn(f'<td class="kind">{said}</td>', rows)
         self.assertIn(">Example Weekly</td>", rows)
         self.assertNotIn('href="javascript', rows)
         self.assertIn('<td class="mod">javascript:alert(1)</td>', rows)
-        self.assertNotIn("A Talk", rows)
-        self.assertIn('data-sort="by"', r["head"])
-        self.assertIn("Read state", r["head"])
-        self.assertIn('data-f="state" data-v="in-progress"', r["filters"])
-        self.assertEqual(r["tally"], "4 titles")
-        self.assertEqual(out["counts"]["books"], 4)
-        # The first row by title shows in the one Details pane, with its facts and item link.
+        self.assertEqual(re.findall(r'data-sort="([a-z]+)"', r["head"]), ["title", "by", "date", "state", "host"])
+        self.assertIn("Author or channel", r["head"])
+        self.assertIn('data-f="state" data-v="in-progress" aria-pressed="false" title="under way: 2"', r["filters"])
+        self.assertEqual(r["tally"], "6 titles")
+        self.assertEqual(out["counts"]["learning"], 6)
+        # The first row by title shows in the one Details pane, with its kind, its facts and its item link.
+        self.assertIn("done · book</p>", r["details"])
         self.assertIn("<h2>A Bare Book</h2>", r["details"])
         self.assertIn("<dt>Item</dt><dd><a href=\"/items/", r["details"])
-        # The facets are the Documents list's: they hide while Books shows.
+        # The facets are the Documents list's: they hide on Learning.
         self.assertTrue(r["facets"])
 
-    def test_a_kind_tile_leads_to_the_courses(self):
-        """sd:10634: courses were in no view; the Books and courses view lists them, and its Kind tile narrows to them."""
-        out = self.run_view("""R.label = window.PAGE_VIEWS.find(v => v.id === 'books').label;
-window.shell.view.show('books'); await flush(); R.filters = ELS['books-filters'].html;
-ELS['books-filters'].listeners.click[0]({ target: { closest: s => s === '[data-f="kind"]' ? { dataset: { f: 'kind', v: 'course' } } : null } });
-R.rows = ELS['books-rows'].html;""", self.books())
+    def test_the_kind_pick_is_the_media_type_filter(self):
+        """sd:15772: one list, and Kind picks a media type: book, article, course or video, each with its count.
+        sd:10634: courses were in no view; the pick leads to them."""
+        out = self.run_view(self.PICK + """R.filters = ELS['learning-filters'].html;
+pick('kind', 'video'); R.videos = ELS['learning-rows'].html; R.count = OUT.counts.learning; R.picked = ELS['learning-filters'].html;
+pick('kind', 'course'); R.courses = ELS['learning-rows'].html;
+pick('kind', ''); R.all = ELS['learning-rows'].html;""", self.learning())
         r = out["R"]
-        self.assertEqual(r["label"], "Books and courses")
-        self.assertIn('role="group" aria-label="Kind"', r["filters"])
-        self.assertIn('data-f="kind" data-v="course" aria-pressed="false" title="course: 1"', r["filters"])
-        self.assertIn("A Course", r["rows"])
-        self.assertNotIn("Agile Retrospectives", r["rows"])
+        self.assertIn('<label class="label" for="f-kind">Kind</label><select id="f-kind" class="fsel" data-pick="kind"><option value="" selected>All</option>'
+                      '<option value="book">book · 2</option><option value="article">article · 1</option><option value="course">course · 1</option>'
+                      '<option value="video">video · 2</option></select>', r["filters"])
+        self.assertNotIn('data-f="kind"', r["filters"], "Kind is a pick, not a row of tiles")
+        titles = lambda rows: sorted(re.findall(r'<button type="button">([^<]+)</button>', rows))  # noqa: E731
+        self.assertEqual(titles(r["videos"]), ["A Talk", "Queues - A Primer"])
+        self.assertEqual(r["count"], 2)
+        self.assertIn('<option value="video" selected>video · 2</option>', r["picked"])
+        self.assertEqual(titles(r["courses"]), ["A Course"])
+        self.assertEqual(len(titles(r["all"])), 6)
 
-    def test_the_state_filter_and_the_search_fields_words_narrow_the_books(self):
-        """The page's one search field filters the shown view by its plain words; repo: and kind: are the list's tokens."""
-        out = self.run_view("""window.shell.view.show('books'); await flush();
-ELS['books-filters'].listeners.click[0]({ target: { closest: s => s === '[data-f="state"]' ? { dataset: { f: 'state', v: 'queued' } } : null } });
-R.queued = ELS['books-rows'].html;
-ELS['books-filters'].listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ? {} : null } });
-ELS.shift.value = 'writer kind:research'; ELS.shift.listeners.input.forEach(f => f({ target: ELS.shift })); await flush(); R.text = ELS['books-rows'].html;""", self.books())
+    def test_the_older_addresses_open_learning_and_videos_opens_on_the_videos(self):
+        """sd:15772: /books and /videos are routes of the Learning page; /videos rewrites to /learning?kind=video. An old
+        /documents#view= link is replaced with the Learning address it meant."""
+        docs = self.learning()
+        # The route answers documents.html at the old path; the script puts the Learning address in its place.
+        self.assertEqual(self.run_view("", docs, path="/videos")["address"], "/learning?kind=video")
+        self.assertEqual(self.run_view("", docs, path="/books")["address"], "/learning")
+        linked = self.run_view("R.rows = ELS['learning-rows'].html; R.picked = ELS['learning-filters'].html;", docs, search="?kind=video")
+        self.assertEqual(sorted(re.findall(r'<button type="button">([^<]+)</button>', linked["R"]["rows"])), ["A Talk", "Queues - A Primer"])
+        self.assertIn('<option value="video" selected>video · 2</option>', linked["R"]["picked"])
+        self.assertEqual(learning_page.PAGE.routes, ("/learning", "/books", "/videos"))
+        self.assertEqual(learning_page.PAGE.html, "documents.html")
+        for hash_, address in (("#view=videos", "/learning?kind=video"), ("#view=books", "/learning")):
+            with self.subTest(hash=hash_):
+                script = (STAND_IN + f"location.pathname = '/documents'; location.hash = {json.dumps(hash_)}; var history = {{ replaceState() {{}} }};\n"
+                          + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + VIEW_SHELL + READ_SHELL
+                          + COMMANDS_JS + DOCUMENTS_JS + "\nfunction run() { return JSON.stringify(OUT); }\n")
+                result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["replaced"], address)
+
+    def test_the_state_filter_and_the_search_fields_words_narrow_the_list(self):
+        """The page's one search field filters the list by its plain words; repo: and kind: are the Documents list's tokens."""
+        out = self.run_view((self.STATE % "queued") + """ R.queued = ELS['learning-rows'].html;
+ELS['learning-filters'].listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ? {} : null } });
+ELS.shift.value = 'writer kind:research'; ELS.shift.listeners.input.forEach(f => f({ target: ELS.shift })); await flush(); R.text = ELS['learning-rows'].html;""", self.learning())
         r = out["R"]
         self.assertIn("On Queues", r["queued"])
+        self.assertIn("Queues - A Primer", r["queued"], "a video to watch is queued as a book to read is")
         self.assertNotIn("Agile Retrospectives", r["queued"])
         self.assertIn("Agile Retrospectives", r["text"])
         self.assertNotIn("On Queues", r["text"])
 
-    def test_a_category_tile_per_category_and_other_narrows_the_view(self):
-        """pack sd:7669: one Category tile per category of the view's set, then Other for a row off the set or with none;
-        a tile narrows the rows to it, and Details names the row's category."""
-        out = self.run_view("""window.shell.view.show('books'); await flush();
-R.filters = ELS['books-filters'].html;
-const press = v => ELS['books-filters'].listeners.click[0]({ target: { closest: s => s === '[data-f="category"]' ? { dataset: { f: 'category', v } } : null } });
-press('Teams & Facilitation'); R.teams = ELS['books-rows'].html;
+    def test_the_category_pick_names_each_category_then_other_and_narrows_the_list(self):
+        """pack sd:7669: one Category choice per category of the list's set, then Other for a row off the set or with
+        none; a choice narrows the rows to it, and Details names the row's category. sd:15772: a pick, so the bar is one row."""
+        out = self.run_view(self.PICK + """R.filters = ELS['learning-filters'].html;
+pick('category', 'Teams & Facilitation'); R.teams = ELS['learning-rows'].html;
 window.PAGE_LIST.select([...OBJ.values()].find(o => o.type === 'book' && o.title === 'Agile Retrospectives').id); R.details = ELS.details.html;
-press('Teams & Facilitation'); press('other'); R.other = ELS['books-rows'].html;""", self.books())
+pick('category', 'other'); R.other = ELS['learning-rows'].html;""", self.learning())
         r = out["R"]
-        tiles = re.findall(r'data-f="category" data-v="([^"]*)"', r["filters"])
-        self.assertEqual([html.unescape(t) for t in tiles], [*learning_screen.CATEGORIES["books"], "other"])
-        self.assertIn('title="Other: 3"', r["filters"])
+        [named] = re.findall(r'<select id="f-category" class="fsel" data-pick="category">(.*?)</select>', r["filters"])
+        choices = [html.unescape(v) for v in re.findall(r'<option value="([^"]*)"', named)]
+        books, videos = learning_screen.CATEGORIES["books"], learning_screen.CATEGORIES["videos"]
+        self.assertEqual(choices, ["", *books, *(name for name in videos if name not in books), "other"])
+        self.assertNotIn('data-f="category"', r["filters"], "Category is a pick, not a row of tiles")
+        self.assertIn('<option value="other">Other · 4</option>', r["filters"])
         self.assertIn("Agile Retrospectives", r["teams"])
         self.assertNotIn("On Queues", r["teams"])
         self.assertIn("<dt>Category</dt><dd>Teams &amp; Facilitation</dd>", r["details"])
@@ -1291,111 +1501,123 @@ press('Teams & Facilitation'); press('other'); R.other = ELS['books-rows'].html;
         self.assertIn("A Bare Book", r["other"])
         self.assertNotIn("Agile Retrospectives", r["other"])
 
-    def test_a_listed_category_counts_under_its_tile_not_other(self):
-        """pack sd:7695: a row whose category is a list, one value in the set, counts under that value's tile; the page
+    def test_a_listed_category_counts_under_its_choice_not_other(self):
+        """pack sd:7695: a row whose category is a list, one value in the set, counts under that value's choice; the page
         files by the read's `filed`, not by the joined text."""
         learning(self.connection, "Listed Book", "queued", **{"content-type": "book", "category": ["Computers", "communication"]})
-        out = self.run_view("""window.shell.view.show('books'); await flush();
-R.filters = ELS['books-filters'].html;
-ELS['books-filters'].listeners.click[0]({ target: { closest: s => s === '[data-f="category"]' ? { dataset: { f: 'category', v: 'Communication' } } : null } });
-R.rows = ELS['books-rows'].html;""", self.books())
+        out = self.run_view(self.PICK + """R.filters = ELS['learning-filters'].html;
+pick('category', 'Communication'); R.rows = ELS['learning-rows'].html;""", self.learning())
         r = out["R"]
-        self.assertIn('title="Communication: 1"', r["filters"])
-        self.assertIn('title="Other: 3"', r["filters"])
+        self.assertIn('<option value="Communication">Communication · 1</option>', r["filters"])
+        self.assertIn('<option value="other">Other · 4</option>', r["filters"])
         self.assertIn("Listed Book", r["rows"])
         self.assertNotIn("On Queues", r["rows"])
 
-    def test_clear_filters_in_the_empty_view_clears_the_search_too(self):
+    def test_clear_filters_in_the_empty_list_clears_the_search_too(self):
         """sd:6285: the empty state's Clear filters cleared the read state only, so a search that matched nothing stayed."""
-        out = self.run_view("""window.shell.view.show('books'); await flush();
-ELS.shift.value = 'nothing-matches-this'; ELS.shift.listeners.input.forEach(f => f({ target: ELS.shift })); await flush();
-R.before = ELS['books-rows'].html;
-ELS['books-empty'].listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ? {} : null } }); await flush();
-R.after = ELS['books-rows'].html; R.shift = ELS.shift.value;""", self.books())
+        out = self.run_view("""ELS.shift.value = 'nothing-matches-this'; ELS.shift.listeners.input.forEach(f => f({ target: ELS.shift })); await flush();
+R.before = ELS['learning-rows'].html;
+ELS['learning-empty'].listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ? {} : null } }); await flush();
+R.after = ELS['learning-rows'].html; R.shift = ELS.shift.value;""", self.learning())
         r = out["R"]
         self.assertNotIn("Agile Retrospectives", r["before"])
         self.assertIn("Agile Retrospectives", r["after"])
         self.assertEqual(r["shift"], "", "the search field kept its text")
 
-    def test_open_link_and_open_item_run_on_a_book(self):
-        out = self.run_view("""window.shell.view.show('books'); await flush();
-const book = [...OBJ.values()].find(o => o.type === 'book' && o.title === 'Agile Retrospectives');
+    def test_open_link_and_open_item_run_on_a_book_and_on_a_video(self):
+        out = self.run_view("""const book = [...OBJ.values()].find(o => o.type === 'book' && o.title === 'Agile Retrospectives');
 const article = [...OBJ.values()].find(o => o.type === 'book' && o.title === 'On Queues');
-R.reg = REG.filter(c => c.on === 'book').map(c => [c.id, c.label, c.key, c.risk]);
-C.run(cmd('book.open'), book); C.run(cmd('book.open'), article); R.cli = cmd('book.item').cli(book);""", self.books())
-        self.assertEqual(out["R"]["reg"], [["book.open", "Open link", "o", "safe"], ["book.item", "Open item", "i", "safe"]])
-        self.assertEqual(out["opened"], [["https://books.example.test/retro", "_blank", "noopener"]])
+const video = [...OBJ.values()].find(o => o.type === 'video' && o.title === 'A Talk');
+R.reg = REG.filter(c => c.on === 'book' || c.on === 'video').map(c => [c.id, c.on, c.label, c.key, c.risk]);
+R.types = [...OBJ.values()].filter(o => o.title).map(o => [o.title, o.type]).sort();
+C.run(cmd('book.open'), book); C.run(cmd('book.open'), article); C.run(cmd('video.open'), video); R.cli = cmd('book.item').cli(book);""", self.learning())
+        self.assertEqual(out["R"]["reg"], [["book.open", "book", "Open link", "o", "safe"], ["book.item", "book", "Open item", "i", "safe"],
+                                           ["video.open", "video", "Open link", "o", "safe"], ["video.item", "video", "Open item", "i", "safe"]])
+        # An article and a course are books to the commands; a video is a video.
+        self.assertEqual(out["R"]["types"], [["A Bare Book", "book"], ["A Course", "book"], ["A Talk", "video"], ["Agile Retrospectives", "book"],
+                                             ["On Queues", "book"], ["Queues - A Primer", "video"]])
+        self.assertEqual(out["opened"], [["https://books.example.test/retro", "_blank", "noopener"],
+                                         ["https://www.youtube.com/watch?v=x", "_blank", "noopener"]])
         self.assertIn(["off: no http or https URL on this row", False], out["toasts"])
         self.assertRegex(out["R"]["cli"], r"^sd task show \d+$")
 
-    def test_add_book_and_add_video_post_the_url_typed_and_read_the_view_again(self):
-        """pack sd:7081: each view's head carries its Add, which posts learning.add with the view and reads it again."""
-        docs = {**self.books(), "/api/documents/videos": [200, learning_screen.videos(self.connection, now=NOW)],
+    def test_add_book_and_add_video_post_the_url_typed_and_read_the_list_again(self):
+        """pack sd:7081: the list's head carries both Adds; each posts learning.add with its view and reads the list again."""
+        docs = {**self.learning(),
                 "/api/actions/run": [200, {"action": "learning.add", "label": "Add", "line": "sd store add", "exit": 0, "output": ""}]}
-        out = self.run_view("""window.shell.view.show('books'); await flush();
-FIELD_VALUES = { url: 'https://press.example.test/new', title: '' }; C.run(cmd('book.add'), OBJ.get('books')); await flush();
-window.shell.view.show('videos'); await flush();
+        out = self.run_view("""FIELD_VALUES = { url: 'https://press.example.test/new', title: '' }; C.run(cmd('book.add'), OBJ.get('books')); await flush();
 FIELD_VALUES = { url: 'https://youtu.be/abc', title: 'A Talk' }; C.run(cmd('video.add'), OBJ.get('videos')); await flush();
-R.reg = REG.filter(c => c.id.endsWith('.add')).map(c => [c.id, c.label, c.on]);""", docs)
+R.reg = REG.filter(c => c.id.endsWith('.add')).map(c => [c.id, c.label, c.on]); R.lists = ['books', 'videos'].map(id => [OBJ.get(id).type, OBJ.get(id).label]);""", docs)
         self.assertEqual(out["R"]["reg"], [["book.add", "Add book", "book list"], ["video.add", "Add video", "video list"]])
+        self.assertEqual(out["R"]["lists"], [["book list", "Books and courses"], ["video list", "Videos"]])
         self.assertEqual([p[:2] for p in out["posts"]], [
             ["/api/actions/run", {"action": "learning.add", "view": "books", "url": "https://press.example.test/new", "title": ""}],
             ["/api/actions/run", {"action": "learning.add", "view": "videos", "url": "https://youtu.be/abc", "title": "A Talk"}]])
-        self.assertEqual(out["gets"].count("/api/documents/books"), 2, out["gets"])
+        self.assertEqual(out["gets"].count("/api/documents/learning"), 3, out["gets"])
         page = (V2 / "documents.html").read_text(encoding="utf-8")
+        head = page[page.index('<section id="view-learning"'):]
+        tools = head[head.index('<div class="tools">'):head.index("<table")]
         for view, noun in (("books", "book"), ("videos", "video")):
-            head = page[page.index(f'<section id="view-{view}"'):]
-            self.assertIn(f'<div class="tools"><button class="btn quiet" type="button" data-cmd="{noun}.add" data-obj="{view}">Add {noun}…</button></div>',
-                          head[:head.index("<table")])
+            self.assertIn(f'<button class="btn quiet" type="button" data-cmd="{noun}.add" data-obj="{view}">Add {noun}…</button>', tools)
+        for gone in ("view-books", "view-videos", "books-rows", "videos-rows"):
+            self.assertNotIn(f'id="{gone}"', page)
 
-    def test_videos_is_a_view_with_channel_date_and_watched_state_newest_first(self):
-        seed_learning(self.connection)
-        docs = {"/api/documents/videos": [200, learning_screen.videos(self.connection, now=NOW)]}
-        out = self.run_view("""window.shell.view.show('videos'); await flush();
-R.rows = ELS['videos-rows'].html; R.head = ELS['videos-head'].html; R.details = ELS.details.html; R.tally = ELS['videos-tally'].html;
-const v = [...OBJ.values()].find(o => o.type === 'video' && o.title === 'A Talk');
-R.reg = REG.filter(c => c.on === 'video').map(c => c.id); C.run(cmd('video.open'), v);""", docs)
+    def test_a_video_row_carries_channel_date_and_watched_state_and_sorts_by_date(self):
+        click = "ELS['learning-head'].listeners.click[0]({ target: { closest: s => s === 'button[data-sort]' ? { dataset: { sort: 'date' } } : null } });"
+        out = self.run_view(self.PICK + f"""pick('kind', 'video'); R.rows = ELS['learning-rows'].html; {click} {click} R.newest = ELS['learning-rows'].html;
+const v = [...OBJ.values()].find(o => o.type === 'video' && o.title === 'A Talk'); window.PAGE_LIST.select(v.id); R.details = ELS.details.html;""", self.learning())
         r = out["R"]
-        self.assertEqual(out["gets"], ["/api/documents", "/api/documents/videos"])
-        self.assertEqual(r["tally"], "2 videos")
-        self.assertEqual(out["counts"]["videos"], 2)
-        # Title, channel, date, URL and watched state; the newest date first.
-        self.assertLess(r["rows"].index("Queues - A Primer"), r["rows"].index("A Talk"))
         for cell in ('>Example Channel</td>', '<td class="num">2016-06-06</td>', '<td class="kind">watching</td>', '<td class="kind">to watch</td>',
                      '<a class="ext" href="https://www.youtube.com/watch?v=x" target="_blank" rel="noopener noreferrer">www.youtube.com</a>'):
             self.assertIn(cell, r["rows"])
-        self.assertIn("Watched state", r["head"])
-        self.assertIn('data-sort="date"', r["head"])
-        self.assertIn("<h2>Queues - A Primer</h2>", r["details"])
-        self.assertEqual(r["reg"], ["video.open", "video.item"])
-        self.assertEqual(out["opened"], [["https://www.youtube.com/watch?v=x", "_blank", "noopener"]])
+        # By title first; the Date column sorts, and its second press puts the newest first (sd:6261).
+        self.assertLess(r["rows"].index("A Talk"), r["rows"].index("Queues - A Primer"))
+        self.assertLess(r["newest"].index("Queues - A Primer"), r["newest"].index("A Talk"))
+        self.assertIn("watching · video</p>", r["details"])
+        self.assertIn("<dt>Channel</dt><dd>Example Channel</dd><dt>Kind</dt><dd>video</dd><dt>Date</dt><dd>2016-06-06</dd>", r["details"])
+        self.assertIn("<dt>State</dt><dd>watching <span class=\"why\">(stage in-progress)</span></dd>", r["details"])
 
     def test_a_videos_duration_reads_as_minutes(self):
-        seed_learning(self.connection)
-        docs = {"/api/documents/videos": [200, learning_screen.videos(self.connection, now=NOW)]}
-        out = self.run_view("""window.shell.view.show('videos'); await flush();
-const v = [...OBJ.values()].find(o => o.title === 'A Talk'); ELS['videos-rows'].listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id: v.id } } : null } });
-R.details = ELS.details.html;""", docs)
+        out = self.run_view("""const v = [...OBJ.values()].find(o => o.title === 'A Talk');
+ELS['learning-rows'].listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id: v.id } } : null } });
+R.details = ELS.details.html;""", self.learning())
         self.assertIn("<h2>A Talk</h2>", out["R"]["details"])
         self.assertIn("<dt>Duration</dt><dd>8:54</dd>", out["R"]["details"])
 
-    def test_read_again_reads_the_shown_view_so_a_failed_first_read_recovers(self):
-        """sd:6280: Read again on Books reads the books again, not only the Documents list."""
-        out = self.run_view("""const A = ANSWER; let n = 0;
-ANSWER = (p, b) => p === '/api/documents/books' && !n++ ? [500, { error: 'database is locked' }] : A(p, b);
-window.shell.view.show('books'); await flush(); R.failed = ELS['books-rows'].html;
-await window.PAGE_AGAIN.run(); await flush(); R.rows = ELS['books-rows'].html;
-window.shell.view.show('documents'); await flush(); await window.PAGE_AGAIN.run(); await flush();""", self.books())
+    def test_read_again_reads_the_list_so_a_failed_first_read_recovers(self):
+        """sd:6280: Read again on Learning reads the list again."""
+        out = self.run_view("""R.failed = ELS['learning-rows'].html;
+await window.PAGE_AGAIN.run(); await flush(); R.rows = ELS['learning-rows'].html;""", self.learning(),
+                            wrap="{ const A = ANSWER; let n = 0;"
+                                 " ANSWER = (p, b) => p === '/api/documents/learning' && !n++ ? [500, { error: 'database is locked' }] : A(p, b); }\n")
         self.assertNotIn("Agile Retrospectives", out["R"]["failed"])
         self.assertIn("Agile Retrospectives", out["R"]["rows"])
-        self.assertEqual(out["gets"], ["/api/documents", "/api/documents/books", "/api/documents/books", "/api/documents"])
+        self.assertEqual(out["gets"], ["/api/documents/learning", "/api/documents/learning"])
 
-    def test_a_failed_read_says_so_and_the_documents_list_keeps_its_details(self):
-        out = self.run_view("""window.shell.view.show('books'); await flush(); R.details = ELS.details.html;""",
-                            {"/api/documents/books": [500, {"error": "no such table: item"}]})
-        self.assertIn({"kind": "error", "text": "The books, articles and courses were not read: no such table: item. Reload retries it.", "source": "/api/documents/books"},
+    def test_a_failed_read_says_so_and_selects_nothing(self):
+        out = self.run_view("""R.details = ELS.details.html; R.rows = ELS['learning-rows'].html; R.count = OUT.counts.learning;""",
+                            {"/api/documents/learning": [500, {"error": "no such table: item"}]})
+        self.assertIn({"kind": "error", "text": "The books, articles, courses and videos were not read: no such table: item. Reload retries it.", "source": "/api/documents/learning"},
                       out["states"])
-        self.assertIn("The books, articles and courses were not read, so nothing is selected.", out["R"]["details"])
+        self.assertIn("The titles were not read, so nothing is selected.", out["R"]["details"])
+        self.assertEqual((out["R"]["rows"], out["R"]["count"]), ("", None), "a list that was not read counts nothing")
+
+    def test_the_area_pick_narrows_the_list_and_counts_each_area(self):
+        """sd:15772: each row carries its area, its own or its repo's; the Area pick keeps one area's rows."""
+        docs = self.learning()
+        rows = docs["/api/documents/learning"][1]["rows"]
+        self.assertEqual({row["area"] for row in rows}, {"personal"}, "a vault row with no area of its own is Personal")
+        next(row for row in rows if row["title"] == "A Talk")["area"] = "mail"
+        out = self.run_view("""R.areas = JSON.parse(JSON.stringify(OUT.areaCounts)); window.shell.view.areaSet('mail'); await flush();
+R.rows = ELS['learning-rows'].html; R.count = OUT.counts.learning; R.tally = ELS['learning-tally'].html;
+window.shell.view.areaSet('personal'); await flush(); R.own = ELS['learning-rows'].html; R.ownCount = OUT.counts.learning;""", docs,
+                            before="window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'mail', label: 'Mail' }];\n")
+        r = out["R"]
+        titles = lambda rows: re.findall(r'<button type="button">([^<]+)</button>', rows)  # noqa: E731
+        self.assertEqual(r["areas"], {"learning": {"all": 6, "mail": 1, "personal": 5}})
+        self.assertEqual((titles(r["rows"]), r["count"]), (["A Talk"], 1))
+        self.assertEqual((len(titles(r["own"])), r["ownCount"]), (5, 5))
+        self.assertNotIn("A Talk", r["own"])
 
 
 class TheAddActions(Run):
@@ -1440,7 +1662,7 @@ class TheAddActions(Run):
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "documents", "Documents", "/documents", ("/api/documents", "/api/documents/books", "/api/documents/videos", "/api/documents/view", "/api/documents/publish", "/api/documents/unpublish",
+    page, section, route, api = "documents", "Documents", "/documents", ("/api/documents", "/api/documents/learning", "/api/documents/books", "/api/documents/videos", "/api/documents/view", "/api/documents/publish", "/api/documents/unpublish",
                                                                          "/api/documents/publish-now", "/api/documents/publish-now/drain-x-20261018T000000Z")
 
 

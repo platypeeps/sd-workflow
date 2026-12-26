@@ -93,20 +93,10 @@
 
   // sd:6164: a realm place's Tasks also lists the realm's open GitHub and Jira issues (places.realm_issues), each marked by
   // its source and linked to its tracker in a new tab. An issue Hide hid (sd:6175) shows under Hidden in the list's
-  // Open | Hidden (sd:6701), kept as ?issues-hidden=.
-  let issuesHid = null;  // read from the URL at the first draw: shell.js loads after this script
+  // Operator 2026-12-24: the area's tickets list on Tickets alone, by its Area pick; here, their count and the way there.
   function issuesHTML(doc) {
     if (!doc.issues) return '';
-    issuesHid ??= window.shell.aside.mode('issues-hidden');
-    const hidden = doc.issues.filter(r => r.hidden).length, rows = doc.issues.filter(r => window.shell.aside.shows(issuesHid, r.hidden));
-    const notes = [doc.issues_reason && `Not every issue was read: ${doc.issues_reason}.`, doc.issues_store?.reason && `Hide is off: ${doc.issues_store.reason}.`].filter(Boolean);
-    return html`<div class="place-issues-head"><h3>Issues</h3><div class="filters toolbar-2" id="place-issues-filters">${window.shell.aside.seg('issues-hidden', 'Hidden', issuesHid, { open: doc.issues.length - hidden, aside: hidden })}</div><p class="note">The realm's open GitHub and Jira issues assigned to you, filed by you or watched, as Issues' Your issues lists them.</p></div>
-      ${notes.map(n => html`<p class="note">${n}</p>`)}
-      <table class="ledger place-issues" data-toolbar="place-issues-filters"><thead><tr><th scope="col">Source</th><th scope="col">Issue</th><th scope="col">Title</th><th scope="col" class="hide-sm">Repo</th><th scope="col" class="hide-sm">Why</th></tr></thead>
-      <tbody>${rows.length ? rows.map(r => html`<tr${r.hidden ? html` class="hidden-row"` : ''}><td class="src">${r.tracker}</td>
-        <td class="ref">${r.url ? html`<a href="${r.url}" target="_blank" rel="noopener">${r.ref}</a>` : r.ref}</td>
-        <td class="what">${r.title}${r.hidden ? html` <span class="note">(hidden)</span>` : ''}</td><td class="hide-sm">${r.repo}</td><td class="hide-sm">${r.reason || '—'}</td></tr>`)
-        : html`<tr class="empty"><td colspan="5">${hidden ? `No issue shown: ${plural(hidden, 'hidden issue')}.` : 'No open issue of yours in this realm.'}</td></tr>`}</tbody></table>`;
+    return html`<p class="note place-issues-head"><a href="/issues" data-area-pick="${document.body.dataset.place || ''}">${plural(doc.issues.filter(r => !r.hidden).length, 'open ticket')}</a> in this area, listed on Tickets.</p>`;
   }
 
   // Each place view: its table head, one row, the empty text and the tally.
@@ -244,14 +234,9 @@
   document.addEventListener('click', e => {
     const run = e.target.closest('[data-tile-act]');
     if (run) { runTile(run); return; }
-    const hb = e.target.closest('button[data-aside="issues-hidden"]');
-    if (hb) {
-      issuesHid = hb.dataset.v;
-      const q = new URLSearchParams(location.search), v = window.shell.aside.param(issuesHid);
-      if (v) q.set('issues-hidden', v); else q.delete('issues-hidden');
-      window.shell.url(q.toString());
-      if (RAW.tasks?.state === 'read') draw('tasks'); return;
-    }
+    // The link to a core dashboard picks this area there: the shell keeps each page's Area pick under its path.
+    const to = e.target.closest('a[data-area-pick]');
+    if (to) { try { localStorage.setItem(`sd.area.${new URL(to.href).pathname}`, to.dataset.areaPick); } catch (_) { /* blocked: Tickets opens on All areas */ } return; }
     // A view that reads its own document (data-api) has its Open | All here; HOA's Tasks is hoa.js's.
     const f = e.target.closest('.place-view[data-api] [data-f]');
     if (OPEN[f?.dataset?.f]) { show(f.dataset.f, f.dataset.v); return; }
@@ -480,7 +465,9 @@
   window.places = { viewSwitch, place, reread, again };
   // Top level: places.js loads before shell.js, which reads PAGE_VIEWS when it loads.
   if (document.body.dataset.place && !document.documentElement.hasAttribute('data-kiosk')) {
-    window.PAGE_VIEWS = blocks.map(b => ({ id: b.dataset.placeView, label: b.dataset.label, ...(b.dataset.api ? { api: b.dataset.api } : {}) }));
+    // Operator 2026-12-24 (sd:15772): the shell lists the views by name; Overview is the one that opens first.
+    window.PAGE_VIEWS = blocks.map(b => ({ id: b.dataset.placeView, label: b.dataset.label, ...(b.dataset.api ? { api: b.dataset.api } : {}),
+      ...(b.dataset.placeView === 'overview' ? { first: true } : {}) }));
     document.addEventListener('shell:ready', place, { once: true });
   }
 })();

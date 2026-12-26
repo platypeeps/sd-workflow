@@ -11,7 +11,7 @@ Three made-up examples show the range:
 | Prefix | Repository | Declares |
 |---|---|---|
 | `acmew` | `acme-writing` | four `kinds`, a vault `store`, three `config` keys, four templates, no skills |
-| `acmeops` | `acme-ops` | four `dashboard.actions` and nothing else |
+| `acmeops` | `acme-ops` | `dashboard.pages` with two pages and nothing else |
 | `acmeclub` | `acme-club` | `issues`, two `config` keys, seven `acmeclub-*` skills, no kinds |
 
 They differ that widely on purpose. A domain pack declares the surfaces it
@@ -66,13 +66,15 @@ run — `sd config get <prefix>.<key>`.
 | Key | Required | What it buys | Validator |
 |---|---|---|---|
 | `prefix` | yes | two to eight lowercase letters, unique across registered plugins; `sd`, `se` and the core settings namespaces are reserved | `validate_prefix` |
+| `channels` | no | the ways the plugin delivers one message to you, each `{id, label, send}`; `send` is the command as a list, with `{title}` and `{body}` | `validate_channels` |
+| `name` | no | what the plugin is called where it is listed, in place of its prefix: one line, up to 40 characters | `validate_name` |
 | `description` | no | one line, up to 300 characters, saying what the plugin adds and for whom; `sd plugin list` and Settings show it, or No description | `validate_description` |
 | `interface` | no | the integer `sd plugin lock` pins alongside the manifest digest | `compute_lock` |
 | `kinds` | no | notes this plugin stores, their fields and their status ladders | `validate_kinds` |
 | `store` | no | which driver holds those kinds, and where | `validate_store` |
 | `config` | no | the settings this plugin will accept, declared up front | `validate_config` |
 | `issues` | no | `repo`, as `owner/name`, so a reader of `sd plugin list` need not guess | `validate_issues` |
-| `dashboard` | no | `pages`, a folder of page modules, and `actions` the dashboard may offer | `validate_pages`, `validate_actions` |
+| `dashboard` | no | `pages`, a folder of page modules | `validate_pages` |
 | `vendor` | no | upstream content this checkout carries a copy of, named and hashed | `validate_vendor` |
 | `workflow` | no | the kinds kept as rows, each ladder word mapped to a row status | `validate_workflow` |
 | `skills`, `agents`, `bin` | no | names under `skills/<name>/SKILL.md` and `agents/<name>.md` that `sd_install.py --user` copies into `~/.claude` beside the pack's, and executables under `bin/<name>` it links onto PATH beside the pack's commands; a name the pack or another plugin installs refuses | `validate_payload` |
@@ -194,11 +196,8 @@ one of the kind's `fields`. A plugin without the block imports nothing.
   `<prefix>.<name>` or `dashboard.<name>` rows Settings lists and saves
   (`source:dashboard/sd_dashboard/v2/pages/__init__.py::Page`). One that does
   not check skips the plugin. `tile` and `tabs` refuse: nothing
-  reads them (sd:12087). `dashboard.actions` are
-  `{id, label, run}` the dashboard may offer. `acmeops` declares four. **Check
-  before declaring one:** the local dashboard finds document roots on disk and
-  does not open plugin manifests, so on this machine an action is printed and
-  not run.
+  reads them (sd:12087). `actions` refuses too: nothing ran one, and a page's
+  own route does the work now. `acmeops` declares two pages and no more.
 - `vendor.<name>` takes `source` and `path`, both required, the path inside the
   checkout — an absolute path, a `..` segment, or a symlink that resolves out of
   it all refuse. `sd plugin lock` hashes exactly what is declared.

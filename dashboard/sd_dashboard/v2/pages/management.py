@@ -13,8 +13,14 @@ from . import Api, Page
 
 def _read(read):
     from ... import management_screen
+    from ...places import placer
 
-    return management_screen.document(read.connection, now=read.now, fleet=read.fleet, jobs=read.jobs, services=read.services)
+    # `aged`: the page reads once more on a `refreshing` section (management.js), so an aged fleet read is no wait (sd:15865).
+    fleet = getattr(read.fleet, "aged", read.fleet)
+    doc, area = management_screen.document(read.connection, now=read.now, fleet=fleet, jobs=read.jobs, services=read.services), placer(read.connection)
+    for repo in doc.get("repos") or []:
+        repo["area"] = area(repo=repo.get("path"))  # the rail's Area pick (sd:15772)
+    return doc
 
 
 def _research(read):

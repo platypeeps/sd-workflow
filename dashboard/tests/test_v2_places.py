@@ -1,4 +1,4 @@
-"""The HOA and Home sub-views (Tasks, Briefs, Reports) and Tasks' realm sub tabs (sd:6263).
+"""The HOA and Home sub-views (Tasks, Briefs, Reports) and Tasks' Area pick (sd:6263, sd:15772).
 
 What this slice promises: one rule places a row in an area (`places.area_of`): an item of the hoa checkout is HOA, an
 item with no repo is Home, and a report is in neither, since an area's Reports view holds it. The place pages' Tasks
@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import sd_dashboard
 import test_v2_tasks
 from sd_dashboard import (
     places,
@@ -27,6 +28,8 @@ from sd_dashboard import (
     tasks_screen,
     v2,
 )
+from sd_dashboard.v2 import pages as registry
+from sd_dashboard.v2.pages import Area, Page
 from sd_db import (
     reporting,
     repos,
@@ -39,7 +42,7 @@ from sd_db import (
 from sd_db import votes as sd_votes
 from support import NOW, ScreenCase, before_5648
 from test_now_screen import JobsBackend
-from test_v2_tasks import SHELL, STAND_IN
+from test_v2_tasks import SHELL, STAND_IN, without_targets
 from test_v2_today import OSASCRIPT
 from test_workflow_actions import BrowserSession
 
@@ -77,7 +80,8 @@ class Fixture(ScreenCase):
         self.hoa = self.repo("/repos/hoa")
         self.other = self.repo("/repos/system")
         self.hoa_item = self.item("Fix the valve log", kind="task", repo=self.hoa)
-        self.home_item = self.item("Clean the gutters", kind="task")
+        # A house chore: it has no repo and links a home asset, so it is Home's (operator 2026-12-25, sd:15863).
+        self.home_item = self.item("Clean the gutters", kind="task", fields={"asset": 3})
         self.other_item = self.item("Tune the gate", kind="task", repo=self.other)
         self.item("A settled HOA item", kind="task", repo=self.hoa, status="done")
         # A report no repo owns is not a Home issue: the family's Reports view holds it.
@@ -184,8 +188,8 @@ class Tasks(Fixture):
 
     def test_a_plugin_kind_idea_with_a_topic_area_takes_its_plugins_checkout_realm(self):
         """sd:13827: a vault idea whose `area:` is a topic (Observability, no area id) and whose `fields.kind` a
-        registered plugin declares sits in that plugin's checkout realm, not Home; a kind no plugin declares, and
-        an idea with a valid own area, keep the old rule."""
+        registered plugin declares sits in that plugin's checkout realm; a kind no plugin declares is Personal's
+        (operator 2026-12-25: it was Home's too), and an idea with a valid own area keeps its area."""
         self.realms_row("realm|work|Work|/repos/writing*\n")
         market = self.item("A market note", kind="idea", fields={"kind": "market", "area": "Observability"})
         stray = self.item("A stray note", kind="idea", fields={"kind": "other", "area": "Observability"})
@@ -193,12 +197,12 @@ class Tasks(Fixture):
         with mock.patch.dict(places.PLUGIN_KINDS, {"market": "/repos/writing"}, clear=True):
             rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
             self.assertEqual((rows[market]["realm"], rows[market]["area"]), ("work", None))
-            self.assertEqual((rows[stray]["realm"], rows[stray]["area"]), ("personal", "home"))
+            self.assertEqual((rows[stray]["realm"], rows[stray]["area"], rows[stray]["place"]), ("personal", None, "personal"))
             self.assertEqual(rows[tagged]["area"], "hoa")
             self.assertIn(market, self.ids(places.tasks(self.connection, "work", now=NOW)))
             home = self.ids(places.tasks(self.connection, "home", now=NOW))
             self.assertNotIn(market, home)
-            self.assertIn(stray, home)
+            self.assertNotIn(stray, home)
 
     def test_plugin_kinds_map_each_declared_kind_to_its_checkout(self):
         """sd:13827: the first plugin declaring a kind wins; a checkout outside git falls back to the root."""
@@ -218,7 +222,7 @@ class Tasks(Fixture):
         for area in places.AREAS:
             doc = places.tasks(self.connection, area, now=NOW)
             self.assertTrue(doc["rows"], area)
-            self.assertEqual(doc["rows"], [listed[r["id"]] for r in doc["rows"]], area)
+            self.assertEqual([without_targets(r) for r in doc["rows"]], [listed[r["id"]] for r in doc["rows"]], area)
             self.assertEqual(doc["lead"], page["lead"], area)
 
     def test_a_scheduled_occurrence_is_no_place_task_until_it_opens(self):
@@ -234,7 +238,7 @@ class Tasks(Fixture):
     def test_a_places_done_rows_are_the_weeks_done_items_kept_apart_from_its_open_rows(self):
         """sd:5752: a place's Tasks All view lists the week's done items, as Tasks does (`backlog_items`' bound); `rows`
         stays the open ones, which every count reads. HOA's are /api/hoa's `items.done`, each `ok`."""
-        swept = self.item("Swept the porch", kind="task", status="done")
+        swept = self.item("Swept the porch", kind="task", status="done", fields={"area": "home"})
         old = self.item("Painted the fence", kind="task", status="done")
         self.age(old, 30)
         home = places.tasks(self.connection, "home", now=NOW)
@@ -242,7 +246,7 @@ class Tasks(Fixture):
         hoa = places.tasks(self.connection, "hoa", now=NOW)
         self.assertEqual((self.ids(hoa), len(hoa["done"])), ([self.hoa_item], 1))
         listed = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
-        self.assertEqual(home["done"], [listed[swept]], "a done row is the Tasks page's row too")
+        self.assertEqual([without_targets(r) for r in home["done"]], [listed[swept]], "a done row is the Tasks page's row too")
 
 
 class Realms(Fixture):
@@ -320,7 +324,8 @@ class Realms(Fixture):
         self.realms_row(None)
         doc = tasks_screen.document(self.connection, now=NOW)
         realm = {r["id"]: r["realm"] for r in doc["rows"]}
-        self.assertEqual((realm[self.hoa_item], realm[self.home_item], realm[self.other_item]), ("hoa", "personal", None))
+        # sd:15785: a row never set names no realm, so a repo row is Personal's; only a row that did not read is unknown.
+        self.assertEqual((realm[self.hoa_item], realm[self.home_item], realm[self.other_item]), ("hoa", "personal", "personal"))
         self.assertEqual(doc["realms"]["state"], "missing")
 
     def pull_report(self, url, run):
@@ -352,7 +357,7 @@ class Realms(Fixture):
         self.assertEqual((realm[scan], realm[self.alarm], realm[other]), ("work", "personal", "personal"))
         self.realms_row(None)
         unread = {r["id"]: r["realm"] for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
-        self.assertIsNone(unread[scan], "without the realm list a report's realm is unknown, as a repo row's")
+        self.assertEqual(unread[scan], "personal", "without a realm list a report is Personal's, as a repo row is (sd:15785)")
 
     def test_a_report_realm_is_unknown_when_its_source_did_not_read_and_hoa_without_a_realm_list(self):
         """pack sd:7792: a family list that did not read made a report Personal, not unknown; and a missing realm list
@@ -469,8 +474,8 @@ class Reports(Fixture):
 
 
 class TheRowWins(Fixture):
-    """sd:5109: the realm and family lists are setting rows. A cleared row reads as missing, and a row that does not
-    read is unknown: no page reads a file in its place (sd:11237)."""
+    """sd:5109: the realm and family lists are setting rows. A cleared row reads as missing, which names no realm
+    (sd:15785), and a row that does not read is unknown: no page reads a file in its place (sd:11237)."""
 
     def setUp(self):
         super().setUp()
@@ -496,7 +501,7 @@ class TheRowWins(Fixture):
                 mock.patch.object(reports_screen, "FAMILIES_CONFIG", families, create=True):
             doc = tasks_screen.document(self.connection, now=NOW)
             reports = places.reports(self.connection, "home", now=NOW, jobs=self.jobs)
-        self.assertEqual((doc["realms"]["state"], self.realm(doc)), ("missing", None))
+        self.assertEqual((doc["realms"]["state"], self.realm(doc)), ("missing", "personal"))
         self.assertEqual(reports["state"], "unknown")
 
     def test_a_realms_row_wins_over_the_file(self):
@@ -509,7 +514,7 @@ class TheRowWins(Fixture):
         writes.set_setting(self.connection, "dashboard.realms", "realm|lab|Lab|/repos/system\n")
         writes.set_setting(self.connection, "dashboard.realms", None)
         doc = tasks_screen.document(self.connection, now=NOW)
-        self.assertEqual((doc["realms"]["state"], self.realm(doc)), ("missing", None))
+        self.assertEqual((doc["realms"]["state"], self.realm(doc)), ("missing", "personal"))
 
     def test_a_realms_row_that_does_not_read_is_unknown_and_reads_no_file(self):
         with self.refuse():
@@ -619,6 +624,293 @@ class RealmPlaces(RealmFixture):
         self.assertEqual(self.ids(places.briefs(self.connection, "home", now=NOW)), [self.fun_brief])
 
 
+def plugin_page(section, realm, route=None):
+    """A plugin's page that stands for `realm`, as a plugin's `Area(realm=)` registers one (sd:15772)."""
+    return Page(section=section, routes=(route or f"/{realm}",), html="x.html", item="sd:15772", area=Area("box", realm=realm))
+
+
+class TheAreas(RealmFixture):
+    """sd:15772: an area is its plugin's. `places.placer` gives a shared page's row its area id, and Personal, the
+    framework's own place, holds what no registered plugin page's area claims."""
+
+    ACME, HOA, HOME = plugin_page("Acme", "acme"), plugin_page("HOA", "hoa"), plugin_page("Home", "home")
+
+    def setUp(self):
+        super().setUp()
+        # No test reads another's kept reading of the plugins' repos, nor this machine's plugin config: a plugin
+        # declares no `repos` key unless a test says so.
+        self.patch(places, "_REPOS", new={"at": float("-inf"), "found": {}})
+        self.pack = self.patch(sd_dashboard, "pack_call", side_effect=ValueError("no such plugin"))
+
+    def own(self, globs):
+        """Each area's own repo globs, as its plugin's `repos` key gives them."""
+        self.patch(places, "plugin_repos", return_value=globs)
+
+    def patch(self, target, name, **how):
+        patcher = mock.patch.object(target, name, **how)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def plugins(self, *pages):
+        self.patch(registry, "PAGES", new=[*v2.CORE, *pages])
+
+    def refuse(self):
+        return RealmPlaces.refuse(self)
+
+    def test_an_area_is_one_a_registered_plugin_page_stands_for(self):
+        self.assertEqual(places.plugin_areas(), {})
+        self.plugins(self.ACME, plugin_page("Bare", "", "/bare"))
+        self.assertEqual(places.plugin_areas(), {"acme": "Acme"})
+
+    def test_the_shell_is_told_personal_first_then_each_plugin_area_by_name(self):
+        held = [{"id": "acme", "label": "The row's label", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}]
+
+        def told(key):
+            return json.loads(re.search(rf"^window\.{key} = (.*);$", v2.sections(realms=held).decode(), re.M)[1])
+
+        self.assertEqual(told("SHELL_AREAS"), [{"id": "personal", "label": "Personal"}])
+        self.plugins(plugin_page("Zebra", "acme"), plugin_page("apple", "zoo"), plugin_page("Bare", "", "/bare"))
+        self.assertEqual(told("SHELL_AREAS"), [{"id": "personal", "label": "Personal"}, {"id": "zoo", "label": "apple"},
+                                               {"id": "acme", "label": "Zebra"}])
+        # A realm a plugin page stands for goes by the page's name on every page that lists realms.
+        self.assertEqual(told("SHELL_REALMS"), [{"id": "acme", "label": "Zebra", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}])
+
+    def test_a_row_is_its_repos_area_and_a_realm_with_no_plugin_page_is_personal(self):
+        self.repo("/repos/lab")
+        self.plugins(self.ACME)
+        area = places.placer(self.connection)
+        self.assertEqual([area(repo=repo) for repo in (self.site, "/repos/lab", self.other, self.hoa, None)],
+                         ["acme", "personal", "personal", "personal", "personal"])
+        # The hoa checkout is HOA's once the hoa plugin's page stands for it; without the page there is no such area.
+        self.plugins(self.ACME, self.HOA)
+        self.assertEqual(places.placer(self.connection)(repo=self.hoa), "hoa")
+
+    def test_a_rows_own_area_wins_and_one_no_plugin_stands_for_falls_back_to_the_repo(self):
+        self.plugins(self.ACME)
+        area = places.placer(self.connection)
+        self.assertEqual(area(repo=self.site, own="Personal"), "personal", "the vault writes Personal")
+        self.assertEqual(area(repo=self.other, own=" ACME "), "acme")
+        self.assertEqual((area(repo=self.site, own="lab"), area(repo=self.other, own="lab")), ("acme", "personal"))
+
+    def test_a_job_of_an_areas_family_is_that_areas_and_any_other_job_personal(self):
+        self.plugins(self.ACME)
+        area = places.placer(self.connection)
+        self.assertEqual([area(job=job) for job in ("acme-nightly", "weekly-scan", "hoa-mission-alarms")], ["acme", "personal", "personal"])
+        self.plugins(self.ACME, self.HOA)
+        self.assertEqual(places.placer(self.connection)(job="hoa-mission-alarms"), "hoa")
+
+    def test_a_github_repo_is_the_area_of_its_registered_checkout(self):
+        upsert_repo(self.connection, self.site, remote="git@github.com:Example/Acme-Site.git")
+        self.plugins(self.ACME)
+        area = places.placer(self.connection)
+        self.assertEqual((area(slug="example/ACME-site"), area(slug="example/unknown")), ("acme", "personal"))
+
+    def test_rows_that_did_not_read_leave_the_area_unknown_not_personal(self):
+        self.plugins(self.ACME)
+        with self.refuse():
+            area = places.placer(self.connection)
+        self.assertIsNone(area(repo=self.site))
+        self.assertIsNone(area(job="acme-nightly"))
+        self.assertEqual(area(), "personal", "a row with no repo is Personal whatever was read")
+
+    def test_with_no_realms_row_and_no_plugin_a_repo_row_is_personal(self):
+        """sd:15785: a row never set names no realm, which is read, not unknown: every repo row is Personal's. Only a row
+        that did not read leaves the area unknown (the test above)."""
+        self.realms_row(None)
+        area = places.placer(self.connection)
+        self.assertEqual([area(repo=repo) for repo in (self.site, self.other, None)], ["personal", "personal", "personal"])
+        rows = {row["id"]: row["realm"] for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual((rows[self.acme_item], rows[self.other_item]), ("personal", "personal"))
+
+    def test_a_plugins_repos_key_names_its_areas_globs_and_the_reading_is_kept(self):
+        def keys(module, name, prefix):
+            if prefix == "lab":
+                raise ValueError("lab declares no config")
+            return {"repos": {"value": {"acme": " ~/repos/acme-*, /srv/acme ,", "hoa": ""}[prefix]}, "other": {"value": "x"}}
+
+        self.pack.side_effect = keys
+        self.plugins(self.ACME, self.HOA, plugin_page("Lab", "lab"), plugin_page("Bare", "", "/bare"))
+        found = places.plugin_repos()
+        # One read per plugin page that stands for an area, by its route's name; `~` is the home folder. A plugin with
+        # no list, and one whose keys did not read, name no repos.
+        self.assertEqual(found, {"acme": [str(Path.home() / "repos/acme-*"), "/srv/acme"]})
+        self.assertEqual([call.args for call in self.pack.call_args_list],
+                         [("sd_main_config", "config_values", name) for name in ("acme", "hoa", "lab")])
+        self.assertEqual(places.plugin_repos(), found)
+        self.assertEqual(self.pack.call_count, 3, "a second read inside REPOS_SECONDS read every manifest again")
+        places._REPOS["at"] -= places.REPOS_SECONDS
+        places.plugin_repos()
+        self.assertEqual(self.pack.call_count, 6)
+
+    def test_a_plugins_own_repos_replace_the_rows_globs_for_its_area_and_add_an_area_the_row_lacks(self):
+        self.plugins(self.ACME, self.HOA)
+        self.own({"acme": ["/srv/acme"], "hoa": ["/repos/hoa-*"]})
+        found = places.realms(self.connection)
+        self.assertEqual((found["state"], found["list"]),
+                         ("read", [{"id": "acme", "label": "Acme", "globs": ["/srv/acme"]}, {"id": "lab", "label": "Lab", "globs": ["/repos/lab"]},
+                                   {"id": "hoa", "label": "HOA", "globs": ["/repos/hoa-*"]}]))
+        area = places.placer(self.connection)
+        self.assertEqual((area(repo="/srv/acme"), area(repo=self.site)), ("acme", "personal"), "the row's glob still placed a repo")
+
+    def test_plugin_repos_alone_are_a_read_list_and_a_row_not_read_stays_an_error(self):
+        self.plugins(self.ACME)
+        self.own({"acme": ["/srv/acme"]})
+        self.realms_row(None)
+        found = places.realms(self.connection)
+        self.assertEqual((found["state"], found["list"]), ("read", [{"id": "acme", "label": "Acme", "globs": ["/srv/acme"]}]))
+        with self.refuse():
+            self.assertEqual(places.realms(self.connection)["state"], "error")
+
+    def test_without_a_plugins_own_repos_the_realm_rows_lines_stand(self):
+        self.plugins(self.ACME)
+        self.assertEqual([(r["id"], r["globs"]) for r in places.realms(self.connection)["list"]],
+                         [("acme", ["/repos/acme-*"]), ("lab", ["/repos/lab"])])
+
+    def work(self, doc):
+        """The ids of a Tasks view's work rows; a report that needs attention is a row of another kind."""
+        return sorted(row["id"] for row in doc["rows"] if row["kind"] != "report")
+
+    def test_personals_tasks_are_the_open_items_no_plugins_area_claims(self):
+        self.plugins(self.ACME)
+        doc = places.tasks(self.connection, "personal", now=NOW)
+        self.assertEqual((doc["state"], doc["area"], self.work(doc)),
+                         ("read", "personal", sorted([self.hoa_item, self.home_item, self.other_item])))
+        # An item's own area counts before its repo's: one tagged acme leaves Personal, an acme one tagged personal joins it.
+        workflow.edit_item(self.connection, self.home_item, {"area": "acme"}, who="test")
+        workflow.edit_item(self.connection, self.acme_item, {"area": "personal"}, who="test")
+        self.assertEqual(self.work(places.tasks(self.connection, "personal", now=NOW)),
+                         sorted([self.hoa_item, self.other_item, self.acme_item]))
+
+    def test_personals_tasks_hold_no_report_as_no_areas_do(self):
+        """sd:15785: Personal took every report that needs attention, also one whose job a plugin area's family holds,
+        so it showed in Personal's Tasks and in that area's Reports. A report is in no area's Tasks (`places.area_of`);
+        Personal's Reports view lists its own."""
+        self.plugins(self.ACME)
+        doc = places.tasks(self.connection, "personal", now=NOW)
+        self.assertEqual(doc["state"], "read")
+        self.assertEqual([row["id"] for row in doc["rows"] + doc["done"] if row["kind"] == "report"], [])
+
+    def test_without_a_plugin_page_every_open_item_is_personals(self):
+        self.assertEqual(self.work(places.tasks(self.connection, "personal", now=NOW)),
+                         sorted([self.hoa_item, self.home_item, self.other_item, self.acme_item]))
+
+    def chores(self):
+        """A row tagged home, one that links a home asset, one of a kind the Home plugin declares, and an errand."""
+        tagged = self.item("Flush the water heater", kind="task")
+        workflow.edit_item(self.connection, tagged, {"area": "home"}, who="test")
+        care = self.item("Clean the pond filter", kind="task", fields={"asset": 7})
+        kind = self.item("Net the pond", kind="idea", fields={"kind": "pond"})
+        self.patch(places, "PLUGIN_KINDS", new={"pond": "/plugins"})
+        self.patch(places, "KIND_PLUGINS", new={"pond": "home"})
+        return [tagged, care, kind], self.item("Buy stamps", kind="task")
+
+    def test_a_row_with_no_repo_is_homes_as_a_house_chore_and_else_personals_alone(self):
+        """Operator 2026-12-25: a row with no repo is in one area. It is Home's when it is a house chore (its own area
+        is home, it links a home asset, or its kind is the Home plugin's); any other is Personal's. It was in both."""
+        self.plugins(self.ACME, self.HOME)
+        chores, errand = self.chores()
+        chores.append(self.home_item)
+        home, personal = (set(self.work(places.tasks(self.connection, area, now=NOW))) for area in ("home", "personal"))
+        self.assertEqual((sorted(home), sorted(personal & {*chores, errand})), (sorted(chores), [errand]))
+        rows = {r["id"]: r["place"] for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual([rows[i] for i in (*chores, errand)], ["home"] * 4 + ["personal"])
+        # Every open row is in one area, so the areas' counts add up to All.
+        self.assertNotIn(None, rows.values())
+        self.assertEqual(home & personal, set())
+
+    def test_without_the_home_plugin_every_row_with_no_repo_is_personals(self):
+        self.plugins(self.ACME)
+        chores, errand = self.chores()
+        self.assertLessEqual({*chores, errand, self.home_item}, set(self.work(places.tasks(self.connection, "personal", now=NOW))))
+        rows = {r["id"]: r["place"] for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual({rows[i] for i in (*chores, errand, self.home_item)}, {"personal"})
+
+    def test_an_item_put_in_an_area_asks_under_that_area_on_decide(self):
+        """Decide placed a question by its item's repo alone; Tasks takes the item's own area first. One rule."""
+        from sd_dashboard.v2.pages import Read, decide
+
+        self.plugins(self.ACME, self.HOME)
+        moved, chore = self.item("Tune the gate latch", kind="task", repo=self.other), self.item("Clean the gutters twice", kind="task")
+        errand = self.item("Buy stamps", kind="task")
+        workflow.edit_item(self.connection, moved, {"area": "acme"}, who="test")
+        workflow.edit_item(self.connection, chore, {"area": "home"}, who="test")
+        asked = {item: self.note(item, "Which?\nOption: A (Recommended)\nOption: B", kind="question")
+                 for item in (moved, chore, self.other_item, errand)}
+        found = {row["note"]: row["area"] for row in decide._decisions(Read(connection=self.connection, now=NOW))["decisions"]}
+        self.assertEqual([found[asked[item]] for item in (moved, chore, self.other_item, errand)],
+                         ["acme", "home", "personal", "personal"])
+
+    def test_a_plugins_rows_are_in_one_area_on_messages_and_on_tickets(self):
+        """A page under an area's entry (`Area(under=)`) was that area's on Messages and Personal's on Tickets."""
+        from sd_dashboard.v2 import github_routes
+        from sd_dashboard.v2.pages import Read
+
+        pond = Page(section="Pond", routes=("/pond",), html="x.html", item="sd:15863", area=Area("box", under="Home"),
+                    issues=lambda read: [{"key": "pond:1", "title": "A leak"}])
+        self.plugins(self.HOME, pond)
+        self.assertEqual(places.owner_areas(), {"home": "home", "pond": "home"})
+        rows = github_routes._contributed(Read(connection=self.connection, now=NOW), set())
+        self.assertEqual([(row["key"], row["area"]) for row in rows], [("pond:1", "home")])
+
+    def test_a_later_page_that_names_no_area_leaves_its_plugins_area_in_place(self):
+        """Outside review (sd:15862): the plugin's last page won, so a second page that sits in a rail group, with no
+        realm and no entry to sit under, erased the area its first page stands for."""
+        board = Page(section="Acme Board", routes=("/acme/board",), html="x.html", item="sd:15862", area=Area("box", group="Work"))
+        self.plugins(self.ACME, board, self.HOME)
+        self.assertEqual(places.owner_areas(), {"acme": "acme", "home": "home"})
+        self.plugins(board, self.ACME)  # in either order
+        self.assertEqual(places.owner_areas(), {"acme": "acme"})
+
+    def test_personals_tasks_are_an_error_when_the_realm_row_did_not_read(self):
+        with self.refuse():
+            doc = places.tasks(self.connection, "personal", now=NOW)
+        self.assertEqual((doc["state"], doc["rows"]), ("error", []))
+        self.assertIn("realms", doc["reason"])
+
+    def test_personals_briefs_and_reports_are_an_error_when_the_realm_or_family_row_did_not_read(self):
+        """Outside review (sd:15862): `placer` answers None for each row then, every row was filtered out, and Personal
+        drew the failed read as an empty list where every other area says error."""
+        self.plugins(self.ACME)
+        unread = {"state": "error", "source": "x", "problems": ["not read: locked"], "list": []}
+        for name, patch in (("both rows", self.refuse()), ("the realm row", mock.patch.object(places, "realms", return_value=unread)),
+                            ("the family row", mock.patch.object(reports_screen, "families", return_value=unread))):
+            with self.subTest(unread=name), patch:
+                briefs = places.briefs(self.connection, "personal", now=NOW)
+                reports = places.reports(self.connection, "personal", now=NOW, jobs=self.jobs)
+                self.assertEqual((briefs["state"], briefs["rows"], reports["state"], reports["rows"]), ("error", [], "error", []))
+                self.assertRegex(briefs["reason"], "locked")
+                self.assertRegex(reports["reason"], "locked")
+
+    def test_personals_briefs_are_those_of_no_areas_repo_and_no_areas_job(self):
+        self.plugins(self.ACME)
+        doc = places.briefs(self.connection, "personal", now=NOW)
+        self.assertEqual((doc["state"], doc["area"], self.ids(doc)),
+                         ("read", "personal", sorted([self.hoa_brief, self.digest, self.fun_brief, self.system_brief])))
+        self.assertEqual(doc["reader"]["state"], "read")
+        self.plugins(self.ACME, self.HOA, self.HOME)
+        self.assertEqual(self.ids(places.briefs(self.connection, "personal", now=NOW)), [self.system_brief])
+
+    def test_personals_reports_are_those_of_no_areas_job_with_their_details(self):
+        self.plugins(self.ACME, self.HOA, self.HOME)
+        doc = places.reports(self.connection, "personal", now=NOW, jobs=self.jobs)
+        self.assertEqual((doc["state"], doc["area"], self.ids(doc), doc["jobs"]), ("read", "personal", [self.stray], ["weekly-scan"]))
+        details = doc["details"]
+        self.assertEqual(([r["id"] for r in details["reports"]], [j["name"] for j in details["jobs"]], list(details["cadence"])),
+                         ([self.stray], ["weekly-scan"], ["weekly-scan"]))
+        self.plugins(self.ACME)
+        self.assertEqual(self.ids(places.reports(self.connection, "personal", now=NOW, jobs=self.jobs)),
+                         sorted([self.alarm, self.fun, self.stray]))
+
+    def test_a_pull_requests_report_is_personals_unless_its_checkout_is_an_areas(self):
+        upsert_repo(self.connection, self.site, remote="git@github.com:example/acme-site.git")
+        claimed = Realms.pull_report(self, "https://github.com/example/acme-site/pull/4", "r9")
+        own = Realms.pull_report(self, "https://github.com/example/unknown/pull/3", "r10")
+        self.plugins(self.ACME)
+        ids = self.ids(places.reports(self.connection, "personal", now=NOW, jobs=self.jobs))
+        self.assertIn(own, ids)
+        self.assertNotIn(claimed, ids)
+
+
 class RealmIssues(RealmFixture):
     """sd:6164: a realm place's Tasks also lists the operator's open GitHub and Jira issues that /api/github/issues reads
     (issue sources and the shadow sync), only those of the realm's repos, each with its source; issue Hide (sd:6175)
@@ -695,8 +987,12 @@ class TheRoutes(BrowserSession):
             self.assertEqual((status, doc["area"], doc["state"], doc["rows"]), (200, "acme", "unknown", []), path)
             self.assertIn("add ", doc["reason"], path)
             # A Tasks place view or a malformed id is not a realm.
-            for other in ("hoa", "personal", "all"):
+            for other in ("hoa", "home", "all"):
                 self.assertEqual(self.request(f"/api/place/{other}/{view}", headers={"Cookie": self.cookie})[0], 404)
+            # sd:15772: Personal is a place of its own, the framework's: what no plugin's area claims. It needs no realm line.
+            self.assertEqual(self.request(f"/api/place/personal/{view}")[0], 403, view)
+            status, _, body = self.request(f"/api/place/personal/{view}", headers={"Cookie": self.cookie})
+            self.assertEqual((status, json.loads(body)["area"]), (200, "personal"), view)
             self.assertEqual(self.request(f"/api/place/Acme/{view}", headers={"Cookie": self.cookie})[0], 404)
         status, _, page = self.request("/places?realm=acme", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
@@ -1062,7 +1358,7 @@ R.urls = []; window.shell.url = q => R.urls.push(String(q));
 
     def acked_docs(self):
         """Home's documents with one done task and the fun report acknowledged."""
-        self.swept = self.item("Swept the porch", kind="task", status="done")
+        self.swept = self.item("Swept the porch", kind="task", status="done", fields={"area": "home"})
         reporting.acknowledge(self.connection, self.fun, expected_revision=workflow.item_state(self.connection, self.fun)["revision"], who="test")
         self.open_report = report(self, "fun-events-nightly", "r4")
         return self.docs("home")
@@ -1248,9 +1544,12 @@ await window.places.again(); await flush(); R.reports = ELS['reports-rows'].html
 
     def test_the_page_declares_its_views_for_the_shell_before_shell_js(self):
         # places.js loads before shell.js, which reads window.PAGE_VIEWS when it loads (shell.js view:start).
+        # sd:15772: the shell lists a page's views by name, so Overview is marked as the one that opens first.
         for place in ("hoa", "home"):
             out = self.run_page("R.views = window.PAGE_VIEWS;", self.docs(place), place=place)
-            self.assertEqual(out["R"]["views"], [{"id": v, "label": label, **({"api": api} if api else {})} for v, label, api in self.VIEWS[place]], place)
+            self.assertEqual(out["R"]["views"], [{"id": v, "label": label, **({"api": api} if api else {}), **({"first": True} if v == "overview" else {})}
+                                                 for v, label, api in self.VIEWS[place]], place)
+            self.assertEqual([v["id"] for v in out["R"]["views"] if v.get("first")], ["overview"], place)
 
     def test_with_the_shells_view_switch_the_page_draws_none_and_reads_the_view_the_shell_shows(self):
         # The shell's 'shell:view' fired at DOMContentLoaded, before shell:ready: the view it shows then is read at shell:ready.
@@ -1420,27 +1719,29 @@ clickAct('sim', 'Start'); await flush(); R.after = ELS['overview-rows'].html;"""
                   {"tracker": "GitHub", "ref": "#12", "key": "github:example/acme-site#12", "title": "Crash <b>on</b> start", "repo": "acme-site",
                    "reason": "assigned", "url": "https://github.com/example/acme-site/issues/12", "hidden": False}]}
 
-    def test_tasks_lists_the_realms_issues_with_their_source_and_hidden_ones_under_hidden(self):
+    def test_tasks_counts_the_areas_open_tickets_and_its_link_picks_the_area_on_tickets(self):
+        """Operator 2026-12-24 (sd:15772): an area's tickets list on Tickets alone, by its Area pick. The place's Tasks
+        view says how many are open, a hidden one not counted, and the link there picks this area: the shell keeps each
+        page's Area pick under its path. With storage blocked the link still opens Tickets, on All areas."""
         docs = {"/api/place/acme/overview": [200, self.TILES], "/api/place/acme/tasks": [200, self.ISSUES]}
         out = self.run_page("""await go('#view=tasks'); R.rows = ELS['tasks-rows'].html;
-const b = { dataset: { v: 'aside' } };
-(DOC_LISTENERS['click'] || []).forEach(f => f({ button: 0, target: { closest: sel => sel === 'button[data-aside="issues-hidden"]' ? b : null } }));
-await flush(); R.all = ELS['tasks-rows'].html;""", docs, place="acme")
-        rows, aside = out["R"]["rows"], out["R"]["all"]
-        self.assertIn("<h3>Issues</h3>", rows)
-        self.assertIn('<td class="src">GitHub</td>', rows)
-        self.assertIn('<a href="https://github.com/example/acme-site/issues/12" target="_blank" rel="noopener">#12</a>', rows)
-        self.assertIn("Crash &lt;b&gt;on&lt;/b&gt; start", rows)
-        self.assertNotIn("ACME-8", rows, "a hidden issue showed by default")
-        self.assertIn('data-aside="issues-hidden" data-v="aside" aria-pressed="false">Hidden <span class="n">1</span>', rows)
-        # pack sd:7210: the Issues table's column filter joins its Open | Hidden row, not a row of its own.
-        self.assertIn('<h3>Issues</h3><div class="filters toolbar-2" id="place-issues-filters">', rows)
-        self.assertIn('<table class="ledger place-issues" data-toolbar="place-issues-filters">', rows)
-        self.assertIn('<td class="src">Jira</td>', aside)
-        self.assertIn("ACME-8", aside)
-        self.assertNotIn("#12", aside)
-        self.assertIn('data-v="aside" aria-pressed="true"', aside)
-        self.assertNotIn('data-aside="issues-hidden" data-v="all"', rows)
+const a = { href: 'https://example.test/issues?isst=filed', dataset: { areaPick: 'acme' } };
+const click = () => (DOC_LISTENERS['click'] || []).forEach(f => f({ button: 0, target: { closest: sel => sel === 'a[data-area-pick]' ? a : null } }));
+click(); R.blocked = Object.assign({}, KEPT);
+globalThis.localStorage = { setItem: (k, v) => { KEPT[k] = v; } }; click(); R.kept = KEPT;""", docs, place="acme",
+                            before="var KEPT = {}; function URL(href) { this.pathname = href.replace(/^https:\\/\\/[^/]+/, '').split('?')[0]; }")
+        rows = out["R"]["rows"]
+        self.assertIn('<p class="note place-issues-head"><a href="/issues" data-area-pick="acme">1 open ticket</a> in this area, listed on Tickets.</p>', rows)
+        # The rows themselves, their Open | Hidden and their table left the place for Tickets.
+        for gone in ("<h3>Issues</h3>", "place-issues-filters", 'data-aside="issues-hidden"', "ACME-8", "#12", "Crash"):
+            self.assertNotIn(gone, rows)
+        self.assertEqual(out["R"]["blocked"], {}, "a click with storage blocked threw or kept a pick")
+        self.assertEqual(out["R"]["kept"], {"sd.area./issues": "acme"})
+        self.assertEqual(out["posts"], [])
+        # A place whose Tasks read no issue list (HOA, Home) says nothing of tickets.
+        plain = self.run_page("await go('#view=tasks'); R.rows = ELS['tasks-rows'].html;",
+                              {"/api/place/acme/tasks": [200, {k: v for k, v in self.ISSUES.items() if k != "issues"}]}, place="acme")
+        self.assertNotIn("listed on Tickets", plain["R"]["rows"])
 
     def test_a_refused_or_unanswered_start_says_why_and_an_off_button_posts_nothing(self):
         out = self.run_overview("clickAct('app', 'Deploy'); await flush();", answer=(409, {"error": "Staging site Deploy is already running"}))
@@ -1450,54 +1751,76 @@ await flush(); R.all = ELS['tasks-rows'].html;""", docs, place="acme")
 
 
 class TheTasksRealm(Fixture):
-    """sd:6263: Tasks' realm sub tabs (Personal, <realms>, HOA and Home; pack sd:7216 dropped All), in place of sd:5753's
-    Realm filter: tasks.js against the rows `tasks_screen` builds."""
+    """sd:6263, sd:15772: Tasks' Area pick (All areas, Personal and each plugin area), which took the place of its realm
+    sub tabs: tasks.js against the rows `tasks_screen` builds."""
 
-    #: The realms /ui/sections.js hands the page, and the realms.conf line that puts /repos/system in Work.
-    REALMS = "globalThis.SHELL_REALMS = [{ id: 'work', label: 'Work' }];\n"
-    #: A realm tab shown, as the shell's switch shows it.
-    PICK = "const realm = async v => { window.shell.view.show(v); await flush(); };\n"
+    #: The areas /ui/sections.js hands the page: Personal, then each plugin page that stands for a realm, by name. The
+    #: realms.conf line of `realm_doc` puts /repos/system in Work.
+    AREAS = ("globalThis.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'hoa', label: 'HOA' },"
+             " { id: 'home', label: 'Home' }, { id: 'work', label: 'Work' }];\n")
+    #: An area picked, as the shell's Area pick makes the choice.
+    PICK = "const area = async v => { window.shell.view.areaSet(v); await flush(); };\n"
     TITLES = ("Fix the valve log", "Clean the gutters", "Tune the gate")
+    #: The plugin pages that stand for those areas on the server, where each row's `place` is decided (sd:15863).
+    PAGES = (plugin_page("HOA", "hoa"), plugin_page("Home", "home"), plugin_page("Work", "work"))
 
-    def realm_doc(self):
-        self.realms_row("realm|work|Work|/repos/sys*\n")
-        return tasks_screen.document(self.connection, now=NOW)
+    def realm_doc(self, pages=PAGES, row="realm|work|Work|/repos/sys*\n"):
+        self.realms_row(row)
+        # No plugin's `repos` key is read from this machine's config.
+        with mock.patch.object(registry, "PAGES", [*v2.CORE, *pages]), mock.patch.object(places, "plugin_repos", return_value={}):
+            return tasks_screen.document(self.connection, now=NOW)
 
     def run_tasks(self, body, **kw):
-        kw.setdefault("prelude", self.REALMS)
+        kw.setdefault("prelude", self.AREAS)
         return test_v2_tasks.TheScript.run_page(self, self.PICK + body, **kw)
 
-    def test_each_realm_is_a_sub_tab_that_narrows_the_board_and_counts_its_tasks(self):
+    def test_the_area_pick_narrows_the_board_and_each_area_carries_its_open_tasks(self):
+        self.item("Buy stamps", kind="task")  # no repo and no mark of a house chore: Personal's alone
         self.doc, self.details = self.realm_doc(), {}
-        out = self.run_tasks("""R.first = ELS['view-board'].html; R.filters = ELS.filters.html; R.urls = [OUT.urls[OUT.urls.length - 1]];
-R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key]);
-for (const v of ['work', 'hoa', 'home', 'personal']) { await realm(v); R[v] = ELS['view-board'].html; R.urls.push(OUT.urls[OUT.urls.length - 1]); }""")
+        out = self.run_tasks("""R.first = ELS['view-board'].html; R.sub = ELS.subhead.html; R.filters = ELS.filters.html; R.urls = [OUT.urls[OUT.urls.length - 1]];
+for (const v of ['work', 'hoa', 'home', 'personal', '']) { await area(v); R[v || 'all'] = ELS['view-board'].html; R.urls.push(OUT.urls[OUT.urls.length - 1]); }""")
         r = out["R"]
-        # The tabs: Personal, each dashboard.realms realm, HOA and Home, each with its v key off l, b and m. pack sd:7216:
-        # no All; every task sits in Personal or a realm.
-        # Operator 2026-11-20: Work first, then each realm, Personal and Home; HOA last.
-        self.assertEqual(r["views"], [["work", "Work", "w"], ["personal", "Personal", "p"], ["home", "Home", "o"],
-                                      ["hoa", "HOA", "h"]])
-        # Realm is no filter now: the bar holds Kind, Repo and the rest, in every tab.
+        # Realm is no filter of the bar: it holds Kind, Repo and the rest, under every area.
         self.assertNotIn('data-pick="realm"', r["filters"])
         self.assertIn('data-pick="kind"', r["filters"])
-        # Operator 2026-11-20: Work, the first tab, opens first. sd:5064: Personal is every row no realm claims: the one
-        # with no repo. pack sd:7687: the hoa checkout's row is realm hoa, so it sits in HOA alone, not in Personal too.
-        self.assertEqual([t in r["first"] for t in self.TITLES], [False, False, True])
-        self.assertEqual([t in r["work"] for t in self.TITLES], [False, False, True])
-        self.assertEqual([t in r["hoa"] for t in self.TITLES], [True, False, False])
-        self.assertEqual([t in r["home"] for t in self.TITLES], [False, True, False])
-        self.assertEqual([t in r["personal"] for t in self.TITLES], [False, True, False])
-        # Each tab carries its tasks (sd:5524); the shell keeps the tab in #view=, so the query names no realm.
-        # The report row is in no realm (places.realm_of), so it sits in Personal too.
-        # pack sd:7687: the hoa checkout's open and done rows left Personal for HOA (Personal held 4).
-        # sd:8018: HOA counts its open row only; the done one stays on the board.
-        self.assertEqual(out["counts"], {"personal": 2, "work": 1, "hoa": 1, "home": 1})
-        self.assertEqual(r["urls"], ["view=board"] * 5)
+        # sd:15772: the page opens on All areas, which lists every row and says so.
+        self.assertEqual([t in r["first"] for t in self.TITLES], [True, True, True])
+        self.assertTrue(r["sub"].startswith("All areas · "), r["sub"])
+        # sd:5064: Personal is every row no area claims. pack sd:7687: the hoa checkout's row sits in HOA alone.
+        # Operator 2026-12-25 (sd:15863): a row is in one area. The house chore with no repo is Home's and not
+        # Personal's; the unmarked row with no repo is Personal's and not Home's. Each was in both.
+        titles = (*self.TITLES, "Buy stamps")
+        self.assertEqual([t in r["work"] for t in titles], [False, False, True, False])
+        self.assertEqual([t in r["hoa"] for t in titles], [True, False, False, False])
+        self.assertEqual([t in r["home"] for t in titles], [False, True, False, False])
+        self.assertEqual([t in r["personal"] for t in titles], [False, False, False, True])
+        self.assertEqual(r["all"], r["first"], "All areas picked again draws what the page opened on")
+        # Each area carries its open tasks beside its name (sd:5524), and the areas add up to All; the shell keeps the
+        # pick, so the query names no area. The report row is where Reports puts it: its job's family is HOA's.
+        # sd:8018: HOA counts its open rows only; the done one stays on the board.
+        counts = out["areaCounts"][""]
+        self.assertEqual(counts, {"all": 5, "personal": 1, "work": 1, "hoa": 2, "home": 1})
+        self.assertEqual(sum(n for area, n in counts.items() if area != "all"), counts["all"])
+        self.assertEqual(out["picked"], ["work", "hoa", "home", "personal", ""])
+        self.assertEqual(r["urls"], ["view=board"] * 6)
+
+    def test_a_realm_no_plugin_page_stands_for_leaves_its_rows_to_personal(self):
+        """sd:15772: an area is its plugin's. Without the plugin there is no such area in the pick, and the rows of its
+        realm, the hoa checkout's too, are Personal's."""
+        self.doc, self.details = self.realm_doc(pages=()), {}
+        out = self.run_tasks("""R.areas = window.shell.view.areas().map(a => a.id);
+await area('work'); R.work = window.shell.view.area(); await area('personal'); R.personal = ELS['view-board'].html;""",
+                             prelude="globalThis.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }];\n")
+        r = out["R"]
+        self.assertEqual(r["areas"], ["", "personal"])
+        self.assertEqual(r["work"], "", "a realm with no plugin page was picked as an area")
+        self.assertEqual([t in r["personal"] for t in self.TITLES], [True, True, True])
+        self.assertEqual(out["areaCounts"][""], {"all": 4, "personal": 4})
 
     def test_a_vault_task_with_its_own_home_area_sits_in_home_alone(self):
         """pack sd:8010: a vault task tagged home (`sd task edit N --area home`) shows under Home and in no Personal or
-        realm tab; an untagged vault task stays in Personal, and the row with no repo stays in Personal and Home."""
+        realm area; an untagged vault task stays in Personal, and the house chore with no repo is Home's alone
+        (operator 2026-12-25: it was in Personal too)."""
         vault = self.repo("/repos/vault")
         upkeep = self.item("Flush the water heater", kind="task", repo=vault)
         self.item("Plan the trip", kind="task", repo=vault)
@@ -1505,83 +1828,108 @@ for (const v of ['work', 'hoa', 'home', 'personal']) { await realm(v); R[v] = EL
         workflow.edit_item(self.connection, upkeep, {"area": "home"}, who="test")
         workflow.edit_item(self.connection, work, {"area": "home"}, who="test")
         self.doc, self.details = self.realm_doc(), {}
-        out = self.run_tasks("for (const v of ['personal', 'work', 'hoa', 'home']) { await realm(v); R[v] = ELS['view-board'].html; }")
+        out = self.run_tasks("for (const v of ['personal', 'work', 'hoa', 'home']) { await area(v); R[v] = ELS['view-board'].html; }")
         r, titles = out["R"], ("Flush the water heater", "Plan the trip", "Clean the gutters", "Tag the work task")
-        self.assertEqual([t in r["personal"] for t in titles], [False, True, True, False])
+        self.assertEqual([t in r["personal"] for t in titles], [False, True, False, False])
         self.assertEqual([t in r["work"] for t in titles], [False, False, False, False])
         self.assertEqual([t in r["hoa"] for t in titles], [False, False, False, False])
         self.assertEqual([t in r["home"] for t in titles], [True, False, True, True])
-        self.assertEqual(out["counts"], {"personal": 3, "work": 1, "hoa": 1, "home": 3})
+        # Seven rows, each in one area: Personal's vault task; Work's gate; HOA's valve log and its alarm report.
+        self.assertEqual(out["areaCounts"][""], {"all": 7, "personal": 1, "work": 1, "hoa": 2, "home": 3})
 
-    def test_a_task_tagged_personal_or_a_realm_sits_in_that_tab_alone(self):
+    def test_a_task_tagged_personal_or_a_realm_sits_in_that_area_alone(self):
         """pack sd:8062: the Work repo's task tagged personal sits in Personal, not Work; a task with no repo tagged
-        work sits in Work, not Personal or Home; a tag naming a realm with no tab falls back to the repo rule."""
+        work sits in Work, not Personal or Home; a tag naming a realm with no area falls back to the repo rule."""
         writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/sys*\n")
         errand = self.item("Buy stamps", kind="task")
         workflow.edit_item(self.connection, self.other_item, {"area": "personal"}, who="test")
         workflow.edit_item(self.connection, errand, {"area": "work"}, who="test")
-        self.doc, self.details = self.realm_doc(), {}
         stale = self.item("Water the ferns", kind="task", repo=self.other)
-        self.doc["rows"] += [{**next(r for r in self.doc["rows"] if r["id"] == self.other_item), "id": stale,
-                              "title": "Water the ferns", "area": "gone", "area_set": True, "realm": "work"}]
-        out = self.run_tasks("for (const v of ['personal', 'work', 'home']) { await realm(v); R[v] = ELS['view-board'].html; }")
+        workflow.edit_item(self.connection, stale, {"area": "gone"}, who="test")
+        self.doc, self.details = self.realm_doc(), {}
+        out = self.run_tasks("for (const v of ['personal', 'work', 'home']) { await area(v); R[v] = ELS['view-board'].html; }")
         r, titles = out["R"], ("Tune the gate", "Buy stamps", "Clean the gutters", "Water the ferns")
-        self.assertEqual([t in r["personal"] for t in titles], [True, False, True, False])
+        self.assertEqual([t in r["personal"] for t in titles], [True, False, False, False])
         self.assertEqual([t in r["work"] for t in titles], [False, True, False, True])
         self.assertEqual([t in r["home"] for t in titles], [False, False, True, False])
 
-    def test_an_address_or_an_older_link_lands_on_its_realm(self):
-        """Metrics and Today link /tasks?...&realm=all, and a bookmark may hold #view=hoa or #view=home. pack sd:7216: the
-        All tab is gone: ?realm=all still lists every realm, and #view=all opens Personal, the address saying #view=personal."""
+    def test_an_address_or_an_older_link_picks_its_area_once(self):
+        """Metrics and Today link /tasks?...&realm=all, and a bookmark may hold #view=hoa or #view=home, a realm tab's
+        address until sd:15772. Either makes the Area pick's choice once: ?realm= before #view=, `all` as All areas. An
+        id that names no area leaves the pick where it was. The page takes an old #view= off the address, since it
+        declares no view the shell would know."""
         self.doc, self.details = self.realm_doc(), {}
-        prelude = self.REALMS + "var history = { state: null, replaceState: (s, t, u) => { OUT.replaced = u; location.hash = u; } };\n"
-        for search, hash_, shown in (("?realm=hoa", "", [True, False, False]), ("", "#view=all", [False, True, False]),
-                                     ("?realm=all", "", [True, True, True]), ("?realm=all", "#view=work", [True, True, True]),
-                                     ("", "#view=hoa", [True, False, False]), ("", "#view=home", [False, True, False]),
-                                     ("", "#view=work", [False, False, True]), ("?realm=home", "#view=all", [False, True, False]),
-                                     ("", "#view=nope", [False, True, False]), ("?realm=nope", "", [False, True, False])):
+        for search, hash_, shown, picked in (
+                ("?realm=hoa", "", [True, False, False], ["hoa"]), ("", "#view=all", [True, True, True], None),
+                ("?realm=all", "", [True, True, True], None), ("?realm=all", "#view=work", [True, True, True], None),
+                ("", "#view=hoa", [True, False, False], ["hoa"]), ("", "#view=home", [False, True, False], ["home"]),
+                ("", "#view=work", [False, False, True], ["work"]), ("?realm=home", "#view=all", [False, True, False], ["home"]),
+                ("", "#view=nope", [True, True, True], None), ("?realm=nope", "", [True, True, True], None)):
             with self.subTest(search=search, hash=hash_):
-                out = self.run_tasks("R.board = ELS['view-board'].html;", search=search, hash=hash_, prelude=prelude)
+                out = self.run_tasks("R.board = ELS['view-board'].html;", search=search, hash=hash_)
                 self.assertEqual([t in out["R"]["board"] for t in self.TITLES], shown)
-                # sd:9758: an unknown #view= opens Personal too, not Work, the first tab.
-                self.assertEqual(out.get("replaced"), "#view=personal" if hash_ in ("#view=all", "#view=nope") else None)
+                self.assertEqual(out.get("picked"), picked)
+                self.assertEqual(out.get("address"), f"/tasks{search}" if hash_ else None)
 
-    def test_a_today_drilldown_with_realm_all_lists_every_realm_until_a_tab_is_picked(self):
-        """pack sd:7216: Today's and Metrics' drilldowns count every realm and link ?realm=all. With no All tab the list
-        still holds every realm's rows, a work-realm item too; no tab is current and the head says All realms. A filter
-        keeps ?realm=all in the address; a tab picked, Personal too, leaves it."""
+    def test_the_kept_pick_opens_the_page_until_an_address_names_another(self):
+        """sd:15772: the shell keeps the page's pick, so Tasks opens on it; ?realm=all, Today's and Metrics' drilldowns,
+        which count every area, opens All areas over it."""
         self.doc, self.details = self.realm_doc(), {}
-        out = self.run_tasks("""R.cur = window.shell.view.current(); R.list = ELS['view-list'].html; R.sub = ELS.subhead.html;
+        kept = self.AREAS + "var KEPT_AREA = 'work';\n"
+        out = self.run_tasks("R.board = ELS['view-board'].html; R.sub = ELS.subhead.html;", prelude=kept)
+        self.assertEqual([t in out["R"]["board"] for t in self.TITLES], [False, False, True])
+        self.assertNotIn("All areas", out["R"]["sub"])
+        self.assertIsNone(out.get("picked"), "the kept pick was made again")
+        out = self.run_tasks("R.board = ELS['view-board'].html;", prelude=kept, search="?view=board&realm=all")
+        self.assertEqual([t in out["R"]["board"] for t in self.TITLES], [True, True, True])
+        self.assertEqual(out["picked"], [""])
+
+    def test_a_today_drilldown_with_realm_all_lists_every_area_until_one_is_picked(self):
+        """pack sd:7216: Today's and Metrics' drilldowns count every realm and link ?realm=all. The list holds every
+        area's rows, a work-realm item too, and the head says All areas. sd:15772: the pick is the shell's to keep, so
+        the address the page writes names no realm, under a filter or after a pick."""
+        self.item("Buy stamps", kind="task")
+        self.doc, self.details = self.realm_doc(), {}
+        out = self.run_tasks("""R.cur = window.shell.view.area(); R.list = ELS['view-list'].html; R.sub = ELS.subhead.html;
 const box = document.getElementById('shift-in'); box.value = 'the'; box.listeners.input[0]({ target: box }); await flush();
 R.kept = OUT.urls[OUT.urls.length - 1]; box.value = ''; box.listeners.input[0]({ target: box }); await flush();
-await realm('personal'); R.cur2 = window.shell.view.current(); R.list2 = ELS['view-list'].html; R.sub2 = ELS.subhead.html;
+await area('personal'); R.cur2 = window.shell.view.area(); R.list2 = ELS['view-list'].html; R.sub2 = ELS.subhead.html;
 R.left = OUT.urls[OUT.urls.length - 1];""", search="?view=list&realm=all")
         r = out["R"]
         self.assertEqual([t in r["list"] for t in self.TITLES], [True, True, True])
-        self.assertIsNone(r["cur"])
-        self.assertIn("All realms", r["sub"])
-        self.assertIn("realm=all", r["kept"])
-        self.assertEqual([t in r["list2"] for t in self.TITLES], [False, True, False])
+        self.assertEqual(r["cur"], "")
+        self.assertIn("All areas", r["sub"])
+        self.assertIn("q=the", r["kept"])
+        self.assertNotIn("realm=", r["kept"])
+        self.assertEqual([t in r["list2"] for t in (*self.TITLES, "Buy stamps")], [False, False, False, True])
         self.assertEqual(r["cur2"], "personal")
-        self.assertNotIn("All realms", r["sub2"])
-        self.assertNotIn("realm=all", r["left"])
+        self.assertNotIn("All areas", r["sub2"])
+        self.assertNotIn("realm=", r["left"])
 
-    def test_a_realm_with_a_taken_id_is_dropped(self):
-        """A realm named for a tab Tasks owns, or for a layout panel (list, board, matrix, btn, menu), takes no tab."""
+    def test_tasks_declares_the_area_pick_and_no_view_of_its_own(self):
+        """sd:15772: the areas are the shell's (SHELL_AREAS), so tasks.js builds no tab from SHELL_REALMS: a realm named
+        for a layout panel (list, board, matrix, btn, menu) has no view-<id> panel of Tasks to hide."""
         self.doc, self.details = self.realm_doc(), {}
         prelude = ("globalThis.SHELL_REALMS = [{ id: 'all', label: 'Sneaky' }, { id: 'hoa', label: 'Hoa2' }, { id: 'list', label: 'List' },"
                    " { id: 'Bad id', label: 'Bad' }, { id: 'work', label: 'Work' }, { id: 'menu', label: 'Menu' }];\n")
-        views = self.run_tasks("R.views = window.PAGE_VIEWS.map(v => v.id);", prelude=prelude)["R"]["views"]
-        self.assertEqual(views, ["work", "personal", "home", "hoa"])
+        r = self.run_tasks("R.views = window.PAGE_VIEWS === undefined; R.areas = window.PAGE_AREAS; R.board = ELS['view-board'].html;",
+                           prelude=prelude)["R"]
+        self.assertEqual((r["views"], r["areas"]), (True, True))
+        self.assertEqual([t in r["board"] for t in self.TITLES], [True, True, True])
 
-    def test_without_realms_conf_personal_holds_every_row_but_hoas_and_says_why(self):
-        # pack sd:7216: a row in no realm tab (no realm list read, or a realm with no tab) sits in Personal, not only All.
+    def test_without_realms_conf_personal_holds_every_row_but_hoas_and_names_no_fault(self):
+        # pack sd:7216: a row in no realm area (no realm list set, or a realm with no area) sits in Personal, not only All.
         # pack sd:7687: the hoa checkout's row is HOA's without a realm list too.
-        self.doc, self.details = tasks_screen.document(self.connection, now=NOW), {}
-        r = self.run_tasks("R.board = ELS['view-board'].html; R.sub = ELS.subhead.html; await realm('work'); R.work = ELS['view-board'].html;", hash="#view=personal")["R"]
-        self.assertEqual([t in r["board"] for t in self.TITLES], [False, True, True])
+        # Operator 2026-12-25: the house chore with no repo is Home's alone, with or without a realm list.
+        self.doc, self.details = self.realm_doc(row=None), {}
+        r = self.run_tasks("R.board = ELS['view-board'].html; R.sub = ELS.subhead.html; await area('work'); R.work = ELS['view-board'].html;", hash="#view=personal")["R"]
+        self.assertEqual([t in r["board"] for t in self.TITLES], [False, False, True])
         self.assertEqual([t in r["work"] for t in self.TITLES], [False, False, False])
-        self.assertIn("repos in no realm: no realm list; set dashboard.realms on Settings", r["sub"])
+        # sd:15785: a list never set is no fault, and nothing needs setting; a list that did not read still says why.
+        self.assertNotIn("repos in no realm", r["sub"])
+        self.doc["realms"] = {"state": "error", "source": "workflow database setting dashboard.realms", "problems": ["database is locked"]}
+        unread = self.run_tasks("R.sub = ELS.subhead.html;", hash="#view=personal")["R"]["sub"]
+        self.assertIn("repos in no realm: workflow database setting dashboard.realms database is locked", unread)
 
     def test_personal_and_work_carry_their_sweep_and_run_sweep_posts_the_realm(self):
         """sd:5096, sd:5097: the subhead names the realm's last sweep on Personal and Work only; Run sweep posts the
@@ -1592,11 +1940,12 @@ R.left = OUT.urls[OUT.urls.length - 1];""", search="?view=list&realm=all")
         going = {"running": True, "error": "", "command": "python3 sd_mail_realm_sweep.py run work",
                  "last": {"state": "running", "started": "2026-09-06T11:30:00+00:00"}}
         self.doc["sweeps"] = {"personal": never, "work": going}
-        prelude = self.REALMS + "var TIMERS = []; setTimeout = (f, ms) => { TIMERS.push(ms); return TIMERS.length; };\n"
+        prelude = self.AREAS + "var TIMERS = []; setTimeout = (f, ms) => { TIMERS.push(ms); return TIMERS.length; };\n"
         answer = "(path, body) => path === '/api/tasks/sweep' ? [202, { started: '2026-09-06T12:01:00+00:00', repo: '/x', command: 'c' }] : null"
         out = self.run_tasks("""R.personal = ELS.subhead.html;
-await realm('work'); R.work = ELS.subhead.html;
-await realm('hoa'); R.hoa = ELS.subhead.html;
+await area('work'); R.work = ELS.subhead.html;
+await area('hoa'); R.hoa = ELS.subhead.html;
+await area(''); R.all = ELS.subhead.html;
 R.objects = [...OBJ.keys()].filter(k => k.startsWith('sweep:')); R.timers = TIMERS.slice();
 C.run(cmd('realm-sweep.run'), C.get('sweep:work')); await flush();
 C.run(cmd('realm-sweep.run'), C.get('sweep:personal')); await flush();""", answer=answer, prelude=prelude, hash="#view=personal")
@@ -1604,6 +1953,7 @@ C.run(cmd('realm-sweep.run'), C.get('sweep:personal')); await flush();""", answe
         self.assertIn('data-sweep="personal">Personal sweep not run yet', r["personal"])
         self.assertIn('data-sweep="work">Work sweep running since 11:30 UTC', r["work"])
         self.assertNotIn("data-sweep", r["hoa"])
+        self.assertNotIn("data-sweep", r["all"], "All areas is no realm with a sweep")
         self.assertEqual(sorted(r["objects"]), ["sweep:personal", "sweep:work"])
         self.assertEqual(r["timers"], [15000])
         self.assertEqual([p[:2] for p in out["posts"]], [["/api/tasks/sweep", {"realm": "personal"}]])
@@ -1616,7 +1966,7 @@ C.run(cmd('realm-sweep.run'), C.get('sweep:personal')); await flush();""", answe
         done = {"running": False, "error": "", "command": "c",
                 "last": {"state": "done", "finished": "2026-09-06T11:40:00+00:00", "gaps": ["jira", "github"]}}
         self.doc["sweeps"] = {"personal": done, "work": {**done, "last": {**done["last"], "gaps": []}}}
-        r = self.run_tasks("R.personal = ELS.subhead.html; await realm('work'); R.work = ELS.subhead.html;", hash="#view=personal")["R"]
+        r = self.run_tasks("R.personal = ELS.subhead.html; await area('work'); R.work = ELS.subhead.html;", hash="#view=personal")["R"]
         self.assertIn("Personal sweep done 2026-09-06 11:40 UTC · not read: jira, github", r["personal"])
         self.assertIn("Work sweep done 2026-09-06 11:40 UTC ", r["work"])
         self.assertNotIn("not read", r["work"])
@@ -1673,6 +2023,12 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         # A label the rail could not find by [data-section="..."] is left to the id.
         self.assertEqual(self.place("?realm=acme", [{"id": "acme", "label": 'A"cme', "place": "map"}])["page"], "acme")
 
+    def test_personal_is_a_place_of_its_own_that_no_realm_line_names(self):
+        r = self.place("?realm=personal", [])
+        self.assertEqual((r["page"], r["place"], r["title"], r["h1"]), ("Personal", "personal", "Personal · system", "Personal"))
+        self.assertEqual(r["sub"], "Your own open items, briefs and reports: what no plugin's area claims.")
+        self.assertEqual([view["api"] for view in r["views"]], [f"/api/place/personal/{v}" for v in ("tasks", "briefs", "reports")])
+
     def test_without_a_realm_the_page_lists_the_realm_places_and_reads_no_view(self):
         r = self.place("", [{"id": "acme", "label": "Acme", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}])
         self.assertEqual((r["place"], r["views"], r["state"][0], r["again"]), (None, None, "Pick a place", False))
@@ -1681,48 +2037,113 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         r = self.place("?realm=../x", [])
         self.assertEqual((r["place"], r["state"][0]), (None, "No realm place"))
 
-    def test_the_rail_lists_each_realm_place_under_places_with_no_g_key(self):
-        self.assertIsNotNone(SHELL_PLACES, "shell.js has no places:start block")
-        realms = [{"id": "acme", "label": "Acme", "place": "map"}, {"id": "lab", "label": "Lab", "place": None},
-                  {"id": "tasks", "label": "Tasks", "place": "map"}, {"id": "q", "label": 'Q"', "place": "map"},
-                  {"id": "bad", "label": "Bad", "place": "x y"}]
-        r = self.run_script(f"""var window = globalThis, OUT = {{ error: null }}, R = {{}};
-window.SHELL_REALMS = {json.dumps(realms)};
-const PAGES = {{ Tasks: '/tasks', HOA: '/hoa', Home: '/home', Places: '/places' }};
-const GROUPS = [['Work', [['Tasks', 'list-todo', 'k']]], ['Places', [['Home', 'house', 'o'], ['HOA', 'droplets', 'h']]]];
-try {{
-{SHELL_PLACES.group(1)}
-R.places = GROUPS[1][1]; R.pages = PAGES;
-}} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
-function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
-""")
-        # Operator 2026-11-20: realm places first, in dashboard.realms order; Home, then HOA last.
-        self.assertEqual(r["places"], [["Acme", "map", ""], ["Home", "house", "o"], ["HOA", "droplets", "h"]])
-        self.assertEqual(r["pages"]["Acme"], "/places?realm=acme")
-        shell = (STATIC / "shell.js").read_text(encoding="utf-8")
-        self.assertIn("['Places',    [['Home', 'house', 'o'], ['HOA', 'droplets', 'h']]]", shell)
-        self.assertEqual(r["pages"]["Tasks"], "/tasks")
+    @staticmethod
+    def area(icon, **more):
+        """A plugin page's `area` as /ui/sections.js writes it: `asdict(pages.Area)`."""
+        return {"icon": icon, "key": "", "realm": "", "group": "", "under": "", "after": "", "before": "", **more}
 
-    def test_a_realm_place_keeps_a_label_a_plugin_page_also_holds(self):
-        """sd:14763: SHELL_PAGES carries each plugin section, so a plugin page labelled Work hid the realm place
-        Work from the rail. The place keeps the label; the plugin page stays reachable by its route."""
+    def rail(self, plugins, groups, pages, realms=(), more=""):
+        """shell.js's places block, then its plugins block, over `groups` and `pages`: the rail's groups and each page's address."""
         assert SHELL_PLACES is not None and SHELL_PLUGINS is not None, "shell.js lost a places or plugins block"
-        realms = [{"id": "work", "label": "Work", "place": "map"}]
-        plugins = [{"label": "Work", "route": "/wk"}, {"label": "Example", "route": "/ex"}]
-        r = self.run_script(f"""var window = globalThis, OUT = {{ error: null }}, R = {{}};
-window.SHELL_REALMS = {json.dumps(realms)}; window.SHELL_PLUGINS = {json.dumps(plugins)};
-const PAGES = {{ Tasks: '/tasks', Work: '/wk', Example: '/ex' }};
-const GROUPS = [['Work', [['Tasks', 'list-todo', 'k']]], ['Places', [['Home', 'house', 'o']]], ['Fleet', []]];
+        return self.run_script(f"""var window = globalThis, OUT = {{ error: null }}, R = {{}};
+window.SHELL_REALMS = {json.dumps(list(realms))}; window.SHELL_PLUGINS = {json.dumps(plugins)};
+const PAGES = {json.dumps(pages)};
+const GROUPS = {json.dumps(groups)};
 try {{
 {SHELL_PLACES.group(1)}
 {SHELL_PLUGINS.group(1)}
-R.groups = GROUPS; R.pages = PAGES;
+R.groups = GROUPS; R.pages = PAGES; {more}
 }} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
 function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
 """)
-        self.assertEqual(r["groups"][1], ["Places", [["Work", "map", ""], ["Home", "house", "o"]]])
+
+    def test_the_rail_lists_personal_and_each_plugin_area_under_areas_by_name(self):
+        """sd:15772 (operator 2026-12-24): the Areas group, before Fleet, holds Personal, the core's place page, and each
+        plugin page whose `area` names no group and no entry, by name, with the icon and g key its area gives. An area is
+        its plugin's: a realm with a report family and no plugin page has no entry. A label with a quote or a route off
+        this origin is left out."""
+        groups = [["Work", [["Tasks", "list-todo", "k"]]], ["Fleet", [["Health", "heart-pulse", "e"]]]]
+        realms = [{"id": "acme", "label": "Acme", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}]
+        plugins = [{"label": "Work", "route": "/wk", "area": self.area("briefcase", realm="work")},
+                   {"label": "Acme", "route": "/acme", "area": self.area("map", key="q", realm="acme")},
+                   {"label": 'Q"', "route": "/q", "area": self.area("map")},
+                   {"label": "Far", "route": "https://example.test/", "area": self.area("map")},
+                   {"label": "Rel", "route": "//example.test/", "area": self.area("map")}, None]
+        r = self.rail(plugins, groups, {"Tasks": "/tasks", "Health": "/health"}, realms)
+        self.assertEqual([g for g, _ in r["groups"]], ["Work", "Areas", "Fleet"])
+        self.assertEqual(r["groups"][1][1], [["Acme", "map", "q"], ["Personal", "user", ""], ["Work", "briefcase", ""]])
+        self.assertEqual(r["pages"], {"Tasks": "/tasks", "Health": "/health", "Personal": "/places?realm=personal", "Work": "/wk", "Acme": "/acme"})
+        # No plugin: Personal alone, and the realm place Acme, a rail entry until sd:15772, has none.
+        r = self.rail([], groups, {"Tasks": "/tasks", "Health": "/health"}, realms)
+        self.assertEqual(r["groups"][1], ["Areas", [["Personal", "user", ""]]])
+        self.assertNotIn("Acme", r["pages"])
+        shell = (STATIC / "shell.js").read_text(encoding="utf-8")
+        self.assertNotIn("['Places',", shell, "the Places group left the rail for Areas")
+
+    def test_a_plugin_page_sits_where_its_area_says_and_a_page_with_none_under_plugins(self):
+        """sd:15772: `group` puts a plugin page in that group; `under` makes it the sub-entry of a core entry, in that
+        entry's list, or of another plugin's top entry, in Areas; `after` or `before` alone joins that entry's group and
+        is kept as the page's own position. A plugin page a core entry already names keeps that one entry and gives it
+        its route. sd:12383: a page with no `area` is listed under Plugins, once."""
+        groups = [["Now", [["Today", "sunrise", "t"]]], ["Work", [["Tasks", "list-todo", "k"]]],
+                  ["Knowledge", [["Files", "archive", ""], ["Studio", "mic", "z", "Files"]]], ["Fleet", []]]
+        plugins = [{"label": "Mail", "route": "/mail", "area": self.area("mail", group="Work")},
+                   {"label": "On-call", "route": "/oncall", "area": self.area("siren", under="Today")},
+                   {"label": "Pager", "route": "/pager", "area": self.area("bell", after="Tasks")},
+                   {"label": "Acme", "route": "/acme", "area": self.area("map", realm="acme")},
+                   {"label": "Acme Site", "route": "/acme/site", "area": self.area("globe", under="Acme")},
+                   {"label": "Lost", "route": "/lost", "area": self.area("map", under="Nowhere")},
+                   {"label": "Studio", "route": "/songs", "area": self.area("mic", under="Files")},
+                   {"label": "Example", "route": "/ex"}]
+        r = self.rail(plugins, groups, {"Today": "/", "Tasks": "/tasks", "Example": "/ex"}, more="R.placed = PLACED;")
+        got = dict(r["groups"])
+        self.assertEqual([g for g, _ in r["groups"]], ["Now", "Work", "Knowledge", "Areas", "Plugins", "Fleet"])
+        self.assertEqual(got["Now"], [["Today", "sunrise", "t"], ["On-call", "siren", "", "Today"]])
+        self.assertEqual(got["Work"], [["Tasks", "list-todo", "k"], ["Mail", "mail", "", ""], ["Pager", "bell", "", ""]])
+        self.assertEqual(got["Knowledge"], [["Files", "archive", ""], ["Studio", "mic", "z", "Files"]])
+        # An entry `under` names that the rail does not hold is no parent: the page is an area by name.
+        self.assertEqual(got["Areas"], [["Acme", "map", ""], ["Acme Site", "globe", "", "Acme"], ["Lost", "map", ""], ["Personal", "user", ""]])
+        self.assertEqual(got["Plugins"], [["Example", "package", ""]])
+        self.assertEqual(r["placed"], [["Pager", "Tasks", "", "Work"]])
+        self.assertEqual((r["pages"]["Studio"], r["pages"]["On-call"], r["pages"]["Acme Site"]), ("/songs", "/oncall", "/acme/site"))
+
+    def test_a_plugin_page_under_a_core_sub_entry_sits_beside_it_under_its_top_entry(self):
+        """sd:15862: the rail has two levels, and only a top entry draws sub-entries. A plugin page whose area names a
+        core sub-entry (Reports, under Activity; Documents, under Files) was filed under that name and no entry drew
+        it. It sits beside the entry it names, under that entry's own top entry."""
+        groups = [["Now", [["Today", "sunrise", "t"]]], ["Knowledge", [["Files", "archive", ""], ["Documents", "file-text", "d", "Files"]]],
+                  ["Fleet", [["Activity", "activity", "a"], ["Reports", "clipboard-list", "p", "Activity"]]]]
+        plugins = [{"label": "Alerts", "route": "/alerts", "area": self.area("siren", under="Reports")},
+                   {"label": "Scans", "route": "/scans", "area": self.area("scan", under="Documents", group="Knowledge")},
+                   {"label": "Logs", "route": "/logs", "area": self.area("scroll", under="Activity")},
+                   # A sub-entry names itself as no parent, and a page under a plugin's own sub-entry is an area by name.
+                   {"label": "Acme", "route": "/acme", "area": self.area("map")},
+                   {"label": "Acme Site", "route": "/acme/site", "area": self.area("globe", under="Acme")},
+                   {"label": "Acme Yard", "route": "/acme/yard", "area": self.area("trees", under="Acme Site")}]
+        r = self.rail(plugins, groups, {"Today": "/"})
+        got = dict(r["groups"])
+        drawn = {top[0]: sorted(entry[0] for _, items in r["groups"] for entry in items if len(entry) > 3 and entry[3] == top[0])
+                 for _, items in r["groups"] for top in items if len(top) < 4 or not top[3]}
+        self.assertEqual(drawn["Activity"], ["Alerts", "Logs", "Reports"])
+        self.assertEqual(drawn["Files"], ["Documents", "Scans"])
+        self.assertEqual(drawn["Acme"], ["Acme Site"])
+        self.assertEqual(got["Areas"], [["Acme", "map", ""], ["Acme Site", "globe", "", "Acme"], ["Acme Yard", "trees", ""], ["Personal", "user", ""]])
+        # Every plugin page has an entry the rail draws: a top one, or a sub-entry of a top one.
+        tops = {entry[0] for _, items in r["groups"] for entry in items if len(entry) < 4 or not entry[3]}
+        for _, items in r["groups"]:
+            for entry in items:
+                self.assertTrue(len(entry) < 4 or not entry[3] or entry[3] in tops, f"{entry[0]} sits under {entry[3:]}, which is no top entry")
+
+    def test_a_plugin_page_that_names_a_realm_takes_that_realms_place(self):
+        """sd:14763, sd:15772: a plugin page labelled Work and a realm place Work shared one label. The page that names
+        the realm is the rail's entry now, at its own route, listed once: not under Plugins too, and the realm's
+        built-in place page is no entry beside it."""
+        realms = [{"id": "work", "label": "Work", "place": "map"}]
+        plugins = [{"label": "Work", "route": "/wk", "area": self.area("briefcase", realm="work")}, {"label": "Example", "route": "/ex"}]
+        r = self.rail(plugins, [["Work", [["Tasks", "list-todo", "k"]]], ["Fleet", []]], {"Tasks": "/tasks", "Work": "/wk", "Example": "/ex"}, realms)
+        self.assertEqual(r["groups"][1], ["Areas", [["Personal", "user", ""], ["Work", "briefcase", ""]]])
         self.assertEqual(r["groups"][2], ["Plugins", [["Example", "package", ""]]])
-        self.assertEqual(r["pages"]["Work"], "/places?realm=work")
+        self.assertEqual(r["pages"]["Work"], "/wk")
 
     def test_the_rail_and_palette_list_each_plugin_page_under_plugins(self):
         """sd:12383: a plugin page sat in no GROUPS entry, so neither the rail nor the palette listed it. Each one
@@ -1803,13 +2224,16 @@ class ThePages(unittest.TestCase):
             self.assertLess(text.index(f'src="/ui/{script}"'), text.index('src="/ui/shell.js"'), page)
             self.assertEqual(text.count('id="viewswitch"'), 1, page)
 
-    def test_tasks_hosts_its_realm_tabs_before_shell_js(self):
-        """sd:6263: Tasks' realms are sub tabs that filter one board, so the switch goes in its #viewswitch host, and
-        tasks.js declares PAGE_VIEWS before shell.js reads it."""
+    def test_tasks_asks_for_the_area_pick_before_shell_js(self):
+        """sd:6263, sd:15772: Tasks' areas narrow one board through the shell's Area pick, which goes first in the page's
+        #toolbar. tasks.js sets PAGE_AREAS before shell.js reads it, and declares no view: a realm is no sub tab."""
         text = (STATIC.parent / "tasks.html").read_text(encoding="utf-8")
+        self.assertEqual(text.count('id="toolbar"'), 1)
         self.assertEqual(text.count('id="viewswitch"'), 1)
         self.assertLess(text.index('src="/ui/tasks.js"'), text.index('src="/ui/shell.js"'))
-        self.assertIn("window.PAGE_VIEWS = [", (STATIC / "tasks.js").read_text(encoding="utf-8"))
+        script = (STATIC / "tasks.js").read_text(encoding="utf-8")
+        self.assertRegex(script, r"(?m)^window\.PAGE_AREAS = true;$")
+        self.assertNotIn("window.PAGE_VIEWS", script)
 
 
 class Votes(Fixture):
@@ -1876,8 +2300,9 @@ class Votes(Fixture):
 class TheRule(unittest.TestCase):
     def test_area_of(self):
         self.assertEqual(places.area_of("/repos/hoa", "task", "/repos/hoa"), "hoa")
-        self.assertEqual(places.area_of(None, "task", "/repos/hoa"), "home")
-        self.assertEqual(places.area_of("", "followup", None), "home")
+        # Operator 2026-12-25 (sd:15863): a row with no repo and no area of its own is no place's here: Personal's alone.
+        self.assertIsNone(places.area_of(None, "task", "/repos/hoa"))
+        self.assertIsNone(places.area_of("", "followup", None))
         self.assertIsNone(places.area_of(None, "report", "/repos/hoa"))
         self.assertIsNone(places.area_of("/repos/system", "task", "/repos/hoa"))
         self.assertIsNone(places.area_of("/repos/hoa", "task", None))
@@ -1896,7 +2321,22 @@ class TheRule(unittest.TestCase):
         self.assertEqual(places.area_of("/repos/vault", "followup", None, "hoa"), "hoa")
         self.assertEqual(places.area_of(None, "task", None, "hoa"), "hoa")
         self.assertIsNone(places.area_of("/repos/vault", "report", "/repos/hoa", "home"))
-        self.assertEqual(places.area_of(None, "task", None, None), "home")
+        self.assertIsNone(places.area_of(None, "task", None, None))
+
+    def test_an_items_own_area_is_its_tag_or_home_for_a_house_chore_with_no_repo(self):
+        """Operator 2026-12-25: a row with no repo is a house chore when it links a home asset or its kind is one the
+        plugin that stands for Home declares; with a repo, or with neither mark, only its own tag counts."""
+        def own(repo, **fields):
+            return places.own_area(repo, {"fields": json.dumps(fields)})
+
+        home = Page(section="Home", routes=("/home",), html="x.html", item="sd:15863", area=Area("box", realm="home"))
+        with mock.patch.object(registry, "PAGES", [*v2.CORE, home]), mock.patch.dict(places.KIND_PLUGINS, {"pond": "home", "song": "tunes"}, clear=True):
+            self.assertEqual([own(None, asset=3), own(None, kind="pond"), own(None, area="hoa", asset=3)], ["home", "home", "hoa"])
+            self.assertEqual([own(None), own(None, kind="song"), own(None, kind="other"), own("/repos/x", asset=3), own("/repos/x", kind="pond")],
+                             [None] * 5)
+        with mock.patch.dict(places.KIND_PLUGINS, {"pond": "home"}, clear=True):
+            self.assertIsNone(own(None, kind="pond"), "a kind is a chore's only while its plugin's page stands for Home")
+        self.assertIsNone(places.own_area(None, {"fields": "[1"}))
 
     def test_a_series_names_a_job_lower_cased_with_hyphens(self):
         self.assertEqual(places.series_job("HOA Morning Digest"), "hoa-morning-digest")

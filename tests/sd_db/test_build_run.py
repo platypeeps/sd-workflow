@@ -43,6 +43,7 @@ from sd_db import (
     build_run_base,
     build_run_dispatch,
     build_run_heart,
+    build_run_review,
     database,
     draft,
     follow,
@@ -347,6 +348,8 @@ FAKE = textwrap.dedent('''
         raw = {"path": "work.txt", "line": 1, "severity": "high", "instances": ["src.py:1"], "summary": "a blocker", "family": "correctness"}
         if (plans / "trigger.txt").exists():  # sd:14520: every finding's `trigger`, as `ItemCap` sets it
             raw["trigger"] = (plans / "trigger.txt").read_text().strip()
+        if (plans / "summary.txt").exists():  # sd:15852: every finding's own words
+            raw["summary"] = (plans / "summary.txt").read_text().strip()
         if mode == "blocking-long":  # two findings past a note's 4000 characters, the first over three lines
             first = dict(raw, summary="a long blocker\\n- an example bullet\\n" + "x" * 4500)
             second = dict(raw, path="later.txt", line=9, summary="a later blocker")
@@ -7995,6 +7998,28 @@ class ItemCap(Case):
         self.capped_run()
         self.assertEqual(self.follow_ups(), [])
         self.assertEqual(len(self.questions()), 1)
+
+    def test_past_the_cap_a_blocker_whose_own_words_say_loss_still_asks_the_lead(self):
+        """sd:15852: `trigger` says where the input comes from, so `caller` fits a loss a real caller reaches. The
+        build filed such a blocker past the cap and enqueued; its own summary now keeps it for the lead."""
+        (self.plans / "trigger.txt").write_text("caller")
+        (self.plans / "summary.txt").write_text("a retry deletes the notes file of its caller")
+        self.capped_run()
+        self.assertEqual(self.follow_ups(), [])
+        self.assertEqual(len(self.questions()), 1)
+
+    def test_a_blocker_is_fileable_by_its_trigger_and_never_past_its_own_words(self):
+        """sd:15852: the floor under `FILED_TRIGGERS`, one rule for the build and the lane."""
+        row = {"trigger": "caller", "family": "correctness", "summary": "the exit code is 0 after a failed read"}
+        self.assertTrue(build_run_review.fileable(row))
+        for change in ({"trigger": "loss_or_leak"}, {"trigger": "untrusted"}, {"trigger": None}, {"trigger": "other"},
+                       {"family": "data-loss"}, {"summary": "the token leaks into the log"},
+                       {"summary": "a second run overwrites the receipt"}, {"summary": "Data loss on a retry"}):
+            with self.subTest(change):
+                self.assertFalse(build_run_review.fileable({**row, **change}))
+        for change in ({"family": None}, {"summary": None}, {"summary": "the keyword table and the closest match"}):
+            with self.subTest(change):
+                self.assertTrue(build_run_review.fileable({**row, **change}))
 
     def test_the_items_third_round_is_its_ruling_round_whatever_the_run(self):
         """sd:14520: the item's 3rd blocking round, here this run's first after 2 in an earlier run, is the

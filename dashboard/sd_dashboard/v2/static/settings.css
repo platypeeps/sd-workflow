@@ -27,6 +27,10 @@
 .settings .saved { overflow-wrap: anywhere; }
 @media (pointer: coarse) { .settings .fld { min-height: var(--row-touch); } }
 .settings li.list { grid-template-columns: minmax(0, 1fr); }
+/* A sub-entry's row in the Sidebar view: indented under its entry's row, its name in the rail's sub-entry ink. */
+.settings li.sub { padding-left: var(--space-xl); }
+.settings li.sub.deep { padding-left: calc(2 * var(--space-xl)); }
+.settings li.sub h3 { font-weight: 400; color: var(--color-ink-2); }
 .settings li.list .control { max-width: none; justify-items: stretch; }
 .settings textarea.fld { width: 100%; min-height: 8rem; box-sizing: border-box; resize: vertical; padding: var(--space-xs) var(--space-sm);
   font: 400 var(--text-xs)/1.5 var(--font-data); white-space: pre; overflow-wrap: normal; tab-size: 2; }

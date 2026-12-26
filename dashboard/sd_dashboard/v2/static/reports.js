@@ -143,7 +143,9 @@ let shown = [];
 const tbody = byId('rows');
 byId('rows-head').addEventListener('click', e => { if (window.shell.list.sortBy(e, L)) window.shell.list.keepFocus(e, renderRows); });
 byId('pager').addEventListener('click', e => { if (window.shell.list.paging(e, L)) window.shell.list.keepFocus(e, renderRows); });
-function matches(r) {
+document.addEventListener('shell:view', () => { L.page = 1; if (DOC) renderRows(); });
+const matches = r => window.shell.view.inArea(r) && fits(r);
+function fits(r) {
   if (F.job && r.job !== F.job) return false;
   if (F.status === 'act' && !r.act) return false;
   if (F.status === 'open' && !r.open) return false;
@@ -174,7 +176,7 @@ function renderRows(read) {
   const list = window.shell.list;
   shown = ROWS.filter(matches).sort(order);
   // The tab counts the open reports the filters show (sd:8018), not the acknowledged ones.
-  window.shell.view.count('reports', DOC.reports ? shown.filter(r => r.open).length : null);
+  if (DOC.reports) window.shell.view.split('reports', ROWS.filter(r => r.open && fits(r))); else window.shell.view.count('reports', null);
   const slice = list.pageOf(shown, L);
   if (started) writeURL();
   put(byId('rows-head'), list.sortHead(COLS, L));
@@ -243,10 +245,12 @@ window.PAGE_FILTER = { reports: 'reports, bodies included' };
 // The shell's view switch (shell.js, view block): the list alone. The run cadence table moved to Health > Jobs (sd:11304);
 // the cadence still feeds the family lamps, and an old #view=cadence link lands on Health.
 // Status's Needs action replaces the old Needs attention view (sd:5724).
-window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }];
+window.PAGE_AREAS = 'reports';
+// By name; the list opens first. GitHub Settled is settled.js's (operator 2026-12-24).
+window.PAGE_VIEWS = [{ id: 'settled', label: 'GitHub Settled' }, { id: 'reports', label: 'Reports', first: true }];
 if (location.pathname === '/reports' && /^#view=cadence$/.test(location.hash)) location.replace('/health#view=jobs');
 // The shell walks these rows on j / k.
-window.PAGE_LIST = { rows: () => tbody.querySelectorAll('tr[data-id]'), select: id => select(id, false), clear: () => !!activeFilters().length && (clearAll(), true) };
+window.PAGE_LIST = { when: () => window.shell.view.current() === 'reports', rows: () => tbody.querySelectorAll('tr[data-id]'), select: id => select(id, false), clear: () => !!activeFilters().length && (clearAll(), true) };
 
 window.PAGE_COMMANDS = [
   { label: 'Show reports that need action', icon: 'filter', run: () => { F.status = 'act'; L.page = 1; renderRows(); } },

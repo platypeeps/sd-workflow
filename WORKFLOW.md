@@ -38,6 +38,7 @@ The loop proceeds within the approved scope and existing permissions.
 Missing authority, unresolved scope, failed checks, or exhausted review allowance stops the affected operation.
 Record the blocker and next supported action.
 Do not replace required approval with a proposal that the user can veto afterward.
+A step `sd.auto` covers needs no approval; `skills/_shared/references/decide-ask-record.md` names that class and what always asks.
 
 ## Where the rules are
 

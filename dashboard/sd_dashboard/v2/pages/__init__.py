@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
-__all__ = ["Action", "Api", "PAGES", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
+__all__ = ["Action", "Api", "Area", "PAGES", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
 
 
 @dataclass(frozen=True)
@@ -101,6 +101,27 @@ class Action:
 
 
 @dataclass(frozen=True)
+class Area:
+    """Where a plugin page sits in the rail (sd:15772); its sub-menu is the page's `window.PAGE_VIEWS`.
+
+    `icon` names a shell icon and `key` its `g` shortcut. The page is a dashboard of the rail's Areas group, by name, unless
+    `group` names another group (Now, Work, Knowledge or Fleet): its entry then follows that group's own. `after` or `before` names the entry of that group the page follows or leads, and with no
+    `group` the page joins that entry's group, as On-call follows Today; without either it sits by name. The operator's
+    own order (Settings, Sidebar order) wins over both. `under` names a rail entry instead, and
+    the page is that entry's sub-entry, as On-call is Today's; one that names a sub-entry (Reports, under Activity) sits
+    beside it, under that entry's own entry, as the rail has two levels (sd:15862). `realm` is the `dashboard.realms` id the page stands for: the
+    rail then lists the page and not the realm's built-in one, and each dashboard's Area pick names the area as the page."""
+
+    icon: str
+    key: str = ""
+    realm: str = ""
+    group: str = ""
+    under: str = ""
+    after: str = ""
+    before: str = ""
+
+
+@dataclass(frozen=True)
 class Page:
     """One v2 page. `routes[0]` is the address the rail opens."""
 
@@ -126,6 +147,11 @@ class Page:
     #: answers `(status, bytes, type, headers)`, such as a redirect or a download, or `(status, text)` for the error page.
     actions: tuple[Action, ...] = ()
     raw: tuple[Api, ...] = ()
+    #: Where the page sits in the rail (sd:15772); None lists it under Plugins.
+    area: Area | None = None
+    #: The rows the plugin adds to Issues' Your issues (sd:15772): `issues(read)` returns `{key, title}` rows, each with
+    #: `tracker`, `ref`, `url`, `state`, `reason` and `updated_at` where it has them. Each row is the plugin's area's.
+    issues: Callable | None = None
 
 
 def attention(states, what: dict[str, str]) -> dict:

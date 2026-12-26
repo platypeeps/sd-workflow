@@ -46,7 +46,7 @@ from typing import Callable
 from sd_db.errors import SdDbError
 
 __all__ = ["COMMANDS", "DETAIL_CHARS", "HOLDER", "POLL_SECONDS", "REFUSALS", "SCOPE", "SETTLE", "SETTLE_SECONDS", "UNKNOWN",
-           "command", "record", "resume", "said", "settle", "watch"]
+           "Command", "Settle", "command", "holder_item", "key", "moment", "record", "resume", "said", "settle", "tail", "watch"]
 
 SCOPE = "dashboard"
 #: The holder item's identity, `(source, external_id)`: the schema's unique index keeps it to one row.
@@ -76,7 +76,8 @@ class Command:
     runs: Callable[[dict], bool] = lambda payload: True
 
 
-def _key(*names: str) -> Callable[[re.Match, dict], str]:
+def key(*names: str) -> Callable[[re.Match, dict], str]:
+    """A `Command.what` that names a run by these fields of its payload."""
     return lambda match, payload: " ".join(str(payload[name])[:120] for name in names if payload.get(name) not in (None, ""))
 
 
@@ -101,24 +102,24 @@ COMMANDS = (
     Command(r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/restart", "Restart service", _group),
     Command(r"/api/briefs/publish-now", "Publish now", lambda match, payload: f"brief sd:{payload.get('item')}",
             run="drain"),
-    Command(r"/api/documents/publish-now", "Publish now", _key("root", "file"), run="drain"),
-    Command(r"/api/research/intake", "Add sources", _key("target")),
-    Command(r"/api/adversarial", "Adversarial review", _key("kind", "target", "item"), run="review"),
-    Command(r"/api/tasks/sweep", "Run sweep", _key("realm"), run="sweep"),
+    Command(r"/api/documents/publish-now", "Publish now", key("root", "file"), run="drain"),
+    Command(r"/api/research/intake", "Add sources", key("target")),
+    Command(r"/api/adversarial", "Adversarial review", key("kind", "target", "item"), run="review"),
+    Command(r"/api/tasks/sweep", "Run sweep", key("realm"), run="sweep"),
     Command(r"/api/tasks/start-next/run", "Start next", _items),
     Command(r"/api/shadow/sync", "Sync from GitHub", lambda match, payload: "shadow sync", run="shadow"),
-    Command(r"/api/health/cleanup", "Clean up", _key("row")),
-    Command(r"/api/repos/land", "Land", _key("path", "items")),
-    Command(r"/api/today/github/merge", "Merge", _key("repo", "number")),
-    Command(r"/api/today/github/close", "Close original", _key("repo", "number")),
-    Command(r"/api/repos/standard", "Apply standard", _key("path")),
-    Command(r"/api/claude-sessions/end", "End session", _key("id")),
-    Command(r"/api/skills/intake", "Skill intake", _key("source", "scope")),
-    Command(r"/api/skills/intake/tracking", "Skill tracking", _key("action", "url")),
+    Command(r"/api/health/cleanup", "Clean up", key("row")),
+    Command(r"/api/repos/land", "Land", key("path", "items")),
+    Command(r"/api/today/github/merge", "Merge", key("repo", "number")),
+    Command(r"/api/today/github/close", "Close original", key("repo", "number")),
+    Command(r"/api/repos/standard", "Apply standard", key("path")),
+    Command(r"/api/claude-sessions/end", "End session", key("id")),
+    Command(r"/api/skills/intake", "Skill intake", key("source", "scope")),
+    Command(r"/api/skills/intake/tracking", "Skill tracking", key("action", "url")),
     Command(r"/api/shared-upload/regenerate", "Regenerate upload link"),
     Command(r"/api/items/([1-9][0-9]*)/fix", "Fix session", _item),
-    Command(r"/api/now/fix", "Fix session", _key("row")),
-    Command(r"/api/actions/run", "Run", _key("action", "job", "path", "port", "row", "entity_id")),
+    Command(r"/api/now/fix", "Fix session", key("row")),
+    Command(r"/api/actions/run", "Run", key("action", "job", "path", "port", "row", "entity_id")),
     Command(r"/api/items/([1-9][0-9]*)/draft-email", "Draft email", _item),
     Command(r"/api/items/([1-9][0-9]*)/file-issue", "Draft issue", _item, run="issue"),
     Command(r"/api/issue-runs/([A-Za-z0-9-]{1,80})/confirm", "File issue", _group),
@@ -127,7 +128,7 @@ COMMANDS = (
     Command(r"/api/queue/builds/retry", "Retry build",
             lambda match, payload: f"build {payload.get('build')}" + (" with a finding" if payload.get("finding") else "")),
     Command(r"/api/tasks/build", "Build", _items),
-    Command(r"/api/today/github/copilot-review", "Request Copilot", _key("repo", "number")),
+    Command(r"/api/today/github/copilot-review", "Request Copilot", key("repo", "number")),
 )
 
 
@@ -173,7 +174,7 @@ def _say(problem) -> None:
     print(f"sd-dashboard: command journal: {problem}", file=sys.stderr, flush=True)
 
 
-def _holder(connection) -> int:
+def holder_item(connection) -> int:
     from sd_db import writes
 
     found = writes.item_by_external(connection, *HOLDER)
@@ -241,7 +242,7 @@ def record(database, connection, path: str, payload: dict, principal: str, start
         with runner_exec.open_output(value) as output:
             output.write(f"{label}\nPOST {path} by {principal} at {started}\n{said}\n".encode(errors="replace")[:COPY_BYTES])
         with transaction(connection):
-            item = _holder(connection)
+            item = holder_item(connection)
             note = writes.add_note(connection, item, "exec", "{}", session=principal, started=started, ended=ended,
                                    exit_code=code, output_path=value["output_path"])
             writes.set_note_body(connection, note, json.dumps({**value, "note": note, "item": item}, sort_keys=True))
@@ -285,7 +286,8 @@ class Settle:
     look: Callable[[dict], tuple[int, str] | None]
 
 
-def _tail(path) -> str:
+def tail(path) -> str:
+    """The end of a run's log, `COPY_BYTES` at most; "" when the file is not there."""
     try:
         with open(path, "rb") as stream:
             stream.seek(max(0, os.fstat(stream.fileno()).st_size - COPY_BYTES))
@@ -308,14 +310,14 @@ def _by_id(module: str, pending: tuple[str, ...], ok: tuple[str, ...]) -> Settle
             raise OSError(document.get("error") or f"run {handle['id']} read {status}")
         if document["state"] in pending:
             return None
-        log = _tail(reader.state_dir() / "runs" / f"{handle['id']}.log")
+        log = tail(reader.state_dir() / "runs" / f"{handle['id']}.log")
         reason = f": {document.get('reason')}" if document.get("reason") else ""
         return (0 if document["state"] in ok else 1), f"run {handle['id']} {document['state']}{reason}\n{log}"
 
     return Settle(lambda answer, record: {"id": answer["id"]} if isinstance(answer.get("id"), str) else None, look)
 
 
-def _moment(text):
+def moment(text):
     """A record's time, to the second, or None for one that does not read."""
     from datetime import datetime, timezone
 
@@ -340,12 +342,12 @@ def _sweep(handle):
     if out["running"]:
         return None
     # The sweep's own record says when it started, after the spawn this record saw; an older one is an earlier run's.
-    began, theirs = _moment(handle["started"]), _moment(last.get("started"))
+    began, theirs = moment(handle["started"]), moment(last.get("started"))
     if began is None or theirs is None or theirs < began:
-        return UNKNOWN, f"the {realm} sweep's last record is not the run started at {handle['started']}\n" + _tail(out["start_log"])
+        return UNKNOWN, f"the {realm} sweep's last record is not the run started at {handle['started']}\n" + tail(out["start_log"])
     reason = f": {last.get('reason')}" if last.get("reason") else ""
     code = 0 if last.get("state") == "done" else last["exit"] if type(last.get("exit")) is int and last["exit"] else 1
-    return code, f"{realm} sweep {last.get('state') or 'with no record'}{reason}\n" + _tail(out["start_log"])
+    return code, f"{realm} sweep {last.get('state') or 'with no record'}{reason}\n" + tail(out["start_log"])
 
 
 def _sweep_handle(answer, record):
@@ -463,3 +465,7 @@ def resume(database) -> None:
             connection.close()
     except (OSError, ValueError, SdDbError, sqlite3.Error) as problem:
         _say(f"open records were not resumed: {problem}")
+
+
+#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
+_holder, _key, _moment, _tail = holder_item, key, moment, tail

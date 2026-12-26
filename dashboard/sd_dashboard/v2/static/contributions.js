@@ -13,13 +13,15 @@ const { html, put, plural, cells } = window.markup;
 // The shell's view switch (shell.js, view block, sd:5064): Open, the rows acted on, first; Settled, the record, second.
 // The rows the operator hid (sd:5486) are a
 // filter on Open, Hidden in Open | Hidden, kept as ?hidden=1 (sd:5753, sd:6701); an older #view=hidden link, from when they were a view, lands on it.
-window.PAGE_VIEWS = [{ id: 'open', label: 'Open' }, { id: 'settled', label: 'Settled' }];
+// sd:15772: Contributions is a view of the GitHub page (github.js declares it; Settled is Reports' GitHub Settled, settled.js). This script shows its head and owns the
+// selection, the list keys and the address only while one of them shows.
+if (location.hash === '#view=settled') location.replace(`/reports${location.search}#view=settled`); // GitHub Settled is a view of Reports now
 if (location.hash === '#view=hidden') {
   const p = new URLSearchParams(location.search); p.set('hidden', '1');
   try { history.replaceState(history.state, '', `${location.pathname}?${p}#view=open`); } catch (_) {}
 }
 const BY_TEXT = 'repo, title and reason';
-window.PAGE_FILTER = { open: BY_TEXT, settled: BY_TEXT };
+window.PAGE_FILTER = { open: BY_TEXT };
 window.PAGE_COMMANDS = [
   { label: 'Show Sync from GitHub', icon: 'activity', run: () => document.dispatchEvent(new CustomEvent('shell:open', { detail: 'collector' })) },
   ...['all', 'internal', 'external'].map(v => ({ label: `Show ${v} repositories`, icon: 'filter', run: () => document.dispatchEvent(new CustomEvent('contributions:scope', { detail: v })) })),
@@ -28,6 +30,7 @@ window.PAGE_COMMANDS = [
 window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'contributions not read' };
 addEventListener('DOMContentLoaded', () => {
   const C = window.shell.commands;
+  const MINE = () => window.shell.view.current() === 'open';
   const LABEL = { newly_unblocked: 'Newly unblocked', awaiting_you: 'Awaiting you', awaiting_them: 'Awaiting them', merged: 'Merged', closed: 'Closed', github: 'Settled on GitHub' };
   const ORDER = ['newly_unblocked', 'awaiting_you', 'awaiting_them'];
   const STATE = { newly_unblocked: 'caution', awaiting_you: 'caution', awaiting_them: 'queued' };
@@ -75,7 +78,11 @@ addEventListener('DOMContentLoaded', () => {
   const LIST = { sort: 'at', dir: -1, size: 50 }, L = window.shell.list.listParams(u0, { ...LIST, page: 1 }, { sorts: Object.keys(SORTS), size: LIST.size });
   const COLS = [[null, html`<span class="sr">State</span>`], ['repo', 'Repo'], ['what', 'Contribution'], ['at', 'Observed'], [null, 'Act']];
   const order = (a, b) => { const x = SORTS[L.sort](a), y = SORTS[L.sort](b); return (x < y ? -1 : x > y ? 1 : 0) * L.dir; };
-  const shown = () => { const v = q.value.trim().toLowerCase(); return scoped().filter(r => inLane(r) && (!v || words(r).includes(v))).sort(order); };
+  // sd:15772: the list mixes pull requests, issues and unfiled work, so Kind picks one.
+  let kind = '';
+  const kindPick = () => put(document.getElementById('ckind'), window.shell.list.pick('ckind', 'Kind',
+    [...new Set(scoped().map(filed))].sort().map(k => [k, k, scoped().filter(r => filed(r) === k).length]), kind));
+  const shown = () => { const v = q.value.trim().toLowerCase(); return scoped().filter(r => inLane(r) && (!kind || filed(r) === kind) && (!v || words(r).includes(v))).sort(order); };
   // The reader (read.js) puts the objects adopt returns and retires the ones a reading no longer lists: the pick is dropped
   // and the object becomes a type no command is on, so no stale Acknowledge can act.
   function adopt(doc) {
@@ -198,6 +205,7 @@ addEventListener('DOMContentLoaded', () => {
     const c = DOC.collector || {}, st = FRESH[c.state] || 'unknown';
     put(document.getElementById('sub'), html`Pull requests and issues you opened or owe · <span id="open-n">${n(openN(scope))}</span> open · read <time class="rel" datetime="${DOC.read}"></time>`);
     scopeSeg(v => n(openN(v)));
+    kindPick();
     const cnt = g => tot(g);
     const LANES = [
       ['newly_unblocked', 'Newly unblocked', 'git-merge', 'caution', 'ready'],
@@ -268,52 +276,7 @@ addEventListener('DOMContentLoaded', () => {
     const sort = L.sort !== LIST.sort || L.dir !== LIST.dir ? { sort: L.sort, dir: L.dir > 0 ? 'asc' : 'desc' } : {};
     // The Open table's filter bar: Open | Hidden (sd:6701), counted in the scope.
     put(document.getElementById('hidden-seg'), window.shell.aside.seg('hidden', 'Hidden', HID, { open: openN(scope), aside: tot('hidden') }));
-    window.shell.url({ ...(scope !== 'all' && { scope }), ...(lane && { lane }), ...(HID !== 'open' && { hidden: window.shell.aside.param(HID) }), ...(v && { q: v }), ...sort });
-  }
-
-  // ---------- Settled: per local day over 28 days, then counts per repository ----------
-  // A day is the browser's local day; the document carries 29 days of dates, so any zone's 28 are inside it (sd:5301).
-  const DAYS = 28, dayOf = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
-  const fmt = t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  function renderDays(sides) {
-    const tp = document.getElementById('tp'), note = document.getElementById('tp-note');
-    if (!DOC.github_dates) {
-      tp.setAttribute('aria-label', 'Settle dates not recorded');
-      put(tp, html``);
-      note.textContent = 'This version records no merge or close dates: update the command pack, then press Sync from GitHub.';
-      return;
-    }
-    const end = new Date(Date.parse(DOC.read)); end.setHours(12, 0, 0, 0);
-    const days = Array.from({ length: DAYS }, (_, i) => { const d = new Date(end); d.setDate(d.getDate() - (DAYS - 1 - i)); return d.getTime(); });
-    const at = new Map(days.map((d, i) => [dayOf(d), i])), merged = days.map(() => 0), closed = days.map(() => 0);
-    const S = (DOC.settled_recent || []).filter(inScope);
-    let older = sides.reduce((a, s) => a + ((DOC.settled_older || {})[s] || 0), 0);
-    S.forEach(e => { const t = Date.parse(e.at), i = at.get(dayOf(t)); if (i != null) (e.how === 'merged' ? merged : closed)[i]++; else if (t < days[0]) older++; });
-    const day = days.map((_, i) => merged[i] + closed[i]), max = Math.max(1, ...day), pk = day.indexOf(max);
-    const sumM = merged.reduce((a, b) => a + b, 0), sumC = closed.reduce((a, b) => a + b, 0);
-    tp.setAttribute('aria-label', `${sumM} merged and ${sumC} closed from ${fmt(days[0])} to ${fmt(days[DAYS - 1])}${sumM + sumC ? `; busiest day ${fmt(days[pk])} with ${max}` : ''}`);
-    put(tp, html`<svg viewBox="0 0 280 80" preserveAspectRatio="none" aria-hidden="true">${days.map((d, i) => { const hm = merged[i] / max * 76, hc = closed[i] / max * 76;
-      return html`<rect class="m" x="${i * 10 + 1}" y="${(79 - hm).toFixed(2)}" width="8" height="${hm.toFixed(2)}"><title>${fmt(d)}: ${merged[i]} merged, ${closed[i]} closed</title></rect><rect class="c" x="${i * 10 + 1}" y="${(79 - hm - hc).toFixed(2)}" width="8" height="${hc.toFixed(2)}"/>`; })}<line class="base" x1="0" x2="280" y1="79.5" y2="79.5"/></svg>
-      <div class="tp-axis"><span>${fmt(days[0])}</span><span>${sumM + sumC ? `busiest ${fmt(days[pk])} · ${max}` : 'none in this window'}</span><span>${fmt(days[DAYS - 1])}</span></div>`);
-    const undated = sides.reduce((a, s) => a + ((DOC.settled_undated || {})[s] || 0), 0);
-    note.textContent = [`When GitHub merged or closed each row, as the collector last read it; days are local.`,
-      older ? `${n(older)} settled before this window.` : '',
-      undated ? `${plural(undated, 'settled row')} ${undated === 1 ? 'has' : 'have'} no merge or close date.` : ''].filter(Boolean).join(' ');
-  }
-  function renderSettled() {
-    const S = (DOC.settled || []).filter(inScope), other = DOC.settled_other || {};
-    const sides = scope === 'all' ? ['internal', 'external'] : [scope];
-    const otherN = sides.reduce((a, s) => a + (other[s]?.merged || 0) + (other[s]?.closed || 0), 0);
-    const merged = S.reduce((a, e) => a + e.merged, 0) + sides.reduce((a, s) => a + (other[s]?.merged || 0), 0);
-    const closed = S.reduce((a, e) => a + e.closed, 0) + sides.reduce((a, s) => a + (other[s]?.closed || 0), 0);
-    document.getElementById('settled-tally').textContent = `${n(merged + closed)} rows · ${n(merged)} merged · ${n(closed)} closed`;
-    renderDays(sides);
-    const top = S.slice(0, 12), rest = S.slice(12).reduce((a, e) => a + e.merged + e.closed, 0) + otherN;
-    const list = [...top.map(e => [e.repo, e.merged + e.closed]), ...(rest ? [['other repositories', rest]] : [])];
-    const max = Math.max(1, ...list.map(x => x[1]));
-    const bars = document.getElementById('bars');
-    bars.setAttribute('aria-label', list.length ? 'Settled contributions per repository: ' + list.map(([r, c]) => `${r} ${c}`).join(', ') : 'No settled contributions');
-    put(bars, html`${list.length ? list.map(([r, c]) => html`<span class="name" title="${r}">${r}</span><span class="v">${n(c)}</span><svg aria-hidden="true"><rect class="fill" x="0" y="0" width="${(c / max * 100).toFixed(1)}%" height="12" rx="2"/></svg>`) : html`<span class="name">No settled rows in ${scope === 'all' ? 'any' : scope} repositories</span>`}`);
+    if (MINE()) window.shell.url({ ...(scope !== 'all' && { scope }), ...(lane && { lane }), ...(HID !== 'open' && { hidden: window.shell.aside.param(HID) }), ...(v && { q: v }), ...sort });
   }
 
   // ---------- Details ----------
@@ -406,26 +369,36 @@ addEventListener('DOMContentLoaded', () => {
   // ---------- Filter ----------
   const reconcile = () => window.shell.reconcile({ rows: listed(), current: selected, keep: k => k === 'collector', select: k => select(k, false), clear: none });
   function applyFilter() { renderRows(); reconcile(); }
-  function setScope(v) { if (!SCOPES.includes(v) || !DOC) return; scope = v; lane = null; renderHead(); renderSettled(); applyFilter(); }
+  function setScope(v) { if (!SCOPES.includes(v) || !DOC) return; scope = v; lane = null; renderHead(); applyFilter(); }
   function setLane(v) { lane = lane === v ? null : v; renderHead(); applyFilter(); }
-  function render() { renderHead(); renderSettled(); renderRows(); }
+  function render() { renderHead(); renderRows(); }
 
   // ---------- Events ----------
   // A lane lamp filters the Open rows it counts, so it shows the Open view and shows Open rows.
   document.getElementById('annunciator').addEventListener('click', e => { const c = e.target.closest('button.cell'); if (c) { HID = 'open'; setLane(c.dataset.cell); window.shell.view.show('open'); } });
   document.getElementById('open-filters').addEventListener('click', e => { const b = e.target.closest('button[data-aside="hidden"]'); if (DOC && b) { HID = b.dataset.v; applyFilter(); } });
+  document.getElementById('ckind').addEventListener('change', e => { if (e.target.dataset.pick !== 'ckind') return; kind = e.target.value; renderHead(); applyFilter(); document.querySelector('#ckind select')?.focus(); });
   document.getElementById('scope').addEventListener('click', e => { const b = e.target.closest('button[data-f="scope"]'); if (b) setScope(b.dataset.v === scope ? 'all' : b.dataset.v); });
   // Open | Hidden sets the Open view's rows aside, so it leaves the filter row on the other views.
-  document.addEventListener('shell:view', e => { document.getElementById('hidden-seg').hidden = e.detail.id !== 'open'; });
+  // The page's other views have their own head and their own rows in Details: this one's head shows on its two views, the
+  // Contributions view picks its row again when it opens, and leaving the two gives Details back.
+  function onView(id) {
+    document.getElementById('hidden-seg').hidden = id !== 'open';
+    const mine = MINE(), was = !document.getElementById('contrib-top').hidden;
+    document.getElementById('contrib-top').hidden = document.getElementById('sub').hidden = !mine;
+    if (id === 'open' && DOC) reconcile();
+    if (!mine && was) { selected = null; mark(); C.select(null); put(details, html`<p class="why">Press a pull request for its details.</p>`); }
+  }
+  document.addEventListener('shell:view', e => onView(e.detail.id));
   document.getElementById('rows-head').addEventListener('click', e => { if (DOC && window.shell.list.sortBy(e, L)) window.shell.list.keepFocus(e, applyFilter); });
   put(document.getElementById('rows-head'), window.shell.list.sortHead(COLS, L)); // drawn before the read, so a failed one keeps the columns
   document.addEventListener('contributions:scope', e => setScope(e.detail));
   document.getElementById('source').addEventListener('click', e => { if (e.target.closest('[data-collector]')) select('collector', true); });
   [tbody].forEach(b => b.addEventListener('click', e => { if (e.target.closest('.rowact') || e.target.closest('a')) return; const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true); }));
-  document.addEventListener('shell:open', e => select(e.detail, true));
-  document.addEventListener('shell:filter', e => { if (e.detail.q === q.value) return; q.value = e.detail.q; if (DOC) applyFilter(); });
+  document.addEventListener('shell:open', e => { if (e.detail === 'collector' || BY.has(e.detail)) select(e.detail, true); });
+  document.addEventListener('shell:filter', e => { if (!MINE() || e.detail.q === q.value) return; q.value = e.detail.q; if (DOC) applyFilter(); });
   // The shell walks the shown rows on j / k; Esc clears the lane filter.
-  window.PAGE_LIST = { rows: listed, current: () => selected, select: id => select(id, false), keep: k => k === 'collector',
+  window.PAGE_LIST = { when: MINE, rows: listed, current: () => selected, select: id => select(id, false), keep: k => k === 'collector',
     clear: () => { if (!lane) return false; lane = null; renderHead(); applyFilter(); return true; } };
 
   // ---------- Start (build: read /api/contributions/page through shell.read, then draw) ----------
@@ -441,22 +414,16 @@ addEventListener('DOMContentLoaded', () => {
   function blank() {
     put(document.getElementById('sub'), html`Pull requests and issues you opened or owe · not read`);
     scopeSeg(() => '');
+    put(document.getElementById('ckind'), html``);
     put(document.getElementById('annunciator'), html``);
     put(document.getElementById('source'), html``);
     put(tbody, html`<tr class="lane"><td colspan="5"><span class="label">Not read: ${FAILED}</span></td></tr>`);
     document.getElementById('filtered').hidden = true;
     put(document.getElementById('tally'), html``);
-    document.getElementById('settled-tally').textContent = '';
-    document.getElementById('tp-note').textContent = '';
-    document.getElementById('tp').setAttribute('aria-label', 'Settle dates not read');
-    put(document.getElementById('tp'), html``);
-    const bars = document.getElementById('bars');
-    bars.setAttribute('aria-label', 'Settled contributions not read');
-    put(bars, html``);
   }
   const visible = id => id === 'collector' || shown().some(r => r.key === id);
   const reading = window.shell.read({
-    source: '/api/contributions/page', what: 'the contributions', adopt, clear,
+    source: '/api/contributions/page', what: 'the contributions', adopt, clear, slot: 'state-contributions', active: MINE,
     draw: () => (DOC ? render() : blank()),
     current: () => selected,
     first: () => shown()[0]?.key ?? null,
@@ -466,7 +433,9 @@ addEventListener('DOMContentLoaded', () => {
   });
   const load = () => reading.load(), reread = () => reading.reread();
   // Read again (sd:5638) only reads, as on every page (sd:11305); Sync from GitHub runs the sync.
-  window.PAGE_AGAIN = { title: 'Read again', run: load };
+  const others = window.PAGE_AGAIN;
+  window.PAGE_AGAIN = { title: 'Read GitHub again', run: () => Promise.all([others?.run?.(), load()]) };
   registerCommands();
+  onView(window.shell.view.current()); // the shell's first shell:view fired before this listener was added
   load();
 });

@@ -48,6 +48,10 @@
     if (d.archived) said.push(`Archived ${plural(d.archived, 'repo')} left out.`);
     return said.join(' ');
   }
+  // sd:15772: the repos of the area the rail's Area pick shows; its counts are open alerts.
+  let RAW = null;
+  const narrowed = () => (RAW.error ? RAW : { ...RAW, groups: RAW.groups.filter(r => window.shell?.view?.inArea?.(r) ?? true) });
+  document.addEventListener('shell:area', () => { if (RAW) { DOC = narrowed(); draw(); } });
   function draw() {
     const d = DOC;
     const count = d && !d.error ? d.groups.reduce((n, g) => n + g.open, 0) : null;
@@ -71,7 +75,9 @@
     let doc;
     try { doc = await window.shell.getJSON('/api/github/dependabot'); } catch (e) { doc = { error: e.message }; }
     if (n !== reads) return; // of overlapping reads only the newest draws
-    DOC = doc; draw();
+    RAW = doc; DOC = narrowed(); draw();
+    const open = { '': 0 }; (doc.groups || []).forEach(g => { open[''] += g.open; if (g.area) open[g.area] = (open[g.area] || 0) + g.open; });
+    window.shell?.view?.areaCounts?.(open, 'dependabot');
   }
   document.addEventListener('DOMContentLoaded', () => window.shell.commands.register(window.commands.dependabotFix()));
   document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'dependabot' && !started) load(); });

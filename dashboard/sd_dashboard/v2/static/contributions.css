@@ -1,3 +1,5 @@
+/* sd:15772: these rules hold under .contrib, the Contributions and Settled views of the GitHub page, so that page's other
+ * tables keep their own; Details' rules stay the pane's. */
 /* Contributions (sd:2113): the design source's products/system/designs/v2/contributions.css at b2b8c2b, ported.
  * build: the Trackers view, the GitHub-now chip and the nudge proposal are not ported (no reader; the dashboard posts
  * nothing), so their rules are gone. The settled-per-day chart reads the collector's settle dates (sd:5301). */
@@ -6,55 +8,38 @@
  * build (sd:1333): the design source's stamp, which the port had dropped. */
 
 .source { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-3xs) var(--space-sm); margin: calc(-1 * var(--space-sm)) 0 var(--space-xl); font: 400 var(--text-xs)/1.5 var(--font-data); color: var(--color-muted); }
-.source b { color: var(--color-ink-2); font-weight: 500; }
-.source .linkish { padding: 0; border: 0; background: none; color: var(--color-ink-2); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-@media (pointer: coarse) { .source .linkish { display: inline-flex; align-items: center; min-height: var(--row-touch); } }
-.source .linkish:hover { color: var(--color-ink); }
-.source .linkish:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; border-radius: var(--radius-sm); }
-.ledger tr.lane .lane-note { display: block; max-width: 60ch; margin-top: var(--space-3xs); font: 400 var(--text-xs)/1.45 var(--font-ui); color: var(--color-ink-2); text-transform: none; letter-spacing: 0; }
-.sub { margin: var(--space-lg) 0 var(--space-xs); font: 600 var(--text-xs)/1.2 var(--font-ui); letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-muted); }
-.tp svg { display: block; width: 100%; height: 6rem; }
-.tp .m { fill: var(--color-series-2); }
-.tp .c { fill: var(--color-series-3); }
-.tp .base { stroke: var(--color-rule); stroke-width: 1; }
-.tp-axis { display: flex; justify-content: space-between; gap: var(--space-sm); margin-top: var(--space-3xs); font: 400 var(--text-xs)/1.3 var(--font-data); color: var(--color-muted); }
-.tp-key { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin: 0 0 var(--space-xs); font: 400 var(--text-xs)/1.3 var(--font-data); color: var(--color-ink-2); }
-.tp-key i { display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: var(--space-3xs); border-radius: 2px; vertical-align: -1px; }
-.tp-key .m { background: var(--color-series-2); } .tp-key .c { background: var(--color-series-3); }
-.tp-note { margin: var(--space-xs) 0 0; max-width: 72ch; font-size: var(--text-xs); color: var(--color-ink-2); }
-.tally { gap: var(--space-md); line-height: 1.3; }
+.contrib .source b { color: var(--color-ink-2); font-weight: 500; }
+.contrib .source .linkish { padding: 0; border: 0; background: none; color: var(--color-ink-2); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+@media (pointer: coarse) { .contrib .source .linkish { display: inline-flex; align-items: center; min-height: var(--row-touch); } }
+.contrib .source .linkish:hover { color: var(--color-ink); }
+.contrib .source .linkish:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; border-radius: var(--radius-sm); }
+.contrib .ledger tr.lane .lane-note { display: block; max-width: 60ch; margin-top: var(--space-3xs); font: 400 var(--text-xs)/1.45 var(--font-ui); color: var(--color-ink-2); text-transform: none; letter-spacing: 0; }
+.contrib .tally { gap: var(--space-md); line-height: 1.3; }
 
-.ledger tr.lane td { cursor: default; height: auto; padding: var(--space-md) var(--space-xs) var(--space-2xs); background: transparent; border-bottom: var(--rule-hair) solid var(--color-rule); }
-.ledger tr.lane:hover td { background: transparent; }
-.ledger .what button { all: unset; cursor: pointer; font-weight: 500; overflow-wrap: anywhere; }
-.ledger .what button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-.ledger .meta { display: block; margin-top: var(--space-3xs); font: 400 var(--text-xs)/1.4 var(--font-data); color: var(--color-ink-2); overflow-wrap: anywhere; }
-.ledger .links { display: flex; flex-wrap: wrap; gap: var(--space-3xs) var(--space-sm); margin-top: var(--space-3xs); font: 400 var(--text-xs)/1.4 var(--font-data); }
-.ledger .links a { color: var(--color-ink-2); text-underline-offset: 3px; overflow-wrap: anywhere; }
-.ledger .links a:hover { color: var(--color-ink); }
-.ledger .links a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-@media (pointer: coarse) { .ledger .links a { display: inline-flex; align-items: center; min-height: var(--row-touch); } }
-.ledger .reason { display: block; margin-top: var(--space-3xs); font-size: var(--text-xs); color: var(--color-ink-2); }
-.ledger .repo { font: 400 var(--text-xs)/1.4 var(--font-data); color: var(--color-ink-2); overflow-wrap: anywhere; } /* sd:6696 */
+.contrib .ledger tr.lane td { cursor: default; height: auto; padding: var(--space-md) var(--space-xs) var(--space-2xs); background: transparent; border-bottom: var(--rule-hair) solid var(--color-rule); }
+.contrib .ledger tr.lane:hover td { background: transparent; }
+.contrib .ledger .what button { all: unset; cursor: pointer; font-weight: 500; overflow-wrap: anywhere; }
+.contrib .ledger .what button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.contrib .ledger .meta { display: block; margin-top: var(--space-3xs); font: 400 var(--text-xs)/1.4 var(--font-data); color: var(--color-ink-2); overflow-wrap: anywhere; }
+.contrib .ledger .links { display: flex; flex-wrap: wrap; gap: var(--space-3xs) var(--space-sm); margin-top: var(--space-3xs); font: 400 var(--text-xs)/1.4 var(--font-data); }
+.contrib .ledger .links a { color: var(--color-ink-2); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.contrib .ledger .links a:hover { color: var(--color-ink); }
+.contrib .ledger .links a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+@media (pointer: coarse) { .contrib .ledger .links a { display: inline-flex; align-items: center; min-height: var(--row-touch); } }
+.contrib .ledger .reason { display: block; margin-top: var(--space-3xs); font-size: var(--text-xs); color: var(--color-ink-2); }
+.contrib .ledger .repo { font: 400 var(--text-xs)/1.4 var(--font-data); color: var(--color-ink-2); overflow-wrap: anywhere; } /* sd:6696 */
 .ledger .obs { font: 400 var(--text-xs)/1.4 var(--font-data); color: var(--color-muted); }
-.ledger .obs > .g-ok, .ledger .obs > .g-unknown { margin-right: var(--space-2xs); } /* the glyph sat on the age (sd:5487) */
+.contrib .ledger .obs > .g-ok, .contrib .ledger .obs > .g-unknown { margin-right: var(--space-2xs); } /* the glyph sat on the age (sd:5487) */
 .ledger .act { text-align: right; }
-.row-acts { display: inline-flex; gap: var(--space-2xs); align-items: center; justify-content: flex-end; }
-.done { font: 400 var(--text-xs)/1 var(--font-data); color: var(--color-muted); white-space: nowrap; }
-.ledger tr[hidden] { display: none; }
-.filtered { margin: var(--space-xs) 0 0; font-size: var(--text-xs); color: var(--color-muted); }
-.filtered[hidden] { display: none; }
+.contrib .row-acts { display: inline-flex; gap: var(--space-2xs); align-items: center; justify-content: flex-end; }
+.contrib .done { font: 400 var(--text-xs)/1 var(--font-data); color: var(--color-muted); white-space: nowrap; }
+.contrib .ledger tr[hidden] { display: none; }
+.contrib .filtered { margin: var(--space-xs) 0 0; font-size: var(--text-xs); color: var(--color-muted); }
+.contrib .filtered[hidden] { display: none; }
 
-/* Settled: horizontal bars, zero-based, direct labels */
-.settled { margin-top: var(--space-2xl); }
-.bars { display: grid; grid-auto-flow: row dense; grid-template-columns: minmax(0, 16rem) minmax(0, 1fr) 4rem; gap: var(--space-2xs) var(--space-sm); align-items: center; font: 400 var(--text-xs)/1.3 var(--font-data); }
-.bars .name { grid-column: 1; color: var(--color-ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bars .v { grid-column: 3; text-align: right; color: var(--color-ink-2); font-variant-numeric: tabular-nums; }
-.bars svg { grid-column: 2; width: 100%; height: 0.75rem; display: block; }
-.bars .fill { fill: var(--color-series-2); }
-.note { margin: var(--space-sm) 0 0; font-size: var(--text-xs); color: var(--color-muted); }
+.contrib .note { margin: var(--space-sm) 0 0; font-size: var(--text-xs); color: var(--color-muted); }
 
-.rel { border-bottom: 1px dotted var(--color-rule); cursor: pointer; }
+.contrib .rel, .details .rel { border-bottom: 1px dotted var(--color-rule); cursor: pointer; }
 .details .kind { font: 600 var(--text-2xs)/1 var(--font-label); letter-spacing: 0.09em; text-transform: uppercase; color: var(--color-muted); }
 .details h3 { font: 600 var(--text-2xs)/1 var(--font-label); letter-spacing: 0.09em; text-transform: uppercase; color: var(--color-muted); }
 .details .cli { align-items: flex-start; }
@@ -67,29 +52,21 @@
 .details dl.check { margin-bottom: var(--space-sm); }
 .details dl.check + dl.check { border-top: var(--rule-hair) solid var(--color-rule); padding-top: var(--space-sm); }
 
-.ledger tbody tr[data-picked] td { background: var(--color-accent-bg); }
-.ledger tbody tr[data-picked] td:first-child { box-shadow: inset var(--rule-lamp) 0 0 var(--color-focus); }
-@media (max-width: 599px) {
-  .bars { grid-template-columns: minmax(0, 1fr) 3.5rem; }
-  .bars .v { grid-column: 2; }
-  .bars svg { grid-column: 1 / -1; }
-}
-.source[hidden], section[hidden] { display: none; }
+.contrib .ledger tbody tr[data-picked] td { background: var(--color-accent-bg); }
+.contrib .ledger tbody tr[data-picked] td:first-child { box-shadow: inset var(--rule-lamp) 0 0 var(--color-focus); }
+.contrib .source[hidden], .contrib section[hidden] { display: none; }
 
 @media (max-width: 899px) {
-  .ledger thead { display: none; }
-  .ledger, .ledger tbody { display: block; }
-  .ledger tbody tr { display: grid; grid-template-columns: 2rem minmax(0, 1fr); grid-template-areas: "g repo" "g what" ". obs" ". act"; border-bottom: var(--rule-hair) solid var(--color-rule-2); padding: var(--space-xs) 0; }
-  .ledger tbody tr.lane { display: block; border-bottom: var(--rule-hair) solid var(--color-rule); padding: var(--space-md) 0 var(--space-2xs); }
-  .ledger tr.lane td { display: block; padding: 0 var(--space-xs); border: 0; }
-  .ledger td { height: auto; border: 0; padding: 0 var(--space-xs); }
-  .ledger .g { grid-area: g; } .ledger .repo { grid-area: repo; } .ledger .what { grid-area: what; } .ledger .obs { grid-area: obs; padding-top: var(--space-2xs); } .ledger .act { grid-area: act; text-align: left; padding-top: var(--space-xs); }
-  .row-acts { justify-content: flex-start; }
-  .ledger tbody tr[aria-selected="true"] { background: var(--color-accent-bg); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); }
-  .ledger tbody tr[aria-selected="true"] td { background: transparent; box-shadow: none; }
-}
-@media (forced-colors: active) {
-  .bars .fill, .tp .m, .tp .c { fill: CanvasText; }
+  .contrib .ledger thead { display: none; }
+  .contrib .ledger, .contrib .ledger tbody { display: block; }
+  .contrib .ledger tbody tr { display: grid; grid-template-columns: 2rem minmax(0, 1fr); grid-template-areas: "g repo" "g what" ". obs" ". act"; border-bottom: var(--rule-hair) solid var(--color-rule-2); padding: var(--space-xs) 0; }
+  .contrib .ledger tbody tr.lane { display: block; border-bottom: var(--rule-hair) solid var(--color-rule); padding: var(--space-md) 0 var(--space-2xs); }
+  .contrib .ledger tr.lane td { display: block; padding: 0 var(--space-xs); border: 0; }
+  .contrib .ledger td { height: auto; border: 0; padding: 0 var(--space-xs); }
+  .contrib .ledger .g { grid-area: g; } .contrib .ledger .repo { grid-area: repo; } .contrib .ledger .what { grid-area: what; } .contrib .ledger .obs { grid-area: obs; padding-top: var(--space-2xs); } .contrib .ledger .act { grid-area: act; text-align: left; padding-top: var(--space-xs); }
+  .contrib .row-acts { justify-content: flex-start; }
+  .contrib .ledger tbody tr[aria-selected="true"] { background: var(--color-accent-bg); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); }
+  .contrib .ledger tbody tr[aria-selected="true"] td { background: transparent; box-shadow: none; }
 }
 
 /* The head's tools: the shell's Read again (sd:5638). */

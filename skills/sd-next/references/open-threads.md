@@ -9,3 +9,12 @@ Budget: about 15 minutes. Follow `references/decide-ask-record.md` to decide, as
 2. Rule the routine ones and ask the rest, as that file says. A question goes on the item step 1 filed or noted, so its answer has a note to answer.
 
 End with a table: item, what it is, ruling or answer, next step; then the veto table and the line `RESULT: filed <n>, built <n>, asked <n>`.
+
+## Unprompted
+
+The Stop hook `bin/sd-session-threads` starts this run when a session that did work stops, while `sd.auto` names `threads`. The operator typed nothing, so the run is shorter:
+
+- Skip step 0.
+- Do step 1 for every thread. A thread filed before is safe: the same ref refuses and names the item.
+- Rule the routine ones, as that file says; file each other question and do not ask it. It waits on the dashboard.
+- Budget: about 5 minutes. End with the table and the `RESULT:` line above, then stop.

@@ -78,14 +78,104 @@ class Kickstart(TestCase):
 
 
 class BuildRoutes(Fixture):
-    def test_build_refuses_a_non_ready_item_with_409_and_writes_nothing(self):
-        """Slice 4's fail-first: a press with a planning item is a 409, and no item of the selection is queued."""
-        ready, planning = self.ready(), self.ready(status="planning")
-        status, _, body = self.post("/api/tasks/build", {"items": [ready, planning], "revisions": {
-            str(ready): self.revision(ready), str(planning): self.revision(planning)}})
+    def status_of(self, item):
+        return item_state(self.connection, item)["item"]["status"]
+
+    def test_build_refuses_a_blocked_an_in_progress_and_a_done_item_with_409_and_writes_nothing(self):
+        """Slice 4's fail-first, kept for every status but planning (sd:15858): a press with such an item is a 409,
+        and no item of the selection is queued."""
+        for held in ("blocked", "in_progress", "done"):
+            with self.subTest(status=held):
+                ready, other = self.ready(), self.ready(status=held)
+                status, _, body = self.post("/api/tasks/build", {"items": [ready, other], "revisions": {
+                    str(ready): self.revision(ready), str(other): self.revision(other)}})
+                self.assertEqual(status, 409, body)
+                self.assertIn(f"item {other} is {held}", body["error"])
+                self.assertEqual((self.builds_of(ready), self.builds_of(other), self.status_of(other), self.kicks),
+                                 (0, 0, held, []))
+
+    def test_build_takes_a_planning_item_sets_it_ready_and_queues_one_build(self):
+        """sd:15858. The operator typed "set sd:N ready and queue a build"; Tasks' Build is that, in one press."""
+        item = self.ready(status="planning")
+        status, _, body = self.post("/api/tasks/build", {"items": [item], "revisions": {str(item): self.revision(item)}})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((self.status_of(item), self.builds_of(item)), ("ready", 1))
+        self.assertEqual([(row["item"], row["status"]) for row in body["queued"]], [(item, "queued")])
+
+    def test_a_refused_build_of_a_planning_item_leaves_it_planning(self):
+        """sd:15858, two rows of the failure table. The queue refuses after the ready step, or the page read an older
+        revision: one transaction, so the item stays planning and no build is queued."""
+        planning, blocked = self.ready(status="planning"), self.ready(status="blocked")
+        status, _, body = self.post("/api/tasks/build", {"items": [planning, blocked], "revisions": {
+            str(planning): self.revision(planning), str(blocked): self.revision(blocked)}})
         self.assertEqual(status, 409, body)
-        self.assertIn(f"item {planning} is planning", body["error"])
-        self.assertEqual((self.builds_of(ready), self.builds_of(planning), self.kicks), (0, 0, []))
+        self.assertIn(f"item {blocked} is blocked", body["error"])
+        self.assertEqual((self.status_of(planning), self.builds_of(planning), self.kicks), ("planning", 0, []))
+        before = self.revision(planning)
+        self.connection.execute("UPDATE item SET title = 'moved' WHERE id = ?", (planning,))
+        status, _, body = self.post("/api/tasks/build", {"items": [planning], "revisions": {str(planning): before}})
+        self.assertEqual(status, 409, body)
+        self.assertIn(f"item {planning} changed", body["error"])
+        self.assertEqual((self.status_of(planning), self.builds_of(planning), self.kicks), ("planning", 0, []))
+
+    def test_a_planning_item_no_press_sets_ready_is_a_409_and_writes_nothing(self):
+        """Review of sd:15858. The ready step ran before the Build's own checks, so a planning report, an idea, a
+        vault item or an id that names nothing raised the workflow's refusal: a 400 or a 404, no reload. Each is
+        the Build's refusal: a 409, the page reads again, and the planning task pressed with it stays planning.
+        Tasks' Build is for tasks: a planning report is refused in words."""
+        task = self.ready(status="planning")
+        for name, other, words in (
+                ("a report", self.item("Reported", kind="report", status="planning", repo=REPO), "sets only a planning task ready"),
+                ("an idea", self.item("Thought", kind="idea", status="planning", repo=REPO), "is a idea item"),
+                ("a vault item", self.ready(status="planning", source="vault"), "sets only a planning task ready"),
+                ("no such item", 987654, "no item 987654")):
+            with self.subTest(name):
+                revisions = {str(task): self.revision(task),
+                             str(other): self.revision(other) if name != "no such item" else "0"}
+                status, _, body = self.post("/api/tasks/build", {"items": [task, other], "revisions": revisions})
+                self.assertEqual((status, body.get("reload")), (409, True), body)
+                self.assertIn(words, body["error"])
+                self.assertEqual((self.status_of(task), self.builds_of(task), self.kicks), ("planning", 0, []))
+
+    def test_the_row_offers_build_for_a_planning_task_a_build_parked(self):
+        """sd:15852. A build's park that left a task planning kept Build grey on its row, though the press lifts the
+        park, sets the task ready and queues it (sd:15858). The row says what the press does, by the workflow's own
+        rule for a move to ready: on for the task, off for an idea and a vault row, which the press refuses, and
+        for a park by hand, which holds."""
+        from sd_dashboard import tasks_screen
+        from sd_db import writes
+
+        task, by_hand = self.ready(status="planning"), self.ready(status="planning")
+        idea = self.item("Thought", kind="idea", status="planning", repo=REPO)
+        vault = self.item("Kept", kind="idea", status="planning", repo=REPO, source="vault")
+        for item in (task, idea, vault):
+            self.assertTrue(writes.park(self.connection, item, who="build"))
+        workflow.edit_item(self.connection, by_hand, {"parked": True}, who="operator", park_reason="hold")
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        items = (task, idea, vault, by_hand)
+        self.assertEqual({rows[item]["park_from"] for item in items}, {"planning"})
+        self.assertEqual([rows[item]["park_builds"] for item in items], [True, False, False, False])
+        for item, answer in zip(items, (200, 409, 409, 409), strict=True):
+            with self.subTest(item=item):
+                status, _, body = self.post("/api/tasks/build", {"items": [item], "revisions": {
+                    str(item): self.revision(item)}})
+                self.assertEqual(status, answer, body)
+        self.assertEqual((self.status_of(task), self.builds_of(task)), ("ready", 1))
+
+    def test_the_plan_takes_a_planning_item_and_marks_it_for_the_dialog(self):
+        """sd:15858. The dialog reads the plan: a planning item is taken and marked, so the dialog says the press sets
+        it ready; a blocked one is refused as before."""
+        planning, ready, blocked = self.ready(status="planning"), self.ready(), self.ready(status="blocked")
+        with patch.object(builds, "_room", lambda connection, **_: {"machine": 6, "used": {}, "held": [], "why": ""}):
+            status, _, body = self.request(f"/api/tasks/build/plan?items={planning},{ready}",
+                                           headers={"Cookie": self.cookie})
+            _, _, held = self.request(f"/api/tasks/build/plan?items={blocked}", headers={"Cookie": self.cookie})
+        plan = json.loads(body)
+        self.assertEqual((status, plan["refused"]), (200, []))
+        self.assertEqual({row["id"]: row["planning"] for bundle in plan["bundles"] for row in bundle["items"]},
+                         {planning: True, ready: False})
+        self.assertIn(f"item {blocked} is blocked", json.loads(held)["refused"][0]["why"])
+        self.assertEqual((self.status_of(planning), self.builds_of(planning)), ("planning", 0))  # a read writes nothing
 
     def test_build_refuses_a_stale_revision_with_409(self):
         item = self.ready()
@@ -128,13 +218,13 @@ class BuildRoutes(Fixture):
 
     def test_the_plan_bundles_by_repository_and_names_each_refusal(self):
         items = [self.ready() for _ in range(4)]
-        planning = self.ready(status="planning")
-        out = builds.plan(self.connection, items + [planning], now=NOW,
+        blocked = self.ready(status="blocked")  # a planning item is taken since sd:15858; a blocked one is refused
+        out = builds.plan(self.connection, items + [blocked], now=NOW,
                           sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
                           gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
         self.assertEqual([[row["id"] for row in bundle["items"]] for bundle in out["bundles"]], [items[:3], items[3:]])
         self.assertEqual({bundle["model"] for bundle in out["bundles"]}, {"opus"})
-        self.assertEqual([row["id"] for row in out["refused"]], [planning])
+        self.assertEqual([row["id"] for row in out["refused"]], [blocked])
         self.assertEqual((out["room"]["machine"], out["room"]["why"], out["bundles"][0]["room"]), (6, "", build.REPO_CAP))
 
     def test_the_plan_bundles_the_repository_s_queued_builds_as_the_claim_does(self):
@@ -1575,7 +1665,7 @@ class LaneFix(Fixture):
         fix = builds.lane_fix_state(self.connection, run["branch"])
         self.assertEqual((fix["allowed"], fix["reason"]),
                          (False, f"its lead sd:{items[0]} moved on since the lane failed and is planning; "
-                                 "set it ready, then Build it from Tasks"))
+                                 "Build it from Tasks"))  # Tasks' Build sets a planning item ready itself (sd:15858)
         status, _, body = self.fix(fix)
         self.assertEqual(status, 400, body)
         self.assertEqual((self.queued(), self.connection.execute(

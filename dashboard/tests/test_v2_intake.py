@@ -184,10 +184,10 @@ class ThePage(Pack, BrowserSession):
         self.make_pack()
 
     def test_the_route_answers_under_the_shared_policy(self):
-        status, headers, body = self.request("/intake")
+        status, headers, body = self.request("/skills")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Security-Policy"], server.CSP)
-        self.assertIn("<title>Intake · system</title>", body)
+        self.assertIn("<title>Skills · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
         self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "intake.js", "skills-usage.js", "shell.js"])
@@ -195,10 +195,14 @@ class ThePage(Pack, BrowserSession):
             self.assertEqual(self.request(path)[0], 200, path)
 
     def test_the_rail_opens_the_new_page_and_the_old_one_is_retired(self):
-        self.assertEqual(v2.SECTIONS.get("Intake"), "/intake")
-        # sd:13303: the rename keeps nothing of the old name: no Skills entry and no /skills route.
-        self.assertNotIn("Skills", v2.SECTIONS)
-        self.assertEqual(self.request("/skills")[0], 404)
+        self.assertEqual(v2.SECTIONS.get("Skills"), "/skills")
+        # Operator 2026-12-24 (sd:15772): the page is Skills again, and the rail has no Intake entry. Old addresses get
+        # no redirect (operator 2026-12-25), so /intake is no route; Metrics' old Skills view opens /skills.
+        self.assertNotIn("Intake", v2.SECTIONS)
+        self.assertEqual(self.request("/intake")[0], 404)
+        status, _, body = self.request("/skills")
+        self.assertEqual(status, 200)
+        self.assertIn("<title>Skills · system</title>", body)
         # sd:3402 retired the classic screen; `test_classic_retired` holds the 404.
         self.assertEqual(self.request("/classic/skills")[0], 404)
 
@@ -1271,22 +1275,22 @@ class TheUsage(Pack, ScreenCase):
         _, route = v2.api("/api/skills/usage")
         self.assertEqual(route.read(Read(connection=self.connection, now=NOW, path="/api/skills/usage")), usage)
 
-    def test_the_views_are_skills_sources_watched_and_usage_and_metrics_has_no_skills_view(self):
+    def test_the_views_are_catalog_sources_watched_and_usage_and_metrics_has_no_skills_view(self):
         views = lambda js: re.findall(r"id: '([a-z]+)'", re.search(r"window\.PAGE_VIEWS = (\[.*?\]);", js, re.S).group(1))  # noqa: E731
         self.assertEqual(views(PAGE_JS), ["catalog", "intake", "watched", "usage"])
         self.assertEqual(re.findall(r"label: '([A-Za-z]+)'", PAGE_JS.split("window.PAGE_VIEWS = ", 1)[1].split("];", 1)[0]),
-                         ["Skills", "Sources", "Watched", "Usage"])
+                         ["Catalog", "Sources", "Watched", "Usage"])  # sd:15772: the page is Skills, so its first view is Catalog
         page = (V2 / "intake.html").read_text(encoding="utf-8")
         for section in ("view-usage", "view-watched"):
             self.assertIn(f'<section id="{section}"', page)
         self.assertFalse((V2 / "skills.html").exists())
-        self.assertEqual(views(METRICS_JS), ["spend", "flow", "review", "cost"])  # sd:11196
+        self.assertEqual(views(METRICS_JS), ["cost", "flow", "review", "spend"])  # sd:11196; by name (operator 2026-12-24)
         self.assertNotIn("view-skills", (V2 / "metrics.html").read_text(encoding="utf-8"))
         self.assertNotIn("skills", metrics_screen.document(self.connection, now=NOW))
 
     def test_an_old_metrics_skills_address_opens_usage_with_its_query(self):
         self.assertEqual(moved(METRICS_JS, path="/metrics", search="?row=sd-used", hash="#view=skills"),
-                         [["replace", "/intake?row=sd-used#view=usage"]])
+                         [["replace", "/skills?row=sd-used#view=usage"]])
         # sd:11196: a former panel's address opens the group that holds it; a group's own stays.
         self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=ci"), [["replace", "#view=flow"]])
         self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=flow"), [])
@@ -1303,13 +1307,13 @@ document.addEventListener = (t, f) => { listeners[t] = f; };
         drawn = run_js(self, script)
         out = dict(drawn[:2])
         self.assertIn("2026-09-21", out["su-weeks"])
-        self.assertIn('<a href="/intake?row=sd-used#view=catalog">sd-used</a>', out["su-top"])
+        self.assertIn('<a href="/skills?row=sd-used#view=catalog">sd-used</a>', out["su-top"])
         # A read that failed is a row naming it, never an empty list.
         self.assertIn("Skill use could not be read: database is locked.", dict(drawn[2:])["su-weeks"])
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "intake", "Intake", "/intake", ("/api/skills", "/api/skills/intake", "/api/skills/intake/repos",
+    page, section, route, api = "intake", "Skills", "/skills", ("/api/skills", "/api/skills/intake", "/api/skills/intake/repos",
                                                                "/api/skills/intake/tracking", "/api/skills/usage")
 
 

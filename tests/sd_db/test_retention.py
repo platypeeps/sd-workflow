@@ -653,13 +653,14 @@ class TheCheckpointRows(PruneCase):
         return [row[0] for row in self.db.execute("SELECT id FROM state WHERE key=? ORDER BY id", (key,))]
 
     def test_an_idle_newest_only_key_keeps_its_newest_row_and_ship_read_still_answers(self):
-        idle, live = self.rows("ship:idle", days=8), self.rows("ship:live", days=6)
-        receipt = self.rows("sd-gate-receipt:v1:idle", days=30, count=2)
+        # A `ship:` key sits a day, not a week (`test_retention_checkpoints.TheShipRule`): the live key is another's.
+        idle, live = self.rows("ship:idle", days=8), self.rows("review:live", days=6)
+        receipt = self.rows("sd-check-receipt:idle", days=30, count=2)
         removed = self.compact()
         self.assertEqual(removed, 3)
         self.assertEqual(self.ids("ship:idle"), idle[-1:])
-        self.assertEqual(self.ids("ship:live"), live)
-        self.assertEqual(self.ids("sd-gate-receipt:v1:idle"), receipt[-1:])
+        self.assertEqual(self.ids("review:live"), live)
+        self.assertEqual(self.ids("sd-check-receipt:idle"), receipt[-1:])
         self.assertEqual(ship.read(self.db, "ship:idle"), (idle[-1], {"protocol": 1, "step": 2}))
         # The revision a waiting `ship.save` holds is the row that stayed.
         self.assertGreater(ship.save(self.db, "ship:idle", idle[-1], {"step": 3}), idle[-1])
@@ -669,7 +670,8 @@ class TheCheckpointRows(PruneCase):
         return record_state(self.db, "checkpoint", key=key, timestamp=ago(days=days), body={"protocol": 1, **body})
 
     def test_a_stale_merged_ship_or_gate_receipt_key_loses_its_newest_row_too(self):
-        """Past `STALE_KEY_AGE` a merged `ship:` key or an `sd-gate-receipt:` key goes whole (sd:8879)."""
+        """Past `STALE_KEY_AGE` a merged `ship:` key goes whole (sd:8879); a gate receipt went at `GATE_KEY_AGE`
+        (`test_retention_checkpoints.TheGateRule`, where a failed gate's record, pack sd:14153, ages as it does)."""
         self.rows("ship:stale", days=32, count=2)
         self.receipt("ship:stale", days=31, phase="merged")
         self.rows("sd-gate-receipt:v1:stale", days=31, count=1)
@@ -682,15 +684,6 @@ class TheCheckpointRows(PruneCase):
         self.assertEqual(self.ids("sd-check-receipt:stale"), other[-1:])
         self.assertEqual(ship.read(self.db, "ship:stale"), (0, {}))
         self.assertEqual(retention.STALE_KEY_AGE, timedelta(days=30))
-
-    def test_a_gate_failure_record_ages_out_as_a_gate_receipt_does(self):
-        """pack sd:14153: a failed gate's record stands six hours as a receipt does; idle a week it keeps its
-        newest row, idle `STALE_KEY_AGE` it goes whole."""
-        idle = self.rows("sd-gate-failure:v1:idle", days=8, count=2)
-        self.rows("sd-gate-failure:v1:stale", days=31, count=1)
-        self.assertEqual(self.compact(), 1 + 1)
-        self.assertEqual(self.ids("sd-gate-failure:v1:idle"), idle[-1:])
-        self.assertEqual(self.ids("sd-gate-failure:v1:stale"), [])
 
     def test_an_unmerged_receipt_idle_past_the_age_goes_whole_before_any_side_effect(self):
         """sd:12283 (ruling on sd:12175): an unmerged receipt idle past `STALE_KEY_AGE` that opened no pull
@@ -737,6 +730,27 @@ class TheCheckpointRows(PruneCase):
         shapes: list[dict] = [{"passes": passes}, {"superseded_reviews": [restart]}, {"passes": []}]
         self.assertEqual([retention._unsent({"phase": "reviewed", **shape}) for shape in shapes],
                          [False, False, True])
+
+    def test_an_idle_receipt_with_review_history_goes_once_its_item_is_done(self):
+        """sd:15852: the pass is kept for the review cap of a prepare that resumes, and none resumes for an item
+        that is done; such a receipt stayed for ever. An item still open keeps it, as does one with no row or none
+        named: nothing says that work is over. A pull request opened or asked for keeps it at any age."""
+        open_item = create_item(self.db, kind="task", title="open", status="ready")
+        done_item = create_item(self.db, kind="task", title="shipped", status="ready")
+        transition(self.db, done_item, "done", who="operator")
+        passed = {"phase": "reviewed", "passes": [{"head": "a" * 40, "report": {"status": "blocking"}}]}
+        kept = {}
+        for name, shape in (("open", {"item": open_item}), ("absent", {"item": 9}), ("unnamed", {}),
+                            ("asked", {"item": done_item, "create_dispatched": True}),
+                            ("restart", {"item": done_item, "passes": [], "superseded_reviews": [{"passes": [{}]}]}),
+                            ("done", {"item": done_item})):
+            self.rows(f"ship:{name}", days=40, count=2)
+            kept[name] = self.receipt(f"ship:{name}", days=31, **{**passed, **shape})
+        young = self.receipt("ship:young", days=29, item=done_item, **passed)
+        self.assertEqual(self.compact(), 6 * 2 + 2)
+        self.assertEqual([self.ids(f"ship:{name}") for name in ("done", "restart")], [[], []])
+        self.assertEqual([self.ids(f"ship:{name}") for name in ("open", "absent", "unnamed", "asked", "young")],
+                         [[kept["open"]], [kept["absent"]], [kept["unnamed"]], [kept["asked"]], [young]])
 
     def test_an_idle_receipt_with_a_copilot_direction_keeps_its_newest_row(self):
         """Lead review of build/sd-3042: prepare saves `--copilot-review request` or `skip` before lint runs, so a
@@ -950,7 +964,7 @@ class EveryCheckpointWriter(unittest.TestCase):
     """
 
     ROOT = Path(__file__).resolve().parents[2]
-    WRITE = re.compile(r"record_state\(\s*\w+,\s*[\"']checkpoint[\"']|VALUES\s*\(\s*'checkpoint'|\b(?:ship|store)\.save\(")
+    WRITE = re.compile(r"record_state\(\s*[\w.]+,\s*[\"']checkpoint[\"']|VALUES\s*\(\s*'checkpoint'|\b(?:ship|store)\.save\(")
     WRITERS = {
         "bin/sd-review": ("review:",),
         "lib/sd_pack/sd_ship_cli_close.py": ("ship:",),  # bin/sd-ship's body (sd:11310)
@@ -967,8 +981,11 @@ class EveryCheckpointWriter(unittest.TestCase):
         "lib/sd_db/backup.py": ("<backup run id>",),
         # Fix hands a failed lane entry back to its builder, in the build's own transaction (pack sd:8584).
         "lib/sd_db/build_base.py": ("lane:",),
-        "lib/sd_db/contribution_sync.py": ("contribution-refresh-queue",),
-        "lib/sd_db/contributions.py": ("contribution:",),
+        # A build run writes through `self.db`, which `WRITE` read past until sd:15852.
+        "lib/sd_db/build_run_fix.py": ("build-round-head:", "build-cap-split:"),
+        "lib/sd_db/build_run_review.py": ("build-rulings-applied:", "build-run-ruled:", "ship-adjudication:", "review:"),
+        # `store_reading` writes every `contribution:` row for `contributions._save` (sd:15852).
+        "lib/sd_db/contribution_sync.py": ("contribution-refresh-queue", "contribution:"),
         "lib/sd_db/jira_moves.py": ("jira-moves",),
         "lib/sd_db/operations.py": ("operations:",),
         "lib/sd_db/provider_controls.py": ("provider-orders:",),
@@ -992,6 +1009,13 @@ class EveryCheckpointWriter(unittest.TestCase):
     def test_every_writer_is_listed(self):
         found = sorted(name for name, text in self.sources() if self.WRITE.search(text))
         self.assertEqual(found, sorted(self.WRITERS))
+
+    def test_a_write_through_an_attribute_or_on_the_next_line_is_seen(self):
+        for call in ('record_state(connection, "checkpoint", key=key)', 'record_state(self.db, "checkpoint", key=key)',
+                     'record_state(\n    self.db, "checkpoint", key=key)'):
+            with self.subTest(call=call):
+                self.assertIsNotNone(self.WRITE.search(call))
+        self.assertIsNone(self.WRITE.search('record_state(self.db, "heartbeat", key=key)'))
 
     def test_every_prefix_is_classified_once_and_every_class_entry_has_a_writer(self):
         written = {prefix for prefixes in self.WRITERS.values() for prefix in prefixes}

@@ -2443,6 +2443,24 @@ roles:
         set_declaration(self.connection, str(self.operator), "policy", {})
         self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
 
+    def test_prepare_refuses_the_default_branch_and_the_declared_base(self):
+        """sd:15852: this refusal keeps prepare, and the push after it, off the default branch and off the branch
+        pull requests target, and no test named it. `nightly` is the base here and `main` is GitHub's default."""
+        _git(self.remote.path, "branch", "nightly", "main")
+        set_declaration(self.connection, str(self.operator), "policy", {"base": "nightly"})
+        _git(self.root, "fetch", "-q", "origin")
+        for branch in ("main", "nightly"):
+            with self.subTest(branch=branch):
+                _git(self.root, "checkout", "-q", "-B", branch, f"origin/{branch}")
+                _git(self.root, "commit", "-q", "--allow-empty", "-m", "direct work\n\nAuthored-with: human")
+                self.item = create_item(self.connection, kind="task", title=f"on {branch}", status="in_progress",
+                                        repo=str(self.operator), branch=branch)
+                before = self.remote.rev_parse(branch)
+                with self.assertRaisesRegex(ship.Refusal, "feature branch distinct from the remote default and the base"):
+                    self.prepare()
+                self.assertEqual(self.remote.rev_parse(branch), before, "prepare pushed to a branch it refuses")
+                self.assertEqual(list(self.remote.pull_requests), [])
+
     def test_an_unread_policy_refuses_prepare_rather_than_target_the_default(self):
         """sd:12894. A policy that does not read leaves the base unknown: prepare refuses as a retryable
         `policy_unread`, before it opens a pull request against GitHub's default branch."""
@@ -9316,6 +9334,232 @@ roles:
         self.double.statuses = [{"context": "check", "state": "success"}]
         self.assertEqual(self.merge()["phase"], "merged")
 
+    def later_head(self, name: str, text: str) -> str:
+        (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / name).write_text(text)
+        _git(self.root, "add", name)
+        _git(self.root, "commit", "-q", "-m", "answer the review\n\nAuthored-with: human")
+        return _git(self.root, "rev-parse", "HEAD")
+
+    def test_a_branch_of_tests_and_prose_gets_one_review_round(self):
+        """sd:15772 (operator 2026-12-24): a branch that changes only tests and prose is low-risk, so its first review
+        round is its last. A later head of it runs the gate alone: no reader is called again."""
+        calls = self.tiered_branch({"tests/test_value.py": "def test_value():\n    assert True\n", "README.md": "words\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        once = calls.read_text()
+        self.assertTrue(once, "the first head of a tests-and-prose branch was not reviewed")
+        head = self.later_head("tests/test_value.py", "def test_value():\n    assert 1 == 1\n")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result.get("review_skipped"), "single-round", said.getvalue())
+        self.assertIn("review skipped: single-round", said.getvalue())
+        self.assertEqual(calls.read_text(), once, "a reader was called for a later head of a tests-and-prose branch")
+        self.assertEqual(self.operation().state["reviewed_head"], head)
+        self.assertIsNone(self.operation().check_review(head))
+
+    def test_a_later_head_that_touches_code_is_reviewed_again(self):
+        """sd:15772: the one round holds for tests and prose alone; a later head with a code file is read."""
+        calls = self.tiered_branch({"tests/test_value.py": "def test_value():\n    assert True\n", "README.md": "words\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        once = calls.read_text()
+        self.later_head("src.py", "value = 2\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = self.prepare()
+        self.assertNotEqual(result.get("review_skipped"), "single-round")
+        self.assertGreater(len(calls.read_text()), len(once), "no reader was called for a later head with code")
+
+    def test_a_first_round_that_blocked_is_still_the_one_round_and_names_its_blockers(self):
+        """sd:15772: the one round may block. The fix head runs the gate alone, and each blocker no ruling answered
+        is printed and kept on the receipt: named, never dropped, and never read again."""
+        calls = self.tiered_branch({"tests/test_value.py": "def test_value():\n    assert True\n", "README.md": "words\n"})
+        self.reader_reports(calls, {
+            "path": "tests/test_value.py", "line": 1, "severity": "high", "family": "correctness",
+            "instances": ["tests/test_value.py:1"], "summary": "the test asserts nothing",
+            "evidence": "python3 -m pytest tests/test_value.py: 1 passed with the value wrong", "trigger": "caller"})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal):
+            self.prepare()
+        once = calls.read_text()
+        head = self.later_head("tests/test_value.py", "def test_value():\n    assert 1 == 1\n")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result.get("review_skipped"), "single-round", said.getvalue())
+        self.assertEqual(calls.read_text(), once, "a reader was called for the fix of a tests-and-prose branch")
+        self.assertIn("sd-ship: not read again: high tests/test_value.py:1 the test asserts nothing", said.getvalue())
+        skipped = self.operation().state["review_skipped"]
+        self.assertEqual((skipped["head"], skipped["open"]), (head, ["high tests/test_value.py:1 the test asserts nothing"]))
+
+    def assert_held_blocker_is_read_again(self, **held: str) -> None:
+        calls = self.tiered_branch({"tests/test_value.py": "def test_value():\n    assert True\n", "README.md": "words\n"})
+        self.reader_reports(calls, {
+            "path": "tests/test_value.py", "line": 1, "severity": "high", "family": "correctness",
+            "instances": ["tests/test_value.py:1"], "summary": "the test asserts nothing",
+            "evidence": "python3 -m pytest tests/test_value.py: 1 passed with the value wrong", "trigger": "caller"} | held)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(ship.Refusal):
+            self.prepare()
+        once = calls.read_text()
+        head = self.later_head("tests/test_value.py", "def test_value():\n    assert 1 == 1\n")
+        self.assertIsNone(self.operation().single_round(head))
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.suppress(ship.Refusal):
+            self.prepare()
+        self.assertGreater(len(calls.read_text()), len(once), "no reader was called for the fix of a held blocker")
+
+    def test_a_first_round_loss_or_leak_is_no_warning(self):
+        """sd:15844: a plain blocker of the one round becomes a warning, the rule's stated cost. One the build may
+        not file is the lead's to rule (`may_file_finding`), so the fix head is reviewed: a loss or a leak by its
+        trigger, here; by its summary or its family, and a trust boundary, in the three tests below."""
+        self.assert_held_blocker_is_read_again(trigger="loss_or_leak")
+
+    def test_a_first_round_blocker_whose_summary_says_a_loss_is_no_warning(self):
+        self.assert_held_blocker_is_read_again(summary="the test deletes the notes file of its caller")
+
+    def test_a_first_round_blocker_whose_family_says_a_leak_is_no_warning(self):
+        self.assert_held_blocker_is_read_again(family="secret-leak")
+
+    def test_a_first_round_blocker_on_a_trust_boundary_is_no_warning(self):
+        self.assert_held_blocker_is_read_again(trigger="untrusted")
+
+    def assert_gate_path_is_read_again(self, name: str) -> None:
+        calls = self.tiered_branch({"tests/test_value.py": "def test_value():\n    assert True\n", "README.md": "words\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        once = calls.read_text()
+        self.later_head(name, "exit 0\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = self.prepare()
+        self.assertNotEqual(result.get("review_skipped"), "single-round", name)
+        self.assertGreater(len(calls.read_text()), len(once), f"no reader was called for a later head that changes {name}")
+
+    def test_a_later_head_that_changes_the_gates_runner_is_reviewed_again(self):
+        """sd:15844's fence: the gate is a later head's one check, so a file it is made of is no test. A script in a
+        `tests` folder read as one, and a commit that emptied it would have met no reader and the gate it weakened."""
+        self.assert_gate_path_is_read_again("tests/check.sh")
+
+    def test_a_later_head_with_a_script_among_the_prose_is_reviewed_again(self):
+        """sd:15844's fence: `docs_skip` covers `docs/**`, and a script there is not prose the one round may skip."""
+        self.assert_gate_path_is_read_again("docs/build.sh")
+
+    #: A whole-tree rule module, as the test selector reads one: the marker on a line of its own.
+    TREE_RULE = "# select-tests: always-run\nCEILING = 9\n"
+
+    def test_a_later_head_that_changes_a_whole_tree_rule_module_is_reviewed_again(self):
+        """sd:15844's fence: the gate runs a module that declares the selector's always-run marker on every change,
+        and `make lint` runs the type ratchet of one. A later head that raised its ceiling was checked by that
+        ceiling alone: the module is a test by its name, and met no reader."""
+        calls = self.tiered_branch({"tests/test_value.py": "def test_value():\n    assert True\n", "README.md": "words\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        once = calls.read_text()
+        self.later_head("tests/test_tree_rule.py", self.TREE_RULE)
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = self.prepare()
+        self.assertNotEqual(result.get("review_skipped"), "single-round")
+        self.assertGreater(len(calls.read_text()), len(once), "no reader was called for a later head that changes a rule module")
+
+    def test_the_one_round_rule_reads_the_always_run_marker_from_the_commit(self):
+        """sd:15844's fence, the rule's table: a test module is what the gate is made of when it declares the
+        marker, on a line of its own, at the head or at the fork. One that quotes the marker is a plain test, and
+        so is every other test: the rule keeps no list of names."""
+        self.remote.commit_on("main", "rule\n\nAuthored-with: human", files={"tests/test_was_rule.py": self.TREE_RULE})
+        self.tiered_branch({"tests/test_value.py": "def test_value():\n    assert True\n",
+                            "tests/test_tree_rule.py": self.TREE_RULE,
+                            "tests/test_quotes.py": 'MARKER = "# select-tests: always-run"\n'})
+        fork = _git(self.root, "rev-parse", "origin/main")
+        (self.root / "tests/test_bytes.py").write_bytes(b"\xff\xfe\n")
+        _git(self.root, "add", "tests/test_bytes.py")
+        head = self.later_head("tests/test_was_rule.py", "CEILING = 99\n")
+        rule = self.operation().tests_and_prose_alone
+        self.assertFalse(rule(["tests/test_value.py", "tests/test_bytes.py"], (head, fork)), "a module that does not decode is unread")
+        self.assertTrue(rule(["tests/test_value.py", "tests/test_quotes.py"], (head, fork)))
+        self.assertFalse(rule(["tests/test_value.py", "tests/test_tree_rule.py"], (head, fork)))
+        self.assertFalse(rule(["tests/test_value.py", "tests/test_was_rule.py"], (head, fork)), "the head dropped the marker")
+        self.assertTrue(rule(["tests/test_value.py", "tests/test_was_rule.py"], (head,)), "the fork is what still names it")
+        self.assertFalse(rule(["tests/test_value.py", "tests/test_gone.py"], (head, fork)), "a module git cannot read is unread")
+        self.assertIn(f'\nALWAYS_RUN_MARKER = "{self.TREE_RULE.splitlines()[0]}"\n',
+                      (ROOT / ".github/scripts/select-tests.py").read_text(), "the selector reads another marker")
+
+    ONE_ROUND = (["tests/test_value.py"], ["tests/test_value.py", "README.md"], ["pkg/value_test.go", "docs/guide.md"])
+    EVERY_ROUND = (
+        [], ["README.md"], ["tests/test_value.py", "src.py"], ["tests/test_value.py", "tests/helpers.py"],
+        ["tests/test_value.py", "tests/fixtures/rows.json"], ["tests/test_value.py", "tests/conftest.py"],
+        ["tests/test_value.py", "docs/work/2026-01-01-x/design.md"], ["tests/test_value.py", "AGENTS.md"],
+        ["tests/test_value.py", "skills/sd-x/SKILL.md"], ["tests/test_value.py", "docs/spec/wire.md"],
+        ["tests/test_value.py", "tests/check.sh"], ["tests/test_value.py", "Makefile"], ["tests/test_value.py", "docs/ci.yaml"],
+        ["tests/test_value.py", ".github/workflows/ci.yml"], [".github/scripts/test_runner.py", "README.md"])
+
+    def test_which_branches_the_one_round_rule_takes(self):
+        """sd:15844, the rule's table. One round: tests by name, with or without prose the policy lets skip. Every
+        round: code, a test's helper or fixture, prose alone, a design record, a file that steers agents, a
+        `never_skip` path, a part of the gate; and any prose once a lens asks for it or the declaration is unread."""
+        self.tiered_branch({"tests/test_value.py": "def test_value():\n    assert True\n", "README.md": "words\n",
+                            "pkg/value_test.go": "package pkg\n"})
+        rule = self.operation().tests_and_prose_alone
+        for paths in self.ONE_ROUND:
+            with self.subTest(one_round=paths):
+                self.assertTrue(rule(paths))
+        for paths in self.EVERY_ROUND:
+            with self.subTest(every_round=paths):
+                self.assertFalse(rule(paths))
+        self.declare_review({"lens": "research-brief"})
+        rule = self.operation().tests_and_prose_alone
+        self.assertEqual([rule(paths) for paths in self.ONE_ROUND], [True, False, False], "a lens asks for the prose")
+
+    def test_a_first_round_that_is_not_a_whole_report_of_an_earlier_head_is_no_round(self):
+        """sd:15844, the rule's table: the one round is a pass the standard check takes as a whole review of its own
+        head, an ancestor: its report names that commit, every reader asked answered, and it is the reader asked
+        for. A pass that check refused is stored with a status too (`record_review`), and is no round."""
+        self.tiered_branch({"tests/test_value.py": "def test_value():\n    assert True\n", "README.md": "words\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        first = _git(self.root, "rev-parse", "HEAD")
+        stored = self.operation().state["passes"][-1]
+        report = stored["report"]
+        self.assertEqual((stored["head"], report["subject"]["head"], report["status"]), (first, first, "clean"))
+        head = self.later_head("tests/test_more.py", "def test_more():\n    assert True\n")
+        whole = self.operation().round_was_whole
+        self.assertTrue(whole(stored, head))
+        for name, reviewed in (
+                ("a status alone", {"head": first, "report": {"status": "blocking"}}),
+                ("a report of another commit", dict(stored, report=report | {"subject": report["subject"] | {"head": "0" * 40}})),
+                ("no reader answered", dict(stored, report=report | {"completed_reviews": 0})),
+                ("a refused review", dict(stored, report=report | {"status": "refused"})),
+                ("not the reader asked for", dict(stored, requested_provider="another-reader")),
+                ("a blocking report that did not exit 1", dict(stored, report=report | {"status": "blocking"})),
+                ("an execution error beside the report", dict(stored, execution_error={"kind": "timeout"})),
+                ("a review of less than the branch", dict(stored, report=report | {"scope": "uncommitted"})),
+                ("a dry run", dict(stored, report=report | {"dry_run": True})),
+                ("an explanation only", dict(stored, report=report | {"explain_only": True})),
+                ("no review", dict(stored, report=report | {"status": "unavailable"})),
+                ("no report", dict(stored, report=None)),
+                ("the head itself", dict(stored, head=head, report=report | {"subject": report["subject"] | {"head": head}})),
+                ("no ancestor", dict(stored, head="0" * 40, report=report | {"subject": report["subject"] | {"head": "0" * 40}})),
+                ("no head", dict(stored, head=None))):
+            with self.subTest(name):
+                self.assertFalse(whole(reviewed, head))
+
+    def test_the_one_round_rule_names_a_test_by_its_file_and_never_what_the_gate_is_made_of(self):
+        """sd:15844's fence: a test by its file name alone, and no make file, shell script, CI configuration or dot
+        path, whatever its name or folder; `sd_lib.is_test_file` keeps its wide meaning for a fix verification."""
+        base = sys.modules["sd_ship_cli_base"]
+        for path in ("tests/test_value.py", "pkg/test_x.py", "web/button.test.ts", "pkg/value_test.go"):
+            with self.subTest(test=path):
+                self.assertTrue(base.named_test(path))
+                self.assertFalse(base.gate_made(path))
+        for path in ("tests/check.sh", "tests/ci-native.sh", "tests/run-tests.py", "tests/macos-only-suites.txt",
+                     "tests/conftest.py", "tests/fixtures/rows.json", "tests/__init__.py", "test_runner.sh",
+                     "contest_test", "latest.py"):
+            with self.subTest(not_a_test=path):
+                self.assertFalse(base.named_test(path))
+        for path in ("Makefile", "sub/GNUmakefile", "docs/makefile", "rules.mk", "tests/ci_test.sh", "docs/build.sh",
+                     "docs/ci.yaml", "tests/suite.test.yml", "Jenkinsfile", ".github/workflows/ci.yml",
+                     ".github/scripts/test_runner.py", ".sd-pack-rev", "tests/.hidden/test_x.py"):
+            with self.subTest(gate=path):
+                self.assertTrue(base.gate_made(path))
+        for path in ("README.md", "docs/guide.md", "docs/shell.md", "tests/test_value.py"):
+            with self.subTest(not_gate=path):
+                self.assertFalse(base.gate_made(path))
+
     def test_a_local_repository_with_no_check_entrypoint_is_refused_before_any_review(self):
         """sd:15626: a new managed repository had no entrypoint, and its first lane entry failed after the review."""
         calls = self.tiered_branch({"src.py": "value = 2\n"})
@@ -10202,6 +10446,29 @@ roles:
         self.assertEqual(full["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
         self.assertIsNone(full["verification_report_digest"])
 
+    def test_a_fix_that_also_edits_prose_gets_a_fix_verification(self):
+        """sd:15846: a fix that also touched its design record or a README was read whole again, a full branch
+        review for a few words. Prose the review may skip goes with the fix; the verify pass still reads the delta."""
+        _calls, reviewed = self.blocked_lead_branch()
+        head = self.commit_files({"src.py": "value = 3\n", "docs/work/2026-01-01-x/design.md": "# Design\n",
+                                  "README.md": "words\n"})
+        verified = self.lead_review()
+        self.assertEqual(verified["subject"]["base"], reviewed, "prose beside the fix re-read the whole branch")
+        self.assertIsNotNone(verified["verification_report_digest"])
+        self.assertEqual(sorted(verified["subject"]["paths"]), ["README.md", "docs/work/2026-01-01-x/design.md", "src.py"])
+        self.assertEqual(self.lead_record()["head"], head)
+
+    def test_a_fix_that_also_edits_what_is_not_skippable_prose_gets_the_full_lead_review(self):
+        """sd:15846's fence: a file that steers agents, a `never_skip` path and a script under `docs/` are read whole.
+        A script is what `gate_made` names: a make file, a shell script, CI configuration (sd:15844). It knows no
+        other kind, so a `.py` under `docs/` still goes with the fix, read in the delta alone."""
+        for name in ("AGENTS.md", "skills/sd-x/SKILL.md", "docs/spec/wire.md", "notes.txt", "docs/build.sh", "docs/ci.yaml"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.blocked_lead_branch()
+                self.commit_files({"src.py": "value = 3\n", name: "words\n"})
+                self.assert_full_lead_review()
+
     def test_a_test_only_commit_after_a_gate_failure_gets_a_fix_verification(self):
         """sd:14158: the lead pass was clean, the lane's gate failed, and the fix adds a test alone."""
         self.tiered_branch({"src.py": "value = 2\n"}, check="exit 1")
@@ -10525,6 +10792,25 @@ roles:
             with self.subTest(raw):
                 self.assertIsNone(may(**raw))
 
+    def test_past_the_round_cap_a_blocker_whose_own_words_say_loss_or_leak_blocks_on_any_trigger(self):
+        """sd:15852: `trigger` says where the input comes from, so a reader put `caller` on a blocker that deletes
+        a file. Past the cap it was filed and the merge went on. Its own summary or family now holds it for the lead."""
+        self.reviewed_past_the_cap({**self.UNMOVED, "summary": "top deletes the notes file of its caller"})
+        self.assert_still_blocks()
+        may = lambda **raw: ship.sd_ship_dispositions.filed_past_cap(  # noqa: E731
+            self.operation(), [{"raw_finding": {**self.UNMOVED, **raw}}])
+        for raw in ({"summary": "data loss when two runs rewrite the queue"}, {"family": "data-loss"},
+                    {"family": "secret_leak"}, {"summary": "the rewrite loses every queued entry"},
+                    {"summary": "the receipt is overwritten before it is read"}, {"summary": "it truncates the log"},
+                    {"summary": "the token leaks into the lane log"}, {"summary": "prints the API key"},
+                    {"summary": "the password reaches argv"}, {"summary": "a crash corrupts the store"}):
+            with self.subTest(held=raw):
+                self.assertIsNone(may(**raw))
+        for raw in ({}, {"summary": "the exit code is 0 after a failed read"}, {"family": "security"},
+                    {"summary": "the keyword table misses a case"}, {"summary": "the closest match is taken"}):
+            with self.subTest(filed=raw):
+                self.assertIsNotNone(may(**raw))
+
     def test_a_repeat_after_main_moves_again_adds_to_the_open_follow_up(self):
         """sd:15149, a step run twice: the next merge of main is reviewed again and the reader repeats the
         finding with fresh evidence; it goes on the item already filed, not on a second one."""
@@ -10592,6 +10878,52 @@ roles:
                 row = ship.sd_ship_dispositions.carried_row(
                     self.root, head, head, {"raw_finding": {**self.UNMOVED, "trigger": fresh}},
                     [{"raw_finding": {**self.UNMOVED, "trigger": ruled}, "reason": reason, "response_disposition": "rebutted"}])
+                self.assertEqual(row is not None, holds)
+
+    def test_a_park_or_a_filing_carries_to_no_loss_raised_under_another_trigger(self):
+        """sd:15844: `ruling_reaches` asked the fresh trigger alone, so a finding that names a loss, parked or filed
+        under `synthetic` and raised again with `caller`, carried the old ruling. It reads the finding as the three
+        other sites do (`may_file_finding`): the words hold it for the lead. The same trigger, a finding that
+        names no loss and a rebuttal that is no filing carry as before."""
+        self.shared_reviewed_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        filed, loss = "filed as follow-up sd:9: why", {"summary": "A retry deletes the notes file of its caller."}
+        for label, reason, disposition, ruled, fresh, words, holds in (
+                ("a park, a loss by its summary", "it waits for the next change", "parked", "synthetic", "caller", loss, False),
+                ("a filing, a loss by its summary", filed, "rebutted", "synthetic", "caller", loss, False),
+                ("a filing, a leak by its family", filed, "rebutted", "out_of_model", "recorded", {"family": "secret-leak"}, False),
+                ("the trigger it was shown", filed, "rebutted", "caller", "caller", loss, True),
+                ("no loss named", filed, "rebutted", "synthetic", "caller", {}, True),
+                ("a rebuttal that is no filing", "it cannot happen", "rebutted", "synthetic", "caller", loss, True)):
+            with self.subTest(label):
+                row = ship.sd_ship_dispositions.carried_row(
+                    self.root, head, head, {"raw_finding": {**self.UNMOVED, **words, "trigger": fresh}},
+                    [{"raw_finding": {**self.UNMOVED, **words, "trigger": ruled}, "reason": reason,
+                      "response_disposition": disposition}])
+                self.assertEqual(row is not None, holds)
+
+    def test_a_park_or_a_filing_carries_to_no_family_that_became_a_loss_or_a_leak(self):
+        """Review of the landing branch: identity leaves the family out (`same_finding`), and `ruling_reaches` asked
+        whether the trigger moved. So a finding parked as an ordinary one kept its park when a later reader gave the
+        same place, summary and trigger the family `data-loss`. A park or a filing accepted the risk it was shown:
+        a loss or a leak it was not shown asks for a fresh ruling. The same family carries, as does an ordinary
+        one, and a rebuttal that is no filing (sd:12836: it says the claim is false, whatever its family)."""
+        self.shared_reviewed_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        filed, park = "filed as follow-up sd:9: why", "it waits for the next change"
+        for label, reason, disposition, ruled, fresh, holds in (
+                ("a park, now data loss", park, "parked", "correctness", "data-loss", False),
+                ("a filing, now a leak", filed, "rebutted", "correctness", "secret-leak", False),
+                ("a park of a leak, now data loss", park, "parked", "secret-leak", "data-loss", False),
+                ("a park, the same loss", park, "parked", "data-loss", "data-loss", True),
+                ("a park, an ordinary family both times", park, "parked", "correctness", "correctness", True),
+                ("a park of a loss, now ordinary", park, "parked", "data-loss", "correctness", True),
+                ("a rebuttal that is no filing", "it cannot happen", "rebutted", "correctness", "data-loss", True)):
+            with self.subTest(label):
+                row = ship.sd_ship_dispositions.carried_row(
+                    self.root, head, head, {"raw_finding": {**self.UNMOVED, "family": fresh, "trigger": "caller"}},
+                    [{"raw_finding": {**self.UNMOVED, "family": ruled, "trigger": "caller"}, "reason": reason,
+                      "response_disposition": disposition}])
                 self.assertEqual(row is not None, holds)
 
     def test_a_filing_carries_to_no_repeat_that_cites_a_new_file(self):

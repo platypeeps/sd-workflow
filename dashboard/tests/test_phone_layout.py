@@ -44,6 +44,16 @@ def rules(css: str) -> list[tuple[list[str], str]]:
     return [([s.strip() for s in sel.split(",")], body) for sel, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", css)]
 
 
+class TheDocumentsList(unittest.TestCase):
+    def test_a_long_key_wraps_in_its_cell(self):
+        """sd:15863: a probe in headless Chrome at 1440 px found Learning's table 1,228 px wide in a 744 px section,
+        the page 29 px past the window: its key cell (`.repo`, 657 px) was `nowrap` and holds a folder path there."""
+        css = (STATIC / "documents.css").read_text(encoding="utf-8")
+        repo = [body for sels, body in rules(css) if ".ledger .repo" in sels]
+        self.assertFalse(any("nowrap" in body for body in repo), "the key cell cannot wrap")
+        self.assertTrue(any("overflow-wrap: anywhere" in body for body in repo), "a long path runs past its cell")
+
+
 class TheShell(unittest.TestCase):
     def test_every_shell_column_rule_is_one_column_on_a_phone(self):
         # A wider rule with more specificity (body[data-pane="min"] .shell) outranked the phone's plain `.shell`.
@@ -53,6 +63,14 @@ class TheShell(unittest.TestCase):
                  if sel.endswith(".shell") and re.search(r"grid-template-columns:\s*minmax\(0, 1fr\);", body)}
         self.assertTrue(setting)
         self.assertEqual(sorted(setting - phone), [])
+
+    def test_a_link_in_a_rows_text_is_32px_high_under_a_coarse_pointer(self):
+        """sd:15863: a probe as a touch device at 820 px found the links in a row's text 15 to 18 px high: Decide's
+        item links (`td.what > a`), Today's (`td.detail > a`) and Messages' (`.meta > a`). The rule has no weight
+        (`:where`), so a page's own taller target still wins, and it pads the link, so its words wrap as before."""
+        coarse = blocks(SHELL_CSS, "(pointer: coarse)")
+        self.assertIn(":where(tr, li) :where(td, .meta) > :where(a) { display: inline-block; box-sizing: border-box; "
+                      "min-height: 2rem; padding-block: calc((2rem - 1lh) / 2); }", coarse)
 
     def test_a_band_fold_in_a_header_cell_is_styled_and_touch_sized(self):
         # Today's bands are <th> cells; the fold rules named <td> alone, so its folds kept browser chrome, 23 px tall.

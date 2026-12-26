@@ -15,6 +15,7 @@ actual global excludes, and the test that noticed that is the reason the
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import importlib.util
 import io
@@ -264,7 +265,9 @@ class IdempotencyTests(InstallerHarness):
         registry: the tools that name a path, and the end (sd:6024). The
         readers sit in their own group, so a reading session holds its
         worktree too, and an older install gains them on the next run with
-        no second entry under the Bash group (sd:6152). Pinned whole,
+        no second entry under the Bash group (sd:6152). `sd-session-threads`
+        is the one Stop hook: silent unless `sd.auto` names `threads`
+        (sd:15857). Pinned whole,
         because what the pack registers in somebody else's settings file is
         not a detail to drift.
         """
@@ -279,6 +282,7 @@ class IdempotencyTests(InstallerHarness):
                  ("Bash|mcp__github__issue_write",)),
                 ("bin/sd-session-beat", "PreToolUse", ("Bash|Edit|Write|NotebookEdit", "Read|Grep|Glob")),
                 ("bin/sd-session-beat", "SessionEnd", ("",)),
+                ("bin/sd-session-threads", "Stop", ("",)),
             ),
         )
 
@@ -2639,6 +2643,297 @@ class RepoCommandTests(InstallerHarness):
         self.assertFalse((repo / sd_install.LOCAL_BLOCK_FILE).exists())
 
 
+class SoloTests(InstallerHarness):
+    """`--solo` (sd:15772): one machine, one command. `--user`, the workflow database with its first tasks, and
+    the dashboard's local config; it refuses before it writes on an old Python, no git, no `sd_db` or a satellite."""
+
+    def setUp(self):
+        super().setUp()
+        self.machine = sd_install.sibling("sd_install_machine")
+        self.database = self.home / ".local" / "share" / "sd" / "sd.db"
+        self.config = self.home / ".config" / "sd" / "dashboard.json"
+
+    def titles(self) -> list[str]:
+        import sqlite3
+
+        with sqlite3.connect(self.database) as connection:
+            return [row[0] for row in connection.execute("SELECT title FROM item ORDER BY id")]
+
+    def tools(self, *names: str) -> str:
+        """A PATH of git and the named stubs alone, so what the closing lines miss does not depend on the machine."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "tools"
+        folder.mkdir()
+        (folder / "git").symlink_to(Path(shutil.which("git") or "").resolve())
+        for name in names:
+            (folder / name).write_text("#!/bin/sh\n", encoding="utf-8")
+            (folder / name).chmod(0o755)
+        return str(folder)
+
+    def solo(self, *args: str, path: str | None = None) -> tuple[int, str]:
+        out = io.StringIO()
+        environ = dict(os.environ, **({} if path is None else {"PATH": path}))
+        rc = sd_install.main(["--solo", *args, "--home", str(self.home)], environ=environ, out=out)
+        return rc, out.getvalue()
+
+    def test_a_new_machine_gets_the_commands_the_database_its_first_tasks_and_the_dashboard_config(self):
+        rc, output = self.solo()
+        self.assertEqual(rc, 0, output)
+        self.assertIn(f"created the workflow database at {self.database}", output)
+        self.assertEqual(self.titles(), list(self.machine.FIRST_TASKS))
+        self.assertIn("filed 3 first tasks; sd today lists them", output)
+        self.assertNotIn("was not filed", output)
+        self.assertEqual(json.loads(self.config.read_text(encoding="utf-8")), {"port": 8767})
+        self.assertIn(f"wrote the dashboard's local config {self.config}", output)
+        self.assertTrue(self.receipt["owned"], "--solo runs --user first")
+        self.assertIn("This machine stands alone: no hub, no satellite, nothing on a schedule.", output)
+        self.assertIn("Set a repo up: python3 bin/sd_install.py --repo PATH", output)
+
+    def test_a_second_run_keeps_the_database_and_the_config_and_files_no_task_again(self):
+        self.solo()
+        self.config.write_text('{"port": 9001}\n', encoding="utf-8")
+        rc, output = self.solo()
+        self.assertEqual(rc, 0, output)
+        self.assertIn(f"the workflow database is at {self.database}", output)
+        self.assertIn(f"the dashboard's config is at {self.config}", output)
+        self.assertNotIn("first tasks", output)
+        self.assertEqual(self.titles(), list(self.machine.FIRST_TASKS))
+        self.assertEqual(json.loads(self.config.read_text(encoding="utf-8")), {"port": 9001})
+
+    def versioned(self, version: int | None) -> None:
+        """A file where the database goes: at schema `version` with no table, or one that is no database for None."""
+        import sqlite3
+
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        self.database.unlink(missing_ok=True)
+        if version is None:
+            self.database.write_text("not a database, and longer than a header\n" * 8, encoding="utf-8")
+            return
+        with contextlib.closing(sqlite3.connect(self.database)) as connection:
+            connection.execute(f"PRAGMA user_version = {version}")
+
+    def version(self) -> int:
+        import sqlite3
+
+        with contextlib.closing(sqlite3.connect(self.database)) as connection:
+            return connection.execute("PRAGMA user_version").fetchone()[0]
+
+    def test_a_database_file_with_no_schema_is_made_whole_and_gets_its_first_tasks(self):
+        """sd:15861: a run that stopped after it made the file left one with no schema. The next run read the file's
+        presence, said the database was there and filed nothing: every `sd` command then failed on it."""
+        sd_install.sibling("sd_lib").import_sd_db()
+        from sd_db.schema import SCHEMA_VERSION
+
+        for made in ("an empty file", "a store with no schema"):
+            with self.subTest(made=made):
+                self.versioned(0)
+                if made == "an empty file":
+                    self.database.write_bytes(b"")
+                rc, output = self.solo("--dry-run")
+                self.assertEqual(rc, 0, output)
+                self.assertIn(f"would create the workflow database at {self.database}", output)
+                self.assertEqual(self.version(), 0, "a dry run wrote the schema")
+                rc, output = self.solo()
+                self.assertEqual(rc, 0, output)
+                self.assertIn(f"created the workflow database at {self.database}", output)
+                self.assertNotIn("the workflow database is at", output)
+                self.assertEqual(self.version(), SCHEMA_VERSION)
+                self.assertEqual(self.titles(), list(self.machine.FIRST_TASKS))
+                self.assertIn("filed 3 first tasks; sd today lists them", output)
+
+    def test_a_database_this_checkout_cannot_use_ends_the_run_with_its_remedy_and_is_not_touched(self):
+        """A store behind the schema is the operator's to migrate, after a backup; one ahead needs a newer checkout.
+        Each read as done; `--solo` now ends on the library's own remedy, exit 2, and writes nothing to the file."""
+        sd_install.sibling("sd_lib").import_sd_db()
+        from sd_db.schema import SCHEMA_VERSION
+
+        for version, said in ((SCHEMA_VERSION - 1, "run `bin/sd db migrate` from the command pack after a backup"),
+                              (SCHEMA_VERSION + 1, f"is at schema version {SCHEMA_VERSION + 1} and this library is built for {SCHEMA_VERSION}"),
+                              (None, "is not a workflow database")):
+            for dry in ((), ("--dry-run",)):
+                with self.subTest(version=version, dry=dry):
+                    self.versioned(version)
+                    before = self.database.read_bytes()
+                    rc, output = self.solo(*dry)
+                    self.assertEqual(rc, 2, output)
+                    last = output.splitlines()[-1]
+                    self.assertTrue(last.startswith(f"error: {self.database}"), output)
+                    self.assertIn(said, last)
+                    self.assertNotIn("the workflow database is at", output)
+                    self.assertNotIn("first tasks", output)
+                    self.assertNotIn("This machine stands alone", output)
+                    self.assertFalse(self.config.exists())
+                    self.assertEqual(self.database.read_bytes(), before)
+                    # Review of sd:15861: the check is one of the first, so the run writes nothing at all.
+                    self.assertEqual(output.count("\n"), 1, output)
+                    self.assertEqual([path.name for path in self.home.iterdir()], [".local"])
+
+    def checkout(self) -> Path:
+        """A git checkout to name, outside the home the run writes in."""
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory())) / "project"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=clean_environment())
+        return repo
+
+    def test_a_named_checkout_gets_the_same_check_of_the_database_before_anything_is_written(self):
+        """Review of sd:15861: with a PATH the run went through `--repo`, which reads the file's presence. A store
+        behind or ahead, or a file that is no database, ended `--repo` with 1, and the run still wrote the sd block,
+        the dashboard's config and the closing lines."""
+        sd_install.sibling("sd_lib").import_sd_db()
+        from sd_db.schema import SCHEMA_VERSION
+
+        repo = self.checkout()
+        for version, said in ((SCHEMA_VERSION - 1, "run `bin/sd db migrate` from the command pack after a backup"),
+                              (SCHEMA_VERSION + 1, f"is at schema version {SCHEMA_VERSION + 1}"),
+                              (None, "is not a workflow database")):
+            with self.subTest(version=version):
+                self.versioned(version)
+                before = self.database.read_bytes()
+                rc, output = self.solo(str(repo), "--reviewers", "")
+                self.assertEqual((rc, output.count("\n")), (2, 1), output)
+                self.assertTrue(output.startswith(f"error: {self.database}"), output)
+                self.assertIn(said, output)
+                self.assertEqual(self.database.read_bytes(), before)
+                self.assertEqual([path.name for path in self.home.iterdir()], [".local"])
+                self.assertFalse((repo / sd_install.LOCAL_BLOCK_FILE).exists(), "the refused run wrote the sd block")
+
+    def test_a_named_checkout_s_database_file_with_no_schema_is_made_whole_and_gets_no_first_task(self):
+        """`--repo` makes the database only where there is no file, and refuses one with no schema as an older store.
+        `--solo PATH` makes it whole first, as `--solo` does, and files no first task, as with any named checkout."""
+        sd_install.sibling("sd_lib").import_sd_db()
+        from sd_db.schema import SCHEMA_VERSION
+
+        repo = self.checkout()
+        self.versioned(0)
+        rc, output = self.solo(str(repo), "--reviewers", "", "--dry-run")
+        self.assertIn(f"would create the workflow database at {self.database}", output)
+        self.assertEqual(self.version(), 0, "a dry run wrote the schema")
+        rc, output = self.solo(str(repo), "--reviewers", "")
+        self.assertIn(rc, (0, 1), output)  # --repo's own code: 1 names what review and ship still lack
+        self.assertIn(f"created the workflow database at {self.database}", output)
+        self.assertNotIn("is at schema version", output)
+        self.assertEqual((self.version(), self.titles()), (SCHEMA_VERSION, []))
+        self.assertNotIn("first tasks", output)
+        self.assertIn(f"added the sd block in {repo / sd_install.LOCAL_BLOCK_FILE}", output)
+        self.assertTrue(self.config.exists())
+        self.assertIn("This machine stands alone", output)
+
+    def test_the_closing_lines_name_the_port_the_config_holds_and_a_command_that_binds_it(self):
+        """sd:15861: the lines named port 8767 whatever the config held. `serve` alone binds 8767 and reads no config,
+        so a config with another port gets the command that binds that port, and the address to match."""
+        self.config.parent.mkdir(parents=True)
+        default = "serve, then open http://127.0.0.1:8767"
+        for text, shown in (('{"port": 9001}', "serve --port 9001, then open http://127.0.0.1:9001"),
+                            ('{"port": 8767}', default),
+                            ('{"origin": "https://example.test"}', default),
+                            # A config that does not read: `serve` alone never opens it, and binds its own default.
+                            ('{"port": 80}', default), ('{"port": "9001"}', default), ('{"port": true}', default),
+                            ("[9001]", default), ("not json", default)):
+            with self.subTest(text=text):
+                self.config.write_text(text, encoding="utf-8")
+                rc, output = self.solo("--dry-run")
+                self.assertEqual(rc, 0, output)
+                self.assertEqual([line.partition("dashboard.sh ")[2] for line in output.splitlines() if "Start the dashboard" in line],
+                                 [shown])
+                self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+
+    def test_a_dry_run_says_what_it_would_make_and_writes_nothing(self):
+        rc, output = self.solo("--dry-run")
+        self.assertEqual(rc, 0, output)
+        self.assertIn(f"would create the workflow database at {self.database}", output)
+        self.assertIn(f"would write the dashboard's local config {self.config}", output)
+        self.assertFalse(self.database.exists())
+        self.assertFalse(self.config.exists())
+
+    def test_each_refusal_stops_before_anything_is_written(self):
+        import collections
+
+        old = collections.namedtuple("version_info", "major minor")(3, 13)
+        lib = sd_install.sibling("sd_lib")
+        unread = unittest.mock.Mock(module=None, problem="sd_db did not import: no copy here")
+        lib.import_sd_db()
+        from sd_db import hub
+
+        for said, patched, path in (
+            ("is Python 3.13; sd needs 3.14 or newer as python3",
+             unittest.mock.patch.object(self.machine.sys, "version_info", old), None),
+            ("git is not on PATH; install it, then run this again", unittest.mock.patch.dict(os.environ, {}), ""),
+            ("error: sd_db did not import: no copy here",
+             unittest.mock.patch.object(lib, "import_sd_db", return_value=unread), None),
+            ("names a hub, so this machine is a satellite; --solo sets up a machine that stands alone",
+             unittest.mock.patch.object(hub, "configured", return_value=True), None),
+        ):
+            with self.subTest(said=said), patched:
+                rc, output = self.solo(path=path)
+                self.assertEqual(rc, 2, output)
+                self.assertIn(said, output)
+                self.assertTrue(output.startswith("error: "), output)
+                self.assertEqual(sorted(self.home.iterdir()), [], "a refused --solo wrote something")
+
+    def test_a_failed_user_install_ends_the_run_with_its_code(self):
+        with unittest.mock.patch.object(sd_install, "cmd_user", return_value=1):
+            rc, output = self.solo()
+        self.assertEqual(rc, 1)
+        self.assertFalse(self.database.exists())
+        self.assertNotIn("This machine stands alone", output)
+
+    def test_a_named_checkout_is_set_up_through_repo_and_no_first_task_is_filed(self):
+        repo = self.home / "project"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=clean_environment())
+        rc, output = self.solo(str(repo), "--reviewers", "")
+        self.assertIn(rc, (0, 1), output)  # --repo's own code: 1 names what review and ship still lack
+        self.assertIn(f"added the sd block in {repo / sd_install.LOCAL_BLOCK_FILE}", output)
+        self.assertNotIn("first tasks", output)
+        self.assertNotIn("Set a repo up", output)
+        self.assertTrue(self.config.exists())
+        self.assertIn("This machine stands alone", output)
+
+    def test_a_checkout_repo_refuses_ends_the_run_before_the_dashboard_config(self):
+        with unittest.mock.patch.object(sd_install, "cmd_repo", return_value=2) as asked:
+            rc, output = self.solo(str(self.home / "nowhere"), "--reviewers", "plain")
+        self.assertEqual(rc, 2)
+        self.assertEqual(asked.call_args.args[3], "plain", "--reviewers reaches --repo")
+        self.assertFalse(self.config.exists())
+        self.assertNotIn("This machine stands alone", output)
+
+    def test_a_first_task_that_does_not_file_is_named_and_the_others_still_file(self):
+        ran = [OSError("no interpreter"), subprocess.CompletedProcess([], 1, "", "refused"),
+               subprocess.CompletedProcess([], 0, "", "")]
+        out = io.StringIO()
+        with unittest.mock.patch.object(self.machine.subprocess, "run", side_effect=ran) as run:
+            self.machine.first_tasks(sd_install, self.context_for(REPO_ROOT), out)
+        first, second, _third = self.machine.FIRST_TASKS
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual([call.args[0][2:5] for call in run.call_args_list],
+                         [["task", "add", title] for title in self.machine.FIRST_TASKS])
+        self.assertEqual(run.call_args.kwargs["env"]["HOME"], str(self.home))
+        self.assertIn(f"warning: the first task {first!r} was not filed: OSError", out.getvalue())
+        self.assertIn(f"warning: the first task {second!r} was not filed: exit 1", out.getvalue())
+        self.assertEqual(out.getvalue().count("was not filed"), 2)
+        # The last line counts what was filed, not what was tried: it said 3 while one of three filed.
+        self.assertEqual(out.getvalue().splitlines()[-1], "filed 1 of 3 first tasks; sd today lists them")
+
+    def test_the_closing_lines_name_only_what_this_machine_lacks(self):
+        links = self.home / "links"
+        for tools, on_path, shown in ((("gh", "codex"), True, False), ((), False, True)):
+            with self.subTest(tools=tools):
+                path = self.tools(*tools) + (f"{os.pathsep}{links}" if on_path else "")
+                rc, output = self.solo("--dry-run", "--bin-dir", str(links), path=path)
+                self.assertEqual(rc, 0, output)
+                self.assertEqual(f'Put the commands on PATH: export PATH="{links}:$PATH"' in output, shown)
+                self.assertEqual("Not found: gh. Shipping a change needs `gh auth login`." in output, shown)
+                self.assertEqual("Not found: codex. A second model reviews each change; any reviewer in "
+                                 "providers.yaml will do." in output, shown)
+                self.assertIn("serve, then open http://127.0.0.1:8767", output)
+                self.assertIn("python3 bin/sd_install.py --jobs on runs builds and merges unattended", output)
+
+    def test_usage_names_the_mode_and_it_is_exclusive(self):
+        self.assertIn("--solo [PATH]", sd_install.USAGE)
+        out = io.StringIO()
+        self.assertEqual(sd_install.main(["--solo", "--user"], out=out), 2)
+        self.assertIn("mutually exclusive", out.getvalue())
+
+
 class UninstallEdgeCaseTests(InstallerHarness):
     def test_a_dry_run_uninstall_removes_nothing(self):
         self.install()
@@ -3484,7 +3779,7 @@ class LinkEdgeCaseTests(InstallerHarness):
         self.assertEqual(rc, 0)
         hooks = {Path(command).name for command, _event, _matchers in sd_install.HOOK_SPECS}
         self.assertEqual(hooks, {"sd-handoff-restore", "sd-session-trail", "sd-skill-use",
-                                 "sd-issue-guard", "sd-session-beat"})
+                                 "sd-issue-guard", "sd-session-beat", "sd-session-threads"})
         linked = {entry.name for entry in common.iterdir()}
         self.assertEqual(linked & hooks, set())
         self.assertIn("sd", linked)

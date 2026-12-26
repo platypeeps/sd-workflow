@@ -290,11 +290,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                                "which reads no finding; note it on the item for the design, or build without it")
         # A named planning item is set ready first, as a fresh Build sets one: Retry leaves a planning member out,
         # and the press then queued only the rest (review of build/sd-1653).
-        from .workflow import change_status, item_state
+        from .workflow import change_status, item_state, ready_planning
         for item in sorted({item for lead in leads for item in named[lead]}):
-            state = item_state(connection, item)
-            if state["item"]["status"] == "planning":
-                change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
+            ready_planning(connection, item, who=who)
         # One named item is the row's Retry of its whole bundle; two or more name the part to retry (pack sd:9581).
         queued = []
         for lead in leads:
@@ -359,8 +357,8 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                         or (state["item"]["status"] == "in_progress" and finding and item not in split_off
                             and (lane_waits(connection, item) or _pull_waits(connection, item)))):
                     raise BuildRefused(held_work(connection, item))
-                if state["item"]["status"] == "planning" or (
-                        (finding or item in split_off or item in carried) and state["item"]["status"] == "in_progress"):
+                # A planning item is set ready by `queue` below (`planning`), the lines Tasks' Build shares (sd:15858).
+                if (finding or item in split_off or item in carried) and state["item"]["status"] == "in_progress":
                     change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
                 elif (state["item"]["status"] == "blocked" and item not in held
                       and (since := _build_blocked(connection, item)) is not None):
@@ -370,7 +368,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     _answered(connection, item, since)
                     transition(connection, item, "ready", who=who, reason="Build after its bundle ended")
         fresh = list(dict.fromkeys(fresh))
-        built = queue(connection, fresh, who=who, closed=closed) if fresh else []
+        built = queue(connection, fresh, who=who, closed=closed, planning=True) if fresh else []
         # After the queue's note, where a fresh build's brief starts its findings (sd:10320).
         for item in fresh if finding else []:
             add_note(connection, item, "comment", FINDING + finding)
@@ -1206,7 +1204,7 @@ def _tasks_refusals(connection, items: list[int], *, once_ready: bool = False) -
 
 def _moved_on(connection, read: dict) -> str:
     """Why Fix has no bundle to send back for `read`, its lead item no longer in_progress on its branch, with the step
-    that works from its lead's status (sd:12759): Tasks builds only a ready item, so a planning or blocked lead is
+    that works from its lead's status (sd:12759): Tasks builds a ready or planning item (sd:15858), so a blocked lead is
     set ready first; a lead a hand split moved to a lane entry of its own that holds its work is named with that
     entry's step, as Tasks' Build refuses it (`_split_holds`, sd:12761), or one that merged it (`left_bundle`,
     lane review at 7b646926), and the rest left to build fresh (`split_left`); a done or cancelled lead leaves
@@ -1237,7 +1235,7 @@ def _moved_on(connection, read: dict) -> str:
     if status in ("ready", "planning", "blocked"):
         if why := _tasks_refusals(connection, [lead], once_ready=status != "ready").get(lead):
             return f"{said}; Tasks refuses it: {why}"
-        return f"{said}; {'' if status == 'ready' else 'set it ready, then '}Build it from Tasks"
+        return f"{said}; {'set it ready, then ' if status == 'blocked' else ''}Build it from Tasks"
     if status == "in_progress":
         return f"its lead sd:{lead} has a newer build; act on that build"
     return f"{said}; nothing is left to send back"

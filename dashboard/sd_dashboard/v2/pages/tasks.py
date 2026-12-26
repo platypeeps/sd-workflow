@@ -16,7 +16,10 @@ from . import Api, Page
 def _rows(read):
     from ... import tasks_screen
 
-    return tasks_screen.document(read.connection, now=read.now)
+    # sd:15863: Decide asks `decide=1`, the rows its Ideas and Followups list, and no other query is taken.
+    if read.parameters not in ({}, {"decide": ["1"]}):
+        return 400, {"error": "Tasks takes no query but decide=1, the rows Decide lists."}
+    return tasks_screen.document(read.connection, now=read.now, decide=bool(read.parameters))
 
 
 def _start_plan(read):
@@ -89,7 +92,7 @@ PAGE = Page(
     routes=("/tasks",),
     html="tasks.html",
     item="sd:2124",
-    api=(Api("/api/tasks", _rows), Api("/api/tasks/start-next", _start_plan), Api("/api/tasks/start-next/run", write=_start),
+    api=(Api("/api/tasks", _rows, query=True), Api("/api/tasks/start-next", _start_plan), Api("/api/tasks/start-next/run", write=_start),
          Api("/api/tasks/build/plan", _build_plan, query=True), Api("/api/tasks/build", write=_build),
          Api(pattern=r"/api/tasks/[1-9][0-9]{0,18}", example="/api/tasks/1", read=_details),
          Api("/api/tasks/sweep", write=_run_sweep), Api("/api/tasks/sweep/status", _sweeps),

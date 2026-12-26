@@ -324,7 +324,9 @@ class TheMarkup(unittest.TestCase):
         # only by destructuring it. In-page code could build a template object's shape; this is what rules that out.
         for name in others:
             source = (V2 / "static" / name).read_text(encoding="utf-8")
-            reads = re.sub(r"const \{ [\w, ]+ \} = window\.markup;", "", source)
+            # The destructuring may open a longer declaration (settings.js: `const { html, put } = window.markup, S = …;`):
+            # the names still come out of markup.js by destructuring alone.
+            reads = re.sub(r"const \{ [\w, ]+ \} = window\.markup(?=[;,])", "", source)
             self.assertEqual(re.findall(r"window\.markup\b", reads), [], name)
             self.assertEqual(re.findall(r"(?<![\w.$])html\b(?!`)", reads), [], name)
 

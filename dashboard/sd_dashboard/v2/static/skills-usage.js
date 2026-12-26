@@ -14,7 +14,7 @@
     }
     $('usage-tally').textContent = `Monday-start weeks since ${u.since}${u.first ? `; the first row is ${u.first}` : '; no row yet'}`;
     put($('su-weeks'), html`${u.weeks.map((w, i) => html`<tr><td>${w.start}${i ? '' : ' · this week'}</td><td>${w.uses}</td></tr>`)}`);
-    put($('su-top'), u.top.length ? html`${u.top.map(([n, v]) => html`<tr><td><a href="/intake?row=${encodeURIComponent(n)}#view=catalog">${n}</a></td><td>${v}</td></tr>`)}`
+    put($('su-top'), u.top.length ? html`${u.top.map(([n, v]) => html`<tr><td><a href="/skills?row=${encodeURIComponent(n)}#view=catalog">${n}</a></td><td>${v}</td></tr>`)}`
       : html`<tr class="empty"><td colspan="2">No skill use this week.</td></tr>`);
   }
   let started = false;

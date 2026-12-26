@@ -9,7 +9,6 @@ list. Nothing here opens a database of its own; the criterion 2 grep in `tests/t
 
 import http.client
 import json
-import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -113,12 +112,8 @@ class TheRoute(BrowserSession):
         self.assertEqual(status, 200, answer)
         self.assertEqual(sorted(row["ref"] for row in json.loads(answer)["rows"]), ["LOG-1234", "acme/widgets#4321"])
         self.assertNotEqual(self.request("/api/github/tracked")[0], 200)
-        status, _, page = self.request("/github", headers={"Cookie": self.cookie})
-        self.assertEqual(status, 200)
-        self.assertIn('id="view-tracked"', page)
-        scripts = re.findall(r'<script src="/ui/([^"?]+)', page)
-        self.assertLess(scripts.index("github.js"), scripts.index("tracked.js"))
-        self.assertLess(scripts.index("tracked.js"), scripts.index("shell.js"))
+        # sd:15784: the GitHub page is the plugin's; the pack serves the view's script and no page at /github.
+        self.assertEqual(self.request("/github", headers={"Cookie": self.cookie})[0], 404)
         self.assertEqual(self.request("/ui/tracked.js")[0], 200)
 
 class TheScript(unittest.TestCase):
@@ -164,6 +159,34 @@ class TheScript(unittest.TestCase):
         self.assertIn("jira: degraded · Jira answered 503", out["R"]["health"])
         self.assertEqual(out["R"]["tally"], "2 open rows")
         self.assertEqual(out["counts"], {"tracked": 2})
+
+    def test_the_rows_narrow_to_the_area_picked_and_kind_picks_one_kind_among_them(self):
+        """sd:15772: the rail's Area pick narrows the rows, and Kind picks one tracker and kind among the rows of that
+        area. The area counts are of every row read, whichever area shows."""
+        doc = self.doc()
+        issue = PULL.replace("/pull/4321", "/issues/77")
+        doc["rows"][0]["area"], doc["rows"][1]["area"] = "work", "personal"
+        doc["rows"].append({**doc["rows"][0], "key": issue, "kind": "issue", "ref": "acme/widgets#77", "url": issue})
+        out = self.run_page("""window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'work', label: 'Work' }];
+show(); await flush();
+const refs = () => [...ELS['tracked'].html.matchAll(/<td class="ref">(?:<a [^>]*>)?([^<]+)/g)].map(m => m[1]);
+const kinds = MADE.find(e => e.className === 'fgroup');
+const options = () => [...kinds.html.matchAll(/<option value="([^"]+)"[^>]*>([^<]*)/g)].map(m => m[1]);
+R.all = refs(); R.kinds = options();
+window.shell.view.areaSet('work'); R.work = refs(); R.n = OUT.counts.tracked; R.workKinds = options();
+kinds.listeners.change[0]({ target: { dataset: { pick: 'tkind' }, value: 'GitHub issue' } }); R.issue = refs(); R.tally = ELS['tracked-tally'].html;
+R.picked = /<option value="GitHub issue" selected/.test(kinds.html);
+kinds.listeners.change[0]({ target: { dataset: { pick: 'other' }, value: '' } }); R.kept = refs();""",
+                            f"(path, body) => [200, {json.dumps(doc)}]")
+        got = out["R"]
+        self.assertEqual(got["all"], ["acme/widgets#4321", "LOG-1234", "acme/widgets#77"])
+        self.assertEqual(got["kinds"], ["GitHub issue", "GitHub pull request", "Jira issue"])
+        self.assertEqual((got["work"], got["n"]), (["acme/widgets#4321", "acme/widgets#77"], 2))
+        # Kind offers the kinds of the area that shows, not one whose rows are all in another.
+        self.assertEqual(got["workKinds"], ["GitHub issue", "GitHub pull request"])
+        self.assertEqual((got["issue"], got["tally"], got["picked"]), (["acme/widgets#77"], "1 open row", True))
+        self.assertEqual(got["kept"], ["acme/widgets#77"], "a change of another control cleared the Kind pick")
+        self.assertEqual((out["picked"], out["areaCounts"]["tracked"]), (["work"], {"all": 3, "work": 2, "personal": 1}))
 
     def test_a_failed_read_is_a_row_naming_it_never_an_empty_list(self):
         out = self.run_page("show(); await flush(); R.rows = ELS['tracked'].html;",

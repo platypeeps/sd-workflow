@@ -5925,6 +5925,25 @@ class Landing(Lane):
         self.assertEqual(self.watched(1)[1][:24], "pack sd:1 Removed: workt")  # build output alone goes
         self.assertFalse(tree.exists())
 
+    def test_notes_under_a_folder_named_like_build_output_keep_a_merged_worktree(self) -> None:
+        """sd:15861: any path part named `target` read as build output, so `git worktree remove` deleted the notes."""
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        (self.repo / ".git/info/exclude").write_text("target\n.venv\n", encoding="utf-8")
+        for name in ("notes/target/plan.md", "exports/.venv/keys.json"):
+            (tree / name).parent.mkdir(parents=True)
+            (tree / name).write_text("the only copy\n", encoding="utf-8")
+        self.assertEqual(self.watched(1)[1:], [f"pack sd:1 kept {tree}: it holds ignored files that are not "
+                                               "build output: exports/.venv/keys.json"])
+        self.assertEqual((tree / "notes/target/plan.md").read_text(encoding="utf-8"), "the only copy\n")
+        shutil.rmtree(tree / "notes")
+        shutil.rmtree(tree / "exports")
+        (tree / "target/debug").mkdir(parents=True)  # at the top it is build output, and goes
+        (tree / "target/debug/out").write_text("x\n", encoding="utf-8")
+        self.assertEqual(self.watched(1)[1][:24], "pack sd:1 Removed: workt")
+        self.assertFalse(tree.exists())
+
     def test_ignored_files_the_repository_declares_generated_go_with_a_merged_worktree(self) -> None:
         """sd:15670: the build supervisor honoured the `generated` declaration; the lane kept the worktree."""
         import sd_db
@@ -16154,11 +16173,11 @@ class EnqueueFromBuild(SharedQueue):
         finally:
             connection.close()
 
-    def enqueue(self, *argv: str) -> dict:
+    def enqueue(self, *argv: str, cwd: pathlib.Path | None = None) -> dict:
         import argparse
         parser = argparse.ArgumentParser()
         sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
-        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
+        with contextlib.chdir(cwd or self.repo), mock.patch.dict(os.environ, self.environ), \
                 contextlib.redirect_stdout(io.StringIO()) as said:
             code = sd_lane.lane_main(parser.parse_args(["lane", "enqueue", *argv]))
         answer = json.loads(said.getvalue())
@@ -16184,6 +16203,64 @@ class EnqueueFromBuild(SharedQueue):
         [entry] = self.entries()
         self.assertEqual(entry["expected_head"], self.head)
         self.assertNotIn("research-brief", json.dumps(entry))
+
+    TABLE = ("\n## Failure table\n\n| Step | State moved | Failure | Recovery | Test |\n| --- | --- | --- | --- | --- |\n"
+             "| enqueue | queue entry | no table | refuse | test_it |\n")
+
+    def mark(self, item: int, fields: str = '{"risk": "mechanism"}') -> None:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE item SET fields = ? WHERE id = ?", (fields, item))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def long_form(self) -> dict:
+        """The long form for the lead alone: the member rides as a cited close, by its commit's `Closes:` trailer."""
+        return self.enqueue("--item", str(self.lead), "--title", "fix(lane): a build", "--body-file",
+                            str(self.body_path), "--deliver", cwd=self.tree)
+
+    def test_enqueue_build_refuses_a_mechanism_member_with_no_failure_table(self) -> None:
+        """sd:15858. Only the build supervisor refused a `risk=mechanism` member with no failure table; a lead's own
+        enqueue queued one. Both forms refuse now, before the push, for the whole set: the member is a cited close."""
+        self.mark(self.member)
+        for name, form in (("long", self.long_form), ("--build", lambda: self.enqueue("--build", str(self.build)))):
+            with self.subTest(form=name):
+                answer = form()
+                self.assertFalse(answer["ok"], str(answer)[:120])
+                self.assertIn(f"sd:{self.member} adds a new mechanism", answer["error"])
+                self.assertIn("othing was queued", answer["error"])
+                self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
+
+    def test_a_mechanism_member_with_a_failure_table_in_the_body_enqueues(self) -> None:
+        """sd:15858: the table is the rule; with it the long form queues the entry, the member among its closes."""
+        self.mark(self.member)
+        self.body_path.write_text(self.body_text + self.TABLE, encoding="utf-8")
+        answer = self.long_form()
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual([(entry["item"], entry["closes"]) for entry in self.entries()], [(self.lead, [self.member])])
+
+    def test_an_enqueue_with_no_mechanism_member_reads_no_tree(self) -> None:
+        """sd:15858: no member is marked, so the check reads the items' fields in the hub read it shares and runs
+        no git command. An item whose `fields` does not parse reads as not marked, as the supervisor reads it
+        (`build.mechanism`): cost, a mechanism item with corrupt fields queues with no table."""
+        from sd_db import build_run_lane
+        self.mark(self.member, "{not json")
+        with mock.patch.object(build_run_lane, "_read", wraps=build_run_lane._read) as read:
+            answer = self.long_form()
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual((read.call_count, len(self.entries())), (0, 1))
+
+    def test_a_hub_that_does_not_answer_the_mechanism_check_queues_nothing(self) -> None:
+        """sd:15858: an unread risk is no pass. The check's hub read fails: the enqueue refuses, before the push."""
+        import sqlite3
+
+        from sd_db import build_run_lane
+        with mock.patch.object(build_run_lane, "unplanned", side_effect=sqlite3.OperationalError("unable to open")):
+            answer = self.long_form()
+        self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HUB_UNAVAILABLE), answer)
+        self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
 
     def test_an_open_run_whose_entry_the_lane_skipped_enqueues(self) -> None:
         """sd:12643: the lane skipped the run's entry (head moved), and `--build` refused the run still open at

@@ -27,7 +27,10 @@ V2 = Path(v2.__file__).resolve().parent
 SHELL_JS = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
 #: The rail's section names, from the design source's GROUPS in shell.js: the one place the rail's order lives.
 GROUP_BLOCK = re.search(r"^  const GROUPS = \[\n(.*?)^  \];$", SHELL_JS, re.S | re.M).group(1)
+#: The top entries that have a `g` key.
 GROUPS = re.findall(r"\['([A-Za-z ]+)', '[a-z0-9-]+', '[a-z]'\]", GROUP_BLOCK)
+#: Every entry (sd:15772): one may have no key, and a fourth field names the entry it sits under.
+ENTRIES = re.findall(r"\['([A-Za-z ]+)', '[a-z0-9-]+', '[a-z]?'(?:, '[A-Za-z ]+')?\]", GROUP_BLOCK)
 #: The pages without the shell's Read again (sd:5638), each with its reason.
 AGAIN_ALLOWED = {
     "settings": "forms, not tables: a read again would drop a list typed and not saved",
@@ -43,6 +46,16 @@ def registry():
 def api_paths(page):
     """Each API route's request path: its path, or the example its pattern carries."""
     return [entry.path or entry.example for entry in page.api]
+
+
+def rail_map() -> dict:
+    """What `/ui/sections.js` declares on a machine with no plugin, no realm and no order of its own (sd:15772)."""
+    from sd_dashboard import forge
+
+    return {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr(), "SHELL_PLUGINS": [],
+            "SHELL_INSTALLED": [], "SHELL_AREAS": [{"id": "personal", "label": "Personal"}], "SHELL_ORDER": {}, "SHELL_FIRST_RUN": False,
+            # The feedback link: the new-issue page of this checkout's origin, or none where it has none.
+            "SHELL_FEEDBACK": {"core": forge.feedback_url(str(HERE.parent)), "pages": {}}}
 
 
 class Registers:
@@ -61,6 +74,12 @@ class TheRegistry(unittest.TestCase):
     def test_the_groups_are_read_from_the_shell(self):
         self.assertIn("Today", GROUPS)
         self.assertEqual(len(GROUPS), len(set(GROUPS)))
+        # Every entry is read: as many names as the block has entries, each once, the keyed ones among them.
+        self.assertEqual(len(ENTRIES), len(re.findall(r"\['[A-Za-z ]+', '[a-z0-9-]+', '", GROUP_BLOCK)))
+        self.assertEqual(len(ENTRIES), len(set(ENTRIES)))
+        self.assertLess(set(GROUPS), set(ENTRIES))
+        for name in ("Files", "Learning", "Brief Cadence", "Reports"):
+            self.assertIn(name, ENTRIES)
 
     def test_each_page_module_registers_one_page(self):
         pages = registry()
@@ -94,10 +113,13 @@ class TheRegistry(unittest.TestCase):
     def test_every_section_is_a_rail_section(self):
         for page in registry().PAGES:
             if page.section == "Places":
-                # sd:5663: the realm place page is a rail entry per realm place, which shell.js adds to the Places group.
-                self.assertIn("GROUPS.find(([g]) => g === 'Places')[1].splice(", SHELL_JS)
+                # sd:5663, sd:15772: the place page is the Areas group's Personal entry, which shell.js adds with its address;
+                # a realm with a plugin page is that page's entry instead.
+                self.assertIn("const AREA_ITEMS = PAGES.Personal || plugin.has('Personal') ? [] : [['Personal', 'user', '']];", SHELL_JS)
+                self.assertIn("if (AREA_ITEMS.length) PAGES.Personal = '/places?realm=personal';", SHELL_JS)
+                self.assertIn("GROUPS.splice(GROUPS.findIndex(([g]) => g === 'Fleet'), 0, ['Areas', AREA_ITEMS]);", SHELL_JS)
                 continue
-            self.assertIn(page.section, GROUPS, f"{page.name} names {page.section!r}, which GROUPS in shell.js does not hold")
+            self.assertIn(page.section, ENTRIES, f"{page.name} names {page.section!r}, which GROUPS in shell.js does not hold")
 
     def test_every_html_file_exists_and_each_route_serves_it(self):
         for page in registry().PAGES:
@@ -127,8 +149,49 @@ class TheRegistry(unittest.TestCase):
         self.assertEqual(v2.SECTIONS, {page.section: page.routes[0] for page in pages})
         body = v2.sections().decode()
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
-        self.assertEqual({key: json.loads(value) for key, value in declared.items()},
-                         {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr(), "SHELL_PLUGINS": []})
+        self.assertEqual({key: json.loads(value) for key, value in declared.items()}, rail_map())
+
+    def test_sections_js_carries_the_operators_order_and_the_first_run(self):
+        """sd:15772: SHELL_ORDER is the dashboard.rail_order row, by group, and SHELL_FIRST_RUN says the machine has no
+        repository yet, so Today leads with Get started."""
+        order = {"Work": ["Tickets", "Tasks"], "Activity": ["Reports"]}
+        body = v2.sections(order=order, first=True).decode()
+        self.assertIn(f"window.SHELL_ORDER = {json.dumps(order)};", body)
+        self.assertIn("window.SHELL_FIRST_RUN = true;", body)
+        self.assertIn("window.SHELL_FIRST_RUN = false;", v2.sections(first=False).decode())
+
+    def test_the_order_rows_lines_read_as_group_then_entries_and_a_bad_line_is_a_problem(self):
+        found, problems = v2.parse_rail_order("order|Work| Tickets ,Tasks,,\n\n# a note\norder|Files|Studio\norder|Work|Queue\n")
+        self.assertEqual((found, problems), ({"Work": ["Queue"], "Files": ["Studio"]}, []), "a group named twice keeps its last line")
+        found, problems = v2.parse_rail_order("order|Work\nsort|Work|Tasks\norder||Tasks\norder|Work|\norder|Now|Today\n")
+        self.assertEqual(found, {"Now": ["Today"]})
+        self.assertEqual(problems, ["line 1: not order|<group>|<entry>, <entry>: order|Work", "line 2: not order|<group>|<entry>, <entry>: sort|Work|Tasks",
+                                    "line 3: not order|<group>|<entry>, <entry>: order||Tasks", "line 4: not order|<group>|<entry>, <entry>: order|Work|"])
+        self.assertEqual(v2.parse_rail_order(""), ({}, []))
+
+    def test_the_area_pick_names_personal_then_each_area_page_by_name(self):
+        """sd:15772: SHELL_AREAS is each dashboard's Area pick: Personal, the framework's own, then each plugin page that
+        stands for a realm (pages.Area `realm`), by the page's name. A realm an area page stands for goes by that name."""
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from sd_dashboard.v2.pages import Area
+
+        def page(section, route, area):
+            return SimpleNamespace(section=section, routes=(route,), html="/nonexistent/page.html", area=area)
+
+        more = [page("Writing", "/sdw", Area(icon="pen-line", realm="sdw")), page("3D-Printing", "/print", Area(icon="box", key="p", realm="print")),
+                page("Board", "/bd", Area(icon="package", group="Work")), page("Plain", "/pl", None)]
+        with mock.patch.object(v2.registry, "PAGES", [*v2.registry.PAGES[:len(v2.CORE)], *more]):
+            body = v2.sections(realms=[{"id": "print", "label": "print"}, {"id": "home", "label": "Home", "place": "house"}]).decode()
+        declared = {key: json.loads(value) for key, value in re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M)}
+        self.assertEqual(declared["SHELL_AREAS"], [{"id": "personal", "label": "Personal"}, {"id": "print", "label": "3D-Printing"}, {"id": "sdw", "label": "Writing"}])
+        self.assertEqual(declared["SHELL_REALMS"], [{"id": "print", "label": "3D-Printing", "place": None}, {"id": "home", "label": "Home", "place": "house"}])
+        self.assertEqual(declared["SHELL_PLUGINS"], [
+            {"label": "Writing", "route": "/sdw", "views": [], "area": {"icon": "pen-line", "key": "", "realm": "sdw", "group": "", "under": "", "after": "", "before": ""}},
+            {"label": "3D-Printing", "route": "/print", "views": [], "area": {"icon": "box", "key": "p", "realm": "print", "group": "", "under": "", "after": "", "before": ""}},
+            {"label": "Board", "route": "/bd", "views": [], "area": {"icon": "package", "key": "", "realm": "", "group": "Work", "under": "", "after": "", "before": ""}},
+            {"label": "Plain", "route": "/pl", "views": []}])
 
     def test_sections_js_says_when_herdr_is_missing(self):
         """sd:11306: a checkout with no local-herdr/herdr.sh turns the herdr commands off with that reason."""

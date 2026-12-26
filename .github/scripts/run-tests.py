@@ -18,7 +18,9 @@ Env:
   PYTHON_BIN     interpreter to run (default: python3)
   TEST_WORKERS   workers (default: all CPUs in CI; locally `sd.gate_workers`,
                  else five eighths of the CPUs over the machine's gate cap,
-                 rounded up; no cap reads as a cap of two)
+                 rounded up; no cap reads as a cap of two). A run under the
+                 only gate that holds a slot or waits for one runs the free
+                 slots' share too, up to five eighths of the CPUs
   TEST_SUITE     modules to run alone (`make test SUITE=`)
   TEST_CHANGED_FILES  paths for the changed-files fast path (`CHANGED=`)
   SD_GATE_SLOTS  local runs at once on this machine; unset or 0 is no cap
@@ -91,6 +93,13 @@ SPLIT_MODULES = {
 
 #: How many rows each `slowest` block holds.
 SLOWEST = 10
+#: How often, at most, a run asks how many gates hold a slot or wait for one (seconds).
+GATES_EVERY = 5.0
+#: Prints that count from the slot helper's read-only snapshot, the one `sd today` reads: under the queue
+#: lock, creating nothing. Its one argument is the helper's folder. A snapshot that failed prints nothing.
+GATES = ("import os, sys; sys.path.insert(0, sys.argv[1]); import sd_gate_slots; "
+         "report = sd_gate_slots.machine_snapshot(os.environ); "
+         "print(len(report['holders']) + len(report['waiters']))")
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 LAUNCHER_EXITED = "error: the process that started this test run exited; terminating the run and its shards."
 
@@ -195,19 +204,19 @@ def number(text: str, default: int) -> int:
 
 
 def output(argv: Sequence[str], *, quiet: bool = False, env: Mapping[str, str] | None = None,
-           given: bytes = b"") -> bytes | None:
-    """The command's stdout, or None when it fails or cannot start."""
+           given: bytes = b"", timeout: float | None = None) -> bytes | None:
+    """The command's stdout, or None when it fails, cannot start or runs past `timeout` seconds."""
     try:
         done = subprocess.run(argv, input=given, stdout=subprocess.PIPE, env=env, check=False,
-                              stderr=subprocess.DEVNULL if quiet else None)
-    except OSError:
+                              stderr=subprocess.DEVNULL if quiet else None, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout if done.returncode == 0 else None
 
 
-def answer(argv: Sequence[str], *, quiet: bool = False) -> str:
+def answer(argv: Sequence[str], *, quiet: bool = False, timeout: float | None = None) -> str:
     """`output` as stripped text, "" for a failure."""
-    return (output(argv, quiet=quiet) or b"").decode(errors="replace").strip()
+    return (output(argv, quiet=quiet, timeout=timeout) or b"").decode(errors="replace").strip()
 
 
 def git(*args: str, env: Mapping[str, str] | None = None, given: bytes = b"") -> bytes | None:
@@ -227,9 +236,30 @@ def test_python() -> str:
     return os.path.abspath(found)
 
 
-def worker_count(python: str) -> int:
-    """How many shards run at once: `TEST_WORKERS`, every CPU in CI, else this gate's share of the CPUs.
+def lone_workers(share: int, pool: int, cores: int) -> int:
+    """How many shards a gate runs while no other gate holds a slot or waits for one (pack sd:15860).
 
+    The free slots' share with its own: `share` times the `pool`, up to five eighths of the CPUs, the load
+    the whole pool is sized for (sd:11819), and never under `share`. A lone pack gate ran 5 shards on 16
+    CPUs for 26 minutes. A share set low by hand stays low: two slots of 2 make 4.
+    """
+    return max(share, min(share * pool, (cores * 5 + 7) // 8))
+
+
+def shard_limit(share: int, lone: int, gates: int | None) -> int:
+    """How many shards may run now: `lone` while this run's gate is the only one, else `share`.
+
+    `gates` counts the gates that hold a slot or wait for one, this run's included; None is a count the
+    helper did not give, which keeps the share.
+    """
+    return lone if gates is not None and gates <= 1 else share
+
+
+def worker_count(python: str) -> tuple[int, int]:
+    """How many shards run at once, and how many while this run's gate is the only one (`lone_workers`).
+
+    The first is `TEST_WORKERS`, every CPU in CI, else this gate's share of the CPUs; the second is the
+    first wherever one of those set it, or no helper can count the gates.
     The share follows the cap the gate took its slot under, so the pool's full load is bounded whatever the cap
     (sd:2607): `SD_GATE_POOL_SIZE` from a holder such as `sd-check`, else this run's own `SD_GATE_SLOTS`. It is
     five eighths, since a shard starts git and Python children and loads more than one CPU (sd:11819).
@@ -239,15 +269,16 @@ def worker_count(python: str) -> int:
     if given:
         if not number(given, 0):
             raise Refused(f"error: TEST_WORKERS must be a positive integer (got '{given}')")
-        return number(given, 0)
+        return number(given, 0), number(given, 0)
     cores = max(1, number(answer(["getconf", "_NPROCESSORS_ONLN"], quiet=True), 4))
     if in_ci():
-        return cores
+        return cores, cores
     pool = number(os.environ.get("SD_GATE_POOL_SIZE") or os.environ.get("SD_GATE_SLOTS") or "", 0) or 2
     share = (cores * 5 + 8 * pool - 1) // (8 * pool)
-    if SLOTS_HELPER.is_file():
-        share = number(answer([python, str(SLOTS_HELPER), "workers"]), share)
-    return max(1, share)
+    if not SLOTS_HELPER.is_file():
+        return max(1, share), max(1, share)
+    share = max(1, number(answer([python, str(SLOTS_HELPER), "workers"]), share))
+    return share, lone_workers(share, pool, cores)
 
 
 def test_modules() -> list[str]:
@@ -295,6 +326,14 @@ class Runner:
         self.python = ""
         self.env: dict[str, str] = {}
         self.workers = 1
+        #: The shards at once while no other gate holds a slot or waits for one; `workers` where that never applies.
+        self.lone = 1
+        #: Held around the count of running shards, the gates last counted and when to count them next.
+        self.room = threading.Condition()
+        self.running = 0
+        self.gates: int | None = None
+        self.ask_at = 0.0
+        self.widened = False
         #: The watchdog's pid, which is the shards' process group; 0 while no shard can run.
         self.group = 0
         self.slot: int | None = None
@@ -561,7 +600,39 @@ class Runner:
                 env["PYTHONPATH"] = os.pathsep.join(filter(None, entries))
         return env
 
+    def limit(self) -> int:
+        """How many shards may run now (`shard_limit`); call with `room` held.
+
+        Read again every `GATES_EVERY` seconds, so a gate that comes while this run is wide finds it at its
+        share once the shards over it end, and a gate that leaves frees its share to this run.
+        """
+        if self.lone <= self.workers:
+            return self.workers
+        if time.monotonic() >= self.ask_at:
+            count = number(answer([self.python, "-c", GATES, str(SLOTS_HELPER.parent)], quiet=True,
+                                  timeout=GATES_EVERY), -1)
+            self.gates = None if count < 0 else count
+            self.ask_at = time.monotonic() + GATES_EVERY
+        limit = shard_limit(self.workers, self.lone, self.gates)
+        if limit > self.workers and not self.widened:
+            self.widened = True
+            say(f"test runner: no other gate holds a slot: up to {limit} shards at once")
+        return limit
+
     def run_shard(self, shard: str, names: list[str]) -> int:
+        """`start_shard` once there is room under `limit` for one more."""
+        with self.room:
+            while not self.stopping and self.running >= self.limit():
+                self.room.wait(1)  # a shard that ends wakes this sooner; a second is how late a stop is seen
+            self.running += 1
+        try:
+            return self.start_shard(shard, names)
+        finally:
+            with self.room:
+                self.running -= 1
+                self.room.notify_all()
+
+    def start_shard(self, shard: str, names: list[str]) -> int:
         """Run one shard into its own log, between its start and end lines, and return its exit code.
 
         The start line labels what follows: unittest prints its `Ran` line last (sd:2080). Below the daemon and
@@ -652,7 +723,7 @@ class Runner:
 
     def run(self) -> int:
         self.python = test_python()
-        self.workers = worker_count(self.python)
+        self.workers, self.lone = worker_count(self.python)
         self.env = self.shard_environment()
         modules = test_modules()
         if not modules:
@@ -661,9 +732,11 @@ class Runner:
         shards = self.plan(modules)
         (self.work / "shard_main.py").write_text(SHARD_MAIN, encoding="utf-8")
         self.take_slot()
+        if self.slot is None and not number(os.environ.get("SD_GATE_POOL_SIZE") or "", 0):
+            self.lone = self.workers  # under no gate's slot, as with the cap lifted by hand: the count as it was
         self.header()
         self.start_watchdog()
-        with concurrent.futures.ThreadPoolExecutor(self.workers) as pool:
+        with concurrent.futures.ThreadPoolExecutor(self.lone) as pool:
             failed = any(list(pool.map(self.run_shard, *zip(*shards, strict=True))))
         try:
             log, called = self.assemble(first, shards)

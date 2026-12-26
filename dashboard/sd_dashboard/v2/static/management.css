@@ -149,3 +149,36 @@ input.fld.num { width: 5rem; }
   .set > header .route { margin-left: 0; }
 }
 @media (max-width: 359px) { .strip { grid-template-columns: minmax(0, 1fr); } }
+
+/* Machines (sd:15772): the hub over its satellites, joined by the lines of the tailnet. Each machine is a card; the one whose
+ * Details show carries the accent. component: machine card · states: default, hover, selected, focus on its name. */
+.fleet { display: grid; justify-items: center; margin: var(--space-md) 0 var(--space-lg); }
+.fleet-hub { width: min(100%, 24rem); }
+.fleet-sats { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-md); width: 100%; }
+.fleet-links { display: block; width: 100%; height: 2.5rem; }
+.fleet-links path { fill: none; stroke: var(--color-rule); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.fleet-note { margin: var(--space-sm) 0 0; font-size: var(--text-xs); color: var(--color-muted); }
+.machine { box-sizing: border-box; height: 100%; padding: var(--space-md); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-panel); cursor: pointer; }
+.machine:hover { border-color: var(--color-ink-2); }
+.machine[aria-selected="true"] { border-color: var(--color-accent); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); }
+.machine header { display: flex; align-items: center; gap: var(--space-xs); }
+.machine h3 { margin: 0; font: 600 var(--text-md)/1.2 var(--font-ui); }
+.machine h3 button { all: unset; cursor: pointer; }
+.machine h3 button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; border-radius: var(--radius-sm); }
+.machine .tag { margin-left: auto; padding: 0 var(--space-2xs); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-sm); font: 500 var(--text-2xs)/1.6 var(--font-data); color: var(--color-ink-2); }
+.machine .tag + .tag { margin-left: var(--space-2xs); }
+.machine .tag.fallback { border-color: var(--color-accent); color: var(--color-ink); }
+.tile-acts { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
+.machine .said { margin: var(--space-2xs) 0 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+.machine dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3xs) var(--space-sm); margin: var(--space-sm) 0 0; font-size: var(--text-xs); }
+.machine dt { color: var(--color-muted); }
+.machine dd { margin: 0; overflow-wrap: anywhere; }
+.bar { display: block; width: 100%; height: 0.375rem; margin-bottom: var(--space-3xs); border-radius: var(--radius-sm); }
+.bar .track { fill: var(--color-well); }
+.bar .fill { fill: var(--color-series-2); }
+.bar .fill.high { fill: var(--color-caution); }
+@media (max-width: 899px) {
+  .fleet-sats { grid-auto-flow: row; }
+  .fleet-links { display: none; }
+}
+@media (forced-colors: active) { .machine[aria-selected="true"] { outline: 2px solid CanvasText; } .bar .fill { fill: CanvasText; } }

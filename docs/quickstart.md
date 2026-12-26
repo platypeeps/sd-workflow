@@ -1,0 +1,128 @@
+---
+title: Quick start
+nav_order: 2
+---
+
+# Quick start: one machine
+
+One command sets up a machine that stands alone.
+You end with the commands installed, a workflow database and a dashboard in the browser.
+The command adds no scheduled job and no backup; the last section names the later step for each.
+
+## Before you start
+
+- macOS. The pack is built and tested there.
+- Python 3.14 or newer, as `python3` on `PATH`. The tests run on 3.15.
+- Git 2.31 or newer, on `PATH`.
+
+Two more tools are not needed yet. The command names each one that it does not find:
+
+- `gh`, the GitHub CLI, signed in with `gh auth login`. Only shipping a change needs it.
+- A reviewer CLI, such as `codex`. Any reviewer that `providers.yaml` lists will do.
+
+## The command
+
+```bash
+git clone https://github.com/platypeeps/sd-workflow "$HOME/sd-workflow"
+cd "$HOME/sd-workflow"
+python3 bin/sd_install.py --solo
+```
+
+To set up one of your repositories in the same run, name it:
+
+```bash
+python3 bin/sd_install.py --solo ~/code/my-repo --reviewers codex
+```
+
+`--reviewers` is your permission for that reviewer to read the repository's diff.
+Add `--dry-run` to print what would happen and write nothing.
+
+## What it does
+
+The checks run first, so a failed check writes nothing.
+
+1. It checks that `python3` is 3.14 or newer.
+2. It checks that `git` is on `PATH`.
+3. It refuses on a satellite: a machine whose `~/.config/sd/hub.json` names a hub.
+4. It reads the schema version of a workflow database that is already there.
+   One behind or ahead of the checkout ends the run with what to do: the installer never migrates one.
+5. It runs the `--user` install. This renders the skills and links the commands into `~/.local/bin`.
+6. It creates the workflow database at `~/.local/share/sd/sd.db`.
+   With a path, it runs `--repo` for that repository, which also creates the database.
+7. It writes `~/.config/sd/dashboard.json` as `{"port": 8767}`, unless the file exists.
+
+A second run keeps the database and the config file, and names where each one is.
+A database file with no schema, as a run that stopped early leaves, is made whole, with or without a path.
+Without a path it also gets the first tasks.
+
+## What it prints
+
+After the install lines, it ends on what to run next:
+
+```text
+This machine stands alone: no hub, no satellite, nothing on a schedule.
+  Put the commands on PATH: export PATH="<link directory>:$PATH"
+  Start the dashboard: <checkout>/dashboard/dashboard.sh serve, then open http://127.0.0.1:8767
+  File a first task: sd task add "Try sd" --priority 3
+  Set a repo up: python3 bin/sd_install.py --repo PATH
+  Later: python3 bin/sd_install.py --jobs on runs builds and merges unattended; sd db backup copies the database, which nothing backs up until then.
+```
+
+Some lines show only when they apply:
+
+- The `PATH` line shows when the link directory is not on `PATH`. The installer never edits `PATH`.
+- The "Set a repo up" line shows when you named no repository.
+- The dashboard line names the port in `dashboard.json`. For a port other than 8767 it reads `serve --port <port>`.
+- A "Not found" line shows for `gh` and for `codex`, each only when it is missing.
+
+Add the `export` line to your shell profile to keep the commands on `PATH`.
+
+## Start the dashboard
+
+```bash
+"$HOME/sd-workflow/dashboard/dashboard.sh" serve
+```
+
+Then open `http://127.0.0.1:8767`.
+The server runs in that terminal until you stop it. It listens on loopback only.
+The pack has no `.venv` after `--solo`, so `serve` uses the `python3` on `PATH`.
+The dashboard needs the standard library only.
+
+## The first task
+
+```bash
+sd task add "Try sd" --priority 3
+sd today
+```
+
+Open Tasks in the dashboard: the task is there. Work on it from either side:
+
+```bash
+sd task status 1 in_progress
+sd task note 1 "Read the quick start"
+sd task status 1 done
+```
+
+Use your task's number in place of `1`.
+The [dashboard tour](dashboard-tour.md) says what each page is for.
+
+## What is not set up
+
+| Not set up | What that means | The later step |
+|---|---|---|
+| Scheduled jobs | No build and no merge runs unattended | `python3 bin/sd_install.py --jobs on` |
+| Backups | Nothing copies the workflow database | `sd db backup`, by hand or from your own scheduled job |
+| A repository | No repository is registered, unless you named one | `python3 bin/sd_install.py --repo ~/code/my-repo` |
+| `gh` | Without it, `sd-ship` cannot open or merge a pull request | Install `gh`, then run `gh auth login` |
+| A reviewer | Without one, `sd-review` has nobody to send a diff to | Install a reviewer CLI, such as `codex` |
+| A dashboard service | The dashboard stops with its terminal | `dashboard/dashboard.sh preflight`, then `install` |
+| A second machine | No hub connection and no satellite | [Machines](machines.md) |
+
+`--jobs on` loads two launchd jobs on macOS; `--jobs off` removes them.
+It does not schedule a backup. [Machines](machines.md) says what the two jobs do.
+
+`preflight` and `install` do not fall back to the `python3` on `PATH`, as `serve` does.
+Run the pack's `make setup` first, or set `SD_DASHBOARD_PYTHON` to an interpreter.
+`install` only previews until you pass `--apply` with the fingerprint that `preflight` printed.
+The dashboard's
+[runtime page](https://github.com/platypeeps/sd-workflow/blob/main/dashboard/RUNTIME.md) has the full steps.

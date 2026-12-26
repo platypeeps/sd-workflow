@@ -12,7 +12,11 @@
 // const rows = shell.read({
 //   source: '/api/rows',            the document route, or a function that names it at each read (Metrics' range, pack sd:7208)
 //   what: 'the rows',               the loading, error and partial texts name it
-//   adopt: doc => ({ objects, state }),  keep the document; the objects to put, and the state (null, partial, empty, error)
+//   adopt: doc => ({ objects, state }),  keep the document; the objects to put, and the state (null, partial, empty, error);
+//                                   with no `state` key, the reader draws the read state the document says itself
+//                                   (docs/plugins.md, Read state: `state` unset, down or partial, and its `reason`)
+//                                   `again: true` for a kept document the server is refreshing: the reader reads once
+//                                   more, quietly, and never a second time on that answer (sd:15865)
 //   clear: err => {},               drop the page's data after a failed read
 //   draw: () => {},                 redraw from the page's data
 //   current: () => id,              the page's selection; the first read asks ?row= instead
@@ -29,6 +33,10 @@
 // rows.reread();   after a write landed. A refused write calls load(): only reread() says the change landed.
 (() => {
   const capital = s => s.charAt(0).toUpperCase() + s.slice(1);
+  // sd:15863: the one read state a document says (docs/plugins.md, Read state), drawn for a page that gives none.
+  const SAID = { unset: ['empty', 'Not set up'], down: ['error', 'Not reachable'], partial: ['partial', 'Partly read'] };
+  const said = (doc, source) => { const k = doc && typeof doc.reason === 'string' && Object.hasOwn(SAID, doc.state) && SAID[doc.state];
+    return k ? { kind: k[0], title: k[1], text: doc.reason, source } : null; };
   window.SHELL_READ = ({ fetch, commands: C, state: shellState, row, listen, afterBulk = (key, fn) => fn() }) => spec => {
     const { what } = spec, state = s => shellState(s, spec.slot), open = () => !spec.active || spec.active();
     const at = () => typeof spec.source === 'function' ? spec.source() : spec.source;
@@ -55,7 +63,8 @@
       if (id != null && putIds.has(id)) spec.select(id, first && id === asked);
       else unselect();
     }
-    async function run(after, quiet) {
+    // `chained` marks the one read more that an aged answer starts; a read the page or a write starts is not one.
+    async function run(after, quiet, chained) {
       const mine = ++generation, source = at();
       if (!after && !quiet) state({ kind: 'loading', text: `Reading ${what}. Rows appear when the read finishes.`, source });
       let doc;
@@ -72,17 +81,23 @@
         return false;
       }
       if (mine !== generation) return false;
-      const { objects = [], state: now = null } = spec.adopt(doc) || {};
+      const adopted = spec.adopt(doc) || {}, { objects = [], again = false } = adopted;
+      const now = 'state' in adopted ? adopted.state ?? null : said(doc, source);
       retire(new Set(objects.map(o => o.id)));
       objects.forEach(o => C.put(o));
       state(now);
       spec.draw();
       settle(!applied++);
+      // The server answered a kept document and refreshes it: one more read, which waits for that refresh. An answer
+      // to that read that is refreshing again starts no third: the page shows its time (sd:15865). The mark is the
+      // read's own: one kept for the reader stayed set when a manual read overtook the chained one, whose own aged
+      // answer then started no read.
+      if (again && !chained) start(false, true, true);
       return true;
     }
-    function start(after, quiet) {
+    function start(after, quiet, chained) {
       const f = { p: null };
-      f.p = run(after, quiet).finally(() => { if (flight === f) flight = null; });
+      f.p = run(after, quiet, chained).finally(() => { if (flight === f) flight = null; });
       flight = f;
       return f.p;
     }

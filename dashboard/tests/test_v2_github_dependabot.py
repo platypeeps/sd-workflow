@@ -103,11 +103,8 @@ class TheRoute(BrowserSession):
         (group,) = json.loads(answer)["groups"]
         self.assertEqual((group["slug"], [a["number"] for a in group["alerts"]]), ("example/anvil", [7]))
         self.assertNotEqual(self.request("/api/github/dependabot")[0], 200)
-        status, _, page = self.request("/github", headers={"Cookie": self.cookie})
-        self.assertEqual(status, 200)
-        self.assertIn('id="view-dependabot"', page)
-        scripts = re.findall(r'<script src="/ui/([^"?]+)', page)
-        self.assertLess(scripts.index("commands.js"), scripts.index("dependabot.js"))
+        # sd:15784: the GitHub page is the plugin's; the pack serves the view's script and no page at /github.
+        self.assertEqual(self.request("/github", headers={"Cookie": self.cookie})[0], 404)
         self.assertEqual(self.request("/ui/dependabot.js")[0], 200)
 
 
@@ -155,6 +152,29 @@ class TheScript(unittest.TestCase):
         self.assertIn("Not read in 1 repo: example/forge: API HTTP 403", out["R"]["notes"])
         self.assertEqual(out["R"]["tally"], "104+ open in 3 repos")
         self.assertEqual(out["counts"], {"dependabot": 104})
+
+    def test_the_repos_narrow_to_the_area_picked_and_each_area_counts_its_open_alerts(self):
+        """sd:15772: the rail's Area pick narrows the repos; an area's count is its open alerts, and every area's is the
+        sum, whichever area shows."""
+        doc = health_screen.dependabot_document(FOUND)
+        for group in doc["groups"]:
+            group["area"] = "work" if group["slug"] == "example/bellows" else "personal"
+        out = self.run_page("""window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'work', label: 'Work' }, { id: 'elsewhere', label: 'Elsewhere' }];
+show(); await flush();
+const bands = () => [...ELS['dependabot'].html.matchAll(/data-band="dep:([^"]+)"/g)].map(m => m[1]);
+R.all = bands(); window.shell.view.areaSet('work'); R.work = bands(); R.tally = ELS['dependabot-tally'].html;
+window.shell.view.areaSet('elsewhere'); R.none = bands();""",
+                            f"(path, body) => [200, {json.dumps(doc)}]")
+        self.assertEqual(out["R"]["all"], ["/checkouts/bellows", "/checkouts/anvil", "/checkouts/chisel"])
+        self.assertEqual((out["R"]["work"], out["R"]["tally"]), (["/checkouts/bellows"], "100+ open in 1 repo"))
+        self.assertEqual(out["R"]["none"], [])
+        self.assertEqual(out["areaCounts"]["dependabot"], {"all": 104, "work": 100, "personal": 4})
+        # A read that failed draws its error under any pick, and counts nothing.
+        failed = self.run_page("""window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'work', label: 'Work' }];
+show(); await flush(); window.shell.view.areaSet('work'); R.rows = ELS['dependabot'].html;""",
+                               "(path, body) => [500, { error: 'database is locked' }]")
+        self.assertIn("database is locked", failed["R"]["rows"])
+        self.assertEqual(failed["areaCounts"]["dependabot"], {"all": 0})
 
     def test_fix_on_a_group_files_the_repos_item_then_posts_its_fix_route(self):
         doc = health_screen.dependabot_document(FOUND)

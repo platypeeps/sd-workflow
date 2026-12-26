@@ -62,6 +62,7 @@ registry, a bill's cap or the order policy changed since this read.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import os
@@ -633,7 +634,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     since = (datetime(monday.year, monday.month, monday.day, tzinfo=zone) if zone
              else datetime(monday.year, monday.month, monday.day).astimezone()).astimezone(timezone.utc)
     found = realms(connection)
-    rules = found["list"] if found["state"] in ("read", "partial") else None
+    rules = None if found["state"] == "error" else found["list"]  # a row never set names no realm: Personal (sd:15785)
     hoa = checkout(connection)[0]
     hours = math.ceil((_stamp(now) - since).total_seconds() / 3600) + 24
     landed = {row["id"]: row["at"] for row in today.delivered(connection, now=now, hours=hours)}
@@ -771,7 +772,7 @@ def bill_split(connection, *, month: str) -> dict | None:
     found = realms(connection)
     if found["state"] == "error":
         return {"error": f"the realm list did not read: {'; '.join(found['problems'])}", "bills": {}}
-    rules, hoa = found["list"] if found["state"] in ("read", "partial") else None, checkout(connection)[0]
+    rules, hoa = found["list"], checkout(connection)[0]  # read, or never set: then no realm, so Personal (sd:15785)
     bills: dict[str, dict] = {}
     for row in reads.bill_area_rows(connection, month):
         cell = bills.setdefault(row["bill"], {"work": 0.0, "personal": 0.0, "unassigned": 0.0})
@@ -998,11 +999,11 @@ def _spent(rows) -> dict:
             "usd": sum(row["usd"] or 0.0 for row in rows)}
 
 
-def _cost(connection, runs, reports: dict[str, float], lane: dict | None) -> dict:
+def _cost(rows: dict, runs, reports: dict[str, float], lane: dict | None) -> dict:
     """One delivery's cost by phase (sd:11192): a build run's cost rows up to its report are build, the rest and every
     row of a run that starts past the build (`BUILDS`) are fix; lane is its branch's ship review cost. A run with
-    no report is build to its release. `review` is None: the builder's own review records no cost (sd:10400)."""
-    rows = reads.run_cost_rows(connection, [run["id"] for run in runs])
+    no report is build to its release. `review` is None: the builder's own review records no cost (sd:10400).
+    `rows` is `reads.run_cost_rows`' answer, which holds these runs."""
     build, fix = [], []
     for run in runs:
         edge = reports.get(run["id"], _seconds(run["released_at"])) if run["start_step"] in BUILDS else None
@@ -1017,7 +1018,7 @@ def _cost(connection, runs, reports: dict[str, float], lane: dict | None) -> dic
 
 
 def _merge(entry: dict) -> tuple:
-    """What names one merged pull request, on a lane entry as on its ship receipt (`reads.lane_costs_by_merge`)."""
+    """What names one merged pull request, on a lane entry as on its ship receipt (`reads.lane_passes_by_merge`)."""
     return entry.get("repository"), entry.get("branch"), entry.get("merge_commit")
 
 
@@ -1036,7 +1037,7 @@ def _pull(entry: dict) -> tuple | None:
     return (entry.get("repository"), commit) if isinstance(commit, str) and commit else None
 
 
-def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: dict[tuple, dict]) -> dict | None:
+def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: dict[tuple, dict], spent: dict) -> dict | None:
     """One delivered bundle's phases (sd:11155), from what is stored: the lead build's `queued_at` and queue notes,
     its build runs' `created_at`, `released_at` and report notes (`_built`), its items' lane entries with their history rows, and the landed note.
 
@@ -1120,12 +1121,12 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: d
             "total": _span(built[0][0] if built and built[0][0] is not None else built[0][1] if built else None,
                            landed_at),
             "rounds": counted,
-            "cost": _cost(connection, runs, reports, costs.get(_merge(entries[merged])) if merged else None),
+            "cost": _cost(spent, runs, reports, costs.get(_merge(entries[merged])) if merged else None),
             "pull": _pull(entries[merged]) if merged else None,
             "prepares": prepares}
 
 
-def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
+def phases(connection, *, now: str, window: str = "today", zone=None, passes=None) -> dict:
     """Where the workflow spent time for each bundle the lane delivered in `window` (sd:11155), one row per bundle.
 
     A bundle is delivered when a "Landed: merged at" note on one of its items falls in the window, or a train
@@ -1165,12 +1166,14 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             continue
         leads.setdefault(found["parent"] or found["id"], []).append(landed)
     rows, pending = [], 0
-    reviews = reads.lane_reviews_by_merge(connection) if leads else {}
-    costs = reads.lane_costs_by_merge(connection) if leads else {}
-    for ident, landings_ in leads.items():
-        lead = reads.build_bundle(connection, ident)
+    # `passes` is a render's one read of the ship receipts (`document`, sd:15852); without it, this call's own.
+    reviews, costs = (passes or (lambda: reads.lane_passes_by_merge(connection)))() if leads else ({}, {})
+    bundles = [(reads.build_bundle(connection, ident), landings_) for ident, landings_ in leads.items()]
+    # One read of the cost rows for every bundle's runs: a read per bundle walked the cost table each time (sd:15865).
+    spent = reads.run_cost_rows(connection, sorted({run["id"] for lead, _ in bundles if lead is not None for run in lead["runs"]}))
+    for lead, landings_ in bundles:
         # The bundle's first landing that delivered; one whose delivery is still pending is counted apart.
-        found = next((row for row in (_bundle(connection, lead, landed, lanes, reviews, costs) for landed in landings_)
+        found = next((row for row in (_bundle(connection, lead, landed, lanes, reviews, costs, spent) for landed in landings_)
                       if row is not None), None) if lead is not None else None
         if found is not None:
             rows.append(found)
@@ -1260,14 +1263,16 @@ def _p90(values: list[float]) -> float:
     return ordered[math.ceil(0.9 * len(ordered)) - 1]
 
 
-def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = None) -> dict:
+def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = None, passes=None) -> dict:
     """Per repository, what each pull request the lane delivered in the last `COST_DAYS` cost (sd:11192): the
     bundles `phases` reads over `30d` (or `delivered`, that read already made), one per pull request. `median` and
     `p90` of each one's USD, its tokens, and per phase (`COST_PHASES`) the sum, which adds up to `usd`, and the
     median; `review` is None until the builder's review records a cost. A pull request no build run made (`hand`,
     counted in `hand`) costs its lane review alone, its build and fix None. A train lands several bundles as one
     pull request (sd:11387): their costs add up to one sample, keyed by the merged pull request (`_pull`)."""
-    found = delivered if delivered is not None else phases(connection, now=now, window=f"{COST_DAYS}d", zone=zone)
+    passes = passes or functools.cache(lambda: reads.lane_passes_by_merge(connection))
+    found = delivered if delivered is not None else phases(connection, now=now, window=f"{COST_DAYS}d", zone=zone,
+                                                          passes=passes)
     by_repo: dict[str, list[dict]] = {}
     pulls: dict[tuple, dict] = {}
 
@@ -1292,7 +1297,7 @@ def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = 
         add(row["repo"] or "(no repo)", row.get("pull"), row["cost"])
     # A pull request no build run made (hand-built) still delivered: its lane review is the one cost on record, and
     # its build and fix are None, not zero.
-    lane = reads.lane_costs_by_merge(connection) if found["hand"] else {}
+    lane = passes()[1] if found["hand"] else {}
     known = reads.items_by_ids(connection, [row["item"] for row in found["hand"]])
     for row in found["hand"]:
         spent = lane.get(row["merge"]) or {"tokens_in": 0, "tokens_out": 0, "usd": 0.0}
@@ -1465,6 +1470,8 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
     current, trend = _guard(lambda: read_slow("usage")), _guard(lambda: _trend(connection, today))
     spend = current if month is None else _past(connection, month, now, current)
     ranged = {"ranged": _ranged(connection, now, today)} if span == "6mo" else {}
+    # One read of the ship receipts serves Costs and both `phases` windows; a failed read is tried again.
+    passes = functools.cache(lambda: reads.lane_passes_by_merge(connection))
     return {
         "read": now,
         "range": span,
@@ -1482,12 +1489,12 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "reviews": _guard(lambda: _reviews(connection)),
         "fixes": _guard(lambda: fix_rate(connection, now=now)),
         "asks": _guard(lambda: operator_attention(connection, now=now)),
-        "costs": _guard(lambda: delivery_costs(connection, now=now)),
+        "costs": _guard(lambda: delivery_costs(connection, now=now, passes=passes)),
         "accuracy": _guard(lambda: {"error": "", **reads.reviewer_accuracy(
             connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
         "areas": _guard(lambda: area_weeks(connection, now=now)),
         "repeats": _guard(lambda: repeat_blockers(connection, now=now)), "merges": _guard(lambda: person_merged(connection, now=now)),
         "waste": _guard(lambda: waste_screen.waste(connection, now=now)),  # sd:12594, in its own module (sd:13625)
-        "phases": _guard(lambda: phases(connection, now=now, window=window)),
+        "phases": _guard(lambda: phases(connection, now=now, window=window, passes=passes)),
         **ranged,
     }

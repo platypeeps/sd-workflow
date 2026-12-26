@@ -148,7 +148,7 @@ def replace_setting(dotted: str, value: str) -> tuple[object, bool]:
         if written:
             return replaced, True
         if key in ("hub_name", "status_companions", "notion_private_folder", "notion_team_folder",
-                   "notion_experiments", "notion_experiment_tasks"):
+                   "notion_experiments", "notion_experiment_tasks", "ticket_guard"):
             # The fence reads the row alone (sd:4044): a file value would show here and fence nothing.
             # Non-secret fleet configuration lives in the database, not a file (sd:5109); the publish
             # settings read the row, then their old variable, never this file (sd:5141).

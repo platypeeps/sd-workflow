@@ -15,6 +15,11 @@ from sd_ship_history import verified_index
 #: `branch_lens`'s answer: (known, lens, why).
 Kind = tuple[bool, str | None, str]
 
+def tree_of(root: pathlib.Path, commit: str) -> str | None:
+    """The tree `commit` holds, or None when git cannot say: what tells a recorded pass that it covers another head."""
+    return sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}"], root)
+
+
 def declared_lens(root: pathlib.Path) -> tuple[str | None, Any, Any, str]:
     """The lens the review declaration names, its policy, `sd-review`'s router and why the declaration did not
     read, read through `sd-review`'s validated loader as the docs-only tier reads it (sd:13401).

@@ -42,6 +42,44 @@ from .workflow import WorkflowError
 from .writes import add_note
 
 
+def unplanned(connection, members: list[int], body: str, git: list[str], head: str, *,
+              env: dict | None = None) -> list[str]:
+    """The refusal for a member that adds a new mechanism (`build.mechanism`) when neither the body nor a
+    docs/work design.md at `head` holds its failure table, or none (sd:11508): its table comes before round 1,
+    whether or not the change adds a design.md. A design.md covers the marked item it names, or one naming a
+    member the marked item waits on (`fields.blocked_by`): a mechanism lead takes the design it waits on into
+    its claim, and that design.md names the design item (lead review of sd:11216). One naming any other
+    member covers that member alone (sd:12986).
+
+    The one rule the supervisor (`LaneSteps.unplanned`) and every `sd-ship lane enqueue` ask (sd:15858), read
+    with `git` (`git -C <worktree>`): with no marked member it runs no command. An item whose `fields` does not
+    parse reads as not marked (`build.mechanism`)."""
+    marked = [item for item in members if build.mechanism(connection, item)]
+    if not marked or failure_table(body):
+        return []
+    tabled: set[int] = set()
+    for path in _read([*git, "ls-tree", "-r", "-z", "--name-only", head, "--", "docs/work"], env=env).split("\0"):
+        if re.fullmatch(r"docs/work/[^/]+/design\.md", path):
+            text = _read_bytes([*git, "cat-file", "blob", f"{head}:{path}"], env=env).decode("utf-8", "replace")
+            if failure_table(text):
+                tabled |= {int(found) for found in re.findall(r"^item:\s*sd:([0-9]+)\b", text, re.M)}
+    bare = [item for item in marked if not ({item} | (set(waits_on(connection, item)) & set(members))) & tabled]
+    if not bare:
+        return []
+    return [f"{', '.join(f'sd:{item}' for item in bare)} adds a new mechanism, and neither the body nor its "
+            f"design.md holds a failure table: {FAILURE_TABLE_RULE}. Add the table, one row per step"]
+
+
+def waits_on(connection, item: int) -> list[int]:
+    """The items `item` waits on (`fields.blocked_by`); none when its fields do not read, so no other
+    member's design.md covers it."""
+    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    try:
+        return workflow.item_blocked_by(row) if row else []
+    except ValueError:
+        return []
+
+
 class LaneSteps:
     """`Supervisor`'s lane steps: the enqueue and its refusals, an unmanaged repository's publish and pull request, and the checking and cleaning after the lane."""
 
@@ -50,38 +88,9 @@ class LaneSteps:
             """The supervisor's state and its other steps, which `Supervisor` holds."""
 
     def unplanned(self, head: str, body: str) -> list[str]:
-        """The refusal for a member that adds a new mechanism (`build.mechanism`) when neither the body nor a
-        docs/work design.md at `head` holds its failure table, or none (sd:11508): its table comes before round 1,
-        whether or not the change adds a design.md. A design.md covers the marked item it names, or one naming a
-        member the marked item waits on (`fields.blocked_by`): a mechanism lead takes the design it waits on into
-        its claim, and that design.md names the design item (lead review of sd:11216). One naming any other
-        member covers that member alone (sd:12986)."""
-        members = [self.lead, *self.others]
-        marked = [item for item in members if build.mechanism(self.db, item)]
-        if not marked or failure_table(body):
-            return []
-        git = [*self.tools.git, "-C", str(self.work)]
-        tabled: set[int] = set()
-        for path in _read([*git, "ls-tree", "-r", "-z", "--name-only", head, "--", "docs/work"],
-                          env=self.env).split("\0"):
-            if re.fullmatch(r"docs/work/[^/]+/design\.md", path):
-                text = _read_bytes([*git, "cat-file", "blob", f"{head}:{path}"], env=self.env).decode("utf-8", "replace")
-                if failure_table(text):
-                    tabled |= {int(found) for found in re.findall(r"^item:\s*sd:([0-9]+)\b", text, re.M)}
-        bare = [item for item in marked if not ({item} | (set(self.waits_on(item)) & set(members))) & tabled]
-        if not bare:
-            return []
-        return [f"{', '.join(f'sd:{item}' for item in bare)} adds a new mechanism, and neither the body nor its "
-                f"design.md holds a failure table: {FAILURE_TABLE_RULE}. Add the table, one row per step"]
-
-    def waits_on(self, item: int) -> list[int]:
-        """The items `item` waits on (`fields.blocked_by`); none when its fields do not read, so no other
-        member's design.md covers it."""
-        row = self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
-        try:
-            return workflow.item_blocked_by(row) if row else []
-        except ValueError:
-            return []
+        """`unplanned` for this run's members, read in its worktree at `head`."""
+        return unplanned(self.db, [self.lead, *self.others], body, [*self.tools.git, "-C", str(self.work)], head,
+                         env=self.env)
 
     def undesigned(self, head: str, body: str) -> list[str]:
         """The refusal for a design item the branch closes with no design.md of its own, or none (review of

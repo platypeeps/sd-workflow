@@ -1347,6 +1347,16 @@ class TheBillSplit(Fixture):
             with self.subTest(bill=bill["name"]):
                 self.assertAlmostEqual(sum(split["bills"][bill["name"]].values()), bill["spent"], places=6)
 
+    def test_with_no_realms_row_a_repo_rows_spend_is_personal_not_unknown(self):
+        """sd:15863: a realm row never set names no realm, so a repo row's spend is the personal share."""
+        from sd_db import writes
+
+        self.spent("A change", 3, repo=self.repo("/srv/client/example"))
+        writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+        split = self.doc()["usage"]["split"]
+        self.assertEqual((split["error"], split["realms"]), ("", "missing"))
+        self.assertEqual((split["bills"]["capped"]["personal"], split["bills"]["capped"]["work"]), (3, 0.0))
+
     def test_a_past_month_splits_that_month(self):
         from sd_db import writes
 
@@ -1436,6 +1446,13 @@ class TheAreaWeeks(Fixture):
         self.assertEqual(week["home"], {"items": 1, "usd": 1.25, "unknown": 0})
         self.assertEqual(week["research"], {"items": 0, "usd": 0.0, "unknown": 0})
         self.assertEqual(sum(w["areas"]["work"]["usd"] for w in found["weeks"]), 6.5, "a week past the eight is out")
+
+    def test_with_no_realms_row_a_repo_row_is_personals_not_unknown(self):
+        """sd:15863: a realm row never set names no realm, so a repo's item and its cost are Personal's."""
+        self.shipped("A change", repo=self.repo("/srv/client/example"), usd=6.5)
+        found = self.doc()["areas"]
+        self.assertEqual((found["error"], found["realms"]), ("", "missing"))
+        self.assertEqual(found["weeks"][-1]["areas"]["personal"], {"items": 1, "usd": 6.5, "unknown": 0})
 
     def test_a_run_of_unknown_cost_is_counted_never_read_as_zero(self):
         """sd:11368: a cost row with no dollars made its area read $0, as if the run were free."""
@@ -2180,7 +2197,7 @@ class ThePhases(Fixture):
     def test_the_document_carries_the_phases_and_a_failed_read_is_its_error(self):
         self.stored()
         self.assertEqual(len(metrics_screen.document(self.connection, now=NOW, window="7d")["phases"]["rows"]), 1)
-        with mock.patch.object(reads, "lane_reviews_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.object(reads, "lane_passes_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.doc()["phases"], {"error": "OperationalError: database is locked"})
 
 
@@ -2652,8 +2669,44 @@ class TheDeliveryCost(Fixture):
         (repo,) = metrics_screen.delivery_costs(self.connection, now=NOW, zone=datetime.timezone.utc)["repos"]
         self.assertEqual((repo["prs"], repo["usd"]), (1, 6.0))
 
+    def test_the_phases_read_the_cost_rows_of_every_bundle_in_one_query(self):
+        """sd:15865: each bundle's cost rows were a query of their own, and each walked the cost table: 984 bundles
+        and 13 500 cost rows, 0.9 s of a Metrics read. One query serves every bundle of a window; the costs are the same."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0, fix=3.0)
+        self.delivered(2, build=4.0, fix=1.0)
+        ran: list[str] = []
+        self.connection.set_trace_callback(ran.append)
+        try:
+            found = metrics_screen.phases(self.connection, now=NOW, window="7d", zone=datetime.timezone.utc)
+        finally:
+            self.connection.set_trace_callback(None)
+        self.assertEqual(sorted((row["cost"]["phases"]["build"]["usd"], row["cost"]["phases"]["fix"]["usd"], row["cost"]["usd"])
+                                for row in found["rows"]), [(2.0, 3.0, 6.0), (4.0, 1.0, 6.0)])
+        self.assertEqual(len([sql for sql in ran if "FROM cost WHERE source IN ('run', 'bound')" in sql]), 1)
+
+    def test_one_render_reads_the_ship_receipts_once(self):
+        """sd:15852: `phases` read every receipt twice and Costs a third time, and Costs runs `phases` too: five
+        reads of 84 MB on 2026-12-25. One read serves a render, through the index's `ship:` range."""
+        upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
+        self.delivered(1, build=2.0, fix=3.0)
+        self.delivered(2, lane=4.0, built=False)
+        ran: list[str] = []
+        self.connection.set_trace_callback(ran.append)
+        try:
+            doc = metrics_screen.document(self.connection, now=NOW, window="7d")
+        finally:
+            self.connection.set_trace_callback(None)
+        self.assertEqual((doc["costs"]["repos"][0]["usd"], len(doc["phases"]["rows"])), (10.0, 1))
+        # `_ship_receipts`' own statement: `review_costs` and the review streams reduce the receipts apart.
+        reads_ = [sql for sql in ran if "key >= 'ship:' AND key < 'ship;' GROUP BY key" in sql]
+        self.assertEqual(len(reads_), 1, reads_)
+        self.assertEqual(len([sql for sql in ran if "MAX(id)" in sql and "ship" in sql]), 5)
+        plan = " ".join(row[3] for row in self.connection.execute("EXPLAIN QUERY PLAN " + reads_[0]))
+        self.assertIn("state_by_kind_key (kind=? AND key>? AND key<?)", plan)
+
     def test_a_failed_read_is_the_parts_error(self):
-        with mock.patch.object(reads, "lane_costs_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.object(reads, "lane_passes_by_merge", side_effect=sqlite3.OperationalError("database is locked")):
             upsert_repo(self.connection, "/repos/phased", remote="https://github.com/example/phased")
             self.delivered(1, build=2.0)
             self.assertEqual(self.doc()["costs"], {"error": "OperationalError: database is locked"})
@@ -3129,11 +3182,13 @@ class TheScript(Controlled):
 
     def test_the_panels_are_four_groups_each_with_at_most_three_lines(self):
         """sd:11196: below Readings, four groups: Spend, Delivery flow, Review quality, Cost and attention. Each
-        shows at most three headline lines; every former panel sits in its group, every <details> closed."""
+        shows at most three headline lines; every former panel sits in its group, every <details> closed.
+        Operator 2026-12-24: the rail lists the groups by name, and Spend still opens first."""
         views = re.search(r"window\.PAGE_VIEWS = (\[.*?\]);", METRICS_JS, re.S).group(1)
         self.assertEqual(re.findall(r"id: '([a-z]+)', label: '([^']+)'", views),
-                         [("spend", "Spend"), ("flow", "Delivery flow"), ("review", "Review quality"),
-                          ("cost", "Cost and attention")])
+                         [("cost", "Cost and attention"), ("flow", "Delivery flow"), ("review", "Review quality"),
+                          ("spend", "Spend")])
+        self.assertEqual(re.findall(r"id: '([a-z]+)', label: '[^']+', first: true", views), ["spend"])
         page = (V2 / "metrics.html").read_text(encoding="utf-8")
         self.assertLess(page.index('id="annunciator"'), page.index('<div id="view-'), "Readings stay at the top")
         groups = {m.group(1): m.group(2)

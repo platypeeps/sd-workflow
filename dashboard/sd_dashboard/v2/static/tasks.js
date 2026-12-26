@@ -11,24 +11,10 @@ window.PAGE_COMMANDS = [
   { label: 'Show the matrix', icon: 'grid-2x2', key: 'v m', run: tasksView('matrix') },
   { label: 'Start next ready tasks', icon: 'play', run: () => document.dispatchEvent(new CustomEvent('tasks:start-next')) },
 ];
-// sd:6263: each realm is a sub tab, in place of sd:5753's Realm filter. The tabs narrow the one board, matrix and list, so
-// they have no view-<id> panel: the shell draws the switch in #viewswitch. The realms the dashboard.realms row names
-// (SHELL_REALMS, from /ui/sections.js), then Personal, Home and HOA. A realm named for one of those tabs, or for a
-// layout panel (list, board, matrix) or the layout menu's view-btn and view-menu (sd:5641), takes no tab: the shell
-// would hide that panel. Home takes v o (g o opens the Home page), since v h is HOA's; a realm takes the first letter
-// of its id that no other tab, and not the layouts' v l, v b and v m, holds. pack sd:7216: no All tab; every task sits in
-// Personal or a realm (inPlace), so All only repeated them. An old #view=all opens Personal; ?realm=all, Today's and
-// Metrics' drilldowns, still lists every realm (PLACE below). 'all' stays reserved and v a unused, so no key moves.
-// Operator 2026-11-20: the realms first (Work, then the rest in dashboard.realms order), Personal and Home; HOA last.
-window.PAGE_VIEWS = [
-  ...(window.SHELL_REALMS || []).filter(r => /^[a-z0-9][a-z0-9-]*$/.test(r.id) && !['personal', 'hoa', 'home', 'all', 'list', 'board', 'matrix', 'btn', 'menu'].includes(r.id)).map(r => ({ id: r.id, label: r.label })),
-  { id: 'personal', label: 'Personal' }, { id: 'home', label: 'Home', key: 'o' }, { id: 'hoa', label: 'HOA', key: 'h' }];
-// sd:9758: Work is only the default tab; an old or unknown #view= (all, nope) still opens Personal, as ?realm=nope does below.
-if (/^#view=/.test(location.hash) && !window.PAGE_VIEWS.some(v => location.hash === `#view=${v.id}`)) history.replaceState(history.state, '', '#view=personal');
-{
-  const used = new Set(['l', 'b', 'm', 'a', ...window.PAGE_VIEWS.map(v => v.key).filter(Boolean)]);
-  window.PAGE_VIEWS.forEach(v => { if (!v.key) { v.key = [...v.id].find(c => /[a-z]/.test(c) && !used.has(c)); used.add(v.key); } });
-}
+// sd:6263, sd:15772: the rail's Area pick (shell.js) narrows the one board, matrix and list: All areas, Personal (the
+// framework's own) and each area (SHELL_AREAS). Each was a sub tab of this page until sd:15772. A link's ?realm=<id>, or
+// ?realm=all from Today's and Metrics' drilldowns, which count every area, makes the choice once; so does an old #view=<area>.
+window.PAGE_AREAS = true;
 addEventListener('DOMContentLoaded', () => {
   const { ICON, toast, suggest, openPane } = window.shell;
   const C = window.shell.commands;
@@ -46,7 +32,7 @@ addEventListener('DOMContentLoaded', () => {
   // ---------- Data (build) ----------
   // /api/tasks rows, in task-details.js's task shape (TD.shape).
   let tasks = [], READ = null, AGES = [], ATTENTION = null;
-  // pack sd:5648: whether the store takes a lead (tasks_screen._has_lead). A store before schema 41 has none, so the page
+  // pack sd:5648: whether the store takes a lead (tasks_screen.has_lead). A store before schema 41 has none, so the page
   // shows no Lead field and no Lead column, and writes no lead.
   let LEAD = false, IDEAS = new Set(), DECIDE = null;
   // sd:5462: a linked item the read does not list, a quiet report or one done before the week, opens in Details all the
@@ -84,15 +70,17 @@ addEventListener('DOMContentLoaded', () => {
   let PARKED = 'open';
   const scoped = t => t.parked ? window.shell.aside.shows(PARKED, true)
     : window.shell.aside.shows(PARKED, false) && !!t.scheduled === F.active.has('scheduled');
-  // sd:6263: the shown realm tab (PAGE_VIEWS above). A row's area is the server's (places.area_of), the rule the HOA and
-  // Home pages' Tasks views use, so HOA and Home hold their rows; its realm is places.realm_of (sd:5064). An address's
+  // sd:6263: the area the rail's pick shows. A row's area is the server's `place` (places.placer), the rule the HOA
+  // and Home pages' Tasks views use, so HOA and Home hold their rows. An address's
   // ?realm= shows that tab. Metrics' and Today's drilldowns count every realm and name ?realm=all (pack sd:7216): PLACE is
-  // 'all', every row shows, no tab is current and the head says All realms, until a tab is picked.
-  const asked = new URLSearchParams(location.search).get('realm');
-  if (asked === 'all') window.shell.view.none(); else if (asked) window.shell.view.show(window.PAGE_VIEWS.some(v => v.id === asked) ? asked : 'personal');
-  let PLACE = asked === 'all' ? 'all' : window.shell.view.current() || window.PAGE_VIEWS[0].id, REALMS = null;
+  // 'all', every row shows and the head says All realms, until a tab is picked.
+  const V = window.shell.view, AREA_IDS = new Set(V.areas().map(a => a.id).filter(Boolean));
+  const asked = new URLSearchParams(location.search).get('realm') || (/^#view=([a-z0-9-]+)$/.exec(location.hash) || [])[1];
+  if (asked) V.areaSet(asked === 'all' ? '' : asked);
+  if (/^#view=/.test(location.hash)) history.replaceState(history.state, '', location.pathname + location.search);
+  let PLACE = V.area() || 'all', REALMS = null;
   const place = () => PLACE;
-  document.addEventListener('shell:view', e => { if (e.detail.id === PLACE) return; PLACE = e.detail.id; L.page = 1; if (READ) { subhead(); render(); } });
+  document.addEventListener('shell:area', e => { PLACE = e.detail.id || 'all'; L.page = 1; if (READ) { subhead(); render(); writeURL(); } });
   // sd:5096, sd:5097: the Personal and Work sweeps, as /api/tasks' `sweeps` reads them (the mail plugin's status): running, the last run.
   let SWEEPS = null, sweepTimer = 0;
   const SWEEP_NAME = { personal: 'Personal', work: 'Work' }, SWEEP_POLL = 15000;
@@ -100,12 +88,11 @@ addEventListener('DOMContentLoaded', () => {
   const sweepText = w => !w ? '' : w.error ? `sweep not read: ${w.error}` : w.running ? `sweep running${w.last?.started ? ` since ${w.last.started.slice(11, 16)} UTC` : ''}`
     : !w.last || w.last.state === 'never' ? 'sweep not run yet' : w.last.state === 'done' ? `sweep done${w.last.finished ? ` ${w.last.finished.slice(0, 16).replace('T', ' ')} UTC` : ''}${w.last.gaps?.length ? ` · not read: ${w.last.gaps.join(', ')}` : ''}`
     : `sweep ${w.last.state}${w.last.exit != null ? `, exit ${w.last.exit}` : ''}${w.last.reason ? `: ${w.last.reason}` : ''}`;
-  // A row's realm tab: its realm when that has a tab, else Personal (no realm list read, or a realm with no tab: pack sd:7216).
-  // pack sd:7687: the hoa checkout's rows are realm hoa (places.realm_of), so they sit in HOA, not Personal too.
-  // pack sd:8010: a row with its own area (area_set, sd task edit --area) sits in that area's tab alone. pack sd:8062:
-  // the area may be personal or a realm id; one with no tab (a realm since dropped) falls back to the repo rule.
-  const tabOf = t => t.area_set && window.PAGE_VIEWS.some(v => v.id === t.area) ? t.area : t.realm !== 'home' && window.PAGE_VIEWS.some(v => v.id === t.realm) ? t.realm : 'personal';
-  const inPlace = (t, p = place()) => p === 'all' || (p === 'hoa' || p === 'home' ? t.area === p : tabOf(t) === p);
+  // sd:15863: a row is in one area, the server's `place` (places.placer, the rule of every page): the item's own area
+  // (sd task edit --area, or a house chore's Home), else its repo's; a row with no repo is Personal's alone. An area
+  // with no pick entry and a row whose place did not read (no realm list read) sit in Personal (pack sd:7216).
+  const tabOf = t => AREA_IDS.has(t.place) ? t.place : 'personal';
+  const inPlace = (t, p = place()) => p === 'all' || tabOf(t) === p;
   const placed = () => listed().filter(t => inPlace(t));
 
   function state(t) {
@@ -519,17 +506,18 @@ addEventListener('DOMContentLoaded', () => {
   function subhead() {
     decideLink();
     const parked = tasks.filter(t => t.parked).length, scheduled = tasks.filter(t => !t.parked && t.scheduled).length;
-    // Without a readable realm list (dashboard.realms) every repo row sits in Personal; a realm view says why (sd:5064).
-    const why = REALMS && !['hoa', 'home', 'all'].includes(place()) && !['read', 'partial'].includes(REALMS.state)
-      ? ` · repos in no realm: ${REALMS.state === 'missing' ? 'no realm list; set dashboard.realms on Settings' : `${REALMS.source} ${REALMS.problems[0] || 'was not read'}`}` : '';
+    // A realm list (dashboard.realms) that did not read leaves every repo row in Personal; a realm view says why (sd:5064).
+    // sd:15785: a list never set is no fault: the rows are Personal's, and the plugins' own lists need no row.
+    const why = REALMS && !['hoa', 'home', 'all'].includes(place()) && REALMS.state === 'error'
+      ? ` · repos in no realm: ${REALMS.source} ${REALMS.problems[0] || 'was not read'}` : '';
     // Personal and Work name their sweep's last run and carry Run sweep (sd:5096, sd:5097).
     const w = SWEEP_NAME[place()] && SWEEPS?.[place()];
     // Each realm tab carries its open tasks (sd:5524, sd:8018): a done row, cancelled ones too, is listed but not counted.
-    window.PAGE_VIEWS.forEach(v => window.shell.view.count(v.id, listed().filter(t => t.status !== 'done' && inPlace(t, v.id)).length));
+    V.areaCounts(Object.fromEntries(V.areas().map(a => [a.id, listed().filter(t => t.status !== 'done' && inPlace(t, a.id || 'all')).length])));
     // Open counts as the realm tab does: the listed rows, not the scheduled ones.
     const held = tasks.filter(t => t.parked && inPlace(t)).length;
     put(document.getElementById('parked-seg'), window.shell.aside.buttons('parked', 'Parked', PARKED, { open: placed().length, aside: held }));
-    put(document.getElementById('subhead'), html`${place() === 'all' ? 'All realms · ' : ''}${parked ? `${parked} parked · ` : ''}${scheduled ? `${scheduled} scheduled · ` : ''}read ${READ ? html`<time class="rel" datetime="${READ}"></time>` : 'not yet'} · ${SUB[view]}${why}${w ? html` · <span class="sweep" data-sweep="${place()}">${SWEEP_NAME[place()]} ${sweepText(w)} ${C.rowActions('sweep:' + place())}</span>` : ''}`);
+    put(document.getElementById('subhead'), html`${place() === 'all' ? 'All areas · ' : ''}${parked ? `${parked} parked · ` : ''}${scheduled ? `${scheduled} scheduled · ` : ''}read ${READ ? html`<time class="rel" datetime="${READ}"></time>` : 'not yet'} · ${SUB[view]}${why}${w ? html` · <span class="sweep" data-sweep="${place()}">${SWEEP_NAME[place()]} ${sweepText(w)} ${C.rowActions('sweep:' + place())}</span>` : ''}`);
   }
   // The view menu (sd:5064): one button shows the current view's icon; its menu lists the three, one checked. The shell
   // wires it (shell.viewPick, sd:5641), as on Writing.
@@ -571,7 +559,6 @@ addEventListener('DOMContentLoaded', () => {
   }
   function writeURL() {
     const q = new URLSearchParams(); q.set('view', view);
-    if (place() === 'all') q.set('realm', 'all');
     FKEYS.forEach(key => { if (F[key].size) q.set(key, [...F[key]].join(',')); });
     if (typed()) q.set('q', typed());
     const pp = window.shell.aside.param(PARKED); if (pp) q.set('parked', pp);
@@ -689,7 +676,7 @@ addEventListener('DOMContentLoaded', () => {
   }
   const reading = shell.read({
     source: '/api/tasks', what: 'the tasks',
-    adopt: doc => { tasks = doc.rows.map(TD.shape); READ = doc.read; LEAD = !!doc.lead; IDEAS = new Set(doc.ideas || []); DECIDE = doc.decide || null; AGES = doc.ages || []; ATTENTION = doc.attention || null; REALMS = doc.realms || null; SWEEPS = doc.sweeps || null;
+    adopt: doc => { TD.targets(doc); tasks = doc.rows.map(TD.shape); READ = doc.read; LEAD = !!doc.lead; IDEAS = new Set(doc.ideas || []); DECIDE = doc.decide || null; AGES = doc.ages || []; ATTENTION = doc.attention || null; REALMS = doc.realms || null; SWEEPS = doc.sweeps || null;
       // While a sweep runs, Tasks reads again every SWEEP_POLL ms, so its words follow the run to its end.
       if (!sweepTimer && Object.values(SWEEPS || {}).some(w => w.running)) sweepTimer = setTimeout(() => { sweepTimer = 0; reread(); }, SWEEP_POLL);
       // A row read at another revision than its cached Details changed elsewhere: they are read again (review 2026-10-12).

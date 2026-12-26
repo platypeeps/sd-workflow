@@ -49,7 +49,7 @@ from .database import refuse_hub_only, transaction
 from .errors import SdDbError
 from .reporting import MAX_REPORT
 from .sources import docs_work, index_cache, issues, register
-from .writes import add_note, now, transition
+from .writes import STATE_KINDS, add_note, now, transition
 
 #: The `sd_db.backup` module. The package binds the name `backup` to that
 #: module's `run` (`sd_db/__init__.py`), so `from . import backup` and
@@ -593,22 +593,28 @@ def _left(connection, store, tables, repo=None):
             output = Path(note["output_path"])
             files(output, output.with_suffix(".receipt.json"))
     removed = {run["id"] for run in tables["runner_run"]}
+    # Every kind, spelled out: `state_by_kind_key` leads with `kind`, and a lookup that names none walks the
+    # whole table, twice per item (sd:15852). `STATE_KINDS` is every kind a row may hold.
+    kinds = f"kind IN ({','.join('?' * len(STATE_KINDS))})"
     for item in tables["item"]:
         ident = item["id"]
         if _palette(connection, "item", ident):
             left.append(f"reference build.scope item {ident}")
-        for row in connection.execute("SELECT id, key FROM state WHERE key=? ORDER BY id", (f"contribution:item:{ident}",)):
+        for row in connection.execute(f"SELECT id, key FROM state WHERE {kinds} AND key=? ORDER BY id",
+                                      (*STATE_KINDS, f"contribution:item:{ident}")):
             left.append(f"reference state {row['id']} {row['key']}")
         for row in connection.execute(
-                "SELECT id, key FROM state WHERE key LIKE 'ship:%' AND CASE WHEN json_valid(body)"
-                " THEN json_extract(body,'$.item') END = ? ORDER BY id", (ident,)):
+                f"SELECT id, key FROM state WHERE {kinds} AND key >= 'ship:' AND key < 'ship;'"
+                " AND CASE WHEN json_valid(body) THEN json_extract(body,'$.item') END = ? ORDER BY id",
+                (*STATE_KINDS, ident)):
             left.append(f"reference state {row['id']} {row['key']}")
         for row in connection.execute(
                 "SELECT id FROM item WHERE id != ? AND CASE WHEN json_valid(fields)"
                 " THEN json_extract(fields,'$.completion.item') END = ? ORDER BY id", (ident, ident)):
             left.append(f"reference item {row['id']} fields.completion item {ident}")
     for run in sorted(removed):
-        for row in connection.execute("SELECT id, key FROM state WHERE key=? ORDER BY id", (f"runner-delivery:{run}",)):
+        for row in connection.execute(f"SELECT id, key FROM state WHERE {kinds} AND key=? ORDER BY id",
+                                      (*STATE_KINDS, f"runner-delivery:{run}")):
             left.append(f"reference state {row['id']} {row['key']}")
     if repo is not None:
         if _palette(connection, "repo", repo):

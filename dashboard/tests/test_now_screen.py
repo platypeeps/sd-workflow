@@ -226,7 +226,8 @@ class Document(ScreenCase):
                                          "attention",
                                          "mail", "mail_more", "mail_unread", "mail_error", "problems", "problems_more",
                                          "problems_capped", "problems_error", "briefs", "briefs_more", "briefs_error", "briefs_skipped",
-                                         "needs", "lane", "track", "spend", "builders", "queues", "advisories", "digest"})
+                                         "needs", "lane", "track", "spend", "builders", "queues", "advisories", "digest",
+                                         "jobs_day"})
         self.assertEqual(document["now"], NOW)
         self.assertEqual([(row["rank"], row["id"], row["band"]) for row in document["rows"]], [
             (2, "pr:example/project#14:2", "look"),
@@ -495,6 +496,112 @@ class JobsBackend:
         path = self.cron_root / "logs" / f"{name}.log"
         path.write_text("a run\n")
         os.utime(path, (stamp, stamp))
+
+
+class Scheduled(JobsBackend):
+    """The double with a calendar: `calendars` is `name -> StartCalendarInterval entries`, as the backend reads a plist."""
+
+    def __init__(self, root, jobs=(), calendars=None, refuse=""):
+        super().__init__(root, jobs, refuse)
+        self.calendars = calendars or {}
+
+    def inspect(self, name):
+        return {**super().inspect(name), "schedule": self.calendars.get(name, [])}
+
+
+class TheJobsDay(ScreenCase):
+    """pack sd:15867: the day dial's job band reads `jobs_day`, each job's slots around today and its last result,
+    from the inventory `/api/now` already reads."""
+
+    def fleet(self, area):
+        return fleet_document(area)
+
+    def clocks(self, row):
+        return [datetime.fromisoformat(slot.replace("Z", "+00:00")).astimezone().strftime("%d %H:%M") for slot in row["slots"]]
+
+    def test_each_job_with_a_calendar_carries_its_slots_and_its_last_result(self):
+        jobs = Scheduled(self.tmp.name, jobs=[("nightly-sync", "failed", 7, None), ("feed-sweep", "idle", 0, None),
+                                              ("by-hand", "idle", 0, None), ("ticker", "idle", 0, None)],
+                         calendars={"nightly-sync": [{"Hour": 2, "Minute": 10}],
+                                    "feed-sweep": [{"Hour": 6, "Minute": 0}, {"Hour": 18, "Minute": 0}],
+                                    "ticker": [{"Minute": 0}]})
+        with patch.object(operations, "inventory", wraps=operations.inventory) as inventory:
+            day = now_screen.document(self.connection, now=NOW, jobs=jobs, fleet=self.fleet)["jobs_day"]
+        self.assertEqual(inventory.call_count, 1, "the one inventory read the failed jobs come from")
+        self.assertEqual(day["error"], "")
+        rows = {row["name"]: row for row in day["rows"]}
+        self.assertEqual(sorted(rows), ["feed-sweep", "nightly-sync", "ticker"], "a job with no calendar slot has no row")
+        self.assertEqual((rows["nightly-sync"]["state"], rows["nightly-sync"]["last_exit"]), ("failed", 7))
+        # The machine's day before, day of and day after the read, at the hour launchd reads in the machine's zone.
+        today = datetime.fromisoformat(NOW.replace("Z", "+00:00")).astimezone().day
+        self.assertEqual(self.clocks(rows["nightly-sync"]), [f"{today + d:02d} 02:10" for d in (-1, 0, 1)])
+        self.assertEqual(self.clocks(rows["feed-sweep"]),
+                         [f"{today + d:02d} {clock}" for d in (-1, 0, 1) for clock in ("06:00", "18:00")])
+        # An hourly job is 24 slots a day, over the most a job draws: the row says so and carries no mark.
+        self.assertEqual((rows["ticker"]["per_day"], rows["ticker"]["slots"]), (24, []))
+        self.assertEqual(now_screen.jobs_day([{"name": "minutely", "schedule": [{}]}], NOW)["rows"][0]["per_day"], 1440)
+
+    def test_a_slot_of_another_weekday_or_month_is_not_todays(self):
+        day = datetime.fromisoformat(NOW.replace("Z", "+00:00")).astimezone()
+        job = {"name": "weekly", "state": "idle", "last_exit": 0, "last_signal": None,
+               "schedule": [{"Weekday": day.isoweekday() % 7, "Hour": 4, "Minute": 0},
+                            {"Month": day.month % 12 + 1, "Day": 1, "Hour": 5, "Minute": 0}]}
+        row = now_screen.jobs_day([job], NOW)["rows"][0]
+        self.assertEqual(self.clocks(row), [f"{day.day:02d} 04:00"])
+        sunday = {**job, "schedule": [{"Weekday": 7 if day.isoweekday() == 7 else day.isoweekday(), "Hour": 4, "Minute": 0}]}
+        self.assertEqual(self.clocks(now_screen.jobs_day([sunday], NOW)["rows"][0]), [f"{day.day:02d} 04:00"])
+
+    def test_a_job_listed_twice_a_day_for_each_weekday_draws_its_two_slots(self):
+        """Closing review (sd:15862): the count ran over every schedule entry before the weekday filter, so two times
+        a day listed for each of seven weekdays counted 14, over the most a job draws, and lost both of today's marks."""
+        day = datetime.fromisoformat(NOW.replace("Z", "+00:00")).astimezone()
+        job = {"name": "twice-daily", "state": "idle", "last_exit": 0, "last_signal": None,
+               "schedule": [{"Weekday": weekday, "Hour": hour, "Minute": 30} for weekday in range(7) for hour in (6, 18)]}
+        row = now_screen.jobs_day([job], NOW)["rows"][0]
+        self.assertEqual((row["per_day"], self.clocks(row)),
+                         (2, [f"{day.day + d:02d} {clock}" for d in (-1, 0, 1) for clock in ("06:30", "18:30")]))
+        # More than twelve slots on the day itself is still a count and no mark.
+        busy = {**job, "schedule": [{"Weekday": day.isoweekday() % 7, "Hour": hour, "Minute": 0} for hour in range(13)]}
+        row = now_screen.jobs_day([busy], NOW)["rows"][0]
+        self.assertEqual((row["per_day"], row["slots"]), (13, []))
+        # A job with no slot on the three days has no row: the page reads a row with no slot as one that runs too often.
+        other = {**job, "schedule": [{"Weekday": (day.isoweekday() + 3) % 7, "Hour": 4, "Minute": 0}]}
+        self.assertEqual(now_screen.jobs_day([other], NOW)["rows"], [])
+
+    def test_only_a_job_with_more_slots_on_the_day_than_the_dial_draws_is_a_row_with_no_slot(self):
+        """Closing review (sd:15862): the page takes a row with no slot for a job that runs too often, so a weekly job
+        on another day was named one. Such a job is a row with its slot of tomorrow, or no row at all."""
+        day = datetime.fromisoformat(NOW.replace("Z", "+00:00")).astimezone()
+        base = {"state": "idle", "last_exit": 0, "last_signal": None}
+        five = [(day.isoweekday() + ahead) % 7 for ahead in range(5)]  # today and the four days after
+        jobs = [{**base, "name": "thrice", "schedule": [{"Weekday": on, "Hour": hour, "Minute": 0} for on in five for hour in (6, 12, 18)]},
+                {**base, "name": "weekly", "schedule": [{"Weekday": (day.isoweekday() + 1) % 7, "Hour": 4, "Minute": 0}]},
+                {**base, "name": "later", "schedule": [{"Weekday": (day.isoweekday() + 3) % 7, "Hour": 4, "Minute": 0}]},
+                {**base, "name": "ticker", "schedule": [{"Minute": 0}]}]
+        rows = {row["name"]: row for row in now_screen.jobs_day(jobs, NOW)["rows"]}
+        self.assertEqual({name: row["per_day"] for name, row in rows.items()}, {"thrice": 3, "weekly": 0, "ticker": 24})
+        self.assertEqual(self.clocks(rows["thrice"]), [f"{day.day + d:02d} {clock}" for d in (0, 1) for clock in ("06:00", "12:00", "18:00")])
+        self.assertEqual((self.clocks(rows["weekly"]), rows["ticker"]["slots"]), ([f"{day.day + 1:02d} 04:00"], []))
+
+    def test_a_day_with_more_slots_than_the_dial_draws_gives_the_row_none(self):
+        """Second review (sd:15862): the cap read today's count only. Read on a Saturday, a Monday to Friday hourly job
+        sent Friday's 24 slots, 1,440 for one that runs each minute, and a device a zone away drew them all."""
+        saturday, friday = "2026-12-26T12:00:00Z", "2026-12-25T12:00:00Z"
+        base = {"state": "idle", "last_exit": 0, "last_signal": None}
+        weekdays = {**base, "name": "weekdays", "schedule": [{"Weekday": on, "Minute": 0} for on in range(1, 6)]}
+        seen = lambda job, now: [(row["per_day"], len(row["slots"])) for row in now_screen.jobs_day([job], now)["rows"]]  # noqa: E731
+        # It does not run on a Saturday: no row, where a row with no slot would say it runs too often.
+        self.assertEqual(seen(weekdays, saturday), [])
+        self.assertEqual(seen(weekdays, friday), [(24, 0)])
+        # Three slots today and 24 tomorrow: today's three are the row's.
+        mixed = {**base, "name": "mixed", "schedule": [{"Weekday": 6, "Hour": hour, "Minute": 0} for hour in (6, 12, 18)] + [{"Weekday": 0, "Minute": 0}]}
+        row = now_screen.jobs_day([mixed], saturday)["rows"][0]
+        self.assertEqual((row["per_day"], self.clocks(row)), (3, ["26 06:00", "26 12:00", "26 18:00"]))
+
+    def test_jobs_that_were_not_read_are_an_error_and_never_a_day_with_no_job(self):
+        jobs = Scheduled(self.tmp.name, refuse="launchctl did not answer")
+        document = now_screen.document(self.connection, now=NOW, jobs=jobs, fleet=self.fleet)
+        self.assertEqual(document["jobs_day"], {"rows": [], "error": "launchctl did not answer"})
 
 
 class FailedJobs(ScreenCase):

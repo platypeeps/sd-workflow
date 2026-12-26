@@ -2,6 +2,7 @@
 
 Run when the operator says "machine health": this machine's health and its open findings.
 Budget: about 20 minutes. Follow `references/decide-ask-record.md` to decide, ask, record and report; this run's base tag is `health` and its tag `health:<host>`.
+With no operator present, file each question as that file says and answer none; run no lane retry and no adjudication: note the exact next action on that item, leave it as it is, and list it in the report under "needs a session".
 
 0. Report what the previous machine health run's items became, as that file says: read by the base tag, so an item filed before the host rule still shows.
 1. Run `sd today` and read the `Operations, this machine` and `Attention` sections.

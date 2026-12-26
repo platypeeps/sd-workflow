@@ -60,6 +60,7 @@ import unicodedata
 from pathlib import Path
 
 from sd_db.config import system_checkout
+from sd_db.tickets import ref_of
 from sd_db.untrusted import wrap
 
 __all__ = ["BODY_MAX", "PROMPT", "REMOVED", "RULES", "TARGETS", "TITLE_MAX", "check", "comment_findings", "confirm",
@@ -1026,15 +1027,6 @@ def discard_request(run_id: str, values: dict):
     if values or not RUN_ID.fullmatch(run_id):
         raise ValueError("Discard takes no values.")
     return lambda connection: discard(run_id)
-
-
-def ref_of(row) -> tuple[str, str] | None:
-    """The issue an item's ref names: `("github", "owner/repo#N")` or `("jira", "KEY-N")`; None for any other ref."""
-    if row["source"] != "task-ref" or not isinstance(row["external_id"], str):
-        return None
-    found = re.fullmatch(r"(github):([A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[1-9][0-9]*)|(jira):([A-Z][A-Z0-9_]+-[1-9][0-9]*)",
-                         row["external_id"])
-    return (found[1], found[2]) if found and found[1] else (found[3], found[4]) if found else None
 
 
 def link_of(row) -> str | None:

@@ -245,6 +245,11 @@ def _match_category(
     return (None, None)
 
 
+def skippable(path: str, policy: Mapping[str, Any]) -> bool:
+    """Whether the policy lets `path` skip review: it is in `docs_skip` and in no `never_skip`, which always wins."""
+    return _all_match([path], policy.get("docs_skip")) and _first_match([path], policy.get("never_skip")) is None
+
+
 def _first_match(paths: Sequence[str], patterns: Any) -> str | None:
     """The first path matching any pattern, in the order the caller gave them."""
     compiled = _compile(patterns)

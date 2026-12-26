@@ -51,7 +51,7 @@ from sd_db import reads, repos, workflow
 
 from .documents import pipe_lines
 
-__all__ = ["AREAS", "PLUGIN_KINDS", "area_of", "briefs", "checkout", "parse_realms", "placed_repo", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_realm",
+__all__ = ["placer", "AREAS", "PLUGIN_KINDS", "area_of", "briefs", "checkout", "own_area", "owner_areas", "parse_realms", "placed_repo", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_area", "report_realm",
            "reports", "series_job", "task_rows", "tasks", "votes", "write_vote"]
 
 #: The places, by family key, and their labels.
@@ -66,7 +66,52 @@ REALM_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 REALMS_KEY = "dashboard.realms"
 
 
+#: How long `plugin_repos` keeps its reading, in seconds: `sd config` reads every plugin's manifest for it.
+REPOS_SECONDS = 10
+_REPOS: dict = {"at": float("-inf"), "found": {}}
+
+
+def plugin_repos() -> dict[str, list[str]]:
+    """Each plugin area's own repo globs, by area id (operator 2026-12-24, sd:15772): the plugin's `repos` config key,
+    comma-separated, which `sd config set <prefix>.repos` and the plugin's Settings view write. A glob's `~` is the home
+    folder. An area whose plugin names none is absent, and so is one whose keys did not read."""
+    import time
+
+    from . import pack_call
+    from .v2 import CORE
+    from .v2 import pages as registry
+
+    if time.monotonic() - _REPOS["at"] < REPOS_SECONDS:
+        return _REPOS["found"]
+    found: dict[str, list[str]] = {}
+    for entry in registry.PAGES[len(CORE):]:
+        if not (entry.area and entry.area.realm):
+            continue
+        try:
+            value = pack_call("sd_main_config", "config_values", entry.routes[0].split("/")[1]).get("repos", {}).get("value")
+        except Exception:  # noqa: BLE001, S112 - a plugin with no config, or one whose keys did not read, names no repos
+            continue
+        globs = [os.path.expanduser(part.strip()) for part in str(value or "").split(",") if part.strip()]
+        if globs:
+            found[entry.area.realm] = globs
+    _REPOS.update(at=time.monotonic(), found=found)
+    return found
+
+
 def realms(connection) -> dict:
+    """The areas' repo rules. A plugin area carries its own list (`plugin_repos`), which replaces the row's globs for its
+    id; an area whose plugin names none keeps the `dashboard.realms` row's lines (`_row_realms`), until its list is moved."""
+    held, own = _row_realms(connection), plugin_repos()
+    if not own or held["state"] == "error":
+        return held
+    labels = plugin_areas()
+    listed = [{**realm, "globs": own.get(realm["id"], realm["globs"])} for realm in held["list"]]
+    listed += [{"id": key, "label": labels.get(key, key), "globs": globs} for key, globs in own.items()
+               if all(realm["id"] != key for realm in held["list"])]
+    return {**held, "state": "read" if held["state"] == "missing" else held["state"], "list": listed}
+
+
+def _row_realms(connection) -> dict:
     """The `dashboard.realms` row's `realm|<id>|<label>|<glob>` lines, in order; lines with one id add globs to it.
 
     `state` is read, partial (a line was skipped; `problems` names it), missing or error (the row was not read, so the
@@ -112,8 +157,8 @@ def realm_of(repo: str | None, kind: str, rules: list | None, hoa: str | None = 
     which matches its repo path, else `personal`.
 
     No repo is Personal. A report's realm is `report_realm`'s, here None. pack sd:7687: the hoa checkout is
-    HOA before any glob and without a realm list, so its rows leave Personal for the HOA tab. `rules` None (no realm
-    list, or one not read) leaves any other repo row's realm unknown, None.
+    HOA before any glob and without a realm list, so its rows leave Personal for the HOA tab. `rules` None (a realm
+    list that did not read) leaves any other repo row's realm unknown, None.
     """
     if kind == "report":
         return None
@@ -157,8 +202,9 @@ def report_realm(job: str | None, basis: str | None, rules: list | None, hoa: st
 
 
 def area_of(repo: str | None, kind: str, hoa: str | None, own: str | None = None) -> str | None:
-    """The area an item belongs to: its own area `own` (`fields.area`, `workflow.item_area`, pack sd:8010) when it has
-    one, else `hoa` for the hoa checkout's, `home` for one with no repo, else None.
+    """The area an item belongs to: its own area `own` (`own_area`, pack sd:8010) when it has one, else `hoa` for the
+    hoa checkout's, else None: its repo's realm places it, and one with no repo is Personal's (operator 2026-12-25;
+    it was Home's and Personal's at once).
 
     A report is in no area's Tasks: the area's Reports view lists it by its job. Both paths have `~` expanded, as
     `realm_of` expands it, so a row stored as `~/...` against an absolute registered path is still HOA's (sd:7707).
@@ -167,9 +213,26 @@ def area_of(repo: str | None, kind: str, hoa: str | None, own: str | None = None
         return None
     if own:
         return own
-    if not repo:
-        return "home"
-    return "hoa" if hoa is not None and os.path.expanduser(repo) == os.path.expanduser(hoa) else None
+    return "hoa" if repo and hoa is not None and os.path.expanduser(repo) == os.path.expanduser(hoa) else None
+
+
+def own_area(repo: str | None, item) -> str | None:
+    """An item row's own area: `fields.area` (`workflow.item_area`), else `home` for a house chore (operator
+    2026-12-25): a row with no repo that links a home asset (`fields.asset`), or whose `fields.kind` the plugin that
+    stands for Home declares (`KIND_PLUGINS`, `owner_areas`). Any other row has none: its repo places it, and with
+    no repo it is Personal's. Every page asks this one rule, through `placer`'s `item=` or a place's `owns`."""
+    own = workflow.item_area(item)
+    if own or repo:
+        return own
+    try:
+        fields = json.loads(item["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError, KeyError, IndexError):
+        return None
+    if not isinstance(fields, dict):
+        return None
+    kind = fields.get("kind")
+    declared = isinstance(kind, str) and owner_areas().get(KIND_PLUGINS.get(kind, "")) == "home"
+    return "home" if declared or fields.get("asset") is not None else None
 
 
 #: Each kind a registered plugin declares, to its plugin's checkout: `v2.plugins.install` fills it at the
@@ -192,6 +255,72 @@ def placed_repo(repo: str | None, item) -> str | None:
         return repo
     kind = fields.get("kind") if isinstance(fields, dict) else None
     return PLUGIN_KINDS.get(kind, repo) if isinstance(kind, str) else repo
+
+
+#: Each kind a registered plugin declares, to that plugin's prefix; `v2.plugins.install` fills it with `PLUGIN_KINDS`.
+#: A repository's plugins share one checkout, so the checkout does not say which of them declares a kind.
+KIND_PLUGINS: dict[str, str] = {}
+
+
+def owner_areas() -> dict[str, str]:
+    """A plugin's prefix -> its area: the one its page stands for, else that of the rail entry the page sits under.
+    The one answer to which area a plugin's rows are in: Messages' watchers, Tickets' rows and an item's kind read it."""
+    from .v2 import CORE
+    from .v2 import pages as registry
+
+    pages = [(entry, entry.area) for entry in registry.PAGES[len(CORE):] if entry.area]
+    realm = {entry.section: area.realm for entry, area in pages if area.realm}
+    found = ((entry.routes[0].split("/")[1], area.realm or realm.get(area.under)) for entry, area in pages)
+    # A page that names no area is dropped before the plugin's pages are folded: it erased the area a first page found.
+    return {prefix: area for prefix, area in found if area}
+
+
+def plugin_areas() -> dict[str, str]:
+    """Each area a registered plugin page stands for, id to label (operator 2026-12-24, sd:15772): an area is its plugin's.
+    Without the plugin there is no such area, and its rows are Personal's, which is always there."""
+    from .v2 import CORE
+    from .v2 import pages as registry
+
+    return {entry.area.realm: entry.section for entry in registry.PAGES[len(CORE):] if entry.area and entry.area.realm}
+
+
+def placer(connection):
+    """`area(repo=, slug=, job=, own=, item=)`: the one area id a row belongs to, on every page (sd:15772, sd:15863).
+
+    A row's own area wins; a job of a family that is an area is that area's; else the repo's (its path, or a GitHub `owner/name`) by `realm_of`;
+    anything else is Personal, the framework's own, and so is a realm no registered plugin page stands for (`plugin_areas`).
+    `item` is an item row: its own area is `own_area`'s and its repo `placed_repo`'s, as Tasks places it.
+    None is unknown: the realm or family rows did not read."""
+    from sd_db.today import repo_keys
+
+    from .reports_screen import families
+
+    found, family, hoa, checkouts = realms(connection), families(connection), checkout(connection)[0], repo_keys(connection)
+    # sd:15785: a row never set names no realm, so every repo row is Personal's; only a row that did not read is unknown.
+    rules = None if found["state"] == "error" else found["list"]
+    ids = set(plugin_areas())  # an area is its plugin's, with or without a realm line, as the Area pick lists it
+    jobs = {job: entry["key"] for entry in family["list"] if entry["key"] in ids for job in entry["jobs"]}
+
+    def area(repo=None, slug=None, job=None, own=None, item=None):
+        if item is not None:
+            repo, own = placed_repo(item["repo"], item), own_area(item["repo"], item)
+        own = own.strip().lower() if isinstance(own, str) else None  # the vault writes Personal
+        if own in ids | {"personal"}:
+            return own
+        if job in jobs:
+            return jobs[job]
+        if job and not repo and not slug and family["state"] == "error":
+            return None
+        found = realm_of(repo or checkouts.get((slug or "").lower()), "task", rules, hoa)
+        return found if found is None or found in ids else "personal"
+
+    return area
+
+
+def report_area(area, job: str | None, basis: str | None) -> str | None:
+    """A report's area by `placer`'s `area`: its pull request's repo's for a pr-attention report, else its job's."""
+    pull = PULL.fullmatch(pull_url(job, basis) or "")
+    return area(slug=f"{pull[1]}/{pull[2]}") if pull else area(job=job)
 
 
 def series_job(series: str) -> str:
@@ -227,7 +356,8 @@ def _place(connection, area: str):
     """`owns(repo, kind, own=None)`, whether a row is the place's, or None; why it is None; and whether that is a read
     that failed. `own` is an item's own area (pack sd:8010): HOA and Home are `area_of`'s, so it puts the item there
     alone; any other area is a realm of `realms`, and owns a row whose own area is that realm, or, with none, what
-    `realm_of` gives it (pack sd:8062)."""
+    `realm_of` gives it (pack sd:8062). Home owns only a row whose own area is home (`own_area`: tagged, or a house
+    chore): one with no repo and no such mark is Personal's alone (operator 2026-12-25)."""
     if area == "home":
         return lambda repo, kind, own=None: area_of(repo, kind, None, own) == "home", "", False
     if area == "hoa":
@@ -236,6 +366,12 @@ def _place(connection, area: str):
     found = realms(connection)
     if found["state"] == "error":
         return None, f"realms {found['problems'][0]}", True
+    if area == "personal":
+        # sd:15772: Personal is what no plugin's area claims: by an item's own area, else by what `realm_of` gives it.
+        # A report is in no area's Tasks, here too (sd:15785): `realm_of` gives it None, which no area claims.
+        hoa, claimed = _hoa(connection)[0], set(plugin_areas())
+        return lambda repo, kind, own=None: kind != "report" and (
+            own or realm_of(repo, kind, found["list"], hoa)) not in claimed, "", False
     realm = next((r for r in found["list"] if r["id"] == area), None)
     if realm is None:
         line = f"add realm|{area}|<label>|<glob> to {REALMS_KEY} on Settings"
@@ -269,19 +405,17 @@ def _unknown(now: str, area: str, reason: str, **more) -> dict:
 
 def task_rows(connection, owns, *, now: str) -> tuple[list[dict], list[dict]]:
     """The open rows and the week's done rows `owns(repo, kind, own)` places, as the Tasks page's rows
-    (`tasks_screen._rows`); `own` is the row's own area (`workflow.item_area`, pack sd:8010).
+    (`tasks_screen._rows`); `own` is the row's own area (`own_area`, pack sd:8010).
 
     Both are `reads.backlog_items`' unparked rows, every repo's, since an item's own area places it whatever its repo;
     so done is bounded as on Tasks: done within
     the week. A scheduled occurrence waits until it opens (sd:5670). The caller holds the snapshot. sd:5752: the done
     rows are a place's All view, and a row Done moved there stays a command object, so its Undo finds it.
     """
-    from sd_db.workflow import item_area
-
     from .tasks_screen import _rows, is_scheduled
 
     found = [row for row in reads.backlog_items(connection, now=now)
-             if not is_scheduled(row) and owns(placed_repo(row["repo"], row), row["kind"], item_area(row))]
+             if not is_scheduled(row) and owns(placed_repo(row["repo"], row), row["kind"], own_area(row["repo"], row))]
     rows = _rows(connection, found, realms(connection), now=now)
     return [row for row in rows if row["status"] != "done"], [row for row in rows if row["status"] == "done"]
 
@@ -297,12 +431,12 @@ def tasks(connection, area: str, *, now: str) -> dict:
     owns, why, unread = _place(connection, area)
     if owns is None:
         return {**_unknown(now, area, why, done=[]), **({"state": "error"} if unread else {})}
-    from .operations_screen import _one_snapshot
-    from .tasks_screen import _has_lead
+    from .operations_screen import one_snapshot
+    from .tasks_screen import has_lead
 
-    with _one_snapshot(connection):
+    with one_snapshot(connection):
         rows, done = task_rows(connection, owns, now=now)
-        lead = _has_lead(connection)
+        lead = has_lead(connection)
         more = {} if area in AREAS else realm_issues(connection, owns, now=now)
     return {"read": now, "area": area, "state": "read", "reason": "", "rows": rows, "done": done, "lead": lead, **more}
 
@@ -396,6 +530,19 @@ def briefs(connection, area: str, *, now: str) -> dict:
     if unread:
         # The series briefs could still be listed, but which repos are the realm's is unknown, not "none".
         return {**_unknown(now, area, why), "state": "error"}
+    if area == "personal":
+        # sd:15772: Personal's briefs are those `placer` puts in no area, by repo and by the job of their series. Below
+        # the two reads above (outside review, sd:15862): with either unread `placer` knows no row's area.
+        mine = placer(connection)
+
+        def personal(conn):
+            got = briefs_screen._library().rows(conn, limit=BRIEF_SCAN)
+            return [raw for raw in got if mine(repo=raw.get("repo"), job=series_job(str((raw.get("brief") or {}).get("series") or "")))
+                    == "personal"][:briefs_screen.ROWS + 1]
+
+        doc = briefs_screen.document(connection, now=now, reader=personal)
+        return {"read": now, "area": area, "state": "error" if doc["reader"]["state"] == "error" else "read",
+                "reason": doc["reader"]["reason"] or "", "rows": doc["briefs"], "reader": doc["reader"], "watchdog": doc["watchdog"]}
     if area == "home":
         owns = None  # a brief always names a repo, and Home's rows have none: Home holds only its series' briefs
     if jobs is None and owns is None:
@@ -424,10 +571,24 @@ def reports(connection, area: str, *, now: str, jobs) -> dict:
     """
     from . import reports_screen
 
-    names, unconfigured, unread = _family(connection, area)
-    if names is None:
-        return {**_unknown(now, area, unconfigured, jobs=[]), **({"state": "error"} if unread else {})}
-    doc = reports_screen.document(connection, now=now, jobs=jobs, only=frozenset(names))
+    if area == "personal":
+        # sd:15772: Personal's reports are those `placer` puts in no area: of a job no area's family holds, and of no
+        # area's pull request. The Reports page's document, cut to them, is their Details.
+        for _, why, unread in (_family(connection, area), _place(connection, area)):
+            if unread:  # `placer` knows no row's area then, and an empty list would say there are no reports
+                return {**_unknown(now, area, why, jobs=[]), "state": "error"}
+        mine, names = placer(connection), []
+        doc = reports_screen.document(connection, now=now, jobs=jobs)
+        if doc["reports"] is not None:
+            kept = [report for report in doc["reports"] if report_area(mine, report["job"], report["basis"]) == "personal"]
+            names = sorted({report["job"] for report in kept})
+            doc = {**doc, "reports": kept, "jobs": [job for job in doc.get("jobs") or [] if job.get("name") in names],
+                   "cadence": {job: said for job, said in (doc.get("cadence") or {}).items() if job in names}}
+    else:
+        names, unconfigured, unread = _family(connection, area)
+        if names is None:
+            return {**_unknown(now, area, unconfigured, jobs=[]), **({"state": "error"} if unread else {})}
+        doc = reports_screen.document(connection, now=now, jobs=jobs, only=frozenset(names))
     if doc["reports"] is None:
         return {**_unknown(now, area, f"reports not read: {doc['sources']['reports']}", jobs=names), "state": "error"}
     keep = ("id", "title", "status", "at", "job", "attention", "exit", "ended", "followups")

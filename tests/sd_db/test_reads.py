@@ -609,7 +609,27 @@ class TheActivityReads(unittest.TestCase):
                                 ("2026-09-01T10:00:00Z", "2026-09-01T11:00:00Z", old))
         self.connection.execute("UPDATE build SET started = '2026-09-06T08:00:00Z' WHERE id = ?", (author,))
         self.connection.commit()
-        self.assertEqual(reads.recent_builds(self.connection, since="2026-09-05T12:00:00Z"), [(author, None)])
+        self.assertEqual(reads.recent_builds(self.connection, since="2026-09-05T12:00:00Z"), [(author, None, None)])
+
+    def test_recent_builds_carry_their_budget(self):
+        """sd:15868: Activity's swimlane marks a run's due time, its start plus its budget."""
+        from sd_db.writes import create_build
+
+        run = create_build(self.connection, item=self.item, role="author", status="running", budget_minutes=90)
+        self.connection.execute("UPDATE build SET started = '2026-09-06T08:00:00Z' WHERE id = ?", (run,))
+        self.connection.commit()
+        self.assertEqual(reads.recent_builds(self.connection, since="2026-09-05T12:00:00Z"), [(run, None, 90)])
+
+    def test_the_first_note_is_where_the_journal_starts(self):
+        """sd:15866: the wins wall draws the days before it as no record."""
+        from sd_db.writes import add_note
+
+        self.connection.execute("DELETE FROM note")
+        self.assertIsNone(reads.first_note_at(self.connection))
+        first = add_note(self.connection, self.item, "comment", "the first")
+        add_note(self.connection, self.item, "comment", "the second")
+        self.connection.execute("UPDATE note SET timestamp = '2026-03-02T09:00:00Z' WHERE id = ?", (first,))
+        self.assertEqual(reads.first_note_at(self.connection), "2026-03-02T09:00:00Z")
 
     def test_recent_builds_carry_their_items_repository(self):
         from sd_db.writes import create_build
@@ -619,7 +639,7 @@ class TheActivityReads(unittest.TestCase):
         run = create_build(self.connection, item=item, role="author", status="done")
         self.connection.execute("UPDATE build SET started = '2026-09-06T08:00:00Z' WHERE id = ?", (run,))
         self.connection.commit()
-        self.assertIn((run, "/repos/system"), reads.recent_builds(self.connection, since="2026-09-05T12:00:00Z"))
+        self.assertIn((run, "/repos/system", None), reads.recent_builds(self.connection, since="2026-09-05T12:00:00Z"))
 
 
 class TheBuildLedger(unittest.TestCase):
@@ -949,6 +969,39 @@ class TheProviderHealth(unittest.TestCase):
     def test_answers_before_the_window_are_not_read(self):
         self.receipt("ship:a", *[("agy", "unavailable", "09:00:00")] * 3)
         self.assertEqual(reads.provider_answers(self.db, since="2026-12-14T00:00:00+00:00"), [])
+
+
+class TheNotifyMarks(unittest.TestCase):
+    """`notify_marks` (sd:15772): the `pushed:` and `unsent:` watermarks `sd_notify` wrote, and no other record."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        path = Path(self.tmp.name) / "sd.db"
+        initialise(path)
+        self.db = connect(path)
+        self.addCleanup(self.db.close)
+
+    def test_it_reads_the_pushed_and_unsent_marks_oldest_first_and_leaves_the_rest(self):
+        record_state(self.db, "watermark", key="unsent:alert:7", body={"title": "Disk"}, timestamp="2026-09-01T09:00:00+00:00")
+        record_state(self.db, "watermark", key="shadow:github", body={"cursor": 3}, timestamp="2026-09-01T09:30:00+00:00")
+        record_state(self.db, "checkpoint", key="pushed:alert:7", body={"title": "No mark"}, timestamp="2026-09-01T09:45:00+00:00")
+        record_state(self.db, "watermark", key="pushed:alert:7", body={"title": "Disk"}, timestamp="2026-09-01T10:00:00+00:00")
+        marks = reads.notify_marks(self.db, since="2026-09-01T00:00:00Z")
+        self.assertEqual([(key, when) for key, when, _ in marks],
+                         [("unsent:alert:7", "2026-09-01T09:00:00+00:00"), ("pushed:alert:7", "2026-09-01T10:00:00+00:00")])
+        self.assertEqual([json.loads(body or "null") for _, _, body in marks], [{"title": "Disk"}, {"title": "Disk"}])
+
+    def test_it_reads_the_marks_from_the_day_asked_for_and_none_before(self):
+        """sd:15861: each Activity read took every mark there ever was, thousands of rows, to show a day of them."""
+        for day in ("2026-08-30", "2026-08-31", "2026-09-01", "2026-09-02"):
+            record_state(self.db, "watermark", key=f"pushed:alert:{day}", body={"title": day}, timestamp=f"{day}T23:00:00+00:00")
+        record_state(self.db, "watermark", key="unsent:alert:z", body={"title": "z"}, timestamp="2026-09-01T00:00:00Z")
+        self.assertEqual([key for key, _, _ in reads.notify_marks(self.db, since="2026-09-01T09:30:00Z")],
+                         ["pushed:alert:2026-09-01", "pushed:alert:2026-09-02", "unsent:alert:z"])
+
+    def test_a_database_with_no_mark_reads_empty(self):
+        self.assertEqual(reads.notify_marks(self.db, since="2026-09-01T00:00:00Z"), [])
 
 
 if __name__ == "__main__":  # pragma: no cover

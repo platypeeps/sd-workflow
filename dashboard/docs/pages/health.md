@@ -172,7 +172,12 @@ holds the writes.
 Remove merged (sd:5105) checks each tree again, then deletes origin's branch
 with a lease on the merged head, detaches the tree, deletes the local branch
 with `update-ref -d` on that head, and runs `git worktree remove` without
-`--force`, which takes its build output with it. The tree stays on disk until
+`--force`, which takes its build output with it. Build output is a cache
+folder, or `target/`, `node_modules/` or `.venv/` at the tree's top, or a
+`target/` or `node_modules/` below it beside the manifest that rebuilds it
+(`Cargo.toml`, `package.json`; sd:15861): a `.venv/` below the top, a folder
+of such a name anywhere else, or a file of that name, is the operator's and
+keeps the tree. The tree stays on disk until
 the last step, so a stop between steps leaves it in the next read, and the
 next run finishes it. A branch that moved, here or on origin, keeps the tree.
 Clean all safe heads Checkouts: its confirm lists every row whose own cleanup

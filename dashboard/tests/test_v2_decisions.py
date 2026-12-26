@@ -23,8 +23,11 @@ import re
 import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from sd_dashboard import decisions, v2
+from sd_dashboard import decisions, places, v2
+from sd_dashboard.v2 import pages as registry
+from sd_dashboard.v2.pages import Area, Page, Read
 from sd_db import draft, records, workflow, writes
 from sd_db.errors import SdDbError
 from sd_db.writes import create_build
@@ -414,6 +417,17 @@ class TheRulings(ScreenCase):
         self.assertEqual((unlinked["ruling"], unlinked["answers"], unlinked["question"]),
                          ("Operator ruling (grill Q36).", None, None))
 
+    def test_the_first_read_holds_the_newest_sessions_and_counts_the_rest(self):
+        """sd:15863: a week held 1,352 rulings in 99 sessions, 1.1 MB on every visit to Decide."""
+        for n in range(decisions.RULINGS_SESSIONS + 2):
+            self.note(self.ids["item"], f"Ruling {n}.", kind="decision", session=f"session-{n:02d}")
+        first, every = decisions.document(self.connection), decisions.document(self.connection, sessions=None)
+        self.assertEqual((len(first["rulings"]), first["rulings_more"]),
+                         (decisions.RULINGS_SESSIONS, {"sessions": 2, "rulings": 2}))
+        self.assertEqual((len(every["rulings"]), every["rulings_more"]),
+                         (decisions.RULINGS_SESSIONS + 2, {"sessions": 0, "rulings": 0}))
+        self.assertEqual(first["rulings"], every["rulings"][:decisions.RULINGS_SESSIONS])
+
     def test_reverse_notes_the_reversal_and_the_question_waits_again(self):
         ruling = self.rule(self.ids["asked"], "A pack store kind", "grill-session")
         revision = workflow.item_state(self.connection, self.ids["item"])["revision"]
@@ -422,6 +436,27 @@ class TheRulings(ScreenCase):
         doc = decisions.document(self.connection)
         self.assertIn(self.ids["asked"], [row["note"] for row in doc["decisions"]])
         [group] = [group for group in doc["rulings"] if group["session"] == "grill-session"]
+        self.assertEqual([(r["note"], r["reversed"]) for r in group["rulings"]], [(ruling, True)])
+
+    def test_a_taken_unasked_ruling_reverses_and_reopens_its_question(self):
+        """sd:15856. A step a session takes unasked is a question and its answer, as `sd task note N "Taken unasked:
+        ..." --kind decision --answers Q` writes them (`workflow.rule_question`). Decide lists the ruling under its
+        session with those first words, and Reverse puts the question back in Decisions."""
+        item = self.ids["item"]
+        asked = self.note(item, "Move the merged draft to the archive?\nOption: Move it (Recommended)\nOption: Leave it",
+                          kind="question")
+        said = "Taken unasked: Move it. Reason: the draft merged. Cost if wrong: one moved file. Undo: git revert abc1234"
+        revision = workflow.item_state(self.connection, item)["revision"]
+        ruling = workflow.rule_question(self.connection, item, asked, said, who="cli", expected_revision=revision,
+                                        session="a-session")["ruling"]["id"]
+        [group] = [group for group in decisions.document(self.connection)["rulings"] if group["session"] == "a-session"]
+        self.assertEqual([(r["note"], r["answers"], r["ruling"], r["reversed"]) for r in group["rulings"]],
+                         [(ruling, asked, said, False)])
+        revision = workflow.item_state(self.connection, item)["revision"]
+        decisions.reverse(self.connection, item, ruling, expected_revision=revision, who="dashboard")
+        doc = decisions.document(self.connection)
+        self.assertIn(asked, [row["note"] for row in doc["decisions"]])
+        [group] = [group for group in doc["rulings"] if group["session"] == "a-session"]
         self.assertEqual([(r["note"], r["reversed"]) for r in group["rulings"]], [(ruling, True)])
 
     def test_reverse_refuses_a_stale_page_a_ruling_with_no_question_and_an_open_question(self):
@@ -504,6 +539,9 @@ class TheRoutes(BrowserSession):
         ruling = decisions.answer(self.connection, ids["item"], ids["asked"], "A pack store kind",
                                   expected_revision=revision, who="cli")["ruling"]["id"]
         self.connection.commit()
+        # sd:15863: the read takes `rulings=all` for every session, and no other query.
+        self.assertEqual([self.request(f"/api/decisions?{query}", headers={"Cookie": self.cookie})[0]
+                          for query in ("rulings=all", "rulings=some", "other=1")], [200, 400, 400])
         status, _, body = self.request("/api/decisions", headers={"Cookie": self.cookie})
         row = json.loads(body)["rulings"][0]["rulings"][0]
         payload = {"item": ids["item"], "note": ruling, "revision": row["revision"]}
@@ -772,6 +810,21 @@ class TheRulingsScript(TheScript):
         folds = re.findall(r'<details class="ruling-group"( open)?><summary', out["R"]["rulings"])
         self.assertEqual(folds, [" open", ""])
 
+    def test_older_sessions_wait_behind_show_more_which_asks_for_every_session(self):
+        # sd:15863: the first read holds the newest sessions; one press reads the rest, and Read again keeps them.
+        first = json.dumps({"decisions": [], "rulings": [ruling_group()], "rulings_more": {"sessions": 3, "rulings": 40}})
+        every = json.dumps({"decisions": [], "rulings_more": {"sessions": 0, "rulings": 0},
+                            "rulings": [ruling_group(), ruling_group(session="older", at="2026-10-20T00:00:00Z")]})
+        out = self.run_page(
+            "R.first = ELS.rulings.html; ELS.rulings.listeners.click[0]({ target: { closest: s => s === 'button[data-more]'"
+            " ? { disabled: false } : null } }); await flush(); await flush(); R.every = ELS.rulings.html;",
+            f"(path, body) => [200, path === '/api/decisions' ? {first} : {every}]")
+        self.assertIn('<button type="button" class="linkbtn" data-more>Show 3 older sessions · 40 rulings</button>',
+                      out["R"]["first"])
+        self.assertEqual(out["gets"], ["/api/decisions", "/api/decisions?rulings=all"])
+        self.assertNotIn("data-more", out["R"]["every"])
+        self.assertEqual(len(re.findall('<details class="ruling-group"', out["R"]["every"])), 2)
+
     def test_reverse_posts_the_ruling_and_reads_again(self):
         doc = json.dumps({"decisions": [], "rulings": [ruling_group()]})
         out = self.run_page(
@@ -781,6 +834,130 @@ class TheRulingsScript(TheScript):
         self.assertEqual([post[:2] for post in out["posts"]],
                          [["/api/decisions/reverse", {"item": 6015, "note": 41, "revision": "a" * 64}]])
         self.assertEqual(out["gets"], ["/api/decisions", "/api/decisions"])
+
+
+class TheAreasScript(unittest.TestCase):
+    """sd:15772 on the stand-in page: Decisions lists the questions, drafts and rulings of the area the shell's Area pick
+    shows; the tally and the counts beside each area stay every area's."""
+
+    run_page = TheScript.run_page
+
+    #: The areas /ui/sections.js names, and Decisions as the view the shell shows: a pick fires shell:view for it.
+    SETUP = ("window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'work', label: 'Work' }];\n"
+             "window.shell.view.current = () => 'decisions';\n")
+    READ = ("const read = k => { R[k] = { rows: ELS.decisions.html, tally: ELS['decisions-tally'].html, drafts: ELS.drafts.html,"
+            " draftsHidden: ELS['drafts-sec'].hidden, draftsTally: ELS['drafts-tally'].html, rulings: ELS.rulings.html,"
+            " rulingsTally: ELS['rulings-tally'].html, n: OUT.counts.decisions, areas: JSON.stringify(OUT.areaCounts.decisions) }; };\n"
+            "const area = async id => { window.shell.view.areaSet(id); await flush(); };\n")
+
+    def doc(self):
+        group = ruling_group()
+        group["rulings"][0]["area"], group["rulings"][1]["area"] = "work", "personal"
+        older = ruling_group(session="older-session", at="2026-10-20T00:00:00Z")
+        older["rulings"] = [{**ruling, "note": ruling["note"] + 100, "area": "personal"} for ruling in older["rulings"]]
+        return {"decisions": [decision_row(area="work"),
+                              decision_row(note=8, item=3013, title="Paint the fence", options=["Yes", "No"], area="personal"),
+                              decision_row(note=9, item=3014, title="Order the gravel", options=["Yes", "No"], area="personal")],
+                "drafts": [draft_row(area="work"), draft_row(item=6362, title="A home draft", area="personal")],
+                "rulings": [group, older]}
+
+    def page(self, body, answer=None):
+        return self.run_page(self.READ + body, answer or f"(path, body) => [200, {json.dumps(self.doc())}]", prefix=self.SETUP)
+
+    def test_the_area_pick_narrows_the_questions_the_drafts_and_the_rulings(self):
+        out = self.page("read('all'); await area('work'); read('work'); await area('personal'); read('personal'); await area(''); read('back');")
+        every, work, personal = out["R"]["all"], out["R"]["work"], out["R"]["personal"]
+        items = r'<tr data-item="(\d+)"'
+        self.assertEqual(sorted(re.findall(items, every["rows"])), ["3012", "3013", "3014"])
+        self.assertEqual(re.findall(items, work["rows"]), ["3012"])
+        self.assertEqual(sorted(re.findall(items, personal["rows"])), ["3013", "3014"])
+        self.assertEqual(out["R"]["back"], every, "All areas picked again draws what the page opened on")
+        ready = r'data-ready="(\d+)"'
+        self.assertEqual((re.findall(ready, every["drafts"]), re.findall(ready, work["drafts"]), re.findall(ready, personal["drafts"])),
+                         (["6361", "6362"], ["6361"], ["6362"]))
+        self.assertIn("<span>1 drafted</span>", work["draftsTally"])
+        # A session with no ruling of the area is no group; one with some keeps those alone.
+        sessions = r"Session ([\w-]+) · (\d+ rulings?)"
+        self.assertEqual(re.findall(sessions, every["rulings"]), [("6668b6c0", "2 rulings"), ("older", "2 rulings")])
+        self.assertEqual(re.findall(sessions, work["rulings"]), [("6668b6c0", "1 ruling")])
+        self.assertIn('data-reverse="41"', work["rulings"])
+        self.assertNotIn("Phone layout", work["rulings"])
+        self.assertIn("<span>1 in 1 session</span>", work["rulingsTally"])
+        self.assertEqual(re.findall(sessions, personal["rulings"]), [("6668b6c0", "1 ruling"), ("older", "2 rulings")])
+        self.assertEqual(out["gets"], ["/api/decisions"], "a pick read the list again")
+
+    def test_the_tally_and_each_areas_count_stay_every_areas(self):
+        out = self.page("read('all'); await area('work'); read('work');")
+        every, work = out["R"]["all"], out["R"]["work"]
+        for drawn in (every, work):
+            self.assertIn('<span class="g-caution">▲ 3 waiting</span>', drawn["tally"])
+            self.assertEqual(json.loads(drawn["areas"]), {"all": 3, "work": 1, "personal": 2})
+        # The view's own count, as shell.view.split gives it, is of the area shown.
+        self.assertEqual((every["n"], work["n"]), (3, 1))
+
+    def test_a_ruled_question_leaves_its_areas_count(self):
+        answer = (f"(path, body) => path === '/api/decisions' ? [200, {json.dumps(self.doc())}]"
+                  f" : [200, {{ revision: '{'b' * 64}', ruling: {{ id: 99, kind: 'decision', body: 'Ruling on note #8: Yes' }} }}]")
+        out = self.page("click(8, 0); await flush(); read('ruled');", answer)
+        self.assertEqual(json.loads(out["R"]["ruled"]["areas"]), {"all": 2, "work": 1, "personal": 1})
+        self.assertIn("▲ 2 waiting", out["R"]["ruled"]["tally"])
+
+    def test_an_area_with_no_question_or_draft_says_none_waits_and_hides_drafts(self):
+        doc = {"decisions": [decision_row(area="personal")], "drafts": [draft_row(area="personal")], "rulings": []}
+        out = self.page("await area('work'); read('work');", f"(path, body) => [200, {json.dumps(doc)}]")
+        work = out["R"]["work"]
+        self.assertIn("No decision waits on you.", work["rows"])
+        self.assertNotIn("<tr data-item=", work["rows"])
+        self.assertTrue(work["draftsHidden"])
+        self.assertIn("▲ 1 waiting", work["tally"], "the tally is every area's")
+
+    def test_decide_asks_for_the_area_pick_on_decisions_alone(self):
+        script = (V2 / "static" / "decide.js").read_text(encoding="utf-8")
+        self.assertRegex(script, r"(?m)^window\.PAGE_AREAS = 'decisions';$")
+        self.assertLess(script.index("window.PAGE_AREAS ="), script.index("window.PAGE_VIEWS ="))
+
+
+class TheAreasRead(ScreenCase):
+    """sd:15772: /api/decisions gives each question, draft and ruling the area of its item's repo, for the Area pick."""
+
+    def read(self, *pages):
+        _, route = v2.api("/api/decisions")
+        with mock.patch.object(registry, "PAGES", [*v2.CORE, *pages]), mock.patch.object(places, "plugin_repos", return_value={}):
+            return route.read(Read(connection=self.connection, now=NOW, path="/api/decisions"))
+
+    def seeded(self):
+        """A question and a ruling on a Work repo's item, a drafted item there, and a question on an item with no repo."""
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/sys*\n")
+        work = self.item("Notes quick capture", repo=self.repo())
+        self.note(work, ASKED, kind="question")
+        settled = self.note(work, "Pick a colour\nOption: Red\nOption: Blue", kind="question")
+        decisions.answer(self.connection, work, settled, "Red", expected_revision=workflow.item_state(self.connection, work)["revision"],
+                         who="grill-session")
+        drafted = self.item("Drafted work", repo=self.repo(), status="planning")
+        TheDrafts.drafted(self, drafted)
+        self.note(drafted, "Draft spec:\n\n## Problem\nCaptures wait.", kind="comment", session="draft:9")
+        own = self.item("Paint the fence")
+        self.note(own, "Which colour?\nOption: Red\nOption: Blue", kind="question")
+        self.connection.commit()
+        return Page(section="Work", routes=("/wk",), html="x.html", item="sd:15772", area=Area("box", realm="work"))
+
+    def areas(self, doc):
+        return ({row["title"]: row["area"] for row in doc["decisions"]}, [row["area"] for row in doc["drafts"]],
+                [ruling["area"] for group in doc["rulings"] for ruling in group["rulings"]])
+
+    def test_each_row_carries_the_area_of_its_items_repo_and_no_repo_is_personal(self):
+        page = self.seeded()
+        self.assertEqual(self.areas(self.read(page)),
+                         ({"Notes quick capture": "work", "Paint the fence": "personal"}, ["work"], ["work"]))
+
+    def test_a_realm_no_plugin_page_stands_for_is_personal(self):
+        self.seeded()
+        self.assertEqual(self.areas(self.read()),
+                         ({"Notes quick capture": "personal", "Paint the fence": "personal"}, ["personal"], ["personal"]))
+
+    def test_the_badge_counts_every_areas_questions(self):
+        page = self.seeded()
+        self.assertEqual(self.read(page)["attention"]["n"], 2)
 
 
 if __name__ == "__main__":

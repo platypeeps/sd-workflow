@@ -37,8 +37,8 @@ RULES = {
     "plugin": (re.compile(r"\b(?:hoa|sdw|songs)\.(?!(?:js|css|html|py|md)\b)[a-z]"), CORE),
 }
 
-#: The pack's own slug: its badge, clone URL and action address name it.
-OWN = re.compile(r"platypeeps/(?:sd-workflow|sd-ai-command-pack)\b", re.IGNORECASE)
+#: The pack's own slug: its badge, clone URL, action address and documentation site name it.
+OWN = re.compile(r"platypeeps(?:/|\.github\.io/)(?:sd-workflow|sd-ai-command-pack)\b", re.IGNORECASE)
 
 #: Plugin kinds that still sit in core until their page moves to its plugin.
 _SDW = "leaves core when the sdw plugin serves its pages (sd:11262)"

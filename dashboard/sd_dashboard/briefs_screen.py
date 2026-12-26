@@ -233,7 +233,10 @@ def document(connection, *, now: str, reader=read_rows, topic_reader=read_topics
     briefs, bad = rows(got)
     for brief in briefs:
         brief["pub"] = None
-    _publishing(connection, briefs, {raw.get("id"): raw.get("repo") for raw in got if isinstance(raw, dict)})
+    held = {raw.get("id"): raw.get("repo") for raw in got if isinstance(raw, dict)}
+    for brief in briefs:
+        brief["repo"] = held.get(brief["item"])
+    _publishing(connection, briefs, held)
     capped = len(got) > ROWS
     fresh = sum(brief["new"] for brief in briefs)
     return {"read": now, "attention": {"state": "caution" if fresh else "ok", "n": fresh,

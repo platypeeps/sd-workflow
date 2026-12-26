@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from unittest import mock
 
 from sd_dashboard import server
 from sd_db import messages, routine_briefs, writes
@@ -57,6 +58,32 @@ class ThePage(BrowserSession):
             self.assertEqual(self.post("/api/messages/read", bad)[0], 400, bad)
 
 
+class TheAreas(BrowserSession):
+    """Pack sd:15772: a plugin registers its watchers with its `watchers` key; each group names its area."""
+
+    def test_a_plugins_row_adds_its_watchers_and_a_list_of_no_area_is_personal(self):
+        file_run(self.connection)
+        writes.set_setting(self.connection, "demo.watchers", "demo-incidents, proj-quiet-watch")
+        status, _, body = self.request("/api/messages", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200, body)
+        self.assertEqual({g["watcher"]: (g["owner"], g["area"]) for g in json.loads(body)["watchers"]},
+                         {"proj-example-watch": ("", "personal"), "proj-quiet-watch": ("demo", "personal"),
+                          "demo-incidents": ("demo", "personal")})
+
+    def test_a_plugin_takes_its_pages_area_or_that_of_the_entry_it_sits_under(self):
+        from sd_dashboard import places, v2
+        from sd_dashboard.v2 import pages as registry
+        from sd_dashboard.v2.pages import Area, Page
+
+        def made(section, route, area):
+            return Page(section=section, routes=(route,), html="x.html", item="sd:15772", area=area)
+
+        extra = [made("Demo", "/demo", Area("box", realm="demo")), made("Sub", "/sub/page", Area("box", under="Demo")),
+                 made("Loose", "/loose", Area("box", group="Fleet")), made("Bare", "/bare", None)]
+        with mock.patch.object(registry, "PAGES", [*v2.CORE, *extra]):
+            self.assertEqual(places.owner_areas(), {"demo": "demo", "sub": "demo"})
+
+
 def file_brief(case, stem):
     return routine_briefs.add(case.connection, stem, "---\nseries: x\n---\n\nA lead.\n", repo=case.repo(),
                               who="test", at="2026-11-30T12:00:00Z")["item"]
@@ -81,14 +108,19 @@ class TheDigest(BrowserSession):
 
 
 class TheScript(BrowserSession):
-    def run_page(self, doc, click=False):
-        script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)};\n" + r"""
-window.shell = { read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
+    def run_page(self, doc, click=False, area="", pick=None):
+        """The page over `doc` with `area` picked. `pick` is an area picked after the page drew, as the shell's Area pick
+        does it: the choice moves, then `shell:area` fires. `counted` is each row the page handed the pick to count."""
+        script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)}; let AREA = {json.dumps(area)}; const PICK = {json.dumps(pick)};\n" + r"""
+window.shell = { view: { inArea: row => !AREA || row.area === AREA, areaCounts: rows => { OUT.counted = rows.map(r => [r.watcher, r.area]); } }, read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
   post: async (p, b) => { OUT.posts.push([p, b]); return {}; }, briefHref: n => '/items/' + n, toast: m => OUT.toasts.push(m) };
 """ + MESSAGES_JS + """
 var R = {};
 (async () => { try { (WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f()); for (let i = 0; i < 50; i++) await null;
   R.sub = ELS.sub.textContent; R.digest = ELS.digest.html; R.digestHidden = ELS.digest.hidden; R.groups = ELS.groups.html; R.tools = ELS.tools.html;
+  R.counted = OUT.counted;
+  if (PICK !== null) { OUT.counted = null; AREA = PICK; document.dispatchEvent(new CustomEvent('shell:area', { detail: { id: PICK } }));
+    for (let i = 0; i < 50; i++) await null; R.picked = { sub: ELS.sub.textContent, groups: ELS.groups.html, counted: OUT.counted }; }
   if (CLICK) { ELS.tools.listeners.click[0]({ target: { closest: () => ({ dataset: { mine: '1' } }) } });
     for (let i = 0; i < 50; i++) await null; R.after = ELS.groups.html; R.toolsAfter = ELS.tools.html; R.subAfter = ELS.sub.textContent;
     // A Mark read button the page drew before the filter went on, clicked after it.
@@ -122,6 +154,73 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertIn(f'data-read="proj-example-watch" data-to="{mark}"', groups)
         self.assertEqual(groups.count('class="msg new"') + groups.count('class="msg own new"'), 4)
         self.assertIn("The watcher has kept no summary.", groups)
+
+    def test_the_area_pick_shows_one_areas_watchers_and_counts_them_all(self):
+        """Pack sd:15772: each group carries its area; the pick narrows the groups and the heading's counts."""
+        file_run(self.connection)
+        doc = messages.read(self.connection)
+        doc["watchers"][0]["area"], doc["watchers"][1]["area"] = "personal", "demo"
+        out = self.run_page(doc, area="demo")
+        self.assertEqual(out["sub"], "1 watcher · 0 new")
+        self.assertIn('data-watcher="proj-quiet-watch"', out["groups"])
+        self.assertNotIn('data-watcher="proj-example-watch"', out["groups"])
+        self.assertIn("No watcher of this area", self.run_page(doc, area="other")["groups"])
+        self.assertEqual(self.run_page(doc)["sub"], "2 watchers · 4 new")
+
+    def areas(self):
+        """The fixture's two groups, one in each of two areas; `proj-example-watch` holds the four new messages."""
+        file_run(self.connection)
+        doc = messages.read(self.connection)
+        doc["watchers"][0]["area"], doc["watchers"][1]["area"] = "personal", "demo"
+        return doc
+
+    def test_the_pick_counts_every_area_s_watchers_whichever_area_is_shown(self):
+        """Pack sd:15772: the pick shows each area's count beside its name, so the page hands it every group, not the shown
+        ones: a pick fed the shown groups would count 0 for each area but the one picked."""
+        doc = self.areas()
+        every = [["proj-example-watch", "personal"], ["proj-quiet-watch", "demo"]]
+        for area in ("", "personal", "demo", "other"):
+            with self.subTest(area=area):
+                self.assertEqual(self.run_page(doc, area=area)["counted"], every)
+
+    def test_an_area_picked_after_the_page_drew_redraws_the_groups_the_heading_and_the_counts(self):
+        """Pack sd:15772: the page hears `shell:area` and draws again from the read it holds."""
+        out = self.run_page(self.areas(), pick="demo")
+        self.assertEqual(out["sub"], "2 watchers · 4 new")
+        self.assertEqual(re.findall(r'data-watcher="([^"]*)"', out["groups"]), ["proj-example-watch", "proj-quiet-watch"])
+        picked = out["picked"]
+        self.assertEqual(picked["sub"], "1 watcher · 0 new")
+        self.assertEqual(re.findall(r'data-watcher="([^"]*)"', picked["groups"]), ["proj-quiet-watch"])
+        self.assertEqual(picked["counted"], [["proj-example-watch", "personal"], ["proj-quiet-watch", "demo"]])
+        # And back to All areas: nothing of the first draw was lost.
+        back = self.run_page(self.areas(), area="demo", pick="")["picked"]
+        self.assertEqual(back["sub"], "2 watchers · 4 new")
+        self.assertEqual(re.findall(r'data-watcher="([^"]*)"', back["groups"]), ["proj-example-watch", "proj-quiet-watch"])
+
+    def test_an_area_with_no_watcher_says_so_names_where_a_plugin_lists_its_own_and_shows_no_group(self):
+        """Pack sd:15772: an area none of whose watchers is listed is not a machine with no watch list: the text says which."""
+        doc = self.areas()
+        out = self.run_page(doc, area="other")
+        self.assertEqual(out["sub"], "0 watchers · 0 new")
+        self.assertNotIn("<details", out["groups"])
+        self.assertIn('<p class="why">No watcher of this area is on a watch list. A plugin lists its own in its watchers key, '
+                      'on <a href="/settings">Settings</a>.</p>', out["groups"])
+        self.assertNotIn("No watcher is on the watch list.", out["groups"])
+        # A machine with no watcher at all keeps its own text under any pick, and the heading does not count an area.
+        doc["watchers"] = []
+        none = self.run_page(doc, area="other")
+        self.assertEqual(none["sub"], "No watchers listed")
+        self.assertIn("No watcher is on the watch list.", none["groups"])
+        self.assertNotIn("No watcher of this area", none["groups"])
+
+    def test_the_heading_counts_the_mentions_of_the_picked_area_alone(self):
+        """Pack sd:15772: with Mentions me on, the heading's mention count is the shown groups', as its new count is."""
+        writes.set_setting(self.connection, messages.MENTIONS_KEY, "alex\n")
+        doc = self.areas()
+        self.assertEqual([len(group["mentioned"]) for group in doc["watchers"]], [2, 0], "alex wrote two of the four")
+        self.assertIn("2 watchers · 4 new · 2 mention you", self.run_page(doc, click=1)["subAfter"])
+        self.assertIn("1 watcher · 4 new · 2 mention you", self.run_page(doc, click=1, area="personal")["subAfter"])
+        self.assertIn("1 watcher · 0 new · 0 mention you", self.run_page(doc, click=1, area="demo")["subAfter"])
 
     def test_each_group_counts_its_new_messages_and_none_at_zero(self):
         """sd:12066. The count of a group's new messages is a chip beside its name; a group at zero shows none."""
@@ -186,6 +285,26 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertEqual(out["after"].count('<div class="msg'), 1)
         self.assertNotIn("data-read=", out["after"])
         self.assertEqual(out["posts"], [])
+
+    def test_mentions_me_says_when_the_read_looked_at_a_watchers_newest_messages_only(self):
+        """sd:15861: the mention scan stops at the watcher's newest `SCAN_ROWS` rows; the group then says which it read."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\nproj-other-watch\n")
+        writes.set_setting(self.connection, messages.MENTIONS_KEY, "@operator\n")
+        for watcher, texts in (("proj-example-watch", ["@operator old", "plain 1", "plain 2", "Late @operator ask"]),
+                               ("proj-other-watch", ["plain 3", "plain 4", "plain 5", "plain 6"])):
+            messages.add(self.connection, {"watcher": watcher, "messages": [
+                {"id": f"1.{n}", "text": text, "at": "2026-11-30T10:00:00Z"} for n, text in enumerate(texts)]})
+        with mock.patch.multiple(messages, SCAN_ROWS=3, SCAN_PAGE=2):
+            doc = messages.read(self.connection)
+        out = self.run_page(doc, click=True)
+        heads = re.findall(r'<summary>.*?<span class="n">(.*?)</span></summary>', out["after"], re.S)
+        self.assertEqual(heads, ["1 mention in its newest 3 messages", "0 mentions in its newest 3 messages"])
+        self.assertIn("None of its newest 3 messages mentions you.", out["after"])
+        self.assertNotIn("newest 3", out["groups"], "the unfiltered page reads no scan")
+        # A watcher the scan read whole names no bound.
+        out = self.run_page(messages.read(self.connection), click=True)
+        self.assertEqual(re.findall(r'<summary>.*?<span class="n">(.*?)</span></summary>', out["after"], re.S), ["2 mentions", "0 mentions"])
+        self.assertIn("No message here mentions you.", out["after"])
 
     def test_with_no_names_listed_the_chip_says_where_to_list_them(self):
         file_run(self.connection)

@@ -57,13 +57,13 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .documents import _config_dir, pipe_lines
+from .documents import config_dir, pipe_lines
 
 __all__ = ["CONFIG", "EXAMPLE", "PROBE_SECONDS", "REQUEST", "RESULT", "STEP_SECONDS", "STOP_WAIT", "WRAP", "document", "key", "parse",
            "refresh", "run", "state_dir", "this_host"]
 
 #: In this machine's config directory, never supplied by a request.
-CONFIG = _config_dir() / "place-tiles.conf"
+CONFIG = config_dir() / "place-tiles.conf"
 EXAMPLE = Path(__file__).resolve().parents[1] / "place-tiles.conf.example"
 #: Seconds one URL probe may take; the probes run together, so the read waits about this long at most.
 PROBE_SECONDS = 2.0
@@ -262,7 +262,7 @@ def _state(tile: dict, label: str) -> Path:
 
 def _last(state: Path) -> dict:
     """The action's last run, from its lock, `exit` and `start.log`."""
-    from .sweep import _held
+    from .sweep import lock_held
 
     try:
         with (state / "start.log").open("rb") as log:
@@ -277,7 +277,7 @@ def _last(state: Path) -> dict:
         return {"state": "unknown", "reason": f"start.log was not read: {error.__class__.__name__}"}
     out = {"started": head.decode("utf-8", "replace").split(" ", 1)[0], "output": tail.decode("utf-8", "replace"),
            "cut": end - body > TAIL}
-    held = _held(state)
+    held = lock_held(state)
     if held:
         return {**out, "state": "running"}
     try:
@@ -436,7 +436,7 @@ def _refresh(realm: str, tile_id: str, config: str) -> int:
     its own last request, not this start: a limit Refresh's hover says on the hub. The output goes to Refresh's
     `start.log`.
     """
-    from .sweep import _held
+    from .sweep import lock_held
 
     config_path = Path(config)
     try:
@@ -455,11 +455,11 @@ def _refresh(realm: str, tile_id: str, config: str) -> int:
         print(f"Stop ran past {STEP_SECONDS:g} s and was ended; whether {tile['label']} runs is not known, so Update "
               "did not run.", flush=True)
         return 124
-    if code and not (_held(start_state) is None and tile["url"] and _probes([tile["url"]])[0]["answers"] is False):
+    if code and not (lock_held(start_state) is None and tile["url"] and _probes([tile["url"]])[0]["answers"] is False):
         print(f"Stop exited {code} and {tile['label']} is not known to be stopped, so Update did not run.", flush=True)
         return code
     deadline = time.monotonic() + STOP_WAIT
-    while _held(start_state) is not None:
+    while lock_held(start_state) is not None:
         if time.monotonic() >= deadline:
             print(f"Start's server still runs {STOP_WAIT:g} s after Stop, so Update did not run.", flush=True)
             return 1

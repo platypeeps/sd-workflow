@@ -112,10 +112,14 @@ class PluginFixture(unittest.TestCase):
             },
         )
 
-    def plugin(self, name: str = "pack", **manifest: object) -> pathlib.Path:
-        """A plugin checkout whose manifest is `manifest`, defaults filled in."""
+    def plugin(self, folder: str = "pack", /, **manifest: object) -> pathlib.Path:
+        """A plugin checkout whose manifest is `manifest`, defaults filled in.
 
-        root = self.tmp / name
+        The folder is positional only: `name` is a manifest key (sd:15772), and a
+        helper that took it by keyword could not write one.
+        """
+
+        root = self.tmp / folder
         root.mkdir(parents=True, exist_ok=True)
         body: dict[str, object] = {"prefix": "pp", "interface": 1}
         body.update(manifest)
@@ -256,6 +260,20 @@ class RefusalTests(PluginFixture):
             "plugin", "add", str(self.tmp / "absent"), because="no sd-plugin.json"
         )
 
+    def test_a_file_that_is_not_the_manifest_refuses_and_the_manifest_itself_registers(self) -> None:
+        """sd:15862: `add` took any file, checked it, and registered its folder, whose `sd-plugin.json` every later
+        read takes: another manifest, or none, and then the root did not read and `sd_install.py --user` refused."""
+        root = self.plugin("drafts")
+        (root / "sd-plugin.json").rename(root / "draft.json")
+        refused = self.run_sd("plugin", "add", str(root / "draft.json"))
+        self.assertEqual((refused.returncode, refused.stdout), (1, ""), refused.stderr)
+        self.assertIn(f"{root / 'draft.json'} is not a plugin folder or its sd-plugin.json", refused.stderr)
+        self.assertEqual(json.loads(self.run_sd("plugin", "list", "--json").stdout), [])
+        (root / "draft.json").rename(root / "sd-plugin.json")
+        added = self.run_sd("plugin", "add", str(root / "sd-plugin.json"))
+        self.assertEqual(added.returncode, 0, added.stderr)
+        self.assertEqual([entry["root"] for entry in json.loads(self.run_sd("plugin", "list", "--json").stdout)], [str(root)])
+
     def test_malformed_json_refuses(self) -> None:
         root = self.tmp / "broken"
         root.mkdir()
@@ -278,13 +296,13 @@ class RefusalTests(PluginFixture):
         for prefix in ("Upper", "x", "ninechars", "a1"):
             with self.subTest(prefix=prefix):
                 self.assert_refused(
-                    "plugin", "add", str(self.plugin(name=f"p{len(prefix)}{prefix}", prefix=prefix)),
+                    "plugin", "add", str(self.plugin(f"p{len(prefix)}{prefix}", prefix=prefix)),
                     because="not two to eight lowercase letters",
                 )
 
     def test_an_eight_letter_prefix_registers(self) -> None:
         """sd:15114: the research plugin keeps `/research` and `/api/research/*`, so its prefix is eight letters."""
-        added = self.run_sd("plugin", "add", str(self.plugin(name="research", prefix="research")))
+        added = self.run_sd("plugin", "add", str(self.plugin("research", prefix="research")))
         self.assertEqual(added.returncode, 0, added.stderr)
 
     def test_a_reserved_prefix_refuses(self) -> None:
@@ -296,7 +314,7 @@ class RefusalTests(PluginFixture):
         for reserved in ("sd", "se", "build", "sweep", "refresh", "skills", "display", "issues"):
             with self.subTest(prefix=reserved):
                 self.assert_refused(
-                    "plugin", "add", str(self.plugin(name=reserved, prefix=reserved)),
+                    "plugin", "add", str(self.plugin(reserved, prefix=reserved)),
                     because="reserved by the backbone",
                 )
 
@@ -404,23 +422,26 @@ class ManifestVocabularyTests(PluginFixture):
                                  f"{key} accepted an integer: {result.stdout}")
 
     def test_an_unknown_dashboard_key_refuses(self) -> None:
-        """`dashboard` is closed too, and checked before the `tile` shortcut.
-
-        A plugin may declare `actions` and no tile. That shape returns early,
-        so a vocabulary check placed after the return would guard tiles only.
-        """
+        """`dashboard` is closed too, and checked before the early return of a block that names no `pages`."""
 
         result = self.run_sd(
             "plugin", "add", str(self.plugin(dashboard={"actionz": []})))
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("actionz", result.stderr)
 
-    def test_actions_without_a_tile_still_registers(self) -> None:
-        """The shape two registered plugins actually use. It must keep working."""
+    def test_dashboard_actions_refuse_now_that_nothing_runs_one(self) -> None:
+        """Nothing ran a declared action, and no registered plugin holds the key: it refuses by name, with or without pages."""
 
-        dashboard = {"actions": [{"id": "sync", "label": "Sync", "run": "true"}]}
-        result = self.run_sd("plugin", "add", str(self.plugin(dashboard=dashboard)))
-        self.assertEqual(result.returncode, 0, result.stderr)
+        actions = [{"id": "sync", "label": "Sync", "run": "true"}]
+        for dashboard in ({"actions": actions}, {"pages": "pages", "actions": actions}, {"actions": []}):
+            with self.subTest(dashboard=dashboard):
+                root = self.plugin(dashboard=dashboard)
+                (root / "pages").mkdir(exist_ok=True)
+                result = self.run_sd("plugin", "add", str(root))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("`dashboard.actions` is gone: nothing ran an action. A page's own route does the work now",
+                              result.stderr)
+        self.assertEqual(json.loads(self.run_sd("plugin", "list", "--json").stdout), [])
 
 
 class KindTests(PluginFixture):
@@ -1141,6 +1162,398 @@ class DescriptionTests(PluginFixture):
         self.assertIn("not a string", entry["manifestError"])
 
 
+class NameTests(PluginFixture):
+    """sd:15772: a manifest's top-level `name` is what the plugin is called where it is listed, in place of its prefix.
+
+    Optional, as `description` is: `sd plugin list --json` carries one that is there and no key for one that is not."""
+
+    def entry(self) -> dict[str, object]:
+        return dict(json.loads(self.run_sd("plugin", "list", "--json").stdout)[0])
+
+    def test_a_name_is_registered_and_reaches_the_json_listing_trimmed(self) -> None:
+        added = self.run_sd("plugin", "add", str(self.plugin(name="  3D-Printing: the shop's ")))
+        self.assertEqual(added.returncode, 0, added.stderr)
+        entry = self.entry()
+        self.assertEqual(entry["name"], "3D-Printing: the shop's")
+        self.assertNotIn("manifestError", entry)
+
+    def test_a_manifest_without_one_registers_and_lists_no_name(self) -> None:
+        self.assertEqual(self.run_sd("plugin", "add", str(self.plugin())).returncode, 0)
+        entry = self.entry()
+        self.assertNotIn("name", entry)
+        self.assertNotIn("manifestError", entry)
+
+    def test_a_name_of_the_most_characters_registers_and_one_more_refuses(self) -> None:
+        self.assertEqual(self.run_sd("plugin", "add", str(self.plugin("fits", name="n" * 40))).returncode, 0)
+        self.assertEqual(self.entry()["name"], "n" * 40)
+        over = self.run_sd("plugin", "add", str(self.plugin("over", prefix="qq", name="n" * 41)))
+        self.assertEqual(over.returncode, 1, over.stdout)
+        self.assertIn("`name` is longer than 40 characters or holds a control character", over.stderr)
+
+    def test_a_name_that_is_not_one_plain_line_refuses_and_registers_nothing(self) -> None:
+        for value, why in (("", "`name` is not a non-empty string"), ("   ", "`name` is not a non-empty string"),
+                           (7, "`name` is not a non-empty string"), (["Mail"], "`name` is not a non-empty string"),
+                           ({"en": "Mail"}, "`name` is not a non-empty string"), (True, "`name` is not a non-empty string"),
+                           ("Two\nlines", "`name` is longer than 40 characters or holds a control character"),
+                           ("Tab\there", "`name` is longer than 40 characters or holds a control character"),
+                           ("Del\x7f", "`name` is longer than 40 characters or holds a control character")):
+            with self.subTest(value=value):
+                added = self.run_sd("plugin", "add", str(self.plugin(name=value)))
+                self.assertEqual(added.returncode, 1, added.stdout)
+                self.assertIn(why, added.stderr)
+                self.assertFalse(self.config_path.exists(), "a refused manifest registered")
+
+    def test_a_name_edited_bad_since_add_is_a_manifest_error_not_a_lost_plugin(self) -> None:
+        self.assertEqual(self.run_sd("plugin", "add", str(self.plugin(name="Mail"))).returncode, 0)
+        self.plugin(name=["Mail"])
+        entry = self.entry()
+        self.assertEqual(entry["prefix"], "pp")
+        self.assertIn("`name` is not a non-empty string", entry["manifestError"])
+        self.assertNotIn("name", entry)
+
+    def test_an_edited_name_is_listed_without_registering_again(self) -> None:
+        self.assertEqual(self.run_sd("plugin", "add", str(self.plugin(name="Mail"))).returncode, 0)
+        self.plugin(name="Post")
+        self.assertEqual(self.entry()["name"], "Post")
+
+
+class ChannelTests(PluginFixture):
+    """sd:15772: `channels` is how a plugin delivers one message to the operator, each `{id, label, send}`.
+
+    `send` is run without a shell, so it is a list whose first argument is the program; `{title}` and `{body}` stand
+    for the message in any later one. `sd_notify` runs whatever is registered here, so each bad shape refuses at `add`."""
+
+    PHONE = {"id": "phone", "label": "Phone", "send": ["bin/push", "--title", "{title}", "{body}"]}
+
+    def entry(self) -> dict[str, object]:
+        return dict(json.loads(self.run_sd("plugin", "list", "--json").stdout)[0])
+
+    def test_declared_channels_are_registered_and_reach_the_json_listing_in_their_order(self) -> None:
+        chat = {"id": "team-chat2", "label": "  Team chat ", "send": ["post"]}
+        added = self.run_sd("plugin", "add", str(self.plugin(channels=[self.PHONE, chat])))
+        self.assertEqual(added.returncode, 0, added.stderr)
+        entry = self.entry()
+        self.assertEqual(entry["channels"], [self.PHONE, {"id": "team-chat2", "label": "Team chat", "send": ["post"]}])
+        self.assertNotIn("manifestError", entry)
+
+    def test_a_manifest_without_channels_registers_and_lists_none(self) -> None:
+        self.assertEqual(self.run_sd("plugin", "add", str(self.plugin())).returncode, 0)
+        self.assertNotIn("channels", self.entry())
+
+    def test_a_channels_value_that_is_not_a_list_of_objects_refuses(self) -> None:
+        for value, why in (([], "`channels` is not a non-empty list"), ({"phone": self.PHONE}, "`channels` is not a non-empty list"),
+                           ("bin/push", "`channels` is not a non-empty list"), (False, "`channels` is not a non-empty list"),
+                           (["bin/push"], "`channels` holds something that is not an object of id, label and send"),
+                           ([self.PHONE, None], "`channels` holds something that is not an object of id, label and send"),
+                           ([{**self.PHONE, "shell": True}], "`channels` holds something that is not an object of id, label and send")):
+            with self.subTest(value=value):
+                added = self.run_sd("plugin", "add", str(self.plugin(channels=value)))
+                self.assertEqual(added.returncode, 1, added.stdout)
+                self.assertIn(why, added.stderr)
+                self.assertFalse(self.config_path.exists(), "a refused manifest registered")
+
+    def test_a_channel_id_that_is_missing_malformed_or_declared_twice_refuses_and_names_it(self) -> None:
+        for channels, why in (([{"label": "Phone", "send": ["push"]}], "channel id None is not"),
+                              ([{**self.PHONE, "id": "Phone"}], "channel id 'Phone' is not"),
+                              ([{**self.PHONE, "id": "my phone"}], "channel id 'my phone' is not"),
+                              ([{**self.PHONE, "id": 7}], "channel id 7 is not"),
+                              ([{**self.PHONE, "id": "p" * 33}], f"channel id {'p' * 33!r} is not"),
+                              ([self.PHONE, {**self.PHONE, "label": "Again"}], "channel id 'phone' is declared twice")):
+            with self.subTest(channels=channels):
+                added = self.run_sd("plugin", "add", str(self.plugin(channels=channels)))
+                self.assertEqual(added.returncode, 1, added.stdout)
+                self.assertIn(why, added.stderr)
+
+    def test_a_channel_with_no_label_refuses_and_names_the_channel(self) -> None:
+        for label in (None, "", "  ", 7, ["Phone"]):
+            with self.subTest(label=label):
+                channel = {**self.PHONE, "label": label} if label is not None else {"id": "phone", "send": ["push"]}
+                added = self.run_sd("plugin", "add", str(self.plugin(channels=[channel])))
+                self.assertEqual(added.returncode, 1, added.stdout)
+                self.assertIn("channel 'phone' declares no `label`", added.stderr)
+
+    def test_a_send_that_is_not_a_program_then_its_arguments_refuses_and_names_the_channel(self) -> None:
+        # A string would need a shell; an option or the message in first place would run what the message says.
+        for send in (None, "bin/push {title}", [], ["bin/push", 7], ["bin/push", ""], ["", "{title}"], ["--title", "{title}"],
+                     ["{title}"], ["bin/{body}", "x"], {"program": "bin/push"}):
+            with self.subTest(send=send):
+                channel = {"id": "phone", "label": "Phone", **({} if send is None else {"send": send})}
+                added = self.run_sd("plugin", "add", str(self.plugin(channels=[channel])))
+                self.assertEqual(added.returncode, 1, added.stdout)
+                self.assertIn("channel 'phone': `send` is a list of arguments, the program first and the message not in it",
+                              added.stderr)
+                self.assertFalse(self.config_path.exists(), "a refused manifest registered")
+
+    def test_channels_edited_bad_since_add_are_a_manifest_error_and_no_channel_is_listed(self) -> None:
+        self.assertEqual(self.run_sd("plugin", "add", str(self.plugin(channels=[self.PHONE]))).returncode, 0)
+        self.plugin(channels=[{**self.PHONE, "send": "bin/push"}])
+        entry = self.entry()
+        self.assertEqual(entry["prefix"], "pp")
+        self.assertIn("channel 'phone': `send` is a list of arguments", entry["manifestError"])
+        self.assertNotIn("channels", entry)
+
+
+class NewTests(PluginFixture):
+    """sd:15772: `sd plugin new PATH` writes a starter plugin of four files and registers nothing.
+
+    The load-bearing case is `test_the_starter_registers_as_written_and_its_page_reads_its_setting`: a starter that
+    `sd plugin add` refused, or whose page did not load, would be a template of the mistake it exists to prevent."""
+
+    FILES = ["pages/mynotes.html", "pages/mynotes.py", "pages/static/mynotes.js", "sd-plugin.json"]
+
+    def new(self, folder: str = "my-notes", *options: str) -> subprocess.CompletedProcess[str]:
+        return self.run_sd("plugin", "new", str(self.tmp / folder), *options)
+
+    def files(self, root: pathlib.Path) -> list[str]:
+        return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+
+    def test_it_writes_a_manifest_one_page_its_html_and_its_script_and_registers_nothing(self) -> None:
+        root = self.tmp / "my-notes"
+        made = self.new()
+        self.assertEqual((made.returncode, made.stderr), (0, ""))
+        self.assertEqual(self.files(root), self.FILES)
+        self.assertEqual(made.stdout.splitlines(), [
+            f"wrote {root / 'sd-plugin.json'}", f"wrote {root / 'pages/mynotes.py'}", f"wrote {root / 'pages/mynotes.html'}",
+            f"wrote {root / 'pages/static/mynotes.js'}",
+            f"Next: sd plugin add {root}, restart the dashboard, then open /mynotes."])
+        # The prefix and the name come from the folder's name; the page serves under the prefix and reads its one key.
+        manifest = json.loads((root / "sd-plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest, {
+            "prefix": "mynotes", "name": "My Notes",
+            "description": "Adds the My Notes page. Replace this line: say what the plugin adds and who it is for.",
+            "dashboard": {"pages": "pages"},
+            "config": {"greeting": {"description": "The line the My Notes page shows: one line, 80 characters at most",
+                                    "pattern": "[^\\u0000-\\u001f\\u007f]{1,80}"}}})
+        page = (root / "pages/mynotes.py").read_text(encoding="utf-8")
+        self.assertIn('PAGE = Page(section="My Notes", routes=("/mynotes",), html="mynotes.html", item="plugin",', page)
+        self.assertIn('api=(Api("/api/mynotes/page", _read),)', page)
+        self.assertIn('writes.read_settings(read.connection, ["mynotes.greeting"])', page)
+        compile(page, "mynotes.py", "exec")
+        html = (root / "pages/mynotes.html").read_text(encoding="utf-8")
+        self.assertIn("<title>My Notes · system</title>", html)
+        self.assertIn('<body data-page="My Notes">', html)
+        self.assertIn('<script src="/ui/mynotes/mynotes.js"></script>', html)
+        script = (root / "pages/static/mynotes.js").read_text(encoding="utf-8")
+        self.assertIn("fetch('/api/mynotes/page'", script)
+        # As text, never as markup: the greeting is a setting anyone with `sd config set` writes.
+        self.assertIn("$('greeting').textContent = doc.greeting;", script)
+        self.assertNotIn("innerHTML", script)
+        self.assertFalse(self.config_path.exists(), "sd plugin new registered something")
+
+    def test_the_prefix_is_the_folder_s_letters_and_the_name_its_words(self) -> None:
+        for folder, prefix, name in (("garden-watering_log", "gardenwa", "Garden Watering Log"), ("Shop 3D", "shopd", "Shop 3D"),
+                                     ("io", "io", "Io")):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.new(folder).returncode, 0)
+                manifest = json.loads((self.tmp / folder / "sd-plugin.json").read_text(encoding="utf-8"))
+                self.assertEqual((manifest["prefix"], manifest["name"]), (prefix, name))
+                self.assertEqual(self.files(self.tmp / folder), [name.replace("mynotes", prefix) for name in self.FILES])
+
+    def test_the_options_name_the_prefix_and_the_name(self) -> None:
+        made = self.new("2026-notes", "--prefix", "gw", "--name", "Garden: watering & more")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        root = self.tmp / "2026-notes"
+        manifest = json.loads((root / "sd-plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual((manifest["prefix"], manifest["name"]), ("gw", "Garden: watering & more"))
+        self.assertEqual(self.files(root), ["pages/gw.html", "pages/gw.py", "pages/static/gw.js", "sd-plugin.json"])
+        self.assertIn('section="Garden: watering & more", routes=("/gw",)', (root / "pages/gw.py").read_text(encoding="utf-8"))
+        self.assertEqual(made.stdout.splitlines()[-1], f"Next: sd plugin add {root}, restart the dashboard, then open /gw.")
+
+    def test_the_starter_registers_as_written_and_its_page_reads_its_setting(self) -> None:
+        root = self.tmp / "my-notes"
+        self.assertEqual(self.new().returncode, 0)
+        added = self.run_sd("plugin", "add", str(root))
+        self.assertEqual(added.returncode, 0, added.stderr)
+        entry = json.loads(self.run_sd("plugin", "list", "--json").stdout)[0]
+        self.assertEqual((entry["prefix"], entry["name"], entry["pages"], entry["config"]),
+                         ("mynotes", "My Notes", str(root / "pages"), ["greeting"]))
+        self.assertTrue(entry["description"].startswith("Adds the My Notes page."))
+        self.assertNotIn("manifestError", entry)
+        self.assertNotIn("dashboardError", entry)
+        # The page as the dashboard loads and serves it, without a browser session (`sd plugin api`, sd:14782).
+        sd_db.initialise(home=self.tmp / "home")
+        read = self.run_sd("plugin", "api", "/api/mynotes/page")
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertEqual(json.loads(read.stdout)["greeting"], "Hello from My Notes.")
+        self.assertEqual(self.run_sd("config", "set", "mynotes.greeting", "Water the ferns").returncode, 0)
+        self.assertEqual(json.loads(self.run_sd("plugin", "api", "/api/mynotes/page").stdout)["greeting"], "Water the ferns")
+        refused = self.run_sd("config", "set", "mynotes.greeting", "x" * 81)
+        self.assertNotEqual(refused.returncode, 0, "the starter's own pattern took 81 characters")
+
+    def test_a_starter_the_dashboard_would_skip_refuses_with_the_loader_s_own_reason(self) -> None:
+        """sd:15862: `new` took any prefix and name the manifest takes, and the dashboard's loader then skipped the page:
+        `sd plugin new notes` wrote a page at /notes, the core's, and said to open it. The loader's own check reads the
+        starter before it is put in place, so the reason is the one Settings would show, no list of the core's names
+        is kept here, and a refusal leaves nothing behind, as the one for a reserved prefix does."""
+        (self.tmp / "tasks").mkdir()
+        for folder, options, why in (("notes", (), "route /notes collides with a core page"),
+                                     ("tasks", (), "route /tasks collides with a core page"),
+                                     ("my-notes", ("--name", "Tasks"), "section Tasks collides with a core page")):
+            with self.subTest(folder=folder):
+                made = self.new(folder, *options)
+                self.assertEqual((made.returncode, made.stdout), (2, ""), made.stderr)
+                self.assertEqual(made.stderr.splitlines(), [
+                    f"sd plugin new: the dashboard would skip this plugin: {why}; pass --prefix or --name"])
+        # Nothing at the target: no folder made, and one that was there and empty is empty still.
+        self.assertEqual(sorted(path.name for path in self.tmp.iterdir() if path.name in ("notes", "tasks", "my-notes")), ["tasks"])
+        self.assertEqual(list((self.tmp / "tasks").iterdir()), [])
+        # The remedy it names: the same folder with another prefix and name.
+        self.assertEqual(self.new("notes", "--prefix", "mynotes", "--name", "My Notes").returncode, 0)
+
+    def test_a_check_that_cannot_run_leaves_the_starter_and_says_so(self) -> None:
+        """A machine with no dashboard to ask (no `sd_db` built yet) still gets its starter, and reads why nothing checked it."""
+        load_sd()
+        starter = importlib.import_module("sd_plugin_new")
+        root = self.tmp / "my-notes"
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(starter, "_skipped", side_effect=ImportError("no dashboard here")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = starter.plugin_new(argparse.Namespace(path=str(root), prefix=None, name=None))
+        self.assertEqual((code, self.files(root)), (0, self.FILES))
+        self.assertEqual(err.getvalue(), "sd plugin new: the dashboard's loader did not check this plugin: ImportError: no dashboard here\n")
+        self.assertEqual(out.getvalue().splitlines()[-1], f"Next: sd plugin add {root}, restart the dashboard, then open /mynotes.")
+
+    def test_a_new_plugin_loads_in_the_dashboard_as_written(self) -> None:
+        """sd:15862: the starter, registered, through the loader the dashboard starts with: one page, none skipped."""
+        root = self.tmp / "my-notes"
+        self.assertEqual(self.new().returncode, 0)
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        entries = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        dashboard = str(REPO_ROOT / "dashboard")
+        sys.path.insert(0, dashboard)
+        self.addCleanup(sys.path.remove, dashboard)
+        plugins = importlib.import_module("sd_dashboard.v2.plugins")
+        self.addCleanup(plugins.install, [])
+        plugins.install(entries)
+        self.assertEqual(plugins.SKIPPED, [])
+        self.assertEqual([(row["prefix"], row["routes"]) for row in plugins.LOADED], [("mynotes", ["/mynotes"])])
+
+    def test_an_empty_folder_is_filled(self) -> None:
+        (self.tmp / "my-notes").mkdir()
+        self.assertEqual(self.new().returncode, 0)
+        self.assertEqual(self.files(self.tmp / "my-notes"), self.FILES)
+
+    def test_a_folder_that_holds_something_or_a_file_at_the_path_refuses_and_nothing_is_written(self) -> None:
+        root = self.tmp / "my-notes"
+        (root / "pages").mkdir(parents=True)
+        (root / "pages" / "mynotes.py").write_text("mine\n", encoding="utf-8")
+        taken = self.tmp / "taken"
+        taken.write_text("a file\n", encoding="utf-8")
+        for folder in ("my-notes", "taken"):
+            with self.subTest(folder=folder):
+                made = self.new(folder)
+                self.assertEqual((made.returncode, made.stdout), (2, ""))
+                self.assertIn(f"sd plugin new: {self.tmp / folder} exists and is not an empty folder; nothing was written",
+                              made.stderr)
+        self.assertEqual(self.files(root), ["pages/mynotes.py"])
+        self.assertEqual((root / "pages" / "mynotes.py").read_text(encoding="utf-8"), "mine\n")
+        self.assertEqual(taken.read_text(encoding="utf-8"), "a file\n")
+        # A second run over its own output is that same refusal: no file of the first is replaced.
+        self.assertEqual(self.new("again").returncode, 0)
+        (self.tmp / "again" / "sd-plugin.json").write_text("{}\n", encoding="utf-8")
+        self.assertEqual(self.new("again").returncode, 2)
+        self.assertEqual((self.tmp / "again" / "sd-plugin.json").read_text(encoding="utf-8"), "{}\n")
+
+    def test_a_prefix_that_is_not_2_to_8_lower_case_letters_refuses_and_nothing_is_written(self) -> None:
+        for folder, options, prefix in (("my-notes", ("--prefix", "Notes"), "Notes"), ("my-notes", ("--prefix", "n"), "n"),
+                                        ("my-notes", ("--prefix", "n2"), "n2"), ("my-notes", ("--prefix", "my-notes"), "my-notes"),
+                                        ("my-notes", ("--prefix", "notebooks"), "notebooks"), ("2026", (), ""), ("x-1", (), "x")):
+            with self.subTest(folder=folder, options=options):
+                made = self.new(folder, *options)
+                self.assertEqual((made.returncode, made.stdout), (2, ""))
+                self.assertIn(f"sd plugin new: {prefix!r} is not a prefix: 2 to 8 lower-case letters; pass --prefix", made.stderr)
+                self.assertFalse((self.tmp / folder).exists())
+
+    def test_a_name_that_is_not_one_short_line_without_quote_backslash_or_brace_refuses(self) -> None:
+        # The name is written into a Python string, a script and a document: each mark here would end one early.
+        for name in ('The "best" notes', "back\\slash", "{brace", "brace}", "n" * 41, "two\nlines", "   "):
+            with self.subTest(name=name):
+                made = self.new("my-notes", "--name", name)
+                self.assertEqual((made.returncode, made.stdout), (2, ""))
+                self.assertIn("sd plugin new: the name is one line of up to 40 characters, with no quote, backslash, brace or "
+                              "control character; pass --name", made.stderr)
+                self.assertFalse((self.tmp / "my-notes").exists())
+        self.assertEqual(self.new("my-notes", "--name", "n" * 40).returncode, 0)
+
+    def test_a_name_the_manifest_refuses_is_refused_before_anything_is_written(self) -> None:
+        """sd:15862: `new` held the name to its own list (the quotes, a backslash, a brace, a line feed) and the manifest
+        to another (`validate_name`: no control character). A name with a tab or a carriage return wrote the four
+        files, `sd plugin add` then refused the manifest, and the carriage return ended the script's string early."""
+        for name in ("tab\there", "carriage\rreturn", "bell\x07rings", "del\x7fete", "escape\x1b[0m"):
+            with self.subTest(name=name):
+                made = self.new("my-notes", "--name", name)
+                self.assertEqual((made.returncode, made.stdout), (2, ""), made.stderr)
+                self.assertIn("sd plugin new: the name is one line of up to 40 characters, with no quote, backslash, brace or "
+                              "control character; pass --name", made.stderr)
+                self.assertFalse((self.tmp / "my-notes").exists())
+        # What `new` takes, `add` takes: the longest name, with every mark the manifest allows.
+        self.assertEqual(self.new("my-notes", "--name", "Garden: watering & more, <40 chars long>").returncode, 0)
+        self.assertEqual(self.run_sd("plugin", "add", str(self.tmp / "my-notes")).returncode, 0)
+
+    def test_a_name_with_markup_characters_is_shown_as_typed_by_the_page_it_writes(self) -> None:
+        """The name is escaped where it goes into the document: `<` would open a tag there and end the heading early."""
+        import html.parser
+
+        name = "Q&A <beta> &amp; R&D"
+        made = self.new("my-notes", "--name", name)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        root = self.tmp / "my-notes"
+
+        class Read(html.parser.HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.tags: list[str] = []
+                self.open = ""
+                self.page = ""
+                self.text: dict[str, str] = {}
+
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                self.tags.append(tag)
+                self.open = tag
+                if tag == "body":
+                    self.page = dict(attrs).get("data-page") or ""
+
+            def handle_endtag(self, tag: str) -> None:
+                self.open = ""
+
+            def handle_data(self, data: str) -> None:
+                if self.open in ("title", "h1"):
+                    self.text[self.open] = self.text.get(self.open, "") + data
+
+        read = Read()
+        read.feed((root / "pages/mynotes.html").read_text(encoding="utf-8"))
+        self.assertEqual((read.text["h1"], read.text["title"], read.page), (name, f"{name} · system", name))
+        self.assertNotIn("beta", read.tags)
+        # The manifest and the page module hold the name as typed: `sd plugin list` and the rail print text, not markup.
+        self.assertEqual(json.loads((root / "sd-plugin.json").read_text(encoding="utf-8"))["name"], name)
+        self.assertIn(f'section="{name}"', (root / "pages/mynotes.py").read_text(encoding="utf-8"))
+        self.assertIn(f"'The {name} plugin is installed.'", (root / "pages/static/mynotes.js").read_text(encoding="utf-8"))
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+
+    def test_a_prefix_the_backbone_reserves_refuses_as_sd_plugin_add_would(self) -> None:
+        # `sd plugin add` refuses each of these, so a starter written under one could never be registered.
+        load_sd()
+        from sd_main_base import RESERVED_PREFIXES
+        cases = [("my-notes", ("--prefix", prefix)) for prefix in sorted(RESERVED_PREFIXES)]
+        for folder, options in (*cases, ("Skills", ()), ("build", ())):
+            with self.subTest(folder=folder, options=options):
+                prefix = options[1] if options else folder.lower()
+                made = self.new(folder, *options)
+                self.assertEqual((made.returncode, made.stdout), (2, ""), made.stderr)
+                self.assertIn(f"sd plugin new: {prefix!r} is reserved by the backbone; pass --prefix", made.stderr)
+                self.assertFalse((self.tmp / folder).exists())
+
+    def test_a_name_with_an_apostrophe_or_a_backtick_refuses_as_the_other_quote_does(self) -> None:
+        # The script holds the name in a '...' string and in a `...` template: either mark ends it early, the script
+        # does not parse, and the page stays at "Reading…".
+        for name in ("Sam's Notes", "My `best` notes"):
+            with self.subTest(name=name):
+                made = self.new("my-notes", "--name", name)
+                self.assertEqual((made.returncode, made.stdout), (2, ""), made.stderr)
+                self.assertIn("with no quote, backslash, brace or control character; pass --name", made.stderr)
+                self.assertFalse((self.tmp / "my-notes").exists())
+
+
 class StalledRootTests(PluginFixture):
     """sd:2540. One plugin root that never answers must not block a lookup it does not own.
 
@@ -1409,6 +1822,19 @@ class CorePolicyConfigTests(PluginFixture):
             with self.subTest(key=key):
                 self.assertNotEqual(self.run_sd("config", "set", "sd." + key, value).returncode, 0)
                 self.assertFalse(self.config_path.exists())
+
+    def test_the_auto_key_takes_a_list_of_its_four_names_and_refuses_another_word(self):
+        """sd:15856, sd:15858. `sd.auto` names what runs with no word from the operator; unset names nothing."""
+        self.assertNotEqual(self.run_sd("config", "get", "sd.auto").returncode, 0)
+        for bad in ("bogus", "threads,bogus", "threads,", ",rule", "Threads", "threads push"):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self.run_sd("config", "set", "sd.auto", bad).returncode, 0)
+                self.assertFalse(self.config_path.exists())
+        for value in ("rule", "threads,push", "enqueue,rule,threads,push"):
+            with self.subTest(value=value):
+                self.assertEqual(self.run_sd("config", "set", "sd.auto", value).returncode, 0)
+                self.assertEqual(self.run_sd("config", "get", "sd.auto").stdout.strip(), value)
+        self.assertEqual(self.config()["config"]["sd"]["auto"], "enqueue,rule,threads,push")  # a machine key, in config.json
 
 
 class PluginSettingRowTests(PluginFixture):
@@ -1728,6 +2154,60 @@ class LifecycleTests(PluginFixture):
         self.assertIn(f"{self.beta}: no {MANIFEST} at {self.beta / MANIFEST}", updated.stderr)
         self.assertEqual(self.head(), new)
 
+    def paged(self) -> None:
+        """Give alpha and beta one dashboard page each, upstream and in the checkout, so a test can ask whether both load."""
+        for name, prefix in (("alpha", "aa"), ("beta", "bb")):
+            pages = self.work / name / "pages"
+            pages.mkdir()
+            (pages / f"{prefix}.py").write_text(
+                "from sd_dashboard.v2.pages import Api, Page\n\n\n"
+                f"def _x(read):\n    return {{'hello': '{prefix}'}}\n\n\n"
+                f"PAGE = Page(section='Page {prefix}', routes=('/{prefix}',), html='{prefix}.html', item='sd:15785',\n"
+                f"            api=(Api('/api/{prefix}/x', _x),))\n", encoding="utf-8")
+            (pages / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title>", encoding="utf-8")
+            self.manifest(self.work / name, {"prefix": prefix, "interface": 1, "config": ConfigTests.DECLARED,
+                                             "dashboard": {"pages": "pages"}})
+        self.push("each plugin gets a page")
+        self.git("pull", "--quiet", cwd=self.checkout)
+
+    def served(self) -> dict[str, object]:
+        """Each plugin's page read as the dashboard serves it (`sd plugin api`): prefix -> its document, or its refusal."""
+        found: dict[str, object] = {}
+        for prefix in ("aa", "bb"):
+            read = self.run_sd("plugin", "api", f"/api/{prefix}/x")
+            found[prefix] = json.loads(read.stdout) if read.returncode == 0 else read.stderr.strip()
+        return found
+
+    def test_an_update_to_a_commit_that_deletes_a_registered_plugin_s_folder_refuses_and_goes_back(self) -> None:
+        """The plain case, with no cut-off update and no pull outside `update`: upstream deletes beta's folder while this
+        machine still registers it. A plugin repository drops a plugin this way; `update` must refuse and put the
+        checkout back, so both plugins' pages go on serving until the operator removes the registration."""
+        self.paged()
+        self.registered()
+        sd_db.initialise(home=self.tmp / "home")
+        both = {"aa": {"hello": "aa"}, "bb": {"hello": "bb"}}
+        self.assertEqual(self.served(), both)
+        old, plugins = self.head(), self.config()["plugins"]
+        shutil.rmtree(self.work / "beta")
+        new = self.push("beta goes away")
+        # By the other plugin's name, by the gone one's, and with no name: every one refuses the same way.
+        for name in (("aa",), ("bb",), ()):
+            with self.subTest(name=name):
+                updated = self.run_sd("plugin", "update", *name)
+                self.assertEqual(updated.returncode, 1, updated.stdout)
+                self.assertEqual(updated.stdout, "", "a refused update named a move or asked for a restart")
+                self.assertIn(f"sd: {self.checkout} at {new[:12]} is refused, so it is back at {old[:12]}: "
+                              f"bb: no {MANIFEST} at {self.beta / MANIFEST}", updated.stderr)
+                self.assertEqual(self.head(), old)
+                self.assertEqual(self.branch(), "main", "a refused update puts the checkout back on its branch")
+                self.assertTrue((self.beta / MANIFEST).is_file())
+                self.assertEqual(self.git("status", "--porcelain", cwd=self.checkout), "")
+                self.assertFalse(self.journal().exists(), "it went back, so nothing is cut off")
+                self.assertEqual(self.config()["plugins"], plugins)
+                self.assertEqual([(e["prefix"], e["readable"], e["head"], e.get("manifestError"), e.get("dashboardError"))
+                                  for e in self.listed()], [("aa", True, old, None, None), ("bb", True, old, None, None)])
+                self.assertEqual(self.served(), both)
+
     def test_a_bad_sibling_at_the_new_commit_puts_the_checkout_back(self) -> None:
         self.registered()
         old = self.head()
@@ -1738,6 +2218,24 @@ class LifecycleTests(PluginFixture):
         self.assertIn(f"back at {old[:12]}", updated.stderr)
         self.assertEqual(self.head(), old)
         self.assertEqual(self.branch(), "main", "a refused update puts the checkout back on its branch")
+
+    def test_a_new_commit_with_a_bad_name_or_channel_puts_the_checkout_back(self) -> None:
+        """sd:15772: `update` runs `add`'s checks on `name` and `channels` too, so no update registers a channel
+        `sd_notify` would then run as written."""
+        self.registered()
+        old = self.head()
+        for block, why in (({"name": ["Beta"]}, "bb: `name` is not a non-empty string"),
+                           ({"channels": [{"id": "phone", "label": "Phone", "send": "bin/push {title}"}]},
+                            "bb: channel 'phone': `send` is a list of arguments")):
+            with self.subTest(block=block):
+                self.manifest(self.work / "beta", {"prefix": "bb", "interface": 1, **block})
+                self.push("beta goes bad")
+                updated = self.run_sd("plugin", "update", "aa")
+                self.assertEqual(updated.returncode, 1, updated.stdout)
+                self.assertIn(why, updated.stderr)
+                self.assertIn(f"back at {old[:12]}", updated.stderr)
+                self.assertEqual(self.head(), old)
+        self.assertNotIn("channels", self.listed()[1])
 
     def test_a_new_commit_listing_a_skill_it_does_not_ship_puts_the_checkout_back(self) -> None:
         """Review of build/sd-4598: `update` runs `add`'s checks, `skills`, `agents` and `bin` included."""

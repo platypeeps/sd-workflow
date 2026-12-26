@@ -28,6 +28,8 @@ bin/sd-review -C "$HOME/repos/my-project"
 `sd-review` sends the change to the reviewer and prints its findings; nothing is posted, and exit 1 means a finding blocks.
 `--reviewers` is your permission for that reviewer to read this repository's diff; without it or a machine-wide consent, nobody receives it.
 With no registry on the machine, the review reads the clone's `providers.yaml`.
+
+For the commands, the workflow database and the dashboard in one step, run `python3 bin/sd_install.py --solo`; [docs/quickstart.md](docs/quickstart.md) walks through it.
 `--repo` also creates the workflow database and registers the checkout.
 It asks before it turns on branch protection, and ends with one list of what review and ship still lack, each with its fix.
 On macOS it also offers to run unattended builders in the sandbox, which is off by default.

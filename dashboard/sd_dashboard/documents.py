@@ -56,7 +56,7 @@ from email.utils import formatdate
 from pathlib import Path
 
 
-def _config_dir() -> Path:
+def config_dir() -> Path:
     """`<config>/project-dashboard`, by the checkout's shared rule."""
     from sd_db import config as system_tools_config
     return system_tools_config.config_dir("project-dashboard")
@@ -78,7 +78,7 @@ def pipe_lines(text: str):
 #: In this machine's config directory (`$SYSTEM_TOOLS_CONFIG`, default
 #: `~/.config/system`), never supplied by a request. The checkout ships
 #: `documents.conf.example` only.
-CONFIG = _config_dir() / "documents.conf"
+CONFIG = config_dir() / "documents.conf"
 
 #: Where checkouts live. Same name and same default as the collectors use, so
 #: one variable moves the collectors and the `docs/dashboard` scan to another
@@ -573,3 +573,5 @@ def documents(root: Root) -> list[dict]:
     return found
 
 
+#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
+_config_dir = config_dir

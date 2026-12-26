@@ -537,7 +537,7 @@ class TheWorkspace(NoVault, ScreenCase):
 
     def test_the_mail_client_is_loaded_once_per_process(self):
         """sd:3532 (review 2026-10-12, A1 F10): each read compiled it again and rebound `sys.modules` under another read."""
-        self.assertIs(notes_screen._mail_intake(), notes_screen._mail_intake())
+        self.assertIs(notes_screen.mail_intake(), notes_screen.mail_intake())
 
     def test_the_account_comes_from_local_notify_s_config_when_none_is_exported(self):
         os.environ.pop("EMAIL_FROM")

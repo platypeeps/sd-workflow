@@ -148,36 +148,40 @@ class TheDocument(ScreenCase):
         self.assertEqual([row["item"] for row in found["settled"]], [None, None])
         self.assertEqual(len(found["pulls"]), 6)
 
-    def test_the_github_page_serves_the_read_in_its_own_view(self):
-        page = next(page for page in pages.PAGES if page.section == "GitHub")
+    def test_the_tickets_page_serves_the_read_and_github_js_opens_its_view_first(self):
+        """sd:15772: GitHub is a plugin page, so its document left the pack; the read's route stays the pack's, on the
+        Tickets page (`github_routes.APIS`), and so do the view's scripts, which the plugin's page loads from /ui/."""
+        self.assertFalse((V2 / "github.html").exists(), "the GitHub page's document is the plugin's")
+        self.assertFalse((V2 / "pages" / "github.py").exists(), "the GitHub page's registration is the plugin's")
+        page = next(page for page in pages.PAGES if page.section == "Tickets")
         self.assertIn("/api/today/github", [api.path for api in page.api])
-        html = (V2 / "github.html").read_text(encoding="utf-8")
-        self.assertIn('<div id="view-pulls" aria-label="Pull requests">', html)
-        self.assertLess(html.index('src="/ui/today-github.js"'), html.index('src="/ui/shell.js"'))
-        self.assertIn("{ id: 'pulls', label: 'Pull requests' }", (V2 / "static" / "github.js").read_text(encoding="utf-8"))
+        self.assertTrue(SCRIPT.is_file())
+        # The views read by name; Pull requests still opens first (operator 2026-12-24).
+        self.assertIn("{ id: 'pulls', label: 'Pull requests', first: true }", (V2 / "static" / "github.js").read_text(encoding="utf-8"))
 
     def views(self):
-        # pack sd:7682: Your issues and Issue Intake are the Issues page's views, with the same heads and filter rows.
-        found = {}
-        for page in ("github.html", "issues.html"):
-            html = (V2 / page).read_text(encoding="utf-8")
-            found.update(re.findall(r'<div id="view-([a-z]+)"[^>]*>(.*?)(?=<div id="view-|</main>)', html, re.S))
-        return found
+        # pack sd:7682: Your tickets and Ticket Intake are the Tickets page's views, with the same heads and filter rows.
+        # sd:15772: Pull requests, Dependabot, Tracked and Protection are views of the GitHub plugin's page, not the pack's.
+        html = (V2 / "issues.html").read_text(encoding="utf-8")
+        return dict(re.findall(r'<div id="view-([a-z]+)"[^>]*>(.*?)(?=<div id="view-|</main>)', html, re.S))
 
     def test_each_view_has_one_filter_row_its_table_joins(self):
-        """pack sd:7215: a table that names no toolbar row gets its column filter as a second row (shell.js); each GitHub
-        view's table names its view's one filter row, as Health's do."""
+        """pack sd:7215: a table that names no toolbar row gets its column filter as a second row (shell.js); each view's
+        table names its view's one filter row, as Health's do."""
         views = self.views()
-        self.assertEqual(sorted(views), ["dependabot", "intake", "issues", "protection", "pulls", "tracked"])
-        drawn = {"pulls": re.findall(r'<table class="ledger st[^"]*"[^>]*>', PAGE_JS)}
-        # sd:11202: Protection moved from Health as a status matrix with no column filter, as it had there.
-        for view, body in ((v, b) for v, b in views.items() if v != "protection"):
+        self.assertEqual(sorted(views), ["intake", "issues"])
+        for view, body in views.items():
             rows = re.findall(r'<div class="filters toolbar-2" id="([a-z-]+)"', body)
             self.assertEqual(len(rows), 1, view)
-            tables = re.findall(r"<table[^>]*>", body) + drawn.get(view, [])
+            tables = re.findall(r"<table[^>]*>", body)
             self.assertTrue(tables, view)
             for table in tables:
                 self.assertIn(f'data-toolbar="{rows[0]}"', table, view)
+        # The Pull requests table today-github.js draws names the filter row the script itself fills (#github-filters).
+        drawn = re.findall(r'<table class="ledger st[^"]*"[^>]*>', PAGE_JS)
+        self.assertEqual(len(drawn), 1)
+        self.assertIn('data-toolbar="github-filters"', drawn[0])
+        self.assertIn("$('github-filters')", PAGE_JS)
 
     def test_refresh_sits_alone_in_each_heads_tools_beside_the_tally(self):
         """pack sd:7214: the tally sat inside .tools and pushed Sync from GitHub under it, off the right edge on Pull
@@ -458,6 +462,61 @@ def repos_doc():
     mix = [(1, "example/anvil"), (2, "example/anvil"), (3, "example/forge"), (4, "example/press")]
     return doc(pulls=[entry(n, repo=repo, ref=f"{repo}#{n}", key=f"{HUB}/{repo}/pull/{n}", url=f"{HUB}/{repo}/pull/{n}")
                       for n, repo in mix])
+
+
+class TheAreaPick(unittest.TestCase):
+    """sd:15772: the shell's Area pick narrows Pull requests. Every list and count of the view is of the picked area's rows;
+    the pick itself gets each area's count from the whole read; a new pick draws again and reads nothing."""
+
+    ROWS = [entry(1, area="personal"), entry(2, area="print"), entry(3, area="print"), entry(4)]
+    SETTLED = [entry(5, state="merged", at_what="merged", area="print"), entry(6, state="merged", at_what="merged", area="personal")]
+    # The shared stand-in's pick (test_v2_tasks.SHELL) over two areas: AREA_PICK(id) picks as the dropdown does.
+    AREAS = ("window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'print', label: '3D-Printing' }];\n"
+             "const AREA_PICK = id => window.shell.view.areaSet(id);\n")
+    run_page = TheScript.run_page
+
+    def page(self, body, found=None):
+        found = doc(pulls=self.ROWS, settled=self.SETTLED) if found is None else found
+        return self.run_page(self.AREAS + "const rows = () => [...ELS['github-sections'].html.matchAll(/pull\\/(\\d+)\">Pull/g)].map(m => +m[1]);\n"
+                             + body, f"(path, body) => [200, {json.dumps(found)}]")
+
+    def test_all_areas_lists_every_row_and_a_pick_only_its_own(self):
+        out = self.page("show(); await flush(); R.all = rows(); AREA_PICK('print'); R.print = rows(); R.tally = ELS['github-tally'].html;"
+                        " R.bar = ELS['github-filters'].html; AREA_PICK('personal'); R.personal = rows(); AREA_PICK(''); R.back = rows();")
+        self.assertEqual(out["R"]["all"], [1, 2, 3, 4])
+        self.assertEqual(out["R"]["print"], [2, 3])
+        self.assertEqual(out["R"]["personal"], [1])
+        self.assertEqual(out["R"]["back"], [1, 2, 3, 4], "a row with no area lists under All areas only")
+        self.assertIn("<span>2 open pull requests</span>", out["R"]["tally"])
+        self.assertIn('data-f="prs" data-v="open" aria-pressed="true">open <span class="n">2</span>', out["R"]["bar"])
+        self.assertEqual(out["gets"], ["/api/today/github"], "a pick draws from the read the page holds")
+
+    def test_the_settled_rows_follow_the_pick_too(self):
+        out = self.page("show(); await flush(); filter('prs', 'closed'); R.all = rows(); AREA_PICK('print'); R.print = rows();"
+                        " R.bar = ELS['github-filters'].html;")
+        self.assertEqual(sorted(out["R"]["all"]), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(sorted(out["R"]["print"]), [2, 3, 5])
+        self.assertIn('aria-pressed="true">with closed <span class="n">3</span>', out["R"]["bar"])
+
+    def test_a_page_that_opens_with_a_pick_draws_only_its_rows(self):
+        out = self.page("AREA_PICK('print'); show(); await flush(); R.rows = rows();")
+        self.assertEqual(out["R"]["rows"], [2, 3])
+
+    def test_the_pick_gets_each_areas_count_of_the_whole_read(self):
+        out = self.page("AREA_PICK('print'); show(); await flush();")
+        self.assertEqual(out["areaCounts"], {"pulls": {"all": 4, "personal": 1, "print": 2}})
+
+    def test_a_read_that_failed_counts_no_row_and_a_pick_after_it_draws_nothing_new(self):
+        out = self.page("show(); await flush(); R.said = ELS['github-sections'].html; AREA_PICK('print'); R.then = ELS['github-sections'].html;",
+                        found=doc(error="database is locked"))
+        self.assertEqual(out["areaCounts"], {"pulls": {"all": 0}})
+        self.assertIn("database is locked", out["R"]["said"])
+        self.assertEqual(out["R"]["then"], out["R"]["said"])
+
+    def test_a_pick_before_the_view_was_read_reads_and_draws_nothing(self):
+        out = self.page("AREA_PICK('print'); R.sections = ELS['github-sections'] ? ELS['github-sections'].html : null;")
+        self.assertEqual(out["gets"], [])
+        self.assertNotIn("<table", out["R"]["sections"] or "")
 
 
 class TheRepoColumnAndFilter(unittest.TestCase):

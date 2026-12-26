@@ -1,4 +1,4 @@
-"""Intake (sd:2123; Skills until sd:13303): the pack catalog with each skill's weekly use. Try, Review, Promote and Demote post routes that
+"""Skills (sd:2123; Intake from sd:13303 until sd:15772): the pack catalog with each skill's weekly use. Try, Review, Promote and Demote post routes that
 stay in server.py's action_route. Re-import and Evaluate post /api/skills/intake, which runs `sd skill intake` and nothing
 else (sd:3992). The Sources view reads the tracked skill repositories, and the Watched view the watch
 entries beside them, at /api/skills/intake/repos and changes them at
@@ -53,8 +53,10 @@ def _tracking(payload, principal):
 
 
 PAGE = Page(
-    section="Intake",
-    routes=("/intake",),
+    section="Skills",
+    # Operator 2026-12-24 (sd:15772): the page is Skills again, at /skills, in the rail's Knowledge group. /intake is no
+    # route: old addresses get no redirect (operator 2026-12-25).
+    routes=("/skills",),
     html="intake.html",
     item="sd:2123",
     api=(Api("/api/skills", _read), Api("/api/skills/intake", write=_intake),

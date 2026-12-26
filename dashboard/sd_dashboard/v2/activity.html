@@ -6,6 +6,10 @@
   read when the page opens and after a write. The journal is runner_exec.execution_journal: palette and runner runs (sd:2183).
   Reviews are the review each merge carried, from its delivery note (sd:2211). A kind whose every source failed to read
   draws unknown, with the reason.
+  The wins wall (sd:15866) is /api/activity/wins (activity_screen.wins): what landed on each day of the last 53 weeks,
+  read when the Events view shows and with each Read again. Its buttons stay in the page, so a press keeps its focus.
+  The Day view (sd:15868) draws the run events of that same /api/activity read, and of its 7-day range for an earlier
+  day: a lane per repository, a bar per build. It makes no read of its own on today.
   Writes: the v1 action route for job retry. Nothing here is sample data.
 -->
 <html lang="en">
@@ -35,6 +39,29 @@
   <div id="state" hidden></div>
   <h2 class="sr">Event kinds</h2>
   <annunciator-strip><ul class="annunciator" id="annunciator"></ul></annunciator-strip>
+  <section class="band" id="wall-band" aria-labelledby="wall-h">
+    <div class="band-head">
+      <h2 id="wall-h">Landed</h2>
+      <p class="sum" id="wall-sum">Reading what landed…</p>
+      <dl class="fig" id="wall-fig"></dl>
+    </div>
+    <div id="wall-state" hidden></div>
+    <div id="wall-read" hidden>
+      <div id="wall-grid"></div>
+      <div class="readout" id="wall-readout" role="group" aria-label="Picked day">
+        <button class="btn quiet sm" type="button" id="wall-prev" aria-label="Day before"><svg class="i" aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
+        <button class="btn quiet sm" type="button" id="wall-next" aria-label="Day after"><svg class="i" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+        <p class="said" id="wall-said" aria-live="polite"></p>
+        <button class="btn quiet sm go" type="button" id="wall-show"></button>
+      </div>
+      <div class="wall-foot">
+        <ul class="key" id="wall-key" aria-label="Key"></ul>
+        <details class="fold"><summary>The days as a table</summary><div id="wall-table"></div></details>
+      </div>
+      <div class="wall-day" id="wall-day" hidden></div>
+    </div>
+    <p class="live" id="wall-live" role="status"></p>
+  </section>
   <!-- The toolbar standard (sd:5281): row 1, the shell's Shapeshift bar (sd:5539); the views and their counts sit in the rail (pack sd:7084). -->
   <div class="toolbar" id="toolbar" data-shift></div>
 
@@ -60,6 +87,33 @@
     <div class="pager" id="pager"></div>
     <p class="note" id="journal-note" hidden></p>
     <p class="note" id="undated" hidden></p>
+  </section>
+  <!-- The Day view (sd:15868): the day's runs by repository on a time axis, from the events the page already read. -->
+  <section id="view-day" aria-labelledby="day-h">
+    <div class="band">
+      <div class="band-head">
+        <h2 id="day-h">Runs of the day</h2>
+        <p class="sum" id="day-sum"></p>
+        <div class="picker" role="group" aria-label="Day">
+          <button class="btn quiet sm" type="button" id="day-prev" aria-label="Day before"><svg class="i" aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
+          <button class="btn quiet sm" type="button" id="day-today">Today</button>
+          <button class="btn quiet sm" type="button" id="day-next" aria-label="Day after"><svg class="i" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+        </div>
+      </div>
+      <div id="day-state" hidden></div>
+      <div id="day-read" hidden>
+        <div id="day-chart"></div>
+        <div class="wall-foot">
+          <ul class="key" aria-label="Key">
+            <li><span class="g g-ok" aria-hidden="true">●</span> landed</li>
+            <li><span class="g g-warning" aria-hidden="true">■</span> failed</li>
+            <li><span class="g g-caution" aria-hidden="true">▲</span> blocked, or over budget: hatched past the due line</li>
+            <li><span class="g g-queued" aria-hidden="true">◌</span> running, or ended with no landing: dashed</li>
+          </ul>
+          <details class="fold"><summary>The runs as a table</summary><div id="day-table"></div></details>
+        </div>
+      </div>
+    </div>
   </section>
 
 </main>

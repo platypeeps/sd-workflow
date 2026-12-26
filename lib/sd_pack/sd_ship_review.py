@@ -500,11 +500,6 @@ def early_blocks(connection: Any, repository: str, branch: str) -> bool:
     return not isinstance(record, dict) or record.get("status") not in PASSING_LEAD_REVIEWS
 
 
-def tree_of(root: pathlib.Path, commit: str) -> str | None:
-    """The tree `commit` holds, or None when git cannot say."""
-    return sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}"], root)
-
-
 def early_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                  binding: dict | None) -> tuple[dict | None, str]:
     """sd:13935. The lane's early pass, recorded while the entry waited, when it covers `head`, and why.
@@ -539,7 +534,7 @@ def early_review(connection: Any, root: pathlib.Path, repository: str, branch: s
     if other := sd_ship_kind.other_review_kind(root, base, head, record.get("lens")):  # one review kind (sd:13401)
         return None, other
     fork =sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root)
-    trees = (tree_of(root, head), tree_of(root, fork) if fork else None)
+    trees = (sd_ship_kind.tree_of(root, head), sd_ship_kind.tree_of(root, fork) if fork else None)
     if None in trees or not isinstance(record.get("head"), str) \
             or trees != (record.get("tree"), record.get("base_tree")):
         return None, "the early review's trees are not this head's: the prediction missed"
@@ -816,6 +811,8 @@ class SharedReview:
     checkout_branch: str | None = None
     #: True while a prepare publishes a pending claim (`claimed`, sd:9268).
     publishing = False
+    #: `GateSteps.single_round` (sd_ship_cli_gate), which `lead_skip_holds` reads a single-round skip with again.
+    single_round: Callable[[str], dict | None]
 
     def __init__(self, root: pathlib.Path, connection, database: pathlib.Path, args, *, store,
                  repository: str, branch: str, head: str, key: str, revision, state: dict,
@@ -872,7 +869,7 @@ class SharedReview:
         if passes:
             report = passes[-1].get("report") or {}
             result["review_selection"] = {"requested_provider": passes[-1].get("requested_provider"),
-                                          "reviewed_by": report.get("reviewed_by", [])}
+                                          "reviewed_by": report.get("reviewed_by", []), "asked_reviews": report.get("asked_reviews")}
             carried = self.state.get("review_carry_forward") or {}
             if carried.get("to") and carried.get("to") == self.state.get("reviewed_head"):
                 result["review_carry_forward"] = carried
@@ -887,9 +884,9 @@ class SharedReview:
         if not passes and waived.get("head") == head and empty_branch_base(self.root, head) == waived.get("base"):
             return {"status": "clean", "findings": [], "subject": {"base": waived["base"], "head": head, "paths": []}}
         skipped = self.state.get("review_skipped") or {}
-        if (not passes and skipped.get("head") == head and self.skip_checked(skipped)
-                and self.lead_skip_holds(skipped, head)):
-            # sd:2998. The gate alone cleared a docs-only or pin-bump head.
+        if ((not passes or skipped.get("tier") == "single-round") and skipped.get("head") == head
+                and self.skip_checked(skipped) and self.lead_skip_holds(skipped, head)):
+            # sd:2998: the gate alone cleared a docs-only or pin-bump head; sd:15772: or one after a single review round.
             return {"status": "clean", "findings": [], "review_skipped": skipped["tier"],
                     "subject": {"base": skipped["base"], "head": head, "paths": []}}
         if not passes:
@@ -964,6 +961,8 @@ class SharedReview:
         if skipped.get("tier") == "docs-only":
             read = sd_ship_kind.declared_lens(self.root)
             return read[0] is None and bool(read[1])  # an unread policy is unknown
+        if skipped.get("tier") == "single-round":
+            return self.single_round(head) is not None  # read again: still tests and prose alone, after its one round
         if skipped.get("tier") != "lead-review":
             return True
         record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,

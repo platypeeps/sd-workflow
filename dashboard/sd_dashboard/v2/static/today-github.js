@@ -281,18 +281,24 @@
     try {
       const doc = await window.shell.getJSON('/api/today/github');
       if (n !== reads) return;
-      DOC = doc;
+      RAW = doc; DOC = narrowed(doc);
       if (!seeded) { seeded = true; F.repo = new Set((param('repo') || '').split(',').filter(Boolean)); }
     } catch (e) {
       if (n !== reads) return;
-      DOC = null; failed = e.message;
+      RAW = DOC = null; failed = e.message;
     }
     objects();
     draw();
+    window.shell?.view?.areaCounts?.(RAW && !RAW.error ? RAW.pulls : [], 'pulls');
     // The selected row's Details show this read's facts; a page opened with ?row=gh:… shows its row once read.
     if (chosen() && pullOf(chosen())) details(chosen(), false);
   }
 
+  // sd:15772: DOC holds the read's rows of the area the rail's Area pick shows, so each list and count follows it.
+  let RAW = null;
+  const inArea = r => window.shell?.view?.inArea?.(r) ?? true;
+  const narrowed = d => (d.error ? d : { ...d, pulls: d.pulls.filter(inArea), issues: (d.issues || []).filter(inArea), settled: d.settled.filter(inArea) });
+  document.addEventListener('shell:area', () => { if (!RAW) return; DOC = narrowed(RAW); objects(); draw(); });
   document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'pulls' && !started) load(); });
   // Read again (github.js) reads this view again once it has been read.
   window.githubPulls = { again: () => started ? load() : undefined };

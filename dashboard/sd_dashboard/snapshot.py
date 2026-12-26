@@ -15,6 +15,12 @@ one began before the write. A failed read keeps the last document and answers it
 never an empty or healthy one; with no document the failure is the answer, as `fleet.collect` raised it. A failure
 newer than `FRESH_SECONDS` starts no other read, so a failing collector runs at most once per `FRESH_SECONDS`.
 `fleet.collect` bounds each read at `fleet.FLEET_SECONDS`. Nothing is kept on disk: a restarted server reads again.
+
+`aged` is the ask of a page that reads once more (sd:15865). The rule above was written when the fleet read took
+0.5 s; at 116 checkouts it takes 4 s, and the first visit after five idle minutes waited on all of it. For that ask a
+document that only aged out is answered at once, marked `refreshing`, and one read starts; while that read runs the
+next ask waits for it, so the page's second read holds the new document. After a write, and with no document, `aged`
+waits as `read` does. `read`, the ask of an action and of a page that does not read again, never answers an aged one.
 """
 
 from __future__ import annotations
@@ -50,15 +56,25 @@ class Snapshot:
 
     def read(self):
         """`(document, observed, stale)`: the document, the UTC time its read began, and why the newest read failed."""
+        return self._read(False)[:3]
+
+    def aged(self):
+        """`read`'s answer and `refreshing`: whether the document aged out and a read that replaces it just started."""
+        return self._read(True)
+
+    def _read(self, aged):
         with self._condition:
             now = self._clock()
             if self._value is not None and self._made > self._before and now - self._began <= KEPT_SECONDS:
                 if now - self._began > FRESH_SECONDS and not self._running and not self._recently_failed(now):
                     self._start()
-                return self._answer()
+                return (*self._answer(), False)
             if self._value is not None and self._failure is not None and self._recently_failed(now) \
                     and self._done > self._before:
-                return self._answer()  # its replacement just failed: answer it stale, not after another wait
+                return (*self._answer(), False)  # its replacement just failed: answer it stale, not after another wait
+            if aged and self._value is not None and self._made > self._before and not self._running:
+                self._start()  # it may end the read at once, when no thread starts: then the answer is stale
+                return (*self._answer(), self._running)
             # The read to wait for: the running one, unless it began before the newest write; else the next one.
             target = max(self._before + 1, self._started if self._running else self._started + 1)
             while self._done < target:
@@ -66,7 +82,7 @@ class Snapshot:
                     self._start()  # it may end the read at once, when no thread starts
                 else:
                     self._condition.wait()
-            return self._answer()
+            return (*self._answer(), False)
 
     def invalidate(self):
         """A write landed: no document read before now is answered until a read begun after it ends."""
@@ -121,17 +137,20 @@ class Kept:
     """`name -> document`, from one `Snapshot` per named compute.
 
     The document gains `observed`, and `stale` when the newest read failed. A copy each time: a screen may not change
-    the kept one.
+    the kept one. `aged(name)` is `Snapshot.aged`'s answer, with `refreshing` true on an aged document.
     """
 
     def __init__(self, computes, **seams):
         self._kept = {name: Snapshot(compute, **seams) for name, compute in computes.items()}
 
-    def __call__(self, name):
+    def __call__(self, name, *, aged=False):
         if name not in self._kept:
             raise ValueError(f"no kept read is named {name!r}")
-        document, observed, stale = self._kept[name].read()
-        return {**document, "observed": observed, **({"stale": stale} if stale else {})}
+        document, observed, stale, refreshing = self._kept[name]._read(aged)
+        return {**document, "observed": observed, **({"stale": stale} if stale else {}), **({"refreshing": True} if refreshing else {})}
+
+    def aged(self, name):
+        return self(name, aged=True)
 
     def invalidate(self):
         for kept in self._kept.values():

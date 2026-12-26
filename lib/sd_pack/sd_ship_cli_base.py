@@ -31,6 +31,8 @@ from sd_review_lenses import AGENT_INSTRUCTION_NAMES as AGENT_INSTRUCTION_NAMES
 from sd_review_lenses import AGENT_INSTRUCTION_SUFFIXES as AGENT_INSTRUCTION_SUFFIXES
 from sd_review_lenses import CODE_DIRECTORIES as CODE_DIRECTORIES
 from sd_review_lenses import DESIGN_RECORDS as DESIGN_RECORDS
+from sd_review_lenses import GATE_NAME as GATE_NAME
+from sd_review_lenses import gate_made as gate_made
 from sd_review_lenses import steers_agents as steers_agents
 from sd_ship_bindings import binding_manifest, review_binding
 from sd_ship_history import digest
@@ -154,6 +156,38 @@ PIN_FILES = (".sd-pack-rev",)
 REVIEW_REQUEST_FLAGS = ("provider", "additional_review_for", "retry_review", "restart_review")
 #: How many shipped paths a stale-review refusal names before it counts the rest.
 UNSHIPPED_NAMED = 5
+#: sd:15844's fence. A test, for the one-round rule, by its file name alone: `test_*.py`, `*_test.*`, `*.test.*`.
+#: `sd_lib.is_test_file` also takes every file in a `tests` folder, and a gate's own runner lives there
+#: (`tests/check.sh`, `tests/run-tests.py`), with the helpers and fixtures a test reads.
+TEST_NAME = re.compile(r"test_[^/]+\.py|[^/]+[._]test\.[^./]+")
+
+
+def named_test(path: str) -> bool:
+    """Whether `path` is a test by its file name (`TEST_NAME`), whatever folder holds it."""
+    return TEST_NAME.fullmatch(path.rsplit("/", 1)[-1]) is not None
+
+
+def whole_tree_rule(root: pathlib.Path, path: str, revisions: tuple[str, ...]) -> bool:
+    """Whether the gate is made of the test module `path` (sd:15844's fence): it declares the test selector's
+    always-run marker, a line of its own, in the file at one of `revisions`. The gate runs such a module on every
+    change, and `make lint` runs the type ratchet of one, so a later head that raises its ceiling was checked
+    by that ceiling alone. `single_round` reads the head and the fork: a head that drops the marker, or the
+    module, changes the gate as well. No list of names is kept. A file that does not decode, or that git reads
+    at none of them, counts: unread is not plain.
+
+    Every other test a later head weakens stays unread: that is the one-round rule's stated cost, not this
+    fence's."""
+    sd_lib.import_sd_db()
+    from sd_db.build_run_base import ALWAYS_RUN_MARKER  # noqa: PLC0415 - import_sd_db put the checkout's lib/ first
+
+    texts = []
+    for revision in revisions:
+        try:
+            texts.append(sd_lib.git_show(root, f"{revision}:{path}"))
+        except UnicodeError:
+            return True
+    return all(text is None for text in texts) or any(
+        line.rstrip() == ALWAYS_RUN_MARKER for text in texts for line in (text or "").splitlines())
 #: What a decoded value is called when the receipt refuses it for not being an
 #: object. JSON's names, not Python's: the reader is looking at a review's
 #: output. `bool` is looked up by exact type, so it does not fall into `int`.

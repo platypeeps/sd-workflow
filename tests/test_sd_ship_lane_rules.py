@@ -65,6 +65,28 @@ class MovedLaneRules(unittest.TestCase):
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue("`skills/sd-ship/references/lane-rules.md`" in skill, "SKILL.md links no lane-rules reference")
 
+    def test_the_lead_rule_names_auto_and_the_three_waits(self) -> None:
+        """sd:15858. A lead enqueues unasked only under `sd.auto` `enqueue` and `repo.runner_merge` `auto`, with a
+        pass at the head; the rule names what waits, and gives the lead no review request and no model-run ship."""
+        rules = RULES.read_text(encoding="utf-8").splitlines()
+        found = [line for line in rules if line.startswith("- A lead enqueues its build with no word from the operator")]
+        self.assertEqual(len(found), 1, "lane-rules.md holds no lead enqueue rule, or two")
+        rule, waits = found[0], rules[rules.index(found[0]) + 1]
+        for phrase in ("while `sd.auto` names `enqueue` and `repo.runner_merge` is `auto`",
+                       "Its review passed at the head and the touched suites passed first.",
+                       "the fix head of a one-round branch whose first round blocked",
+                       "a head whose review blocked and whose blockers are all ruled"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rule)
+        self.assertNotIn("manual", rule, "the rule that lets a lead enqueue names `auto` alone")
+        self.assertEqual(waits, "- It waits for the operator in three cases. The setting is `manual`, has no row or does "
+                                "not read. A `mechanism` member has no failure table. A blocker or a question is open "
+                                "on a member.")
+        self.assertTrue(rules[rules.index(waits) + 1].startswith("- Request Copilot only on a PR the operator names"),
+                        "a review request reaches a person: that line stays, right after the lead rule")
+        front = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
+        self.assertIn("disable-model-invocation: true", front)
+
     def test_the_second_branch_reasons_are_the_ones_beat_takes(self) -> None:
         """Review of build/sd-4455: the rules named `--reason p1`, which beat refuses, and a P1 item, while
         priority grants no branch; the reasons are teammate.SECOND_BRANCH, the urgent mark the third."""

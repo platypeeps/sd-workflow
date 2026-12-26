@@ -5,10 +5,10 @@
 released only when the run exits. Its stdout and stderr go to `<state>/start.log`: a run that dies before it writes its
 record leaves its reason there.
 
-`_judged` reads a run back from its record and the lock. A start newer than the record's own start, with the lock free,
+`judged` reads a run back from its record and the lock. A start newer than the record's own start, with the lock free,
 means the run ended without a record of its own: that reads `failed`, naming `start.log`, never the older run's outcome.
 
-`state_dir`, `spawn`, `_held` and `_judged` name no realm: `place_tiles` and the hoa, research and mail plugins run
+`state_dir`, `spawn`, `lock_held` and `judged` name no realm: `place_tiles` and the hoa, research and mail plugins run
 through them (sd:14967). The mail plugin runs the two `REALMS` of Tasks' Run sweep (sd:13652).
 """
 
@@ -21,7 +21,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-__all__ = ["REALMS", "spawn", "state_dir"]
+__all__ = ["REALMS", "judged", "lock_held", "since", "spawn", "state_dir"]
 
 #: The realms Tasks sweeps, through the mail plugin; a followup one filed carries its `<realm>-sweep:` ref.
 REALMS = ("work", "personal")
@@ -84,7 +84,7 @@ def spawn(state: Path, place: Path, argv: list[str], command: str, what: str, pr
         handle.close()
 
 
-def _held(state: Path, name: str = "lock") -> str | None:
+def lock_held(state: Path, name: str = "lock") -> str | None:
     """The lock's start time while a run holds it, else None. A lock file not there is not held. `name` is another
     lock in `state`, such as a run's own."""
     try:
@@ -100,23 +100,27 @@ def _held(state: Path, name: str = "lock") -> str | None:
         return None
 
 
-def _since(text) -> datetime.datetime | None:
+def since(text) -> datetime.datetime | None:
     try:
         return datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
     except ValueError:
         return None
 
 
-def _judged(out: dict, state: Path, record: dict | None) -> dict:
+def judged(out: dict, state: Path, record: dict | None) -> dict:
     """`out` with `running` and `last`: a start of ours newer than the record's, with the lock free, reads failed."""
-    out["running"] = bool(_held(state)) or bool(record and record.get("running"))
+    out["running"] = bool(lock_held(state)) or bool(record and record.get("running"))
     try:
         began = (state / "lock").read_text(encoding="utf-8").strip()
     except OSError:
         began = ""
-    ours, theirs = _since(began), _since((record or {}).get("started") or "")
+    ours, theirs = since(began), since((record or {}).get("started") or "")
     if not out["running"] and ours and (theirs is None or ours > theirs) and not out["error"]:
         record = {"state": "failed", "started": began, "exit": None, "log": out["start_log"],
                   "reason": f"the sweep started at {began} ended without a record of its own; see {out['start_log']}"}
     out["last"] = record
     return out
+
+
+#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
+_held, _judged, _since = lock_held, judged, since

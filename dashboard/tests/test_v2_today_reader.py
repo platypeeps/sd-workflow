@@ -59,10 +59,13 @@ ROWS_EL.querySelectorAll = () => {
 ROWS_EL.querySelector = () => ROWS_EL.querySelectorAll()[0] || null;
 // The Sessions and Gate lamps are links today.js fills in place: each holds a value.
 ['lamp-sessions', 'lamp-gate'].forEach(id => { const c = document.getElementById(id), v = El(id + '-val'); c.querySelector = () => v; c.val = v; });
+// today.html holds <tbody id="queue"> inside the Queue's table, which the Flow and Stages views hide whole (operator 2026-12-24).
+{ const table = document.getElementById('queue-table'); document.getElementById('queue').closest = sel => sel === 'table' ? table : null; }
 """
+# The Area pick stays the shared stand-in's (test_v2_tasks.SHELL): Decisions reads it on this page.
 SHELL_MORE = r"""
 window.shell.row = () => new URLSearchParams(location.search).get('row');
-OUT.shown = []; OUT.counts = {}; window.shell.view = { show: id => { OUT.shown.push(id); return true; }, current: () => 'now', count: (id, n) => { OUT.counts[id] = n; } };
+OUT.shown = []; OUT.counts = {}; window.shell.view = Object.assign({}, window.shell.view, { show: id => { OUT.shown.push(id); return true; }, current: () => 'now', count: (id, n) => { OUT.counts[id] = n; } });
 { const commands = C;
 """ + RECONCILE + """
   window.shell.reconcile = reconcile; }
@@ -563,6 +566,16 @@ class TheTimeline(ReaderCase):
                             after=self.ANSWER % json.dumps(self.ACTIVITY))
         self.assertIn('aria-label="Last 7 days:', out["R"]["plot"])
 
+    def test_an_activity_kind_with_no_lane_here_is_left_out(self):
+        """sd:15785: Activity lists notifications too; the Timeline's lanes are merges, runs, reviews and commands. An
+        event of another kind inside the window drew no tick and then broke the table under the chart."""
+        self.ACTIVITY = {**self.ACTIVITY, "events": [*self.ACTIVITY["events"], {
+            "id": "push:pushed:alert:1", "k": "notify", "at": "2026-09-06T11:00:00Z", "s": "ok", "what": "pushed an alert"}]}
+        out = self.run_timeline("showTimeline(); await flush();" + self.DRAWN)
+        self.assertEqual(re.findall(r'<rect class="tick (\w+)"', out["R"]["plot"]), ["ok", "warning"])
+        self.assertIn("Port the page", out["R"]["rows"])
+        self.assertNotIn("pushed an alert", out["R"]["rows"])
+
     def test_the_1h_tile_keeps_the_last_hour(self):
         """sd:11383: a 1h tile beside 24h and 7d; pressing it keeps ?range=1h, the summary says "Last hour" and counts
         only that hour, the axis ticks every 10 minutes, and an event link carries the range."""
@@ -648,6 +661,19 @@ R.cells = CELLS.map(c => [c.dataset.src, c.dataset.state, c.title || null]);"""
         self.assertEqual(out["R"]["cells"], [["repos", "unknown", HELP["repos"] + "\nobserved 11:31 UTC · stale: git did not answer"],
                                             ["sessions", "ok", HELP["sessions"] + "\nobserved 11:58 UTC"]])
 
+    def test_a_refreshing_fleet_area_shows_its_time_and_today_reads_once_more(self):
+        """sd:15865: the server answers a fleet area that aged out at once and refreshes it. The lamp says so with the
+        area's time, and the page reads once more; that read waits for the refresh and draws the new document."""
+        out = self.run_page(self.CELLS.split("DOC0.observed")[0] + """
+const fresh = JSON.parse(JSON.stringify(DOC0)); fresh.observed = { repos: { at: '2026-09-06T11:59:00Z', stale: null } };
+DOC0.observed = { repos: { at: '2026-09-06T09:15:00Z', stale: null, refreshing: true } };
+let reads = 0, release = null;
+ANSWER = () => ++reads === 1 ? [200, DOC0] : new Promise(ok => { release = () => ok([200, fresh]); });
+refresh(); await flush();
+R.first = [CELLS[0].title, reads]; release(); await flush(); R.then = [CELLS[0].title, reads];""")["R"]
+        self.assertEqual(out["first"], [HELP["repos"] + "\nas of 09:15 UTC, refreshing", 2])
+        self.assertEqual(out["then"], [HELP["repos"] + "\nobserved 11:59 UTC", 2])
+
     def test_every_lamp_says_what_it_counts_and_what_a_press_does_on_hover(self):
         # Pack sd:7383: the six source cells and the Sessions and Gate links carry a native title; a lamp's own detail follows it.
         out = self.run_page("""const CELLS = Object.keys(HELP0).filter(k => k !== 'sessions' && k !== 'gate').map(src => { const c = El('button'), val = El('span');
@@ -657,6 +683,353 @@ refresh(); await flush();
 R.titles = Object.fromEntries([...CELLS.map(c => [c.dataset.src, c.title]), ['sessions', ELS['lamp-sessions'].title], ['gate', ELS['lamp-gate'].title]]);""".replace(
             "Object.keys(HELP0)", json.dumps(sorted(HELP))))
         self.assertEqual(out["R"]["titles"], HELP)
+
+
+class TheRunningBand(ReaderCase):
+    """sd:15855: Running now, the lane track and its table, from the builders, queues and lane documents /api/now holds
+    (docs/work/2026-12-25-dashboard-visuals, slice 1). The data is invented: `example/widgets` and its neighbours."""
+
+    #: Three runs and four lane entries, as the design's mock draws them. `at(m)` is m minutes from the read.
+    RUNS = """const at = m => new Date(+new Date(DOC0.now) + m * 60000).toISOString();
+const run = (id, item, repo, stage, start, eta, more) => ({ run: 'r' + id, repo, items: [{ item, title: 'Item ' + item, build: id }], step: stage, stage,
+  started: at(start), eta: eta == null ? null : at(eta), eta_why: eta == null ? '2 done runs so far; an ETA needs 3' : 'its budget', state: 'running', ...more });
+const entry = (id, repo, status, step, more) => ({ queue: 'lane', id, repo: '/srv/example/' + repo, title: 'Item ' + id, status, step, since: at(-6), detail: '-', place: null, ...more });
+DOC0.zone = { name: 'UTC' };
+DOC0.builders = { error: '', rows: [run(1, 431, 'widgets', 'building', -52, 38), run(2, 425, 'docs', 'review', -20, null),
+  run(3, 428, 'gadgets', 'building', -117, -27, { teammate: true }), run(4, 440, 'widgets', 'lane', -30, 5)] };
+DOC0.queues = { error: '', suggested: [], rows: [{ queue: 'ready', id: 500, repo: '/srv/example/widgets', title: 'Ready', status: 'ready', since: at(-9), detail: 'P2' },
+  entry(411, 'widgets', 'running', 'merge'), entry(420, 'gadgets', 'held', 'prepare'), entry(419, 'widgets', 'pending', null, { place: 1 }),
+  entry(409, 'docs', 'failed', 'prepare')] };
+DOC0.lane = { ...DOC0.lane, landed: 7 };
+"""
+    DRAW = "refresh(); await flush(); R.band = ELS.running.html;"
+
+    def band(self, more=""):
+        return self.run_page(self.RUNS + more + self.DRAW)["R"]["band"]
+
+    def stage(self, band, name):
+        """The markers of one stage column, each as (item, repository, text), and the column's head."""
+        column = re.search(rf'<div class="run-stage"><h3>{name} (.*?)</h3><ul>(.*?)</ul>', band, re.S)
+        assert column is not None, f"the band holds no {name} stage"
+        marks = re.findall(r'<span class="id">(.*?)</span><span class="repo">(.*?)</span><span class="t">(.*?)</span>', column.group(2))
+        return re.sub(r"<[^>]+>", "", column.group(1)).strip(), marks
+
+    def test_the_track_draws_each_run_and_lane_entry_at_its_stage_with_the_landed_count(self):
+        band = self.band()
+        self.assertIn('<h2 id="running-h">Running now</h2><p class="run-sum">3 builders, 4 changes in the lane, '
+                      '<span class="g-caution" aria-hidden="true">▲</span> 1 over budget</p>', band)
+        # Build and Review hold the open runs; the run at a lane step is its lane entry's marker, and a ready item is none.
+        self.assertEqual(self.stage(band, "Build"), ("2", [("sd:428", "gadgets", "+27m"), ("sd:431", "widgets", "38m")]))
+        self.assertEqual(self.stage(band, "Review"), ("1", [("sd:425", "docs", "no ETA")]))
+        # Gate shows two markers and links the rest to the Queue view; an entry at its merge step is in Merge. The lane
+        # lists a stopped entry last: it is first in its stage, then a held one, so "1 more" never hides either.
+        self.assertEqual(self.stage(band, "Gate"), ("3 1 more", [("sd:409", "docs", "blocked"), ("sd:420", "gadgets", "held")]))
+        self.assertIn('<a class="run-more" href="#view=queue" aria-label="1 more in Gate: open the Queue view">1 more</a>', band)
+        self.assertEqual(self.stage(band, "Merge"), ("1", [("sd:411", "widgets", "6m")]))
+        self.assertIn('<a class="run-landed" href="#view=timeline"><b>7</b><span>landed today</span></a>', band)
+        # A marker is a link to its item, and says in words what its ring or glyph shows.
+        self.assertIn('<a class="run-mk" href="/items/431" title="sd:431 Item 431, widgets: running, 38m left, due ', band)
+        # The ring holds the share of the time left at the read: 38 of 90 minutes.
+        self.assertIn('<circle class="arc" cx="14" cy="14" r="11" pathLength="100" stroke-dasharray="42 100" transform="rotate(-90 14 14)"/>', band)
+        self.assertIn('<a class="run-mk blocked" href="/items/409"', band)
+        self.assertIn('<span class="gl g-warning" aria-hidden="true">■</span><span class="id">sd:409</span>', band)
+
+    def test_the_table_under_the_track_holds_every_row_sorted_by_due_time(self):
+        band = self.band()
+        self.assertIn('<details class="run-fold"><summary>Running now as a table</summary>', band)
+        self.assertEqual(re.findall(r'<th scope="col">(.*?)</th>', band), ["Item", "Repository", "Kind", "Stage", "Since", "Due", "State"])
+        rows = [[re.sub(r"<[^>]+>", "", cell).strip() for cell in re.findall(r"<td>(.*?)</td>", row, re.S)]
+                for row in re.findall(r"<tr><td>.*?</tr>", band, re.S)]
+        self.assertEqual([(row[0], row[2], row[3], row[5]) for row in rows], [
+            ("sd:428 Item 428", "teammate", "Build", "11:33"), ("sd:431 Item 431", "build", "Build", "12:38"),
+            ("sd:425 Item 425", "build", "Review", "no ETA yet"),
+            ("sd:409 Item 409", "lane entry", "Gate", "none: the lane records no ETA"),
+            ("sd:420 Item 420", "lane entry", "Gate", "none: the lane records no ETA"),
+            ("sd:411 Item 411", "lane entry", "Merge", "none: the lane records no ETA"),
+            ("sd:419 Item 419", "lane entry", "Gate", "none: the lane records no ETA")])
+        self.assertEqual([row[6] for row in rows], [
+            "▲ over budget by 27m", "◌ running, 38m left", "◌ running, no ETA yet: 2 done runs so far; an ETA needs 3",
+            "■ failed at prepare", "▲ held at prepare", "◌ running at merge", "◌ pending, place 1"])
+
+    def test_the_track_says_which_part_was_not_read(self):
+        band = self.band("DOC0.builders = { rows: [], error: 'no such table: runner_run' };")
+        self.assertIn('<p class="run-unknown"><span class="said"><span class="g-unknown" aria-hidden="true">▨</span> '
+                      '<b>The build runs were not read:</b> no such table: runner_run. The lane rows still show.</span></p>', band)
+        self.assertEqual((self.stage(band, "Build"), self.stage(band, "Merge")), (("0", []), ("1", [("sd:411", "widgets", "6m")])))
+        band = self.band("DOC0.queues = { rows: [], suggested: [], error: 'database is locked' };")
+        self.assertIn("<b>The lane was not read:</b> database is locked. The build runs still show.</span></p>", band)
+        self.assertEqual((self.stage(band, "Review"), self.stage(band, "Gate")), (("1", [("sd:425", "docs", "no ETA")]), ("0", [])))
+        # With neither part read there is no track and no "Nothing is running".
+        band = self.band("DOC0.builders = { rows: [], error: 'x' }; DOC0.queues = { rows: [], suggested: [], error: 'y' };")
+        self.assertEqual(band.count('class="run-unknown"'), 2)
+        self.assertNotIn("run-track", band)
+        self.assertNotIn("Nothing is running", band)
+        # One part not read and the other empty is not "Nothing is running" either.
+        band = self.band("DOC0.builders = { rows: [], error: 'x' }; DOC0.queues.rows = [];")
+        self.assertIn("The build runs were not read", band)
+        self.assertNotIn("Nothing is running", band)
+
+    def test_a_run_past_its_budget_draws_over_budget(self):
+        band = self.band()
+        # First in its stage, a dashed ring with a triangle and no arc, and the summary counts it.
+        self.assertIn('<a class="run-mk over" href="/items/428" title="sd:428 Item 428, gadgets: over budget by 27m, due 11:33"', band)
+        self.assertIn('<svg class="run-ring over" viewBox="0 0 28 28" aria-hidden="true"><circle class="trk" cx="14" cy="14" r="11"/>'
+                      '<text x="14" y="18" text-anchor="middle">▲</text></svg><span class="id">sd:428</span>', band)
+        self.assertEqual(self.stage(band, "Build")[1][0], ("sd:428", "gadgets", "+27m"))
+        # A headless run past its median is past its usual time: it has no budget to be over.
+        band = self.band("DOC0.builders.rows[2].teammate = false;")
+        self.assertIn("1 past its usual time</p>", band)
+        self.assertNotIn("over budget", band)
+
+    def test_a_run_with_no_eta_draws_no_arc(self):
+        band = self.band()
+        self.assertIn('<svg class="run-ring noeta" viewBox="0 0 28 28" aria-hidden="true"><circle class="trk" cx="14" cy="14" r="11"/></svg>'
+                      '<span class="id">sd:425</span><span class="repo">docs</span><span class="t">no ETA</span>', band)
+
+    def test_nothing_running_is_one_line(self):
+        band = self.band("DOC0.builders.rows = []; DOC0.queues.rows = DOC0.queues.rows.slice(0, 1);")
+        self.assertEqual(band, '<div class="run-head"><h2 id="running-h">Running now</h2><p class="run-sum">Nothing is running. '
+                               '<a href="#view=timeline">7 landed today.</a></p></div>')
+
+    def test_the_filter_bar_names_needs_you_and_not_the_running_table(self):
+        """The bar's text filters Needs you alone. Its placeholder named every table of the view, so with the folded
+        table it read "Filter running now and needs you": Today names what the bar covers on its Needs you view."""
+        self.assertEqual(self.run_page("R.covers = window.PAGE_FILTER;")["R"]["covers"], {"needs": "needs you"})
+
+    def test_a_today_that_was_not_read_says_running_now_was_not_read(self):
+        out = self.run_page(self.RUNS + "ANSWER = () => [500, { error: 'the store did not answer' }];" + self.DRAW)["R"]["band"]
+        self.assertIn("<b>Running now was not read:</b> the store did not answer.</span></p>", out)
+        self.assertNotIn("run-track", out)
+
+    def test_a_refreshing_document_draws_the_track_and_the_next_read_draws_it_again(self):
+        """sd:15865: a kept fleet area that aged out is answered at once and read once more. The track draws from the
+        first answer, which holds the runs, and again from the second."""
+        out = self.run_page(self.RUNS + """
+const fresh = JSON.parse(JSON.stringify(DOC0)); fresh.builders.rows = fresh.builders.rows.slice(0, 1);
+DOC0.observed = { repos: { at: '2026-09-06T09:15:00Z', stale: null, refreshing: true } };
+let reads = 0, release = null;
+ANSWER = () => ++reads === 1 ? [200, DOC0] : new Promise(ok => { release = () => ok([200, fresh]); });
+refresh(); await flush();
+R.first = ELS.running.html; release(); await flush(); R.then = ELS.running.html; R.reads = reads;""")["R"]
+        self.assertIn("3 builders, 4 changes in the lane", out["first"])
+        self.assertIn("1 builder, 4 changes in the lane", out["then"])
+        self.assertEqual(out["reads"], 2)
+
+
+class TheDayDial(ReaderCase):
+    """pack sd:15867: the day dial at the top of the Timeline view, a 24-hour ring of meetings, job slots and builder
+    runs with the same facts as rows beside it (docs/work/2026-12-25-dashboard-visuals, slice 4). The read is 12:00 UTC
+    and the data is invented: `example/widgets`, `feed-sweep` and a calendar of five meetings."""
+
+    PLUGIN = "window.SHELL_PLUGINS = [{ label: 'Calendar', route: '/calendar' }];\n"
+    DAY = """const at = m => new Date(+new Date(DOC0.now) + m * 60000).toISOString();
+const aRun = (id, item, repo, start, eta, more) => ({ run: 'r' + id, repo, items: [{ item, title: 'Item ' + item, build: id }], step: 'building', stage: 'building',
+  started: at(start), eta: eta == null ? null : at(eta), eta_why: eta == null ? '2 done runs so far; an ETA needs 3' : 'its budget', state: 'running', ...more });
+const meet = (id, title, start, end, response) => ({ id: 'work:' + id, area: 'work', title, start: at(start), end: at(end), all_day: false, response, meet: '', link: '' });
+DOC0.zone = { name: 'UTC' };
+DOC0.builders = { error: '', rows: [aRun(1, 431, 'example/widgets', -37, 38), aRun(3, 428, 'example/gadgets', -117, -27, { teammate: true })] };
+DOC0.jobs_day = { error: '', rows: [
+  { name: 'feed-sweep', state: 'failed', last_exit: 1, last_signal: null, per_day: 4, slots: [at(-1080), at(-360), at(0), at(360), at(1080)] },
+  { name: 'backup-nightly', state: 'idle', last_exit: 0, last_signal: null, per_day: 1, slots: [at(-590), at(850)] },
+  { name: 'weekly-scan', state: 'idle', last_exit: 0, last_signal: null, per_day: 0, slots: [at(1680)] },
+  { name: 'ticker', state: 'idle', last_exit: 0, last_signal: null, per_day: 1440, slots: [] }] };
+const AGENDA = { read: at(-1), state: 'read', reason: '', unread: [], days: 7, rows: [
+  meet(1, 'Planning', -180, -150, 'accepted'), meet(2, 'Lunch walk', 0, 45, 'needsAction'), meet(3, 'Vendor sync', 180, 210, 'declined'),
+  meet(4, 'Roadmap', 240, 300, ''), meet(5, 'Tomorrow', 1440, 1500, 'accepted'),
+  { id: 'work:6', area: 'work', title: 'Offsite', start: '2026-09-06', end: '2026-09-07', all_day: true, response: '', meet: '', link: '' }] };
+const ACT = %s;
+ANSWER = path => path === '/api/calendar/agenda' ? [200, AGENDA] : path.startsWith('/api/activity') ? [200, ACT] : [200, DOC0];
+const showTimeline = () => (DOC_LISTENERS['shell:view'] || []).forEach(f => f({ detail: { id: 'timeline' } }));
+const point = (type, k) => ELS['dial-side'].listeners[type][0]({ target: { closest: s => s === '[data-k]' && k != null ? { dataset: { k } } : null } });
+const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].html; R.sum = ELS['dial-sum'].html; R.gets = OUT.gets.slice(); };
+"""
+    SHOW = "showTimeline(); await flush(); drawn();"
+    QUIET = "DOC0.builders.rows = []; DOC0.jobs_day.rows = []; AGENDA.rows = [];"
+
+    def dial(self, body="", plugin=True):
+        return self.run_page(body + self.SHOW, before=self.PLUGIN if plugin else "",
+                             after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
+
+    def titles(self, ring, kind):
+        return re.findall(rf'<path class="{kind}" data-k="\d+" d="[^"]+"><title>([^<]*)</title>', ring)
+
+    def rows(self, html):
+        return [(when, re.sub(r"\s+", " ", what), label) for when, what, label in re.findall(
+            r'<time>([^<]*)</time><span class="g[^"]*" aria-hidden="true">[^<]*</span><span class="what">([^<]*)</span>'
+            r'<span class="band-l">([^<]*)</span>', html)]
+
+    def test_the_day_draws_three_bands_and_the_rows_hold_the_same_facts(self):
+        out = self.dial()
+        ring, side = out["ring"], out["side"]
+        self.assertEqual(out["gets"], ["/api/now", "/api/activity?range=7d", "/api/calendar/agenda"])
+        self.assertIn('<svg class="dial" width="312" height="312"', ring, "three 28 px bands round the hub")
+        self.assertEqual(ring.count('class="d-tick"'), 24)
+        # The hand is the time of the read: 12:00 points straight down, and the rim is thicker up to it.
+        self.assertIn('<path class="d-hand" d="M156.0 196.0L156.0 294.0"/>', ring)
+        self.assertIn('<path class="d-gone" d="M156.0 24.0A132 132 0 0 1 156.0 288.0">', ring)
+        self.assertIn('<text class="d-clock" x="156" y="159" text-anchor="middle">12:00</text>', ring)
+        self.assertEqual(self.titles(ring, "d-meet"), ["Planning, 09:00 to 09:30", "Roadmap, 16:00 to 17:00"])
+        self.assertEqual(self.titles(ring, "d-meet tent"), ["Lunch walk, 12:00 to 12:45, not answered"])
+        self.assertEqual(self.titles(ring, "d-meet no"), ["Vendor sync, 15:00 to 15:30, declined"])
+        # launchd keeps one result per job: the newest slot behind the hand shows it, and a slot ahead has not run.
+        self.assertEqual(self.titles(ring, "d-job"), ["backup-nightly, 02:10, last run ok", "feed-sweep, 06:00",
+                                                      "feed-sweep, 18:00, not run yet"])
+        self.assertEqual(self.titles(ring, "d-job failed"), ["feed-sweep, 12:00, failed with exit 1"])
+        self.assertEqual(self.titles(ring, "d-run"), ["sd:428, started 10:03, due 11:33"])
+        self.assertEqual(self.titles(ring, "d-late"), ["sd:428, 27m over budget"])
+        self.assertEqual(self.titles(ring, "d-run open"), ["sd:431, started 11:23, due 12:38"])
+        self.assertNotIn("d-unread", ring)
+        self.assertNotIn("Tomorrow", ring + side)
+        rest, earlier = side.split('<details class="dial-fold">')
+        self.assertIn("<b>Next:</b> sd:431 is due at <time>12:38</time>, in 38m.", rest)
+        self.assertEqual(self.rows(rest), [
+            ("all day", "Offsite", "meeting"), ("11:33", "sd:428 over budget, example/gadgets", "teammate"),
+            ("12:00", "Lunch walk, 45 min", "meeting, not answered"), ("12:38", "sd:431 due, example/widgets", "builder"),
+            ("15:00", "Vendor sync, 30 min", "meeting, declined"), ("16:00", "Roadmap, 60 min", "meeting"),
+            ("18:00", "feed-sweep", "job")])
+        self.assertIn("<summary>Earlier today, 4 marks</summary>", earlier)
+        self.assertEqual(self.rows(earlier), [
+            ("02:10", "backup-nightly, last run ok", "job"), ("06:00", "feed-sweep", "job"),
+            ("09:00", "Planning, 30 min", "meeting"), ("12:00", "feed-sweep, failed with exit 1", "job")])
+        # Each row is a link, and a declined meeting is struck through.
+        self.assertRegex(rest, r'<li class="declined"><a href="/calendar" data-k="\d+"><time>15:00</time>')
+        self.assertRegex(rest, r'<a href="[^"]*431" data-k="\d+"><time>12:38</time>')
+        self.assertRegex(rest, r'<a href="/health#view=jobs" data-k="\d+"><time>18:00</time>')
+        self.assertIn("5 meetings, 4 job slots, 2 builder runs", out["sum"])
+        self.assertIn('Meetings: Calendar, read <time datetime="2026-09-06T11:59:00.000Z">11:59</time>', earlier)
+        self.assertIn("Jobs: launchd slots and the last result; 1 job that runs more often is in Health, not drawn", earlier)
+
+    def test_a_full_day_folds_the_rows_after_the_next_eight(self):
+        # A machine with fifty job slots a day: the list beside the ring stays short, and the fold holds the rest.
+        out = self.dial("DOC0.jobs_day.rows.push({ name: 'sweeper', state: 'idle', last_exit: 0, last_signal: null, per_day: 12,"
+                        " slots: Array.from({ length: 12 }, (_, i) => at(30 + 50 * i)) });")
+        rest, later, earlier = out["side"].split('<details class="dial-fold">')
+        self.assertEqual(len(self.rows(rest)), 8)
+        self.assertIn("<summary>Later today, 11 more</summary>", later)
+        self.assertEqual(len(self.rows(later)), 11)
+        self.assertEqual(self.rows(later)[-1], ("21:40", "sweeper", "job"))
+        self.assertIn("<summary>Earlier today, 4 marks</summary>", earlier)
+        self.assertEqual(len(self.titles(out["ring"], "d-job")), 15, "every slot keeps its mark")
+
+    def test_a_run_overdue_since_yesterday_still_draws_its_overrun(self):
+        out = self.dial("DOC0.builders.rows = [aRun(9, 440, 'example/docs', -1000, -800)];")
+        ring = out["ring"]
+        self.assertEqual(self.titles(ring, "d-run"), [], "its planned time was yesterday")
+        self.assertRegex(ring, r'<path class="d-late" data-k="\d+" d="M156\.0 86\.0A70 70 0 0 1 156\.0 226\.0L[^"]+"><title>sd:440, 13h 20m past its usual time</title>')
+        self.assertIn(("22:40", "sd:440 past its usual time, example/docs", "builder"), self.rows(out["side"]))
+
+    def test_the_dial_asks_no_agenda_without_the_plugin(self):
+        out = self.dial(plugin=False)
+        self.assertEqual(out["gets"], ["/api/now", "/api/activity?range=7d"], "the page asks no agenda")
+        # The ring closes up: two bands, so the rim is one band nearer the hub.
+        self.assertIn('<svg class="dial" width="252" height="252"', out["ring"])
+        self.assertNotIn("d-meet", out["ring"])
+        self.assertNotIn('data-band="meet"', out["ring"])
+        self.assertEqual(self.titles(out["ring"], "d-run open"), ["sd:431, started 11:23, due 12:38"])
+        self.assertNotIn("Meetings", out["side"])
+        self.assertNotIn("meeting", out["sum"])
+        self.assertIn("4 job slots, 2 builder runs", out["sum"])
+
+    def test_an_agenda_not_read_hatches_its_band(self):
+        down = "No calendar was read: personal: the calendar was not read: TimeoutError: no answer in 20 s."
+        for name, answer, why in (
+                ("the read fails", "ANSWER0 = ANSWER; ANSWER = p => p === '/api/calendar/agenda' ? [502, { error: 'the plugin did not answer' }] : ANSWER0(p);",
+                 "<b>Meetings were not read:</b> the plugin did not answer."),
+                ("down", f"AGENDA.state = 'down'; AGENDA.reason = {json.dumps(down)}; AGENDA.unread = ['personal', 'work']; AGENDA.rows = [];",
+                 f"<b>Meetings were not read:</b> {down}"),
+                ("unknown", "AGENDA.state = 'unknown'; AGENDA.rows = [];", "<b>Meetings were not read:</b> the calendar answered unknown."),
+                ("in part", "AGENDA.state = 'partial'; AGENDA.reason = 'Not every calendar was read: personal: no Google account is set.'; AGENDA.unread = ['personal'];",
+                 "<b>Meetings, in part:</b> Not every calendar was read: personal: no Google account is set.")):
+            with self.subTest(name):
+                out = self.dial(answer)
+                ring = out["ring"]
+                self.assertEqual(ring.count('<circle class="d-unread" data-band="meet"'), 1, "the meetings band is hatched")
+                self.assertIn(why, out["side"], "the key says why")
+                self.assertIn("meetings not read", out["sum"])
+                # The other bands draw.
+                self.assertEqual(ring.count('class="d-unread"'), 1)
+                self.assertEqual(len(self.titles(ring, "d-job")), 3)
+                self.assertEqual(self.titles(ring, "d-run open"), ["sd:431, started 11:23, due 12:38"])
+                self.assertNotIn("Nothing on the day yet", out["side"])
+                # A calendar read in part still draws what it read, on the hatch.
+                self.assertEqual(len(self.titles(ring, "d-meet")), 2 if name == "in part" else 0)
+
+    def test_read_again_on_the_timeline_reads_the_agenda_again(self):
+        """sd:15865: the agenda was asked only when the Timeline showed, so one that failed stayed "Meetings were not
+        read" with the old error until the view changed: Read again read Today and the Activity lanes, never the agenda."""
+        asked = "OUT.gets.filter(p => p === '/api/calendar/agenda').length"
+        out = self.run_page(f"""ANSWER0 = ANSWER; ANSWER = p => p === '/api/calendar/agenda' ? [502, {{ error: 'the plugin did not answer' }}] : ANSWER0(p);
+showTimeline(); await flush(); R.failed = ELS['dial-side'].html; ANSWER = ANSWER0;
+window.shell.view.current = () => 'timeline'; window.PAGE_AGAIN.run(); await flush(); R.asked = {asked}; R.side = ELS['dial-side'].html;
+window.shell.view.current = () => 'now'; window.PAGE_AGAIN.run(); await flush(); R.elsewhere = {asked};""",
+                            before=self.PLUGIN, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
+        self.assertIn("<b>Meetings were not read:</b> the plugin did not answer.", out["failed"])
+        self.assertEqual(out["asked"], 2, "Read again on the Timeline asks the agenda again")
+        self.assertNotIn("Meetings were not read", out["side"])
+        self.assertIn("Lunch walk", out["side"])
+        self.assertEqual(out["elsewhere"], 2, "Read again on another view asks no agenda")
+
+    def test_the_palettes_read_again_on_the_timeline_asks_the_agenda_too_and_waits_for_none(self):
+        """sd:15865: Today has two Read Today again, the header's and the command palette's, and only the header's asked
+        the agenda again on the Timeline. Both run one function. It does not wait for the agenda: the dial draws when
+        the agenda answers."""
+        asked = "OUT.gets.filter(p => p === '/api/calendar/agenda').length"
+        out = self.run_page(f"""ANSWER0 = ANSWER; ANSWER = p => p === '/api/calendar/agenda' ? new Promise(() => {{}}) : ANSWER0(p);
+window.shell.view.current = () => 'timeline'; R.before = {asked}; R.done = false;
+refresh().then(() => {{ R.done = true; }}); await flush(); R.asked = {asked};
+R.same = window.PAGE_AGAIN.run === window.PAGE_COMMANDS.find(c => c.label === 'Read Today again').run;""",
+                            before=self.PLUGIN, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
+        self.assertEqual(out["before"], 0)
+        self.assertEqual(out["asked"], 1, "the palette's Read Today again asks the agenda on the Timeline")
+        self.assertTrue(out["done"], "Read again does not wait for the agenda")
+        self.assertTrue(out["same"], "the header and the palette run one function")
+
+    def test_an_agenda_still_being_read_is_hatched_and_never_a_free_day(self):
+        out = self.dial(self.QUIET + "ANSWER0 = ANSWER; ANSWER = p => p === '/api/calendar/agenda' ? new Promise(() => {}) : ANSWER0(p);")
+        self.assertEqual(out["ring"].count('<circle class="d-unread" data-band="meet"'), 1)
+        self.assertIn("<b>Meetings were not read:</b> the calendar is being read.", out["side"])
+        self.assertNotIn("Nothing on the day yet", out["side"])
+
+    def test_an_empty_day_says_so(self):
+        out = self.dial(self.QUIET)
+        ring = out["ring"]
+        self.assertIn("<b>Nothing on the day yet.</b> No meeting, job slot or builder run.", out["side"])
+        self.assertEqual((ring.count('class="d-tick"'), ring.count('class="d-hand"')), (24, 1), "ticks and the hand")
+        for mark in ("d-meet", "d-job", "d-run", "d-late", "d-unread"):
+            self.assertNotIn(mark, ring)
+        self.assertNotIn("<b>Next:</b>", out["side"])
+        self.assertIn("0 meetings, 0 job slots, 0 builder runs", out["sum"])
+
+    def test_jobs_or_runs_that_were_not_read_hatch_their_band(self):
+        out = self.dial("DOC0.jobs_day = { rows: [], error: 'launchctl did not answer' }; DOC0.builders = { rows: [], error: 'database is locked' };")
+        self.assertEqual(re.findall(r'<circle class="d-unread" data-band="(\w+)"', out["ring"]), ["run", "job"])
+        self.assertIn("<b>Job slots were not read:</b> launchctl did not answer.", out["side"])
+        self.assertIn("<b>Builder runs were not read:</b> database is locked.", out["side"])
+        self.assertIn("5 meetings, job slots not read, builder runs not read", out["sum"])
+        self.assertEqual(len(self.titles(out["ring"], "d-meet")), 2, "the meetings still draw")
+
+    def test_a_day_that_was_not_read_says_so(self):
+        out = self.dial("ANSWER = () => [500, { error: 'the store did not answer' }]; refresh(); await flush();")
+        self.assertEqual(out["ring"], "")
+        self.assertIn("<b>The day was not read:</b> the store did not answer.", out["side"])
+
+    def test_the_row_under_focus_or_the_pointer_marks_its_arc(self):
+        out = self.run_page(self.SHOW + """R.before = R.ring.includes('d-sel');
+const k = /<a href="[^"]*431" data-k="(\\d+)"/.exec(R.side)[1];
+point('focusin', k); R.focus = ELS['dial-ring'].html; point('focusout', null); R.blur = ELS['dial-ring'].html.includes('d-sel');
+point('pointerover', k); R.over = ELS['dial-ring'].html.includes('d-sel'); point('pointerout', null); R.out = ELS['dial-ring'].html.includes('d-sel'); R.k = k;""",
+                            before=self.PLUGIN, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
+        self.assertEqual((out["before"], out["blur"], out["over"], out["out"]), (False, False, True, False))
+        self.assertEqual(out["focus"].count(f'<path class="d-sel" data-k="{out["k"]}"'), 1)
+
+    def test_the_dial_waits_for_the_timeline_and_asks_the_agenda_each_time_it_shows(self):
+        out = self.run_page("""R.first = ELS['dial-ring'] ? ELS['dial-ring'].html : null; R.early = OUT.gets.slice();
+showTimeline(); await flush(); refresh(); await flush(); R.read = OUT.gets.filter(p => p === '/api/calendar/agenda').length;
+R.hand = ELS['dial-ring'].html.includes('d-hand'); showTimeline(); await flush(); R.again = OUT.gets.filter(p => p === '/api/calendar/agenda').length;""",
+                            before=self.PLUGIN, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
+        self.assertIsNone(out["first"], "nothing is drawn while the Timeline view is hidden")
+        self.assertEqual(out["early"], ["/api/now"], "the dial adds no read to the first paint")
+        self.assertEqual((out["read"], out["hand"], out["again"]), (1, True, 2), "a read of Today moves the hand and asks no agenda")
 
 
 class TheUnreadLamps(ReaderCase):
@@ -1068,7 +1441,7 @@ class TheDecideBadge(unittest.TestCase):
     def run_page(self, body):
         decision = {**TheBadge.DECISION, "recommended": None}
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL
-                  + "\nwindow.shell.attention = a => OUT.attention.push(a);"
+                  + "\nwindow.shell.attention = a => OUT.attention.push(a);\n"
                   + f"\nvar LIST = {json.dumps({'decisions': [decision, {**decision, 'note': 8}]})};\n"
                   + "ANSWER = (path, body) => path === '/api/decisions' ? [200, LIST]"
                     " : [200, { revision: 'b'.repeat(64), ruling: { id: 99, kind: 'decision', body: 'x' } }];\n"
@@ -1235,6 +1608,33 @@ R.drawn = OUT.drawn; R.jobs = icons('dark:jobs'); R.prs = icons('dark:prs');""")
         self.assertIn(["collector.fix", "Fix", "bot"], out["R"]["jobs"])
         self.assertNotIn("collector.fix", [c for c, _, _ in out["R"]["prs"]])
         self.assertIn(["collector.sync", "Sync from GitHub", "rotate-ccw"], out["R"]["prs"])
+
+    def test_details_link_a_rows_source_on_the_page_and_view_that_lists_it(self):
+        """sd:15772: pull requests are the Pull requests view of the GitHub page, so the link names that view, as the
+        link to jobs names Health's Jobs view (sd:11304). sd:15785: the GitHub page is its plugin's, at the address the
+        registry gives (SHELL_PAGES); without the plugin nothing serves it, so Details shows no link."""
+        body = BAR + ACT + """DOC0.needs.push(DARK('jobs'), DARK('prs')); refresh(); await flush();
+const pick = id => ROWS_EL.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id } } : null } });
+pick('dark:prs'); R.prs = ELS.details.html; pick('dark:jobs'); R.jobs = ELS.details.html;"""
+        out = self.run_page(body, before="window.SHELL_PAGES = { GitHub: '/github' };\n")
+        self.assertIn('<p><a href="/github#view=pulls">Open Pull requests in GitHub</a></p>', out["R"]["prs"])
+        self.assertIn('<p><a href="/health#view=jobs">Open Jobs in Health</a></p>', out["R"]["jobs"])
+        bare = self.run_page(body)
+        self.assertNotIn("Open Pull requests", bare["R"]["prs"])
+        self.assertNotIn("/github", bare["R"]["prs"])
+        self.assertIn('<p><a href="/health#view=jobs">Open Jobs in Health</a></p>', bare["R"]["jobs"])
+
+    def test_details_link_a_repo_row_to_the_repos_page_only_where_that_page_is(self):
+        """sd:15865: a repo row linked to /management ("Open Repos in Management"), which has no Repos view since Repos
+        became a plugin's page. The link goes to that page, at the address the registry gives (SHELL_PAGES), and is
+        absent without it, as the pull requests' link is."""
+        body = BAR + ACT + """DOC0.needs.push(DARK('repos')); refresh(); await flush();
+ROWS_EL.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id: 'dark:repos' } } : null } }); R.repos = ELS.details.html;"""
+        out = self.run_page(body, before="window.SHELL_PAGES = { Repos: '/gh/repos' };\n")
+        self.assertIn('<p><a href="/gh/repos">Open Repos in Repos</a></p>', out["R"]["repos"])
+        bare = self.run_page(body)
+        self.assertNotIn("Open Repos", bare["R"]["repos"])
+        self.assertNotIn("/management", bare["R"]["repos"])
 
     def test_a_broken_row_with_no_fix_gains_one_on_the_row_and_in_details(self):
         """pack sd:8113: a broken row no Fix serves (the pull request collector) shows review-and-fix among its icons and
@@ -1464,3 +1864,49 @@ class Pinned(ReaderCase):
                         json.dumps([BOARD]))
         self.assertIsNone(out["R"]["frame"])
         self.assertEqual(out["R"]["heads"], 0)
+
+    def test_a_pin_under_a_plugin_pages_own_document_root_is_that_pages_view_and_not_todays(self):
+        """sd:15772: /documents/ponies/… pinned while a plugin page serves /ponies is that page's view; another root's pin stays."""
+        other = {"id": "pin-notes-map", "label": "Map", "href": "/documents/notes/map.app.html"}
+        for plugins, views in (([{"label": "Ponies", "route": "/ponies"}], ["pin-notes-map"]),
+                               ([{"label": "Pon", "route": "/pon"}], ["pin-ponies-board", "pin-notes-map"]),
+                               ([], ["pin-ponies-board", "pin-notes-map"])):
+            with self.subTest(plugins=plugins):
+                out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id).slice(4); R.main = MAIN.html || '';",
+                                    before=f"window.SHELL_PLUGINS = {json.dumps(plugins)};\nwindow.TODAY_PINS = {json.dumps([BOARD, other])};\n" + BEFORE)
+                self.assertEqual(out["R"]["views"], views)
+                self.assertEqual('id="view-pin-ponies-board"' in out["R"]["main"], "pin-ponies-board" in views)
+
+
+class GetStarted(ReaderCase):
+    """sd:15772: on a machine with no repository yet (SHELL_FIRST_RUN, /ui/sections.js) Today leads with the four first
+    steps, above its views. The panel writes nothing and stays hidden everywhere else."""
+
+    def box(self, first):
+        return self.run_page("R.html = ELS['first-run'] ? ELS['first-run'].html : null; R.hidden = ELS['first-run'] ? ELS['first-run'].hidden : null;"
+                             " R.posts = OUT.posts.length;", before=f"window.SHELL_FIRST_RUN = {first};\n")["R"]
+
+    def test_a_machine_with_no_repository_reads_the_four_steps(self):
+        box = self.box("true")
+        self.assertIs(box["hidden"], False)
+        self.assertIn('<h2 id="first-h">Get started</h2>', box["html"])
+        self.assertEqual(re.findall(r"<li><b>([^<]+)</b>", box["html"]),
+                         ["Register a repository.", "File a task.", "Add what you need.", "Learn the pages."])
+        self.assertIn("<code>python3 bin/sd_install.py --repo ~/code/my-repo</code>", box["html"])
+        self.assertEqual(re.findall(r'<a href="([^"]+)">([^<]+)</a>', box["html"]),
+                         [("/tasks", "Tasks"), ("/settings#view=plugins", "Settings, Plugins"), ("/help", "Help")])
+        self.assertEqual(box["posts"], 0)
+
+    def test_a_machine_with_a_repository_shows_no_panel(self):
+        for first in ("false", "undefined", "0"):
+            with self.subTest(first=first):
+                self.assertEqual(self.box(first), {"html": None, "hidden": None, "posts": 0})
+
+    def test_the_panel_is_a_labelled_hidden_section_above_the_views(self):
+        html = (V2 / "today.html").read_text(encoding="utf-8")
+        panel = '<section class="first-run" id="first-run" aria-labelledby="first-h" hidden></section>'
+        self.assertEqual(html.count(panel), 1)
+        self.assertLess(html.index('id="toolbar"'), html.index(panel))
+        self.assertLess(html.index(panel), html.index('id="view-digest"'))
+        # .first-run sets no display, and its own rule hides it while hidden.
+        self.assertIn(".first-run[hidden] { display: none; }", (V2 / "static" / "today.css").read_text(encoding="utf-8"))

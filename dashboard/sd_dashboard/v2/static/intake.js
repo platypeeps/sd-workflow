@@ -18,9 +18,9 @@
 const { html, put, plural, cells } = window.markup;
 // The views, for the shell's view switch: the catalog, then the tracked repositories and skill use (sd:5881,
 // skills-usage.js), each read the first time its view opens.
-// sd:13303: the page is Intake; its Skills view is the catalog, Sources the tracked skill repositories, and Watched the
+// sd:15772: the page is Skills (Intake from sd:13303 until then); its Catalog view is the catalog, Sources the tracked skill repositories, and Watched the
 // watch entries `sd skill intake --tracked` lists apart (sd:13232), read by the same reader as Sources.
-window.PAGE_VIEWS = [{ id: 'catalog', label: 'Skills' }, { id: 'intake', label: 'Sources', api: '/api/skills/intake/repos' },
+window.PAGE_VIEWS = [{ id: 'catalog', label: 'Catalog' }, { id: 'intake', label: 'Sources', api: '/api/skills/intake/repos' },
   { id: 'watched', label: 'Watched', api: '/api/skills/intake/repos' }, { id: 'usage', label: 'Usage', api: '/api/skills/usage' }];
 // Palette "This page" group and the key sheet. shell.js reads both at start, so they are set before the shell runs.
 window.PAGE_KEYS = [['/', 'Filter, run or adopt a skill'], ['→', 'In the field: the next reading (filter, run, adopt)']];

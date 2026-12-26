@@ -118,7 +118,7 @@ class Hooks(BrowserSession):
         super().setUp()
         self.addCleanup(plugins.install, [])  # first in, last out: the core's own pages are back when it runs
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.enterContext(mock.patch.object(source_intake, "_state", lambda: self.tmp / "intake"))
+        self.enterContext(mock.patch.object(source_intake, "state_dir", lambda: self.tmp / "intake"))
         self.enterContext(mock.patch.object(command_journal, "POLL_SECONDS", 0.05))
         self.install()
         self.assertEqual(plugins.SKIPPED, [])
@@ -274,6 +274,8 @@ class ThePluginHooks(Hooks):
         command, upload, setting = 'Command(r"/api/hoa/download"', 'Upload("/api/hoa/attach/file", (".heic",), 64)', 'Setting("dashboard.hoa_thresholds", "The problem lines."'
         cases = (
             (command, 'Command(r"/api/tasks/build"', "command /api/tasks/build is outside /api/hoa/"),
+            # Closing review (sd:15862): each branch of a command's pattern is held to the prefix, as a route's is.
+            (command, 'Command(r"/api/hoa/download|/api/zz/take"', "command /api/hoa/download|/api/zz/take is outside /api/hoa/"),
             (command, 'Command(r"/api/hoa/downlaod"', "command /api/hoa/downlaod matches no POST route of its page"),
             ("run=Settle(lambda answer, record: {\"started\": answer[\"started\"], \"source\": record[\"target\"]}, _look)", 'run="downlod"',
              "command /api/hoa/download names the run reader 'downlod', which the core does not have"),
@@ -324,7 +326,7 @@ class ThePluginHooks(Hooks):
         for folder in ("dashboard/sd_dashboard", "lib/sd_db", "lib/sd_pack"):
             for path in (pack / folder).rglob("*.py"):
                 for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.fullmatch(r"dashboard\.(?!(?:sh|js|css|html|py)$)[a-z][a-z0-9_]*", node.value):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.fullmatch(r"dashboard\.(?!(?:sh|js|css|html|py|json)$)[a-z][a-z0-9_]*", node.value):
                         named.add(node.value)
         self.assertIn("dashboard.realms", named)
         declared = {entry.key for page in v2.registry.collect(v2.registry.__path__, v2.registry.__name__) for entry in page.settings}
@@ -441,7 +443,7 @@ class TheRawRoutes(Hooks):
         for new, why in (('Api("/today", print)', "raw route /today is outside /home/"),
                          ('Api("/home", print)', "raw route /home is outside /home/"),
                          ('Api("/home/assistant", write=print)', "raw route /home/assistant takes a read and no write"),
-                         ('Api(pattern=r"/home/x|/today", example="/home/x", read=print)', "raw route /home/x|/today answers a page's address")):
+                         ('Api(pattern=r"/home/x|/today", example="/home/x", read=print)', "raw route /home/x|/today is outside /home/")):
             with self.subTest(new=new):
                 self.assertEqual(HOME.count(raw), 1)
                 self.assertEqual(self.skipped(home=HOME.replace(raw, new)), [("home", why)])

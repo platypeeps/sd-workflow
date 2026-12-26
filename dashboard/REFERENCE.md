@@ -502,7 +502,11 @@ Documents' Hide, keyed `designs/<path>` or `designs/product:<name>`; the Hidden
 lamp shows the hidden rows, and a hidden row leaves the other lamps and the badge. The
 classic listing was retired in sd:3402; [`docs/pages/designs.md`](docs/pages/designs.md) has the detail.
 
-A mockup is served at its path in the tree, under `/designs/`. Its relative
+A mockup is served at its path in the tree, under `/designs/<token>/`. The token
+is new with each start; `GET /api/designs`, which needs a session, hands the
+address out as `served`, and `/designs/<path>` without it is a 404 (sd:15861):
+the sandboxed page loads its own files with no cookie, so the address is the
+check, and no page on another site can include a data script. Its relative
 links, such as `../../../foundation/tokens.css`, therefore resolve to files in
 the same checkout. `designs.resolve()` is the one rule, and the listing and the
 server both call it:

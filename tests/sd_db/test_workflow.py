@@ -25,12 +25,12 @@ from sd_db.workflow import (
     WorkflowError,
     add_item_note,
     allowed_statuses,
-    areas,
     capture_task,
     change_status,
     edit_item,
     is_audit_note,
     item_area,
+    item_asset,
     item_state,
     resolve_item_note,
     schema_kinds,
@@ -185,26 +185,27 @@ class ItemArea(WorkflowCase):
         again = edit_item(self.db, item, {"area": None}, who="operator")
         self.assertEqual(again, cleared)
 
-    def test_an_area_other_than_home_hoa_personal_or_a_realm_is_refused_and_writes_nothing(self):
+    def test_a_value_that_is_no_area_id_is_refused_and_writes_nothing(self):
         state = self.capture()
-        for area in ("work", "acme", "all", "Home", "", 1, True):
-            with self.subTest(area=area), self.assertRaisesRegex(
-                    WorkflowError, "area must be one of home, hoa, personal, or null"):
+        for area in ("all", "Home", "two words", "-lead", "", 1, True):
+            with self.subTest(area=area), self.assertRaisesRegex(WorkflowError, "area must be an area id"):
                 edit_item(self.db, state["item"]["id"], {"area": area}, who="operator")
             self.assertEqual(item_state(self.db, state["item"]["id"]), state)
 
-    def test_a_realm_id_of_the_dashboard_realms_setting_is_an_area(self):
-        """pack sd:8062: the areas are home, hoa, personal and the realm ids the
-        dashboard.realms row names, read when the edit runs, never a fixed list."""
-        self.assertEqual(areas(self.db), ("home", "hoa", "personal"))
-        set_setting(self.db, "dashboard.realms", "realm|work|Work|/repos/*\nrealm|work|Work|/w/*\n"
-                    "realm|lab|Lab|/lab\nrealm|hoa|Clash|/x\nnot a line\n")
-        self.assertEqual(areas(self.db), ("home", "hoa", "personal", "work", "lab"))
+    def test_a_plugin_imports_the_three_core_area_ids_by_name(self):
+        """sd:15785: a plugin's library imports `AREAS` from here, so the name stays though the edit checks no list."""
+        from sd_db.workflow import AREAS
+
+        self.assertEqual(AREAS, ("home", "hoa", "personal"))
+
+    def test_an_area_id_on_no_realms_line_is_an_area(self):
+        """sd:15785: a plugin names its repositories in its own `repos` key, so
+        its area id is on no dashboard.realms line; the edit takes any area id."""
         item = self.capture()["item"]["id"]
-        for area in ("work", "lab", "personal"):
+        for area in ("alpha", "demo-2", "personal"):
             self.assertEqual(item_area(edit_item(self.db, item, {"area": area}, who="operator")["item"]), area)
-        with self.assertRaisesRegex(WorkflowError, "area must be one of home, hoa, personal, work, lab, or null"):
-            edit_item(self.db, item, {"area": "acme"}, who="operator")
+        set_setting(self.db, "dashboard.realms", "realm|work|Work|/repos/*\n")
+        self.assertEqual(item_area(edit_item(self.db, item, {"area": "alpha"}, who="operator")["item"]), "alpha")
 
     def test_a_stale_revision_or_unreadable_fields_refuse_the_area(self):
         state = self.capture()
@@ -225,6 +226,12 @@ class ItemArea(WorkflowCase):
                              ("not json", None), ('{"area": ["home"]}', None)):
             with self.subTest(fields=fields):
                 self.assertEqual(item_area({"fields": fields}), area)
+
+    def test_item_asset_reads_only_a_whole_number(self):
+        for text, want in (('{"asset": 3}', 3), ('{"asset": "3"}', None), ('{"asset": true}', None), ("not json", None),
+                           (None, None), ("[1]", None)):
+            with self.subTest(fields=text):
+                self.assertEqual(item_asset(text), want)
 
 
 class StatusGuards(WorkflowCase):
@@ -1309,7 +1316,7 @@ class KindEditing(WorkflowCase):
         item = create_item(self.db, kind="idea", title="Mine", fields={"area": "work", "note": "kept"})
         moved = edit_item(self.db, item, {"area": "personal"}, who="operator")
         self.assertEqual(json.loads(moved["item"]["fields"]), {"area": "personal", "note": "kept"})
-        self.refused(item, {"area": "nowhere"}, "area must be one of")
+        self.refused(item, {"area": "No Where"}, "area must be an area id")
         self.refused(item, {"area": "work", "title": "Renamed"}, "own editing workflow")
         piece = create_item(self.db, kind="idea", title="Draft")
         set_item_fields(self.db, piece, piece="pieces/draft")

@@ -674,9 +674,19 @@ diagram as an image, and no other diagram: the render put the
 plain `text` block after it, and drew the SVG as the PNG `image.path` names.
 Drive and the served page keep the document as written. On every write of
 the page, a redrain included, upload the image again: call
-`notion-create-file-upload` with a `.png` filename, then run
-`sd-research-kit upload <request file name> <upload_url> <authorization>`
-with the `upload_url` and the `authorization` header it returned. It sends
+`notion-create-file-upload` with a `.png` filename, then run the kit's
+`upload` as one command, with the `upload_url` it returned as an argument
+and the value of the `authorization` header it returned as one line on
+standard input:
+
+```
+sd-research-kit upload <request file name> <upload_url> <<'AUTH'
+<authorization>
+AUTH
+```
+
+The value is never an argument, where a process list shows it; the form
+with it as a third argument exits 2. The kit sends
 the request's own PNG to that address only, and prints the line to write,
 `<image source="file-upload://<id>">caption</image>`. Write `content` with
 that line in place of the `{{archify-image}}` line. An upload that exits

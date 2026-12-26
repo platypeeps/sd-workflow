@@ -69,6 +69,21 @@ from .writes import add_note, create_item, record_state, reopen_note
 #: `sd-review` triggers past the item's ruling round that name no data-loss, secret-leak or trust-boundary path:
 #: `file_past_cap` files these, and any other trigger, or none, still blocks (sd:14520).
 FILED_TRIGGERS = frozenset({"caller", "recorded", "synthetic", "out_of_model"})
+#: sd:15852. What a blocker's own family or summary says when it loses data or leaks a secret. `trigger` asks a
+#: reader where the input comes from, so `caller` fits a loss a real caller reaches, and such a blocker was
+#: filed past the cap on that word alone. A floor, not a reading: a hit only keeps the blocker for the lead.
+LOSS_OR_LEAK = re.compile(
+    r"(?i)data[-_ ]?loss|secret[-_ ]?leak|\bleak(?:s|ed|ing|age)?\b"
+    r"|\b(?:los(?:e|es|ing|t)|delet(?:e|es|ed|ing)|overwrit(?:e|es|ing|ten)|truncat(?:e|es|ed|ing)"
+    r"|corrupt(?:s|ed|ing)?|destroy(?:s|ed|ing)?|wip(?:e|es|ed|ing))\b"
+    r"|\b(?:secret|credential|password|passphrase)s?\b|\b(?:api|private|access)[-_ ]?(?:key|token)s?\b")
+
+
+def fileable(row: dict) -> bool:
+    """Whether blocker `row` may be filed past the cap: its trigger is one of `FILED_TRIGGERS`, and neither its
+    family nor its summary says it loses data or leaks a secret (`LOSS_OR_LEAK`, sd:15852)."""
+    said = " ".join(value for value in (row.get("family"), row.get("summary")) if isinstance(value, str))
+    return isinstance(trigger := row.get("trigger"), str) and trigger in FILED_TRIGGERS and not LOSS_OR_LEAK.search(said)
 
 #: The one form a FILE ruling's reason names the item the lead filed for it in: it starts `filed as sd:N`.
 CITED = re.compile(r"filed as sd:(\d{1,18})\b")
@@ -236,8 +251,9 @@ class ReviewSteps:
         """The review past the item's ruling round (`ITEM_ROUNDS`, operator ruling, fleet sd:14514), less each
         blocker on no data-loss or secret-leak path (`sd-review`'s `trigger`), filed as a follow-up item: the
         build ships without it. Any other still blocks, for the lead to rule (`capped_end`): `loss_or_leak`,
-        `untrusted` (a trust boundary), and a trigger missing or unknown, fail closed (sd:14520 review)."""
-        kept = [row for row in answer["blockers"] if row.get("trigger") not in FILED_TRIGGERS]
+        `untrusted` (a trust boundary), a trigger missing or unknown, fail closed (sd:14520 review), and one whose
+        own family or summary says it loses data or leaks a secret, whatever its trigger (`fileable`, sd:15852)."""
+        kept = [row for row in answer["blockers"] if not fileable(row)]
         for index, row in enumerate(row for row in answer["blockers"] if row not in kept):
             self.once(f"past-cap:{head}:{index}", functools.partial(self.file_follow_up, row, head, past_cap=True))
         return dict(answer, status="blocking" if kept else "advisory", blockers=kept)

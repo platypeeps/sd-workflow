@@ -28,7 +28,7 @@ from . import paths
 from .database import transaction
 from .errors import SdDbError
 from .hygiene import moved_waits
-from .reads import item_lane_entries, stale_lane_ended
+from .reads import item_lane_entries, stale_lane_ended, ticket_hold
 
 #: The item statuses, and the note kind a change writes. `parked` is a pause (sd:11275): a park records the
 #: status it left in `fields.park` (`PARK`), and Unpark restores it.
@@ -418,11 +418,11 @@ def transition(
     does; without it the park stays (`_transition`, sd:11275).
     """
     with transaction(connection):
-        row = connection.execute(
-            "SELECT id, kind, status, source, fields FROM item WHERE id = ?", (item,)
-        ).fetchone()
+        row = connection.execute("SELECT id, kind, status, source, fields FROM item WHERE id = ?", (item,)).fetchone()
         if row is not None:
             refuse_base_status(row)
+            if target == "in_progress" != row["status"] and (held := ticket_hold(connection, item)):
+                raise TransitionRefused(held)  # another person holds its ticket (`sd.ticket_guard`, pack sd:15875)
         return _transition(connection, item, target, who=who, reason=reason, session=session, unpark=unpark)
 
 

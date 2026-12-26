@@ -1326,6 +1326,29 @@ class TheProbe(Store):
                 self.assertIn(line, left)
         self.assertEqual([line for line in left if " ship:" in line], [f"reference state {ship} ship:{'e' * 64}"])
 
+    def test_the_state_references_are_read_through_the_index_for_every_kind(self):
+        """sd:15852: each lookup named no `kind`, so it walked the whole table, twice per item, 0.24 s an item
+        on 2026-12-25. Every kind is still read: a hidden row's `view` state names its item by the same key."""
+        self.clear_clones()
+        self.newer()
+        hidden = record_state(self.db, "view", key=f"contribution:item:{self.probe}", body={"hidden": True})
+        ship = record_state(self.db, "checkpoint", key="ship:" + "e" * 64, body={"item": self.probe})
+        ran: list[str] = []
+        self.db.set_trace_callback(ran.append)
+        try:
+            left = self.plan(self.probe)["left"]
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertIn(f"reference state {hidden} contribution:item:{self.probe}", left)
+        self.assertIn(f"reference state {ship} ship:{'e' * 64}", left)
+        asked = [sql for sql in ran if sql.startswith("SELECT id, key FROM state WHERE") and " key" in sql[30:]]
+        self.assertGreaterEqual(len(asked), 2, ran)
+        for sql in asked:
+            with self.subTest(sql=sql):
+                plan = " ".join(row[3] for row in self.db.execute("EXPLAIN QUERY PLAN " + sql))
+                self.assertIn("state_by_kind_key", plan)
+                self.assertNotIn("SCAN state", plan)
+
     def test_palette_scopes_are_left_as_references(self):
         self.clear_clones()
         self.newer()

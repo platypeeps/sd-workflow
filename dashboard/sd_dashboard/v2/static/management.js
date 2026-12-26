@@ -4,7 +4,15 @@
 const { html, put, plural, cells, tile } = window.markup;
 // sd:5080: the four areas are the shell's views (shell.js, view:start): the shell draws the tabs, keeps #view=<id> and the
 // last choice, and fires 'shell:view'. Each lamp shows its view. Set before shell.js reads it.
-window.PAGE_VIEWS = [{ id: 'repos', label: 'Repos' }, { id: 'sessions', label: 'Sessions' }, { id: 'deploys', label: 'Deploys' }];
+// sd:15772: the rail's Area pick narrows Repos; each registered repo carries its `area` (pages/management.py).
+// sd:15784: a view is on the page that holds its panel. Management holds Machines and Sessions; Repos is the GitHub
+// plugin's page (its document loads this script with the one panel). REPOS_AT is where a repo's settings open from here.
+const HAS = id => !!document.getElementById(`view-${id}`);
+const REPOS_AT = HAS('repos') ? '' : (window.SHELL_PAGES?.Repos || '');
+if (HAS('repos')) window.PAGE_AREAS = 'repos';
+// sd:15772: Deploys is part of Machines: a satellite's refresh is its card's, and the upload link sits under the cards.
+if (location.pathname === '/management' && location.hash === '#view=deploys') history.replaceState(history.state, '', `${location.pathname}${location.search}#view=machines`);
+window.PAGE_VIEWS = [{ id: 'machines', label: 'Machines' }, { id: 'repos', label: 'Repos' }, { id: 'sessions', label: 'Sessions' }].filter(v => HAS(v.id));
 // sd:11202: Machine moved to Health > Machine, and sd:11304 Schedules to Health > Jobs: an old Management link to either
 // (#view=<id> or ?view=<id>) lands there.
 const MOVED = { machine: '/health#view=machine', schedules: '/health#view=jobs' };
@@ -26,7 +34,8 @@ const tilde = p => { const h = GIT?.root ? GIT.root.replace(/\/repos\/?$/, '') :
 const nameOf = p => p.replace(/^~\/(repos\/)?/, '');
 const hhmm = iso => iso ? iso.slice(11, 16) : '';
 // a fleet section's time: when the snapshot read it, and ▨ with the reason when its newest read failed.
-const seen = d => html`${hhmm(d?.observed || READ)} UTC${d?.stale ? html` · <span class="g-unknown">▨</span> stale: ${d.stale}` : ''}`;
+// `refreshing`: the server answered a kept document that aged out; the reader reads once more (adopt, sd:15865).
+const seen = d => html`${d?.refreshing ? 'as of ' : ''}${hhmm(d?.observed || READ)} UTC${d?.refreshing ? ', refreshing' : ''}${d?.stale ? html` · <span class="g-unknown">▨</span> stale: ${d.stale}` : ''}`;
 // build: the document's sources say which reads failed; a failed one renders as unknown with its reason, never as empty.
 const why = s => DOC?.sources?.[s] || '';
 function absorb(doc) {
@@ -40,7 +49,7 @@ function absorb(doc) {
       channels: r.channels || 'none', chProblem: r.channels_problem || null,
       dependabot: r.dependabot ?? null, depGate: r.dependabot_gate || null, github_issues: r.github_issues ?? null, issues_scope: r.issues_scope ?? null, jira_project: r.jira_project ?? null,
       created: r.created_at, updated: r.updated_at, review: r.review, protection: r.protection, runtimes: r.runtimes,
-      owner: m ? m[1] : '?', slug: m ? `${m[1]}/${m[2]}` : '', name: nameOf(r.path), registered: true, git: gitBy[r.path] || null };
+      owner: m ? m[1] : '?', slug: m ? `${m[1]}/${m[2]}` : '', name: nameOf(r.path), registered: true, git: gitBy[r.path] || null, area: r.area };
   });
   const unreg = (GIT?.repos || []).filter(g => !REPOS.some(r => r.path === tilde(g.path)))
     .map(g => ({ path: tilde(g.path), remote: '', managed: '—', merge: '—', lane: '—', mode: '—', owner: '—', slug: '', name: nameOf(tilde(g.path)), registered: false, git: g }));
@@ -51,7 +60,7 @@ function absorb(doc) {
   // build (sd:1629): the settings columns sort on their shown words.
   ALL.forEach(r => { const rv = r.review || {}, rt = r.runtimes || {}; r.floor = rv.severity_floor || ''; r.copilot = rv.automatic_deep == null ? '' : String(rv.automatic_deep);
     r.python = rt.python?.value || ''; r.node = rt.node?.value || ''; });
-  SESS = doc.sessions; CLAUDE = doc.claude; SATS = doc.satellites || null; UPLOAD = doc.upload || null;
+  SESS = doc.sessions; CLAUDE = doc.claude; SATS = doc.satellites || null; UPLOAD = doc.upload || null; TILES = doc.tiles?.rows || [];
 }
 // Age of the last fetch at the reading, as v1 words it (repos_screen._age).
 const age = iso => { const m = Math.max(0, Math.floor((Date.parse(READ) - Date.parse(iso)) / 60000)); return isNaN(m) ? 'no fetch' : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`; };
@@ -69,7 +78,7 @@ const repoParam = params.get('repo');
 // The shell owns the view (#view=<id>); an older ?view= link still opens its view (DOMContentLoaded below). Either is
 // checked against the four names before anything indexes by it.
 const VIEWS = window.PAGE_VIEWS.map(v => v.id);
-let view = 'repos';
+let view = VIEWS[0];
 const LIST_STATE = () => ({ repos: [RS, 'name', 1, repoCols()] })[view];
 function setURL() {
   const p = new URLSearchParams();
@@ -106,26 +115,30 @@ function showView(v) {
   defaultDetails();
 }
 // build: the three lamps count from the reading; a source that failed is unknown and says so. A lamp shows its view.
-const LOOK = { repos: 'folder-code', sessions: 'bot', deploys: 'rocket' };
+const LOOK = { machines: 'hard-drive', repos: 'folder-code', sessions: 'bot' };
 function lamps() {
   const L = {};
   const set = (v, state, val) => { L[v] = { state, val }; };
   if (DOC?.repos) set('repos', 'ok', html`<b>${REPOS.length}</b> rows · ${REPOS.filter(r => r.merge === 'auto').length} auto`);
   else set('repos', 'unknown', html`▨ not read`);
   // build (sd:5106): a Claude session that waits on the operator lights the lamp first. Sessions not read, or one whose
-  // status was not read, are not "nobody waits": the lamp is unknown unless an abandoned worktree already lights it.
+  // status was not read, are not "nobody waits": the lamp is unknown. Worktrees are the Checkouts page's (sd:15783).
   const waiting = CLAUDE ? CLAUDE.sessions.filter(r => r.waiting).length : 0;
   const unheard = CLAUDE ? CLAUDE.sessions.filter(r => r.waiting === null).length : null;
   if (waiting) set('sessions', 'caution', html`<b>${waiting}</b> ▲ ${waiting === 1 ? 'waits' : 'wait'} on you`);
-  else if (unheard !== 0 && !SESS?.abandoned) set('sessions', 'unknown', unheard === null ? html`▨ Claude sessions not read` : html`<b>${unheard}</b> ▨ not known to wait`);
+  else if (unheard !== 0) set('sessions', 'unknown', unheard === null ? html`▨ Claude sessions not read` : html`<b>${unheard}</b> ▨ not known to wait`);
   else if (SESS?.stale) set('sessions', 'unknown', html`▨ stale since ${hhmm(SESS.observed)} UTC`);
-  else if (SESS) set('sessions', SESS.abandoned ? 'caution' : 'ok', html`<b>${SESS.processes.length}</b> sd-* · ${SESS.abandoned ? `▲ ${SESS.abandoned} abandoned` : 'no abandoned'}`);
+  else if (SESS) set('sessions', 'ok', html`<b>${SESS.processes.length}</b> sd-*`);
   else set('sessions', 'unknown', html`▨ not read`);
-  // sd:5108: Deploys counts the satellites' refresh results; with none listed it names where this Mac's services are (sd:11304).
-  if (SATS?.satellites.length) { const n = k => SATS.satellites.filter(x => SATSTATE(x) === k).length;
-    set('deploys', n('warning') ? 'warning' : n('queued') ? 'queued' : n('unknown') ? 'unknown' : 'ok', html`<b>${SATS.satellites.length}</b> satellites · ${n('warning') ? `■ ${n('warning')} failed` : n('queued') ? `${n('queued')} waiting` : 'refreshed'}`); }
-  else if (SATS) set('deploys', 'ok', html`no satellite · services on Health`);
-  else set('deploys', 'unknown', html`▨ satellites not read`);
+  // sd:15772: Machines is the worst of the machines' Health readings; until they are read it waits, and a failed read is unknown.
+  // sd:5108: a satellite whose last refresh failed is a warning, one that has not answered yet waits.
+  // sd:15785: a machine whose own read is out is no "nothing to watch": the lamp says how many are still being read.
+  const all = FLEET ? fleet() : [], reading = all.filter(m => m.reading).length;
+  if (all.length > reading) { const sat = k => (SATS?.satellites || []).filter(x => SATSTATE(x) === k).length, n = all.filter(m => WORSE[m.state] > 0).length;
+    const worst = all.reduce((a, m) => (WORSE[m.state] > WORSE[a] ? m.state : a), sat('warning') ? 'warning' : 'ok');
+    set('machines', worst === 'ok' && reading ? 'queued' : worst, html`<b>${all.length}</b> ${all.length === 1 ? 'machine' : 'machines'} · ${sat('warning') ? `■ ${sat('warning')} refresh failed`
+      : n ? `${GLYPH[worst]} ${n} to look at` : reading ? `◌ ${reading} reading` : sat('queued') ? `${sat('queued')} refreshing` : 'nothing to watch'}`); }
+  else set('machines', fleetWhy ? 'unknown' : 'queued', fleetWhy ? html`▨ not read` : html`◌ reading`);
   put(document.getElementById('annunciator'), cells([...window.PAGE_VIEWS.map(v => ({ button: true, state: L[v.id].state, pressed: v.id === view,
     attrs: html` data-view="${v.id}"`, label: v.label, mark: I(LOOK[v.id]), val: L[v.id].val, sr: `state ${L[v.id].state} · shows ${v.label}` }))]));
 }
@@ -176,7 +189,7 @@ function repoRows() {
   const { chips, free } = tokens();
   const managed = chips.managed || RS.managed, merge = chips.merge || RS.merge, research = RS.research && researchPaths();
   if (RS.research && !RESEARCH) readResearch();
-  return ALL.filter(r => (!managed || r.managed === managed) && (!merge || r.merge === merge)
+  return ALL.filter(r => shell.view.inArea(r) && (!managed || r.managed === managed) && (!merge || r.merge === merge)
       && (!RS.research || (!!research && research.has(r.path) === (RS.research === 'yes')))
       && free.every(f => (r.path + ' ' + r.remote).toLowerCase().includes(f)))
     .sort((a, b) => String(a[RS.sort]).localeCompare(String(b[RS.sort]), 'en', { numeric: true }) * RS.dir);
@@ -216,13 +229,13 @@ function settingCells(r) {
     <td class="d mono" data-k="checks">${checksCell(r.protection)}</td><td class="d mono" data-k="python">${pinCell(r.runtimes, 'python')}</td><td class="d mono" data-k="node">${pinCell(r.runtimes, 'node')}</td>`;
 }
 function renderRepos() {
-  const el = document.getElementById('view-repos');
+  const el = document.getElementById('view-repos'); if (!el) return;
   if (!DOC.repos) { put(el, unknown('The repo table was not read', why('repos'), 'sd db repo list')); return; }
   if (repoParam) return renderRepoPage(el);
   const rows = repoRows(), shown = pageOf(rows, RS);
   const auto = REPOS.filter(r => r.merge === 'auto').length, managed = REPOS.filter(r => r.managed === 'yes').length;
   const c = GIT?.counts || {};
-  shell.view.count('repos', rows.length);
+  shell.view.count('repos', rows.length); shell.view.areaCounts(ALL, 'repos');
   put(el, html`<div class="sec-head"><h2 id="repos-h">Repos <button class="help" type="button" aria-label="Help: Repos" data-help="<b>Every registered repo.</b> Open one for its settings, review rules and GitHub protection.">${I('circle-help')}</button></h2>
       <p class="tally">${hides(rows.length, ALL.length, 'repo')}<span>${REPOS.length} registered</span><span>${managed} managed</span><span>${auto} lane merge auto</span></p>
       <p class="tally" id="git-tally">${GIT ? html`${c.repos ?? 0} checkouts under ${tilde(GIT.root || '') || 'the fleet root'} · ${c.dirty ?? 0} dirty · ${c.ahead ?? 0} ahead · ${GIT.repos.filter(g => g.state === 'behind').length} behind default · git read ${seen(GIT)}` : html`<span class="g-unknown">▨</span> git state not read: ${why('git')}`}</p>
@@ -243,7 +256,7 @@ function renderRepos() {
 }
 // Refresh git state (sd:5614, sd:6697): the post writes nothing, but an answered post makes the next read wait for a new git reading (sd:4955).
 const refreshRepos = () => window.shell.post('/api/repos/refresh', {}).then(reread).then(() => 'Git state refreshed');
-document.getElementById('view-repos').addEventListener('click', e => {
+document.getElementById('view-repos')?.addEventListener('click', e => {
   if (e.target.closest('.rowact')) return;
   const cols = e.target.closest('[data-f="cols"]');
   if (cols) { RS.cols = cols.dataset.v === 'settings' ? 'settings' : 'git'; if (!repoCols().some(c => c[0] === RS.sort)) RS.sort = 'name'; renderRepos(); return setURL(); }
@@ -391,7 +404,7 @@ function renderRepoPage(el) {
       ${!pr || pr.status === 'unknown' ? unknown(pr ? 'Protection unknown' : 'Not read', pr?.reason || why('repos') || 'no protection reading for this repo', r.slug ? `gh api repos/${r.slug}/rulesets` : '')
         : html`${setRow('status', pr.status)}
            ${pr.gaps.length ? pr.gaps.map(g => setRow(html`<code>${g.id}</code>`, html`<span class="g-caution" aria-hidden="true">▲</span> gap<p class="why">${g.gap || ''}</p>`)) : setRow('gaps', 'none found')}
-           <p class="note">Every repo's gaps side by side: <a href="/github#view=protection">GitHub, Protection</a>.</p>`}
+           ${window.SHELL_PAGES?.GitHub ? html`<p class="note">Every repo's gaps side by side: <a href="${window.SHELL_PAGES.GitHub}#view=protection">GitHub, Protection</a>.</p>` : ''}`}
     </section>`);
   pending.forEach(p => markPending(p.key));
 }
@@ -519,10 +532,10 @@ function showProposals(open) {
   shell.setContext(`${r.name} settings`);
   if (open) shell.openPane('tab-details');
 }
-document.getElementById('view-repos').addEventListener('change', e => {
+document.getElementById('view-repos')?.addEventListener('change', e => {
   const c = e.target.closest('select[data-set], input[data-set]'); if (c) propose(c.dataset.set, c.value.trim());
 });
-document.getElementById('view-repos').addEventListener('click', e => {
+document.getElementById('view-repos')?.addEventListener('click', e => {
   const b = e.target.closest('.segctl [data-set]');
   if (b) propose(b.dataset.set, b.dataset.v);
   if (e.target.closest('[data-ch-clear]')) propose('channels', null);
@@ -574,15 +587,12 @@ const colOf = field => field === 'runner-merge' ? 'runner_merge' : 'managed';
 
 // ---------- Commands (products/system/commands.md) ----------
 // build (sd:2485): one object per drawn row, for shell.read to put and to retire once a read stops listing it. The ship
-// lane's build rows moved to Queue's Overview (pack sd:7115, sd:7217). Process and live-worktree rows take no command; their objects
+// lane's build rows moved to Queue's Overview (pack sd:7115, sd:7217). Process rows take no command; their objects
 // let a selection or a ?row= link survive a read. A pending proposal is the page's own and stays until it is withdrawn.
 function objects() {
   const out = ALL.map(r => ({ id: `repo:${r.path}`, type: 'repo', label: r.name, path: r.path, row: r }));
   (CLAUDE?.sessions || []).forEach(r => out.push({ id: `cs:${r.id}`, type: 'claude session', label: r.name || r.id, sid: r.id, pid: r.pid, row: r }));
-  if (SESS) out.push({ id: 'wt:abandoned', type: 'worktrees', label: `${SESS.abandoned} abandoned worktrees`, n: SESS.abandoned },
-    { id: 'wt:live', type: 'live worktrees', label: `${liveTrees()} live worktrees` },
-    ...SESS.processes.map((p, i) => ({ id: `proc:${i}`, type: 'process', label: p.command })),
-    ...(SESS.worktrees || []).map((t, i) => ({ id: `tree:${i}`, type: 'worktree', label: t.name })));
+  if (SESS) out.push(...SESS.processes.map((p, i) => ({ id: `proc:${i}`, type: 'process', label: p.command })));
   out.push({ id: 'repos:git', type: 'git state', label: 'Git state' });
   if (SATS?.satellites.length) out.push({ id: 'sats:request', type: 'satellite refresh', label: 'Refresh satellites', request: SATS.request },
     ...SATS.satellites.map(x => ({ id: `sat:${x.host}`, type: 'satellite', label: x.host })));
@@ -670,8 +680,6 @@ function registerCommands() {
       undo: undoOf },
     ...Object.values(ROUTE).map(([type]) => ({ id: `${type.split(' ').slice(0, -1).join('').toLowerCase()}.withdraw`, on: type, label: 'Withdraw', does: 'Drops this proposal from the list; nothing was run.', risk: 'safe', executes: false,
       run: o => { withdraw(o.key, true); return `Proposal withdrawn · ${o.title}`; } })),
-    { id: 'wt.prune', on: 'worktrees', label: 'Prune', does: 'Removes records of worktrees whose folders are gone; this cannot be undone.', key: 'p', risk: 'confirm', primary: () => true, when: () => 'no dashboard route: run the CLI line', cli: () => 'sd sessions prune --abandoned',
-      consequence: o => `Removes ${o.n} worktree registrations whose directories are gone. Branches and files stay.` },
     // sd:6697: Refresh <what>, a registered command whose tip names the source and what it writes.
     { id: 'repos.refresh', on: 'git state', label: 'Refresh git state', does: 'Checks every repo\'s branch and changes again; writes nothing.', icon: 'rotate-ccw', risk: 'safe', primary: () => true,
       cli: () => 'no CLI: the next fleet reading reads git', sends: () => 'POST /api/repos/refresh {}', executes: true, run: () => refreshRepos() },
@@ -827,7 +835,7 @@ function claudeDetails(r, act) {
     <p class="why">From Claude's own session list, the session's transcripts, its processes and git. Sessions on other machines are not listed.</p>${act}`;
 }
 function renderSessions() {
-  const el = document.getElementById('view-sessions');
+  const el = document.getElementById('view-sessions'); if (!el) return;
   put(el, html`
     <div class="sec-head"><h2 id="claude-h">Claude sessions <button class="help" type="button" aria-label="Help: Claude sessions" data-help="<b>This Mac's Claude sessions.</b> Safe to exit means idle, no helper or merge watch running under it, and no unpushed work in its checkouts. A stalled or unread agent counts as running until it gives a final answer.">${I('circle-help')}</button></h2><p class="tally">${CLAUDE ? html`<span>${plural(CLAUDE.sessions.length, 'session')}</span><span>${CLAUDE.builders.running == null ? html`<span class="g-unknown" aria-hidden="true">▨</span> builders not counted` : plural(CLAUDE.builders.running, 'builder') + ' running'}</span><span>claude agents · ${hhmm(CLAUDE.read)} UTC</span>` : ''}</p></div>
     ${renderClaude()}
@@ -837,28 +845,14 @@ function renderSessions() {
       : SESS.processes.length ? html`<table class="ledger" aria-labelledby="agents-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Command</th><th scope="col">Running for</th><th scope="col">PID</th></tr></thead>
       <tbody>${SESS.processes.map((p, i) => html`<tr data-id="proc:${i}"><td class="g g-ok">●<span class="sr">ok</span></td><td class="what"><button type="button">${p.command}</button></td><td class="d mono" data-k="up">${p.elapsed}</td><td class="d num">${p.pid}</td></tr>`)}</tbody></table>${SESS.processes_truncated ? html`<p class="why">The table was cut at ${SESS.processes_ceiling}, so these are a floor.</p>` : ''}`
       : html`<p class="empty">${SESS.processes_error ? html`<span class="g-unknown" aria-hidden="true">▨</span> ${SESS.processes_error}`
-        : SESS.processes_truncated ? html`<span class="g-unknown" aria-hidden="true">▨</span> The table was cut at ${SESS.processes_ceiling}, so no command below the cut was read.` : 'No sd-* command is running.'}</p>`}
-
-    <div class="sec-head"><h2 id="wt-h">Worktrees</h2><p class="tally">fleet sessions · ${SESS ? seen(SESS) : `${hhmm(READ)} UTC`}</p></div>
-    ${SESS && !SESS.root_exists ? html`<p class="empty"><span class="g-unknown" aria-hidden="true">▨</span> The checkout root ${SESS.root} does not exist. REPO_ROOT names it; ~/repos is the default.</p>`
-      : SESS ? html`<table class="ledger" aria-labelledby="wt-h"><tbody>
-      <tr data-id="wt:abandoned"><td class="g g-${SESS.abandoned ? 'caution' : 'ok'}">${SESS.abandoned ? '▲' : '●'}<span class="sr">${SESS.abandoned ? 'caution' : 'ok'}</span></td><td class="what"><button type="button">${SESS.abandoned} abandoned worktrees</button></td><td class="d mono">registered, directory gone</td>${ACT('wt:abandoned')}</tr>
-      <tr data-id="wt:live"><td class="g g-ok">●<span class="sr">ok</span></td><td class="what"><button type="button">${liveTrees()} live worktrees</button></td><td class="d mono">of ${SESS.registered} registered${SESS.unreadable ? ` · ${SESS.unreadable} unreadable` : ''}</td><td class="act end"></td></tr>
-    </tbody></table>${treeTable()}` : unknown('Worktrees were not read', why('sessions'))}`);
+        : SESS.processes_truncated ? html`<span class="g-unknown" aria-hidden="true">▨</span> The table was cut at ${SESS.processes_ceiling}, so no command below the cut was read.` : 'No sd-* command is running.'}</p>`}`);
 }
-// pack sd:7517: an unreadable registration is neither abandoned nor live.
-const liveTrees = () => SESS.registered - SESS.abandoned - (SESS.unreadable || 0);
-// pack sd:7517: each registered worktree, abandoned first, as Operations > Sessions listed them before it was retired.
-const TREESTATE = { abandoned: 'caution', unknown: 'unknown', live: 'ok' };
-const treeTable = () => !(SESS.worktrees || []).length ? '' : html`<div class="sec-head"><h2 id="wts-h">Each worktree</h2><p class="tally"><span>${plural(SESS.worktrees.length, 'worktree')}</span><span>abandoned first</span></p></div>
-    <table class="ledger" aria-labelledby="wts-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Worktree</th><th scope="col">Repository</th><th scope="col">Branch</th><th scope="col">Path</th></tr></thead>
-    <tbody>${SESS.worktrees.map((t, i) => { const st = TREESTATE[t.state] || 'unknown'; return html`<tr data-id="tree:${i}"><td class="g g-${st}">${GLYPH[st]}<span class="sr">${t.state}</span></td><td class="what"><button type="button">${t.name}</button></td><td class="d mono">${t.repo}</td><td class="d mono">${t.branch || '—'}</td><td class="d mono">${t.path || '(unreadable registration)'}</td></tr>`; })}</tbody></table>`;
-document.getElementById('view-sessions').addEventListener('click', e => {
+document.getElementById('view-sessions')?.addEventListener('click', e => {
   if (e.target.closest('.rowact')) return;
   const tr = e.target.closest('tr[data-id]'); if (tr) selectRow(tr.dataset.id, true);
 });
 
-// ---------- Deploys ----------
+// ---------- Satellites' refresh and the upload link (Machines view; Deploys until sd:15772) ----------
 // sd:5108: a satellite's result for the last request; one that failed is a warning, one not yet answered waits.
 const SATSTATE = x => x.state === 'done' ? (x.result?.exit === 0 ? 'ok' : 'warning') : ['pending', 'running'].includes(x.state) ? 'queued' : 'unknown';
 // sd:5405: the shared upload link's state, its glyph and its words.
@@ -874,20 +868,151 @@ function uploadSection() {
       <p class="why">The line asks for the file: type its path, paste it or drag the file in. Each file is public at <code>${l.public}</code>.</p>${l.temporary ? html`<p class="why">Signed with temporary keys: the link stops when they expire (${l.temporary}), even before its own expiry.</p>` : ''}`
         : html`<p class="why">Regenerate signs a link for uploads under ${u.prefix} that works for 7 days. Each file is public at <code>${u.public}</code>.</p>`}`}`;
 }
-function renderDeploys() {
-  const el = document.getElementById('view-deploys');
-  put(el, html`
-    ${SATS && !SATS.satellites.length ? '' : html`<div class="sec-head"><h2 id="sat-h">Satellites <button class="help" type="button" aria-label="Help: Satellites" data-help="<b>Refresh satellites</b> asks each other machine to update to the hub's versions. Each checks for the request every five minutes, updates and reports here. A machine is listed once it has reported once.">${I('circle-help')}</button></h2><p class="tally">${SATS ? html`<span>${plural(SATS.satellites.length, 'satellite')}</span><span>hub database · ${hhmm(READ)} UTC</span>` : ''}</p></div>
-    ${!SATS ? unknown('Satellites were not read', why('satellites'), 'local-repo-sync/satellite_refresh.py') : html`<table class="ledger" aria-labelledby="sat-h"><thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Satellite</th><th scope="col">State</th><th scope="col">When</th><th scope="col" class="num">Exit</th><th scope="col">Last line</th>${ACTH}</tr></thead>
-      <tbody><tr data-id="sats:request">${SATS.request ? html`<td class="g g-ok">●<span class="sr">sent</span></td>` : html`<td class="g">—<span class="sr">none sent</span></td>`}<td class="what"><button type="button">Refresh request</button></td><td class="d mono">${SATS.request ? SATS.request.id : 'none sent'}</td><td class="d mono"><time class="rel" datetime="${SATS.request?.at || ''}" data-empty="never"></time></td><td class="d num"></td><td class="d"></td>${ACT('sats:request')}</tr>
-      ${SATS.satellites.map(x => { const st = SATSTATE(x), r = x.result || {}; return html`<tr data-id="sat:${x.host}"><td class="g g-${st}">${GLYPH[st]}<span class="sr">${x.state}</span></td><td class="what"><button type="button">${x.host}</button></td><td class="d mono">${x.state}${r.attempt > 1 ? ` · attempt ${r.attempt}` : ''}</td><td class="d mono"><time class="rel" datetime="${r.finished || r.started || ''}" data-empty="never"></time></td><td class="d num" data-k="exit">${r.exit ?? '—'}</td><td class="d mono">${x.state === 'unread' ? x.reason : r.step ? `${r.step}: ${r.line}` : '—'}</td><td class="act end"></td></tr>`; })}</tbody></table>
-`}`}
-    ${uploadSection()}
-    <p class="why" id="moved-to-health">This Mac's services are on <a href="/health#view=machine">Health &gt; Machine</a>, and its scheduled jobs on <a href="/health#view=jobs">Health &gt; Jobs</a> (sd:11304).</p>`);
+// ---------- Machines (sd:15772): the hub over its satellites ----------
+// One card per machine, from readings the dashboard already keeps: Health's Machine view of each host (/api/health/machine,
+// and ?host= for a satellite's stored one), the satellites' last refresh (SATS) and the repos each machine lands (REPOS'
+// lane host). A card opens its Details: its findings, its facts, where to look next and what to run. Nothing here writes
+// but Refresh satellites and the upload link's Regenerate (sd:5108), which were the Deploys view's until sd:15772.
+// sd:15785: the page waited for the hub's read, the slow one, and then every other machine's before it drew a card. Each
+// machine's card is drawn at once and filled by its own read: FLEET.docs holds a machine's document, null while its read
+// is out and { error } when it failed. Until the hub's read names the hub, its card is HERE and the satellites the page's
+// own read lists (SATS) are read; the hub's read then lists the machines, and one it does not list has no card.
+// sd:15865: the machines are read once the page's own read has answered or failed, not with the page: the hub's read
+// runs git and du, and beside it `/api/management` took 3.4 s against 2.5 s.
+// Read again starts a second read while the first is out: each is numbered, and an answer or a failure of a read
+// that is not the newest changes nothing.
+let FLEET = null, fleetWhy = '', machineShown = null, fleetAsked = false, fleetRun = 0;
+function askFleet() { if (HAS('machines') && !fleetAsked) { fleetAsked = true; readFleet(); } } // the Repos document draws no machine
+const WORSE = { warning: 3, caution: 2, unknown: 1, queued: 0, ok: 0 }, HERE = 'this machine';
+function fleetRead(host) {
+  lamps();
+  if (view !== 'machines') return;
+  renderMachines();
+  if (host && host === machineShown) machineDetails(host, false);
 }
-document.getElementById('view-deploys').addEventListener('click', e => {
-  if (e.target.closest('.rowact')) return;
-  const tr = e.target.closest('tr[data-id]'); if (tr) selectRow(tr.dataset.id, true);
+function readMachine(host) {
+  if (!FLEET || FLEET.docs.has(host)) return;
+  const mine = fleetRun;
+  FLEET.docs.set(host, null);
+  shell.getJSON(`/api/health/machine?host=${encodeURIComponent(host)}`).then(d => d, e => ({ error: e.message }))
+    .then(d => { if (mine === fleetRun && FLEET?.docs.has(host)) { FLEET.docs.set(host, d); fleetRead(host); } });
+}
+function readFleet() {
+  const mine = ++fleetRun;
+  FLEET = { hub: HERE, docs: new Map([[HERE, null]]) }; fleetWhy = '';
+  return shell.getJSON('/api/health/machine').then(hub => {
+    if (mine !== fleetRun) return;
+    const name = hub.machines?.hub || HERE, others = (hub.machines?.hosts || []).filter(h => h !== name), was = FLEET.docs;
+    FLEET = { hub: name, docs: new Map([[name, hub], ...others.filter(h => was.has(h)).map(h => [h, was.get(h)])]) };
+    others.forEach(readMachine);
+    if (machineShown === HERE) machineShown = name;
+    fleetRead(name);
+  }, e => { if (mine === fleetRun) { FLEET = null; fleetWhy = e.message; fleetRead(); } });
+}
+// One machine as its card and its Details read it: the state is Health's own for that machine.
+function machineOf(host) {
+  const got = FLEET.docs.get(host), reading = got == null, d = got || {}, areas = d.areas || [];
+  const rows = areas.flatMap(a => (a.rows || []).map(r => ({ state: r.state, what: r.what, area: a.name })));
+  const volumes = areas.find(a => a.id === 'disk')?.extra?.volumes || [];
+  return { host, hub: host === FLEET.hub, reading, error: d.error || '', state: reading ? 'queued' : d.error ? 'unknown' : d.attention?.state || 'unknown', attention: d.attention || null,
+    findings: rows.filter(r => WORSE[r.state] > 0), full: volumes.length ? volumes.reduce((a, b) => (b.capacity > a.capacity ? b : a)) : null,
+    disk: areas.find(a => a.id === 'disk')?.rows?.[0]?.what || '', services: areas.find(a => a.id === 'svc')?.rows || [],
+    at: areas.map(a => a.at).filter(Boolean).sort().at(-1) || d.read || '', // its newest reading
+    sat: SATS?.satellites.find(x => x.host === host) || null,
+    lanes: REPOS.filter(r => r.managed === 'yes' && (r.lane === host || (host === FLEET.hub && r.lane === 'hub'))).length,
+    // sd:15772: the machine's own tiles (place-tiles.conf, realm `machines`); a line with no host runs on the hub.
+    tiles: TILES.filter(x => (x.host || FLEET.hub) === host), fallback: TILES.find(x => x.id === 'fallback' && (x.host || FLEET.hub) === host) || null };
+}
+// A tile action's last run in plain words (place_tiles' states; a hosted one is asked, then answered by its machine).
+let TILES = [];
+const RUNS = new Set(['pending', 'starting', 'running']);
+const ranOf = l => !l || l.state === 'none' ? 'not run yet'
+  : l.state === 'pending' ? html`asked <time class="rel" datetime="${l.requested || ''}"></time>; ${l.host} starts it within five minutes`
+  : l.state === 'starting' || l.state === 'running' ? html`running${l.host ? ` on ${l.host}` : ''} since <time class="rel" datetime="${l.started || ''}"></time>`
+  : l.state === 'done' ? html`<span class="g-${l.exit ? 'warning' : 'ok'}" aria-hidden="true">${GLYPH[l.exit ? 'warning' : 'ok']}</span> ${l.exit ? `failed, exit ${l.exit}` : 'passed'} <time class="rel" datetime="${l.ended || ''}"></time>`
+  : l.state === 'refused' ? html`<span class="g-warning" aria-hidden="true">${GLYPH.warning}</span> not run: ${l.reason || 'refused'}`
+  : `not known: ${l.reason || 'no answer read'}`;
+const fleet = () => [...FLEET.docs.keys()].map(machineOf);
+const used = v => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+const repos = n => `${n} ${n === 1 ? 'repo lands' : 'repos land'} here`;
+const unread = m => m.reading ? 'reading' : 'not read';
+const diskOf = m => m.full ? html`<svg class="bar" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="${m.full.name}: ${used(m.full.capacity)}% used"><rect class="track" width="100" height="4"/><rect class="${used(m.full.capacity) >= 90 ? 'fill high' : 'fill'}" width="${used(m.full.capacity)}" height="4"/></svg>${m.full.name} · ${used(m.full.capacity)}% used`
+  : m.disk || unread(m);
+const servicesOf = m => m.services.length ? `${m.services.filter(r => r.state === 'ok').length} of ${m.services.length} running` : m.reading ? 'reading' : 'none read';
+const saidOf = m => m.error ? `not read: ${m.error}` : !m.attention ? unread(m) : m.attention.n ? `${m.attention.n} ${m.attention.what}` : 'nothing to watch';
+function machineCard(m) {
+  const st = m.sat ? SATSTATE(m.sat) : '';
+  return html`<article class="machine" data-id="machine:${m.host}" aria-selected="${String(machineShown === m.host)}">
+    <header><span class="g-${m.state}" aria-hidden="true">${GLYPH[m.state]}</span><h3><button type="button">${m.host}</button></h3><span class="tag">${m.hub ? 'hub' : 'satellite'}</span>${m.fallback ? html`<span class="tag fallback" title="Takes over as hub when the hub is lost">fallback hub</span>` : ''}</header>
+    <p class="said">${saidOf(m)}</p>
+    <dl><dt>Disk</dt><dd>${diskOf(m)}</dd>
+      <dt>Services</dt><dd>${servicesOf(m)}</dd>
+      <dt>Lanes</dt><dd>${m.lanes ? repos(m.lanes) : 'none'}</dd>
+      ${m.sat ? html`<dt>Refresh</dt><dd><span class="g-${st}" aria-hidden="true">${GLYPH[st]}</span> ${m.sat.state}${m.sat.result?.finished ? html` <time class="rel" datetime="${m.sat.result.finished}"></time>` : ''}</dd>` : ''}
+      ${m.fallback?.actions[0] ? html`<dt>Fallback test</dt><dd>${ranOf(m.fallback.actions[0].last)}</dd>` : ''}
+      <dt>Read</dt><dd>${m.at ? html`<time class="rel" datetime="${m.at}"></time>` : unread(m)}</dd></dl></article>`;
+}
+function renderMachines() {
+  const el = document.getElementById('view-machines'); if (!el) return;
+  if (!FLEET) {
+    put(el, html`<div class="sec-head"><h2 id="machines-h">Machines</h2></div>${unknown('The machines were not read', fleetWhy, '/api/health/machine')}${uploadSection()}`);
+    shell.view.count('machines', null); return;
+  }
+  const all = fleet(), hub = all.find(m => m.hub), sats = all.filter(m => !m.hub), n = sats.length;
+  put(el, html`<div class="sec-head"><h2 id="machines-h">Machines <button class="help" type="button" aria-label="Help: Machines" data-help="<b>The hub and its satellites.</b> The hub holds the workflow database and lands every lane not given to a satellite; a satellite reaches that database over the tailnet. Each card shows what Health last read on that machine. Press a card for its findings and where to act.">
+        <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+      <p class="tally"><span>${all.length} ${all.length === 1 ? 'machine' : 'machines'}</span>${n ? html`<span>${n} ${n === 1 ? 'satellite' : 'satellites'}</span>` : ''}</p>
+      <div class="tools">${SATS?.satellites.length ? html`<button class="btn quiet" type="button" data-cmd="sats.refresh" data-obj="sats:request">Refresh satellites</button>` : ''}</div></div>
+    <div class="fleet" role="group" aria-labelledby="machines-h">
+      <div class="fleet-hub">${machineCard(hub)}</div>
+      ${n ? html`<svg class="fleet-links" viewBox="0 0 ${n * 100} 40" preserveAspectRatio="none" aria-hidden="true"><path d="${`M ${n * 50} 0 V 20 M 50 20 H ${n * 100 - 50} ${sats.map((_, i) => `M ${i * 100 + 50} 20 V 40`).join(' ')}`}"/></svg>
+      <div class="fleet-sats">${sats.map(machineCard)}</div>
+      <p class="fleet-note">Each satellite reaches the hub's database over the tailnet.${SATS?.request ? html` Last refresh request sent <time class="rel" datetime="${SATS.request.at}"></time>; each satellite answers on its next check, every five minutes.` : ''}</p>` : ''}
+    </div>
+    ${DOC && !SATS ? unknown('Satellites were not read', why('satellites'), 'local-repo-sync/satellite_refresh.py') : ''}
+    ${uploadSection()}`);
+  shell.view.count('machines', all.length);
+}
+function machineDetails(host, open) {
+  if (!FLEET?.docs.has(host)) return;
+  const m = machineOf(host), r = m.sat?.result || {};
+  machineShown = host;
+  document.querySelectorAll('#view-machines .machine').forEach(c => c.setAttribute('aria-selected', String(c.dataset.id === `machine:${host}`)));
+  put(details, html`<p class="kind"><span class="g-${m.state}" aria-hidden="true">${GLYPH[m.state]}</span> ${m.hub ? 'Hub' : 'Satellite'} · ${saidOf(m)}</p><h2>${host}</h2>
+    <dl><dt>Role</dt><dd>${m.hub ? 'Holds the workflow database and lands every lane not given to a satellite.' : 'Reaches the hub\'s database over the tailnet.'}</dd>
+      <dt>Disk</dt><dd>${diskOf(m)}</dd><dt>Services</dt><dd>${servicesOf(m)}</dd><dt>Lanes</dt><dd>${m.lanes ? repos(m.lanes) : 'none'}</dd>
+      ${m.sat ? html`<dt>Last refresh</dt><dd>${m.sat.state}${r.finished ? html` · <time class="rel" datetime="${r.finished}" data-long></time>` : ''}${r.exit != null ? ` · exit ${r.exit}` : ''}</dd><dt>Step</dt><dd>${r.step || '—'}</dd><dt>Last line</dt><dd class="mono">${r.line || '—'}</dd>` : ''}
+      <dt>Read</dt><dd>${m.at ? html`<time class="rel" datetime="${m.at}" data-long></time>` : unread(m)}</dd></dl>
+    ${m.hub ? html`<h3>Here</h3><dl><dt>Sessions</dt><dd>${CLAUDE ? `${CLAUDE.sessions.length} Claude ${CLAUDE.sessions.length === 1 ? 'session' : 'sessions'}${CLAUDE.sessions.filter(s => s.waiting).length ? `, ${CLAUDE.sessions.filter(s => s.waiting).length} waiting on you` : ''}` : 'not read'}</dd>
+      <dt>Jobs</dt><dd>${DOC?.attention ? (DOC.attention.n ? `${DOC.attention.n} ${DOC.attention.what}` : 'no scheduled job failed') : 'not read'}</dd></dl>` : ''}
+    ${m.services.length ? html`<h3>Services</h3><ul class="reasons">${m.services.slice(0, 10).map(s => html`<li><span class="g-${s.state}" aria-hidden="true">${GLYPH[s.state] || GLYPH.unknown}</span> ${s.what}</li>`)}</ul>` : ''}
+    <h3>Findings</h3>${m.findings.length ? html`<ul class="reasons">${m.findings.slice(0, 8).map(f => html`<li><span class="g-${f.state}" aria-hidden="true">${GLYPH[f.state]}</span> ${f.area}: ${f.what}</li>`)}</ul>${
+      m.findings.length > 8 ? html`<p class="why">${m.findings.length - 8} more on Health.</p>` : ''}` : html`<p class="why">Nothing to watch on this machine.</p>`}
+    ${m.tiles.map(x => html`<h3>${x.label}</h3>${x.id === 'fallback' ? html`<p class="why">${host} takes over as hub when the hub is lost. The test rehearses that on ${host} and leaves it as it is.</p>` : ''}
+      <ul class="reasons">${x.actions.map(a => html`<li>${a.label}: ${ranOf(a.last)}${a.last?.output ? html` <details><summary>Output${a.last.cut ? ', the end' : ''}</summary><pre class="mono">${a.last.output}</pre></details>` : ''}</li>`)}</ul>
+      <p class="tile-acts">${x.actions.map(a => html`<button class="btn" type="button" data-tile="${x.id}" data-tile-act="${a.label}" title="${a.help || a.command}"${RUNS.has(a.last?.state) ? html` aria-busy="true" disabled` : ''}>${a.label}</button>`)}</p>`)}
+    <h3>Open</h3><p><a href="/health#view=machine" data-machine-health="${host}">Health of ${host}</a>${REPOS_AT || HAS('repos') ? html` · <a href="${REPOS_AT}#view=repos">Repos</a>` : ''}${HAS('sessions') ? html` · <a href="#view=sessions">Sessions</a>` : ''}${m.hub ? html` · <a href="/health#view=jobs">Jobs</a>` : ''}</p>
+    ${m.sat && shell.commands.get('sats:request') ? html`<h3>Act</h3>${shell.commands.bar('sats:request')}` : ''}`);
+  swap(); shell.setContext(host);
+  if (open) shell.openPane('tab-details');
+}
+document.getElementById('view-machines')?.addEventListener('click', e => {
+  if (e.target.closest('[data-cmd], .help, .rowact')) return;
+  const tr = e.target.closest('tr[data-id]'); if (tr) return selectRow(tr.dataset.id, true); // the upload link's row
+  const c = e.target.closest('.machine[data-id]'); if (c) machineDetails(c.dataset.id.slice('machine:'.length), true);
+});
+// A machine tile's action: the same post an Overview tile makes (/api/place/tiles); a hosted one is a request its machine answers.
+details.addEventListener('click', e => {
+  const b = e.target.closest('button[data-tile-act]'); if (!b || b.disabled) return;
+  b.disabled = true; b.setAttribute('aria-busy', 'true');
+  shell.post('/api/place/tiles', { realm: 'machines', tile: b.dataset.tile, action: b.dataset.tileAct })
+    .then(got => shell.toast(got?.host ? `${b.dataset.tileAct}: asked ${got.host}; it starts within five minutes` : `${b.dataset.tileAct} started`), err => shell.toast(`${b.dataset.tileAct} did not start: ${err.message}`))
+    .then(reread).then(() => { if (machineShown) machineDetails(machineShown, false); });
+});
+// Health's Machine view shows the machine its chooser last kept: the link says which before it opens.
+details.addEventListener('click', e => {
+  const a = e.target.closest('a[data-machine-health]'); if (!a) return;
+  try { localStorage.setItem('health.machine', a.dataset.machineHealth === FLEET?.hub ? '' : a.dataset.machineHealth); } catch (_) { /* blocked: Health opens on its last machine */ }
 });
 
 // The badge is the read's own (sd:3446, management_screen._attention): scheduled jobs whose last run failed, which
@@ -958,15 +1083,6 @@ function selectRow(id, open) {
     const p = SESS.processes[+key]; if (!p) return;
     h = html`<p class="kind"><span class="g-ok">●</span> sd-* process</p><h2>${p.command}</h2><dl><dt>PID</dt><dd>${p.pid}</dd><dt>Running for</dt><dd>${p.elapsed}</dd></dl>
       <p class="why">A process has no command here; stop it from its own terminal.</p>`;
-  } else if (kind === 'tree') {
-    const t = (SESS?.worktrees || [])[+key]; if (!t) return;
-    const st = TREESTATE[t.state] || 'unknown';
-    h = html`<p class="kind"><span class="g-${st}">${GLYPH[st]}</span> Worktree · ${t.state}</p><h2>${t.name}</h2><dl><dt>Repository</dt><dd>${t.repo}</dd><dt>Branch</dt><dd>${t.branch || '—'}</dd><dt>Path</dt><dd class="mono">${t.path || '(unreadable registration)'}</dd><dt>Source</dt><dd>fleet sessions</dd></dl>
-      ${t.state === 'abandoned' ? html`<p class="why">Its directory is gone and it still holds its branch; Prune on the abandoned row clears it.</p>` : ''}`;
-  } else if (kind === 'wt') {
-    h = key === 'abandoned'
-      ? html`<p class="kind"><span class="g-caution">▲</span> Worktrees · abandoned</p><h2>${SESS.abandoned} abandoned worktrees</h2><dl><dt>What</dt><dd>registered, directory gone</dd><dt>Source</dt><dd>fleet sessions</dd></dl>${act}`
-      : html`<p class="kind"><span class="g-ok">●</span> Worktrees · live</p><h2>${liveTrees()} live worktrees</h2><dl><dt>Registered</dt><dd>${SESS.registered}</dd></dl>`;
   } else if (kind === 'sats') {
     const q = SATS?.request;
     h = html`<p class="kind">${I('rotate-ccw')} Refresh satellites</p><h2>Refresh satellites</h2><dl><dt>Last request</dt><dd>${q ? q.id : 'none sent'}</dd><dt>Sent</dt><dd><time class="rel" datetime="${q?.at || ''}" data-long data-empty="never"></time></dd></dl>
@@ -996,7 +1112,7 @@ function selectRow(id, open) {
 
 // ---------- Filter: the shell's Shapeshift bar (sd:5539) ----------
 // Its text is this view's filter: free words and the managed:, merge: and state: chips. A chip control sets the bar's text.
-const RENDER = new Map([['repos', renderRepos], ['sessions', renderSessions], ['deploys', renderDeploys]]);
+const RENDER = new Map([['machines', renderMachines], ['repos', renderRepos], ['sessions', renderSessions]]);
 function render() {
   const draw = RENDER.get(view);
   if (!draw) throw new Error(`no such view: ${view}`);
@@ -1009,7 +1125,7 @@ function applyText(q = text.q) {
   setURL();
 }
 document.addEventListener('shell:filter', e => { if (e.detail.q !== text.q) applyText(e.detail.q); });
-window.PAGE_FILTER = { repos: 'repos, e.g. merge:auto', sessions: 'Claude sessions', deploys: 'satellites' };
+window.PAGE_FILTER = { machines: 'machines', repos: 'repos, e.g. merge:auto', sessions: 'Claude sessions' };
 window.PAGE_LIST = { rows: () => document.querySelectorAll(`#view-${view} tbody tr[data-id]`), select: id => selectRow(id, false) };
 
 // build (sd:3521): capture's repo default is the selected repo row's.
@@ -1017,7 +1133,8 @@ window.PAGE_REPO = o => o && o.type === 'repo' ? o.path : null;
 
 window.PAGE_COMMANDS = [
   { label: 'Show scheduled jobs in Health', icon: 'calendar-clock', run: () => location.href = '/health#view=jobs' },
-  { label: 'Open system repo settings', icon: 'settings', run: () => location.href = `?repo=${encodeURIComponent('~/repos/system')}#view=repos` },
+  // sd:15784: only where the Repos page is; without it the address would name a view this document does not hold.
+  ...(REPOS_AT || HAS('repos') ? [{ label: 'Open system repo settings', icon: 'settings', run: () => location.href = `${REPOS_AT}?repo=${encodeURIComponent('~/repos/system')}#view=repos` }] : []),
 ];
 
 // ---------- Start (build, sd:2485: shell.read reads /api/management, then draws; it rereads after each write) ----------
@@ -1027,26 +1144,32 @@ window.PAGE_COMMANDS = [
 let reading = null, FAILED = '';
 const load = () => reading.load();
 // Read again (sd:5638): the shell's head button reads the management document again, and the Research reading while
-// its filter is on: a failed read is kept until then (lead review of 960414d82).
+// its filter is on: a failed read is kept until then (lead review of 960414d82). It asks the machines again too
+// (sd:15865): a hub read that failed at load stayed "not read" until the browser reloaded. A write's reread does not.
 window.PAGE_AGAIN = { title: 'Refresh Management', run: () => {
   if (RS.research) RESEARCH = null;
+  fleetAsked = false;
   return load();
 } };
 const reread = () => reading.reread();
 function adopt(doc) {
   absorb(doc);
+  askFleet();
+  if (FLEET && FLEET.docs.get(FLEET.hub) === null) (SATS?.satellites || []).forEach(x => readMachine(x.host)); // the hub's read is still out
   const failed = Object.entries(doc.sources || {}).filter(([, v]) => v).map(([k]) => k);
-  return { objects: objects(), state: failed.length ? { kind: 'partial', text: `Not read: ${failed.join(', ')}. Each shows why in its view.`, source: '/api/management' } : null };
+  return { objects: objects(), state: failed.length ? { kind: 'partial', text: `Not read: ${failed.join(', ')}. Each shows why in its view.`, source: '/api/management' } : null,
+    again: !!(GIT?.refreshing || SESS?.refreshing) };
 }
 function clear(err) {
   DOC = null; READ = ''; GIT = SESS = CLAUDE = SATS = null; REPOS = []; ALL = [];
   FAILED = err.message;
+  askFleet();
 }
 function draw() {
   lamps();
   pageAttention();
   if (!DOC) { VIEWS.forEach(v => put(document.getElementById(`view-${v}`), unknown('Management was not read', FAILED, '/api/management'))); return; }
-  renderSessions(); renderDeploys(); renderRepos();
+  renderSessions(); renderMachines(); renderRepos();
   document.getElementById('subhead').textContent = repoParam ? `Settings for ${repoParam}. Chat is scoped to this repo.`
     : `Every repo setting, sessions and satellites. Read ${hhmm(READ)} UTC.`;
 }
@@ -1062,12 +1185,13 @@ function nothingSelected() {
 document.addEventListener('DOMContentLoaded', () => {
   // A repo's settings page is in Repos; an older ?view= link opens its view unless #view= names one. The shell's first
   // 'shell:view' fires after this listener.
-  const asked = repoParam ? 'repos' : VIEWS.includes(params.get('view')) && !/^#view=/.test(location.hash) ? params.get('view') : null;
+  const asked = repoParam && HAS('repos') ? 'repos' : VIEWS.includes(params.get('view')) && !/^#view=/.test(location.hash) ? params.get('view') : null;
   if (asked && shell.view.current() !== asked) shell.view.show(asked);
-  view = VIEWS.includes(shell.view.current()) ? shell.view.current() : 'repos';
+  view = VIEWS.includes(shell.view.current()) ? shell.view.current() : VIEWS[0];
   registerCommands();
   readURL();
   document.addEventListener('shell:view', e => { if (e.detail.id !== view) { showView(e.detail.id); lamps(); } });
+  document.addEventListener('shell:area', () => { if (view === 'repos' && READ) { RS.page = 1; renderRepos(); } });
   document.getElementById('annunciator').addEventListener('click', e => {
     const c = e.target.closest('button.cell'); if (!c) return;
     shell.view.show(c.dataset.view);

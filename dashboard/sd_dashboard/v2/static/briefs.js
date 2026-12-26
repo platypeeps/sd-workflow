@@ -10,7 +10,13 @@ window.PAGE_COMMANDS = [];
 // sd:5080: the list and the cadence strip are the shell's views (shell.js, view:start). The Range chips sit in each view's
 // head and set one range for both; a tick or a lane shows the list with that brief or that source.
 // system sd:5778: Topics is the second view, one row per research topic (briefs_screen.topics).
-window.PAGE_VIEWS = [{ id: 'list', label: 'Briefs', key: 'b' }, { id: 'topics', label: 'Topics' }, { id: 'cadence', label: 'Cadence' }];
+window.PAGE_AREAS = 'list';
+// Operator 2026-12-24: the cadence strip is the rail's Brief Cadence, under Activity, at /briefs/cadence (pages/cadence.py).
+// It is this page with that view alone; a tick or a source there opens the list on /briefs.
+const BRIEF_CADENCE = location.pathname === '/briefs/cadence';
+if (BRIEF_CADENCE) { document.body.dataset.page = 'Brief Cadence'; document.title = document.title.replace('Briefs', 'Brief Cadence'); }
+else if (location.hash === '#view=cadence') location.replace('/briefs/cadence');
+window.PAGE_VIEWS = BRIEF_CADENCE ? [{ id: 'cadence', label: 'Cadence' }] : [{ id: 'list', label: 'Briefs', key: 'b' }, { id: 'topics', label: 'Topics' }];
 // The shell's Shapeshift bar (sd:5539) filters the list through shell:filter, and the cadence fallback table itself.
 window.PAGE_FILTER = { list: 'subject, source and first lines' };
 addEventListener('DOMContentLoaded', () => {
@@ -59,7 +65,8 @@ addEventListener('DOMContentLoaded', () => {
     shell.url(q); // pairs, so a source repeats; the shell keeps ?row=
   }
   const active = () => F.src.size + (F.day ? 1 : 0) + (F.q ? 1 : 0) + (F.fresh ? 1 : 0);
-  const match = b => inRange(b) && (!F.fresh || b.new) && (!F.src.size || F.src.has(b.src)) && (!F.day || b.day === F.day) &&
+  const match = b => shell.view.inArea(b) && fits(b);
+  const fits = b => inRange(b) && (!F.fresh || b.new) && (!F.src.size || F.src.has(b.src)) && (!F.day || b.day === F.day) &&
     (!F.q || `${b.subj} ${b.src} ${b.lead}`.toLowerCase().includes(F.q.toLowerCase()));
   const ranged = () => BRIEFS.filter(inRange);
 
@@ -111,9 +118,12 @@ addEventListener('DOMContentLoaded', () => {
     put(document.getElementById('cad-table'), html`<table><caption class="sr">Briefs per source and day</caption><thead><tr><th scope="col">Source</th>${DAYS.map(d => html`<th scope="col">${d.slice(5)}</th>`)}<th scope="col">Total</th></tr></thead><tbody>${SOURCES.map(s => html`<tr><td>${s.id}</td>${DAYS.map(d => html`<td>${BRIEFS.filter(b => b.src === s.id && b.day === d).length}</td>`)}<td>${ranged().filter(b => b.src === s.id).length}</td></tr>`)}</tbody></table>`);
   }
   document.getElementById('lanes').addEventListener('click', e => {
-    const t = e.target.closest('rect.tick'); if (t) { shell.view.show('list'); return select(t.dataset.id, true); }
+    const t = e.target.closest('rect.tick');
+    if (t && BRIEF_CADENCE) { location.href = `/briefs?row=${encodeURIComponent(t.dataset.id)}`; return; }
+    if (t) { shell.view.show('list'); return select(t.dataset.id, true); }
     const b = e.target.closest('.lane-btn'); if (!b) return;
     const s = b.dataset.src;
+    if (BRIEF_CADENCE) { location.href = `/briefs?src=${encodeURIComponent(s)}`; return; }
     F.src.has(s) ? F.src.delete(s) : F.src.add(s); page = 1; update(); shell.view.show('list');
     if (F.src.has(s)) showSource(s);
   });
@@ -170,6 +180,8 @@ addEventListener('DOMContentLoaded', () => {
   });
   function clearAll() { F.src.clear(); F.day = ''; F.q = ''; F.fresh = false; shell.filter(''); page = 1; update(); }
 
+  document.addEventListener('shell:view', () => { page = 1; if (LOADED) update(); });
+
   // ---------- Ledger ----------
   const tbody = document.getElementById('rows');
   function renderRows() {
@@ -202,7 +214,7 @@ addEventListener('DOMContentLoaded', () => {
       ? html` · <span>${fresh} new</span> <button class="linkbtn" type="button" data-act="read-all">Mark all read</button>` : ''}`);
     // What each destination icon's fill says, the legend Documents draws too (sd:5731).
     put(document.getElementById('list-help'), shell.list.help('', window.commands.pubLegend()));
-    shell.view.count('list', all.length);
+    shell.view.split('list', BRIEFS.filter(fits));
     document.getElementById('sub').textContent = READER ? (capped() ? `newest ${plural(READER.shown, 'brief')} read` : `All read${READER.skipped ? `, ${READER.skipped} skipped` : ''}`) : 'Reading the briefs…';
   }
   document.getElementById('pager').addEventListener('click', e => {
@@ -321,6 +333,7 @@ addEventListener('DOMContentLoaded', () => {
     unselect: () => { selected = null; put(details, html`<p class="why">Select a brief to see it.</p>`); },
   });
   readURL();
+  if (BRIEF_CADENCE) { document.querySelector('main h1').textContent = 'Brief Cadence'; ['list', 'topics'].forEach(id => { document.getElementById(`view-${id}`).hidden = true; }); }
   briefs.load();
   // Read again (sd:5638): the shell's head button reads the briefs again; sd:6697 dropped the Observed lamp.
   window.PAGE_AGAIN = { title: 'Read the briefs again', run: () => briefs.load() };

@@ -1,0 +1,20 @@
+# GitHub Pages builds this folder with its own Jekyll: no build step, no Actions.
+title: sd
+description: A workflow framework for one developer who works with coding agents.
+theme: minima
+markdown: kramdown
+
+# The header menu, in this order. Pages left out still build and stay linked from the text.
+header_pages:
+  - quickstart.md
+  - dashboard-tour.md
+  - plugins.md
+  - machines.md
+
+# Working notes and generated output: not site pages.
+exclude:
+  - work/
+  - design/
+  - fleet/
+  - dashboard/
+  - review-learnings.md

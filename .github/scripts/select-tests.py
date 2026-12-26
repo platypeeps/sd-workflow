@@ -15,8 +15,8 @@ Every doubt resolves to running more, never less:
   Python, `lib/_build.py`,
   `lib/pyproject.toml`, `lib/sd_pack/sd_lib.py`, what decides the
   gate's scope (`bin/sd-check`, `lib/sd_pack/sd_check_scope.py`), the Python and
-  dependency configuration, the
-  installer (its coverage gate needs the whole suite), and anything under
+  dependency configuration, every file of the
+  installer (`INSTALLER`; its coverage gate needs the whole suite), and anything under
   `tests/` or `dashboard/tests/` that is not a test module, such as the
   coverage `sitecustomize`.
 * A path no test module names selects `full`. So does a path outside the
@@ -92,6 +92,7 @@ the nightly full run exists (sd:11313), and why CI never runs this.
 from __future__ import annotations
 
 import ast
+import fnmatch
 import os
 import pathlib
 import re
@@ -115,7 +116,6 @@ FULL_RUN_NAMES = frozenset({
     "pyproject.toml",
     "requirements-dev.txt",
     "requirements-security.txt",
-    "bin/sd_install.py",
     # The dispatcher itself: tests run it through many path spellings
     # (BIN / "sd", Path(_BIN) / "sd"), so only indirect matches narrow
     # (lane review of build/sd-13588-speed).
@@ -130,6 +130,10 @@ FULL_RUN_NAMES = frozenset({
     "lib/pyproject.toml",
 })
 FULL_RUN_PREFIXES = (".github/",)
+#: The installer's files, in the spelling of its coverage gate (`PATHSPEC` in
+#: `check-installer-coverage.py`): only a full run reaches that gate, so a file
+#: split out of the installer answers the full suite as the installer does.
+INSTALLER = "bin/sd_install*.py"
 
 #: The library, `sd_db`. Its modules select by import closure like `bin/`
 #: (pack sd:13588); what is not Python there -- a migration, `py.typed` --
@@ -601,7 +605,7 @@ def full_reason(root: pathlib.Path, rel: str | None, raw: str) -> str | None:
 
     if rel is None:
         return f"{raw} is not a path inside this checkout"
-    if rel in FULL_RUN_NAMES or rel.startswith(FULL_RUN_PREFIXES):
+    if rel in FULL_RUN_NAMES or rel.startswith(FULL_RUN_PREFIXES) or fnmatch.fnmatchcase(rel, INSTALLER):
         return f"{rel} is a path the full suite answers for"
     if rel in CORE_LIBRARY:
         return f"{rel} is a core library module, so the full suite answers for it"
@@ -807,6 +811,89 @@ def test_importers(modules: dict[str, str], chosen: set[str]) -> set[str]:
     return found
 
 
+#: The dashboard's area (pack sd:15860): its package and the test modules beside it. In a change inside it
+#: alone, a path the closure cannot narrow runs the area (`area_modules`), not the full suite: the closure
+#: follows each command that loads the dashboard by name and takes every importer's bare stem (`notes`,
+#: `server`, `today`) for a name a test writes, so each of the package's 104 Python files selected 389 of
+#: 406 modules, and a style sheet no test names selected nothing. A path the closure narrows keeps its
+#: answer, and so does everything `full_reason` or a core importer sends to the full suite. What the area
+#: leaves out is a test outside the dashboard that reaches it with none of the area's names: neither the
+#: package, a changed path, a command that loads the dashboard, that command's verb as a quoted word, nor
+#: a test module of those. The nightly full run answers.
+AREA_PATHS = ("dashboard/sd_dashboard/", "dashboard/tests/")
+#: The area's test modules, by the prefix of their names, and its package as a test writes it.
+AREA_TESTS = "dashboard.tests."
+AREA_PACKAGE = "sd_dashboard"
+#: The trees a source outside the area loads it from, and how a line that does so reads: `sd_operations`
+#: calls `importlib.import_module("sd_dashboard.health_collectors")`.
+AREA_CALLERS = ("bin", "lib/sd_pack", "lib/sd_db")
+AREA_IMPORT = re.compile(
+    rf"""(?:^[^\S\n]*(?:from|import)[^\S\n]+|(?:import_module|__import__)\(\s*["']){AREA_PACKAGE}\b""",
+    re.MULTILINE)
+#: The verbs each caller loads the dashboard under, by the caller's stem. A test runs one through the
+#: dispatcher and names no module: `sd today` reads `sd_dashboard.now_screen`, and no test names
+#: `sd_today`. A test module that writes one as a quoted word runs with the area; `"builds"` is a word
+#: too, and matching too much is the safe side. A caller that is no verb's module has none, and one
+#: missing here is the full suite. No source gives these: `sd_main` registers `shadow` and `plugin`.
+AREA_VERBS: dict[str, tuple[str, ...]] = {
+    "sd_today": ("today",), "sd_shadow": ("shadow",), "sd_operations": ("builds", "services"),
+    "sd_controls": ("reports",), "sd_main_plugin": ("plugin",), "sd_plugin_new": ("plugin",),
+    "sd_lane_land": ()}
+
+
+def area_callers(root: pathlib.Path) -> set[str]:
+    """The Python sources in `AREA_CALLERS` with a line importing the area's package or a module of it.
+
+    Every one of them answers for any path of the area: a caller of one module reaches the others
+    through the package's own imports, as `sd_today` loads `now_screen`, which imports `today_reports`.
+    """
+
+    found: set[str] = set()
+    for tree in AREA_CALLERS:
+        for file in sorted((root / tree).rglob("*")) if (root / tree).is_dir() else ():
+            if not file.is_file():
+                continue
+            text = file.read_text(encoding="utf-8", errors="replace")
+            if is_python(file, text) and AREA_IMPORT.search(text):
+                found.add(file.relative_to(root).as_posix())
+    return found
+
+
+def area_modules(root: pathlib.Path, paths: list[str], modules: dict[str, str],
+                 tokens: dict[str, frozenset[str]]) -> set[str]:
+    """What `paths`, all inside the area, run besides the always-run set where the closure does not narrow.
+
+    Every test module of the area, the modules naming the package, a
+    changed path or its file name, or a source outside that imports the
+    dashboard (`area_callers`), the ones writing a verb of such a source
+    as a quoted word (`AREA_VERBS`), and every test module importing one of those
+    (`test_importers`), as for any other path. A changed file's bare stem names nothing here: `notes` and
+    `server` are words in a hundred test modules, and a test outside the
+    dashboard writes a module of it after the package's name. A `.md` adds
+    the citation sweep, as it does everywhere.
+    """
+
+    names = {AREA_PACKAGE}
+    for rel in paths:
+        names.add(rel)
+        if pathlib.PurePosixPath(rel).name not in PACKAGE_FILES:
+            names.add(pathlib.PurePosixPath(rel).name)
+    verbs: set[str] = set()
+    for caller in area_callers(root):
+        names |= names_for(caller)
+        stem = pathlib.PurePosixPath(caller).stem
+        if stem not in AREA_VERBS:
+            raise FullRun(f"{caller} loads the dashboard, and AREA_VERBS names no verb for it")
+        verbs.update(AREA_VERBS[stem])
+    chosen = {module for module in modules if module.startswith(AREA_TESTS)} | naming(names, modules, tokens)
+    if verbs:
+        quoted = re.compile("[\"'](?:" + "|".join(map(re.escape, sorted(verbs))) + ")[\"']")
+        chosen |= {module for module, text in modules.items() if quoted.search(text)}
+    if any(rel.endswith(".md") for rel in paths):
+        chosen |= {DOCS_MODULE} & set(modules)
+    return test_importers(modules, chosen)
+
+
 def select(root: pathlib.Path, changed: list[str]) -> tuple[list[str] | None, str]:
     """The modules to run and why, or None and why the full suite must run."""
 
@@ -826,23 +913,39 @@ def select(root: pathlib.Path, changed: list[str]) -> tuple[list[str] | None, st
         assert rel is not None
         if rel not in paths:  # sd:14221: `a` and `./a` are one change; one traversal
             paths.append(rel)
+    tokens = {module: frozenset(TOKEN_RUN.findall(text)) for module, text in modules.items()}
+    optional = len(modules) - len(always)
+    in_area = all(rel.startswith(AREA_PATHS) for rel in paths)
     # Read once for every path: a closure per path re-read the whole tree.
     sources = (Sources(root) if any(rel.startswith(tuple(f"{tree}/" for tree in IMPORTING_TREES))
                                     for rel in paths) else None)
-    tokens = {module: frozenset(TOKEN_RUN.findall(text)) for module, text in modules.items()}
-    optional = len(modules) - len(always)
     chosen: set[str] = set()
+    wide: list[str] = []  # the area's paths the closure cannot narrow
     for rel in paths:
         try:
             found = modules_for(root, rel, modules, sources, tokens)
         except FullRun as error:
             return None, str(error)
-        if not found:
+        picked = found - always
+        if not (in_area and 2 * len(picked) > optional):  # past half already: its importers change nothing
+            picked = test_importers(modules, found) - always
+        if in_area and (not found or 2 * len(picked) > optional):
+            wide.append(rel)
+            picked = set()
+        elif not found:
             return None, f"no test module names {rel}"
-        chosen |= test_importers(modules, found) - always
+        chosen |= picked
         if 2 * len(chosen) > optional:
             return None, f"the change selects {len(chosen)} of {optional} modules, so it is shared"
-    return sorted(chosen | always), f"{len(changed)} changed path(s)"
+    if wide:  # once for them all: the importers step reads every test module for each one it adds
+        try:
+            chosen |= area_modules(root, wide, modules, tokens) - always
+        except FullRun as error:
+            return None, str(error)
+        if 2 * len(chosen) > optional:
+            return None, f"the change selects {len(chosen)} of {optional} modules, so it is shared"
+    return sorted(chosen | always), (f"{len(changed)} changed path(s)"
+                                     + (f", the dashboard's area for {len(wide)}" if wide else ""))
 
 
 def main(argv: list[str]) -> int:

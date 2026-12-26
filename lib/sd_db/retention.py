@@ -26,12 +26,20 @@ its snapshot restored and compared, and never before. What the table says:
                      appends one before each side effect: 24k `ship:` rows
                      held 700 MB on 2026-10-12. A key whose newest row is
                      younger than `CHECKPOINT_IDLE_AGE` keeps every row, so
-                     a live ship's phases stay readable. `STALE_CHECKPOINTS`:
-                     an `sd-gate-receipt:` or `sd-gate-failure:` key, a
-                     merged `ship:` key that
+                     a live ship's phases stay readable; a `ship:` key
+                     keeps them a day, `SHIP_IDLE_AGE`; and a
+                     `ROW_AGED_CHECKPOINTS` key, `contribution:`, loses
+                     each superseded row at that age, since an open pull
+                     request's key is written every day. `STALE_CHECKPOINTS`:
+                     a merged `ship:` key that
                      owes no close and whose items are done, or an unmerged
                      one with no pull request and no review pass
-                     (sd:12283), goes whole once it sat `STALE_KEY_AGE`.
+                     (sd:12283), or with a pass and its item done
+                     (sd:15852), goes whole once it sat `STALE_KEY_AGE`.
+                     `GATE_CHECKPOINTS`: an `sd-gate-receipt:` or
+                     `sd-gate-failure:` key goes whole once it sat
+                     `GATE_KEY_AGE`, a day: its readers refuse a record
+                     over six hours old.
                      `NEWEST_AND_RESOLVED_CHECKPOINTS`: the newest row and
                      the newest resolved row, at any age: `contribution_sync`
                      and `removal` read only the newest resolved one, and
@@ -56,13 +64,15 @@ its snapshot restored and compared, and never before. What the table says:
                      compaction. A no-item review record stays. `RETIRED_CHECKPOINTS`: keys no
                      writer uses go at any age.
     aged rows        ninety days (sd:13584).  `judgment` but a kept row's
-                     ancestors, `request_outcome`, a closed or merged
+                     ancestors, a closed or merged
                      `shadow` row the sync no longer sees, and a released
                      `runner_run` and its lease once its whole build was
                      released that long ago and every item it built is
                      done; an item's newest design run, a `build`-scope
                      run, and one a cost row or open note cites stay. Cost, exec
                      notes, builds and items stay (`age_rows`).
+                     `request_outcome` goes at a week (`OUTCOME_AGE`):
+                     a client asks for an outcome for a minute.
     clean reports    seven days in `planning`, then `done`.  `reporting.ingest`
                      opens every report as `planning`; an attention report
                      carries a followup and waits for a person, a clean one
@@ -197,33 +207,58 @@ NEWEST_ONLY_CHECKPOINTS = (
     "review:", "jira-moves", "sd-gate-failure:",
 )
 
+#: How long a `ship:` key goes unwritten before its superseded rows go: a day, not the week of
+#: `CHECKPOINT_IDLE_AGE` (sd:15852). `ship.save` appends the whole receipt before each side effect, up to 57 rows
+#: of 434 kB a key, and at a week 4,656 superseded rows held 120 MB on 2026-12-25. A key written inside the day
+#: keeps every row. Every reader takes the newest row but one: `sd-review`'s blocker checklist (`BLOCKER_QUERY`)
+#: reads each receipt's newest row before the reviewed base's commit time, 14 days back. For a base over a day
+#: old it loses the classes of a receipt written after that base. Accepted: the lines are an advisory hint, the
+#: week's rule dropped the same rows six days later, and a lane branch merges origin/main before its review.
+SHIP_IDLE_AGE = timedelta(days=1)
+
+#: Newest-only prefixes whose superseded rows go by their own age, `CHECKPOINT_IDLE_AGE`, not the key's (sd:15852):
+#: an open pull request or issue is read every day, so its key never sat a week and kept every reading, 17,842
+#: rows on 58 keys on 2026-12-25. `build_claim._ended_after` reads a key's rows together, for the last read that
+#: saw a pull request open: the newest stays, an unchanged read moves it in place (`contributions._save`), and an
+#: end over a week old is dated by its own close time, as it is once a key sat a week.
+ROW_AGED_CHECKPOINTS = ("contribution:",)
+
 #: Newest-only prefixes whose newest row goes too once the key sat
 #: `STALE_KEY_AGE` (sd:8879): after the rules above, these newest rows held
-#: most of 426 MB on 2026-11-14. A gate receipt stands six hours at most
-#: (`sd_gate_receipts.TREE_REUSE_WINDOW_SECONDS`), and a failed gate's record
-#: as long (`sd_gate_fix.FAILURE_WINDOW_SECONDS`). A ship receipt goes once
+#: most of 426 MB on 2026-11-14. A ship receipt goes once
 #: its phase is `merged`, or it opened no pull request and holds no review
 #: pass (`_unsent`, sd:12283); one whose pull request exists or may is what
 #: resume, watch, merge and reconcile read, and one with a pass is what the
-#: review cap counts, at any age.
+#: review cap counts, until its item is done (`HISTORY_KEYS`).
 #: A merged one with a `closing_owed` not yet `closing_paid` stays too:
 #: `sd_ship_squash.owed_closes` pays it on a later squash. So does one
 #: whose delivered or co-delivered items are not all `done` (`_delivered`).
-STALE_CHECKPOINTS = ("ship:", "sd-gate-receipt:", "sd-gate-failure:")
+STALE_CHECKPOINTS = ("ship:",)
 
 #: How long a `STALE_CHECKPOINTS` key goes unwritten before its newest row goes.
 STALE_KEY_AGE = timedelta(days=30)
+
+#: Newest-only prefixes whose key goes whole, superseded rows and newest, once it sat `GATE_KEY_AGE`: a gate
+#: receipt stands thirty minutes, or six hours when keyed by tree (`sd_gate_receipts.REUSE_WINDOW_SECONDS`,
+#: `TREE_REUSE_WINDOW_SECONDS`), and a failed gate's record as long (`sd_gate_fix.FAILURE_WINDOW_SECONDS`).
+#: Every reader takes the key's newest row and refuses one past its window, so a day-old key has none. At
+#: `STALE_KEY_AGE` these held 2,014 rows, 29 MB, on 2026-12-25.
+GATE_CHECKPOINTS = ("sd-gate-receipt:", "sd-gate-failure:")
+
+#: How long a `GATE_CHECKPOINTS` key goes unwritten before it goes whole.
+GATE_KEY_AGE = timedelta(days=1)
 #: The ship phases before any pull request: a receipt in one goes whole once idle `STALE_KEY_AGE`, as a merged
-#: one does, unless it holds an `OPENED_KEYS` field or a `HISTORY_KEYS` pass (sd:12283): a new prepare starts
-#: fresh. `ready_to_send` and
+#: one does, unless it holds an `OPENED_KEYS` field, or a `HISTORY_KEYS` pass while its item is not `done`
+#: (sd:12283): a new prepare starts fresh. `ready_to_send` and
 #: later have a pull request that merge and reconcile read from the receipt (review of build/sd-3042).
 UNSENT_PHASES = ("new", "reviewing", "reviewed")
 #: The receipt fields a create or its pull request leaves: a re-review after the create goes back to an
 #: `UNSENT_PHASES` phase with them still set, and its pull request still needs the receipt.
 OPENED_KEYS = ("create_dispatched", "opened_pull_request", "pull_request")
 #: The receipt fields the review cap counts (`sd_ship_history.ReviewHistory.spent`): a receipt with a pass in
-#: either keeps its newest row at any age, or a prepare resumed after `STALE_KEY_AGE` starts a fresh receipt and
-#: a fresh budget (lane review of build/sd-3042). Its superseded rows still go.
+#: either keeps its newest row until its item is `done`, or a prepare resumed after `STALE_KEY_AGE` starts a
+#: fresh receipt and a fresh budget (lane review of build/sd-3042). No prepare resumes for a done item, so the
+#: row then goes at that age (sd:15852); an item with no row, or none named, keeps it. Superseded rows still go.
 HISTORY_KEYS = ("passes", "superseded_reviews")
 #: The receipt flags that hold an explicit `--copilot-review request|skip`, saved before lint runs: a receipt with
 #: either true keeps its newest row, or a retry with the default `auto` loses the direction (lead review of
@@ -252,6 +287,12 @@ KEPT_CHECKPOINTS = {
     "operator-action": "`reporting.metrics` counts every row by week",
     "operations:": "each row is a request or a cancel the operator made",
     "<backup run id>": "one row per run; `backup.passed` finds it by key",
+    # A build run's own records (sd:15852): 1,899 rows, 88 kB, under three of them on 2026-12-25. A reader takes several rows of
+    # a key, so none is newest-only, and a build stays for ever, so no run's end drops them.
+    "build-round-head:": "`build_queue.repeated_round` reads each round's row since its run began",
+    "build-rulings-applied:": "`rulings_applied` reads every mark of its build",
+    "build-run-ruled:": "one row per ruled blocker; `ruled` and `settled` read each of the run's head",
+    "build-cap-split:": "one row per capped run; `build_run_dispatch.split_capped` reads the unresolved one",
 }
 
 #: Checkpoint key prefixes no writer has used since October 2026: every row goes, at any age (sd:13584).
@@ -315,8 +356,13 @@ LANE_OWED = "owed"
 #: The heartbeat each contribution key's observation writes, which goes once its key went, unless it says a failure.
 OBSERVE_HEARTBEAT = "contribution-observe:"
 
-#: How long an aged table row stays (sd:13584): judgment, request outcomes, closed shadow rows, released runs.
+#: How long an aged table row stays (sd:13584): judgment, closed shadow rows, released runs.
 ROW_AGE = timedelta(days=90)
+
+#: How long a `request_outcome` row stays (sd:15852): a client asks the hub for an outcome for a minute
+#: (`remote.OUTCOME_BOUND`), and a person told to wait for the hub's answer asks within days. At `ROW_AGE`
+#: 405,048 of 442,757 rows were over a week old on 2026-12-25. An id whose row went answers `absent`.
+OUTCOME_AGE = timedelta(days=7)
 
 #: How many ids one statement names: far under SQLite's variable limit.
 CHUNK = 500
@@ -786,8 +832,10 @@ def checkpoint_victims(connection, *, now: datetime) -> list[int]:
 
     Newest is the highest id, the row `ship.read` takes, so the revision a
     `ship.save` compares against is never one of them, but for a
-    `STALE_CHECKPOINTS` key a month idle: a save racing that delete finds
-    its revision gone and refuses. The age is the key's newest timestamp.
+    `STALE_CHECKPOINTS` key a month idle or a `GATE_CHECKPOINTS` key a day
+    idle: a save racing that delete finds its revision gone and refuses.
+    The age is the key's newest timestamp; a `ROW_AGED_CHECKPOINTS` row's
+    is its own.
     """
     return [row[0] for row in _victims(connection, now=now)]
 
@@ -804,12 +852,13 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
         *NEWEST_AND_RESOLVED_CHECKPOINTS]
     lane, lane_args = _prefixed(FIRST_AND_NEWEST_CHECKPOINTS)
     stale, stale_args = _prefixed(STALE_CHECKPOINTS)
+    gate, gate_args = _prefixed(GATE_CHECKPOINTS)
+    aged, aged_args = _prefixed(ROW_AGED_CHECKPOINTS)
     # A `ship:` row goes once merged and owing no close, or unmerged with no pull request opened or asked for
-    # and no review pass (`_unsent`, sd:12283): idle is not finished while a pull request may exist (review of
-    # sd:8879), and a pass still counts against the review cap (lane review of build/sd-3042).
+    # (sd:12283): idle is not finished while a pull request may exist (review of sd:8879). `_delivered` then
+    # asks for its item, and keeps a review pass until that item is done (`_unsent`, sd:15852).
     unsent = ", ".join("?" for _ in UNSENT_PHASES)
     opened = " AND ".join([*(f"json_type(row.body, '$.{key}') IS NULL" for key in OPENED_KEYS),
-                           *(f"json_type(row.body, '$.{key}[0]') IS NULL" for key in HISTORY_KEYS),
                            *(f"json_type(row.body, '$.{key}') IS NOT 'true'" for key in DIRECTION_KEYS)])
     held = ("substr(ranked.key, 1, 5) = 'ship:' AND NOT EXISTS (SELECT 1 FROM state AS row"
             " WHERE row.id = ranked.id AND json_valid(row.body) AND (json_extract(row.body, '$.phase') = 'merged'"
@@ -824,24 +873,27 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
         "  MAX(CASE WHEN resolved_at IS NOT NULL THEN id END) OVER (PARTITION BY key) AS resolved"
         f" FROM (SELECT id, key, timestamp, resolved_at, CASE WHEN {newest} THEN 1 WHEN {queue} THEN 2"
         f"  WHEN {lane} THEN 3 END AS rule FROM state WHERE kind='checkpoint') WHERE rule IS NOT NULL) AS ranked"
-        " WHERE (rank > 1 AND ((rule = 1 AND newest < ?) OR (rule = 2 AND id IS NOT resolved)"
-        "  OR (rule = 3 AND newest < ? AND id != first)))"
-        f" OR (rank = 1 AND rule = 1 AND newest < ? AND ({stale}) AND NOT ({held})) ORDER BY id")
+        f" WHERE (rank > 1 AND ((rule = 1 AND (newest < ? OR (newest < ? AND ({gate})) OR (timestamp < ? AND ({aged}))"
+        "   OR (newest < ? AND substr(key, 1, 5) = 'ship:')))"
+        "  OR (rule = 2 AND id IS NOT resolved) OR (rule = 3 AND newest < ? AND id != first)))"
+        f" OR (rank = 1 AND rule = 1 AND ((newest < ? AND ({stale})) OR (newest < ? AND ({gate})))"
+        f"  AND NOT ({held})) ORDER BY id")
+    idle, brief = _cutoff(now, CHECKPOINT_IDLE_AGE), _cutoff(now, GATE_KEY_AGE)
     rows = [tuple(row) for row in connection.execute(sql, (
         *newest_args, *queue_args, *lane_args,
-        _cutoff(now, CHECKPOINT_IDLE_AGE), _cutoff(now, LANE_IDLE_AGE), _cutoff(now, STALE_KEY_AGE),
-        *stale_args, *UNSENT_PHASES))]
+        idle, brief, *gate_args, idle, *aged_args, _cutoff(now, SHIP_IDLE_AGE), _cutoff(now, LANE_IDLE_AGE),
+        _cutoff(now, STALE_KEY_AGE), *stale_args, brief, *gate_args, *UNSENT_PHASES))]
     # A newest row here is a stale key's; a ship receipt's goes only once each item it closes is done.
     return [row for row in rows if row[0] != row[2] or _delivered(connection, row[0])]
 
 
-def _unsent(body: dict) -> bool:
-    """Whether a ship receipt's body is before any pull request and any review pass, the predicate `_victims`'s
-    SQL spells: an `UNSENT_PHASES` phase, no `OPENED_KEYS` field at all (one present, even null, keeps the
-    receipt, as `json_type` reads it), no entry in a `HISTORY_KEYS` list (`$.key[0]`), and no `DIRECTION_KEYS`
-    flag true."""
+def _unsent(body: dict, *, passed: bool = False) -> bool:
+    """Whether a ship receipt's body is before any pull request and any review pass: an `UNSENT_PHASES` phase,
+    no `OPENED_KEYS` field at all (one present, even null, keeps the receipt, as `json_type` reads it in
+    `_victims`'s SQL), no `DIRECTION_KEYS` flag true, and no entry in a `HISTORY_KEYS` list. With `passed`, a
+    review pass is allowed: the predicate that SQL spells."""
     return (body.get("phase") in UNSENT_PHASES and not any(key in body for key in OPENED_KEYS)
-            and not any(isinstance(body.get(key), list) and body[key] for key in HISTORY_KEYS)
+            and (passed or not any(isinstance(body.get(key), list) and body[key] for key in HISTORY_KEYS))
             and not any(body.get(key) is True for key in DIRECTION_KEYS))
 
 
@@ -872,6 +924,11 @@ def _delivered(connection, ident: int) -> bool:
             # No pull request, so it closed nothing (sd:12283); but it holds the inputs a retried prepare reads
             # (title, body, delivery, Copilot choice), so it waits for its item to be done (lead review, round 4).
             return not item_open(connection, body.get("item"))
+        if _unsent(body, passed=True):
+            # Its passes count against the review cap of a prepare that resumes (lane review of build/sd-3042);
+            # none resumes for an item that is done. No such row, or no item named, keeps it (sd:15852).
+            return type(body.get("item")) is int and connection.execute(
+                "SELECT 1 FROM item WHERE id = ? AND status = 'done'", (body["item"],)).fetchone() is not None
         named = [number for closing in (body.get("closing"), (body.get("pending") or {}).get("closing"))
                  if isinstance(closing, dict) for number in closing["items"]]
         items = {*([body["item"]] if body.get("deliver") else []), *named}
@@ -1050,9 +1107,10 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
     """Delete the table rows past `ROW_AGE`; how many went, by table (sd:13584).
 
     `judgment`: by `timestamp`, but for the ancestors of a kept row, which its `parent` key names.
-    `request_outcome`: by `committed_at`; a client asks for an outcome for a minute (`remote.OUTCOME_BOUND`).
+    `request_outcome`: by `committed_at`, past `OUTCOME_AGE`; a client asks for an outcome for a minute
+    (`remote.OUTCOME_BOUND`).
     `shadow`: a closed or merged row the sync has not seen since, unless any item names its url, a task-ref
-    item names its issue (Tasks' `_issue_people`), a contribution key names its url (`_shadow_facts`), a
+    item names its issue (Tasks' `shadow_people`), a contribution key names its url (`_shadow_facts`), a
     contribution's title or branch names its Jira key (`_with_shadow`, `_named_jira`), or it is filed by the operator (`reason` or `filed`: `repos` and `filed_view` read those); one the sync still sees would come back.
     `runner_run`: released, with its released lease, once every run of its build was released that long ago
     and the build is `done` with no member left to retry: a later run, and Retry, read the earlier ones; and only
@@ -1119,7 +1177,7 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
                 "  AND pair IS NOT NULL))",
                 (cutoff, cutoff)).rowcount,
             "request_outcome": connection.execute(
-                "DELETE FROM request_outcome WHERE committed_at < ?", (cutoff,)).rowcount,
+                "DELETE FROM request_outcome WHERE committed_at < ?", (_cutoff(now, OUTCOME_AGE),)).rowcount,
             "shadow": connection.execute(
                 "DELETE FROM shadow WHERE state IN ('closed', 'merged') AND last_seen < ?"
                 f" AND lower(rtrim(url, '/')) NOT IN ({named}) AND reason IS NOT 'filed' AND filed IS NOT 1"

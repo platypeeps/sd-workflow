@@ -9,7 +9,8 @@ keeps, so the port adds no collector:
   JSON). The time is the note's, which is when the merge was observed.
 - **review**: the review each of those merges carried, from the same note's
   evidence (operator ruling on sd:2211, 2026-10-03): `review_selection`
-  names who reviewed, and `review_clearance` says how the review let the
+  names who reviewed, and how many readers were asked when fewer answered
+  (`asked_reviews`, sd:15852), and `review_clearance` says how the review let the
   merge through -- none for a clean or advisory review, `adjudicated` for
   blocking findings whose dispositions the operator accepted. Only reviews
   that reached a merge are recorded, so a review that never shipped is not
@@ -17,7 +18,8 @@ keeps, so the port adds no collector:
   A delivery in the window with no review record is counted in
   `review_unrecorded`, so the page says so rather than drop it.
 - **run**: runner builds that started or ended in the window (`reads.recent_builds`, with the item's repository), as
-  `operations.build_state` reads them. `exec` builds are left to `command`.
+  `operations.build_state` reads them. `exec` builds are left to `command`. A build with a budget carries `due`,
+  its start plus the budget, which the Day view marks (sd:15868).
 - **job**: each launchd job whose log `cron-jobs.sh` wrote in the window,
   as `operations.job_state` reads it (Today's failed-job read, sd:2110).
   A failed run is a warning; an interrupted one (a signal nobody accounted
@@ -45,15 +47,18 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from collections.abc import Callable
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sd_db import operations, reads, runner_exec
+from sd_db import today as today_reads
 from sd_db.errors import SdDbError
 
 from . import command_journal
 
-__all__ = ["JOURNAL_CAP", "KINDS", "RANGES", "WINDOW", "document", "reviews"]
+__all__ = ["JOURNAL_CAP", "KINDS", "RANGES", "WALL_WEEKS", "WINDOW", "document", "is_day", "is_zone", "reviews", "wins"]
 
 WINDOW = timedelta(hours=24)
 
@@ -66,7 +71,7 @@ JOURNAL_CAP = 100
 
 #: The kinds the page draws, in lane order. The design's deploy and mail kinds are left out: no repository records
 #: GitHub deployments and no deploy log exists, and the operator ruled out a mail reader (sd:2212).
-KINDS = ("merge", "run", "review", "command")
+KINDS = ("merge", "run", "review", "command", "notify")
 
 _DELIVERY = re.compile(r"Code delivery (https://github\.com/([^/\s]+)/([^/\s]+)/pull/([0-9]+)) at ([0-9a-f]{7,64})")
 
@@ -137,20 +142,24 @@ def reviews(connection, start: datetime, end: datetime, unrecorded: dict) -> lis
         url, owner, repo, number, _ = match.groups()
         evidence = _evidence(row["body"])
         selection = evidence.get("review_selection")
-        by = selection.get("reviewed_by") if isinstance(selection, dict) else None
+        selection = selection if isinstance(selection, dict) else {}
+        by = selection.get("reviewed_by")
         if not isinstance(by, list) or not by:
             missing += 1
             continue
         reviewers = [str(name) for name in by]
+        # sd:15852: a deep change asks two readers; with one down the row read as a standard review.
+        asked = selection.get("asked_reviews")
+        short = f"{len(reviewers)} of {asked} asked" if type(asked) is int and asked > len(reviewers) else None
         clearance = evidence.get("review_clearance")
         kind = clearance.get("kind") if isinstance(clearance, dict) else None
         state, verdict = _CLEARANCE.get(kind, ("unknown", f"cleared as {kind!r}, a kind this page does not know"))
         head = evidence.get("reviewed_head") if isinstance(evidence.get("reviewed_head"), str) else None
         names = ", ".join(reviewers)
         out.append({"id": f"review:{row['id']}", "k": "review", "at": at, "s": state, "repo": repo,
-                    "what": f"{names} reviewed {repo}#{number}", "detail": verdict + (f" · head {head[:12]}" if head else ""),
+                    "what": f"{names} reviewed {repo}#{number}", "detail": verdict + (f" · {short}" if short else "") + (f" · head {head[:12]}" if head else ""),
                     "ref": f"{repo}#{number}", "url": url, "owner": owner, "pr": int(number), "item": row["item"],
-                    "title": row["title"], "reviewers": reviewers, "requested": selection.get("requested_provider"),
+                    "title": row["title"], "reviewers": reviewers, "asked": short, "requested": selection.get("requested_provider"),
                     "verdict": verdict, "clearance": kind, "head": head,
                     "src": "sd-ship delivery note: review_selection and review_clearance"})
     unrecorded["n"] = missing  # Only a read that finished counts; a failed one leaves 0 and names itself in `sources`.
@@ -165,18 +174,20 @@ def _repo_label(path: str | None) -> str | None:
 def runs(connection, start: datetime, end: datetime) -> list[dict]:
     rows = reads.recent_builds(connection, since=_iso(start))
     out = []
-    for ident, repo in rows:
+    for ident, repo, budget in rows:
         state = operations.build_state(connection, ident)
+        began = _utc(state["started"])
         at = _inside(state["ended"], start, end) or _inside(state["started"], start, end)
         if at is None:
             continue
         status = state["status"]
         out.append({"id": f"run:{ident}", "k": "run", "at": at, "s": _RUN_STATE.get(status, "unknown"),
-                    "repo": _repo_label(repo), "what": state["title"] or f"build #{ident}",
+                    "repo": _repo_label(repo), "path": repo, "what": state["title"] or f"build #{ident}",
                     "detail": f"{state['role']} · {state['provider'] or 'no provider'} · {status}",
                     "ref": f"sd:{state['item']}" if state["item"] else f"build #{ident}",
                     "n": ident, "item": state["item"], "role": state["role"], "provider": state["provider"],
                     "status": status, "started": state["started"], "ended": state["ended"],
+                    "due": _iso(began + timedelta(minutes=budget)) if began and budget else None,
                     "src": "runner builds (operations.build_state)"})
     return out
 
@@ -217,6 +228,32 @@ def jobs(connection, backend, start: datetime, end: datetime) -> tuple[list[dict
                     "service": job.get("service"), "failed": failed or interrupted, "rc": outcome, "exit": code, "revision": job["revision"],
                     "retry": job["capabilities"]["retry"], "src": "launchd jobs and their cron-jobs.sh log time"})
     return out, undated
+
+
+def notifications(connection, start: datetime, end: datetime) -> list[dict]:
+    """Each message `sd_notify.notify_operator` recorded in the window (sd:15772): one that went out (`pushed:<key>`) is ok, one no
+    channel took (`unsent:<key>`) a warning, left out once its key went out. A row from before the hook holds its title alone."""
+    rows = reads.notify_marks(connection, since=_iso(start))
+    out_keys = {row[0][7:] for row in rows if row[0].startswith("pushed:")}
+    out = []
+    for key, stamp, raw in rows:
+        at = _inside(stamp, start, end)
+        landed, name = key.startswith("pushed:"), key[7:]
+        if at is None or (not landed and name in out_keys):
+            continue
+        try:
+            held = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            held = raw
+        said: dict = held if isinstance(held, dict) else {"title": str(held or name)}
+        listed = said.get("channels")
+        channels: dict = listed if isinstance(listed, dict) else {}
+        out.append({"id": f"push:{key}", "k": "notify", "at": at, "s": "ok" if landed else "warning", "repo": None,
+                    "what": str(said.get("title") or name), "body": str(said.get("body") or ""), "ref": name,
+                    "channels": {str(k): str(v) for k, v in channels.items()},
+                    "detail": " · ".join(f"{k}: {v}" for k, v in channels.items()) or "sent, channel not recorded",
+                    "src": "the pushed: and unsent: watermarks sd_notify.notify_operator writes"})
+    return out
 
 
 def commands(connection, end: datetime, skipped: dict, read: dict) -> list[dict]:
@@ -261,6 +298,8 @@ def document(connection: sqlite3.Connection, *, now: str, jobs_backend=None, win
     """Every event in the `window` (24 hours) before `now`, and every journal record, newest first, and what each
     source said."""
     end = _utc(now)
+    if end is None:  # the TypeError `None - window` raised, said in words: `now` is the caller's own clock stamp
+        raise TypeError(f"now is not an ISO timestamp: {now!r}")
     start = end - window
     events: list[dict] = []
     sources: dict[str, str] = {}
@@ -278,7 +317,8 @@ def document(connection: sqlite3.Connection, *, now: str, jobs_backend=None, win
                             ("review", lambda: reviews(connection, start, end, unrecorded)),
                             ("run", lambda: runs(connection, start, end)),
                             ("job", read_jobs),
-                            ("command", lambda: commands(connection, end, skipped, journal))):
+                            ("command", lambda: commands(connection, end, skipped, journal)),
+                            ("notify", lambda: notifications(connection, start, end))):
         try:
             found = collect()
         except (OSError, ValueError, TypeError, KeyError, SdDbError, sqlite3.Error) as failure:
@@ -287,7 +327,7 @@ def document(connection: sqlite3.Connection, *, now: str, jobs_backend=None, win
         sources[source] = ""
         events.extend(found)
     events.sort(key=lambda event: (event["at"], event["id"]), reverse=True)
-    return {"read": _iso(end), "from": _iso(start), "to": _iso(end), "kinds": list(KINDS),
+    return {"read": _iso(end), "from": _iso(start), "to": _iso(end), "zone": _zone(connection), "kinds": list(KINDS),
             "sources": sources, "undated": undated, "review_unrecorded": unrecorded["n"], "journal_skipped": skipped,
             "journal_cap": JOURNAL_CAP, "journal_unread": journal["unread"], "events": events,
             "attention": _attention(events, end - WINDOW)}
@@ -300,3 +340,79 @@ def _attention(events, start: datetime) -> dict:
 
     day = [event["s"] for event in events if (at := _utc(event["at"])) is not None and at >= start]
     return attention(day, {"warning": "failed events in 24 h", "caution": "caution events in 24 h"})
+
+
+def _zone(connection: sqlite3.Connection) -> str | None:
+    """The zone `display.timezone` names for the page's days, or None for the browser's own, as Today reads it."""
+    from .now_screen import display_zone
+
+    return display_zone(connection)["name"]
+
+
+#: The wins wall's span (sd:15866): the current week and the 52 before it, each from its Monday.
+WALL_WEEKS = 53
+
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def is_day(text: str) -> bool:
+    """Whether `text` is a calendar day, written `YYYY-MM-DD`."""
+    if not _DAY.fullmatch(text):
+        return False
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+def is_zone(name: str) -> bool:
+    """Whether `name` is a time zone this machine knows, as a browser names its own (`Europe/Vienna`)."""
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return False
+    return True
+
+
+def wins(connection: sqlite3.Connection, *, now: str, area: Callable[..., str | None], day: str | None = None,
+         zone: str | None = None) -> dict:
+    """The wins wall (sd:15866): how many items landed on each day of the last `WALL_WEEKS` weeks, by area, and with
+    `day` that day's items, newest first. A day is the display zone's; with none set it is `zone`'s, the browser's
+    own, else UTC's; the document names the one it used. `first` is the day of the oldest note: the database holds
+    no record before it, which is not a day with nothing. The read is `today.delivered`, what `sd today` lists as
+    delivered, once, one read of those items' rows, which place them as Tasks does, and one seek for the oldest note."""
+    end = _utc(now)
+    if end is None:
+        raise TypeError(f"now is not an ISO timestamp: {now!r}")
+    zone = _zone(connection) or zone or "UTC"
+    local = ZoneInfo(zone)
+    today = end.astimezone(local).date()
+    start = today - timedelta(days=today.weekday(), weeks=WALL_WEEKS - 1)
+    hours = int((end - datetime.combine(start, time.min, tzinfo=local)).total_seconds() // 3600) + 1
+    days: dict[str, dict] = {}
+    items: list[dict] | None = None if day is None else []
+    landed = today_reads.delivered(connection, now=now, hours=hours)
+    # A landing is where Tasks puts its item (outside review, sd:15862): the item's own area first, then its repo's.
+    # One read gives `placer` the fields `own_area` and `placed_repo` read: 9 ms for the 7,458 landings of a year.
+    # shortcut: `items_by_ids` binds one variable per id and SQLite takes 32,766; page the ids when a year's landings pass that.
+    held = reads.items_by_ids(connection, [row["id"] for row in landed])
+    for row in landed:
+        at = _utc(row["landed"] or row["at"])  # the delivery's own time: a later close by hand is not the day it landed
+        on = at.astimezone(local).date() if at is not None else None
+        if at is None or on is None or not start <= on <= today:
+            continue
+        placed = area(item=held[row["id"]]) if row["id"] in held else area(repo=row["repo"])
+        entry = days.setdefault(on.isoformat(), {"n": 0, "areas": {}})
+        entry["n"] += 1
+        if placed:
+            entry["areas"][placed] = entry["areas"].get(placed, 0) + 1
+        if items is not None and on.isoformat() == day:
+            items.append({"id": row["id"], "title": row["title"], "repo": _repo_label(row["repo"]), "area": placed,
+                          "at": _iso(at), "pr": row["pr"]})
+    if items is not None:
+        items.sort(key=lambda item: item["at"], reverse=True)
+    began = _utc(reads.first_note_at(connection))
+    return {"read": _iso(end), "zone": zone, "from": start.isoformat(), "to": today.isoformat(),
+            "first": began.astimezone(local).date().isoformat() if began is not None else None,
+            "days": dict(sorted(days.items())), "day": day, "items": items}

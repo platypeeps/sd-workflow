@@ -13,6 +13,7 @@ import json
 import os
 import posixpath
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -168,12 +169,13 @@ class Served(unittest.TestCase):
         handler.client_address = ("127.0.0.1", 0)
         return handler
 
-    def get(self, handler, tail):
+    def get(self, handler, tail, address=None):
+        """`_design` for `tail` under the address a session is handed (`designs.TOKEN`), or under `address`."""
         from sd_dashboard.server import Dashboard
 
         handler.wfile = io.BytesIO()
         handler._headers_buffer = []
-        Dashboard._design(handler, tail)
+        Dashboard._design(handler, f"{designs.TOKEN}/{tail}" if address is None else address)
         head, _, body = handler.wfile.getvalue().partition(b"\r\n\r\n")
         lines = head.decode("latin-1").split("\r\n")
         sent = {}
@@ -240,6 +242,29 @@ class Served(unittest.TestCase):
         for tail in (".git/config.html", "products/system/README.md", "../x.html", "nope.html"):
             status, sent, _ = self.get(self.handler(), tail)
             self.assertEqual(status, 404, tail)
+
+    def test_a_file_answers_under_the_token_alone(self):
+        """sd:15861: a data script at a fixed address was any site's to include; the 404 is that of every other miss."""
+        v2_tree(self.root)
+        missing = self.get(self.handler(), "nope.html")
+        for tail in (f"{PAGES}/data/designs-data.js", f"{PAGES}/data/commands.js", "foundation/tokens.css",
+                     "products/system/designs/v1-today.html"):
+            self.assertEqual(self.get(self.handler(), tail)[0], 200, tail)
+            for address in (tail, f"/{tail}", f"{'0' * 32}/{tail}", f"{designs.TOKEN[:-1]}/{tail}",
+                            f"{designs.TOKEN.upper()}x/{tail}", f"caf\u00e9/{tail}", f"{tail}/{designs.TOKEN}"):
+                status, sent, body = self.get(self.handler(), tail, address)
+                self.assertEqual((status, body), (404, missing[2]), address)
+                self.assertEqual(sent["Cross-Origin-Resource-Policy"], "same-origin", address)
+
+    def test_the_token_is_new_with_each_start_and_only_the_served_address_names_it(self):
+        self.assertRegex(designs.TOKEN, r"\A[0-9a-f]{32}\Z")
+        self.assertEqual(designs.served(), f"/designs/{designs.TOKEN}/")
+        self.assertEqual(designs.unlocked(f"{designs.TOKEN}/a/b.html"), "a/b.html")
+        self.assertIsNone(designs.unlocked("a/b.html"))
+        again = subprocess.run([sys.executable, "-c", "from sd_dashboard import designs; print(designs.TOKEN)"],
+                               capture_output=True, text=True, check=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+        self.assertRegex(again.stdout.strip(), r"\A[0-9a-f]{32}\Z")
+        self.assertNotEqual(again.stdout.strip(), designs.TOKEN)
 
     def test_the_next_response_on_the_same_handler_does_not_inherit_the_override(self):
         from sd_dashboard.server import SECURITY_HEADERS

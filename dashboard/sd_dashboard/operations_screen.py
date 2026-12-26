@@ -14,7 +14,7 @@ def _signal_name(number):
 
 
 @contextlib.contextmanager
-def _one_snapshot(connection):
+def one_snapshot(connection):
     """One deferred read transaction around a page's reads, so they compare one snapshot of the store.
 
     Tasks, Places, HOA and Reports read through it. Deferred: the connection is read-only and `isolation_level=None`,
@@ -28,3 +28,7 @@ def _one_snapshot(connection):
         yield
     finally:
         connection.execute("COMMIT")
+
+
+#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
+_one_snapshot = one_snapshot

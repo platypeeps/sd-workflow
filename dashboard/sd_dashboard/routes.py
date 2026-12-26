@@ -266,6 +266,18 @@ def _post_report(post, match, values):
     return lambda connection: _reopen_report(connection, int(match[1]), expected_revision=values["revision"])
 
 
+def _placed(area, capture):
+    """`capture` with the new item's own area set in the same transaction, as `sd task add --area` sets it: a capture
+    typed with no repo on an area's page is that area's, not Personal's. An area `edit_item` refuses files nothing."""
+    if area is None:
+        return capture
+
+    def placed(connection):
+        with workflow.transaction(connection):
+            return workflow.edit_item(connection, capture(connection)["item"]["id"], {"area": area}, who="dashboard")
+    return placed
+
+
 def _post_items(post, match, values):
     if "fix" in values:
         from sd_db.writes import now as clock
@@ -279,7 +291,7 @@ def _post_items(post, match, values):
             raise ValueError("Fix takes up to 50 distinct flaky row ids, each flaky:<repo>:<head>.")
         return lambda connection: builds.fix_flaky(connection, rows, now=clock(), capture=lambda c, **kw: capture_ref(
             c, who="dashboard", **kw))
-    if set(values) - {"title", "body", "priority", "due", "repo", "kind", "followup_of", "ref", "build"}:
+    if set(values) - {"title", "body", "priority", "due", "repo", "kind", "followup_of", "ref", "build", "area"}:
         raise ValueError("Unknown task field.")
     if values.pop("build", False) is not False:
         from . import builds
@@ -295,6 +307,9 @@ def _post_items(post, match, values):
     kind = values.pop("kind", "task")
     parent = values.pop("followup_of", None)
     ref = values.pop("ref", None)
+    area = values.pop("area", None)
+    if area is not None and ref is not None:
+        raise ValueError("An area goes with a capture that names no ref.")
     reused = _reused(ref)
     if ref is not None and (kind != "task" or not isinstance(ref, str)
                             or not (GITHUB_REF.fullmatch(ref) or reused)):
@@ -313,13 +328,13 @@ def _post_items(post, match, values):
         if ref is not None:
             return lambda connection: capture_drafted(
                 connection, lambda: capture_ref(connection, ref=ref, who="dashboard", **values), who="dashboard")
-        return lambda connection: capture_drafted(
-            connection, lambda: workflow.capture_task(connection, who="dashboard", **values), who="dashboard")
+        return _placed(area, lambda connection: capture_drafted(
+            connection, lambda: workflow.capture_task(connection, who="dashboard", **values), who="dashboard"))
     if kind != "followup":
         raise ValueError("Capture files a task or a followup item.")
     if parent is not None and (type(parent) is not int or not 1 <= parent <= 9223372036854775807):
         raise ValueError("Choose a valid item for the followup to follow up.")
-    return lambda connection: capture_followup(connection, followup_of=parent, who="dashboard", **values)
+    return _placed(area, lambda connection: capture_followup(connection, followup_of=parent, who="dashboard", **values))
 
 
 def _post_item(post, match, values):
@@ -520,7 +535,8 @@ def _get_now(handler, context, match, split, parameters, connection):
     # Every page's rail shows what this read carried (sd:3446); a read that raised leaves its badge unknown.
     now, ticket = handler.clock(), handler.badges.ticket()
     try:
-        document = now_screen.document(connection, now=now, fleet=handler.fleet_backend,
+        # `aged`: today.js reads once more on a `refreshing` area, so an aged fleet read is no wait (sd:15865).
+        document = now_screen.document(connection, now=now, fleet=getattr(handler.fleet_backend, "aged", handler.fleet_backend),
                                        jobs=handler.operations_backend, jev=handler.jev_command)
     except BaseException:
         handler.badges.remember(split.path, None, now, ticket)

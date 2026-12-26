@@ -33,6 +33,7 @@ from .reads import (
     breaker_hold,
     done_delivered_at,
     lane_reviewers,
+    newest_lane_rows,
     open_notes,
     repo_in,
     scheduled_clause,
@@ -152,27 +153,27 @@ def _lane_states(connection: sqlite3.Connection,
     so an older prepared entry delivers nothing (sd:12339). A member's own entry is another lead's: it
     leaves the bundle that closes the member current. Newest is by the order the hub took the entries in.
     """
+    # The store reads the three fields (sd:15865): a whole body is a few kB, and Today asks seven times a render. A
+    # body that does not parse, or is no object, is no row; an `item` that is no integer and a `closes` that is no
+    # list are none, as `is_item_id` and the list check below read them from the parsed body.
     rows = connection.execute(
-        "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last, MIN(id) AS first FROM state "
-        "WHERE kind = 'checkpoint' AND substr(key, 1, ?) = ? GROUP BY key) ON state.id = last ORDER BY first",
+        "SELECT state.key, json_extract(state.body, '$.status') AS status, "
+        "CASE json_type(state.body, '$.item') WHEN 'integer' THEN json_extract(state.body, '$.item') END AS item, "
+        "CASE json_type(state.body, '$.closes') WHEN 'array' THEN json_extract(state.body, '$.closes') END AS closes "
+        "FROM state JOIN (SELECT MAX(id) AS last, MIN(id) AS first FROM state "
+        "WHERE kind = 'checkpoint' AND substr(key, 1, ?) = ? GROUP BY key) ON state.id = last "
+        "WHERE CASE WHEN json_valid(state.body) THEN json_type(state.body) END = 'object' ORDER BY first",
         (len(LANE_KEY_PREFIX), LANE_KEY_PREFIX)).fetchall()
     current: dict[tuple[str, Any], tuple[Any, list[int]]] = {}
     last: dict[int, str] = {}
     for row in rows:
-        try:
-            entry = json.loads(row["body"])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(entry, dict):
-            continue
-        closes = entry.get("closes")
-        named = [number for number in [entry.get("item"), *(closes if isinstance(closes, list) else ())]
-                 if is_item_id(number)]
+        status, item = row["status"], row["item"]
+        named = [number for number in [item, *(json.loads(row["closes"]) if row["closes"] else ())] if is_item_id(number)]
         for number in named:
-            last[number] = str(entry.get("status") or "unknown")
-        if is_item_id(entry.get("item")):  # as `landing`: an entry with no lead names no row
+            last[number] = str(status or "unknown")
+        if is_item_id(item):  # as `landing`: an entry with no lead names no row
             repository = row["key"][len(LANE_KEY_PREFIX):].rpartition(":")[0]
-            current[(repository, entry["item"])] = (entry.get("status"), named)
+            current[(repository, item)] = (status, named)
     return {number for status, named in current.values() if status in states for number in named}, last
 
 
@@ -364,7 +365,11 @@ def _build_followup(note: sqlite3.Row) -> bool:
 
 def _closed(connection: sqlite3.Connection, repos: Iterable[str | None] | None, now: str | None,
             hours: int) -> list[dict]:
-    """Every item closed or merged in the last `hours`, newest first, with its `pr` and `commit` or None."""
+    """Every item closed or merged in the last `hours`, newest first, with its `pr` and `commit` or None.
+
+    `at` is its newest closing note's time, which `sd today`'s Delivered and its window read. `landed` is the time of
+    its newest note that carries the delivery, or None: a later close by hand moves `at`, not the day it landed
+    (outside review, sd:15862)."""
     cutoff = (_parse(_now(now)) or datetime.now(timezone.utc)) - timedelta(hours=hours)
     where, values = repo_in("item.repo", _keep(repos))
     rows = connection.execute(
@@ -381,20 +386,23 @@ def _closed(connection: sqlite3.Connection, repos: Iterable[str | None] | None, 
     found: dict[int, dict] = {}
     for row in rows:
         entry = found.setdefault(row["item"], {"id": row["item"], "repo": row["repo"], "title": row["title"],
-                                               "at": row["timestamp"], "pr": None, "commit": None})
+                                               "at": row["timestamp"], "pr": None, "commit": None, "landed": None})
         if merge := _CODE_DELIVERY.match(row["body"]):
             pull = _PULL.search(merge.group(1))
             entry["pr"] = entry["pr"] or (int(pull.group(1)) if pull else None)
             entry["commit"] = entry["commit"] or merge.group(2)
         elif done := done_delivered_at(row["body"]):  # the sentence leads the close's reason (pack sd:14488)
             entry["commit"] = entry["commit"] or done
+        else:
+            continue
+        entry["landed"] = entry["landed"] or row["timestamp"]  # the rows come newest first
     return list(found.values())
 
 
 def delivered(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,
               now: str | None = None, hours: int = 24) -> list[dict]:
     """Items a merged PR or a verified delivery landed in the last `hours`, newest first:
-    `pr`, `commit`, `at` (when it landed).
+    `pr`, `commit`, `at` (its newest closing note) and `landed` (when it landed).
 
     The commit comes from `sd-ship`'s `delivered at` transition or its
     `Code delivery` note. An item closed by hand has neither and is
@@ -602,7 +610,8 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
     operator's step, which Suggested offers instead (sd:12010). Build is each queued, running, blocked or
     landing build (`builds`): `detail` is its newest run's step, or the reason the run ended. Lane is
     `landing`'s entries (`lane`, when the caller read it already), with the
-    entry's `why`, else the step a stopped entry stopped at, and `place` for a queued one.
+    entry's `why`, else the step a stopped entry stopped at, `place` for a queued one, and the entry's own `step`,
+    which the lane track places it by (sd:15855).
     """
     keep = _keep(repos)
     built = builds(connection, repos=keep)
@@ -620,7 +629,7 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
                "since": row["since"]} for row in built]
     entries = (lane if lane is not None else landing(connection, repos=keep))["entries"]
     found += [{"queue": "lane", "id": entry["id"], "repo": entry["repo"], "title": entry["title"],
-               "status": entry["status"], "since": entry["since"],
+               "status": entry["status"], "since": entry["since"], "step": entry.get("step"),
                "detail": " · ".join(part for part in (entry.get("why") or entry.get("step") or "-",
                                                       entry.get("reviewers")) if part),
                "place": entry["place"]} for entry in entries]
@@ -671,12 +680,64 @@ FAILED_OUTCOMES = ("blocked", "lane_failed", "timed_out", "error_max_turns")
 FAILED_LANE = ("failed", "skipped")
 
 
-def push_due(connection: sqlite3.Connection, *, now: str | None = None) -> list[dict]:
+#: How far back the push of an end reads (sd:15855): an older end is no news, so the first tick after `sd.auto` names
+#: `push` sends no day of landings.
+END_HOURS = 2
+
+
+def _ends_due(connection: sqlite3.Connection, now: str | None) -> list[dict]:
+    """The three ends `sd.auto`'s `push` turns on (sd:15855), from events that exist: a lane entry whose newest
+    checkpoint reads merged (`landed:<repository>:<entry>`), a teammate run its lead ended (`ended:<run>`), and an open
+    teammate run silent past its budget and grace (`overdue:<run>`, `teammate.overdue`).
+
+    Each reads the last `END_HOURS`: a landing by its `finished_at`, so a later checkpoint of an old one is no news;
+    an overdue run by when it became overdue, so a beat stamped ahead of this clock is none. Each is `key`, `title`,
+    `item` and `body`. The title is the item's ref and what happened, never the item's title: a push leaves the
+    machine. The caller makes the body the item's dashboard link.
+    """
+    from . import teammate
+
+    current = _parse(_now(now)) or datetime.now(timezone.utc)
+    since = current - timedelta(hours=END_HOURS)
+
+    def end(key: str, repo: Any, item: int, said: str) -> dict:
+        return {"key": key, "title": f"{str(repo).rstrip('/').rpartition('/')[2]} sd:{item} {said}", "item": item, "body": f"sd:{item}"}
+
+    found = []
+    for row in newest_lane_rows(connection, since.strftime("%Y-%m-%dT%H:%M:%S")):
+        try:
+            entry = json.loads(row["body"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(entry, dict) or entry.get("status") != "merged" or not is_item_id(entry.get("item")):
+            continue
+        finished = _parse(entry["finished_at"]) if isinstance(entry.get("finished_at"), str) else None
+        if finished is not None and finished < since:
+            continue
+        repository, _, ident = row["key"][len(LANE_KEY_PREFIX):].rpartition(":")
+        found.append(end(f"landed:{repository}:{ident}", repository, entry["item"], "landed"))
+    found += [end(f"ended:{row['id']}", row["repo"], row["item"], "builder ended") for row in connection.execute(
+        "SELECT run.id, run.repo, build.item FROM runner_run AS run JOIN build ON build.id = run.build "
+        "WHERE build.scope = ? AND run.outcome IS NOT NULL AND run.released_at >= ? ORDER BY run.released_at, run.id",
+        (teammate.SCOPE, since.isoformat(timespec="seconds")))]
+    for run in teammate.open_runs(connection):
+        beat = _parse(run["heartbeat_at"] or run["created_at"])
+        if beat is None or not teammate.overdue(run, current.isoformat()):
+            continue
+        late = beat + timedelta(minutes=run["budget_minutes"] + teammate.GRACE_MINUTES)
+        if since <= late <= current:
+            found.append(end(f"overdue:{run['id']}", run["repo"], teammate.members(connection, run["build"])[0]["item"],
+                             "builder over budget"))
+    return found
+
+
+def push_due(connection: sqlite3.Connection, *, now: str | None = None, ends: bool = False) -> list[dict]:
     """Each failure the operator has not had a push for (pack sd:6946): a lane entry that failed or was
     skipped, a build run that ended blocked or failed in the last day, and an item a failed health check
     after an auto-pickup merge filed in the last day. Each is `key`, `title` and `body`.
 
-    Success pushes nothing, and each key is pushed once: the caller records `PUSHED + key` after a send.
+    A success pushes nothing unless `ends`: then a landing, a builder's end and a run over its budget are rows too
+    (`_ends_due`, sd:15855). Each key is pushed once: the caller records `PUSHED + key` after a send.
     """
     found = [{"key": f"lane:{entry['repository']}:{entry['entry']}", "title": f"Lane {entry['status']}: sd:{entry['id']}",
               "body": f"{entry['title']} (step {entry.get('step') or '-'})"}
@@ -698,6 +759,8 @@ def push_due(connection: sqlite3.Connection, *, now: str | None = None) -> list[
                "body": row["title"]} for row in connection.execute(
         "SELECT id, title FROM item WHERE substr(title, 1, ?) = ? AND created_at >= ? ORDER BY id",
         (len(HEALTH), HEALTH, since))]
+    if ends:
+        found += _ends_due(connection, now)
     pushed = {row[0] for row in connection.execute(
         "SELECT key FROM state WHERE kind = 'watermark' AND substr(key, 1, ?) = ?", (len(PUSHED), PUSHED))}
     return [row for row in found if PUSHED + row["key"] not in pushed]

@@ -1509,14 +1509,15 @@ class PipelineTests(ReviewFixture):
     def test_the_local_block_reaches_the_prompt(self) -> None:
         root = self.make_repo()
         self.prepare(root)
-        self.local_block(root, "check: make check")
+        self.local_block(root, "check: make check", "threat-model: one user on one laptop")
         result = self.run_review(root, FakeRunner(), dry_run=True)
         self.assertTrue(result["local_block_prepended"])
-        # Every planned reviewer gets the block, not only the first (sd:1002).
+        # Every planned reviewer gets the block's threat model, not only the first (sd:1002), and no other key (sd:15852).
         prompts = [row["stdin"] for row in result["planned_invocations"] if row["would_run"]]
         self.assertTrue(prompts)
         for prompt in prompts:
-            self.assertIn("check: make check", prompt)
+            self.assertIn("Threat model: one user on one laptop\n", prompt)
+            self.assertNotIn("check: make check", prompt)
             self.assertTrue(prompt.startswith("Repository-local conventions"))
 
     def test_without_a_local_file_no_block_is_prepended(self) -> None:

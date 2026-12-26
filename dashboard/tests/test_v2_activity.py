@@ -23,12 +23,15 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+import types
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import activity_screen, server, v2
+from sd_dashboard import activity_screen, places, server, v2
+from sd_dashboard.v2.pages import activity as activity_page
+from sd_db import workflow, writes
 from sd_db.ship import note_merge
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend
@@ -114,7 +117,7 @@ class TheDocument(ScreenCase):
     def test_the_window_is_the_24_hours_before_the_read(self):
         self.assertEqual((self.doc["read"], self.doc["from"], self.doc["to"]),
                          (NOW, "2026-09-05T12:00:00Z", NOW))
-        self.assertEqual(self.doc["kinds"], ["merge", "run", "review", "command"])
+        self.assertEqual(self.doc["kinds"], ["merge", "run", "review", "command", "notify"])
         stamps = [event["at"] for event in self.doc["events"]]
         self.assertEqual(stamps, sorted(stamps, reverse=True))
 
@@ -199,7 +202,7 @@ class TheDocument(ScreenCase):
             self.assertNotIn(kind, activity_screen.KINDS)
             self.assertNotIn(kind, self.doc["kinds"])
         self.assertNotIn("unknown", self.doc, "no kind is unknown by design; only a failed source is")
-        self.assertEqual(self.doc["sources"], {"merge": "", "review": "", "run": "", "job": "", "command": ""})
+        self.assertEqual(self.doc["sources"], {"merge": "", "review": "", "run": "", "job": "", "command": "", "notify": ""})
 
     # --- reviews: the review each merge carried (operator ruling on sd:2211) ---
 
@@ -232,6 +235,22 @@ class TheDocument(ScreenCase):
         self.assertIn("accepted their dispositions", review["verdict"])
         self.assertEqual(review["detail"], review["verdict"], "no reviewed head recorded, so none is named")
 
+    def test_a_short_review_says_how_many_readers_were_asked(self):
+        """sd:15852. A deep change asks two readers; with one down the row read as a standard review. The row names
+        the asked depth when it is more than answered, and draws as before when it is not, or is no count."""
+        for number, asked, detail, said in ((56, 2, "clean or advisory · 1 of 2 asked", "1 of 2 asked"),
+                                            (57, 1, "clean or advisory", None), (58, "two", "clean or advisory", None),
+                                            (59, True, "clean or advisory", None)):
+            with self.subTest(asked=asked):
+                _, found = self.deliver(number, {"review_selection": {"reviewed_by": ["codex"], "asked_reviews": asked}})
+                (review,) = found.values()
+                self.assertEqual((review["what"], review["detail"], review["asked"], review["reviewers"]),
+                                 (f"codex reviewed system#{number}", detail, said, ["codex"]))
+        _, found = self.deliver(60, {"review_selection": {"reviewed_by": ["codex", "agy"], "asked_reviews": 2},
+                                     "reviewed_head": "c0ffee" + "0" * 34})
+        (review,) = found.values()
+        self.assertEqual((review["detail"], review["asked"]), ("clean or advisory · head c0ffee000000", None))
+
     def test_a_clearance_this_page_does_not_know_is_unknown_not_clean(self):
         _, found = self.deliver(53, {"review_selection": {"reviewed_by": ["kimi"]}, "review_clearance": {"kind": "waived"}})
         (review,) = found.values()
@@ -257,6 +276,224 @@ class TheDocument(ScreenCase):
         self.assertEqual(doc["sources"]["job"], "launchctl did not answer")
         self.assertEqual({event["k"] for event in doc["events"]}, {"merge", "review", "run", "command"})
         self.assertFalse(any(event["id"].startswith("job:") for event in doc["events"]))
+
+
+def pushed(case, key, body, at=INSIDE, kind="pushed"):
+    """One watermark as `sd_notify.notify_operator` records it: `pushed:<key>` once a channel took the message, else `unsent:<key>`."""
+    row = writes.record_state(case.connection, "watermark", key=f"{kind}:{key}", body=body)
+    case.connection.execute("UPDATE state SET timestamp = ? WHERE id = ?", (at, row))
+    case.connection.commit()
+    return f"push:{kind}:{key}"
+
+
+class TheNotifications(ScreenCase):
+    """sd:15772: Activity lists each message the notification hook sent, through which channel, and whether it arrived."""
+
+    def events(self, **more):
+        doc = activity_screen.document(self.connection, now=NOW, jobs_backend=backend(self), **more)
+        return {event["id"]: event for event in doc["events"] if event["k"] == "notify"}, doc
+
+    def test_a_message_that_went_out_is_ok_and_names_each_channel(self):
+        sent = pushed(self, "review:41", {"title": "Review waits", "body": "system#41 needs a ruling", "channels": {"ntfy": "sent", "mail": "not sent: exit 2"}})
+        found, doc = self.events()
+        self.assertEqual(list(found), [sent])
+        event = found[sent]
+        self.assertEqual((event["at"], event["s"], event["repo"], event["what"], event["body"], event["ref"]),
+                         (INSIDE, "ok", None, "Review waits", "system#41 needs a ruling", "review:41"))
+        self.assertEqual(event["channels"], {"ntfy": "sent", "mail": "not sent: exit 2"})
+        # A state body is stored with its keys in order, so the channels read by name.
+        self.assertEqual(event["detail"], "mail: not sent: exit 2 · ntfy: sent")
+        self.assertEqual(doc["sources"]["notify"], "")
+
+    def test_a_message_no_channel_took_is_a_warning_until_its_key_goes_out(self):
+        lost = pushed(self, "alert:7", {"title": "Job failed", "body": "", "channels": {"ntfy": "not sent: no answer in 30 s"}}, kind="unsent")
+        found, doc = self.events()
+        self.assertEqual((found[lost]["s"], found[lost]["detail"]), ("warning", "ntfy: not sent: no answer in 30 s"))
+        self.assertEqual(doc["attention"]["state"], "warning", "a message that did not arrive lights the rail")
+        # The next try got through: the key went out, so the row that says it did not is left out.
+        sent = pushed(self, "alert:7", {"title": "Job failed", "body": "", "channels": {"ntfy": "sent"}})
+        found, _ = self.events()
+        self.assertEqual({key: event["s"] for key, event in found.items()}, {sent: "ok"})
+
+    def test_a_row_from_before_the_hook_holds_its_title_alone(self):
+        """`sd_db.today.push_due` wrote the title as the watermark's whole body; such a row names no channel."""
+        old = pushed(self, "decision:9", "A decision waits")
+        bare = pushed(self, "decision:10", None)
+        odd = pushed(self, "decision:11", {"title": "", "channels": ["ntfy"]})
+        found, _ = self.events()
+        self.assertEqual((found[old]["what"], found[old]["body"], found[old]["channels"], found[old]["detail"]),
+                         ("A decision waits", "", {}, "sent, channel not recorded"))
+        self.assertEqual((found[bare]["what"], found[bare]["s"]), ("decision:10", "ok"))
+        self.assertEqual((found[odd]["what"], found[odd]["channels"]), ("decision:11", {}), "channels that are no mapping name none")
+
+    def test_only_the_window_and_only_the_two_watermarks_are_listed(self):
+        inside = pushed(self, "in", {"title": "Inside"})
+        pushed(self, "out", {"title": "Outside"}, at=OUTSIDE)
+        writes.record_state(self.connection, "watermark", key="jira", body={"title": "a tracker cursor"})
+        self.connection.execute("UPDATE state SET timestamp = ? WHERE key = 'jira'", (INSIDE,))
+        found, _ = self.events()
+        self.assertEqual(list(found), [inside])
+        week, _ = self.events(window=activity_screen.RANGES["7d"])
+        self.assertEqual(sorted(week), sorted([inside, "push:pushed:out"]))
+
+    def test_a_failed_read_of_the_messages_is_named_and_the_other_kinds_still_read(self):
+        with patch.object(activity_screen, "notifications", side_effect=sqlite3.OperationalError("database is locked")):
+            found, doc = self.events()
+        self.assertEqual(found, {})
+        self.assertEqual(doc["sources"]["notify"], "database is locked")
+        self.assertEqual({source for source, error in doc["sources"].items() if error}, {"notify"})
+
+
+class TheAreas(ScreenCase):
+    """sd:15772: `/api/activity` gives each event the area its repo, its pull request's repo or its job belongs to."""
+
+    def read(self):
+        return activity_page._read(types.SimpleNamespace(connection=self.connection, now=NOW, jobs=backend(self), parameters={}))
+
+    def test_an_event_carries_its_repos_area_and_one_with_no_repo_is_personal(self):
+        ids = seed(self)
+        sent = pushed(self, "review:41", {"title": "Review waits"})
+        writes.set_setting(self.connection, "dashboard.realms", "realm|mail|Mail|/repos/*\n")
+        with patch.object(places, "plugin_areas", return_value={"mail": "Mail"}):
+            doc = self.read()
+        events = {event["id"]: event for event in doc["events"]}
+        self.assertEqual({events[key]["area"] for key in (f"run:{ids['blocked']}", f"run:{ids['done']}")}, {"mail"})
+        self.assertEqual((events[sent]["area"], events["job:nightly-sync"]["area"]), ("personal", "personal"))
+        self.assertEqual({event["area"] for event in doc["events"] if event["k"] == "command"}, {"personal"})
+        for event in doc["events"]:
+            self.assertIn("area", event, event["id"])
+            self.assertNotIn("path", event, "the checkout path stays on the server")
+        # Without the plugin the realm is no area: every event is Personal's.
+        self.assertEqual({event["area"] for event in self.read()["events"]}, {"personal"})
+
+    def test_a_bad_range_is_refused_before_anything_is_read(self):
+        asked = types.SimpleNamespace(connection=None, now=NOW, jobs=None, parameters={"range": ["90d"]})
+        self.assertEqual(activity_page._read(asked), (400, {"error": "Activity takes a range, 24h or 7d."}))
+
+
+def land(case, title, at, *, number=1):
+    """An item whose delivery note is stamped `at`: one landing."""
+    item = case.item(title, kind="task", repo=case.repo())
+    note_merge(case.connection, item, {"pull_request": {"url": f"https://github.com/example-org/system/pull/{number}"},
+                                       "merge_commit": f"{number:07x}" + "0" * 33})
+    case.connection.execute("UPDATE note SET timestamp = ? WHERE item = ?", (at, item))
+    case.connection.commit()
+    return item
+
+
+class TheWall(ScreenCase):
+    """sd:15866: `/api/activity/wins`, how many items landed on each day of the last 53 weeks, by area."""
+
+    def wall(self, **more):
+        return activity_screen.wins(self.connection, now=NOW, area=lambda **_: "personal", **more)
+
+    def test_the_wall_counts_each_day_by_area_from_the_monday_52_weeks_back(self):
+        land(self, "Before the wall", "2025-08-30T08:00:00Z", number=4)
+        land(self, "Earlier", "2026-09-03T08:00:00Z", number=3)
+        land(self, "First today", "2026-09-06T09:30:00Z")
+        land(self, "Second today", "2026-09-06T10:00:00Z", number=2)
+        doc = self.wall()
+        self.assertEqual((doc["read"], doc["zone"], doc["from"], doc["to"]), (NOW, "UTC", "2025-09-01", "2026-09-06"))
+        self.assertEqual(doc["days"], {"2026-09-03": {"n": 1, "areas": {"personal": 1}},
+                                       "2026-09-06": {"n": 2, "areas": {"personal": 2}}})
+        self.assertEqual((doc["first"], doc["day"], doc["items"]), ("2025-08-30", None, None))
+
+    def test_a_database_with_no_note_has_no_first_day(self):
+        doc = self.wall()
+        self.assertEqual((doc["first"], doc["days"]), (None, {}))
+
+    def test_a_day_is_the_display_zones_day(self):
+        writes.set_setting(self.connection, "display.timezone", "Pacific/Honolulu")
+        land(self, "Late in the islands", "2026-09-06T09:30:00Z")  # 23:30 on the 5th there; the read is 02:00 on the 6th
+        for asked in (None, "Asia/Tokyo"):  # the setting wins over the browser's own zone
+            doc = self.wall(zone=asked)
+            self.assertEqual((doc["zone"], doc["to"], list(doc["days"])), ("Pacific/Honolulu", "2026-09-06", ["2026-09-05"]))
+
+    def test_with_no_display_zone_a_day_is_the_browsers(self):
+        land(self, "Evening in Tokyo", "2026-09-05T15:30:00Z")  # 00:30 on the 6th there
+        doc = self.wall(zone="Asia/Tokyo")
+        self.assertEqual((doc["zone"], doc["to"], list(doc["days"])), ("Asia/Tokyo", "2026-09-06", ["2026-09-06"]))
+
+    def test_a_day_lists_its_items_newest_first(self):
+        land(self, "Earlier", "2026-09-03T08:00:00Z", number=3)
+        first = land(self, "First today", "2026-09-06T09:30:00Z")
+        second = land(self, "Second today", "2026-09-06T10:00:00Z", number=2)
+        doc = self.wall(day="2026-09-06")
+        self.assertEqual(doc["day"], "2026-09-06")
+        self.assertEqual([(row["id"], row["title"], row["repo"], row["area"], row["pr"], row["at"]) for row in doc["items"]],
+                         [(second, "Second today", "system", "personal", 2, "2026-09-06T10:00:00Z"),
+                          (first, "First today", "system", "personal", 1, "2026-09-06T09:30:00Z")])
+        for row in doc["items"]:
+            self.assertNotIn("path", row, "the checkout path stays on the server")
+
+    def test_a_landing_is_where_tasks_puts_its_item_by_the_items_own_area_first(self):
+        """Outside review (sd:15862): the wall placed a landing by its repo alone, and Tasks by the item, whose own area
+        wins. An item put in Home, in a repository of another area, was Home's on Tasks and the repository's here."""
+        moved = land(self, "Fix the gate", "2026-09-06T09:30:00Z")
+        plain = land(self, "Tune the build", "2026-09-06T10:00:00Z", number=2)
+        workflow.edit_item(self.connection, moved, {"area": "home"}, who="test")
+        writes.set_setting(self.connection, "dashboard.realms", "realm|mail|Mail|/repos/*\n")
+        real = activity_screen.reads.items_by_ids
+        with patch.object(places, "plugin_areas", return_value={"mail": "Mail", "home": "Home"}), \
+                patch.object(activity_screen.reads, "items_by_ids", side_effect=real) as items:
+            area = places.placer(self.connection)
+            doc = activity_screen.wins(self.connection, now=NOW, area=area, day="2026-09-06")
+            tasks = [area(item=row) for row in real(self.connection, [moved, plain]).values()]
+        self.assertEqual(tasks, ["home", "mail"], "what Tasks calls each")
+        self.assertEqual({row["id"]: row["area"] for row in doc["items"]}, {moved: "home", plain: "mail"})
+        self.assertEqual(doc["days"], {"2026-09-06": {"n": 2, "areas": {"home": 1, "mail": 1}}})
+        self.assertEqual(items.call_count, 1, "one read of the landed items, not one each")
+
+    def test_a_win_counts_on_the_day_it_was_delivered_not_on_the_day_of_a_later_close(self):
+        """Outside review (sd:15862): a landing took the time of its item's newest closing note, so an item the lane
+        delivered on the 3rd and someone closed by hand on the 5th counted on the 5th."""
+        item = land(self, "Delivered on the 3rd", "2026-09-03T08:00:00Z")
+        writes.transition(self.connection, item, "done", who="operator", reason="closed by hand")
+        self.connection.execute("UPDATE note SET timestamp = '2026-09-05T08:00:00Z' WHERE id = (SELECT max(id) FROM note)")
+        doc = self.wall(day="2026-09-03")
+        self.assertEqual(doc["days"], {"2026-09-03": {"n": 1, "areas": {"personal": 1}}})
+        self.assertEqual([(row["id"], row["at"]) for row in doc["items"]], [(item, "2026-09-03T08:00:00Z")])
+
+    def test_the_wall_is_one_delivered_read_bounded_by_its_53_weeks(self):
+        land(self, "First today", "2026-09-06T09:30:00Z")
+        real = activity_screen.today_reads.delivered
+        with patch.object(activity_screen.today_reads, "delivered", side_effect=real) as delivered:
+            self.wall(day="2026-09-06")
+        reads_made = [call.kwargs for call in delivered.call_args_list]
+        self.assertEqual(len(reads_made), 1)
+        self.assertLessEqual(reads_made[0]["hours"], 53 * 7 * 24 + 24)
+
+    def test_the_route_takes_only_a_day_and_places_each_landing(self):
+        land(self, "First today", "2026-09-06T09:30:00Z")
+        ask = lambda **parameters: activity_page._wins(types.SimpleNamespace(  # noqa: E731
+            connection=self.connection, now=NOW, jobs=None, parameters=parameters))
+        refused = (400, {"error": "The wall takes a day, as YYYY-MM-DD, and the browser's zone by its name."})
+        for bad in ({"range": ["7d"]}, {"day": ["today"]}, {"day": ["2026-09-06", "2026-09-05"]}, {"day": ["2026-13-40"]},
+                    {"zone": ["Mars/Olympus"]}, {"zone": ["UTC", "Asia/Tokyo"]}, {"zone": ["../etc/passwd"]}):
+            with self.subTest(bad=bad):
+                self.assertEqual(ask(**bad), refused)
+        self.assertEqual(ask()["days"], {"2026-09-06": {"n": 1, "areas": {"personal": 1}}})
+        self.assertEqual([row["area"] for row in ask(day=["2026-09-06"], zone=["UTC"])["items"]], ["personal"])
+
+
+class TheDue(ScreenCase):
+    """sd:15868: a run event carries `due`, its start plus its budget, and the document the zone its days are in."""
+
+    def test_a_run_with_a_budget_carries_its_due_time_and_one_without_has_none(self):
+        item = self.item("Build the view", kind="task", repo=self.repo())
+        budgeted, plain = self.build(item, status="running", budget_minutes=90), self.build(item, status="done")
+        self.connection.execute("UPDATE build SET started = ? WHERE id IN (?, ?)", ("2026-09-06T08:00:00Z", budgeted, plain))
+        self.connection.commit()
+        doc = activity_screen.document(self.connection, now=NOW, jobs_backend=backend(self))
+        events = {event["id"]: event for event in doc["events"]}
+        self.assertEqual(events[f"run:{budgeted}"]["due"], "2026-09-06T09:30:00Z")
+        self.assertIsNone(events[f"run:{plain}"]["due"])
+
+    def test_the_document_names_the_display_zone_and_none_for_the_browsers(self):
+        self.assertIsNone(activity_screen.document(self.connection, now=NOW, jobs_backend=backend(self))["zone"])
+        writes.set_setting(self.connection, "display.timezone", "Pacific/Honolulu")
+        self.assertEqual(activity_screen.document(self.connection, now=NOW, jobs_backend=backend(self))["zone"],
+                         "Pacific/Honolulu")
 
 
 class ThePage(BrowserSession):
@@ -303,8 +540,28 @@ PAGE = r"""
 C.select = () => {}; C.pick = () => {};
 window.shell.row = () => null; window.shell.setContext = () => {}; window.shell.openChat = () => {}; window.shell.send = () => {};
 window.shell.pages = { Tasks: '/tasks' };
-OUT.urls = []; window.shell.url = p => OUT.urls.push([p.get('kind'), p.get('range')]); OUT.shown = []; window.shell.view = { show: id => OUT.shown.push(id), current: () => 'timeline', count(id, n) { if (id === 'timeline') OUT.timeline = n; } };
+OUT.urls = []; window.shell.url = p => OUT.urls.push([p.get('kind'), p.get('range')]); OUT.shown = []; var VIEW_NOW = 'timeline';
+window.shell.view = { ...window.shell.view, show: id => OUT.shown.push(id), current: () => VIEW_NOW };
+// The shell fires its first shell:view before the page listens (document before window, at DOMContentLoaded), so a page
+// asks view.current() at its start; showView is a later change of view.
+const showView = id => { VIEW_NOW = id; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id, first: true, api: null } })); };
+// The browser's own zone is UTC here, whatever the machine's: a formatter that names no zone gets UTC.
+const RealDTF = Intl.DateTimeFormat;
+Intl.DateTimeFormat = function (locale, options) { return new RealDTF(locale, Object.assign({ timeZone: 'UTC' }, options || {})); };
 """
+
+
+def wall_doc(days=None, *, first="2026-03-02", day=None, items=None):
+    """`/api/activity/wins` as `activity_screen.wins` answers at NOW with no display zone: 53 weeks to Sunday 6 September."""
+    return {"read": NOW, "zone": "UTC", "from": "2025-09-01", "to": "2026-09-06", "first": first,
+            "days": {key: {"n": sum(areas.values()), "areas": areas} for key, areas in (days or {}).items()},
+            "day": day, "items": items}
+
+
+#: Eight days with a landing: three to today, then a gap, a big day, and four in a row in August.
+WALL_DAYS = {"2026-08-17": {"personal": 1}, "2026-08-18": {"personal": 1}, "2026-08-19": {"personal": 1}, "2026-08-20": {"personal": 1},
+             "2026-09-02": {"personal": 5, "mail": 3}, "2026-09-04": {"personal": 4}, "2026-09-05": {"mail": 2},
+             "2026-09-06": {"personal": 1}}
 
 
 class TheScript(ScreenCase):
@@ -315,19 +572,26 @@ class TheScript(ScreenCase):
         self.ids = seed(self)
         self.doc = activity_screen.document(self.connection, now=NOW, jobs_backend=backend(self))
 
-    def run_page(self, body, answer="null", doc=None, pre=""):
+    def run_page(self, body, answer="null", doc=None, pre="", wall=None, view="timeline"):
         """Load activity.js, fire DOMContentLoaded, run `body` (async), and return OUT plus what `body` set on R.
 
-        `pre` runs before activity.js does, as a page address does."""
+        `pre` runs before activity.js does, as a page address does. `wall` answers `/api/activity/wins`: a document, a
+        `{status, error}` refusal, or a JavaScript function of the path; its reads are OUT.wall, not OUT.gets. `view` is the
+        view the page opens on."""
+        walls = wall if isinstance(wall, str) else json.dumps(wall if wall is not None else wall_doc(WALL_DAYS))
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + PAGE + pre + "\n" + READ_SHELL
                   + f"\nconst DOC = {json.dumps(doc or self.doc)};\n"
-                  + "const WRITE = " + answer + ";\n"
+                  + "const WRITE = " + answer + ";\n" + f"const WALL = {walls};\n"
                   + """ANSWER = (path, body) => {
   if (path === '/api/activity') return DOC.status ? [DOC.status, { error: DOC.error }] : [200, DOC];
+  if (path.startsWith('/api/activity/wins')) { const a = typeof WALL === 'function' ? WALL(path) : WALL; return a.status ? [a.status, { error: a.error }] : [200, a]; }
   return WRITE ? WRITE(path, body) : [404, { error: 'no answer' }];
-};\n""" + COMMANDS_JS + ACTIVITY_JS + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
+};\n""" + COMMANDS_JS + ACTIVITY_JS + f"\nvar R = {{}};\n(async () => {{ try {{\nVIEW_NOW = {json.dumps(view)};\n"
+                  + "(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
-                  + "function run() { OUT.R = R; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]); return JSON.stringify(OUT); }\n")
+                  + "function run() { OUT.R = R; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]);\n"
+                  + "  OUT.wall = OUT.gets.filter(p => p.startsWith('/api/activity/wins')); OUT.gets = OUT.gets.filter(p => !OUT.wall.includes(p));\n"
+                  + "  return JSON.stringify(OUT); }\n")
         result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script],
                                 capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -362,7 +626,7 @@ class TheScript(ScreenCase):
             for part in ("ann", "filters"):
                 self.assertNotIn(f'"{kind}"', out["R"][part], part)
         self.assertNotIn('data-state="unknown"', out["R"]["ann"], "every source read, so no lamp is hatched")
-        self.assertEqual(re.findall(r'data-kind="(\w+)"', out["R"]["ann"]), ["merge", "run", "review", "command"])
+        self.assertEqual(re.findall(r'data-kind="(\w+)"', out["R"]["ann"]), ["merge", "run", "review", "command", "notify"])
         self.assertIn('data-kind="command" data-state="warning"', out["R"]["ann"])
         self.assertIn("Port the page", out["R"]["rows"])
         self.assertIn("nightly-sync failed with exit 7", out["R"]["rows"])
@@ -467,6 +731,27 @@ shellRun(cmd('asg.get'), C.get('run:{n}')); await flush(); R.details = ELS.detai
         self.assertIn("the merge it let through", details)
         self.assertEqual(out["R"]["open"], "gh pr view 41 --repo example-org/system --web")
 
+    def test_a_short_review_names_the_asked_depth_on_its_row_and_in_details(self):
+        """sd:15852: "1 of 2 asked" beside who reviewed, on the row and in Details; a whole review draws as before."""
+        item = self.item("Deep slice", kind="task", repo=self.repo())
+        for number, asked in ((61, 2), (62, 1)):
+            note_merge(self.connection, item, {
+                "pull_request": {"url": f"https://github.com/example-org/system/pull/{number}"},
+                "merge_commit": f"{number:07d}" + "0" * 33,
+                "review_selection": {"requested_provider": None, "reviewed_by": ["codex"], "asked_reviews": asked}})
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE body LIKE 'Code delivery %/pull/6_ %'", (INSIDE,))
+        self.connection.commit()
+        doc = activity_screen.document(self.connection, now=NOW, jobs_backend=backend(self))
+        short, whole = (next(e["id"] for e in doc["events"] if e["k"] == "review" and e["pr"] == n) for n in (61, 62))
+        click = "ELS.rows.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id: '%s' } } : null } });"
+        out = self.run_page("R.rows = ELS.rows.html;" + click % short + "R.short = ELS.details.html;"
+                            + click % whole + "R.whole = ELS.details.html;", doc=doc)
+        self.assertIn("codex reviewed system#61<small>clean or advisory · 1 of 2 asked</small>", out["R"]["rows"])
+        self.assertIn("codex reviewed system#62<small>clean or advisory</small>", out["R"]["rows"])
+        self.assertIn("<dt>Reviewed by</dt><dd>codex · 1 of 2 asked</dd>", out["R"]["short"])
+        self.assertIn("<dt>Reviewed by</dt><dd>codex</dd>", out["R"]["whole"])
+        self.assertNotIn("asked", out["R"]["whole"])
+
     def test_merges_with_no_review_record_are_said_on_the_lamp(self):
         doc = dict(self.doc, review_unrecorded=2)
         out = self.run_page("R.ann = ELS.annunciator.html;", doc=doc)
@@ -483,11 +768,55 @@ shellRun(cmd('asg.get'), C.get('run:{n}')); await flush(); R.details = ELS.detai
             self.assertRegex(out["R"]["filters"], rf'<button type="button" class="tok" data-f="kind" data-v="{kind}" aria-label="Remove filter: ')
         self.assertEqual(out["shown"], ["timeline", "timeline"])
 
+    def test_the_notifications_lamp_counts_what_went_out_and_what_did_not_and_details_name_each_channel(self):
+        """sd:15772: Notifications is the fifth lamp; a message's Details name its text, each channel's answer and its key."""
+        sent = pushed(self, "review:41", {"title": "Review waits", "body": "system#41 needs a ruling", "channels": {"ntfy": "sent", "mail": "not sent: exit 2"}})
+        lost = pushed(self, "alert:7", {"title": "Job failed", "channels": {"ntfy": "not sent: exit 1"}}, kind="unsent")
+        old = pushed(self, "decision:9", "A decision waits")
+        doc = activity_screen.document(self.connection, now=NOW, jobs_backend=backend(self))
+        pick = "ELS.rows.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id: '%s' } } : null } }); R.%s = ELS.details.html;"
+        out = self.run_page("R.ann = ELS.annunciator.html; R.rows = ELS.rows.html;" + pick % (sent, "sent") + pick % (old, "old")
+                            + "ELS.annunciator.listeners.click[0]({ target: { closest: s => s === 'button.cell' ? { dataset: { kind: 'notify' } } : null } });"
+                            " R.only = ELS.rows.html;", doc=doc)
+        r = out["R"]
+        [lamp] = re.findall(r'<button[^>]*data-kind="notify"[^>]*>.*?</button>', r["ann"], re.S)
+        self.assertIn('data-state="warning"', lamp, "a message that did not arrive is the lamp's state")
+        self.assertIn("Notifications", lamp)
+        self.assertIn('<span class="ph"><b>2</b> sent</span> · <span class="ph">1 not delivered</span>', lamp)
+        for term, value in (("Message", "system#41 needs a ruling"), ("Channel ntfy", "sent"), ("Channel mail", "not sent: exit 2"), ("Key", "review:41")):
+            self.assertIn(f"<dt>{term}</dt><dd>{value}</dd>", r["sent"])
+        self.assertIn("Notification · ok", r["sent"])
+        self.assertIn("<dt>Message</dt><dd>—</dd>", r["old"])
+        self.assertIn("<dt>Channel</dt><dd>not recorded: sent before the hook kept channels</dd>", r["old"])
+        self.assertEqual(sorted(re.findall(r'<tr data-id="([^"]+)"', r["only"])), sorted([sent, lost, old]))
+        self.assertEqual(out["urls"][-1], ["notify", None])
+
+    def test_the_area_pick_narrows_the_events_and_counts_each_area(self):
+        """sd:15772: each event carries its area; the Area pick keeps one area's events."""
+        doc = json.loads(json.dumps(self.doc))
+        for event in doc["events"]:
+            event["area"] = "mail" if event["k"] == "merge" else "personal"
+        merges = [event["id"] for event in doc["events"] if event["k"] == "merge" and event["at"] >= doc["from"]]
+        self.assertTrue(merges)
+        out = self.run_page("""R.declared = window.PAGE_AREAS; R.all = ELS.rows.html; R.count = OUT.counts.timeline; R.areas = JSON.parse(JSON.stringify(OUT.areaCounts));
+window.shell.view.areaSet('mail'); await flush(); R.mail = ELS.rows.html; R.mailCount = OUT.counts.timeline;
+window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""", doc=doc,
+                            pre="window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'mail', label: 'Mail' }];\n")
+        r = out["R"]
+        ids = lambda rows: re.findall(r'<tr data-id="([^"]+)"', rows)  # noqa: E731
+        self.assertEqual(r["declared"], "timeline")
+        self.assertEqual(r["count"], len(ids(r["all"])))
+        self.assertEqual(r["areas"], {"timeline": {"all": r["count"], "mail": len(merges), "personal": r["count"] - len(merges)}})
+        self.assertEqual((ids(r["mail"]), r["mailCount"]), (merges, len(merges)))
+        self.assertEqual(ids(r["back"]), ids(r["all"]))
+
     def test_activity_has_no_cadence_view(self):
         """pack sd:7681: the lane chart moved to Today's Timeline. Activity is its Timeline alone: no Cadence view, no
         lane chart, no hourly table, and no script that draws them."""
         page = (V2 / "activity.html").read_text(encoding="utf-8")
-        self.assertIn("window.PAGE_VIEWS = [{ id: 'timeline', label: 'Timeline' }];", ACTIVITY_JS)
+        # sd:15772: the events' view is named Events in the rail, under Activity with Reports and the two boards. Day
+        # (sd:15868) is the one view beside it.
+        self.assertIn("window.PAGE_VIEWS = [{ id: 'timeline', label: 'Events' }, { id: 'day', label: 'Day' }];", ACTIVITY_JS)
         for gone in ('id="view-cadence"', 'id="lanes"', 'id="chart-table"'):
             self.assertNotIn(gone, page)
         for gone in ("cadence", "renderLanes", "#lanes", "chart-table"):
@@ -593,7 +922,7 @@ await flush(); R.after = OUT.urls[OUT.urls.length - 1];""", "p => p === '/api/ac
         newer["events"] = [e for e in newer["events"] if e["id"] == f"run:{self.ids['blocked']}"]
         for older in ("[200, DOC]", "[500, { error: 'database locked' }]"):
             out = self.run_page(self.REFRESH + f"""const held = [];
-ANSWER = path => new Promise(res => held.push(res));
+ANSWER = path => path.startsWith('/api/activity/wins') ? [200, WALL] : new Promise(res => held.push(res));
 refresh(); refresh(); await flush();
 held[1]([200, {json.dumps(newer)}]); await flush();
 held[0]({older}); await flush();
@@ -829,7 +1158,7 @@ R.on = r.when(C.get('cmd:{self.ids['stopped']}')); R.primary = r.primary(C.get('
         return doc
 
     def test_the_filters_are_one_bar_with_no_stacked_label_rows(self):
-        out = self.run_page("R.filters = ELS.filters.html; R.tally = OUT.timeline;")
+        out = self.run_page("R.filters = ELS.filters.html; R.tally = OUT.counts.timeline;")
         bar = out["R"]["filters"]
         self.assertEqual(bar.count('class="fbar"'), 1)
         self.assertTrue(bar.startswith('<div class="fbar" role="group" aria-label="Filters">'), bar[:80])
@@ -914,6 +1243,368 @@ R.bar = ELS.filters.html; R.input = (OUT.shift ?? null);""", pre="location.searc
         out = self.run_page("R.rows = ELS.rows.html;", pre="location.search = '?q=Port%20The';")
         self.assertIn("Port the page", out["R"]["rows"])
 
+    # ---------- The wins wall (sd:15866) ----------
+
+    #: What the wall drew: each part's markup (None for a part the page never wrote), and which parts show.
+    WALL_PARTS = ("const part = id => document.getElementById('wall-' + id);"
+                  " ['sum', 'fig', 'grid', 'said', 'key', 'table', 'state', 'live'].forEach(id => { R[id] = part(id).html; });"
+                  " R.hidden = [part('state').hidden, part('read').hidden]; R.ends = [!!part('prev').disabled, !!part('next').disabled];"
+                  " R.show = [part('show').html, !!part('show').disabled];")
+
+    def test_the_wall_draws_a_square_a_day_its_depth_the_streaks_a_key_and_a_table(self):
+        out = self.run_page(self.WALL_PARTS)
+        r = out["R"]
+        self.assertEqual(out["wall"], ["/api/activity/wins?zone=UTC"], "one read, with the browser's zone")
+        self.assertEqual(r["hidden"], [True, False])
+        found = re.findall(r'<rect class="(\w+)" data-day="([\d-]+)"', r["grid"])
+        squares = {day: look for look, day in found}
+        self.assertEqual((len(found), len(squares)), (53 * 7, 53 * 7), "53 weeks to the Sunday of the read, a square a day")
+        # The quartiles of 1, 1, 1, 1, 1, 2, 4, 8 are 1, 1 and 4: a day of 1 is the first step, 2 to 4 the third, 8 the last.
+        self.assertEqual([squares[day] for day in ("2026-09-06", "2026-09-05", "2026-09-04", "2026-09-03", "2026-09-02")],
+                         ["d1", "d3", "d3", "d0", "d4"])
+        self.assertIn('<rect class="pick"', r["grid"])
+        self.assertIn('<rect class="now"', r["grid"])
+        self.assertRegex(r["grid"], r"<title>Sat, 5 Sept? 2026: 2 landed</title>")
+        self.assertIn('role="img" aria-label="Items landed per day, the last 53 weeks. The table under the wall holds the same counts."', r["grid"])
+        self.assertRegex(r["sum"], r'<span class="num">19</span> items on <span class="num">8</span> days since <time datetime="2026-03-02">')
+        self.assertIn("all areas, days in UTC", r["sum"])
+        self.assertEqual(re.findall(r"<dt>([^<]+)</dt><dd>(\d+)<small> days</small></dd>", r["fig"]),
+                         [("Current streak", "3"), ("Longest", "4")])
+        self.assertEqual(re.findall(r"</svg> ([^<]+)</li>", r["key"]), ["none", "1", "2 to 4", "5 or more", "before the first record"])
+        self.assertEqual(re.findall(r'<tr><td><time datetime="([\d-]+)">[^<]+</time></td><td class="num">(\d+)</td><td>([^<]*)</td></tr>', r["table"]),
+                         [("2026-09-06", "1", "Personal 1"), ("2026-09-05", "2", "mail 2"), ("2026-09-04", "4", "Personal 4"),
+                          ("2026-09-02", "8", "Personal 5, mail 3"), ("2026-08-20", "1", "Personal 1"), ("2026-08-19", "1", "Personal 1"),
+                          ("2026-08-18", "1", "Personal 1"), ("2026-08-17", "1", "Personal 1")])
+        self.assertRegex(r["said"], r'<time datetime="2026-09-06">[^<]+</time></span> <span><span class="num">1</span> landed</span>')
+        self.assertEqual((r["ends"], r["show"]), ([False, True], ["Show the item", False]))
+        self.assertEqual(r["live"], "", "nothing landed since a read before: the first read rings nothing")
+        self.assertNotIn("burst-ring", r["grid"])
+
+    def test_a_wall_read_that_failed_says_not_read(self):
+        out = self.run_page(self.WALL_PARTS + " R.rows = ELS.rows.html;", wall={"status": 500, "error": "database is locked"})
+        r = out["R"]
+        self.assertEqual(r["hidden"], [False, True], "the reason shows, and no grid that would look like a quiet year")
+        self.assertIn("<b>The wall was not read:</b> database is locked", r["state"])
+        self.assertIn('class="unknown"', r["state"])
+        self.assertEqual((r["grid"], r["sum"], r["fig"]), (None, "", ""))
+        self.assertIn("Port the page", r["rows"], "the events still draw")
+
+    def test_a_year_with_no_landing_says_so(self):
+        r = self.run_page(self.WALL_PARTS, wall=wall_doc({}))["R"]
+        self.assertEqual(r["hidden"], [False, True])
+        self.assertIn("<b>Nothing landed yet.</b>", r["state"])
+        self.assertIn('class="empty"', r["state"])
+        self.assertIsNone(r["grid"], "no grid is drawn")
+
+    def test_days_before_the_first_note_are_hatched(self):
+        r = self.run_page(self.WALL_PARTS)["R"]
+        looks = {day: look for look, day in re.findall(r'<rect class="(\w+)" data-day="([\d-]+)"', r["grid"])}
+        before = [look for day, look in looks.items() if day < "2026-03-02"]
+        self.assertEqual((len(before), set(before)), (26 * 7, {"norec"}), "26 weeks with no record, never a day with nothing")
+        self.assertEqual(looks["2026-03-02"], "d0", "the first day of the record is a day with nothing")
+        self.assertIn('<rect class="norec" data-day="2026-03-01" fill="url(#wall-hatch)"', r["grid"])
+        self.assertIn("2026: no record</title>", r["grid"])
+        self.assertIn('<pattern id="wall-hatch"', r["grid"])
+        # A database older than the wall has no hatched day and no key entry for one.
+        old = self.run_page(self.WALL_PARTS, wall=wall_doc(WALL_DAYS, first="2024-01-01"))["R"]
+        self.assertNotIn('class="norec"', old["grid"])
+        self.assertNotIn("before the first record", old["key"])
+
+    def test_a_press_the_step_buttons_and_the_arrow_keys_pick_a_day(self):
+        out = self.run_page("""const said = () => (/datetime="([0-9-]+)"/.exec(ELS['wall-said'].html) || [])[1] + ' ' + (/class="num">([0-9]+)</.exec(ELS['wall-said'].html) || [])[1];
+const press = day => ELS['wall-grid'].listeners.click[0]({ target: { closest: s => s === '[data-day]' ? { dataset: { day } } : null } });
+const key = k => { let stopped = false; ELS['wall-readout'].listeners.keydown[0]({ key: k, preventDefault() { stopped = true; } }); return stopped; };
+R.first = said(); press('2026-09-02'); R.pressed = said(); R.split = ELS['wall-said'].html; R.pick = (/<rect class="pick" x="([0-9.]+)" y="([0-9.]+)"/.exec(ELS['wall-grid'].html) || []).slice(1);
+ELS['wall-prev'].listeners.click[0]({}); R.before = said(); ELS['wall-next'].listeners.click[0]({}); ELS['wall-next'].listeners.click[0]({}); R.after = said();
+R.right = [key('ArrowRight'), said()]; R.left = [key('ArrowLeft'), said()]; R.up = [key('ArrowUp'), said()]; R.down = [key('ArrowDown'), said()]; R.other = [key('Enter'), said()];
+press('2026-03-01'); R.norecord = said(); press('2026-09-06'); R.today = [said(), !!ELS['wall-next'].disabled]; ELS['wall-next'].listeners.click[0]({}); key('ArrowRight'); R.end = said();
+press('2026-03-02'); R.start = [said(), !!ELS['wall-prev'].disabled, ELS['wall-show'].html, !!ELS['wall-show'].disabled]; key('ArrowLeft'); R.startKept = said();""")
+        r = out["R"]
+        self.assertEqual((r["first"], r["pressed"], r["before"], r["after"]), ("2026-09-06 1", "2026-09-02 8", "2026-09-01 0", "2026-09-03 0"))
+        self.assertIn('<span class="split">Personal 5, mail 3</span>', r["split"])
+        self.assertEqual(r["pick"], ["704.5", "40.5"], "the cyan outline sits on the picked square: the last week's Wednesday")
+        self.assertEqual((r["right"], r["left"], r["up"], r["down"], r["other"]),
+                         ([True, "2026-09-04 4"], [True, "2026-09-03 0"], [True, "2026-08-27 0"], [True, "2026-09-03 0"], [False, "2026-09-03 0"]))
+        self.assertEqual(r["norecord"], "2026-09-03 0", "a day with no record is not picked")
+        self.assertEqual((r["today"], r["end"]), (["2026-09-06 1", True], "2026-09-06 1"))
+        self.assertEqual((r["start"], r["startKept"]), (["2026-03-02 0", True, "No item to show", True], "2026-03-02 0"))
+        self.assertEqual(out["wall"], ["/api/activity/wins?zone=UTC"], "a pick reads nothing")
+
+    def test_show_reads_the_days_items_and_a_new_pick_folds_them(self):
+        items = [{"id": 412, "title": "Bracket <b>fits</b>", "repo": "widgets", "area": "personal", "at": "2026-09-02T15:04:00Z", "pr": 9},
+                 {"id": 409, "title": "Sort the mail", "repo": "gadgets", "area": "mail", "at": "2026-09-02T08:30:00Z", "pr": None}]
+        wall = ("(path => path.includes('day=') ? " + json.dumps(wall_doc(WALL_DAYS, day="2026-09-02", items=items))
+                + " : " + json.dumps(wall_doc(WALL_DAYS)) + ")")
+        out = self.run_page("""ELS['wall-grid'].listeners.click[0]({ target: { closest: s => s === '[data-day]' ? { dataset: { day: '2026-09-02' } } : null } });
+R.before = [ELS['wall-day'].hidden, ELS['wall-show'].html]; ELS['wall-show'].listeners.click[0]({}); await flush();
+R.day = ELS['wall-day'].html; R.shown = ELS['wall-day'].hidden;
+window.shell.view.areaSet('mail'); await flush(); R.mail = ELS['wall-day'].html;
+window.shell.view.areaSet(''); ELS['wall-prev'].listeners.click[0]({}); R.folded = ELS['wall-day'].hidden;""", wall=wall,
+                            pre="window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'mail', label: 'Mail' }];\n")
+        r = out["R"]
+        self.assertEqual(r["before"], [True, "Show the 8 items"])
+        self.assertEqual(out["wall"], ["/api/activity/wins?zone=UTC", "/api/activity/wins?day=2026-09-02&zone=UTC"])
+        self.assertFalse(r["shown"])
+        self.assertEqual(re.findall(r'<time datetime="[^"]+">([\d:]+)</time></td><td><a href="/items/(\d+)">sd:\d+</a></td><td>([^<]*)</td><td class="ref">(\w+)</td>', r["day"]),
+                         [("15:04", "412", "Bracket &lt;b&gt;fits&lt;/b&gt;", "widgets"), ("08:30", "409", "Sort the mail", "gadgets")])
+        self.assertIn("Landed on Wed, 2 Sep", r["day"].replace("Sept", "Sep"))
+        self.assertEqual(re.findall(r'href="/items/(\d+)"', r["mail"]), ["409"], "the area pick narrows the day's list")
+        self.assertTrue(r["folded"], "the list is another day's once the pick moves")
+
+    def test_a_days_items_that_were_not_read_say_so(self):
+        wall = "(path => path.includes('day=') ? { status: 500, error: 'database is locked' } : " + json.dumps(wall_doc(WALL_DAYS)) + ")"
+        r = self.run_page("ELS['wall-show'].listeners.click[0]({}); await flush(); R.day = ELS['wall-day'].html; R.hidden = ELS['wall-day'].hidden;",
+                          wall=wall)["R"]
+        self.assertFalse(r["hidden"])
+        self.assertRegex(r["day"], r'class="unknown".*were not read:</b> database is locked')
+
+    def test_the_area_pick_narrows_the_wall_to_one_area(self):
+        out = self.run_page("window.shell.view.areaSet('mail'); await flush();" + self.WALL_PARTS
+                            + " window.shell.view.areaSet('personal'); ELS['wall-grid'].listeners.click[0]({ target: { closest: () => ({ dataset: { day: '2026-09-05' } }) } }); R.none = ELS['wall-said'].html;",
+                            pre="window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'mail', label: 'Mail' }, { id: 'garden', label: 'Garden' }];\n")
+        r = out["R"]
+        self.assertRegex(r["sum"], r'<span class="num">5</span> items on <span class="num">2</span> days since')
+        self.assertIn(", Mail, days in UTC", r["sum"])
+        looks = {day: look for look, day in re.findall(r'<rect class="(\w+)" data-day="([\d-]+)"', r["grid"])}
+        self.assertEqual([looks[day] for day in ("2026-09-06", "2026-09-05", "2026-09-04", "2026-09-02")], ["d0", "d1", "d0", "d2"])
+        self.assertEqual(re.findall(r"</svg> ([^<]+)</li>", r["key"]), ["none", "1 to 2", "3", "before the first record"])
+        self.assertEqual(re.findall(r"<dd>(\d+)<small>", r["fig"]), ["1", "1"], "the streak is the area's: it ended yesterday")
+        self.assertEqual(re.findall(r'<td class="num">(\d+)</td><td>([^<]*)</td>', r["table"]), [("2", "Mail 2"), ("3", "Mail 3")])
+        self.assertRegex(r["none"], r'<span class="num">0</span> landed</span> <span class="split"></span>')
+        self.assertEqual(out["wall"], ["/api/activity/wins?zone=UTC"], "the area pick reads nothing")
+        # An area with no landing says so in words, with no grid.
+        quiet = self.run_page("window.shell.view.areaSet('garden'); await flush();" + self.WALL_PARTS,
+                              pre="window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'garden', label: 'Garden' }];\n")["R"]
+        self.assertEqual(quiet["hidden"], [False, True])
+        self.assertIn("<b>Nothing landed in Garden in the last 53 weeks.</b>", quiet["state"])
+
+    def test_a_new_landing_rings_todays_square_once_and_says_so(self):
+        more = dict(WALL_DAYS, **{"2026-09-06": {"personal": 2, "mail": 1}})
+        wall = "(() => { let n = 0; return () => n++ ? " + json.dumps(wall_doc(more)) + " : " + json.dumps(wall_doc(WALL_DAYS)) + "; })()"
+        out = self.run_page("""R.first = [ELS['wall-live'].html, ELS['wall-grid'].html.includes('burst-ring')];
+window.PAGE_AGAIN.run(); await flush(); R.again = [ELS['wall-live'].html, (ELS['wall-grid'].html.match(/<rect class="burst-ring"/g) || []).length];
+R.ring = (/<rect class="burst-ring" x="([0-9.]+)" y="([0-9.]+)"/.exec(ELS['wall-grid'].html) || []).slice(1); R.now = (/<rect class="now" x="([0-9.]+)" y="([0-9.]+)"/.exec(ELS['wall-grid'].html) || []).slice(1);
+ELS['wall-prev'].listeners.click[0]({}); R.redrawn = [ELS['wall-live'].html, ELS['wall-grid'].html.includes('burst-ring')];
+window.PAGE_AGAIN.run(); await flush(); R.same = [ELS['wall-live'].html, ELS['wall-grid'].html.includes('burst-ring')];""", wall=wall)
+        r = out["R"]
+        self.assertEqual(r["first"], ["", False])
+        self.assertEqual(r["again"], ["2 landed since the last read.", 1])
+        self.assertEqual([float(r["ring"][0]), float(r["ring"][1])], [float(r["now"][0]) + 1, float(r["now"][1]) + 1], "the ring is today's square")
+        self.assertEqual(r["redrawn"], ["2 landed since the last read.", False], "a redraw does not ring again")
+        self.assertEqual(r["same"], ["", False], "a read with nothing new rings nothing")
+        self.assertEqual(len(out["wall"]), 3, "Read again reads the wall with the events")
+
+    def test_the_wall_sits_over_the_events_view_and_is_read_when_it_shows(self):
+        out = self.run_page("""R.day = [ELS['wall-band'].hidden, OUT.gets.filter(p => p.includes('wins')).length];
+window.PAGE_AGAIN.run(); await flush(); R.again = OUT.gets.filter(p => p.includes('wins')).length;
+showView('timeline'); await flush(); R.events = [ELS['wall-band'].hidden, OUT.gets.filter(p => p.includes('wins')).length, ELS['wall-grid'].html.includes('<rect')];""",
+                            view="day")
+        r = out["R"]
+        self.assertEqual((r["day"], r["again"]), ([True, 0], 0), "the Day view shows no wall and reads none")
+        self.assertEqual(r["events"], [False, 1, True])
+
+    def test_the_wall_keeps_the_floor(self):
+        """Tokens only, motion on transform and opacity and none under reduced motion, and controls that stay in the page."""
+        css = (V2 / "static" / "activity.css").read_text(encoding="utf-8")
+        page = (V2 / "activity.html").read_text(encoding="utf-8")
+        self.assertRegex(css, r"@media \(prefers-reduced-motion: no-preference\) \{\s*\.burst-ring \{ animation: wall-burst var\(--dur-lamp\) var\(--ease-out\) 1; \}")
+        self.assertRegex(css, r"@keyframes wall-burst \{ from \{ transform: scale\([\d.]+\); opacity: 1; \} to \{ transform: scale\([\d.]+\); opacity: 0; \} \}")
+        self.assertRegex(css, r"\.burst-ring \{[^}]*opacity: 0;")
+        self.assertNotIn("transition: all", css)
+        self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl|oklch)\(", css), [], "every colour is a token")
+        for control in ('id="wall-prev" aria-label="Day before"', 'id="wall-next" aria-label="Day after"', 'id="wall-show"',
+                        'id="wall-live" role="status"', '<section class="band" id="wall-band" aria-labelledby="wall-h">'):
+            self.assertIn(control, page)
+        self.assertLess(page.index('id="annunciator"'), page.index('id="wall-band"'))
+        self.assertLess(page.index('id="wall-band"'), page.index('id="toolbar"'), "between the tiles and the filter bar")
+        self.assertRegex(css, r"@media \(pointer: coarse\) \{[^@]*\.readout \.btn \{ min-height: var\(--row-touch\); min-width: var\(--row-touch\); \}")
+
+    # ---------- The Day view (sd:15868) ----------
+
+    #: Sunday 6 September in UTC, read at 12:00. Five builds in three repositories: one landed, one ended with no landing
+    #: beside it, one failed, one running past its due time, one ten minutes old. Two jobs, one failed.
+    DAY_RUNS = ((1, 412, "widgets", "done", "2026-09-06T08:00:00Z", "2026-09-06T09:30:00Z", None),
+                (2, 413, "widgets", "done", "2026-09-06T08:30:00Z", "2026-09-06T10:00:00Z", None),
+                (3, 414, "gadgets", "failed", "2026-09-06T07:00:00Z", "2026-09-06T07:40:00Z", None),
+                (4, 415, "gadgets", "running", "2026-09-06T10:00:00Z", None, "2026-09-06T11:30:00Z"),
+                (5, 416, "docs", "running", "2026-09-06T11:50:00Z", None, "2026-09-06T13:20:00Z"))
+    DAY_PARTS = ("const dp = id => document.getElementById('day-' + id);"
+                 " ['h', 'sum', 'chart', 'table', 'state'].forEach(id => { R[id] = dp(id).html; });"
+                 " R.hidden = [dp('state').hidden, dp('read').hidden]; R.ends = [!!dp('prev').disabled, !!dp('next').disabled];")
+
+    def day_doc(self, runs=DAY_RUNS, *, landed=((412, "2026-09-06T09:31:00Z"),),
+                jobs=(("2026-09-06T06:00:00Z", False), ("2026-09-06T11:00:00Z", True)), zone=None, read=NOW):
+        """The seeded document with its events replaced: `runs` as (build, item, repository, status, started, ended, due)."""
+        doc = json.loads(json.dumps(self.doc))
+        run = next(e for e in doc["events"] if e["id"] == f"run:{self.ids['blocked']}")
+        merge = next(e for e in doc["events"] if e["k"] == "merge")
+        job = next(e for e in doc["events"] if e.get("job"))
+        state = {"done": "ok", "failed": "warning", "blocked": "caution", "running": "queued"}
+        doc["events"] = (
+            [dict(run, id=f"run:{n}", n=n, item=item, ref=f"sd:{item}", repo=repo, status=status, s=state[status], role="author",
+                  started=started, ended=ended, due=due, at=ended or started, what=f"Run {n}") for n, item, repo, status, started, ended, due in runs]
+            + [dict(merge, id=f"merge:{900 + i}", item=item, at=at, what=f"Landing {item}") for i, (item, at) in enumerate(landed)]
+            + [dict(job, id=f"job:sweep-{i}", job=f"sweep-{i}", ref=f"sweep-{i}", at=at, failed=failed, s="warning" if failed else "ok",
+                    what=f"sweep-{i} ran") for i, (at, failed) in enumerate(jobs)])
+        doc["events"].sort(key=lambda e: (e["at"], e["id"]), reverse=True)
+        doc["zone"], doc["read"] = zone, read
+        return doc
+
+    def test_the_day_view_draws_a_lane_per_repository_with_a_bar_per_run(self):
+        out = self.run_page(self.DAY_PARTS, doc=self.day_doc(), view="day")
+        r = out["R"]
+        self.assertEqual((out["gets"], out["wall"]), (["/api/activity"], []), "the Day view sends no request but /api/activity")
+        self.assertEqual(r["hidden"], [True, False])
+        self.assertRegex(r["h"], r'Runs of <time datetime="2026-09-06">Sun, 6 Sept? 2026</time>')
+        self.assertEqual(re.findall(r'<text class="lane"[^>]*>([^<]+)</text>', r["chart"]), ["gadgets", "widgets", "docs", "Landed", "Jobs"],
+                         "a lane per repository, by its first start, then the two rows of marks")
+        bars = re.findall(r'<rect class="bar (\w+)" x="([\d.]+)" y="([\d.]+)" width="([\d.]+)"', r["chart"])
+        self.assertEqual([kind for kind, *_ in bars], ["failed", "running", "landed", "ended", "running"])
+        # The axis is 06:00 to 14:00, the eight hours from the first job to the last due time: 73.25 px an hour from x 124.
+        self.assertEqual([(float(x), float(w)) for _, x, _, w in bars],
+                         [(197.25, 48.83), (417.0, 146.5), (270.5, 109.88), (307.13, 109.88), (551.29, 12.21)])
+        landed, ended = bars[2], bars[3]
+        self.assertEqual(float(ended[2]) - float(landed[2]), 32, "two runs at once stack in rows of their lane")
+        self.assertEqual(re.findall(r'<a href="/items/(\d+)">', r["chart"]), ["414", "415", "412", "413"],
+                         "a bar 28 px wide or more links its item; the ten-minute one keeps its width and no link")
+        self.assertRegex(r["chart"], r"<title>sd:412 Run 1, 08:00 to 09:30, landed</title>")
+        self.assertRegex(r["chart"], r"<title>sd:415 Run 4, 10:00 to now, running, over budget since 11:30</title>")
+        self.assertEqual(re.findall(r'<text x="[\d.]+" y="12" text-anchor="\w+">(\d\d)</text>', r["chart"]),
+                         ["06", "07", "08", "09", "10", "11", "12", "13", "14"])
+        self.assertEqual(len(re.findall(r'<line class="nowl"', r["chart"])), 1)
+        self.assertEqual(re.findall(r'<line class="(tickm(?: failed)?)"', r["chart"]), ["tickm", "tickm", "tickm failed"])
+        self.assertIn('role="img" aria-label="Runs of Sun, 6 Sep', r["chart"])
+        self.assertRegex(r["sum"], r'<span class="num">5</span> runs in <span class="num">3</span> repositories, <span class="num">1</span> landed, '
+                                   r'<span class="g g-warning" aria-hidden="true">■</span> <span class="num">1</span> failed, '
+                                   r'<span class="g g-caution" aria-hidden="true">▲</span> <span class="num">1</span> over budget, times in UTC')
+        self.assertEqual(re.findall(r'<tr><td>(\w+)</td><td><a href="/items/(\d+)">sd:\d+</a></td><td>([^<]*)</td><td>(\w+)</td><td><time[^>]*>([\d:]+)</time></td><td>(.*?)</td><td>([^<]*)</td></tr>', r["table"]),
+                         [("gadgets", "414", "Run 3", "author", "07:00", '<time datetime="2026-09-06T07:40:00Z">07:40</time>', "failed"),
+                          ("gadgets", "415", "Run 4", "author", "10:00", 'due <time datetime="2026-09-06T11:30:00Z">11:30</time>', "running, over budget"),
+                          ("widgets", "412", "Run 1", "author", "08:00", '<time datetime="2026-09-06T09:30:00Z">09:30</time>', "landed"),
+                          ("widgets", "413", "Run 2", "author", "08:30", '<time datetime="2026-09-06T10:00:00Z">10:00</time>', "ended"),
+                          ("docs", "416", "Run 5", "author", "11:50", 'due <time datetime="2026-09-06T13:20:00Z">13:20</time>', "running")])
+        self.assertEqual(re.findall(r'<tr><td><time[^>]*>([\d:]+)</time></td><td>([^<]+)</td><td>([^<]+)</td></tr>', r["table"]),
+                         [("06:00", "job", "sweep-0 ran"), ("09:31", "landed", "Landing 412"), ("11:00", "job failed", "sweep-1 ran")])
+
+    def test_a_run_past_its_due_time_is_hatched_and_one_with_no_budget_has_no_line(self):
+        r = self.run_page(self.DAY_PARTS, doc=self.day_doc(), view="day")["R"]
+        self.assertEqual(re.findall(r'<rect class="late" x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', r["chart"]), [("526.88", "36.63")],
+                         "hatched from the due time, 11:30, to now, 12:00")
+        self.assertEqual(re.findall(r'<line class="due" x1="([\d.]+)"', r["chart"]), ["526.88", "661.17"], "a line per run with a budget")
+        self.assertIn('<pattern id="swim-hatch"', r["chart"])
+        # An ended run that overran says so too; a run with no budget has no line and is never over.
+        runs = ((1, 412, "widgets", "done", "2026-09-06T08:00:00Z", "2026-09-06T10:00:00Z", "2026-09-06T09:30:00Z"),)
+        over = self.run_page(self.DAY_PARTS, doc=self.day_doc(runs), view="day")["R"]
+        self.assertRegex(over["chart"], r"<title>sd:412 Run 1, 08:00 to 10:00, landed, over budget since 09:30</title>")
+        self.assertIn("landed, over budget</td>", over["table"])
+        self.assertEqual(len(re.findall(r'<line class="due"', over["chart"])), 1)
+        # A run that ended inside its budget draws no line: the time left says nothing once it ended.
+        runs = ((1, 412, "widgets", "done", "2026-09-06T08:00:00Z", "2026-09-06T09:00:00Z", "2026-09-06T09:30:00Z"),)
+        inside = self.run_page(self.DAY_PARTS, doc=self.day_doc(runs), view="day")["R"]
+        self.assertNotIn('class="due"', inside["chart"])
+        self.assertNotIn('class="late"', inside["chart"])
+        self.assertIn("<td>landed</td>", inside["table"])
+
+    def test_a_day_not_read_is_unknown(self):
+        out = self.run_page(self.DAY_PARTS, doc={"status": 500, "error": "database is locked"}, view="day")
+        r = out["R"]
+        self.assertEqual(r["hidden"], [False, True], "a hatched band with the reason, and no chart that would look like a quiet day")
+        self.assertRegex(r["state"], r'class="unknown".*<b>The runs of [^<]+ were not read:</b> the events were not read\. Read again tries again\.')
+        self.assertIsNone(r["chart"])
+        # The runs' own source failing is unknown too, with its reason, though the other events were read.
+        doc = self.day_doc()
+        doc["sources"]["run"] = "no such table: build"
+        partial = self.run_page(self.DAY_PARTS, doc=doc, view="day")["R"]
+        self.assertEqual(partial["hidden"], [False, True])
+        self.assertIn("were not read:</b> no such table: build.", partial["state"])
+
+    def test_a_day_with_no_run_says_so(self):
+        r = self.run_page(self.DAY_PARTS, doc=self.day_doc(()), view="day")["R"]
+        self.assertEqual(r["hidden"], [False, True])
+        self.assertRegex(r["state"], r'<p class="empty"><b>No run on Sun, 6 Sept? 2026\.</b>')
+        self.assertIsNone(r["chart"], "no swimlane is drawn")
+
+    def test_the_day_picker_steps_back_through_the_7_day_read(self):
+        week = self.day_doc(self.DAY_RUNS + ((6, 420, "widgets", "done", "2026-09-05T14:00:00Z", "2026-09-05T15:00:00Z", None),))
+        out = self.run_page("""const dp = id => document.getElementById('day-' + id);
+const head = () => (/datetime="([0-9-]+)"/.exec(dp('h').html) || [])[1];
+const bars = () => (dp('chart').html.match(/<rect class="bar /g) || []).length;
+R.today = [head(), bars(), !!dp('prev').disabled, !!dp('next').disabled, dp('today').ariaPressed];
+dp('prev').listeners.click[0]({}); R.reading = [head(), dp('state').html, dp('read').hidden]; await flush();
+R.before = [head(), bars(), !!dp('next').disabled, dp('today').ariaPressed, dp('chart').html.includes('class="nowl"')];
+dp('prev').listeners.click[0]({}); await flush(); R.empty = [head(), dp('state').html];
+for (let i = 0; i < 9; i++) dp('prev').listeners.click[0]({}); R.oldest = [head(), !!dp('prev').disabled];
+dp('today').listeners.click[0]({}); R.back = [head(), bars()];
+R.gets = OUT.gets.filter(p => !p.includes('wins'));""", doc=self.day_doc(), view="day",
+                            pre="const DAY7 = " + json.dumps(week) + ";\n",
+                            answer="path => path === '/api/activity?range=7d' ? [200, DAY7] : [404, { error: 'no answer' }]")
+        r = out["R"]
+        self.assertEqual(r["today"], ["2026-09-06", 5, False, True, "true"])
+        self.assertEqual(r["reading"][0], "2026-09-05")
+        self.assertIn("Reading the runs of Sat, 5 Sep", r["reading"][1])
+        self.assertEqual(r["before"], ["2026-09-05", 1, False, "false", False], "an earlier day draws from the 7-day read, with no now line")
+        self.assertEqual(r["empty"][0], "2026-09-04")
+        self.assertIn("No run on Fri, 4 Sep", r["empty"][1])
+        self.assertEqual(r["oldest"], ["2026-08-31", True], "six days back, the 7-day read's first whole day")
+        self.assertEqual(r["back"], ["2026-09-06", 5])
+        self.assertEqual(r["gets"], ["/api/activity", "/api/activity?range=7d"], "one 7-day read serves every earlier day")
+
+    def test_two_quick_steps_back_make_one_7_day_read(self):
+        out = self.run_page("""const dp = id => document.getElementById('day-' + id);
+dp('prev').listeners.click[0]({}); dp('prev').listeners.click[0]({}); await flush();
+R.head = (/datetime="([0-9-]+)"/.exec(dp('h').html) || [])[1];
+window.PAGE_AGAIN.run(); await flush();""", doc=self.day_doc(), view="day",
+                            answer="path => path === '/api/activity?range=7d' ? [200, DOC] : [404, { error: 'no answer' }]")
+        self.assertEqual(out["R"]["head"], "2026-09-04")
+        self.assertEqual(out["gets"], ["/api/activity", "/api/activity?range=7d", "/api/activity?range=7d", "/api/activity"],
+                         "one 7-day read for the two steps, and Read again reads the earlier day's range again")
+
+    def test_a_day_is_the_display_zones_day(self):
+        # 12:00 UTC on 6 September is 02:00 in Honolulu: a run from 20:00 to 21:00 UTC the evening before is yesterday's there.
+        runs = ((1, 412, "widgets", "done", "2026-09-05T20:00:00Z", "2026-09-05T21:00:00Z", None),
+                (2, 413, "widgets", "running", "2026-09-06T11:00:00Z", None, None))
+        r = self.run_page(self.DAY_PARTS, doc=self.day_doc(runs, landed=(), jobs=(), zone="Pacific/Honolulu"), view="day")["R"]
+        self.assertRegex(r["h"], r'<time datetime="2026-09-06">')
+        self.assertEqual(len(re.findall(r'<rect class="bar ', r["chart"])), 1, "today holds the one run that started at 01:00 there")
+        self.assertRegex(r["chart"], r"<title>sd:413 Run 2, 01:00 to now, running</title>")
+        self.assertIn("times in Pacific/Honolulu", r["sum"])
+
+    def test_the_day_view_says_why_no_event_is_selected(self):
+        """The events are read and match, but the Day view shows no row to select: the pane must not blame a failed reread."""
+        r = self.run_page("R.details = ELS.details.html;", doc=self.day_doc(), view="day")["R"]
+        self.assertIn("The Day view selects no event: a bar or a table row opens its item.", r["details"])
+        self.assertNotIn("were not read again", r["details"])
+
+    def test_the_day_view_draws_only_while_it_shows(self):
+        out = self.run_page("""R.hiddenView = document.getElementById('day-chart').html;
+showView('day'); await flush(); R.shown = (document.getElementById('day-chart').html || '').includes('<rect class="bar ');
+R.band = ELS['wall-band'].hidden;""", doc=self.day_doc())
+        self.assertIsNone(out["R"]["hiddenView"], "nothing is drawn while the Events view shows")
+        self.assertEqual((out["R"]["shown"], out["R"]["band"]), (True, True))
+
+    def test_the_narrow_card_grid_is_the_timelines_alone(self):
+        """Under 900 px the timeline's rows become cards on a grid of its own cells. A band's table has other cells, which
+        that grid laid over each other, so every rule of the block names the timeline, at no added specificity: the
+        shell's rule that hides a row must still win."""
+        css = (V2 / "static" / "activity.css").read_text(encoding="utf-8")
+        block = css.split("@media (max-width: 899px) {")[1].split("\n}")[0]
+        selectors = [sel.strip() for rule in re.findall(r"([^{}]+)\{[^{}]*\}", block) for sel in rule.split(",")]
+        self.assertGreater(len(selectors), 10)
+        self.assertEqual([sel for sel in selectors if not sel.startswith(":where(#view-timeline) .ledger")], [])
+
+    def test_the_day_view_keeps_the_floor(self):
+        css = (V2 / "static" / "activity.css").read_text(encoding="utf-8")
+        page = (V2 / "activity.html").read_text(encoding="utf-8")
+        self.assertIn("window.PAGE_VIEWS = [{ id: 'timeline', label: 'Events' }, { id: 'day', label: 'Day' }];", ACTIVITY_JS)
+        for part in ('<section id="view-day" aria-labelledby="day-h">', 'id="day-prev" aria-label="Day before"', 'id="day-next" aria-label="Day after"',
+                     'id="day-today"', "<summary>The runs as a table</summary>"):
+            self.assertIn(part, page)
+        self.assertRegex(css, r"\.swim a:focus-visible \{ outline: 2px solid var\(--color-focus\);")
+        self.assertRegex(css, r"\.swim text \{ font: 400 13px/1 var\(--font-ui\);")
+        self.assertRegex(css, r"@media \(pointer: coarse\) \{[^@]*\.picker \.btn \{ min-height: var\(--row-touch\); min-width: var\(--row-touch\); \}")
+        self.assertNotIn("animation", css.split("/* Day view")[1].split("/* Timeline ledger")[0], "the Day view does not move")
+        self.assertIn("window.PAGE_FILTER = { timeline: 'the timeline', day: '' };", ACTIVITY_JS, "the chart takes no filter")
+
     def test_the_script_adds_no_sink_and_no_inline_style(self):
         self.assertNotIn("innerHTML", ACTIVITY_JS)
         self.assertNotIn("createElement('style')", ACTIVITY_JS)
@@ -926,7 +1617,7 @@ R.bar = ELS.filters.html; R.input = (OUT.shift ?? null);""", pre="location.searc
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "activity", "Activity", "/activity", ("/api/activity",)
+    page, section, route, api = "activity", "Activity", "/activity", ("/api/activity", "/api/activity/wins")
 
     def test_activity_took_the_commands_section_so_the_rail_has_no_commands_entry(self):
         """sd:3391: Read output and Reconcile live on Activity's command rows; the classic Commands entry goes."""

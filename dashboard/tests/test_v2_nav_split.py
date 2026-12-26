@@ -1,10 +1,11 @@
 """The rail split by job (sd:5781).
 
 What this slice promises: the rail's Now group is Today, Decide and Briefs (Queue left it in pack sd:7234), and its
-Work group gains GitHub after Tasks. Today has no tabs since sd:5921. Decide holds Decisions and Scoring, the Review page renamed; its
-rail badge counts both. GitHub holds Pull requests, Your issues and Intake. Each old address reaches its new home with its
-query: `/review` serves Decide and opens Scoring, and Today's `#view=decisions`, `#view=github` and `#view=issues` open the
-view on its new page. The `moved:start` blocks run under JavaScriptCore (osascript) with a stand-in location and history.
+Work group holds Tasks and Tickets. Today has no tabs since sd:5921. Decide holds Decisions and Scoring, the Review page renamed; its
+rail badge counts both. sd:15772: GitHub is a plugin's page, so the pack registers none and its rail lists none; Issues is
+Tickets, which holds Your tickets and Ticket Intake and hosts the GitHub reads. Today's `#view=decisions`, `#view=github`
+and `#view=issues` open the view on its new page. The `moved:start` blocks run under JavaScriptCore (osascript) with a
+stand-in location and history.
 """
 
 from __future__ import annotations
@@ -46,17 +47,30 @@ def panels(page):
     return re.findall(r'<div id="view-([a-z-]+)"', path.read_text(encoding="utf-8")) if path.is_file() else []
 
 
+def entries(name):
+    """Each entry the rail's group `name` is written with: (name, icon, g key, the entry it sits under or '')."""
+    found = re.search(rf"\['{name}',\s*\[(.*?)\]\],", GROUP_BLOCK, re.S)
+    return re.findall(r"\['([A-Za-z ]+)', '([a-z0-9-]+)', '([a-z]?)'(?:, '([A-Za-z ]+)')?\]", found.group(1))
+
+
 def group(name):
-    found = re.search(rf"\['{name}',\s*\[(.*?)\]\],", GROUP_BLOCK)
-    return re.findall(r"\['([A-Za-z ]+)', '([a-z0-9-]+)', '([a-z]?)'\]", found.group(1))
+    """The group's entries, sub-entries too, as (name, icon, g key)."""
+    return [entry[:3] for entry in entries(name)]
 
 
-def moved(script, *, path="/today", search="", hash=""):
-    """What a page script's moved:start block asks of the address: each replace or replaceState it makes."""
+def under(name, parent=""):
+    """The names of the group's entries that sit under `parent`: with none, its top entries."""
+    return [entry[0] for entry in entries(name) if entry[3] == parent]
+
+
+def moved(script, *, path="/today", search="", hash="", pages=None):
+    """What a page script's moved:start block asks of the address: each replace or replaceState it makes. `pages` is
+    the registry's pages by name (SHELL_PAGES), a plugin's among them."""
     block = re.search(r"^// moved:start\n(.*?)^// moved:end$", script, re.S | re.M)
     if block is None:
         return None
-    stand_in = (f"var calls = [], location = {{ pathname: {json.dumps(path)}, search: {json.dumps(search)}, hash: {json.dumps(hash)},"
+    stand_in = (f"var window = globalThis; window.SHELL_PAGES = {json.dumps(pages or {})};\n"
+                f"var calls = [], location = {{ pathname: {json.dumps(path)}, search: {json.dumps(search)}, hash: {json.dumps(hash)},"
                 " replace: u => calls.push(['replace', u]) };\n"
                 "var history = { state: null, replaceState: (a, b, u) => calls.push(['replaceState', u]) };\n")
     result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", stand_in + block.group(1) + "\nJSON.stringify(calls)"],
@@ -74,37 +88,63 @@ class TheRail(unittest.TestCase):
         # Decide keeps Review's chord and icon: g l still opens the queue's page.
         self.assertIn(("Decide", "list-checks", "l"), group("Now"))
 
-    def test_designs_sits_last_in_knowledge_and_left_fleet(self):
-        # sd:11203: Designs moved from Fleet to the end of Knowledge, with its icon and key.
-        self.assertEqual([name for name, _, _ in group("Knowledge")], ["Documents", "Notes", "Watches", "Studio", "Designs"])
+    def test_designs_sits_under_files_in_knowledge_and_left_fleet(self):
+        # sd:11203: Designs moved from Fleet to Knowledge, with its icon and key. sd:15772 (operator 2026-12-24): Files is
+        # an entry of Knowledge, and Designs, Documents, Learning and Studio are its sub-entries; Intake is Skills, there too.
+        self.assertEqual(sorted(under("Knowledge")), ["Files", "Notes", "Skills", "Watches"])
+        self.assertEqual(under("Knowledge", "Files"), ["Designs", "Documents", "Learning", "Studio"])
+        self.assertEqual(len(group("Knowledge")), 8, "an entry of Knowledge sits under something other than Files")
         self.assertIn(("Designs", "palette", "x"), group("Knowledge"))
+        self.assertIn(("Skills", "sparkles", "s"), group("Knowledge"))
         self.assertNotIn("Designs", [name for name, _, _ in group("Fleet")])
+        self.assertNotIn("Intake", [name for name, _, _ in group("Fleet")])
 
-    def test_work_gains_github_after_tasks(self):
-        self.assertEqual([name for name, _, _ in group("Work")], ["Tasks", "GitHub", "Issues", "Writing", "Research", "Contributions"])
-        self.assertIn(("GitHub", "git-branch", "b"), group("Work"))
+    def test_reports_and_brief_cadence_sit_under_activity_in_fleet(self):
+        # sd:15772 (operator 2026-12-24): Reports and Brief Cadence are sub-entries of Activity; Settings and Help left
+        # Fleet for the group with no name, in that order.
+        self.assertEqual(sorted(under("Fleet")), ["Activity", "Health", "Management", "Metrics"])
+        self.assertEqual(under("Fleet", "Activity"), ["Reports", "Brief Cadence"])
+        self.assertEqual(under(""), ["Settings", "Help"])
+
+    def test_work_is_tasks_tickets_writing_and_research(self):
+        # sd:15772: GitHub is a plugin, so its page and Contributions, a view of it now, left the core's rail: the plugin's
+        # `area` puts its entry back (shell.js places block). The icon stays for it.
+        self.assertEqual([name for name, _, _ in group("Work")], ["Tasks", "Tickets", "Writing", "Research"])
+        self.assertEqual(under("Work"), ["Tasks", "Tickets", "Writing", "Research"])
+        for gone in ("GitHub", "Contributions", "Issues"):
+            self.assertNotIn(f"['{gone}',", GROUP_BLOCK)
         self.assertIn('<symbol id="i-git-branch"', js("icons.js"))
 
-    def test_issues_is_its_own_rail_entry_after_github(self):
+    def test_tickets_is_its_own_rail_entry_with_issues_key_and_icon(self):
         # pack sd:7682 (operator 2026-11-05): Your issues and Issue Intake left GitHub for a rail entry of their own.
-        self.assertIn(("Issues", "circle-dot", "u"), group("Work"))
+        # sd:15772: the entry is Tickets (operator ruling: Issues is Tickets); g u and the icon stay.
+        self.assertIn(("Tickets", "circle-dot", "u"), group("Work"))
         self.assertIn('<symbol id="i-circle-dot"', js("icons.js"))
+        self.assertIn("Tickets: 'Jira tickets and GitHub issues assigned to you, filed by you or watched'", js("shell.js"))
 
-    def test_no_page_is_named_review_any_more(self):
+    def test_no_page_is_named_review_issues_or_github_any_more(self):
         sections = {page.section for page in registry().PAGES}
-        self.assertLessEqual({"Decide", "GitHub"}, sections)
-        self.assertNotIn("Review", sections)
-        self.assertNotIn("['Review',", GROUP_BLOCK)
-
-
-class TheGitHubRegistration(Registers, unittest.TestCase):
-    page, section, route = "github", "GitHub", "/github"
-    api = ("/api/today/github", "/api/github/issues", "/api/github/dependabot", "/api/github/tracked", "/api/github/protection", "/api/github/issues/view", "/api/github/issues/categories", "/api/today/github/copilot-review", "/api/today/github/merge/preview",
-           "/api/today/github/merge", "/api/today/github/close/preview", "/api/today/github/close")
+        self.assertLessEqual({"Decide", "Tickets"}, sections)
+        for gone in ("Review", "Issues", "GitHub", "Contributions"):
+            self.assertNotIn(gone, sections)
+            self.assertNotIn(f"['{gone}',", GROUP_BLOCK)
 
 
 class TheIssuesRegistration(Registers, unittest.TestCase):
-    page, section, route = "issues", "Issues", "/issues"
+    """sd:15772: the page is Tickets, at its old address. It hosts the GitHub reads and writes (v2/github_routes.py), the
+    Contributions page's too, since the GitHub page that held them is the plugin's."""
+
+    page, section, route = "issues", "Tickets", "/issues"
+    api = ("/api/today/github", "/api/github/issues", "/api/github/dependabot", "/api/github/tracked", "/api/github/protection", "/api/github/issues/view", "/api/github/issues/categories", "/api/today/github/copilot-review", "/api/today/github/merge/preview",
+           "/api/today/github/merge", "/api/today/github/close/preview", "/api/today/github/close",
+           "/api/contributions/page", "/api/contributions/task", "/api/contributions/dismiss", "/api/contributions/view",
+           "/api/shadow/sync", "/api/shadow/state")
+
+    def test_no_module_of_the_pack_registers_a_github_or_contributions_page(self):
+        names = {page.name for page in registry().PAGES}
+        self.assertFalse({"github", "contributions"} & names)
+        for gone in ("github.html", "contributions.html"):
+            self.assertFalse((V2 / gone).exists(), gone)
 
 
 class TheTabs(unittest.TestCase):
@@ -138,37 +178,40 @@ class TheTabs(unittest.TestCase):
         found = {page.name: page for page in registry().PAGES}["decide"]
         self.assertEqual((found.section, found.routes, found.html), ("Decide", ("/decide",), "decide.html"))
 
-    def test_github_has_pull_requests_dependabot_tracked_and_protection(self):
+    def test_github_js_declares_the_github_pages_views_by_name_and_pull_requests_opens_first(self):
         # pack sd:7515 added Dependabot, pack sd:7525 Tracked (Operations > Trackers until then); pack sd:7682 moved
         # Your issues and Intake to the Issues page; sd:11202 moved Health > GitHub here as Protection.
-        self.assertEqual(views(js("github.js")), [("pulls", "Pull requests"), ("dependabot", "Dependabot"), ("tracked", "Tracked"),
-                                                  ("protection", "Protection")])
-        self.assertEqual(panels("github.html"), ["pulls", "dependabot", "tracked", "protection"])
-        page = (V2 / "github.html").read_text(encoding="utf-8")
-        for there in ('id="github-sections"', '<tbody id="dependabot">', '<tbody id="tracked">', 'id="details"', 'id="pulls-sync"'):
-            with self.subTest(there=there):
-                self.assertIn(there, page)
-        for gone in ('<tbody id="issues">', '<tbody id="intake">', "/ui/issues.js", 'aria-label="Your issues"', 'aria-label="Intake"', 'id="issues-sync"'):
-            with self.subTest(gone=gone):
-                self.assertNotIn(gone, page)
+        # sd:15772: the page (github.html) is the github plugin's; the script stays the pack's, since Tickets loads it.
+        # Contributions is a view of it, the views read by name, and Pull requests is marked to open first.
+        self.assertEqual(views(js("github.js")), [("open", "Contributions"), ("dependabot", "Dependabot"), ("protection", "Protection"),
+                                                  ("pulls", "Pull requests"), ("tracked", "Tracked")])
+        self.assertEqual(re.findall(r"\{ id: '([a-z]+)', label: '[^']+', first: true \}", js("github.js")), ["pulls"])
+        # The Area pick narrows each list of both pages that load the script; Protection and Contributions carry no area.
+        self.assertIn("window.PAGE_AREAS = ['pulls', 'dependabot', 'tracked', 'issues', 'intake'];", js("github.js"))
 
-    def test_issues_has_your_issues_and_issue_intake(self):
+    def test_tickets_has_your_tickets_and_ticket_intake(self):
         # pack sd:7682: GitHub > Intake is Issue Intake, on the Issues page with Your issues; github.js still reads
         # /api/github/issues and draws Sync from GitHub on both pages, and issues.js declares the views after it.
-        self.assertEqual(views(js("issues.js")), [("issues", "Your issues"), ("intake", "Issue Intake")])
+        # sd:15772 (operator ruling): Issues is Tickets, and its views Your tickets and Ticket Intake; the ids stay.
+        self.assertEqual(views(js("issues.js")), [("issues", "Your tickets"), ("intake", "Ticket Intake")])
         self.assertEqual(panels("issues.html"), ["issues", "intake"])
         page = (V2 / "issues.html").read_text(encoding="utf-8")
-        self.assertIn("<title>Issues · system</title>", page)
-        self.assertIn('data-page="Issues"', page)
-        self.assertIn('<div id="view-intake" aria-label="Issue Intake"', page)
+        self.assertIn("<title>Tickets · system</title>", page)
+        self.assertIn('data-page="Tickets"', page)
+        self.assertIn("<h1>Tickets</h1>", page)
+        self.assertIn('<div id="view-issues" aria-label="Your tickets">', page)
+        self.assertIn('<div id="view-intake" aria-label="Ticket Intake"', page)
+        for old in ("<title>Issues", 'data-page="Issues"', "<h1>Issues</h1>", 'aria-label="Your issues"', 'aria-label="Issue Intake"'):
+            with self.subTest(old=old):
+                self.assertNotIn(old, page)
         for there in ('<tbody id="issues">', '<tbody id="intake">', 'id="issues-sync"', 'id="intake-sync"', 'id="details"'):
             with self.subTest(there=there):
                 self.assertIn(there, page)
         scripts = re.findall(r'<script src="/ui/([\w-]+\.js)"></script>', page)
         self.assertLess(scripts.index("github.js"), scripts.index("issues.js"))
         self.assertLess(scripts.index("issues.js"), scripts.index("shell.js"))
-        # The view keys stay: Your issues takes y, so i is Issue Intake's.
-        self.assertIn("{ id: 'issues', label: 'Your issues', key: 'y' }", js("issues.js"))
+        # The view keys stay: Your tickets takes y, so i is Ticket Intake's.
+        self.assertIn("{ id: 'issues', label: 'Your tickets', key: 'y' }", js("issues.js"))
 
     def test_the_moved_scripts_name_no_today_hook(self):
         # todayPick and todayCount were today.js's; the moved views now count and select on their own page.
@@ -181,8 +224,10 @@ class TheOldAddresses(unittest.TestCase):
     def test_todays_moved_views_open_their_new_page_with_the_query(self):
         today = js("today.js")
         self.assertEqual(moved(today, search="?row=7", hash="#view=decisions"), [["replace", "/decide?row=7#view=decisions"]])
-        self.assertEqual(moved(today, search="?row=gh%3Aexample%2Frepo%2312&gh=all", hash="#view=github"),
+        # sd:15785: the GitHub page is its plugin's; without the plugin nothing serves /github, so the hash stays here.
+        self.assertEqual(moved(today, search="?row=gh%3Aexample%2Frepo%2312&gh=all", hash="#view=github", pages={"GitHub": "/github"}),
                          [["replace", "/github?row=gh%3Aexample%2Frepo%2312&gh=all#view=pulls"]])
+        self.assertEqual(moved(today, search="?row=gh%3Aexample%2Frepo%2312&gh=all", hash="#view=github"), [])
         self.assertEqual(moved(today, hash="#view=issues"), [["replace", "/issues#view=issues"]])
         for old in ("now", "inbox", "status", "work"):
             with self.subTest(view=old):
@@ -233,10 +278,14 @@ class TheBadges(ScreenCase):
 
 
 class TheRoutes(BrowserSession):
-    def test_github_serves_its_page_and_its_issue_read(self):
-        status, _, body = self.request("/github")
+    def test_tickets_serves_its_page_and_the_issue_read_and_the_pack_serves_no_github_page(self):
+        status, _, body = self.request("/issues")
         self.assertEqual(status, 200)
-        self.assertIn("<title>GitHub · system</title>", body)
+        self.assertIn("<title>Tickets · system</title>", body)
+        # sd:15772: /github is the github plugin's page. The pack alone serves none, and an old address gets no
+        # redirect (operator ruling), /contributions neither.
+        for gone in ("/github", "/contributions"):
+            self.assertEqual(self.request(gone)[0], 404, gone)
         # Sync from GitHub's job (sd:6175) is read from launchd; a fixture reads none.
         job = {"name": "shadow-sync-nightly", "error": "not installed here"}
         with mock.patch.object(repos, "mine_issues", create=True, return_value={}), \

@@ -45,7 +45,8 @@ class EveryCommandTests(unittest.TestCase):
     # Hooks read their event from stdin; `sd-handoff` takes `--cwd`; `sd db` takes
     # the path it acts on as an operand.
     NOT_A_CHECKOUT_COMMAND = frozenset({"sd-builder-guard", "sd-handoff", "sd-handoff-restore", "sd-issue-guard",
-                                        "sd-session-beat", "sd-session-trail", "sd-skill-use"})
+                                        "sd-session-beat", "sd-session-threads", "sd-session-trail",
+                                        "sd-skill-use"})
 
     def test_every_command_help_lists_c(self) -> None:
         commands = sorted(path.name for path in BIN.iterdir()
