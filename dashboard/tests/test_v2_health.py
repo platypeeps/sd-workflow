@@ -4065,11 +4065,12 @@ R.other = c.fields(other)[0].value; R.said = c.consequence(other, {}); R.same = 
         """Lead review round 3: the server refuses a request past MAX_BODY, so the dialog refuses it first."""
         item, doc = self.doc()
         big = "é" * (server.MAX_BODY // 2)
-        out = self.run_page(self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+        # One copy of the prompt: four made osascript's `-e` argument pass the kernel's limit under the gate's environment.
+        out = self.run_page(f"const BIG = {json.dumps(big)};\n" + self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
 R.ok = c.fields(o)[0].check('# fits\\n'); R.why = c.fields(o)[0].check(BIG);
 FIELD_VALUES = { body: BIG }; shellRun(c, o); await flush();
 c.run(o, { body: BIG }).then(() => { R.ran = true; }, e => { R.refused = e.message; }); await flush(); R.reopened = REOPENED.length;
-R.kept = c.fields(C.get('cron:digest'))[0].value === BIG;""".replace("BIG", json.dumps(big)), doc, view="jobs")
+R.kept = c.fields(C.get('cron:digest'))[0].value === BIG;""", doc, view="jobs")
         self.assertEqual(out["posts"], [])
         self.assertEqual(out["R"]["ok"], "")
         self.assertIn(f"the limit is {server.MAX_BODY}", out["R"]["why"])

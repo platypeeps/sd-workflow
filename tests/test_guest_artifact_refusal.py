@@ -704,7 +704,8 @@ class TheDemotionNote(ShipMergeFixture):
         self.unreachable_remote()
         with mock.patch.object(sd_ship_remote.time, "sleep") as slept:
             self.assertEqual(self.operation().resolve_mode(), "guest")
-        self.assertEqual(slept.call_args_list, [])
+        # `time` is one module for the process: `subprocess` polls a slow child through this `sleep`, 1 ms first.
+        self.assertEqual([call for call in slept.call_args_list if call.args[0] >= 1], [])
 
     def test_the_merge_time_refusal_names_the_collaborator_and_leaves_the_same_note(self) -> None:
         """The ownership check `merge` runs is the other caller, and it shares the marker.
