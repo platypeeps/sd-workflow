@@ -1648,6 +1648,17 @@ class TheStudy(TrackedCase):
         report = study.study(self.connection, self.root, self.home, lambda prompt: prompts.append(prompt) or reply)
         return report, prompts
 
+    def test_a_filed_question_lists_for_the_operator_on_an_item_parked_by_hand(self) -> None:
+        """sd:15819: the watch item is parked by hand, and the open-question read left its question out. The read
+        knows the question by the session its writer sets, so the real writer files it here."""
+        from sd_db import reads, writes  # noqa: PLC0415
+
+        self.assertEqual(self.run_once()[0]["url"], self.REPO)
+        item = self.item(self.REPO)
+        writes.park(self.connection, item, who="operator", hand="Parked by operator: a standing watch")
+        self.assertEqual([row["item"] for row in reads.open_notes(self.connection, "question")], [item])
+        self.assertEqual(reads.WATCH_SESSION, intake.REVIEW_SESSION)
+
     def test_each_never_studied_repository_first_then_only_a_changed_one(self) -> None:
         """One run, one note: the unstudied in list order, then the oldest study whose head moved."""
         before = (self.tree(), self.row())
