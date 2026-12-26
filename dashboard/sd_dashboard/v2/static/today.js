@@ -435,7 +435,7 @@ window.TODAY_PINNED = [];
   const runUnknown = (what, why, rest) => html`<p class="run-unknown"><span class="said"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> <b>${what}:</b> ${String(why).replace(/[.\s]*$/, '.')}${rest ? ` ${rest}` : ''}</span></p>`;
   function runningBand() {
     const el = $('running'); if (!el) return;
-    const head = sum => html`<div class="run-head"><h2 id="running-h">Running now</h2>${sum ? html`<p class="run-sum">${sum}</p>` : ''}</div>`;
+    const head = sum => html`<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="<b>Each open builder run and each lane entry, at its stage:</b> Build, Review, Gate or Merge, then the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle, and with no due time it is dotted. A lane entry shows its state's glyph. A marker opens its item, and N more opens the Queue view. The table under the track lists the same rows by due time."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>${sum ? html`<p class="run-sum">${sum}</p>` : ''}</div>`;
     if (!DOC) return put(el, html`${head('')}${runUnknown('Running now was not read', failed, '')}`);
     const B = DOC.builders || {}, Q = DOC.queues || {}, rows = runningRows(DOC), n = (DOC.lane || {}).landed;
     const landed = Number.isFinite(n) ? html`<a href="#view=timeline">${n} landed today.</a>` : '';

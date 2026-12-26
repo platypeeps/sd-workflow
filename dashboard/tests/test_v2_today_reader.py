@@ -717,7 +717,7 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
 
     def test_the_track_draws_each_run_and_lane_entry_at_its_stage_with_the_landed_count(self):
         band = self.band()
-        self.assertIn('<h2 id="running-h">Running now</h2><p class="run-sum">3 builders, 4 changes in the lane, '
+        self.assertIn('</button></h2><p class="run-sum">3 builders, 4 changes in the lane, '
                       '<span class="g-caution" aria-hidden="true">▲</span> 1 over budget</p>', band)
         # Build and Review hold the open runs; the run at a lane step is its lane entry's marker, and a ready item is none.
         self.assertEqual(self.stage(band, "Build"), ("2", [("sd:428", "gadgets", "+27m"), ("sd:431", "widgets", "38m")]))
@@ -812,8 +812,19 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
 
     def test_nothing_running_is_one_line(self):
         band = self.band("DOC0.builders.rows = []; DOC0.queues.rows = DOC0.queues.rows.slice(0, 1);")
-        self.assertEqual(band, '<div class="run-head"><h2 id="running-h">Running now</h2><p class="run-sum">Nothing is running. '
-                               '<a href="#view=timeline">7 landed today.</a></p></div>')
+        self.assertRegex(band, r'^<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="[^"]*"><svg [^>]*><use [^>]*/></svg></button></h2>'
+                               r'<p class="run-sum">Nothing is running\. <a href="#view=timeline">7 landed today\.</a></p></div>$')
+
+    def test_the_band_carries_its_help_whatever_was_read(self):
+        """sd:15969 (operator 2026-12-26): a feature like this has a help icon. The band's heading holds the page's own
+        help control with its rows, with none, and when Today was not read."""
+        unread = self.run_page(self.RUNS + "ANSWER = () => [500, { error: 'no answer' }];" + self.DRAW)["R"]["band"]
+        for band in (self.band(), self.band("DOC0.builders.rows = []; DOC0.queues.rows = [];"), unread):
+            found = re.search(r'<h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="([^"]*)">', band)
+            assert found is not None, band[:300]
+            for said in ("each lane entry, at its stage", "Build, Review, Gate or Merge", "time left to its due time",
+                         "dashed with a triangle", "The table under the track"):
+                self.assertIn(said, found.group(1))
 
     def test_the_filter_bar_names_needs_you_and_not_the_running_table(self):
         """The bar's text filters Needs you alone. Its placeholder named every table of the view, so with the folded
@@ -1013,6 +1024,17 @@ R.same = window.PAGE_AGAIN.run === window.PAGE_COMMANDS.find(c => c.label === 'R
         self.assertEqual(out["ring"].count('<circle class="d-unread" data-band="meet"'), 1)
         self.assertIn("<b>Meetings were not read:</b> the calendar is being read.", out["side"])
         self.assertNotIn("Nothing on the day yet", out["side"])
+
+    def test_the_day_chart_has_its_help_on_hover(self):
+        """sd:15969 (operator 2026-12-26): "add hover help for the The day chart". The heading holds the page's own help
+        control; its text says what the ring shows."""
+        page = (V2 / "today.html").read_text(encoding="utf-8")
+        found = re.search(r'<h2 id="dial-h">The day <button class="help" type="button" aria-label="Help: The day" data-help="([^"]*)">\s*'
+                          r'<svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>', page)
+        assert found is not None, "the day chart has no help"
+        for said in ("24-hour ring, midnight at the top", "The hand is the time of the read", "when the Calendar plugin is installed",
+                     "job slots", "builder runs", "was not read", "the same facts and are the links"):
+            self.assertIn(said, found.group(1))
 
     def test_an_empty_day_says_so(self):
         out = self.dial(self.QUIET)

@@ -78,7 +78,8 @@
     <section class="daytrack" id="view-timeline" aria-labelledby="track-h" hidden>
       <!-- pack sd:15867: the day dial, a 24-hour ring of meetings, job slots and builder runs; the list beside it is the same facts. -->
       <section class="dial-day" id="dial" aria-labelledby="dial-h">
-        <div class="dial-head"><h2 id="dial-h">The day</h2><p class="dial-sum" id="dial-sum"></p></div>
+        <div class="dial-head"><h2 id="dial-h">The day <button class="help" type="button" aria-label="Help: The day" data-help="&lt;b&gt;The day as a 24-hour ring, midnight at the top.&lt;/b&gt; The hand is the time of the read. The bands, outside in: meetings, when the Calendar plugin is installed; job slots; builder runs, from start to due. A band hatched all the way round was not read, or only in part, and the key says why. The rows beside the ring hold the same facts and are the links.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2><p class="dial-sum" id="dial-sum"></p></div>
         <div class="dial-wrap"><div id="dial-ring"></div><div id="dial-side"><p class="why">Reading the day…</p></div></div>
       </section>
       <!-- pack sd:7681: the 24h / 7d tiles pick the window the whole chart draws: Today's lanes and Activity's kinds. -->
