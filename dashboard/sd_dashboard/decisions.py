@@ -76,7 +76,7 @@ def document(connection, *, now: str | None = None) -> dict:
     open_items = {row["id"]: row for row in reads.backlog_items(connection, include_done_days=0, now=now)
                   if row["status"] != "done" and not is_scheduled(row)}
     # A parked item lists the questions `open_notes` lists for it: a build's round-cap question (pack sd:13655),
-    # or each question when a blocked build parked it (sd:14276).
+    # each question when a blocked build parked it (sd:14276), or skill intake's watch question (sd:15819).
     parked: dict[int, set[int]] = {}
     for note in reads.open_notes(connection, "question", batches=False, limit=None):
         if note["item_status"] in ("done", "parked") and note["item"] not in open_items:
