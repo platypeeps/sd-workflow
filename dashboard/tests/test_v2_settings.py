@@ -1134,6 +1134,27 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         (target / "__pycache__" / "draft.txt").unlink()
         self.assertEqual(plugin_verb(forget)["said"], [f"removed {target}"])
 
+    def test_remove_keeps_a_clone_with_a_file_an_index_flag_hides(self):
+        """Lead review (sd:15862): `git status` trusts the index, so an edit to a file marked skip-worktree or
+        assume-unchanged is in no read of Remove's, and the only copy went with the clone. The flag alone refuses."""
+        for flag, repo in (("skip-worktree", "skipped"), ("assume-unchanged", "assumed")):
+            with self.subTest(flag=flag):
+                target = Path(self.add(f"https://example.test/example/{repo}.git")["name"])
+                forget = {"verb": "forget", "name": str(target)}
+                manifest = target / "zeta" / "sd-plugin.json"
+                git(target, "update-index", f"--{flag}", "zeta/sd-plugin.json")
+                manifest.write_text(json.dumps({"prefix": "zt", "mine": True}), encoding="utf-8")
+                with self.assertRaises(ValueError) as said:
+                    plugin_verb(forget)
+                self.assertEqual(str(said.exception), f"example-{repo} hides zeta/sd-plugin.json from git status (skip-worktree or "
+                                                      f"assume-unchanged), so an edit to it is not seen: clear the flag, or delete "
+                                                      f"the clone by hand: {target}")
+                self.assertIn("mine", manifest.read_text(encoding="utf-8"))
+                # With no flag git shows the edit; with the edit gone too, the clone holds nothing of anyone's.
+                git(target, "update-index", f"--no-{flag}", "zeta/sd-plugin.json")
+                git(target, "checkout", "--", "zeta/sd-plugin.json")
+                self.assertEqual(plugin_verb(forget)["said"], [f"removed {target}"])
+
     def test_remove_keeps_a_clone_whose_untracked_file_its_git_config_hides(self):
         """Lead review (sd:15862): with `status.showUntrackedFiles=no` the status read named no untracked file, and
         Remove deleted a draft no commit holds."""

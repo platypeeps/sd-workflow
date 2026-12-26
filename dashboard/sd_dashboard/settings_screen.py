@@ -321,10 +321,24 @@ def _keep_submodules(clone: Path) -> None:
                          f"clone by hand: {clone}")
 
 
+def _keep_flagged(clone: Path) -> None:
+    """Refuse a clone with a file the index hides from `git status` (lead review, sd:15862): marked skip-worktree or
+    assume-unchanged, an edit to it is in no read of Remove's. The flag alone refuses; the file is not compared.
+    `git ls-files -v` tags a skip-worktree entry `S` and writes the tag of an assume-unchanged one in lower case."""
+    # ls-files-form: plain -- each entry's tag is read; an unmerged path listed once per stage changes no answer.
+    listed = _git("ls-files", "-v", "-z", cwd=clone)
+    hidden = [entry[2:] for entry in listed.stdout.split("\0") if entry[:1].islower() or entry[:1] == "S"]
+    if hidden:
+        raise ValueError(f"{clone.name} hides {hidden[0]} from git status (skip-worktree or assume-unchanged), so an edit "
+                         f"to it is not seen: clear the flag, or delete the clone by hand: {clone}")
+    if listed.returncode:
+        raise ValueError(f"{clone.name} has files git could not list: {clone}")
+
+
 def _forget(root: str):
     """Delete an added repository's clone: only one of `clones()`, with no plugin registered from it and no work of its
-    own: no changed or ignored file, no unpushed commit, no stash, no linked worktree, no initialized submodule, no
-    annotated tag its remote does not hold."""
+    own: no changed or ignored file, no file an index flag hides, no unpushed commit, no stash, no linked worktree, no
+    initialized submodule, no annotated tag its remote does not hold."""
     import shutil
 
     with VERB_LOCK:
@@ -356,6 +370,7 @@ def _forget(root: str):
                                  f"move it, or delete the clone by hand: {clone}")
             if done.returncode or found:
                 raise ValueError(f"{clone.name} has {what}, or git could not say: {clone}")
+        _keep_flagged(clone)
         _keep_submodules(clone)
         _keep_tags(clone)
         shutil.rmtree(clone)
