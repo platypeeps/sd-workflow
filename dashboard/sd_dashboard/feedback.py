@@ -88,8 +88,9 @@ def _repository(connection, page: str) -> str | None:
 
 def file(connection, text: str, facts: dict, values: dict) -> tuple[int, dict]:
     title = textwrap.shorten(f"Feedback on {facts['page'] or 'a page'}: {text.splitlines()[0]}", 120, placeholder="…")
+    repo = _repository(connection, facts["page"])  # it may run git, so before the write lock
     with workflow.transaction(connection):
-        state = workflow.capture_task(connection, title=title, body=text, repo=_repository(connection, facts["page"]), who="dashboard")
+        state = workflow.capture_task(connection, title=title, body=text, repo=repo, who="dashboard")
         item = state["item"]["id"]
         workflow.add_item_note(connection, item, body="\n".join(f"{label}: {facts[key] or 'not given'}" for label, key in FACTS),
                                who="dashboard")
@@ -102,7 +103,7 @@ def file(connection, text: str, facts: dict, values: dict) -> tuple[int, dict]:
             message += f"; the snapshot was not saved: {problem}"
             with contextlib.suppress(SdDbError, sqlite3.Error):  # the answer says it too
                 workflow.add_item_note(connection, item, body=f"Snapshot not saved: {problem}", who="dashboard")
-    return 201, {"item": {"id": item, "title": title}, "message": message}
+    return 201, {"item": {"id": item}, "message": message}
 
 
 def _keep(connection, item: int, data: bytes) -> None:

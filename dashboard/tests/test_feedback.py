@@ -273,6 +273,25 @@ class TheFeedback(BrowserSession):
         self.assertEqual((status, answer["message"]), (201, f"Filed sd:{answer['item']['id']}; the snapshot was not saved: database is locked"))
         self.assertEqual((self.stored(), self.view(answer["item"]["id"])[0]), ([], 404))
 
+    def test_a_process_that_stops_between_two_steps_leaves_the_item_and_no_snapshot(self):
+        """A stop is no `Exception`: nothing after it runs, so what is on disk and in the store is what the next read finds."""
+        real = workflow.add_item_note
+
+        def at_the_second_note(connection, item, **values):
+            if values["body"].startswith("Snapshot"):
+                raise SystemExit
+            return real(connection, item, **values)
+
+        for step, target, name, stop, left in (("item, file", feedback, "checked", SystemExit, 0),
+                                               ("part, file", feedback.os, "replace", SystemExit, 1),
+                                               ("file, note", workflow, "add_item_note", at_the_second_note, 2)):
+            with self.subTest(between=step), patch.object(target, name, side_effect=stop), self.assertRaises(SystemExit):
+                feedback.request({"text": "It broke", "page": "Tasks", "snapshot": PAGE})(self.connection)
+            item = self.connection.execute("SELECT max(id) FROM item").fetchone()[0]
+            self.assertEqual((self.notes(item)[0].splitlines()[0], len(self.notes(item)), len(self.stored())), ("Page: Tasks", 1, left), step)
+            self.assertEqual((self.details(item), self.view(item)[0]), (None, 404), step)
+        self.assertEqual(self.file(snapshot=PAGE)[0], 201, "feedback after a stop does not file")
+
     def test_text_that_is_blank_or_too_long_is_refused_and_files_nothing(self):
         before = self.snapshot()
         for text in ("", " \n ", None, 7, "x" * (feedback.TEXT_CHARS + 1)):
