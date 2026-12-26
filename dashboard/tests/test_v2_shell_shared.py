@@ -2098,6 +2098,10 @@ window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }, { id: 'cadence', label
 """
 
 
+#: The one order of a sub menu, which the rail and the view switch share.
+SUB_SORT = (re.search(r"^  const subSort = .*?^    return [^\n]*\n", SHELL_JS, re.S | re.M) or [""])[0]
+
+
 class ViewCase(unittest.TestCase):
     """The view block of shell.js (view:start to view:end) over the stand-in page; it holds the Area pick too."""
 
@@ -2107,7 +2111,7 @@ class ViewCase(unittest.TestCase):
         stand_in = (VIEW_STAND_IN.replace("HASH", json.dumps(hash)).replace("WITH_HOST", json.dumps(host))
                     .replace("KEPT_STORE", json.dumps({} if store is None else store or None)))
         # `before` runs ahead of the block: a page's own listeners, registered before shell.js's.
-        script = (stand_in + MARKUP_JS + "\nconst { html, put } = window.markup;\n" + before + "\n" + block.group(1) + r"""
+        script = (stand_in + SUB_SORT + MARKUP_JS + "\nconst { html, put } = window.markup;\n" + before + "\n" + block.group(1) + r"""
 var R = {};
 const shown = () => Object.values(PANELS).filter(p => !p.hidden).map(p => p.id);
 // The rail's entries under the page, in the order shown: each view's link. ENTRY(id) is one view's.
@@ -2410,6 +2414,29 @@ class TheRail(unittest.TestCase):
         _, ordered = self.rail(before=pages + "window.SHELL_ORDER = { Operations: ['Management'], Files: ['Studio'] };\n")
         self.assertEqual(link(ordered, "Operations"), ("/management", False))
         self.assertEqual(link(ordered, "Files"), ("/studio", False))
+
+    def test_a_sub_page_keeps_its_entrys_own_views_beside_the_pages_under_it(self):
+        """sd:15969: on a page under Today the list held the pages and not Today's views, so Needs you, Queue and the rest
+        left the rail. SHELL_VIEWS (/ui/sections.js) names each page's views: they stay, as links, in the same one list."""
+        before = ("window.SHELL_PAGES = { Today: '/today', Files: '/documents', Designs: '/designs' };\n"
+                  "window.SHELL_PLUGINS = [{ label: 'Calendar', route: '/calendar', views: [], area: { icon: 'package', key: '', under: 'Today' } },\n"
+                  " { label: 'Runs', route: '/runs', views: [], area: { icon: 'package', key: '', under: 'Today' } }];\n"
+                  "window.SHELL_VIEWS = { Today: [{ id: 'needs', label: 'Needs you' }, { id: 'queue', label: 'Queue' }, { id: 'pin-b', label: 'a pinned one' }],"
+                  " Calendar: [{ id: 'day', label: 'Day' }, { id: 'week', label: 'Week' }] };\n")
+
+        def subs(page, more=""):
+            nav = self.rail(page, before=before + more)[1]
+            found = re.search(r'<ul class="subnav" aria-label="Today pages"( hidden)?>(.*?)</ul>', nav, re.S)
+            return bool(found.group(1)), re.findall(r'<a href="([^"]*)"[^>]*><span class="nm">([^<]*)</span>', found.group(2))
+
+        listed = [("/today#view=pin-b", "a pinned one"), ("/calendar", "Calendar"), ("/today#view=needs", "Needs you"), ("/today#view=queue", "Queue"), ("/runs", "Runs")]
+        self.assertEqual(subs("Calendar"), (False, listed))
+        self.assertEqual(subs("Runs"), (False, listed))
+        order = "window.SHELL_ORDER = { Today: ['Queue', 'Runs'] };\n"
+        self.assertEqual([name for _, name in subs("Calendar", order)[1]], ["Queue", "Runs", "a pinned one", "Calendar", "Needs you"])
+        # On the entry's own page the view switch adds the views (view:start), and a closed list holds the pages alone.
+        self.assertEqual(subs("Today"), (False, [("/calendar", "Calendar"), ("/runs", "Runs")]))
+        self.assertEqual(subs("Tasks"), (True, [("/calendar", "Calendar"), ("/runs", "Runs")]))
 
     def test_the_operators_order_wins_and_what_it_does_not_name_follows_in_the_default_order(self):
         order = ("window.SHELL_ORDER = { Work: ['Writing', 'Tasks', 'Writing', 'Today', 'No such page'], Now: ['Decide'], Files: ['Studio', 'Documents'],"

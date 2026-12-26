@@ -108,6 +108,9 @@ the marks and the table draw; `?range=7d` keeps the longer one. A kind whose
 read failed draws a hatched lane with the reason, even in a window with no
 mark. A tick links to its event on Activity, at 7 days when the tile says 7d. The key's Landed counts the last 24 hours.
 
+A page that sits under Today keeps Today's views in the rail beside it, as
+links (`SHELL_VIEWS` in `/ui/sections.js`, sd:15969).
+
 Pinned views (sd:14637) come after Timeline, one per `pin|` line of
 `documents.conf` whose page is served now, which `/ui/sections.js` writes
 as `TODAY_PINS` to a signed-in page. Each holds its label, an Open in its own

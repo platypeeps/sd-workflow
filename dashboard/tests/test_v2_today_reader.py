@@ -1919,18 +1919,6 @@ class Pinned(ReaderCase):
         self.assertIsNone(out["R"]["frame"])
         self.assertEqual(out["R"]["heads"], 0)
 
-    def test_a_pin_under_a_plugin_pages_own_document_root_is_that_pages_view_and_not_todays(self):
-        """sd:15772: /documents/ponies/… pinned while a plugin page serves /ponies is that page's view; another root's pin stays."""
-        other = {"id": "pin-notes-map", "label": "Map", "href": "/documents/notes/map.app.html"}
-        for plugins, views in (([{"label": "Ponies", "route": "/ponies"}], ["pin-notes-map"]),
-                               ([{"label": "Pon", "route": "/pon"}], ["pin-ponies-board", "pin-notes-map"]),
-                               ([], ["pin-ponies-board", "pin-notes-map"])):
-            with self.subTest(plugins=plugins):
-                out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id).slice(4); R.main = MAIN.html || '';",
-                                    before=f"window.SHELL_PLUGINS = {json.dumps(plugins)};\nwindow.TODAY_PINS = {json.dumps([BOARD, other])};\n" + BEFORE)
-                self.assertEqual(out["R"]["views"], views)
-                self.assertEqual('id="view-pin-ponies-board"' in out["R"]["main"], "pin-ponies-board" in views)
-
 
 class GetStarted(ReaderCase):
     """sd:15772: on a machine with no repository yet (SHELL_FIRST_RUN, /ui/sections.js) Today leads with the four first

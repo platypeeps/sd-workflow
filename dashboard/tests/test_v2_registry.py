@@ -51,8 +51,10 @@ def api_paths(page):
 def rail_map() -> dict:
     """What `/ui/sections.js` declares on a machine with no plugin, no realm and no order of its own (sd:15772)."""
     from sd_dashboard import forge
+    from sd_dashboard.v2 import plugins
 
     return {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr(), "SHELL_PLUGINS": [],
+            "SHELL_VIEWS": {page.section: found for page in v2.CORE if (found := plugins.page_views(v2.HERE / page.html))},
             "SHELL_INSTALLED": [], "SHELL_AREAS": [{"id": "personal", "label": "Personal"}], "SHELL_ORDER": {}, "SHELL_FIRST_RUN": False,
             # The feedback link: the new-issue page of this checkout's origin, or none where it has none.
             "SHELL_FEEDBACK": {"core": forge.feedback_url(str(HERE.parent)), "pages": {}}}
@@ -192,6 +194,34 @@ class TheRegistry(unittest.TestCase):
             {"label": "3D-Printing", "route": "/print", "views": [], "area": {"icon": "box", "key": "p", "realm": "print", "group": "", "under": "", "after": "", "before": ""}},
             {"label": "Board", "route": "/bd", "views": [], "area": {"icon": "package", "key": "", "realm": "", "group": "Work", "under": "", "after": "", "before": ""}},
             {"label": "Plain", "route": "/pl", "views": []}])
+
+    def test_sections_js_names_the_views_of_every_page_a_core_one_too(self):
+        """sd:15969: the rail lists an entry's own views on the pages under it, where the entry's script does not run. They are
+        read from the document and the scripts it loads; a view whose panel is on another page is that page's."""
+        declared = {key: json.loads(value) for key, value in re.findall(r"^window\.(SHELL_\w+) = (.*);$", v2.sections().decode(), re.M)}
+        named = {section: {v["id"]: v["label"] for v in found} for section, found in declared["SHELL_VIEWS"].items()}
+        self.assertEqual(named["Today"], {"needs": "Needs you", "queue": "Queue", "digest": "Since yesterday", "timeline": "Timeline"})
+        self.assertEqual(named["Tickets"], {"issues": "Your tickets", "intake": "Ticket Intake"}, "github.js's own views have no panel on this page")
+        for page in registry().PAGES:
+            html = (V2 / page.html).read_text(encoding="utf-8")
+            for id_ in named.get(page.section, {}):
+                with self.subTest(page=page.section, view=id_):
+                    self.assertIn(f'id="view-{id_}"', html)
+
+    def test_a_pin_is_todays_view_unless_its_folder_is_a_plugin_pages(self):
+        """sd:15772: a pin of a document root named as a plugin page's route is that page's view, not Today's. sd:15969:
+        the server says so once, for Today and for the rail of the pages under it."""
+        from types import SimpleNamespace
+        from unittest import mock
+
+        pins = [{"id": "pin-board", "label": "Board", "href": "/documents/bd/board.html"}, {"id": "pin-mine", "label": "Mine", "href": "/documents/mine/a.html"}]
+        page = SimpleNamespace(section="Boards", routes=("/bd",), html="/nonexistent/page.html", area=None)
+        with mock.patch.object(v2.registry, "PAGES", [*v2.CORE, page]):
+            body = v2.sections(pins=pins).decode()
+        declared = {key: json.loads(value) for key, value in re.findall(r"^window\.(\w+) = (.*);$", body, re.M)}
+        self.assertEqual(declared["TODAY_PINS"], pins[1:])
+        self.assertEqual([v["label"] for v in declared["SHELL_VIEWS"]["Today"]][-1], "Mine")
+        self.assertNotIn("Board", [v["label"] for v in declared["SHELL_VIEWS"]["Today"]])
 
     def test_sections_js_says_when_herdr_is_missing(self):
         """sd:11306: a checkout with no local-herdr/herdr.sh turns the herdr commands off with that reason."""

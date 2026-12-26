@@ -164,6 +164,9 @@
     list = [...own.map(n => list.find(i => i[0] === n)), ...list.filter(i => !own.includes(i[0]))];
     items.splice(0, items.length, ...list);
   });
+  // Every sub menu is one list by name (operator 2026-12-24), after what the operator's own order (order|<entry>|...) names.
+  const subSort = (entry, nameOf) => (a, b) => { const mine = Array.isArray(ORDER[entry]) ? ORDER[entry] : [], at = v => (mine.indexOf(nameOf(v)) + 1) || mine.length + 1;
+    return at(a) - at(b) || nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true }); };
   const hrefOf = name => PAGES[name];
   const body = document.body;
   const page = body.dataset.page;
@@ -187,9 +190,7 @@
     </div>
     <nav aria-label="Sections" id="sections">${GROUPS.filter(([, items]) => items.some(i => !i[3])).map(([g, items]) => html`
       <div>${g ? html`<span class="label">${g}</span>` : ''}<ul>${items.filter(i => !i[3]).map(([name, icon, key]) => {
-        // The operator's own order of the entry's sub-entries: an order|<entry>|... line of the same row; the rest follow by name.
-        const mine = Array.isArray(ORDER[name]) ? ORDER[name] : [], at = n => (mine.indexOf(n) + 1) || mine.length + 1;
-        const under = GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort((a, b) => at(a[0]) - at(b[0]) || a[0].localeCompare(b[0]));
+        const under = GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort(subSort(name, i => i[0]));
         // An entry with no page of its own (Files, Operations) opens its first sub-entry: a click must not answer "not built".
         const href = hrefOf(name) || (under[0] && hrefOf(under[0][0])) || '#';
         // sd:15772: the pages that sit under this entry (pages.Area `under`) are its sub-entries, each with its badge. They show
@@ -198,8 +199,12 @@
         const open = name === page || under.some(([n]) => n === page), shows = c => c && c.n && c.state !== 'ok';
         const all = open ? [] : [counts[name], ...under.map(([n]) => counts[n] && { ...counts[n], what: `${counts[n].what} in ${n}` })].filter(shows);
         const held = all.find(c => c.state === 'warning') || all[0];
+        // sd:15969: on a page under it the entry's own views stay in the list, as links (SHELL_VIEWS, /ui/sections.js); on the
+        // entry's own page the view switch (view:start) adds them.
+        const rows = [...under.map(([n]) => ({ n, href: hrefOf(n), page: true })), ...(open && name !== page ? (window.SHELL_VIEWS || {})[name] || [] : [])
+          .map(v => ({ n: v.label, href: `${hrefOf(name)}#view=${v.id}` }))].sort(subSort(name, r => r.n));
         return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}${href === '#' ? html` data-unbuilt` : ''}>${ICON(icon)}<span class="nm">${name}</span>${badge(held || counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a>${
-          under.length ? html`<ul class="subnav" aria-label="${name} pages"${open ? '' : html` hidden`}>${under.map(([n]) => html`<li><a href="${hrefOf(n)}" data-section="${n}"${n === page ? html` aria-current="page"` : ''}><span class="nm">${n}</span>${badge(counts[n])}</a></li>`)}</ul>` : ''}</li>`;
+          under.length ? html`<ul class="subnav" aria-label="${name} pages"${open ? '' : html` hidden`}>${rows.map(r => html`<li><a href="${r.href}"${r.page ? html` data-section="${r.n}"` : ''}${r.page && r.n === page ? html` aria-current="page"` : ''}><span class="nm">${r.n}</span>${r.page ? badge(counts[r.n]) : ''}</a></li>`)}</ul>` : ''}</li>`;
       })}</ul></div>`)}
     </nav>
     <div class="foot">
@@ -335,8 +340,7 @@
   const viewHost = document.getElementById('viewswitch'), viewPanel = v => v && document.getElementById(`view-${v.id}`);
   // The operator's own order of the page's views: its order|<page>|... line (Settings, Sidebar); the rest read by name
   // (operator 2026-12-24: every sub menu is alphabetical). A view that names another in `under` follows it, by name too.
-  const viewAt = v => { const mine = Array.isArray(ORDER[page]) ? ORDER[page] : []; return (mine.indexOf(v.label) + 1) || mine.length + 1; };
-  const viewSort = (a, b) => viewAt(a) - viewAt(b) || a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true });
+  const viewSort = subSort(page, v => v.label);
   const VIEW_DECLARED = (window.PAGE_VIEWS || []).filter(v => /^[a-z0-9-]+$/.test(v.id) && (viewHost || viewPanel(v)));
   const VIEW_LIST = VIEW_DECLARED.filter(v => !VIEW_DECLARED.some(t => t.id === v.under)).sort(viewSort)
     .flatMap(t => [t, ...VIEW_DECLARED.filter(v => v.under === t.id).sort(viewSort)]);

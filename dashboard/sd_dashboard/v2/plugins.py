@@ -306,50 +306,63 @@ def _undeclarable(page, prefix: str, held: set[str], posts: list, configured: se
     return ""
 
 
-_VIEWS = re.compile(r"window\.PAGE_VIEWS\s*=\s*\[(.*?)\];", re.S)
+#: A script's literal `window.PAGE_VIEWS = [{...}, ...]`, the list a page's scripts share (`(window.PAGE_VIEWS || []).concat([{...}])`)
+#: too; a comment that shows the form is not one.
+_VIEWS = re.compile(r"^(?!\s*//)[^\n]*?window\.PAGE_VIEWS\s*=[^{;\n]*\[(\{.*?\})\s*\]", re.S | re.M)
 
 
 def _stamp(path: Path) -> tuple[str, int, int]:
-    """A file as `views` keeps it: its path, its modification time and its size. `OSError` for one that is not there."""
+    """A file as `page_views` keeps it: its path, its modification time and its size. `OSError` for one that is not there."""
     found = path.stat()
     return str(path), found.st_mtime_ns, found.st_size
 
 
 @functools.lru_cache(maxsize=512)
-def _document_views(path: str, changed: int, size: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """A page document's part of `views`, read once per change of the file (`_stamp`): the labels of its
-    `data-place-view` blocks, and the scripts it loads from a plugin's address, by file name."""
+def _document_views(path: str, changed: int, size: int) -> tuple[tuple, tuple, frozenset]:
+    """A page document's part of `page_views`, read once per change of the file (`_stamp`): the (id, label) of its
+    `data-place-view` blocks, the scripts it loads from /ui/ as (whether it is a plugin's, file name), and the ids of
+    its view panels."""
     text = Path(path).read_text(encoding="utf-8")
-    return (tuple(re.findall(r'data-place-view="[^"]*"[^>]*?data-label="([^"]*)"', text)),
-            tuple(re.findall(r'src="/ui/[^"/]+/([^"/?]+\.js)', text)))
+    return (tuple(re.findall(r'data-place-view="([^"]*)"[^>]*?data-label="([^"]*)"', text)),
+            tuple((bool(prefix), name) for prefix, name in re.findall(r'src="/ui/([^"/]+/)?([^"/?]+\.js)', text)),
+            frozenset(re.findall(r'\bid="view-([a-z0-9-]+)"', text)))
 
 
 @functools.lru_cache(maxsize=512)
-def _script_views(path: str, changed: int, size: int) -> tuple[str, ...]:
-    """A script's part of `views`, read once per change of the file: the labels of its literal `window.PAGE_VIEWS`."""
+def _script_views(path: str, changed: int, size: int) -> tuple[tuple[str, str], ...]:
+    """A script's part of `page_views`, read once per change of the file: the (id, label) of its literal `window.PAGE_VIEWS`."""
     script = Path(path).read_text(encoding="utf-8")
-    return tuple(label for block in _VIEWS.findall(script) for _, label in re.findall(r"""label:\s*(['"])(.*?)\1""", block))
+    fields = [[re.search(rf"""\b{key}:\s*(['"])(.*?)\1""", entry) for key in ("id", "label")]
+              for block in _VIEWS.findall(script) for entry in re.findall(r"\{[^{}]*\}", block)]
+    return tuple((id_.group(2), label.group(2)) for id_, label in fields if id_ and label)
 
 
-def views(html: str) -> list[str]:
-    """The view labels a plugin page declares, by name as the rail lists them, which Settings' Sidebar view lists to order: the
-    `data-place-view` blocks of its document, then its own scripts' `window.PAGE_VIEWS`.
+def page_views(html: str | Path) -> list[dict]:
+    """The views a page declares, `{id, label}` by name as the rail lists them: the `data-place-view` blocks of its document,
+    then the `window.PAGE_VIEWS` of the scripts it loads, the core's or its own. A core script serves more than one page, so
+    its view counts where the document holds the view's panel.
     `/ui/sections.js` asks on every page load, so each file is read once per change (sd:15862): what it declared is kept
     under its modification time and size, in this process, and an edit is seen at the next ask.
     shortcut: reads a literal `window.PAGE_VIEWS = [...]` only, declare views on the Page once a computed list needs an order."""
     page = Path(html)
     try:
         #: An area page declares its views as blocks of its document.
-        labels, names = _document_views(*_stamp(page))
+        blocks, scripts, panels = _document_views(*_stamp(page))
     except OSError:
         return []
-    found = list(labels)
-    for name in names:
+    found = list(blocks)
+    for own, name in scripts:
         try:
-            found += _script_views(*_stamp(page.parent / "static" / name))
+            declared = _script_views(*_stamp((page.parent if own else Path(__file__).parent) / "static" / name))
         except OSError:
             continue
-    return sorted(found, key=str.casefold)
+        found += [view for view in declared if own or view[0] in panels]
+    return [{"id": id_, "label": label} for id_, label in sorted(found, key=lambda view: view[1].casefold())]
+
+
+def views(html: str) -> list[str]:
+    """The labels of `page_views`, which Settings' Sidebar view lists to order."""
+    return [view["label"] for view in page_views(html)]
 
 
 def _static(prefix: str, folder: Path, types: dict, core: dict) -> tuple[dict[str, Path], str]:

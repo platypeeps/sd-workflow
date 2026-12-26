@@ -31,9 +31,7 @@ window.TODAY_PINNED = [];
   const { html, put } = window.markup;
   const main = document.querySelector('main'), used = new Set(window.PAGE_VIEWS.map(v => v.key));
   const pins = Array.isArray(window.TODAY_PINS) ? window.TODAY_PINS : [];
-  // sd:15772: a pin of a document root named as a plugin page's route is that page's view (/ponytail), not Today's.
-  const claimed = p => (window.SHELL_PLUGINS || []).some(x => String(p?.href).startsWith(`/documents${x.route}/`));
-  pins.filter(p => !claimed(p)).forEach(p => {
+  pins.forEach(p => {
     if (!main || !p || !/^pin-[a-z0-9-]+$/.test(p.id) || typeof p.label !== 'string' || !p.label
       || typeof p.href !== 'string' || !p.href.startsWith('/documents/') || window.PAGE_VIEWS.some(v => v.id === p.id)) return;
     const key = [...p.label.toLowerCase()].find(c => /[a-z]/.test(c) && !used.has(c));
