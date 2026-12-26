@@ -2,6 +2,7 @@
 title: Preview mode, one item per large change, landed dark in daily slices behind one switch
 created: 2026-12-26
 item: sd:15925
+branch: docs/preview-mode
 ---
 
 # Design: preview-mode
