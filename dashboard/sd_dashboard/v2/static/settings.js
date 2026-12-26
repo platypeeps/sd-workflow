@@ -66,7 +66,7 @@ function sections(S) {
   const KEYS = {};
   const field = k => k.choices ? html`<select class="fld" id="f-${k.key}" data-key="${k.key}" aria-labelledby="f-${k.key}-h">${k.value === null ? html`<option value="" selected disabled>unset</option>` : ''}${k.choices.map(c => html`<option value="${c}"${c === k.value ? html` selected` : ''}>${c}</option>`)}</select>`
     : html`<input class="fld" id="f-${k.key}" data-key="${k.key}" type="text" value="${k.value ?? ''}" placeholder="unset" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="f-${k.key}-h">`;
-  // sd:15913: sd.status_companions as a picker in place of its raw line: a repository, then a box per other repository,
+  // sd:15913: sd.status_companions as a picker in place of its text line: a repository, then a box per other repository,
   // ticked for each companion, the ticked ones first. The value is `<repo>=<other>[,<other>]` lines with `;` between, and
   // `sd_db.repos.companions` reads a repository's first line. A tick saves the whole value at once with the picked
   // repository's line changed and no other: every other line stays as stored and in its place, a path the registry does
