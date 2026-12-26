@@ -2,6 +2,7 @@
 title: Land the dashboard's plugin areas, the pack first, then each plugin repository and the registry
 created: 2026-12-25
 item: sd:15785
+branch: test/sd-15785-merge
 ---
 
 # Design: plugin-areas-landing
