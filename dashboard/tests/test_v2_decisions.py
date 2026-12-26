@@ -312,6 +312,27 @@ class TheAnswer(ScreenCase):
                                  expected_revision=rows[asked]["revision"], who="dashboard")
         self.assertIsNotNone(next(note for note in state["notes"] if note["id"] == asked)["resolved_at"])
 
+    def test_a_watch_question_on_an_item_parked_by_hand_lists_and_takes_an_answer(self):
+        """sd:15819: skill intake keeps its watch items parked by hand and files its questions on them, so Decisions
+        and Today hid each one. An ordinary question on the same item stays hidden."""
+        from sd_db import today
+        watch = self.item("Watch example/skills: adopt, watch or untrack its changes", status="ready")
+        options = "\nOption: watch (Recommended)\nOption: adopt\nOption: untrack"
+        filed = [writes.add_note(self.connection, watch, "question", head + options, session="skill-intake-review")
+                 for head in ("Studied at https://github.com/example/skills at " + "a" * 40 + " (main): read.",
+                              "Watch review: https://github.com/example/skills at " + "b" * 40 + " (2 commits).")]
+        ordinary = self.note(watch, "Where?\nOption: Here\nOption: There", kind="question")
+        workflow.edit_item(self.connection, watch, {"parked": True}, who="operator",
+                           expected_revision=workflow.item_state(self.connection, watch)["revision"])
+        rows = {row["note"]: row for row in decisions.document(self.connection)["decisions"]}
+        counted = {row["note"] for row in today.decisions(self.connection)}
+        for listed in (rows.keys(), counted):
+            self.assertEqual([note in listed for note in (*filed, ordinary)], [True, True, False])
+        state = decisions.answer(self.connection, watch, filed[0], rows[filed[0]]["options"][0],
+                                 expected_revision=rows[filed[0]]["revision"], who="dashboard")
+        self.assertIsNotNone(next(note for note in state["notes"] if note["id"] == filed[0])["resolved_at"])
+        self.assertEqual(state["item"]["status"], "parked")
+
     def test_another_question_with_options_still_takes_only_them(self):
         row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == self.ids["asked"])
         self.assertFalse(row["free"])
