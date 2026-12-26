@@ -154,6 +154,9 @@ function sections(S) {
     // A read that brings no registry (a failed one after a plugin action draws the Plugins part alone) keeps the one
     // held: the Fleet row stays drawn, and its picker still reads it.
     if (Array.isArray(doc.registered)) REGISTERED = doc.registered;
+    // sd:15913: the companions box that holds the focus as the draw starts gets it back on its new box. A tick's own
+    // memory of the focus is old by now: taken back from a field typed in since, it made that field send what it held.
+    const ticked = document.activeElement?.dataset?.companion;
     for (const [id, section] of Object.entries(SECTIONS).filter(([id]) => only.includes(id))) {
       // An unsaved row stays as it was drawn, with its value and digest, so its save still finds a change made elsewhere.
       // A key the read skipped keeps such a row; a key a whole read leaves out is gone, with its plugin or its manifest.
@@ -173,6 +176,7 @@ function sections(S) {
         : `Not read: ${doc[`${id}_reason`] || doc.reason}.`;
     }
     for (const [key, text] of Object.entries(said)) say(key, text);
+    if (ticked !== undefined) [...document.querySelectorAll(`#f-${COMPANIONS}-list input`)].find(b => b.dataset.companion === ticked)?.focus();
     drawPlugins(doc);
   }
   // sd:15418: each registered plugin, its description and the commit the dashboard loaded; the Install list; and, while
@@ -356,7 +360,7 @@ function sections(S) {
     // The select holds the row's id, so the pick is also what the row drew: a read after another row's save keeps it.
     if (box.dataset?.companions === 'repo') { PICKED = k.drawn = box.value; drawBoxes(k); return; }
     if (path === undefined) return;
-    const repo = picked(k), on = box.checked, focused = document.activeElement === box;
+    const repo = picked(k), on = box.checked;
     ticks = ticks.then(async () => {
       if (!companions()) return;
       // The value a tick changes is the one read now, never the one the page drew: a line another session changed since
@@ -370,8 +374,6 @@ function sections(S) {
         await save(COMPANIONS, fresh.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value }));
       }
       box.checked = companionsOf(companions()?.value, repo).includes(path);
-      // The read after a save drew the row again: the focus goes to the same repository's new box.
-      if (focused && !box.isConnected) [...document.querySelectorAll(`#f-${COMPANIONS}-list input`)].find(b => b.dataset.companion === path)?.focus();
     }).catch(err => say(COMPANIONS, `Outcome unknown: ${err.message}`));
   });
   // A link to one row, as Health's and Today's to the status services and usage providers lists (pack sd:9260),

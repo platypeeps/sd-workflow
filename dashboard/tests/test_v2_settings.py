@@ -2015,18 +2015,20 @@ class TheCompanionsPicker(unittest.TestCase):
         return TheFleetSection("run_page").run_page(body, answer)
 
     def answer(self, value=STORED, refuse=None, registered=REGISTERED, reads=None, elsewhere=None,
-               down="[500, { error: 'the hub is down' }]"):
+               down="[500, { error: 'the hub is down' }]", rows=()):
         """The read answers the stored value, which a fleet post replaces unless `refuse` names the 400 it answers.
         Only the first `reads` reads answer it; a later one answers `down`, as every other post does. `elsewhere` is
-        the value another session stores right after the page's first read."""
+        the value another session stores right after the page's first read. `rows` are the Fleet rows before the
+        picker's; a post of one of them answers and leaves the stored value."""
         doc = json.dumps({**FLEET_DOC, "fleet": [], "registered": registered})
         post = (f"return [400, {{ error: {json.dumps(refuse)} }}];" if refuse
                 else "const was = held; held = body.value; return [200, { key: body.key, value: held, was, database: true }];")
         return (f"(() => {{ let held = {json.dumps(value)}; const down = {down}; return (path, body) => {{"
                 f" if (path === '/api/settings') {{ if (OUT.gets.length > {'Infinity' if reads is None else reads}) return down;"
-                f" const read = [200, {{ ...{doc}, fleet: [{{ ...{json.dumps(COMPANIONS)}, value: held }}] }}];"
+                f" const read = [200, {{ ...{doc}, fleet: [...{json.dumps(list(rows))}, {{ ...{json.dumps(COMPANIONS)}, value: held }}] }}];"
                 f" if (OUT.gets.length === 1) held = {json.dumps(elsewhere)} ?? held; return read; }}"
                 f" if (path !== '/api/settings/fleet') return down;"
+                f" if (body.key !== 'status_companions') return [200, {{ key: body.key, value: body.value, was: null, database: true }}];"
                 f" {post} }}; }})()")
 
     def posted(self, out):
@@ -2167,6 +2169,40 @@ class TheCompanionsPicker(unittest.TestCase):
             self.assertEqual(out["posts"], [], "a tick saved a value built from what the page drew")
             self.assertEqual((out["R"]["out"], out["R"]["checked"], out["gets"]),
                              (f"Not saved: the value was not read again first: {why}", False, ["/api/settings"] * 2))
+
+    #: A browser's focus over the Fleet list, which the stand-in page does not hold: each draw makes the owners field and
+    #: the boxes anew, an element a draw removed holds the focus no longer, and focusing one element blurs the one that
+    #: held it. OWNERS() is the fleet_owners field, unset in these tests, and BOX(name) a companion's box.
+    FOCUS = ("let DRAWN = []; const drew = ELS.fleet.replaceChildren;\n"
+             "const focusOn = e => { const was = document.activeElement; document.activeElement = e;"
+             " if (was && was !== e) (was.listeners.blur || []).splice(0).forEach(f => f()); };\n"
+             "ELS.fleet.replaceChildren = f => { drew(f); if (DRAWN.includes(document.activeElement)) document.activeElement = null;\n"
+             "  for (const e of DRAWN) e.isConnected = false;\n"
+             "  const owners = ELS['f-fleet_owners'] = El('f-fleet_owners'); owners.defaultValue = '';\n"
+             "  owners.dispatchEvent = ev => fire(ev.type, { dataset: { key: 'fleet_owners' }, value: owners.value });\n"
+             "  DRAWN = [owners, ...[...f.parsed.matchAll(/data-companion=\"([^\"]*)\"/g)].map(m => Object.assign(El('box'), { dataset: { companion: m[1] } }))];\n"
+             "  for (const e of DRAWN) { e.isConnected = true; e.focus = () => focusOn(e); } };\n"
+             "ELS.fleet.replaceChildren({ parsed: ELS.fleet.html });\n"
+             "document.querySelectorAll = sel => sel === '#f-status_companions-list input' ? DRAWN.slice(1) : [];\n"
+             f"const OWNERS = () => ELS['f-fleet_owners'], BOX = name => DRAWN.find(e => e.dataset.companion === '{EX}' + name);\n")
+
+    def test_a_field_typed_in_while_a_tick_saves_keeps_the_focus_and_sends_nothing(self):
+        """Lane review of sd:15913: a tick remembered that its box held the focus and took it back after the save's
+        draw. The owners field the operator had moved to lost it, and a field left sends what it holds: half a login."""
+        body = (self.FOCUS + "BOX('beta').focus(); fire('change', Object.assign(BOX('beta'), { checked: true }));"
+                " OWNERS().focus(); OWNERS().value = 'exa'; await flush();"
+                " R.focus = document.activeElement === OWNERS(); R.value = OWNERS().value; R.said = ELS['f-fleet_owners-out'].textContent;")
+        out = self.run_page(body, self.answer(rows=[FLEET_DOC["fleet"][0]]))
+        self.assertEqual([sent for _, sent, _ in out["posts"]],
+                         [{"key": "status_companions", "value": f"{EX}gone={EX}alpha,{EX}beta;{EX}alpha={EX}beta,{EX}lost"}],
+                         "the box took the focus back, and the field sent a value nobody finished")
+        self.assertEqual((out["R"]["focus"], out["R"]["value"], out["R"]["said"]), (True, "exa", "Not saved yet"))
+
+    def test_a_box_that_holds_the_focus_as_the_row_draws_again_gets_it_back(self):
+        body = (self.FOCUS + "const ticked = BOX('beta'); ticked.focus(); fire('change', Object.assign(ticked, { checked: true }));"
+                " await flush(); R.focus = document.activeElement === BOX('beta'); R.drawn = BOX('beta') !== ticked;")
+        out = self.run_page(body, self.answer(rows=[FLEET_DOC["fleet"][0]]))
+        self.assertEqual((out["R"]["focus"], out["R"]["drawn"]), (True, True))
 
 
 #: The /api/settings document the plugin script tests draw (sd:15418): two registered plugins, one with a description and
