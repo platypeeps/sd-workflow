@@ -388,7 +388,7 @@ class TheSecurity(unittest.TestCase):
     def test_security_names_the_store_the_read_order_and_the_selectors(self):
         text = section("Security", DOCS / "configuration.md")
         for word in ("1Password is the one store", "`VAR=@secret:NAME`", "`st_secret`", "environment variable first",
-                     "hidden prompt", "`MEZMO_TARGET`", "`AWS_PROFILE`", "Production is never a default",
+                     "hidden prompt", "`<SYSTEM>_TARGET`", "`AWS_PROFILE`", "Production is never a default",
                      "`<system>-<target>-<purpose>[-<access>]`", "`credential_process`", "`secrets cache`",
                      "`scan-for-secrets mask --apply`", "`critical`", "rotate-by", "What an agent can still read"):
             self.assertIn(word, text, word)
@@ -458,6 +458,12 @@ class TheDocsPages(unittest.TestCase):
                         self.assertNotIn(f"\n## {title}\n", kept)
         self.assertIn("providers", anchors(DOCS / "providers.md"))
         self.assertNotIn("\n## Providers\n", kept)
+
+    def test_no_page_names_the_employer_product(self):
+        # The site is public. Built from two parts, so this file does not hold the word either.
+        for page in [help_screen.HELP, *MOVED]:
+            with self.subTest(page=page.name):
+                self.assertNotIn("mez" + "mo", page.read_text(encoding="utf-8").lower())
 
     def test_help_links_each_page_that_took_its_text(self):
         text = section("Where answers live")

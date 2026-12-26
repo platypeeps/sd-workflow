@@ -48,9 +48,9 @@ Names:
 
 Targets:
 
-- Each system has one selector: `MEZMO_TARGET` for the product's environments, `AWS_PROFILE` for AWS, `CLOUDSDK_ACTIVE_CONFIG_NAME` for gcloud, and the account's address for Google Workspace. Set each on its own: no command sets them all.
+- Each system has one selector: a `<SYSTEM>_TARGET` variable for a product's environments, `AWS_PROFILE` for AWS, `CLOUDSDK_ACTIVE_CONFIG_NAME` for gcloud, and the account's address for Google Workspace. Set each on its own: no command sets them all.
 - The order is the `--target` flag, then the variable, then a safe default. Production is never a default, and a write to production needs the flag.
-- Changing `MEZMO_TARGET` swaps every key and URL of that system. The shell sets each key from the cache for the target in force, so a shell that switches target keeps no other target's key, even one its caller exported.
+- Changing a system's `<SYSTEM>_TARGET` swaps every key and URL of that system. The shell sets each key from the cache for the target in force, so a shell that switches target keeps no other target's key, even one its caller exported.
 - An agent uses an `agent-<name>` AWS profile, a scoped IAM user. Its access key is a 1Password item the AWS CLI reads through `credential_process`, so `~/.aws/credentials` holds no agent key. `aws-setup.sh keys` and `aws-setup.sh rotate` run from a terminal only.
 - The Google sign-in of workspace-mcp lasts 7 days while its OAuth app is in Testing: sign in again each week.
 
@@ -64,7 +64,7 @@ A worked example, a user made for one purpose: the `test-dev` owner signs in to 
 - Why its own user: a personal sign-in, often single sign-on with a second factor, reaches everything you can, and no script can answer it. The purpose user has a password login, owns one dev account, and can be reset or deleted alone.
 - Where the password lives: the 1Password item `<system>-test-dev-password`; the shell cache exports it as an environment variable.
 - How the browser gets it: the script reads the variable and types it into the sign-in form. It is never an argument, so no process list shows it, and the script never prints it.
-- The mailed 6-digit code: the command `MEZMO_PROVISION_CODE_CMD` names reads it from the mailbox. It takes only mail newer than the sign-in, so it never returns an earlier code.
+- The mailed 6-digit code: the command a `<SYSTEM>_PROVISION_CODE_CMD` variable names reads it from the mailbox. It takes only mail newer than the sign-in, so it never returns an earlier code.
 - The session: the script saves the signed-in browser state to a file of mode 0600, outside every repository, and reuses it while the app accepts it. Delete the file when the purpose ends: it is a login.
 - To add another such user: create it in the target account with its own address and a password login; from a terminal, store the password as `<system>-<target>-password`; list it in the registry; then run `secrets cache`.
 
