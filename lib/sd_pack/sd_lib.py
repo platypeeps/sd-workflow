@@ -1751,8 +1751,9 @@ def repo_ci(connection: Any, root: pathlib.Path | str) -> str:
 
 #: The kinds a repository row declares (sd:5109), the library's `repos.DECLARATION_KINDS`:
 #: the first four each the object a `.github/sd-<kind>.json` file held before migration 37;
-#: `policy` the repository's rules for agents (sd:6715); `generated` the paths its tools write (sd:10752).
-DECLARATION_KINDS = ("review", "gate_reuse", "check_scope", "status", "experiment", "policy", "generated")
+#: `policy` the repository's rules for agents (sd:6715); `generated` the paths its tools write (sd:10752);
+#: `preview` how its preview runs (sd:15925).
+DECLARATION_KINDS = ("review", "gate_reuse", "check_scope", "status", "experiment", "policy", "generated", "preview")
 
 
 def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, str] | None = None) -> Any:
@@ -1956,6 +1957,8 @@ def declaration_problems(kind: str, value: Any) -> list[str]:
         return (repos.experiment_problems if kind == "experiment" else repos.generated_problems)(value)
     if kind == "policy":
         return sibling("sd_repo_policy", "sd_repo_policy.py").problems(value)
+    if kind == "preview":
+        return sibling("sd_preview", "sd_preview.py").preview_problems(value)
     return [f"{kind!r} is not a declaration kind; expected {', '.join(DECLARATION_KINDS)}"]
 
 
