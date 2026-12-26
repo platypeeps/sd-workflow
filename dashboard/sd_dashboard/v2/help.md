@@ -34,7 +34,7 @@
 - [Notes](/notes): the last seven days, with merges, items and the daily note.
 - Watches, at `/sdw/watches` from the sdw plugin: the company and product watches.
 - Studio, at `/songs/studio` from the Studio plugin: the creative projects and their files.
-- Calendar, at `/calendar` from the Calendar plugin: the next seven days of your Google calendars.
+- Calendar, at `/calendar` from the Calendar plugin: your Google calendars for today, the next 7 days or the next 30.
 - Gen-AI lab, at `/lab` from its plugin: the trace projects of the local Phoenix.
 - Home, at `/home` from the home plugin: the house tiles, the property Map and the Koi pond.
 - Mail has no page of its own: the mail plugin (`sd plugin add <its folder>`) serves Draft email and Run sweep on Tasks, Draft nudge on Decide, and the mail threads on Today. Without it those controls say the plugin is not registered, and Today shows a mail row only when a repository names a mail alias.
