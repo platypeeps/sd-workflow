@@ -461,6 +461,12 @@ def document(*, now: str, connection: sqlite3.Connection | None = None) -> dict:
         doc: dict = {"read": now, "fleet": _fleet(), "reason": ""}
     except ValueError as failed:
         doc = {"read": now, "fleet": None, "reason": str(failed)}
+    # sd:15913: each registered repository as the `repo` table spells it, the spelling `sd.status_companions` holds, for
+    # the row's picker. None with no connection: the page then keeps the plain field, as an empty list would mark every
+    # repository the value names as not registered. A table that does not read raises, as the Install list's read does.
+    from sd_db import repos
+
+    doc["registered"] = [row["path"] for row in repos.registered(connection)] if connection is not None else None
     try:
         entries = _entries()
         plugins, reason = _plugins(entries)

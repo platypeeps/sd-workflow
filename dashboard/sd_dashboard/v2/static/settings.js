@@ -66,7 +66,53 @@ function sections(S) {
   const KEYS = {};
   const field = k => k.choices ? html`<select class="fld" id="f-${k.key}" data-key="${k.key}" aria-labelledby="f-${k.key}-h">${k.value === null ? html`<option value="" selected disabled>unset</option>` : ''}${k.choices.map(c => html`<option value="${c}"${c === k.value ? html` selected` : ''}>${c}</option>`)}</select>`
     : html`<input class="fld" id="f-${k.key}" data-key="${k.key}" type="text" value="${k.value ?? ''}" placeholder="unset" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="f-${k.key}-h">`;
-  const row = (k, name) => k.lines ? html`<li class="list" data-key="${k.key}">
+  // sd:15913: sd.status_companions as a picker in place of its raw line: a repository, then a box per other repository,
+  // ticked for each companion, the ticked ones first. The value is `<repo>=<other>[,<other>]` lines with `;` between, and
+  // `sd_db.repos.companions` reads a repository's first line. A tick saves the whole value at once with the picked
+  // repository's line changed and no other: every other line stays as stored and in its place, a path the registry does
+  // not hold too. REGISTERED is the registry as /api/settings read it; while it is not read, the row is the plain field.
+  const COMPANIONS = 'status_companions';
+  let REGISTERED = null, PICKED = null, FILTER = '';
+  const lines = value => (value || '').split(';').filter(Boolean).map(text => {
+    const at = text.indexOf('=');
+    return { text, name: at < 0 ? text : text.slice(0, at), others: at < 0 ? [] : text.slice(at + 1).split(',').filter(Boolean) };
+  });
+  const companionsOf = (value, repo) => [...new Set(lines(value).find(l => l.name === repo)?.others.filter(o => o !== repo))];
+  // The value with `others` as `repo`'s line: in the place of its first line, else last. No companion is no line, and a
+  // later line of the same repository goes too, or it would become the one read.
+  function withCompanions(value, repo, others) {
+    const all = lines(value), first = all.findIndex(l => l.name === repo), rest = all.filter(l => l.name !== repo).map(l => l.text);
+    const at = first < 0 ? rest.length : first;
+    return [...rest.slice(0, at), ...(others.length ? [`${repo}=${others.join(',')}`] : []), ...rest.slice(at)].join(';');
+  }
+  // Every repository the picker offers: the registered ones, then each the value names that the registry does not hold.
+  const offered = value => [...new Set([...REGISTERED, ...lines(value).flatMap(l => [l.name, ...l.others])])];
+  const withLine = value => [...new Set(lines(value).map(l => l.name))].filter(r => companionsOf(value, r).length);
+  const picked = k => offered(k.value).includes(PICKED) ? PICKED : withLine(k.value)[0] || REGISTERED[0];
+  function boxes(k) {
+    const repo = picked(k), on = companionsOf(k.value, repo), q = FILTER.trim().toLowerCase();
+    const shown = [...on, ...offered(k.value).filter(r => r !== repo && !on.includes(r))].filter(r => r.toLowerCase().includes(q));
+    return shown.length ? html`${shown.map(r => html`<label class="chk"><input type="checkbox" data-companion="${r}"${on.includes(r) ? html` checked` : ''}> <span>${r}</span>${REGISTERED.includes(r) ? '' : html` <small>not registered</small>`}</label>`)}`
+      : html`<p class="src">${q ? 'No repository matches the filter.' : 'No other repository is registered.'}</p>`;
+  }
+  function picker(k, name) {
+    const repo = picked(k), has = withLine(k.value), none = offered(k.value).filter(r => !has.includes(r));
+    const group = (label, repos) => repos.length ? html`<optgroup label="${label}">${repos.map(r => html`<option value="${r}"${r === repo ? html` selected` : ''}>${r}${REGISTERED.includes(r) ? '' : ' (not registered)'}</option>`)}</optgroup>` : '';
+    return html`<li class="list" data-key="${k.key}">
+    <div class="what"><h3 id="f-${k.key}-h">${name}</h3><p>${k.description}</p></div>
+    <div class="control">
+      <label for="f-${k.key}">Repository</label>
+      <select class="fld" id="f-${k.key}" data-companions="repo">${group('With companions', has)}${group('No companions', none)}</select>
+      <fieldset class="picks"><legend>Companions</legend>
+        <label class="sr" for="f-${k.key}-q">Filter repositories</label>
+        <input class="fld" id="f-${k.key}-q" data-companions="filter" type="text" value="${FILTER}" placeholder="Filter repos" spellcheck="false" autocapitalize="off" autocomplete="off">
+        <div class="boxes" id="f-${k.key}-list">${boxes(k)}</div>
+      </fieldset>
+      <span class="src">${SOURCE[k.source] || k.source}</span>
+      <span class="saved" id="f-${k.key}-out" role="status"></span>
+    </div></li>`;
+  }
+  const row = (k, name) => k.key === COMPANIONS && REGISTERED?.length ? picker(k, name) : k.lines ? html`<li class="list" data-key="${k.key}">
     <div class="what"><h3 id="f-${k.key}-h">${name}</h3><p>${k.description}</p></div>
     <div class="control">
       <textarea class="fld" id="f-${k.key}" data-list="${k.key}" rows="6" placeholder="unset" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="f-${k.key}-h">\n${k.value ?? ''}</textarea>
@@ -104,6 +150,7 @@ function sections(S) {
     const asked = S.getJSON('/api/settings');
     if (FIRST === undefined) FIRST = asked;
     try { doc = await asked; } catch (err) { doc = { reason: `the page did not read it: ${err.message}` }; }
+    REGISTERED = Array.isArray(doc.registered) ? doc.registered : null;
     for (const [id, section] of Object.entries(SECTIONS).filter(([id]) => only.includes(id))) {
       // An unsaved row stays as it was drawn, with its value and digest, so its save still finds a change made elsewhere.
       // A key the read skipped keeps such a row; a key a whole read leaves out is gone, with its plugin or its manifest.
@@ -290,6 +337,34 @@ function sections(S) {
            () => S.post('/api/settings/list', { key, text, before: shown.digest }));
     });
   }
+  // sd:15913, the companions picker: a repository picked or a filter typed draws the boxes again and saves nothing. A tick
+  // saves under the repository picked when it was made, one save at a time, so a second tick builds on the value the
+  // first one left. A save the row did not take (save says why) leaves the box as the row holds it.
+  const companions = () => (KEYS.fleet || []).find(k => k.key === COMPANIONS);
+  const drawBoxes = k => put(document.getElementById(`f-${COMPANIONS}-list`), boxes(k));
+  let ticks = Promise.resolve();
+  document.getElementById('main').addEventListener('input', e => {
+    const k = companions();
+    if (k && e.target.dataset?.companions === 'filter') { FILTER = e.target.value; drawBoxes(k); }
+  });
+  document.getElementById('main').addEventListener('change', e => {
+    const k = companions(), box = e.target, path = box.dataset?.companion;
+    if (!k) return;
+    // The select holds the row's id, so the pick is also what the row drew: a read after another row's save keeps it.
+    if (box.dataset?.companions === 'repo') { PICKED = k.drawn = box.value; drawBoxes(k); return; }
+    if (path === undefined) return;
+    const repo = picked(k), on = box.checked, focused = document.activeElement === box;
+    ticks = ticks.then(async () => {
+      const now = companions();
+      if (!now) return;
+      const others = companionsOf(now.value, repo).filter(o => o !== path);
+      const value = withCompanions(now.value, repo, on ? [...others, path] : others);
+      await save(COMPANIONS, now.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value }));
+      box.checked = companionsOf(companions()?.value, repo).includes(path);
+      // The read after a save drew the row again: the focus goes to the same repository's new box.
+      if (focused && !box.isConnected) [...document.querySelectorAll(`#f-${COMPANIONS}-list input`)].find(b => b.dataset.companion === path)?.focus();
+    }).catch(err => say(COMPANIONS, `Outcome unknown: ${err.message}`));
+  });
   // A link to one row, as Health's and Today's to the status services and usage providers lists (pack sd:9260),
   // names its field: the rows draw after the read, so the browser's own jump to the anchor finds nothing.
   read().then(() => {
