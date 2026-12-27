@@ -16311,6 +16311,16 @@ class EnqueueFromBuild(SharedQueue):
         self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HUB_UNAVAILABLE), answer)
         self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
 
+    def test_a_branch_git_does_not_read_queues_nothing(self) -> None:
+        """sd:15879: the check fires from a named design now, so a git that gives no answer refuses, before the push."""
+        from sd_db import build_run_lane
+        self.names_design(self.member)
+        with mock.patch.object(build_run_lane, "_read", side_effect=build_run_lane.Unread("git gave no answer")):
+            answer = self.long_form()
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn("did not read the branch: git gave no answer", answer["error"])
+        self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
+
     def test_an_open_run_whose_entry_the_lane_skipped_enqueues(self) -> None:
         """sd:12643: the lane skipped the run's entry (head moved), and `--build` refused the run still open at
         `enqueued` until a tick ended it; the lead wrote the body by hand. A live entry still refuses."""
