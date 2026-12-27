@@ -86,7 +86,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     const sc = part('scorecard');
     if (!sc.error) sc.rows.forEach(r => put1(`sc:${r.provider}`, { type: 'provider', kind: `Provider · ${span()}`, title: r.provider, label: r.provider, p: r.provider, s: scState(r),
       revision: d.controls.revision, control: ctlProvider(r.provider),
-      facts: [['Author order', order('author', r.provider)], ['Reviewer order', order('reviewer', r.provider)], ['Fallback order', order('fallback', r.provider)], ['Author rank', r.author_rank ?? '—'], ['Reviewer rank', r.reviewer_rank ?? '—'], ['Passes', r.passes], ['Blocking', r.blocking], ['$/pass', money(r.usd_per_pass)], ['Skipped', r.fallthrough], ['State', r.enabled ? 'enabled' : `disabled: ${r.reason || '—'}`]],
+      facts: [['Author order', order('author', r.provider)], ['Reviewer order', order('reviewer', r.provider)], ['Fallback order', order('fallback', r.provider)], ['Author rank', r.author_rank ?? '—'], ['Reviewer rank', r.reviewer_rank ?? '—'], ['Accepted of raised, 30 days', !d.accuracy || d.accuracy.error ? '— (not read)' : precision(r.provider) || 'no ruled finding'], ['Passes', r.passes], ['Blocking', r.blocking], ['$/pass', money(r.usd_per_pass)], ['Skipped', r.fallthrough], ['State', r.enabled ? 'enabled' : `disabled: ${r.reason || '—'}`]],
       note: scState(r) === 'caution' ? `Asked ${r.fallthrough} times and fell through every time, ${span()}.` : '', cli: 'sd providers configure --file CONFIG.json' }));
     if (!d.observed.error) put1('observed', { kind: 'Observed activity', title: `${d.observed.since} → ${d.observed.until}`, facts: [['Requests recorded', d.observed.recorded_requests], ['Finished review attempts', d.observed.finished_review_attempts], ['Recorded deliveries', d.observed.recorded_deliveries], ['Source', 'reporting.metrics']], note: d.observed.interpretation, cli: '—' });
     const pc = part('ci');
@@ -589,12 +589,19 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     return write(o, to == null ? 'Cap cleared' : `Cap set to ${typeof to === 'number' ? money(to) : to}`, path, { revision: o.revision, cap_usd_month: to },
       o.control.write === 'set' ? answer => window.shell.post(path, { revision: answer.revision, cap_usd_month: before }) : null);
   }
+  // sd:16028: a reviewer's accepted over raised blocking findings, by severity; '' with no ruled finding.
+  const precision = name => (DOC?.accuracy?.precision?.[name] || []).map(s => `${s.severity} ${s.accepted}/${s.raised} (${pct(s.accepted / s.raised)})`).join(', ');
+  function precisionHelp() {
+    if (!DOC.accuracy || DOC.accuracy.error) return ' Reviewer accuracy was not read.';
+    const ruled = DOC.controls.providers.map(p => p.name).filter(precision).map(n => `${n} ${precision(n)}`);
+    return ruled.length ? ` Blocking findings accepted of raised, 30 days: ${ruled.join('; ')}.` : '';
+  }
   // Configure's fields: blank keeps the current value, which the placeholder shows.
   const names = typed => typed.split(',').map(n => n.trim()).filter(Boolean);
   function configureFields() {
     const c = DOC?.controls; if (!c || c.error) return [];
     return [{ name: 'enabled', label: 'Enabled providers, comma-separated', placeholder: c.providers.filter(p => p.enabled).map(p => p.name).join(', '), help: `Blank keeps them. Known: ${c.providers.map(p => p.name).join(', ')}.` },
-      ...['author', 'reviewer', 'fallback'].map(role => ({ name: role, label: `Automatic ${role} order, first choice first`, placeholder: (c.orders[role] || []).join(', '), help: 'Blank keeps it.' }))];
+      ...['author', 'reviewer', 'fallback'].map(role => ({ name: role, label: `Automatic ${role} order, first choice first`, placeholder: (c.orders[role] || []).join(', '), help: `Blank keeps it.${role === 'reviewer' ? precisionHelp() : ''}` }))];
   }
   function configure(o, v = {}) {
     const c = DOC.controls, known = c.providers.map(p => p.name);

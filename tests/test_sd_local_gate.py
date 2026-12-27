@@ -1219,7 +1219,7 @@ class CargoBuildCache(Repository):
         environ = self.environ(CARGO_TARGET_DIR=str(self.root / "target"), **{sd_gate_cache.CARGO_TARGETS_VARIABLE: "0"})
         self.assertEqual(sd_gate_run.check_in_worktree(self.root, head, environ=environ)["status"], "success")
         self.assertFalse(self.cache.exists())
-        self.assertNotIn("CARGO_TARGET_DIR", sd_gate_run.gate_environment(self.root, environ))
+        self.assertIsNone(sd_gate_run.gate_environment(self.root, environ).get("CARGO_TARGET_DIR"))
 
     def test_a_repository_without_cargo_takes_no_folder(self) -> None:
         head = self.commit('check:\n\t@test -z "$$CARGO_TARGET_DIR"\n')

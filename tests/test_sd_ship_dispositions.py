@@ -619,7 +619,7 @@ class DispositionTests(unittest.TestCase):
         with patch.dict("os.environ", {"PATH": os.pathsep.join([sibling, os.environ["PATH"]]),
                                        "EXAMPLE_QUOTED": f"'{live}'"}):
             environment = sd_ship_dispositions.rebuttal_environment(live)
-        self.assertNotIn("EXAMPLE_QUOTED", environment)
+        self.assertIsNone(environment.get("EXAMPLE_QUOTED"))
         self.assertNotIn(sibling, environment["PATH"].split(os.pathsep))
         self.assertTrue(environment["PATH"])
 

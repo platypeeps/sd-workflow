@@ -24,6 +24,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from unittest import mock
 
@@ -753,6 +754,24 @@ class TheInstallGateRead(unittest.TestCase):
         os.symlink("../src", self.upstream / "pages" / "more")
         for found in self.at_a_commit_and_on_disk("pages"):
             self.assertEqual(found["declares"]["code"], ["pages/demo.py", "pages/more (a link, not followed)"])
+
+    def test_compiled_code_python_would_import_is_named(self):
+        """sd:16010: the list named .py and .js files only, and Python imports a tracked .pyc or extension module too, or
+        runs a tracked `__pycache__` file in place of its source. A cache this machine wrote is not the plugin's."""
+        pages = self.upstream / "pages"
+        (pages / "__pycache__").mkdir()
+        names = ["__pycache__/demo.cpython-315.pyc", "demo.py", *(f"native{suffix}" for suffix in EXTENSION_SUFFIXES),
+                 "old.pyc", "windows.pyd"]
+        for name in {*names, "notes.md"} - {"demo.py"}:
+            (pages / name).write_bytes(b"\0")
+        git(self.upstream, "add", "-f", "pages")
+        (self.clone / "pages" / "__pycache__").mkdir()
+        (self.clone / "pages" / "__pycache__" / "mine.cpython-315.pyc").write_bytes(b"\0")
+        code = sorted(f"pages/{name}" for name in names)
+        moved, there = self.at_a_commit_and_on_disk("pages")
+        self.assertEqual((moved["declares"]["code"], there["declares"]["code"]), (code, code))
+        # The files an Update brings in say the same of each.
+        self.assertEqual({f["path"] for f in moved["files"] if f["runs"]}, {*code} - {"pages/demo.py"})
 
     def test_a_sibling_whose_pages_folder_is_the_root_or_does_not_read_is_asked_the_same_way(self):
         """The move takes a registered sibling along, and its pages run as the picked plugin's do."""

@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from sd_dashboard import health_collectors, health_screen
 from sd_dashboard.health_collectors import Walk
-from sd_db import sessions, workflow
+from sd_db import repos, sessions, workflow
 from sd_db.ship import this_host
 from support import ScreenCase
 from test_health_cleanup import Isolated, git
@@ -244,6 +244,43 @@ class BuildOutput(Merged):
         self.assertEqual({name: health_collectors._disposable(name, work) for name in rows}, rows)
         # Without the tree, no manifest is read: only the top counts.
         self.assertEqual([health_collectors._disposable(name) for name in ("target/", "crates/one/target/")], [True, False])
+
+
+class Generated(Merged):
+    """sd:15821: Health and `sd builds prune` read the repository's `generated` declaration, as the lane does."""
+
+    def test_a_declared_folder_goes_with_its_tree_and_an_undeclared_one_keeps_it(self):
+        common = Path(git("-C", str(self.alpha), "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        (common / "info").mkdir(exist_ok=True)
+        (common / "info" / "exclude").write_text(".gate/\n")
+        gate, mixed = self.tree("gate"), self.tree("mixed")
+        for tree in (gate, mixed):
+            (tree / ".gate" / "bin").mkdir(parents=True)
+            (tree / ".gate" / "bin" / "stub").write_text("stub")
+            git("init", "-q", str(tree / ".gate" / "pack"))
+        (mixed / "out").mkdir()
+        (mixed / "out" / "notes.md").write_text("the only copy")
+        why = "it holds ignored files that are not build output: "
+        self.assertEqual(self.kept(), {"wt-gate": why + ".gate/", "wt-mixed": why + ".gate/"})
+        repos.set_declaration(self.connection, str(self.alpha), "generated", {"paths": [".gate/", "out/*"]})
+        row = self.row() or {}
+        self.assertEqual((self.kept(), row["removable"]), ({"wt-mixed": why + "out/"}, [str(gate)]))
+        self.assertEqual(self.write(row["id"], row["revision"])["done"], ["origin/feat/gate", str(gate)])
+        self.gone(gate, "feat/gate")
+        self.assertEqual((mixed / "out" / "notes.md").read_text(), "the only copy")
+
+    def test_a_declaration_taken_back_after_the_read_refuses_the_write(self):
+        """The write reads the declaration again: a tree offered under an older one stays."""
+        gate = self.tree("gate")
+        (gate / "out").mkdir()
+        (gate / "out" / "x").write_text("x")
+        repos.set_declaration(self.connection, str(self.alpha), "generated", {"paths": ["out/"]})
+        row = self.row() or {}
+        self.assertEqual(row["removable"], [str(gate)])
+        repos.set_declaration(self.connection, str(self.alpha), "generated", None)
+        with self.assertRaises(workflow.StaleItem):
+            self.write(row["id"], row["revision"])
+        self.assertTrue((gate / "out" / "x").exists())
 
 
 class TheWrite(Merged):

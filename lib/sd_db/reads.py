@@ -2282,6 +2282,8 @@ __all__ += ["review_generation"]
 
 #: What became of a blocking finding (sd:11190), in the order the Metrics page shows them.
 OUTCOMES = ("fixed", "rejected", "filed", "open")
+#: A finding's severities as `sd-review` names them, gravest first; any other reads as the last (sd:16028).
+SEVERITIES = ("high", "medium", "low", "unspecified")
 
 
 def _folded(text: Any) -> str:
@@ -2414,6 +2416,8 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     A `gate_failed` pass whose review cleared is a completed one (sd:2721).
     A ruling a newer accepted record of that copy gives another disposition no longer counts (sd:11352).
     A stream is deduplicated whole before the `since` cutoff. A body that does not read counts nothing.
+    `precision` (sd:16028) is each provider's accepted (fixed or filed) over raised by severity, lead and lane
+    together; an open finding is in neither. A provider no ruling judged is absent: its fixes alone say 100%.
     """
     # per stream and place, each ruled copy's line: its newest ruling
     ruled: dict[tuple[tuple[Any, ...], Any, str, str], dict[Any, tuple[str, datetime | None]]] = {}
@@ -2448,6 +2452,7 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     streams = _review_streams(connection, since)
 
     counts: dict[str, dict[str, int]] = {}
+    judged: dict[str, Counter[tuple[str, str]]] = {}
     for source, stream, passes in streams.values():
         # each copy's line at its first pass, by place: (its nth, line, that pass's index)
         lines: dict[tuple[Any, str, str], list[tuple[int, Any, int]]] = {}
@@ -2493,10 +2498,15 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
                     else "open"
             reviewer = f"{source} {row.get('backend') or 'unnamed'}"
             counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
+            severity = next((one for one in SEVERITIES if one == row.get("severity")), SEVERITIES[-1])
+            judged.setdefault(str(row.get("backend") or "unnamed"), Counter())[severity, outcome] += 1
     reviewers: list[dict[str, Any]] = [{"reviewer": name, **row, "total": sum(row.values())}
                                        for name, row in sorted(counts.items())]
     total = {name: sum(int(row[name]) for row in reviewers) for name in (*OUTCOMES, "total")}
-    return {"since": since, "reviewers": reviewers, "total": total}
+    precision = {name: [{"severity": one, "accepted": kept, "raised": kept + tally[one, "rejected"]} for one in SEVERITIES
+                        if (kept := tally[one, "fixed"] + tally[one, "filed"]) + tally[one, "rejected"]]
+                 for name, tally in sorted(judged.items()) if any(what in ("rejected", "filed") for _, what in tally)}
+    return {"since": since, "reviewers": reviewers, "total": total, "precision": precision}
 
 
 __all__ += ["OUTCOMES", "reviewer_accuracy"]
