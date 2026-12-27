@@ -76,9 +76,12 @@ window.TODAY_PINNED = [];
   let DOC = null, NEEDS = [], ALL = new Map(), OTHER = new Map(), SNOOZED = [], ACTIVE = null, srcFilter = null, intent = null, query = '', picked = [];
   // sd:15983: Running now draws from RUN, the newest /api/now answer: the page's own read, or the one each Queue read starts
   // beside its documents (readRun). RUN null: runWhy says why it was not read. runN numbers the reads and runOut is the
-  // newest that failed: an answer from before a failure brings nothing back.
-  let RUN = null, runWhy = '', runN = 0, runOut = 0;
-  const runDoc = doc => { if (doc.now && (!RUN || doc.now >= RUN.now)) RUN = doc; };  // {} is an unreadable answer: it has no time and would never be replaced
+  // newest that failed: an answer from before a failure brings nothing back. runBy is the read RUN came from: the server
+  // stamps to the second, so of two answers with one time the later asked wins.
+  let RUN = null, runWhy = '', runN = 0, runOut = 0, runBy = 0;
+  const runDoc = (doc, n) => {  // {} is an unreadable answer: it has no time and would never be replaced
+    if (doc.now && (!RUN || doc.now > RUN.now || (doc.now === RUN.now && n >= runBy))) { RUN = doc; runBy = n; }
+  };
   // pack sd:7271: the Queue view's suggested rows, keyed by item number as Tasks keys a task (?row=<id>): SUGG is each one
   // the read suggests, SROW its /api/tasks row once its Details were read, and TD the Tasks page's Details (task-details.js).
   // OPENI is All items' rows (#40961): each repo's other open tasks, in TD's task shape, from /api/tasks while it is on.
@@ -1147,7 +1150,7 @@ window.TODAY_PINNED = [];
   }
   function readRun() {
     const n = ++runN;
-    return shell.getJSON('/api/now').then(doc => { if (n > runOut) runDoc(doc); }, err => { if (n === runN) { RUN = null; runWhy = err.message; runOut = n; } })
+    return shell.getJSON('/api/now').then(doc => { if (n > runOut) runDoc(doc, n); }, err => { if (n === runN) { RUN = null; runWhy = err.message; runOut = n; } })
       .then(() => { runningBand(); if (DOC) lamps(); });
   }
   async function readQueue(mine) {
@@ -1626,7 +1629,7 @@ window.TODAY_PINNED = [];
   // runs no command, a selection whose row is gone moves to the first row the filter shows, and a failed read clears the page.
   let reading = null, failed = '';
   function adopt(doc) {
-    DOC = doc; runDoc(doc); runN++; NEEDS = doc.needs || []; SNOOZED = doc.snoozed; ACTIVE = doc.active || null;
+    DOC = doc; runDoc(doc, ++runN); NEEDS = doc.needs || []; SNOOZED = doc.snoozed; ACTIVE = doc.active || null;
     ALL = new Map(); NEEDS.forEach(r => { ALL.set(r.id, r); (r.members || []).forEach(m => ALL.set(m.id, m)); });
     OTHER = others(doc);
     ADV = advHidden(doc); SUGG = suggested(doc); OPENI = openItems(); PARKI = parkedItems(); ADVI = advItems();

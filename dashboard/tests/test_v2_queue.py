@@ -5548,6 +5548,19 @@ const band = () => [...ELS.running.html.matchAll(/<span class="id">sd:(\\d+)</g)
                             f" late.forEach(f => f()); {self.MOVES} R.after = [band(), /sd:9\\b|#9\\b/.test(ELS.queue.html)];", before=self.BAND)["R"]
         self.assertEqual((out["before"], out["after"]), ([[12], False], [[12], False]))
 
+    def test_an_older_read_with_the_same_second_brings_nothing_back(self):
+        """The review of round 3: the server stamps a document to the whole second, so the timer's read and the read
+        after a write can carry one time. The older one answered last and drew its entry again; the later asked wins."""
+        out = self.run_view("window.shell.view.current = () => 'queue'; const A2 = ANSWER, late = []; let hold = true;"
+                            " const was = QDOCS['/api/queue'], old = NOW_IS;"
+                            " ANSWER = (p, b) => { if (hold && ['/api/now', '/api/queue'].includes(p)) return new Promise(ok => late.push(() => ok(p === '/api/now' ? old : was)));"
+                            " const r = A2(p, b); if (p === '/api/queue/move') NOW_IS = [200, lists([12])]; return r; };"
+                            f" TICKS[0](); await flush(); hold = false; {self.gone(9)}" + self.lane_act("cancel", 9)
+                            + " R.same = old[1].now === NOW_IS[1].now; R.before = band();"
+                            f" late.forEach(f => f()); {self.MOVES} R.after = band();", before=self.BAND)["R"]
+        self.assertTrue(out["same"])
+        self.assertEqual((out["before"], out["after"]), ([12], [12]))
+
     #: From here on each read of `paths` waits until `answer()`; its answer is the one that stood when it was asked.
     HOLD = ("const A3 = ANSWER, waiting = []; const hold = paths => { ANSWER = (p, b) => paths.includes(p) ? new Promise(ok => {"
             " const was = A3(p, b); waiting.push(() => ok(was)); }) : A3(p, b); };"
