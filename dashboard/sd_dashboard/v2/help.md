@@ -11,8 +11,8 @@
 ## Pages
 
 - [Today](/today): what is going on, then what needs you. Two or more open pr-attention reports are one closed row there; open it for each pull request. From a terminal on the hub, `sd today snooze <row id> --until 2d` snoozes a row and `--clear` shows it again.
-  The Running tile of the strip at the top is on every view, the Queue view too: the builder runs at Build or Review, the changes in the lane, the late runs and the count landed today. It is amber when a run is past its due time, and a press opens the Queue view.
-  Running now, above Needs you, draws each open builder run and each lane entry at its stage (Build, Review, Gate, Merge), with the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle. The table under the track lists the same rows by due time.
+  The strip of nine tiles is on Needs you alone. Its Running tile holds the builder runs at Build or Review, the changes in the lane, the late runs and the count landed today. It is amber when a run is past its due time, and a press opens the Queue view.
+  Running now, first in the Queue view, draws each open builder run and each lane entry at its stage (Build, Review, Gate, Merge), with the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle. N more opens the table under the track, which lists the same rows by due time. The Queue's filters do not filter it.
   The Timeline view opens with the day dial: a 24-hour ring, midnight at the top, with bands for meetings (when the Calendar plugin is installed), job slots and builder runs. The hand is the time of the read. The rows beside it hold the same facts and are the links; a hatched band was not read, and the key says why.
   A `pin|<key>|<file>|<label>` line in `documents.conf` adds a view after Timeline that frames that served `*.app.html`; it loads on its first show, reloads on Read again and names when the file was written.
   - [Briefs](/briefs), under Today: the routine briefs, new first, one source per series; series that share the text before their first comma are one source; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
@@ -138,7 +138,8 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
 ## Queue states
 
 - The Queue on [Today](/today) shows each item once, in the box of its current state: a build, lane entry or PR wait before parked, suggested and advisory. A lane entry stopped prepared, waiting on a person's review, counts in review.
-- The boxes, and the tally above them, read as work moves, left to right, from suggested to merging, then blocked and the two lists; the tally is the sum of the lit boxes over the repos listed, and an off filter's count is what its press would list; hover a label for its line:
+- The boxes, and the tally above them, read as work moves, left to right: parked first, as set aside before any step, then from suggested to merging, then blocked and advisory; the tally is the sum of the lit boxes over the repos listed, and an off filter's count is what its press would list; hover a label for its line:
+  - `prk` Parked: set aside by hand or by the nightly prune.
   - `sug` Suggested: ready, due or planned, with no build yet.
   - `wrk` Working: a build queued for a builder slot, a live session or a lane gate.
   - `bld` Building: a builder is writing the code now.
@@ -147,7 +148,6 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
   - `mrg` Merging: the lane runner claimed it and is merging it into main.
   - `blk` Blocked: a failed build or review, or a wait on another item.
   - `adv` Advisory: a review advisory filed for a later fix.
-  - `prk` Parked: set aside by hand or by the nightly prune.
 - The `adv`, `sug` and `prk` columns show only while their filters are on.
 - An item blocked with the reason `rides draft #N (sd:M)` rides M's pull request: it folds under M's row, which counts its riders and opens to list them. M's pull request is its PR wait's, else its build run's or lane entry's. A rider an old lane entry of its own still holds rides too. A rider keeps its own row while its lead has none, or only an open, suggested, parked or advisory row, or is on another pull request than #N; a rider's link opens the rider. Only a rider's open or suggested row folds: one with a build, lane entry, pull request, parked or advisory row of its own keeps it, with its controls.
 

@@ -40,12 +40,13 @@ and the reason, never an empty list. Nothing is stored and nothing on Now
 writes; there is no dismiss.
 
 Today is one page with no tabs (sd:5921, the system checkout's `system/docs/work/2026-10-23-today-queue/design.md`):
-- The annunciator: Jobs, Lane, Reports, Pulls, Mail and Repos filter Needs you; Sessions and Gate open the Queue view.
+- The annunciator, on Needs you alone: Jobs, Lane, Reports, Pulls, Mail and Repos filter it; Running, Sessions and Gate
+  open the Queue view.
 - The day track: the last 24 hours as marks (landed, failed jobs, new briefs, sessions), with a key linked to Tasks.
 - **Needs you**: every row that asks for an act, ranked broken, look, queued. The work items and briefs fold into group
   rows ("114 items past due" with Triage and Snooze all 1w; "4 new briefs" with Mark all seen). The rail badge counts
   this list's broken rows, else its look rows.
-- **Queue**: one row per repo that opens to its working, merging, next and blocked rows, and with its
+- **Queue**: Running now first, the lane track and its table; then one row per repo that opens to its working, merging, next and blocked rows, and with its
   filters on, its suggested ready items and ended runs. It took Queue's Overview, Today's Queues and In motion.
 
 Decisions are on **Decide** and GitHub on **GitHub**; an old `#view=` address opens its new home with its query.

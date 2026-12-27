@@ -46,7 +46,7 @@ Options weighed:
 | Drawing | Sits | Data | New read | Height in the mock |
 | --- | --- | --- | --- | --- |
 | Wins wall | Activity, Events view, between the tiles and the filter bar | `source:lib/sd_db/today.py::delivered` over 53 weeks | `GET /api/activity/wins` | 234 px, 257 px coarse |
-| Lane track | Today, default view, between the tiles and the filter bar | `builders`, `queues` and `lane` of `/api/now` | none | 146 px, 158 px coarse |
+| Lane track | Today, first in the Queue view (sd:15983; until then above Needs you) | `builders`, `queues` and `lane` of `/api/now` | none | 146 px, 158 px coarse |
 | Day dial | Today, top of the Timeline view | `builders` of `/api/now`; job slots; the Calendar plugin's agenda | none in the core | 362 px, 406 px coarse |
 | Swimlane | Activity, a second view named Day | the run events of `/api/activity` | none; a run event gains `due` | 352 px, 408 px coarse |
 | Pond | Koi, above Water changes | `/api/koi/pond` (`koi/pages/lib/koi_pond.py:200`) | none | 281 px |
@@ -189,7 +189,7 @@ Each slice adds one line to Help (`dashboard/sd_dashboard/v2/help.md`, or the pl
 
 - [ ] `make check` exits 0 in the pack, and `make test` exits 0 in the plugin repository.
 - [ ] Each test the failure table names fails before its slice and passes after.
-- [ ] At 1440x900 with the track drawn, the first Needs you row starts above 800 px. It starts at 596 px today.
+- [ ] At 1440x900 the first Needs you row starts above 800 px. It starts at 596 px today.
 - [ ] At 820x1180 no page scrolls sideways, and no text in a drawing is under 12 px.
 - [ ] No link or button in a drawing is under 28 px, or under 32 px with a coarse pointer.
 - [ ] `/api/activity/wins` answers in under 250 ms on the live database. The delivered query took 81 ms for 7458 rows.
@@ -202,7 +202,7 @@ Each slice adds one line to Help (`dashboard/sd_dashboard/v2/help.md`, or the pl
 
 - Accepted: the wall is one control with 13 px squares. If an audit counts each square, it becomes 26 weeks at 28 px.
 - Accepted: the wall adds 234 px above Activity's list. Go back: fold it to its head line.
-- Accepted: the track adds 146 px above Needs you. Go back: draw it in the Queue view only.
+- Gone: the track added 146 px above Needs you. It is in the Queue view only since sd:15983.
 - Accepted: the dial waits behind a view. It costs one press to see.
 - Accepted: quartile steps shift as the year changes. The key prints the ranges, so a square never lies.
 - Accepted: a busy day draws 100 bars in 13 lanes. The `runner_run` table held 14 to 100 runs a day over 8 days.
