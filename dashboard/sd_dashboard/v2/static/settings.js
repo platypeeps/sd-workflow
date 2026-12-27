@@ -222,7 +222,7 @@ function sections(S) {
   const DONE = { add: 'Installed', update: 'Updated', remove: 'Removed', clone: 'Added', forget: 'Removed' };
   // A row names its plugin by folder: two folders can hold one prefix (sd:2540), and sd takes a prefix as the earlier.
   // What the gate's dialog says, as plain lines: the commit, what changes, which files run here, and the manifest's commands.
-  const few = (list, n, more = 0) => [...list.slice(0, n).map(x => `  ${x}`), ...(list.length > n || more ? [`  … ${list.length - n + more} more`] : [])];
+  const few = (list, n = list.length, more = 0) => [...list.slice(0, n).map(x => `  ${x}`), ...(list.length > n || more ? [`  … ${list.length - n + more} more`] : [])];
   function gate(p, follow) {
     const d = p.declares || {}, runs = (p.files || []).filter(f => f.runs), moved = p.from && p.to !== p.from, n = (p.commits || []).length + (p.more || 0);
     return ['A plugin\'s code runs inside the dashboard, with your rights. Read what comes in.', '',
@@ -230,10 +230,11 @@ function sections(S) {
         : `Commit ${p.to ? p.to.slice(0, 12) : 'none'}${p.dirty ? ', with changes not committed' : ''}.`,
       ...few(p.commits || [], 8, p.more), ...(runs.length ? ['Files that run:', ...few(runs.map(f => `${f.change} ${f.path}`), 12)] : []),
       ...(p.verb === 'add' ? (d.code?.length ? [`Code the dashboard runs (${d.code_total} files):`, ...few(d.code, 8, d.code_total - d.code.length)] : ['It adds no dashboard code.']) : []),
-      ...(d.commands?.length ? ['Commands it may run:', ...few(d.commands, 8)] : []),
+      // sd:15928: every one of these runs or is followed, so none is cut to a count; the dialog's body scrolls.
+      ...(d.commands?.length ? ['Commands it may run:', ...few(d.commands)] : []),
       // sd:15862: what the next sd_install.py --user copies for the agents, or links beside the sd commands.
       ...[['skills', 'Skills it installs for your agents:'], ['agents', 'Agents it installs:'], ['bin', 'Commands it puts on your PATH:']]
-        .flatMap(([k, says]) => d[k]?.length ? [says, ...few(d[k], 8)] : []),
+        .flatMap(([k, says]) => d[k]?.length ? [says, ...few(d[k])] : []),
       ...(p.moves?.length ? [`Also moves ${p.moves.join(', ')}: they share this checkout.`] : []), ...(p.note ? [p.note] : []),
       follow ? 'It then follows Latest: the hub\'s refresh job moves it to each new commit without asking. Pick a version to pin it.'
         : moved || p.verb === 'update' ? 'Its checkout is then pinned at this commit until you update it here.' : 'The dashboard loads it at the next restart, as the folder stands.'].join('\n');

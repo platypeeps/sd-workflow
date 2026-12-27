@@ -2580,6 +2580,18 @@ class TheInstallGate(PluginsPage):
         self.assertEqual(body[3:12], [f"  c{n} Change {n}" for n in range(8)] + ["  … 7 more"])
         self.assertEqual(body[13:26], [f"  M bin/tool{n:02}" for n in range(12)] + ["  … 2 more"])
 
+    def test_the_question_shows_every_command_skill_and_agent_the_plugin_brings(self):
+        """sd:15928: the lists stopped at eight, so a plugin with nine channels hid one command behind "… 1 more", though
+        the pack runs each. The dialog's body scrolls."""
+        brings = {key: [f"{key}-{n}" for n in range(12)] for key in ("commands", "skills", "agents", "bin")}
+        for click in (self.INSTALL, self.UPDATE):
+            body = self.run_page(click, self.answer(self.DONE, preview={**PREVIEW, "declares": brings}))["asks"][0]["body"].split("\n")
+            self.assertEqual([line for line in body if re.match(r"  (commands|skills|agents|bin)-", line)],
+                             [f"  {name}" for names in brings.values() for name in names])
+            self.assertFalse([line for line in body if "more" in line])
+        shell = (V2 / "static" / "shell.css").read_text(encoding="utf-8")
+        self.assertRegex(shell, r"#confirm-said \{[^}]*max-height: [^}]*overflow-y: auto")
+
     def test_two_versions_are_a_version_field_and_each_is_previewed_before_the_dialog(self):
         by_commit = f"q => ({{ ...{json.dumps({**PREVIEW, 'versions': self.VERSIONS})}, to: q.get('commit') || '{NEW}', commits: [q.get('commit') ? 'ccccccc Tag v1.2.0' : 'bbbbbbb Fix the rows'] }})"
         out = self.run_page(self.UPDATE, self.answer(self.DONE, preview=by_commit))
