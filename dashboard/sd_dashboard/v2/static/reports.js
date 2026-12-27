@@ -213,7 +213,7 @@ const details = byId('details');
 let sel = null;
 let cleared = false; // set while a filter shows no report
 function clearDetails() {
-  sel = null; cleared = true;
+  sel = null; cleared = true; window.shell.commands.select(null);
   put(details, html`<p class="why">${DOC?.reports ? 'No report selected · none is visible under this filter.' : 'The reports were not read, so nothing is selected.'}</p>`);
 }
 // A report's Details are report-details.js's (sd:5636); this page marks its row and keeps ?row= with it.
@@ -312,7 +312,7 @@ document.addEventListener('DOMContentLoaded', () => {
     clear: err => {
       absorb({ reports: null, cadence: null, jobs: [], families: { state: 'read', list: [] },
         sources: { reports: err.message, cadence: err.message } });
-      READ = ''; delete document.body.dataset.observed;
+      READ = ''; if (on()) delete document.body.dataset.observed;
     },
     draw, active: on,
     current: () => sel,

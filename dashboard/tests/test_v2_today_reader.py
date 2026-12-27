@@ -1300,7 +1300,7 @@ R.primary = [fix.primary(o), ack.primary(o), fix.primary(p), ack.primary(p)]; R.
 // The stand-in's href only reads; this one records where the page goes.
 location = {{ search: location.search, set href(u) {{ R.href = u; }}, get href() {{ return R.href; }} }};
 shellRun(fix, o); await flush();""")
-        self.assertEqual(out["R"]["href"], "/jobs?area=cred&row=cred%3Aclaude")
+        self.assertEqual(out["R"]["href"], "/jobs?area=cred&row=cred%3Aclaude#view=jobs")
         self.assertEqual(out["toasts"][-1]["msg"], "Jobs opens on claude")
         self.assertEqual((out["posts"], out["confirms"]), ([], []))
         self.assertEqual(out["R"]["primary"], [True, False, False, True])

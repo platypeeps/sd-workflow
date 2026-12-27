@@ -1049,7 +1049,7 @@ function defaultDetails() {
     return swap();
   }
   const first = document.querySelector(`#view-${view} tr[data-id]`);
-  if (first) selectRow(first.dataset.id, false);
+  if (first) selectRow(first.dataset.id, false); else nothingSelected();
 }
 // build (sd:3388): the job's log and its last request, as v1 Operations > Jobs showed them. A log that was not read is unknown
 // sd:5064: an adversarial review's progress redraws the repo's Details while that repo is shown. Its runKey is
@@ -1184,7 +1184,7 @@ const firstRow = () => view === 'repos' ? null : document.querySelector(`#view-$
 function nothingSelected() {
   if (!view) return;
   if (view === 'repos') return defaultDetails();
-  markRow(null);
+  markRow(null); shell.commands.select(null);
   put(details, html`<p class="why">Nothing is selected. Select a row to see it here.</p>`);
   swap();
 }

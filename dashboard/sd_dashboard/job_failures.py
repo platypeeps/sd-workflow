@@ -164,7 +164,7 @@ def login(text: str) -> dict | None:
                     break
         row = f"cred:{family}" if family not in ACCOUNTS else f"cred:{family}:{account}" if account else None
         query = {"area": "cred", **({"row": row} if row else {"q": FAMILY_NAMES[family]})}
-        return {"family": family, "account": account, "row": row, "why": why, "href": f"/jobs?{urlencode(query)}"}
+        return {"family": family, "account": account, "row": row, "why": why, "href": f"/jobs?{urlencode(query)}#view=jobs"}
     return None
 
 

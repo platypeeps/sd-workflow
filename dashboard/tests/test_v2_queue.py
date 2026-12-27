@@ -5544,8 +5544,18 @@ const band = () => [...ELS.running.html.matchAll(/<span class="id">sd:(\\d+)</g)
                             f" NOW_IS = [500, {{ error: 'no answer' }}]; TICKS[0](); {self.MOVES}"
                             f" NOW_IS = [200, {{}}]; TICKS[0](); {self.MOVES} R.empty = ELS.running.html;"
                             f" NOW_IS = [200, lists([14])]; TICKS[0](); {self.MOVES} R.again = band();", before=self.BAND)["R"]
-        self.assertIn("<b>Running now was not read:</b> no answer.", out["empty"])
+        self.assertIn("<b>Running now was not read:</b> the answer could not be read.", out["empty"])
         self.assertEqual(out["again"], [14])
+
+    def test_an_unreadable_answer_after_a_good_one_is_said(self):
+        """Batch review of sd:15969: a 200 that is not JSON reads as {}, and the band kept the old entries as current; a
+        JSON null threw, and the band was not drawn at all."""
+        for bad in ("{}", "null"):
+            with self.subTest(answer=bad):
+                out = self.run_view(f"window.shell.view.current = () => 'queue'; R.before = band(); NOW_IS = [200, {bad}]; TICKS[0](); {self.MOVES}"
+                                    " R.bad = ELS.running.html;", before=self.BAND)["R"]
+                self.assertEqual(out["before"], [9, 12])
+                self.assertIn("<b>Running now was not read:</b> the answer could not be read.", out["bad"])
 
     def test_a_timers_read_from_before_a_write_brings_nothing_back(self):
         """The 30 s read was out when the write landed, and answered after the write's own read: the older answer is

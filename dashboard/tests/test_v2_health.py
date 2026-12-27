@@ -3288,6 +3288,15 @@ document.addEventListener('shell:view', e => { CUR = e.detail.id; });""")
         self.assertEqual(out["R"]["counts"], {view: wanting(doc, view) for view in PAGES["machines"][1]})
         self.assertGreater(min(out["R"]["counts"].values()), 0)
 
+    def test_a_filter_that_hides_every_row_ends_the_selection(self):
+        """Batch review of sd:15969: Details said nothing was selected while the last row's actions still ran."""
+        out = self.run_page("""window.shell.reconcile = a => a.clear(); // shell.js's, with no row shown
+const hide = q => document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q } }));
+let at = { id: 'a row' }; R.sel = []; shell.commands.selected = () => at; shell.commands.select = id => { R.sel.push(id); at = null; };
+hide('no such row'); R.det = ELS.details.html; hide('nor this one');""")
+        self.assertEqual(out["R"]["sel"], [None], "once: with nothing selected a null would drop a link's ?row=")
+        self.assertIn("nothing is selected", out["R"]["det"])
+
     def test_each_view_draws_its_reading_state_in_its_own_panel(self):
         def broken(area):
             raise ValueError("fleet collection was stopped at its budget: sessions")

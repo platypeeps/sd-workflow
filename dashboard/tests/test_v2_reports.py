@@ -693,6 +693,20 @@ window.shell = undefined; DOC = null; try { fire('Backup', 'reports'); } finally
 fire('drive', 'jobs'); R.other = F.q;""")
         self.assertEqual((out["R"]["first"], out["R"]["other"]), ("backup", "backup"))
 
+    def test_a_failed_read_leaves_the_clock_of_the_view_that_shows(self):
+        """Batch review of sd:15969: Reports' read failed while Schedules showed, and took the time its cells count from."""
+        out = self.run_page("""window.shell.view.current = () => 'jobs'; document.body.dataset.observed = 'theirs';
+ANSWER = () => [500, { error: 'boom' }]; await reader.load(); await flush(); R.at = document.body.dataset.observed ?? null;""")
+        self.assertEqual(out["R"]["at"], "theirs")
+
+    def test_coming_back_to_no_report_ends_the_other_views_selection(self):
+        """Batch review of sd:15969: Schedules selected a job; back on Reports with a filter no report fits, Details said
+        nothing was selected while `.` and Enter still acted on that job."""
+        out = self.run_page("""F.job = 'no-such-job'; R.sel = []; C.select = id => R.sel.push(id);
+document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'reports' } })); R.det = ELS.details.html;""")
+        self.assertEqual(out["R"]["sel"], [None])
+        self.assertIn("No report selected", out["R"]["det"])
+
     def test_fix_on_an_expired_login_opens_its_credentials_row_and_leads_the_bar(self):
         """sd:6964: the cold-outreach-triage run of sd:6951, its account made an example; no session can sign in, so
         Fix opens Health > Credentials on that Google login's row, asks nothing and posts nothing. The plain failed
@@ -709,7 +723,7 @@ fire('drive', 'jobs'); R.other = F.q;""")
         out = self.run_page(f"""const fix = cmd('report.fix'), ack = cmd('report.ack'), o = C.get('r{n}'), p = C.get('r{plain}');
 R.primary = [fix.primary(o), ack.primary(o), fix.primary(p), ack.primary(p)]; R.ask = [!!fix.askFirst(o), !!fix.askFirst(p)];
 R.does = fix.does(o); shellRun(fix, o); await flush(); R.href = location.href;""", doc=doc)
-        self.assertEqual(out["R"]["href"], "/jobs?area=cred&row=cred%3Agoogle%3Aops%40example.test")
+        self.assertEqual(out["R"]["href"], "/jobs?area=cred&row=cred%3Agoogle%3Aops%40example.test#view=jobs")
         self.assertEqual(out["toasts"][-1], ["Jobs opens on google:ops@example.test", False])
         self.assertEqual((out["posts"], out["confirms"]), ([], []))
         self.assertEqual(out["R"]["primary"], [True, False, False, True])

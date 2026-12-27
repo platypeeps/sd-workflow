@@ -2609,6 +2609,14 @@ class TheViews(PageScript):
         self.assertEqual((got["away"], got["still"]), (False, got["n"]))
         self.assertEqual((got["sub"], out.get("attention") or []), ("", []), "the badge and the head's count are the first script's")
 
+    def test_a_view_with_no_row_ends_the_other_scripts_selection(self):
+        """Batch review of sd:15969: Fleet, not read, kept the Details and the action buttons of This machine's row."""
+        beside = "window.PAGE_VIEWS = [{ id: 'machine', label: 'This machine' }];\n"
+        out = self.run_page("R.sel = []; shell.commands.select = id => R.sel.push(id); ELS.details.html = 'theirs';"
+                            " shell.view.show('machines'); R.det = ELS.details.html;", hash="#view=machine", extra=beside)
+        self.assertEqual(out["R"]["sel"][0], None)
+        self.assertIn("Nothing is selected", out["R"]["det"])
+
     def test_the_phone_row_grid_is_this_scripts_own_views(self):
         """sd:15977: health.css lays out This machine's and Services' rows on the same page; a bare `.ledger tbody tr` grid
         here won over it, and those rows drew a third column their cells do not fill."""
