@@ -21,6 +21,8 @@
 // State open, the default, lists open pull requests; with closed adds those merged or closed in the window (?prs=closed).
 // pack sd:6711: ready to merge (?prs=ready) keeps the open ones approved, with green or no checks and no conflict, as
 // sd shadow sync stored them (the read's `ready`); one whose state was not read is never ready, and a line counts them.
+// sd:16098: Ticket's no ticket (?ticket=none) keeps the rows the read marks `no_ticket`, beside every other filter; the control
+// shows only where a plugin's settings name the owners whose pull requests need one (the read's `tickets`).
 // sd:6173: a Repo column; a Repo pick (shell.list.pick, multi) keeps the rows of the repos picked, none picked keeps all, and
 // names them in ?repo= (comma separated); an Actions column of the shell's rowActions: Open on GitHub, then the ⋯ menu.
 // pack sd:7664: the rows group by repo, one group open at a time, as Today's Queue view opens a repo (today.js qOpen): a
@@ -36,7 +38,7 @@
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
   // What each unread source leaves out, for its line.
   const UNREAD = { intake: 'Third-party issues in repos with GitHub issues on', delivery: 'Items of merged pull requests (delivery notes)',
-    refs: 'Items filed under a GitHub ref' };
+    refs: 'Items filed under a GitHub ref', tickets: 'Which pull requests have a ticket' };
 
   let DOC = null, failed = '', reads = 0, started = false, PUT = new Set();
   // The open repo group (pack sd:7664): undefined until the first draw picks one, null once every group is closed.
@@ -61,8 +63,12 @@
   const F = { repo: new Set() };
   let seeded = false;
   const inRepo = r => !F.repo.size || F.repo.has(r.repo);
-  const scoped = () => listed().filter(r => all() || mine(r));
+  const bare = () => !!DOC.tickets && param('ticket') === 'none';
+  const inTicket = r => !bare() || r.no_ticket === true;
+  const scoped = () => listed().filter(r => (all() || mine(r)) && inTicket(r));
   const shown = () => scoped().filter(inRepo);
+  // The filters no count of Show or State owns.
+  const kept = r => inRepo(r) && inTicket(r);
   // A filter or the pager writes its params around the others (shell.url keeps ?row=).
   function address(changes) {
     const p = new URLSearchParams(location.search);
@@ -84,7 +90,7 @@
       <td class="act">${window.shell.commands.rowActions(oid(r.key))}</td></tr>`;
   };
   // With closed, the window and the settled rows it could not place.
-  const unknown = () => DOC.pulls.filter(r => r.ready == null && (all() || mine(r)) && inRepo(r)).length;
+  const unknown = () => DOC.pulls.filter(r => r.ready == null && (all() || mine(r)) && kept(r)).length;
   const note = () => ready() ? (unknown() ? html`<p class="st-line"><span class="g-unknown">▨</span> ${plural(unknown(), 'open pull request')} whose review, checks or merge state was not read, so not listed: the next GitHub sync reads them</p>` : '')
     : closed() ? html`<p class="st-line">Merged or closed: the last ${DOC.days} days${DOC.undated ? html` · <span class="g-unknown">▨</span> ${plural(DOC.undated, 'merged or closed row')} with no date recorded, not placed` : ''}</p>` : '';
   // The shown rows by repo, in the order of each repo's newest row (the read sorts newest activity first); a group's glyph
@@ -102,6 +108,7 @@
       <td class="when">${at ? when(at) : ''}</td><td class="act"></td></tr>`; };
   function table() {
     const L = window.shell.list, G = groups();
+    if (!G.length && bare() && !ready() && !F.repo.size) return html`<p class="st-line st-empty">Every ${closed() ? '' : 'open '}pull request that needs a ticket has one.</p>`;
     if (!G.length) return html`<p class="st-line st-empty">No ${closed() ? '' : 'open '}pull request ${ready() ? 'is ready to merge' : all() ? 'is listed' : 'is assigned to you or opened by you'}.</p>`;
     // The first draw opens the selected row's group, else the first; so does a draw whose open group a filter removed.
     // Closed by a press (null), every group stays closed.
@@ -131,15 +138,17 @@
       return;
     }
     put($('github-tally'), tally());
-    const L = window.shell.list, n = f => String(listed().filter(r => f(r) && inRepo(r)).length);
-    const open = DOC.pulls.filter(r => (all() || mine(r)) && inRepo(r)).length;
-    const every = open + DOC.settled.filter(r => r.kind === 'pull' && (all() || mine(r)) && inRepo(r)).length;
-    const merging = DOC.pulls.filter(r => r.ready === true && (all() || mine(r)) && inRepo(r)).length;
+    const L = window.shell.list, n = f => String(listed().filter(r => f(r) && kept(r)).length);
+    const open = DOC.pulls.filter(r => (all() || mine(r)) && kept(r)).length;
+    const every = open + DOC.settled.filter(r => r.kind === 'pull' && (all() || mine(r)) && kept(r)).length;
+    const merging = DOC.pulls.filter(r => r.ready === true && (all() || mine(r)) && kept(r)).length;
     const prs = closed() ? 'closed' : ready() ? 'ready' : 'open';
     const repos = [...new Set(scoped().map(r => r.repo))].sort();
     put($('github-filters'), L.fbar(html`${L.fseg('gh', 'Show', [['mine', mine], ['all', () => true]].map(([v, f]) =>
       ({ v, pressed: all() === (v === 'all'), label: html`${v} <span class="n">${n(f)}</span>` })))}${L.fseg('prs', 'State', [['open', open, 'open'], ['ready', merging, 'ready to merge'], ['closed', every, 'with closed']].map(([v, c, name]) =>
       ({ v, pressed: prs === v, label: html`${name} <span class="n">${String(c)}</span>` })))}${
+      DOC.tickets ? L.fseg('ticket', 'Ticket', [{ v: 'any', pressed: !bare(), label: 'any ticket' }, { v: 'none', pressed: bare(), title: 'Yours, in a repo whose pull requests need a ticket, naming none',
+        label: html`no ticket <span class="n">${String(listed().filter(r => r.no_ticket && (all() || mine(r)) && inRepo(r)).length)}</span>` }]) : ''}${
       repos.length || F.repo.size ? L.pick('repo', 'Repo', repos.map(x => [x, x, scoped().filter(r => r.repo === x).length]), F.repo, { multi: true }) : ''}`));
     const unread = Object.entries(DOC.unread || {});
     put($('github-sections'), html`${unread.map(([k, why]) => html`<p class="st-line"><span class="g-unknown">▨</span> ${UNREAD[k] || k} not read: ${why}</p>`)}${note()}${table()}`);
@@ -309,9 +318,9 @@
       if (r && r.checkout && e.detail?.key === `change:${r.checkout}`) details(key, false); });
     document.addEventListener('shell:open', e => { const id = String(e.detail || ''); if (id.startsWith('gh:') && pullOf(id.slice(3))) details(id.slice(3)); });
     $('github-filters').addEventListener('click', e => {
-      const b = e.target.closest('[data-f="gh"], [data-f="prs"]'); if (!b) return;
+      const b = e.target.closest('[data-f="gh"], [data-f="prs"], [data-f="ticket"]'); if (!b) return;
       st().page = 1;
-      address(b.dataset.f === 'gh' ? { gh: b.dataset.v === 'all' ? 'all' : '' } : { prs: ['closed', 'ready'].includes(b.dataset.v) ? b.dataset.v : '' });
+      address(b.dataset.f === 'ticket' ? { ticket: b.dataset.v === 'none' ? 'none' : '' } : b.dataset.f === 'gh' ? { gh: b.dataset.v === 'all' ? 'all' : '' } : { prs: ['closed', 'ready'].includes(b.dataset.v) ? b.dataset.v : '' });
       draw();
       $('github-filters').querySelector(`[data-f="${b.dataset.f}"][data-v="${b.dataset.v}"]`)?.focus();
     });

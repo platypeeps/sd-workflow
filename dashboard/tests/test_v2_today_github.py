@@ -39,7 +39,7 @@ from unittest import mock
 from sd_dashboard import today_github, v2
 from sd_dashboard.v2 import pages
 from sd_db import progress, reads, repos, upsert_repo
-from sd_db.writes import set_item_fields
+from sd_db.writes import set_item_fields, set_setting
 from support import NOW, ScreenCase, upsert_shadow
 from test_v2_tasks import MARKUP_JS, SHELL, SHELL_JS, STAND_IN
 from test_v2_today import OSASCRIPT
@@ -121,6 +121,31 @@ class TheDocument(ScreenCase):
         self.assertEqual(found["days"], 7)
         self.assertEqual(found["pulls"][2]["url"], f"{HUB}/upstream/tool/pull/2")
         json.dumps(found)  # the page reads it as JSON
+
+    def test_a_pull_request_of_theirs_with_no_ticket_is_marked_where_a_plugin_names_the_owner(self):
+        """sd:16098: `<plugin>.owners` names whose pull requests need a ticket, `<plugin>.exempt_repos` the repos that do not."""
+        def pull(number, repo="Example-Org/svc", **columns):
+            upsert_shadow(self.connection, tracker="github", url=f"{HUB}/{repo}/pull/{number}", repo=repo, number=number, kind="pull",
+                          **{"title": "Fix", "state": "open", "reason": "filed", "author": "me", "updated_at": "2026-09-06T10:00:00Z", **columns})
+        upsert_shadow(self.connection, tracker="jira", url="https://jira.example.test/browse/LOG-1", kind="issue", title="One", state="open")
+        pull(1)
+        pull(2, title="LOG-1 fix")
+        pull(3, branch="LOG-1-fix")
+        pull(4, linked_issues=[f"{HUB}/example-org/svc/issues/9"])
+        pull(5, title="Read UTF-8")
+        pull(6, repo="example-org/Exempt")
+        pull(7, repo="elsewhere/svc")
+        pull(8, state="merged", merged_at="2026-09-05T10:00:00Z")
+        pull(9, reason="assigned", author="bo")
+        self.connection.commit()
+
+        def marked():
+            found = today_github.document(self.connection, now=NOW)
+            return found["tickets"], sorted(row["number"] for key in ("pulls", "settled") for row in found[key] if row["no_ticket"])
+        self.assertEqual(marked(), (False, []), "no plugin names an owner")
+        set_setting(self.connection, "work.owners", "example-org, other-org")
+        set_setting(self.connection, "work.exempt_repos", "exempt")
+        self.assertEqual(marked(), (True, [1, 5, 8]))
 
     def test_each_row_says_whether_it_is_assigned_to_or_opened_by_the_operator(self):
         # sd:5899: Show mine keeps what is assigned to the operator or theirs; a review asked of them is not, on its own.
@@ -406,6 +431,31 @@ class TheScript(unittest.TestCase):
         self.assertIn("1 open pull request whose review, checks or merge state was not read", out["R"]["ready"])
         self.assertIn('data-v="ready" aria-pressed="true"', out["R"]["pressed"])
         self.assertEqual(out["R"]["search"], "?prs=ready")
+
+    def test_no_ticket_keeps_the_marked_rows_with_every_other_filter_and_hides_without_a_rule(self):
+        """sd:16098: Mezmo's Untracked PRs view, as a filter of this list."""
+        found = doc(tickets=True, pulls=[entry(1, no_ticket=True), entry(2, no_ticket=False), entry(4, mine=False, no_ticket=False)],
+                    settled=[entry(3, state="merged", at_what="merged", no_ticket=True)])
+        out = self.run_page(
+            "show(); await flush(); R.bar = ELS['github-filters'].html; filter('ticket', 'none'); R.open = ELS['github-sections'].html;"
+            " R.search = location.search; R.on = ELS['github-filters'].html; R.tally = ELS['github-tally'].html;"
+            " filter('prs', 'closed'); R.closed = ELS['github-sections'].html; R.both = location.search;"
+            " filter('ticket', 'any'); R.off = location.search;", f"(path, body) => [200, {json.dumps(found)}]")["R"]
+        self.assertIn('aria-label="Ticket"', out["bar"])
+        self.assertIn('data-f="ticket" data-v="none" aria-pressed="false" title="Yours, in a repo whose pull requests need a ticket, naming none">no ticket <span class="n">1</span>', out["bar"])
+        self.assertEqual([n for n in (1, 2, 3, 4) if f"pull/{n}\"" in out["open"]], [1])
+        self.assertIn("1 of 3 open pull requests", out["tally"])
+        self.assertIn('data-v="none" aria-pressed="true"', out["on"])
+        self.assertIn('data-v="open" aria-pressed="true">open <span class="n">1</span>', out["on"], "the other counts follow it")
+        self.assertEqual([n for n in (1, 2, 3, 4) if f"pull/{n}\"" in out["closed"]], [1, 3])
+        self.assertEqual((out["search"], out["both"], out["off"]), ("?ticket=none", "?ticket=none&prs=closed", "?prs=closed"))
+        clean = self.draw(doc(tickets=True, pulls=[entry(2, no_ticket=False)]), "?ticket=none")["R"]
+        self.assertIn("Every open pull request that needs a ticket has one.", clean["sections"])
+        # An address that names the filter where no plugin names an owner lists every row and draws no control.
+        bare = self.run_page("location.search = '?ticket=none'; show(); await flush(); R.bar = ELS['github-filters'].html; R.rows = ELS['github-sections'].html;",
+                             f"(path, body) => [200, {json.dumps(doc(pulls=[entry(1)]))}]")["R"]
+        self.assertNotIn('data-f="ticket"', bare["bar"])
+        self.assertIn("pull/1", bare["rows"])
 
     def test_mine_is_the_default_and_all_adds_what_others_opened(self):
         # sd:5757, sd:5899: mine keeps what is assigned to you or opened by you (the read's `mine`); a pull request

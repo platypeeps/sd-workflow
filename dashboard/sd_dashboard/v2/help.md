@@ -26,7 +26,7 @@
   Add note there writes a comment, action, question, decision or proposal, and Resolve closes one; a note typed in Capture is a comment.
   A note that starts `claimed:` is refused while another session's claim, under 24 hours old, holds the item, as `sd task note` refuses it.
   Move to takes an optional reason, recorded on the move; a Done on a task whose branch has no recorded merge needs one. Priority's "not recorded" clears a priority.
-- GitHub, at `/github` from the GitHub plugin: your pull requests, open and recently merged, with Contributions, Dependabot, Tracked and Protection as its other views. Its merged and closed rows are counted on Metrics, under Settled.
+- GitHub, at `/github` from the GitHub plugin: your pull requests, open and recently merged; No ticket keeps yours that name no issue, for the owners a plugin's settings list. Contributions, Dependabot, Tracked and Protection are its other views. Its merged and closed rows are counted on Metrics, under Settled.
 - [Tickets](/issues): Your tickets, the GitHub issues and Jira rows assigned to you, filed by you or watched, and Ticket Intake, the issues to file as items.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review. Today shows "Writing: N in review, N ready to publish" while a piece waits on you at Review or Ready.
 - Research, at `/research` from the research plugin: the research repositories and their documents.
