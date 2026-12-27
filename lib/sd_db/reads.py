@@ -1720,12 +1720,11 @@ def ruling_notes(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.
 
 
 def items_by_ids(connection: sqlite3.Connection, items) -> dict[int, sqlite3.Row]:
-    """The id, title, status, repo, kind and fields of each of `items` that exists, by id (pack sd:6019)."""
-    items = list(items)
-    if not items:
-        return {}
+    """The id, title, status, repo, kind and fields of each of `items` that exists, by id (pack sd:6019). The ids
+    go as one JSON value, so no count of them passes SQLite's limit of 32,766 bound values (sd:15892)."""
     return {row["id"]: row for row in connection.execute(
-        f"SELECT id, title, status, repo, kind, fields FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
+        "SELECT id, title, status, repo, kind, fields FROM item WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(items)),))}
 
 
 __all__ += ["items_by_ids", "ruling_notes"]

@@ -727,6 +727,15 @@ class TheSessionReads(unittest.TestCase):
         self.assertEqual([row.entry for row in lane_rows.lane_rows(self.connection)], [None, {"status": "running"}])
         self.assertEqual({row.first for row in lane_rows.lane_rows(self.connection)}, {row.first for row in first}, "first is the enqueue")
 
+    def test_items_by_ids_reads_more_ids_than_sqlite_binds(self):
+        """sd:15892: one variable per id failed past SQLite's limit, 32,766 by default, which a wall of that many landings
+        reaches."""
+        item = create_item(self.connection, kind="task", title="Landed", status="planning")
+        self.connection.commit()
+        self.connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 10)
+        self.assertEqual(reads.items_by_ids(self.connection, range(1, 40_001))[item]["title"], "Landed")
+        self.assertEqual(reads.items_by_ids(self.connection, []), {})
+
     def test_launch_notes_are_every_matching_comment_on_an_open_item_of_any_kind(self):
         task = create_item(self.connection, kind="task", title="A task", status="planning")
         report = create_item(self.connection, kind="report", title="A run report", status="planning")
