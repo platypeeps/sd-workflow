@@ -281,6 +281,33 @@ def _clone(url: str):
     return {"verb": "clone", "name": str(target), "said": [f"added {name}: {len(found)} plugins"]}
 
 
+def _keep_commits(clone: Path) -> None:
+    """Refuse a clone with a commit no remote-tracking ref holds: one HEAD or any ref reaches, or one only a reflog
+    names, made on a pinned HEAD before another version was picked (lead review, sd:15862).
+
+    The reflogs of HEAD and the local refs only (sd:15921): a remote-tracking ref's names each tip its remote rewrote
+    since, which is no work of the clone's. Read from git's files, as each entry names the commit left too, and that is
+    the last mention once the entry that made it expired; `git log -g` prints the commit reached. A clone with no such
+    file, as under git's reftable store, is asked for every reflog."""
+    logs = clone / ".git" / "logs"
+    named, asked = "", ["--reflog"]
+    if (logs / "HEAD").is_file():
+        mine = [logs / "HEAD", *(p for p in logs.glob("refs/**/*") if p.is_file() and p.relative_to(logs).parts[1] != "remotes")]
+        try:
+            entries = [line.split(" ", 2) for log in mine for line in log.read_text(encoding="utf-8", errors="replace").splitlines()]
+        except OSError as error:
+            raise ValueError(f"{clone.name} has a git log that does not read, {error}: {clone}") from None
+        named = "".join(f"{commit}\n" for commit in {commit for entry in entries for commit in entry[:2]} if commit.strip("0"))
+        asked = ["--ignore-missing", "--stdin"]
+    for positive, fed, what in (
+            (["HEAD", "--all"], None, "unpushed commits, or"),
+            (asked, named, "a commit that no branch or tag holds, only git's log of the clone (git reflog): made here, or since "
+                           "rewritten on the remote. Or")):
+        done = _git("log", "--oneline", "-1", *positive, "--not", "--remotes", cwd=clone, stdin=fed)
+        if done.returncode or done.stdout.strip():
+            raise ValueError(f"{clone.name} has {what} git could not say: {clone}")
+
+
 def _keep_tags(clone: Path) -> None:
     """Refuse a clone with an annotated tag its remote does not hold (second review, sd:15862). The tag object, its
     message and signature, is in no commit the unpushed read sees, and git records no fetch of a tag: only the remote
@@ -377,10 +404,7 @@ def _forget(root: str):
         # loads a plugin's pages.
         # `--untracked-files=all` (lead review, sd:15862): the clone's `status.showUntrackedFiles=no` hid an untracked draft.
         for args, what in ((("status", "--porcelain", "--ignored", "--untracked-files=all"), "changed files"),
-                           (("stash", "list"), "stashed work"),  # before the next read, which sees a stash as a ref
-                           # `--all --reflog` (lead review, sd:15862): a commit under any ref of the clone's, or one only
-                           # a reflog still names (made on a pinned HEAD before another version was picked), is unpushed.
-                           (("log", "--oneline", "-1", "HEAD", "--all", "--reflog", "--not", "--remotes"), "unpushed commits")):
+                           (("stash", "list"), "stashed work")):  # before the unpushed read, which sees a stash as a ref
             done = _git(*args, cwd=clone)
             # A compiled file only (lead review, sd:15862): any other file under a `__pycache__` is someone's. Git
             # quotes a path with a space or a letter that is not ASCII, so the quotes come off before the name is read.
@@ -392,6 +416,7 @@ def _forget(root: str):
                                  f"move it, or delete the clone by hand: {clone}")
             if done.returncode or found:
                 raise ValueError(f"{clone.name} has {what}, or git could not say: {clone}")
+        _keep_commits(clone)
         _keep_flagged(clone)
         _keep_submodules(clone)
         _keep_tags(clone)

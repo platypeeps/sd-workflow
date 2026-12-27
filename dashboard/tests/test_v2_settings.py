@@ -1296,14 +1296,13 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         git(target, "commit", "-q", "-m", "Mine")
         git(target, "tag", "kept")
         git(target, "reset", "-q", "--hard", "origin/main")
+        git(target, "reflog", "expire", "--expire=now", "--all")  # the tag alone names it: the reflog read would refuse too
         with self.assertRaises(ValueError) as said:
             plugin_verb(forget)
         self.assertEqual(str(said.exception), f"example-extras has unpushed commits, or git could not say: {target}")
         self.assertTrue((target / ".git").is_dir())
-        # A tag on a commit origin's branch reaches is no work of the clone's. The commit left the tag and, here, the
-        # reflogs: while one names it, Remove keeps it (lead review).
+        # A tag on a commit origin's branch reaches is no work of the clone's.
         git(target, "tag", "-d", "kept")
-        git(target, "reflog", "expire", "--expire=now", "--all")
         git(target, "tag", "seen", "origin/main")
         # No annotated tag (second review): no remote is asked, so one that is not there changes nothing.
         git(target, "remote", "set-url", "origin", str(self.tmp / "gone"))
@@ -1320,13 +1319,55 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         git(target, "commit", "-q", "-m", "Mine")
         mine = git(target, "rev-parse", "HEAD")
         git(target, "checkout", "-q", "--detach", "origin/main")  # another version: the commit is in HEAD's reflog only
+        refusal = ("example-extras has a commit that no branch or tag holds, only git's log of the clone (git reflog): made here, "
+                   f"or since rewritten on the remote. Or git could not say: {target}")
         with self.assertRaises(ValueError) as said:
             plugin_verb(forget)
-        self.assertEqual(str(said.exception), f"example-extras has unpushed commits, or git could not say: {target}")
+        self.assertEqual(str(said.exception), refusal)
         self.assertEqual(git(target, "log", "--format=%s", "-1", mine), "Mine")
+        # The entry that made it can expire first: the next one, that leaves it, names it as the commit it was at.
+        log = target / ".git" / "logs" / "HEAD"
+        log.write_text(log.read_text(encoding="utf-8").splitlines(keepends=True)[-1], encoding="utf-8")
+        self.assertNotIn(mine, git(target, "log", "-g", "--format=%H"))
+        with self.assertRaises(ValueError) as said:
+            plugin_verb(forget)
+        self.assertEqual(str(said.exception), refusal)
+        # The log a branch had names it too, when HEAD's does not.
+        git(target, "reflog", "expire", "--expire=now", "--all")
+        git(target, "branch", "draft", mine)
+        git(target, "branch", "-f", "draft", "origin/main")
+        with self.assertRaises(ValueError) as said:
+            plugin_verb(forget)
+        self.assertEqual(str(said.exception), refusal)
+        # A clone that keeps no such log file is asked for every log git itself has.
+        log.unlink()
+        with mock.patch.object(settings_screen, "_git", side_effect=self.real) as ran, self.assertRaises(ValueError) as said:
+            plugin_verb(forget)
+        self.assertEqual((str(said.exception), any("--reflog" in call.args for call in ran.call_args_list)), (refusal, True))
         # Once no reflog names it, the commit is no one's to keep.
         git(target, "reflog", "expire", "--expire=now", "--all")
         self.aside(plugin_verb(forget), target)
+
+    def test_remove_takes_a_clone_that_fetched_a_branch_its_remote_rewrote_since(self):
+        """sd:15921: the read asked every reflog, a remote-tracking ref's too. The old tip of a branch the remote rewrote
+        stays in that one, and Remove refused a clone with no work in it until the entry expired."""
+        git(self.source, "checkout", "-q", "-b", "topic")
+        git(self.source, "commit", "-q", "--allow-empty", "-m", "Draft")
+        target = Path(self.add()["name"])
+        git(target, "checkout", "-q", "--detach", "origin/main")
+        git(target, "branch", "-D", "topic")
+        git(target, "reflog", "expire", "--expire=now", "--all")
+        old = git(self.source, "rev-parse", "topic")
+        git(self.source, "commit", "-q", "--amend", "--allow-empty", "-m", "Final")
+        git(target, "fetch", "-q", "origin")
+        self.assertIn(old, (target / ".git/logs/refs/remotes/origin/topic").read_text(encoding="utf-8"))
+        # The clone's own branch at that old tip is work the remote no longer holds: Remove keeps it.
+        git(target, "branch", "mine", old)
+        with self.assertRaises(ValueError) as said:
+            plugin_verb({"verb": "forget", "name": str(target)})
+        self.assertEqual(str(said.exception), f"example-extras has unpushed commits, or git could not say: {target}")
+        git(target, "branch", "-D", "mine")
+        self.aside(plugin_verb({"verb": "forget", "name": str(target)}), target)
 
     def test_remove_keeps_a_clone_whose_commit_only_a_ref_of_its_own_reaches(self):
         """Lead review (sd:15862): the same read knew `refs/heads` and `refs/tags` only. A commit under another ref, a
