@@ -198,7 +198,10 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     return html`<button type="button" class="btn quiet sm" data-key="${r.key}"${BUSY.has(r.key) ? html` disabled` : ''}>File as item</button>
       ${REFUSED.has(r.key) ? html`<p class="refused" role="alert">${REFUSED.get(r.key)}</p>` : ''}`;
   }
-  const shownIntake = () => FAILED ? [] : INTAKE.filter(r => inView(r) && !FILED.has(r.key));
+  // sd:16087: Repo picks one repo's issues; ?inrepo= keeps it. The head box, a bulk run and the tally follow it.
+  const pickedRepo = () => new URLSearchParams(location.search).get('inrepo') || '';
+  const ofRepo = r => !pickedRepo() || r.repo === pickedRepo();
+  const shownIntake = () => FAILED ? [] : INTAKE.filter(r => inView(r) && ofRepo(r) && !FILED.has(r.key));
   const intakeIds = () => new Set(INTAKE.map(oid));
   // The rows the head box picks: those listed, less any the shell's table filter hides (data-tout).
   const onScreen = () => { const out = new Set([...(document.querySelectorAll?.('#intake tr[data-tout]') || [])].map(tr => tr.dataset.id));
@@ -224,7 +227,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
         <td class="repo">${r.repo}</td>
         <td class="why">${r.author}</td>
         <td class="act">${prIcon(r)}${control(r)}</td></tr>`)}`
-      : html`<tr class="empty"><td colspan="6">${showHidden() ? 'No intake issue is hidden.' : 'No third-party issue waits for an item in a repo with GitHub issues on.'}</td></tr>`);
+      : html`<tr class="empty"><td colspan="6">${pickedRepo() ? `No ${showHidden() ? 'hidden' : 'waiting'} issue in ${pickedRepo()}. Repo: All shows the rest.` : showHidden() ? 'No intake issue is hidden.' : 'No third-party issue waits for an item in a repo with GitHub issues on.'}</td></tr>`);
     // The head box: on when every row shown is picked, mixed when some are, off with no row to pick.
     const all = $('intake-all'), seen = onScreen(), n = seen.filter(r => PICKED.has(oid(r))).length;
     if (all) { all.checked = !!seen.length && n === seen.length; all.indeterminate = n > 0 && n < seen.length; all.disabled = !seen.length; }
@@ -234,9 +237,10 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   function drawIntake() {
     unpick(); paintIntake();
     const left = INTAKE.filter(r => !FILED.has(r.key)), waiting = left.filter(r => !r.hidden).length, hiddenN = left.length - waiting;
-    put($('intake-tally'), INTAKE.length && !FAILED ? html`<span>${showHidden() ? `${hiddenN} hidden` : `${waiting} waiting`}</span>` : html``);
+    put($('intake-tally'), INTAKE.length && !FAILED ? html`<span>${shownIntake().length} ${showHidden() ? 'hidden' : 'waiting'}</span>` : html``);
     const L = window.shell?.list;
-    if (L) put($('intake-filters'), FAILED ? html`` : L.fbar(hiddenSeg(waiting, hiddenN)));
+    if (L) put($('intake-filters'), FAILED ? html`` : L.fbar(html`${hiddenSeg(waiting, hiddenN)}${
+      L.pick('inrepo', 'Repo', [...new Set(left.map(r => r.repo))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })).map(n => [n, n, left.filter(r => inView(r) && r.repo === n).length]), pickedRepo())}`));
     window.shell?.view?.count('intake', FAILED ? null : waiting); // the Intake tab
     window.shell?.view?.areaCounts?.(FAILED ? null : EVERY.filter(r => !FILED.has(r.key) && !r.hidden), 'intake');
     objects();
@@ -258,6 +262,13 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
         if (e.unknown) window.githubIssues?.again(); throw e; })
       .finally(() => { BUSY.delete(key); drawIntake(); });
   }
+  $('intake-filters')?.addEventListener?.('change', e => {
+    if (e.target?.dataset?.pick !== 'inrepo') return;
+    const p = new URLSearchParams(location.search);
+    if (e.target.value) p.set('inrepo', e.target.value); else p.delete('inrepo');
+    window.shell.url(p.toString()); drawIntake();
+    $('intake-filters').querySelector('select[data-pick="inrepo"]')?.focus();
+  });
   let FILE_CMD = null;
   // The row's File as item runs the command, so it toasts as Details and the bulk bar do; without the shell's commands
   // (a page stand-in) it files alone, and its refusal stays on the row.

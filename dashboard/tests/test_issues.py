@@ -1179,6 +1179,30 @@ class TheIntakeBulk(ScreenCase):
         self.assertIn('<th class="sel"><label class="pick"><input type="checkbox" id="intake-all" aria-label="Select every intake issue shown">', html)
         self.assertIn('<tbody id="intake"><tr class="empty"><td colspan="6">', html)
 
+    def test_repo_shows_one_repos_issues_and_the_head_box_picks_those_alone(self):
+        """sd:16087: the Repo dropdown lists each repo with its count, keeps its pick in ?inrepo= and drops a hidden pick."""
+        rows = [*INTAKE_ROWS, {**INTAKE_ROWS[0], "repo": "bellows", "repo_path": "/home/example/repos/acme/bellows", "ref": "#31",
+                               "key": "github:example/bellows#31", "title": "Slow start"}]
+        repo = "const repo = async value => { ELS['intake-filters'].listeners.change[0]({ target: { dataset: { pick: 'inrepo' }, value } }); await flush(); };"
+        out = self.run_page(self.PICK + repo + "show('intake'); await flush(); R.bar = ELS['intake-filters'].html; all(true); await flush(); R.all = [...PICKED];"
+                            " await repo('bellows'); R.search = location.search; R.rows = ELS.intake.html; R.left = [...PICKED];"
+                            " R.tally = ELS['intake-tally'].html; R.tab = OUT.counts.intake; R.on = ELS['intake-filters'].html;"
+                            " click('hidden'); await flush(); R.none = ELS.intake.html; click('hidden', 'open'); await flush();"
+                            " await repo(''); R.cleared = location.search; R.back = ELS.intake.html;", intake_rows=rows)
+        r = out["R"]
+        self.assertIn('<option value="anvil">anvil · 2</option><option value="bellows">bellows · 1</option>', r["bar"])
+        self.assertEqual(len(r["all"]), 3)
+        self.assertEqual(r["search"], "?inrepo=bellows")
+        self.assertIn("Slow start", r["rows"])
+        self.assertNotIn("Docs typo", r["rows"])
+        self.assertEqual(r["left"], ["iss:github:example/bellows#31"], "a pick the filter hides stayed in the bulk set")
+        self.assertIn("1 waiting", r["tally"])
+        self.assertEqual(r["tab"], 3, "the tab counts every waiting issue")
+        self.assertIn('<option value="bellows" selected>', r["on"])
+        self.assertIn("No hidden issue in bellows", r["none"])
+        self.assertNotIn("inrepo", r["cleared"])
+        self.assertIn("Docs typo", r["back"])
+
     def test_file_as_item_on_the_picked_rows_files_each_and_names_the_one_refused(self):
         out = self.page("show('intake'); await flush(); all(true); await flush(); R.bar = shared();"
                         " bulk('github issue.file'); await flush(); R.toast = lastToast().msg; R.rows = ELS.intake.html;"
