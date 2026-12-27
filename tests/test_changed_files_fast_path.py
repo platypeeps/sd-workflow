@@ -1593,9 +1593,8 @@ class TheFixtureHarnesses(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, ambient):
             for name, builder in builders:
                 with self.subTest(module=name):
-                    environment = builder()
-                    self.assertNotIn("TEST_CHANGED_FILES", environment)
-                    self.assertNotIn("CHANGED", environment)
+                    # The names alone: a failed assertion prints what it compares, and the values hold secrets.
+                    self.assertEqual(ambient.keys() & builder().keys(), set())
 
 
 if __name__ == "__main__":

@@ -232,7 +232,7 @@ Sample data fills Today and Tasks alone, as no other page is on. The two items s
 
 **Pack sd:15845, one provider table.** It lands before the Tickets and Jira slices.
 Jira becomes a second class beside the one in `PROVIDERS`, loaded when its built-in is on.
-The dashboard's own table (`source:dashboard/sd_dashboard/forge.py::NEW_ISSUE`) folds into that class first, so a tracker has one home.
+The dashboard's own table folded into that class first (`source:lib/sd_db/forge.py::GitHub`), so a tracker has one home.
 
 **The measured first run, pack sd:15790.** The decision of 2026-12-25 pairs a 15 minute first run with the Starter set.
 Slice 2 is what that run measures: `--solo`, then a dashboard with five pages and Personal.

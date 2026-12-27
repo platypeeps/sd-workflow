@@ -252,7 +252,7 @@ class EnvironmentHelperTests(unittest.TestCase):
             probe.environment(SD_SHADOW_PROBE_EMPTY="x", SD_SHADOW_PROBE_ABSENT="y")
             probe.doCleanups()
             self.assertEqual(os.environ.get("SD_SHADOW_PROBE_EMPTY"), "")
-            self.assertNotIn("SD_SHADOW_PROBE_ABSENT", os.environ)
+            self.assertIsNone(os.environ.get("SD_SHADOW_PROBE_ABSENT"))
 
 class TheRows(ShadowCase):
     """What one sync writes, and what it never asks for."""

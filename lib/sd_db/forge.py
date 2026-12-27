@@ -1,6 +1,6 @@
 """The forge issue loop (pack sd:15778): an issue a stranger files becomes one item, and closing the item closes it.
 
-A forge is where a repository's issues live. One `Provider` per forge holds every call the loop makes; `PROVIDERS`
+A forge is where a repository's issues live. One `Provider` per forge holds its every call and address; `PROVIDERS`
 maps a remote's kind (`repos.parse_remote`) to its provider, and GitHub is the one entry. A second forge is one more
 class here, one more `PROVIDERS` entry, and a remote kind `parse_remote` names: nothing below `PROVIDERS` names GitHub.
 
@@ -267,6 +267,10 @@ class GitHub:
 
     def issue_url(self, slug: str, number: int) -> str:
         return f"https://github.com/{slug}/issues/{number}"
+
+    def new_issue_url(self, slug: str, body: str) -> str:
+        """The page that opens a new issue, with `body` prefilled: where the dashboard's Feedback link goes."""
+        return f"https://github.com/{slug}/issues/new?body={quote(body)}"
 
     def pull_url(self, slug: str, number: int) -> str:
         return f"https://github.com/{slug}/pull/{number}"

@@ -225,7 +225,7 @@ What already happens with no word:
 
 - `sd builds build N` sets a planning item ready and queues it in one transaction (`lib/sd_db/build_lane.py:116-122`).
 - A headless build reviews, fixes and enqueues itself. The lane merges where the repository's row allows it (`lib/sd_pack/sd_lane_train.py:108-123`).
-- Its supervisor refuses a `risk` `mechanism` member with no failure table (`source:lib/sd_db/build_run_lane.py::LaneSteps.unplanned`).
+- Its supervisor refuses a member that names a `docs/work` design with no failure table (`source:lib/sd_db/build_run_lane.py::LaneSteps.unplanned`).
 - `lane enqueue --build` refuses a branch with no passing lead review, and a member with a question since its run started (`lib/sd_pack/sd_lane_checks.py:232-235`, `284-288`).
 
 What still waited, and the change:
@@ -243,13 +243,13 @@ What still waited, and the change:
   The same line then names two heads the lane takes with no such pass, which wait for the operator:
   the fix head of a one-round branch whose first round blocked (`skills/sd-ship/references/lane-rules.md:22`), and a head whose review blocked and whose blockers are all ruled.
   So "passed at the head" has one reading.
-  The second line: "It waits for the operator in three cases. The setting is `manual`, has no row or does not read. A `mechanism` member has no failure table. A blocker or a question is open on a member."
+  The second line: "It waits for the operator in three cases. The setting is `manual`, has no row or does not read. A member that names a `docs/work` design has no failure table. A blocker or a question is open on a member."
 - **The missing check.** Every `sd-ship lane enqueue` gains the supervisor's failure-table refusal, not `--build` alone.
   A lead's own build is a teammate run, which writes no title and body file (`lib/sd_db/teammate.py:5-11`), so it cannot use `--build` (`lib/sd_pack/sd_lane_checks.py:162-174`). It uses the long form, which checked no table.
   The supervisor's rule is one module-level function now, `unplanned` in `lib/sd_db/build_run_lane.py`, built on `build.mechanism` and `failure_table`.
   `source:lib/sd_pack/sd_lane_checks.py::enqueue_entry` asks it through `source:lib/sd_pack/sd_lane_owners.py::refuse_unplanned`, in the hub call that holds `refuse_teammate`, before the push.
-  It reads the whole set: the item, each `--item` and each cited close. A marked member with no table refuses and nothing is queued.
-  With no marked member it runs no git command. An item whose `fields` does not parse reads as not marked, as the supervisor reads it.
+  It reads the whole set: the item, each `--item` and each cited close. A member that names a design with no table refuses and nothing is queued.
+  With no such member it runs no git command. No mark says so: the item's title or body names the design (sd:15879).
   Before, the rule was text for a lead's branch: a change to a guard gets a failure table before round 1 (`skills/sd-ship/references/lane-rules.md:28`).
 
 The third wait stays text for the long form: it checks no lead pass and no open question.
@@ -399,7 +399,7 @@ The operator's private instructions gain one line that points at `decide-ask-rec
 - [ ] Today with no open run reads "Nothing is running." With a failed read it reads "Runs were not read".
 - [ ] One merged lane entry leaves one `pushed:landed:<repository>:<entry>` row after two dispatch ticks.
 - [ ] On Decide, a ruling that starts `Taken unasked:` shows under its session; Reverse puts its question back in Decisions.
-- [ ] `sd-ship lane enqueue --build <id>` for a `mechanism` member with no failure table exits non-zero and queues nothing. The long form does the same.
+- [ ] `sd-ship lane enqueue --build <id>` for a member that names a design with no failure table exits non-zero and queues nothing. The long form does the same.
 - [ ] `cron-jobs.sh run morning-run` with a fake `claude` and `sd` exits 0. Its command line names no push, merge, mail or Slack tool.
 - [ ] `bin/sd-docs-lint` passes from the repository root.
 

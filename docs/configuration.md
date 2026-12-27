@@ -376,15 +376,14 @@ The reserved `sd` namespace declares these settings:
 - `sd.bundle_max`: how many items one build bundle takes when this machine claims it, a mechanical item half
   of one. Absence reads 3. The claim fixes a build child's budget at 120 minutes per 3 slots it took, never
   less. It grants nothing.
-- `sd.bundle_max_low`: how many items one build bundle takes while every member reads low risk: marked
-  `risk=low` in its fields, or its area averaged 0.5 blocking build rounds per item or fewer over 30 days.
+- `sd.bundle_max_low`: how many items one build bundle takes while every member reads low risk:
+  its area averaged 0.5 blocking build rounds per item or fewer over 30 days.
   Low items that name one file group into one bundle of at most three; past three, or on a migration
-  (`build.MIGRATIONS`), a low item naming a file already in the bundle stops it, as does one naming a file a normal member changes; `risk=normal`, an item naming a `docs/work/`
-  design, or an area with no build history caps it at `sd.bundle_max`; an item naming `build.STATE_CODE`
+  (`build.MIGRATIONS`), a low item naming a file already in the bundle stops it, as does one naming a file a normal member changes; an area with no build history caps it at `sd.bundle_max`; an item naming `build.STATE_CODE`
   builds alone, whatever the cap. Absence reads 8. The claim notes on
-  each item why it joined or was left out. It grants nothing. An item marked `risk=mechanism` adds a
-  new mechanism: it builds alone, and its build reaches no review until the body or its design.md holds
-  a failure table.
+  each item why it joined or was left out. It grants nothing. An item that names a `docs/work/<date>-<slug>/`
+  design in its title or body adds a new mechanism: it builds alone, and its build reaches no review until
+  the body or each design.md it names holds a failure table.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
   all-mechanical bundle. Every builder call runs at high effort, whatever the model. It grants nothing.

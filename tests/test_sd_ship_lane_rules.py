@@ -80,7 +80,7 @@ class MovedLaneRules(unittest.TestCase):
                 self.assertIn(phrase, rule)
         self.assertNotIn("manual", rule, "the rule that lets a lead enqueue names `auto` alone")
         self.assertEqual(waits, "- It waits for the operator in three cases. The setting is `manual`, has no row or does "
-                                "not read. A `mechanism` member has no failure table. A blocker or a question is open "
+                                "not read. A member that names a `docs/work` design has no failure table. A blocker or a question is open "
                                 "on a member.")
         self.assertTrue(rules[rules.index(waits) + 1].startswith("- Request Copilot only on a PR the operator names"),
                         "a review request reaches a person: that line stays, right after the lead rule")
