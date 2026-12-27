@@ -74,9 +74,10 @@ window.TODAY_PINNED = [];
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 
   let DOC = null, NEEDS = [], ALL = new Map(), OTHER = new Map(), SNOOZED = [], ACTIVE = null, srcFilter = null, intent = null, query = '', picked = [];
-  // sd:15983: Running now draws from RUN, the newest /api/now answer: the page's own read, or the one each Queue read takes
-  // with its documents, so the band and the table under it hold one moment. RUN null: runWhy says why it was not read.
-  let RUN = null, runWhy = '';
+  // sd:15983: Running now draws from RUN, the newest /api/now answer: the page's own read, or the one each Queue read starts
+  // beside its documents (readRun). RUN null: runWhy says why it was not read. runN numbers the reads and runOut is the
+  // newest that failed: an answer from before a failure brings nothing back.
+  let RUN = null, runWhy = '', runN = 0, runOut = 0;
   const runDoc = doc => { if (!RUN || doc.now >= RUN.now) RUN = doc; };
   // pack sd:7271: the Queue view's suggested rows, keyed by item number as Tasks keys a task (?row=<id>): SUGG is each one
   // the read suggests, SROW its /api/tasks row once its Details were read, and TD the Tasks page's Details (task-details.js).
@@ -1135,19 +1136,26 @@ window.TODAY_PINNED = [];
     QV.busy = false;
     await loadQueue();
   }
-  // The view's documents; `fresh`: the page has just read /api/now itself. Of overlapping reads only the newest draws the
-  // table, and an older one ends with it, so a read from before a write never brings back what the write ended.
-  function loadQueue(fresh) { return QV.flight = readQueue(DOC && !fresh, QV.n = (QV.n || 0) + 1); }
-  async function readQueue(now, mine) {
+  // The view's documents, and Running now beside them unless the page has just read /api/now itself (`fresh`). Nothing
+  // waits for /api/now, the slow one: the table and what a write says draw first, and the band when it answers (sd:15983).
+  // Of overlapping reads only the newest draws the table, and an older one ends with it, so a read from before a write
+  // never brings back what the write ended.
+  function loadQueue(fresh) {
+    QV.flight = readQueue(QV.n = (QV.n || 0) + 1);
+    if (DOC && !fresh) readRun();
+    return QV.flight;
+  }
+  function readRun() {
+    const n = ++runN;
+    return shell.getJSON('/api/now').then(doc => { if (n > runOut) runDoc(doc); }, err => { if (n === runN) { RUN = null; runWhy = err.message; runOut = n; } })
+      .then(() => { runningBand(); if (DOC) lamps(); });
+  }
+  async function readQueue(mine) {
     QV.seen = true;
     const get = path => shell.getJSON(path).then(doc => [doc, ''], err => [null, err.message]);
     // The Tasks page's rows feed All items' rows and count (pack sd:8127), and Suggested's rows' tasks (pack sd:7334).
-    const [[l, le], [b, be], [r, re], [t, te], [d, de] = []] = await Promise.all(['/api/queue', '/api/queue/builds?show=all', '/api/queue/runner', '/api/tasks', ...(now ? ['/api/now'] : [])].map(get));
-    if (d) runDoc(d);
+    const [[l, le], [b, be], [r, re], [t, te]] = await Promise.all(['/api/queue', '/api/queue/builds?show=all', '/api/queue/runner', '/api/tasks'].map(get));
     if (mine !== QV.n) return QV.flight;
-    if (de) { RUN = null; runWhy = de; }
-    if (RUN || runWhy) runningBand();
-    if (DOC) lamps();
     Object.assign(QV, { lanes: l, lanesErr: le, built: b, builtErr: be, runner: r, runnerErr: re, tasks: t, tasksErr: te, tasksAt: (QV.tasksAt || 0) + 1 });
     qAdopt();
     QV.read = true; restore();
@@ -1618,7 +1626,7 @@ window.TODAY_PINNED = [];
   // runs no command, a selection whose row is gone moves to the first row the filter shows, and a failed read clears the page.
   let reading = null, failed = '';
   function adopt(doc) {
-    DOC = doc; runDoc(doc); NEEDS = doc.needs || []; SNOOZED = doc.snoozed; ACTIVE = doc.active || null;
+    DOC = doc; runDoc(doc); runN++; NEEDS = doc.needs || []; SNOOZED = doc.snoozed; ACTIVE = doc.active || null;
     ALL = new Map(); NEEDS.forEach(r => { ALL.set(r.id, r); (r.members || []).forEach(m => ALL.set(m.id, m)); });
     OTHER = others(doc);
     ADV = advHidden(doc); SUGG = suggested(doc); OPENI = openItems(); PARKI = parkedItems(); ADVI = advItems();
@@ -1631,7 +1639,7 @@ window.TODAY_PINNED = [];
              state: doc.snooze_error ? window.snooze.unread(doc.snooze_error, '/api/now') : null,
              again: Object.values(doc.observed || {}).some(seen => seen?.refreshing) };
   }
-  function clear(err) { DOC = RUN = null; runWhy = err.message; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SAT.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
+  function clear(err) { DOC = RUN = null; runWhy = err.message; runOut = runN; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SAT.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
   function draw() {
     if (DOC) return render();
     // Nothing from the last read stays on screen: rows, counts, lamps, the observed time, the selection and the badge.

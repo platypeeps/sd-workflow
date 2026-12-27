@@ -5502,7 +5502,7 @@ const band = () => [...ELS.running.html.matchAll(/<span class="id">sd:(\\d+)</g)
 
     def test_a_cancelled_entry_leaves_running_now_with_the_queues_read(self):
         """Lead review of sd:15983: the write read the Queue's documents again and not Running now's, so the band kept the
-        entry the table had dropped. Both come from one read, and that read asks each document once."""
+        entry the table had dropped. Each Queue read asks Running now's document too, and each document once."""
         out = self.run_view("R.before = band(); R.gets = OUT.gets.length; " + self.lane_act("cancel", 9)
                             + " R.after = band(); R.said = ELS['queue-said'].textContent; R.lamp = ELS['lamp-running'].val.html;",
                             before=self.BAND)
@@ -5538,6 +5538,48 @@ const band = () => [...ELS.running.html.matchAll(/<span class="id">sd:(\\d+)</g)
                             f" late.forEach(f => f()); {self.MOVES} R.after = [band(), /sd:9\\b|#9\\b/.test(ELS.queue.html)];", before=self.BAND)["R"]
         self.assertEqual((out["before"], out["after"]), ([[12], False], [[12], False]))
 
+    #: From here on each read of `paths` waits until `answer()`; its answer is the one that stood when it was asked.
+    HOLD = ("const A3 = ANSWER, waiting = []; const hold = paths => { ANSWER = (p, b) => paths.includes(p) ? new Promise(ok => {"
+            " const was = A3(p, b); waiting.push(() => ok(was)); }) : A3(p, b); };"
+            " const answer = async () => { waiting.splice(0).forEach(f => f()); " + MOVES + " };"
+            " const listed = id => new RegExp('(sd:|#)' + id + '\\\\b').test(ELS.queue.html); ")
+
+    def test_the_table_drops_a_cancelled_entry_before_running_now_is_read(self):
+        """Lead ruling on sd:15983: /api/now takes seconds, so the table does not wait for it; the band follows."""
+        out = self.run_view(self.HOLD + f"hold(['/api/now']); {self.gone(9)}" + self.lane_act("cancel", 9)
+                            + " R.held = [band(), listed(9), ELS['queue-said'].textContent.includes('sd:9 cancelled.')];"
+                              " await answer(); R.after = [band(), listed(9)];", before=self.BAND)["R"]
+        self.assertEqual((out["held"], out["after"]), ([[9, 12], False, True], [[12], False]))
+
+    def test_a_failed_write_is_said_before_running_now_is_read(self):
+        out = self.run_view(self.HOLD + "hold(['/api/now']); " + self.lane_act("cancel", 9) + " R.said = ELS['queue-said'].textContent;",
+                            before=self.BAND, answers={"/api/queue/move": [400, {"error": "sd:9 is running"}]})["R"]
+        self.assertEqual(out["said"], "system: sd:9 not cancelled: sd:9 is running. The queue is unchanged.")
+
+    def test_a_filter_press_draws_the_table_before_running_now_is_read(self):
+        out = self.run_view(self.HOLD + f"open('system'); R.before = listed(9); hold(['/api/now']); {self.gone(9)} press('open'); {self.MOVES}"
+                            " R.held = [repos().includes('system:true'), listed(9)];",
+                            before=self.BAND)["R"]
+        self.assertEqual((out["before"], out["held"]), (True, [True, False]))
+
+    def test_running_now_draws_before_a_slower_queue_read_and_leaves_the_table(self):
+        out = self.run_view(self.HOLD + "window.shell.view.current = () => 'queue'; open('system'); const drawn = ELS.queue.html;"
+                            " hold(['/api/queue', '/api/queue/builds?show=all', '/api/queue/runner', '/api/tasks']);"
+                            f" {self.gone(9)} NOW_IS = [200, lists([12])]; ELS.queue.html = 'as drawn'; TICKS[0](); {self.MOVES}"
+                            " R.first = [band(), ELS.queue.html]; await answer(); R.then = [band(), listed(9), ELS.queue.html !== drawn];", before=self.BAND)["R"]
+        self.assertEqual((out["first"], out["then"]), ([[12], "as drawn"], [[12], False, True]))
+
+    def test_an_answer_from_before_a_failed_read_brings_nothing_back(self):
+        """The timer's read was out when the write landed, the write's own read of Running now failed, and then the
+        older one answered: the band stays not read, for the entry it lists has gone."""
+        out = self.run_view(self.HOLD + "window.shell.view.current = () => 'queue'; hold(['/api/now']);"
+                            f" TICKS[0](); {self.MOVES} hold([]); const A4 = ANSWER;"
+                            " ANSWER = (p, b) => p === '/api/now' ? [500, { error: 'no answer' }] : A4(p, b);"
+                            + self.lane_act("cancel", 9) + " R.failed = ELS.running.html; await answer(); R.after = ELS.running.html;",
+                            before=self.BAND)["R"]
+        self.assertIn("<b>Running now was not read:</b> no answer.", out["failed"])
+        self.assertEqual(out["after"], out["failed"])
+
     def gone(self, item):
         """The lanes read without `item`, as the read after a cancel finds it."""
         doc = queue_screen.document(self.connection, now=NOW)
@@ -5546,7 +5588,7 @@ const band = () => [...ELS.running.html.matchAll(/<span class="id">sd:(\\d+)</g)
         text = json.dumps(doc).replace(self.SYSTEM, str(self.checkout))
         return f"QDOCS['/api/queue'] = [200, {text}]; "
 
-    def test_a_failed_write_is_said_after_running_now_was_read_again(self):
+    def test_a_failed_write_is_said_and_reads_running_now_once(self):
         out = self.run_view("R.gets = OUT.gets.length; " + self.lane_act("cancel", 9) + " R.said = ELS['queue-said'].textContent;",
                             before=self.BAND, answers={"/api/queue/move": [400, {"error": "sd:9 is running"}]})
         self.assertEqual(out["R"]["said"], "system: sd:9 not cancelled: sd:9 is running. The queue is unchanged.")
