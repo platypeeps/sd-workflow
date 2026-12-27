@@ -162,7 +162,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None)
 
 
-def as_prepare(check: Callable[..., None], *arguments: Any, then: str = "; nothing was queued or pushed") -> None:
+def as_prepare(check: Callable[..., object], *arguments: Any, then: str = "; nothing was queued or pushed") -> None:
     """Run a `check` that prepare or GitHub makes later; its refusal is the lane's, ending in `then`."""
     from sd_ship_remote import Refusal  # noqa: PLC0415
     try:
