@@ -40,10 +40,10 @@
   <div id="state" hidden></div>
 
   <h2 class="sr">Readings</h2>
-  <annunciator-strip><ul class="annunciator" id="annunciator" aria-label="Metrics annunciator"></ul></annunciator-strip>
+  <annunciator-strip data-views="cost flow review spend"><ul class="annunciator" id="annunciator" aria-label="Metrics annunciator"></ul></annunciator-strip>
   <!-- The toolbar standard (sd:5281): the shell's Shapeshift bar; the filter row holds the time range (pack sd:7084). -->
   <div class="toolbar" id="toolbar" data-shift></div>
-  <div class="filters toolbar-2" id="filterbar" role="group" aria-label="Filters">
+  <div class="filters toolbar-2" id="filterbar" data-views="cost flow review spend" role="group" aria-label="Filters">
     <!-- metrics.js draws the buttons (RANGES) and keeps the choice in the address, ?range=6mo (pack sd:7208). -->
     <div class="vseg" id="range" role="group" aria-label="Time range"></div>
     <button class="help" type="button" aria-label="Help: time range" data-help="<b>One range for the page.</b> 7d: CI reads 7 days; dollars, Usage and Providers read this calendar month. 6mo: Spend adds dollars by bill for each of the last six calendar months, this one to date, and Providers and CI read those months. The lamps, the 7-day window, the week and Usage keep their spans in both; Age counts open items now."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button>
@@ -196,6 +196,22 @@
         <p class="foot-note" id="waste-note"></p></details>
     </section>
   </div>
+  <!-- Settled (settled.js; Reports' GitHub Settled view until sd:15977): merged and closed
+       contributions per day and per repository, from /api/contributions/page. -->
+  <section class="settled" id="view-settled" aria-labelledby="settled-h" hidden>
+    <div id="state-settled" hidden></div>
+    <div class="sec-head">
+      <h2 id="settled-h">Settled on GitHub</h2>
+      <p class="tally" id="settled-tally"></p>
+    </div>
+    <h3 class="sub">Settled per day, last 28 days</h3>
+    <p class="tp-key"><span><i class="m"></i>merged</span><span><i class="c"></i>closed</span></p>
+    <div class="tp" id="tp" role="img"></div>
+    <p class="tp-note" id="tp-note"></p>
+    <h3 class="sub">Per repository</h3>
+    <div class="bars" id="bars" role="img"></div>
+    <p class="note">Merged and closed rows stay for the record, counted per repository.</p>
+  </section>
 </main>
 
 <div class="details" id="details"><p class="note">Reading the Metrics readings…</p></div>
@@ -204,6 +220,7 @@
 <script src="/ui/read.js"></script>
 <script src="/ui/metrics.js"></script>
 <script src="/ui/lane-runs.js"></script>
+<script src="/ui/settled.js"></script>
 <script src="/ui/shell.js"></script>
 </body>
 </html>

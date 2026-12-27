@@ -246,8 +246,7 @@ window.PAGE_FILTER = { reports: 'reports, bodies included' };
 // the cadence still feeds the family lamps, and an old #view=cadence link lands on Health.
 // Status's Needs action replaces the old Needs attention view (sd:5724).
 window.PAGE_AREAS = 'reports';
-// By name; the list opens first. GitHub Settled is settled.js's (operator 2026-12-24).
-window.PAGE_VIEWS = [{ id: 'settled', label: 'GitHub Settled' }, { id: 'reports', label: 'Reports', first: true }];
+window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }];
 if (location.pathname === '/reports' && /^#view=cadence$/.test(location.hash)) location.replace('/health#view=jobs');
 // The shell walks these rows on j / k.
 window.PAGE_LIST = { when: () => window.shell.view.current() === 'reports', rows: () => tbody.querySelectorAll('tr[data-id]'), select: id => select(id, false), clear: () => !!activeFilters().length && (clearAll(), true) };

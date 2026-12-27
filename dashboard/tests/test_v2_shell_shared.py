@@ -2070,6 +2070,8 @@ function El(tag) { const e = { tagName: tag, id: '', attrs: {}, hidden: false, d
   addEventListener(t, f) { (e.listeners[t] = e.listeners[t] || []).push(f); }, fire(t, ev) { (e.listeners[t] || []).forEach(f => f(Object.assign({ type: t, target: e, preventDefault() {} }, ev))); },
   focus() { OUT.focused = e.id; }, closest() { return null; } };
   return e; }
+// What belongs to some views only, as the page's html marks it (data-views): a strip of one view, a filter row of both.
+var PARTS = ['reports', 'reports cadence'].map(views => ({ dataset: { views }, hidden: false }));
 var PANELS = {}, MADE = [], HOST = WITH_HOST ? El('div') : null, TOOLBAR = El('div');
 ['reports', 'cadence'].forEach(id => { const p = El('section'); p.id = 'view-' + id; PANELS[p.id] = p; });
 var document = { readyState: 'loading', activeElement: null,
@@ -2077,6 +2079,7 @@ var document = { readyState: 'loading', activeElement: null,
   // markup.js's put() parses its markup in a <template>; here the markup is kept as text.
   createElement: tag => { if (tag === 'template') return { set innerHTML(v) { this.content = v; } }; const e = El(tag); MADE.push(e); return e; },
   querySelector: () => null,
+  querySelectorAll: sel => sel === '[data-views]' ? PARTS : [],
   addEventListener(t, f) { (DOC[t] = DOC[t] || []).push(f); },
   dispatchEvent(e) { if (e.type === 'shell:view') OUT.events.push(e.detail); if (e.type === 'shell:area') OUT.areas.push(e.detail);
     (DOC[e.type] || []).forEach(f => f(e)); } };
@@ -2168,6 +2171,14 @@ class TheViewSwitch(ViewCase):
         self.assertEqual((r["cur"], r["links"]), (None, [None, None, None]))
         self.assertEqual((r["back"], r["cur2"], r["links2"]), (True, "reports", [None, None, "true"]))
         self.assertEqual(out["events"], [{"id": "reports", "first": True, "api": None}])
+
+    def test_a_part_that_names_its_views_shows_with_them_alone(self):
+        # sd:15977: a page whose views come from several scripts keeps one lamp strip per view; only the shown view's is on screen.
+        out = self.run_view("const hid = () => PARTS.map(p => p.hidden); R.first = hid(); view.show('cadence'); R.other = hid();"
+                            " view.show('reports'); R.back = hid();")
+        self.assertEqual((out["R"]["first"], out["R"]["other"], out["R"]["back"]), ([False, False], [True, False], [False, False]))
+        # The strip's own display would beat the hidden attribute without this rule.
+        self.assertIn("[data-views][hidden]", SHELL_CSS)
 
     def test_storage_that_throws_is_no_view(self):
         # sd:5753: keep: false went with the last views that set it (Designs' and Contributions' Hidden); a stored id no page
@@ -2801,17 +2812,27 @@ class TheOneViewModel(unittest.TestCase):
     TAB = re.compile(r"""role=["']?tab(list|panel)?\b|'role', 'tab|class="(subviews|sv)\b|\bsv-[a-z]""")
 
     def declared(self, stem):
-        """The view ids `stem`'s script declares, and whether the script keeps only those whose panel its document holds."""
-        js = (STATIC / f"{stem}.js").read_text(encoding="utf-8") if (STATIC / f"{stem}.js").exists() else ""
-        # The whole statement: Briefs declares one list for /briefs and one for /briefs/cadence (`? [...] : [...]`).
-        block = re.search(r"PAGE_VIEWS = (.*?\])(\.filter\(v => [^\n]*\))?;", js, re.S)
-        # A view that names another view's panel (panel: 'reports', sd:5461) has no panel of its own.
-        own = [m.group(1) for m in re.finditer(r"\{ id: '([a-z0-9-]+)'[^}]*\}", block.group(1)) if "panel:" not in m.group(0)] if block else []
-        # Documents' one view is the list its address names (`id: LISTED`), each a panel of documents.html (sd:15772).
-        lists = re.search(r"const LISTS = \{([^}]*)\};", js)
-        if block and lists and "{ id: LISTED," in block.group(1):
-            own += re.findall(r"(\w+): '", lists.group(1))
-        return (set(own) | set(re.findall(r'data-place-view="([a-z0-9-]+)"', self.PAGES[stem])), bool(block and block.group(2)))
+        """The view ids the scripts of `stem`'s document declare: all of them, and those a script declares only where the
+        document holds the panel. A script sets the list, or adds its own to it (`(window.PAGE_VIEWS || []).concat`)."""
+        views: set[str] = set()
+        kept: set[str] = set()
+        for name in re.findall(r'src="/ui/([\w-]+\.js)', self.PAGES[stem]):
+            js = PAGE_JS.get(name, "")
+            # The whole statement: Briefs declares one list for /briefs and one for /briefs/cadence (`? [...] : [...]`).
+            block = re.search(r"^ *window\.PAGE_VIEWS = (\(window\.PAGE_VIEWS \|\| \[\]\)\.concat\()?([^{;\n]*\[?\n?\s*\{ id: .*?\])(\.filter\(v => [^\n]*\))?\)?;", js, re.S | re.M)
+            if not block:
+                continue
+            # A view that names another view's panel (panel: 'reports', sd:5461) has no panel of its own.
+            own = {m.group(1) for m in re.finditer(r"\{ id: '([a-z0-9-]+)'[^}]*\}", block.group(2)) if "panel:" not in m.group(0)}
+            # Documents' one view is the list its address names (`id: LISTED`), each a panel of documents.html (sd:15772).
+            lists = re.search(r"const LISTS = \{([^}]*)\};", js)
+            if lists and "{ id: LISTED," in block.group(2):
+                own |= set(re.findall(r"(\w+): '", lists.group(1)))
+            if not block.group(1):
+                views, kept = set(), set()
+            views |= own
+            kept |= own if block.group(3) else set()
+        return views | set(re.findall(r'data-place-view="([a-z0-9-]+)"', self.PAGES[stem])), kept
 
     def test_every_rail_page_is_read(self):
         from sd_dashboard import v2
@@ -2836,14 +2857,12 @@ class TheOneViewModel(unittest.TestCase):
             stray += [f"{stem}: view-{p}" for p in sorted(panels - views)]
             # sd:15784: a view is on the page that holds its panel. A script that two documents load (Health's, with the
             # GitHub plugin's Checkouts; Management's, with its Repos) keeps the views whose panel its document holds.
-            if 'id="viewswitch"' not in page and not kept:
-                missing += [f"{stem}: {v}" for v in sorted(views - panels)]
-            elif kept:
-                elsewhere[stem] = sorted(views - panels)
+            if 'id="viewswitch"' not in page:
+                missing += [f"{stem}: {v}" for v in sorted(views - kept - panels)]
+            if kept - panels:
+                elsewhere[stem] = sorted(kept - panels)
         self.assertEqual((stray, missing), ([], []))
         self.assertEqual(elsewhere, {"health": ["checkouts"], "management": ["repos"]})
-        for stem in elsewhere:
-            self.assertRegex((STATIC / f"{stem}.js").read_text(encoding="utf-8"), r"\]\.filter\(v => (document\.getElementById\(`view-\$\{v\.id\}`\)|HAS\(v\.id\))\);")
 
 
 class TheFilterBar(unittest.TestCase):

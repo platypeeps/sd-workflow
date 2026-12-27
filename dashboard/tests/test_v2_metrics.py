@@ -3069,7 +3069,7 @@ class ThePage(BrowserSession):
         self.assertIn("<title>Metrics · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "metrics.js", "lane-runs.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "metrics.js", "lane-runs.js", "settled.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
@@ -3111,12 +3111,12 @@ window.shell.state = (s, at) => at ? OUT.slots.push([at, s && s.kind]) : pageSta
 class TheScript(Controlled):
     """metrics.js against the document `metrics_screen` builds from the fixture database."""
 
-    def run_page(self, body, doc=None, status=200, before=""):
+    def run_page(self, body, doc=None, status=200, before="", after=""):
         doc = doc if doc is not None else self.doc()
         script = (STAND_IN + before + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + METRICS_SHELL + READ_SHELL
                   + f"\nvar DOC = {json.dumps(doc)}, STATUS = {status};\n"
                   + "ANSWER = (path, body) => path === '/api/metrics' ? [STATUS, DOC] : [404, { error: 'no answer' }];\n"
-                  + METRICS_JS + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\n"
+                  + METRICS_JS + after + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\n"
                   + "(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]); return JSON.stringify(OUT); }\n")
@@ -3126,6 +3126,76 @@ class TheScript(Controlled):
         out = json.loads(result.stdout)
         self.assertIsNone(out["error"])
         return out
+
+    SETTLED = {"read": "2026-01-20T12:00:00Z", "github_dates": True,
+               "settled": [{"repo": "example-org/system", "merged": 3, "closed": 1}, {"repo": "example-org/tools", "merged": 0, "closed": 2}],
+               "settled_other": {"internal": {"merged": 1, "closed": 0}, "external": {"merged": 0, "closed": 4}},
+               # The read's own hour on other days, so each is one whole local day apart in any zone.
+               "settled_recent": [{"at": "2026-01-20T12:00:00Z", "how": "merged"}, {"at": "2026-01-19T12:00:00Z", "how": "merged"},
+                                  {"at": "2026-01-19T12:00:00Z", "how": "closed"}, {"at": "2025-12-24T12:00:00Z", "how": "merged"},
+                                  {"at": "2025-12-01T12:00:00Z", "how": "closed"}],
+               "settled_older": {"internal": 2, "external": 1}, "settled_undated": {"internal": 1}}
+    #: The page with settled.js loaded; `showView('settled')` is the shell's switch to the view, and the two charts keep their labels.
+    SETTLED_PAGE = """var SHOWN = 'spend'; window.shell.view.current = () => SHOWN;
+['tp', 'bars'].forEach(id => { const e = document.getElementById(id); e.attrs = {}; e.setAttribute = (k, v) => { e.attrs[k] = v; }; });
+const showView = id => { SHOWN = id; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id } })); };
+"""
+    SETTLED_READ = ("R.tally = ELS['settled-tally'].textContent; R.note = ELS['tp-note'].textContent; R.tp = ELS.tp.html; R.days = ELS.tp.attrs['aria-label'];"
+                    " R.bars = ELS.bars.html; R.repos = ELS.bars.attrs['aria-label'];")
+
+    def settled(self, body, page=None, status=200):
+        answer = (f"\n{{ const was = ANSWER; ANSWER = (path, body) => path === '/api/contributions/page'"
+                  f" ? [{status}, {json.dumps(self.SETTLED if page is None else page)}] : was(path, body); }}\n")
+        return self.run_page(body, after=self.SETTLED_PAGE + answer + (V2 / "static" / "settled.js").read_text(encoding="utf-8"))
+
+    def test_settled_reads_the_contributions_when_it_first_shows_and_counts_them(self):
+        """sd:15977: Settled is a view of Metrics; it was Reports' GitHub Settled."""
+        out = self.settled("R.before = OUT.gets.slice(); showView('settled'); await flush(); " + self.SETTLED_READ
+                           + " showView('spend'); await flush(); showView('settled'); await flush();")
+        r = out["R"]
+        self.assertEqual(r["before"], ["/api/metrics"], "the view reads nothing until it shows")
+        self.assertEqual(out["gets"], ["/api/metrics", "/api/contributions/page"], "showing it again reads nothing more")
+        # 6 named rows and 5 the document folded into other repositories.
+        self.assertEqual(r["tally"], "11 rows · 4 merged · 7 closed")
+        self.assertRegex(r["days"], r"^3 merged and 1 closed from \w{3} \d+ to \w{3} \d+; busiest day \w{3} \d+ with 2$")
+        self.assertEqual(len(re.findall(r'<rect class="m"', r["tp"])), 28)
+        self.assertEqual(len(re.findall(r": 1 merged, 1 closed</title>", r["tp"])), 1)
+        # One row settled before the 28 days, beside the three the document already counted as older.
+        self.assertIn("4 settled before this window.", r["note"])
+        self.assertIn("1 settled row has no merge or close date.", r["note"])
+        self.assertEqual(r["repos"], "Settled contributions per repository: example-org/system 4, example-org/tools 2, other repositories 5")
+        self.assertIn('<span class="name" title="example-org/system">example-org/system</span><span class="v">4</span>', r["bars"])
+        self.assertIn('width="80.0%"', r["bars"], "a bar is its share of the longest")
+
+    def test_settled_says_what_it_cannot_show(self):
+        cases = (({**self.SETTLED, "github_dates": False}, 200, "Settle dates not recorded", "update the command pack"),
+                 ({"read": "2026-01-20T12:00:00Z", "github_dates": True, "settled": []}, 200, r"^0 merged and 0 closed from ", "days are local"),
+                 ({"error": "no such table: contribution"}, 500, "Settle dates not read", ""))
+        for page, status, days, note in cases:
+            with self.subTest(days=days):
+                r = self.settled("showView('settled'); await flush(); " + self.SETTLED_READ, page=page, status=status)
+                self.assertRegex(r["R"]["days"], days)
+                self.assertIn(note, r["R"]["note"])
+        self.assertEqual((r["R"]["tally"], r["R"]["repos"], r["R"]["bars"]), ("", "Settled contributions not read", ""))
+        self.assertIn(["state-settled", "error"], r["slots"])
+        empty = self.settled("showView('settled'); await flush(); " + self.SETTLED_READ, page=cases[1][0])["R"]
+        self.assertEqual((empty["tally"], empty["repos"]), ("0 rows · 0 merged · 0 closed", "No settled contributions"))
+        self.assertIn("none in this window", empty["tp"])
+        self.assertIn('<span class="name">No settled rows</span>', empty["bars"])
+
+    def test_read_again_reads_the_view_that_shows(self):
+        out = self.settled("await window.PAGE_AGAIN.run(); await flush(); R.list = OUT.gets.slice();"
+                           " showView('settled'); await flush(); await window.PAGE_AGAIN.run(); await flush();")
+        self.assertEqual(out["R"]["list"], ["/api/metrics", "/api/metrics"])
+        self.assertEqual(out["gets"][2:], ["/api/contributions/page", "/api/contributions/page"])
+
+    def test_the_settled_view_shows_without_the_readings_strip_and_the_range(self):
+        """sd:15977: the strip and the range and month picks are the four readings views'; Settled counts 28 days of its own."""
+        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        readings = 'data-views="cost flow review spend"'
+        self.assertIn(f"<annunciator-strip {readings}>", page)
+        self.assertRegex(page, f'<div class="filters toolbar-2" id="filterbar" {readings}')
+        self.assertIn({"id": "settled", "label": "Settled"}, v2.plugins.page_views(V2 / "metrics.html"))
 
     def test_every_command_is_registered_with_the_design_id_risk_and_key(self):
         out = self.run_page("R.reg = REG.map(c => [c.id, c.on, c.risk, c.key, c.executes]);")
@@ -3192,7 +3262,7 @@ class TheScript(Controlled):
         page = (V2 / "metrics.html").read_text(encoding="utf-8")
         self.assertLess(page.index('id="annunciator"'), page.index('<div id="view-'), "Readings stay at the top")
         groups = {m.group(1): m.group(2)
-                  for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|</main>)', page, re.S)}
+                  for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|<section [^>]*id="view-settled"|</main>)', page, re.S)}
         panels = {view: re.findall(r'<section class="panel" id="([a-z-]+)"', body) for view, body in groups.items()}
         self.assertEqual(panels, {"spend": ["spend", "usage", "scorecard", "week"],
                                   "flow": ["phases", "times", "lane-runs", "ci", "prs", "age"],

@@ -688,7 +688,7 @@ class TheCoverage(ScreenCase):
         for gone in ("Issues", "Intake", "GitHub", "Contributions"):
             self.assertNotIn(gone, named)
             self.assertNotIn(gone, v2.SECTIONS)
-        self.assertIn("counted on Reports, under GitHub Settled", body)
+        self.assertIn("counted on Metrics, under Settled", body)
 
     def test_help_md_links_every_rail_page(self):
         body = help_screen.HELP.read_text(encoding="utf-8")

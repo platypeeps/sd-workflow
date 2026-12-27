@@ -639,7 +639,7 @@ fieldset.cap-in label { display: flex; gap: var(--space-xs); align-items: center
 .rail nav .subnav a:hover { color: var(--color-ink); }
 .rail nav .subnav a[aria-current="true"] { color: var(--color-ink); box-shadow: inset var(--rule-hair) 0 0 var(--color-accent); }
 .rail nav .subnav .n { margin-left: auto; font: 400 var(--text-xs)/1 var(--font-data); color: var(--color-muted); }
-.rail nav .subnav .n[hidden], main [id^="view-"][hidden], :is(.toolbar-2, .filters) > [hidden] { display: none; }
+.rail nav .subnav .n[hidden], main [id^="view-"][hidden], [data-views][hidden], :is(.toolbar-2, .filters) > [hidden] { display: none; }
 body[data-rail="min"] .rail nav .subnav { display: none; }
 .rail nav .subnav[hidden] { display: none; }
 @media (pointer: coarse) { .rail nav .subnav a { min-height: var(--row-touch); } }

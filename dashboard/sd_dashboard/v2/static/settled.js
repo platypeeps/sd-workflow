@@ -1,4 +1,4 @@
-// GitHub Settled (sd:15772, operator 2026-12-24): a view of Reports, the GitHub page's Settled view until then (sd:2113).
+// Settled (sd:2113): a view of Metrics; the GitHub page's until sd:15772, then Reports' until sd:15977.
 // Merged and closed contributions per local day over 28 days, then per repository, from /api/contributions/page
 // (contribution_screen.document). The dashboard makes no GitHub call: the dates are the ones the shadow collector records
 // (sd:5301). The view reads when it first shows and on Read again. Every value is escaped through markup.js's html`…`.
@@ -9,6 +9,8 @@
   // A day is the browser's local day; the document carries 29 days of dates, so any zone's 28 are inside it (sd:5301).
   const DAYS = 28, dayOf = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
   const fmt = t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  // A page script adds its views to the ones declared before it. Its key is e: s is Spend's.
+  window.PAGE_VIEWS = (window.PAGE_VIEWS || []).concat([{ id: 'settled', label: 'Settled', key: 'e' }]);
   let DOC = null, reader = null;
   function drawDays() {
     const tp = $('tp'), note = $('tp-note');
@@ -52,12 +54,10 @@
     bars.setAttribute('aria-label', list.length ? 'Settled contributions per repository: ' + list.map(([r, c]) => `${r} ${c}`).join(', ') : 'No settled contributions');
     put(bars, html`${list.length ? list.map(([r, c]) => html`<span class="name" title="${r}">${r}</span><span class="v">${n(c)}</span><svg aria-hidden="true"><rect class="fill" x="0" y="0" width="${(c / max * 100).toFixed(1)}%" height="12" rx="2"/></svg>`) : html`<span class="name">No settled rows</span>`}`);
   }
-  // Read again reads the view that shows: the reports, or these counts.
+  // Read again reads the view that shows: the page's own, or these counts.
   const again = window.PAGE_AGAIN;
   window.PAGE_AGAIN = { title: 'Read the shown view again', run: () => (shown() ? reader?.load() : again?.run()) };
   document.addEventListener('shell:view', e => {
-    // The job family lamps filter the report list; they say nothing about these counts.
-    const strip = document.querySelector('annunciator-strip'); if (strip) strip.style.display = e.detail.id === 'settled' ? 'none' : '';
     if (e.detail.id !== 'settled' || reader) return;
     reader = window.shell.read({ source: '/api/contributions/page', what: 'the settled contributions', slot: 'state-settled', active: shown,
       adopt: doc => { DOC = doc; return { objects: [], state: null }; }, clear: () => { DOC = null; }, draw,

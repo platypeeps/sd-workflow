@@ -365,6 +365,8 @@
       const panel = viewPanel(v); if (panel) panel.hidden = panel !== shownPanel;
       if (viewLinks[i]) on ? viewLinks[i].setAttribute('aria-current', 'true') : viewLinks[i].removeAttribute('aria-current');
     });
+    // What belongs to some of a page's views (a lamp strip, a filter row) names them in data-views and shows with them alone.
+    document.querySelectorAll('[data-views]').forEach(el => { el.hidden = !el.dataset.views.split(' ').includes(id); });
     areaLabels();
     if (viewStarted) viewFire(id);
   }
