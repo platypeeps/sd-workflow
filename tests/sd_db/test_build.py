@@ -822,6 +822,9 @@ class Claim(Case):
                 self.assertEqual(build.designs(self.db, self.low(text)), named)
         titled = create_item(self.db, kind="task", title=f"Build {DESIGN}", repo=A, status="ready")
         self.assertTrue(build.mechanism(self.db, titled))
+        noted = self.low("Reword one line.")
+        add_note(self.db, noted, "comment", f"See {DESIGN}", session="reviewer")
+        self.assertFalse(build.mechanism(self.db, noted), "a note is discussion, not what the item asks for")
         for mark in ("mechanism", "normal", "low"):
             with self.subTest(mark=mark):
                 marked = self.item(fields={**LOW, "risk": mark})
