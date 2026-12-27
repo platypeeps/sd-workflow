@@ -129,6 +129,8 @@ class Designate(unittest.TestCase):
 
     def runner(self, code=0, said="mirror: queued plan -> notion private folder, page lab\n"):
         def run(argv, **options):
+            env = options.pop("env", {})  # the caller's own environment: a failed assertion would print its secrets
+            self.env = {name: env.get(name) for name in ("SD_RESEARCH_TRIGGER", "SD_PACK", "SD_PUBLISH_FROM_WORKTREE", "SD_MIRROR_DRY_RUN")}
             self.calls.append((argv, options))
             return subprocess.CompletedProcess(argv, code, said, "")
         return run
@@ -149,11 +151,10 @@ class Designate(unittest.TestCase):
         self.assertTrue(self.kit.conf_trusted(self.checkout, after))
         argv, options = self.calls[0]
         self.assertEqual((argv[-2].rsplit("/", 1)[1], argv[-1], options["cwd"]), ("sd-research-kit", "publish", str(self.checkout)))
-        self.assertEqual(options["env"]["SD_RESEARCH_TRIGGER"], "dashboard")
         # The plugin's kit finds core by SD_PACK (sd:13594).
-        self.assertEqual(options["env"]["SD_PACK"], str(Path(publish_drain_bin("sd")).parents[1]))
-        self.assertNotIn("SD_PUBLISH_FROM_WORKTREE", options["env"])
-        self.assertNotIn("SD_MIRROR_DRY_RUN", options["env"])
+        self.assertEqual(self.env, {"SD_RESEARCH_TRIGGER": "dashboard", "SD_PACK": str(Path(publish_drain_bin("sd")).parents[1]),
+                                    "SD_PUBLISH_FROM_WORKTREE": None, "SD_MIRROR_DRY_RUN": None})
+        self.assertFalse("env" in options, "the fixture records the caller's environment")
         self.assertEqual(options["timeout"], publishing.PUBLISH_SECONDS)
 
     def test_the_file_keeps_its_mode(self):
@@ -1044,6 +1045,44 @@ esac
         contract = (Path(__file__).resolve().parents[2] / "skills/_shared/references/publication-contract.md").read_text(encoding="utf-8")
         self.assertIn(said, " ".join(contract.split()))
 
+    #: How a request that is there cannot be read, and what the run says of it.
+    UNREAD = (("no permission", lambda path: path.chmod(0), "PermissionError"),
+              ("broken JSON", lambda path: path.write_text('{"repo": ', encoding="utf-8"), "JSONDecodeError"),
+              ("no object", lambda path: path.write_text("[]", encoding="utf-8"), "not a JSON object"))
+
+    def test_a_request_that_cannot_be_read_is_never_drained_and_is_named(self):
+        """sd:16001: nobody can say whether it carries `hold`, so it stays, and the run does not skip it in silence."""
+        path = self.queue / "lab.plan.notion.json"
+        for name, spoil, why in self.UNREAD:
+            with self.subTest(name):
+                path.unlink(missing_ok=True)
+                self.request()
+                spoil(path)
+                with self.assertRaisesRegex(ValueError, f"^Nothing was sent for plan: lab.plan.notion.json is held: could not be read .{why}"):
+                    publish_drain.start(None, self.checkout, "plan", spawn=self.spawn)
+                self.assertTrue(path.is_file())
+        self.assertEqual(self.spawned, [])
+
+    def test_a_drain_leaves_the_unreadable_request_sends_the_other_and_names_it(self):
+        self.request()
+        (self.queue / "lab.plan.drive.json").write_text('{"repo": ', encoding="utf-8")
+        code, document = self.ran("deliver")
+        self.assertNotIn("lab.plan.drive.json", (self.base / "prompt").read_text(encoding="utf-8"))
+        self.assertEqual([r["state"] for r in document["results"]], ["delivered", "held"])
+        self.assertEqual((code, document["state"]), (1, "failed"))
+        self.assertIn("held, not sent: lab.plan.drive.json: could not be read (JSONDecodeError)", document["reason"])
+        self.assertTrue((self.queue / "lab.plan.drive.json").is_file())
+
+    def test_a_request_spoiled_while_the_drain_ran_is_named_as_not_read(self):
+        self.request()
+        record = self.started()
+        (self.queue / "lab.plan.notion.json").write_text('{"repo": ', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"FAKE_MODE": "leave"}):
+            publish_drain.run(record)
+        document = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(document["results"][0]["state"], "held")
+        self.assertIn("lab.plan.notion.json: could not be read (JSONDecodeError)", document["reason"])
+
     def test_a_second_start_while_one_runs_is_refused(self):
         self.request()
         state = publish_drain.state_dir()
@@ -1073,6 +1112,7 @@ esac
         self.request()
         record = self.started()
         argv, options = self.spawned[0]
+        self.assertFalse("env" in options, "the fixture records the caller's environment")
         self.assertEqual((argv[2:4], options["start_new_session"]), (["run", str(record)], True))
         self.assertEqual(options["pass_fds"], (int(argv[4]),))
         publish_drain.run(record)
