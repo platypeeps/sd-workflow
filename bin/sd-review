@@ -994,6 +994,7 @@ def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: 
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
             rows = connection.execute(REBUTTED_QUERY, (since, "/".join(origin[:2]), branch, REBUTTED_ROWS, through)).fetchall()
             cited = {int(number) for body, *_rest in rows for number in re.findall(r"filed as (?:follow-up )?sd:([0-9]{1,18})\b", str(body))}
+            cited -= sd_review_material.delivered_items(root, connection, span[0], "/".join(origin[:2]), branch) if cited else set()
             open_items = frozenset(number for number in cited if connection.execute(  # one read each, as `filing_open` asks
                 "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (number,)).fetchone())
     except Exception as error:  # a failed read is unknown, not empty: say so, and review without it
@@ -1069,7 +1070,7 @@ def recorded_at(records: Sequence[Rebuttal], path: Any, summary: Any, line: Any,
 
 def tracked_as(disposition: Any, reason: Any, open_items: frozenset[int]) -> str | None:
     """`Rebuttal.filed`: "Filed" or "Parked" while the finding is tracked, "" for any other, and None for one whose
-    reason files it as an item (`FILED_REASON`) that is not open. A done or missing follow-up neither rebuts nor
+    reason files it as an item (`FILED_REASON`) that is not open. A done, missing or delivered follow-up neither rebuts nor
     tracks a defect that came back, its line changed or not (sd:15846): `rebuttals` lists it nowhere."""
     cited = FILED_REASON.search(reason) if isinstance(reason, str) else None
     if cited and int(cited[1]) not in open_items:

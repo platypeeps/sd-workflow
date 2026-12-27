@@ -202,6 +202,36 @@ class FiledFindingTests(RepeatFixture):
             self.assertEqual(self.filed(prompt), [f"- bin/tool.py:3: still open Filed: filed as follow-up sd:{still_open}: rare"])
         self.assertEqual(stderr, "")
 
+    def test_a_finding_whose_follow_up_this_branch_delivers_is_not_listed(self) -> None:
+        """sd:16067: a bundle that delivers the follow-up closes it at the merge, so the prompt that called its
+        defect tracked lost it. A commit's `Closes:` trailer or the branch's ship receipt says it is delivered."""
+        from sd_db import ship  # noqa: PLC0415 -- `import_sd_db` in setUp found it
+        items = {name: self.item() for name in ("trailer", "lead", "closing", "pending", "prose", "elsewhere", "open")}
+        with contextlib.closing(self.library.connect(self.database())) as connection:
+            for branch, item, more in ((BRANCH, items["lead"], {"closing": {"items": [items["closing"]]},
+                                                                "pending": {"closing": {"items": [items["pending"]]}}}),
+                                       ("topic", items["elsewhere"], {"closing": None})):
+                ship.save(connection, ship.receipt_key(REPOSITORY, branch, item), 0,
+                          {"repository": REPOSITORY, "branch": branch, "item": item, **more})
+        self.commit(f"a fix\n\nCloses: sd:{items['trailer']}")
+        reviewed = self.commit(f"a mention\n\nCloses: sd:{items['prose']}\nis only an example")
+        for line, (name, item) in enumerate(items.items(), 3):
+            self.adjudication((name, "rebutted", f"filed as follow-up sd:{item}: rare"), key=name, head=reviewed, line=line)
+        tracked = ["open", "elsewhere", "prose"]
+        def names(lines: list[str]) -> list[str]:
+            return [line.split(": ", 2)[1].split(" ")[0] for line in lines if line.startswith("- ")]
+        for prompt in self.prompts(scope="branch")[0]:
+            self.assertEqual(names(self.section(prompt)), tracked, "the rebuttals")
+            self.assertNotIn(sd_review.FILED_HEADER, prompt)
+        self.lapse()
+        prompts, _result, stderr = self.prompts(scope="branch")
+        for prompt in prompts:
+            self.assertEqual(names(self.filed(prompt)), tracked, "the filed findings")
+        self.assertEqual(stderr, "")
+        verified = sd_review.rebutted_findings(  # a fix verification's own range holds no trailer
+            self.root, sd_review.resolve_subject(self.root, "branch", base=reviewed), None, self.environment())
+        self.assertEqual([entry.text for entry in verified if entry.filed], tracked)
+
     def test_a_filed_or_parked_finding_reaches_every_prompt_with_its_disposition(self) -> None:
         filed, cited = self.item(), self.item("in_progress")
         self.adjudication(("a plain claim", "rebutted", "not filed as sd:43"), key="plain", head=self.first)

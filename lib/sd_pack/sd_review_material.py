@@ -433,3 +433,29 @@ def on_branch(root: pathlib.Path, span: tuple[str, str, frozenset[str]]) -> Call
         return head in span[2] or (bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head))
                                    and shape(head) is not None and shape(head) == shape(span[0]))
     return on
+
+
+#: The newest receipt of each item `sd-ship` prepared on a branch (sd:16067).
+SHIPPED_QUERY = (
+    "SELECT s.body FROM state AS s WHERE s.id IN (SELECT max(id) FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship:%'"
+    " GROUP BY key) AND lower(json_extract(CASE WHEN json_valid(s.body) THEN s.body END, '$.repository')) = ?1 AND"
+    " json_extract(CASE WHEN json_valid(s.body) THEN s.body END, '$.branch') = ?2")
+CLOSES_LINE = re.compile(rf"^{sd_lib.CLOSES_TRAILER} sd:([0-9]{{1,18}})[ \t]*$", re.MULTILINE)
+
+
+def delivered_items(root: pathlib.Path, connection: Any, head: str, repository: str, branch: str) -> set[int]:
+    """The items this branch's merge closes, so a finding filed on one is tracked no longer (sd:16067): each a `Closes:`
+    trailer of its commits names, from the default branch on whatever `--base` a fix verification reads, and, as
+    `sd_ship_dispositions.filing_open` excludes, the item and closing set of its ship receipt, a pending one too.
+    shortcut: a reverted commit's trailer counts, which only shows the finding again; read
+    `sd_ship_body.kept_commits` once that costs a round."""
+    fork = sd_lib.git_output(["merge-base", head, sd_lib.branch_base(root)], root)
+    messages = sd_lib.git_output(["log", "-z", "--format=%B", f"{fork}..{head}"], root) if fork else None
+    if messages is None:
+        raise ValueError("git cannot read the messages of the branch's commits")
+    found = {int(number) for message in messages.split("\0") for number in CLOSES_LINE.findall(sd_lib.trailer_block(message))}
+    for (body,) in connection.execute(SHIPPED_QUERY, (repository, branch)):
+        receipt = json.loads(body)
+        found |= {receipt.get("item"), *(item for part in (receipt, receipt.get("pending") or {})
+                                         for item in (part.get("closing") or {}).get("items") or ())}
+    return found
