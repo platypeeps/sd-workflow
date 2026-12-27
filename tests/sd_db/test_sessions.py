@@ -206,6 +206,21 @@ class Beats(Registry):
                 self.db.execute("UPDATE state SET body = json_set(body, '$.worktrees[1].at', json(?))", (stamp,))
                 self.assertEqual(self.holders(one, now=LATE), ["session-a"])
 
+    def test_a_write_just_after_a_beat_elsewhere_renews_an_old_hold(self):
+        """sd:15959 review: the beat of another tree throttled the write, and the old hold then ran out under it."""
+        one, two = self.worktree("one", "feat/one"), self.worktree("two", "feat/two")
+        for case, payload in (("edit", {"tool_name": "Edit", "tool_input": {"file_path": str(one / "a.py")}}),
+                              ("cwd", {"tool_name": "Bash", "cwd": str(one), "tool_input": {"command": "make"}})):
+            with self.subTest(case):
+                self.beat(case, one, now=T0)
+                self.beat(case, two, now="2026-10-26T12:00:00+00:00")
+                self.assertEqual(self.holders(one, now="2026-10-26T12:00:05+00:00"), [])
+                for now, wrote in (("2026-10-26T12:00:10+00:00", True), ("2026-10-26T12:00:20+00:00", False)):
+                    self.assertEqual(sessions.beat(self.db, case, machine=HUB, cwd=str(self.root), now=now,
+                                                   found=sessions.held_by(payload)), wrote)
+                    self.assertEqual(self.holders(one, now=now), [case])
+                sessions.end(self.db, case)
+
     def test_two_sessions_hold_one_worktree(self):
         one = self.worktree("one", "feat/one")
         self.beat("session-a", one)

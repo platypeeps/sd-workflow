@@ -37,7 +37,7 @@ PREFIX = "session:"
 STALE = timedelta(hours=24)
 #: A worktree only named is held this long after its last naming (sd:14984).
 MENTION = timedelta(hours=2)
-#: A session beats at most this often unless it touches a new worktree.
+#: A session beats at most this often, unless it touches a worktree it last held or named longer ago than this.
 BEAT_SECONDS = 60
 #: The worktrees one row keeps, newest first.
 MAX_WORKTREES = 24
@@ -219,7 +219,7 @@ def _age(stamp: str, now: str) -> float:
 
 def beat(connection, session: str, *, machine: str, cwd: str | None, found: list[dict],
          now: str | None = None) -> bool:
-    """Record that `session` is alive and holds `found`; False when the row was fresh and nothing new was held.
+    """Record that `session` is alive and holds `found`; False when the row and each tree's own time were fresh.
 
     One row per session: an update, else an insert, in one transaction. The
     skip is read outside it, so a throttled beat takes no write lock; the
@@ -253,9 +253,10 @@ def beat(connection, session: str, *, machine: str, cwd: str | None, found: list
 
 
 def _covered(held: dict | None, entry: dict, stamp: str) -> bool:
-    """Whether the row already says what `entry` would: a hold does, a mention only for one named under a beat ago."""
-    return held is not None and (not held.get("mention") or bool(entry.get("mention"))
-                                 and _age(held.get("at", ""), stamp) < BEAT_SECONDS)
+    """Whether the row already says what `entry` would: the same or more, written under a beat ago by the tree's own
+    time. An older one is written again, since a hold ends by that time (`_spent`)."""
+    return (held is not None and (not held.get("mention") or bool(entry.get("mention")))
+            and _age(held.get("at", ""), stamp) < BEAT_SECONDS)
 
 
 def _held(row) -> dict[str, dict]:
