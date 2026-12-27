@@ -5556,10 +5556,10 @@ roles:
         self.assertFalse(self.operation().state["deliver"])
 
     def test_design_only_needs_a_design_record_and_nothing_built(self):
-        self.assertTrue(ship.design_only(["docs/work/x/design.md", "AGENTS.md", ".claude/rules/a.md"]))
+        self.assertTrue(ship.sd_ship_body.design_only(["docs/work/x/design.md", "AGENTS.md", ".claude/rules/a.md"]))
         for paths in (["CLAUDE.md"], ["docs/work/x/design.md", "bin/sd"], ["docs/work/x/design.md", "README.md"], []):
             with self.subTest(paths=paths):
-                self.assertFalse(ship.design_only(paths))
+                self.assertFalse(ship.sd_ship_body.design_only(paths))
 
     def test_prepare_names_other_work_on_the_item_or_its_files_and_refuses_nothing(self):
         """sd:1151. #1120 and #1122 fixed one defect from two sessions; both

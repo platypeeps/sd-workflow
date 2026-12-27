@@ -10699,6 +10699,21 @@ class LineLimits(SharedQueue):
                       f"commit {first[:12]} line 1 is 73 characters (limit 72); "
                       f"commit {first[:12]} line 4 is 80 characters (limit 72); nothing was queued", str(refused))
 
+    def test_a_delivery_of_design_records_alone_is_refused_before_any_push(self) -> None:
+        """sd:15992: prepare refused it minutes later, once the entry reached the head of the queue."""
+        tree, _ = self.committed("topic", "docs: x")
+        record = tree / "docs/work/2026-12-26-x/design.md"
+        record.parent.mkdir(parents=True)
+        record.write_text("# x\n", encoding="utf-8")
+        git(tree, "add", "docs")
+        git(tree, "commit", "-q", "-m", "docs: design x")
+        self.body.write_text("## Summary\n\nWords.\n", encoding="utf-8")
+        refused = self.refused(tree, "docs: design x")
+        self.assertEqual(refused.code, "design_only_delivery")
+        self.assertIn("cannot deliver sd:1; ship it with --associate-only", str(refused))
+        entry = sd_lane.enqueue_entry(tree, 1, "docs: design x", self.body, self.environ, claim="associate-only")
+        self.assertEqual(entry["status"], "pending")
+
     def test_an_agent_attribution_line_is_refused_before_any_push(self) -> None:
         """sd:11282: the operator's no-attribution rule, held by enqueue in every repository."""
         tree, [first] = self.committed("topic", "fix: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>")

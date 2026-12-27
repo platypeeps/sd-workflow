@@ -36,7 +36,8 @@ import tempfile
 from typing import Callable
 
 import sd_lib
-from sd_ship_remote import Refusal, completed_process
+from sd_review_lenses import AGENT_INSTRUCTION_NAMES, DESIGN_RECORDS
+from sd_ship_remote import Refusal, completed_process, git
 
 BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
 
@@ -1056,6 +1057,33 @@ def refuse_left_open(connection, item: int, repo: str, names, title: str, body: 
 def published(body: str, item: int) -> str:
     """The body as `sd-ship` publishes it: normalized, then one `Work:` line."""
     return f"{body}\n\n{sd_lib.WORK_TRAILER} sd:{item}\n"
+
+
+def design_only(paths: list[str]) -> bool:
+    """Whether a branch changes design records and agent instructions alone, one record at least (sd:3519).
+
+    PR #260 changed `docs/work/` and `CLAUDE.md`, merged with `--deliver` and
+    closed two build items whose steps nobody built. A design associates with
+    its item; the build delivers it.
+    """
+    return any(path.startswith(DESIGN_RECORDS) for path in paths) and all(
+        path.startswith((DESIGN_RECORDS, ".claude/rules/")) or path.split("/")[-1].casefold() in AGENT_INSTRUCTION_NAMES
+        for path in paths)
+
+
+def refuse_design_delivery(root: pathlib.Path, item: int, base: str, head: str) -> None:
+    """Refuse `--deliver` on a branch `design_only` names, before anything is saved (sd:3519) or queued (sd:15992).
+
+    Only an explicit claim: a receipt that stored one before this check
+    keeps it, since an open pull request cannot change its claim.
+    """
+    paths = git(root, "diff", "--name-only", "--no-renames", "-z", f"origin/{base}...{head}").split("\0")
+    if design_only([path for path in paths if path]):
+        raise Refusal(f"this branch changes only design records (docs/work/) and instruction files, so it cannot "
+                      f"deliver sd:{item}; ship it with --associate-only and deliver the build",
+                      code="design_only_delivery", boundary="input", state="operator_decision",
+                      next_action="Run the command again with --associate-only; a design that is the deliverable "
+                                  "takes its own item.")
 
 
 #: The longest commit message or body line; some repositories lint it

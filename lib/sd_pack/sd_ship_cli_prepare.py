@@ -21,7 +21,6 @@ from sd_ship_cli_base import (
     ShipState,
     commit_paths,
     current_head,
-    design_only,
     method_disabled,
     train_on_base,
 )
@@ -199,7 +198,7 @@ class PrepareSteps(ShipState):
         body, deliver, claim = self.publication_claim()
         self.contribution_hold(body, head)
         if self.args.deliver:
-            self.refuse_design_delivery(base, head)
+            sd_ship_body.refuse_design_delivery(self.root, self.args.item, base, head)
         mode = self.resolve_mode()
         if self.args.copilot_review == "request" and mode != "full":
             raise Refusal("explicit Copilot review requires a full-owned repository")
@@ -369,20 +368,6 @@ class PrepareSteps(ShipState):
         return self.result("ready_to_send", copilot_review=copilot, invoker=self.state["invoker"],
                            body_source=self.body_source, normalized=list(self.body_normalized),
                            closes=self.closes_now(self.state.get("closing") or {}, bool(self.state.get("deliver"))))
-
-    def refuse_design_delivery(self, base: str, head: str) -> None:
-        """Refuse `--deliver` on a branch `design_only` names, before anything is saved (sd:3519).
-
-        Only an explicit claim: a receipt that stored one before this check
-        keeps it, since an open pull request cannot change its claim.
-        """
-        paths = git(self.root, "diff", "--name-only", "--no-renames", "-z", f"origin/{base}...{head}").split("\0")
-        if design_only([path for path in paths if path]):
-            raise Refusal(f"this branch changes only design records (docs/work/) and instruction files, so it cannot "
-                          f"deliver sd:{self.args.item}; prepare it with --associate-only and deliver the build",
-                          code="design_only_delivery", boundary="input", state="operator_decision",
-                          next_action="Rerun prepare with --associate-only; a design that is the deliverable "
-                                      "takes its own item.")
 
     def claim_lines(self, base: str, head: str) -> list[str]:
         """Open pull requests and origin branches on this item or these files; advisory only."""

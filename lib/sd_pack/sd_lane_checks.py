@@ -129,6 +129,9 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
         # One read of the imported history for lint, convention and citations: two reads could disagree.
         skip = imported(worktree, base, head, queue.environ)
         check_lines(worktree, title, body, base, head, skip)
+        import sd_ship_body  # noqa: PLC0415
+        if claim == "deliver":  # prepare's refusal, before the gate and not after its wait (sd:15992)
+            as_prepare(sd_ship_body.refuse_design_delivery, worktree, item, base, head)
         check_convention(worktree, title, base, head, queue.environ, skip, queue=queue, items=(item, *closes))
         check_contribution(worktree, queue, item, body, head)
         check_docs(worktree, body, base)
@@ -139,7 +142,6 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
                 cited_closes(connection, item, body, commits, closes, parents, branch),
                 left_cited(connection, branch, body, commits, parents)))
             entry["closes"] = [*closes, *(row["item"] for row in cited)]
-            import sd_ship_body  # noqa: PLC0415
             try:
                 if cited:  # listed where a reader sees it (sd:5999 lane review)
                     entry["cited"] = cited
@@ -157,6 +159,15 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
     return add_entry(queue, entry, (lambda entries: refuse_ran(entries, item, head)) if expected_head else None)
+
+
+def as_prepare(check: Callable[..., None], *arguments: Any, then: str = "; nothing was queued or pushed") -> None:
+    """Run a `check` that prepare or GitHub makes later; its refusal is the lane's, ending in `then`."""
+    from sd_ship_remote import Refusal  # noqa: PLC0415
+    try:
+        check(*arguments)
+    except Refusal as error:
+        raise LaneError(f"{error}{then}", code=error.workflow["blocker"]["code"]) from None
 
 
 def build_files(repo: str, build_id: int, environ: dict[str, str]) -> tuple[pathlib.Path, pathlib.Path]:
@@ -538,19 +549,15 @@ def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: 
     rewritten without a force-push (sd:8191).
     """
     import sd_ship_body  # noqa: PLC0415
-    from sd_ship_remote import Refusal  # noqa: PLC0415
     authors = lane_git(worktree, "log", "--format=%H %an", f"refs/remotes/origin/{base}..{head}")
     if authors is None:
         raise LaneError(f"Cannot read the commits {head} adds to origin/{base}; fetch origin, then enqueue "
                         "again. Nothing was queued or pushed.", code=PUBLISH_UNKNOWN)
     bots = {line.split(" ", 1)[0] for line in authors.splitlines() if line.endswith(" dependabot[bot]")}
     commits = [(sha, message) for sha, message in branch_commits(worktree, base, head, skip) if sha not in bots]
-    try:
-        sd_ship_body.refuse_long_lines(title, body, commits)
-        sd_ship_body.refuse_unconventional_title(title)
-        sd_ship_body.refuse_attribution(body, commits)
-    except Refusal as error:
-        raise LaneError(f"{error}; nothing was queued", code=error.workflow["blocker"]["code"]) from None
+    as_prepare(sd_ship_body.refuse_long_lines, title, body, commits)
+    as_prepare(sd_ship_body.refuse_unconventional_title, title)
+    as_prepare(sd_ship_body.refuse_attribution, body, commits)
 
 
 def check_contribution(tree: pathlib.Path, queue: Queue, item: int, body: str, head: str) -> None:
@@ -576,15 +583,10 @@ def check_contribution(tree: pathlib.Path, queue: Queue, item: int, body: str, h
     ref = on_hub(queue, lambda connection: (connection.execute(
         "SELECT external_id FROM item WHERE id = ?", (item,)).fetchone() or [None])[0], write=False)
     import sd_ship_body  # noqa: PLC0415
-    from sd_ship_remote import Refusal  # noqa: PLC0415
     present = lane_git(tree, "cat-file", "-e", f"{head}^{{commit}}") is not None
-    try:
-        sd_ship_body.refuse_contribution(
-            held, queue.repository, str(ref or ""),
-            (lambda path: sd_lib.git_show(tree, f"{head}:{path}")) if present else None,
-            {"the pull-request body": body})
-    except Refusal as refused:
-        raise LaneError(f"{refused}; nothing was queued", code=refused.workflow["blocker"]["code"]) from None
+    as_prepare(sd_ship_body.refuse_contribution, held, queue.repository, str(ref or ""),
+               (lambda path: sd_lib.git_show(tree, f"{head}:{path}")) if present else None,
+               {"the pull-request body": body})
 
 
 def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, environ: dict[str, str],
@@ -1417,12 +1419,8 @@ def check_docs(worktree: pathlib.Path, body: str, base: str) -> None:
     finish is an unknown answer, not a pass: nothing is queued.
     """
     import sd_ship_body  # noqa: PLC0415
-    from sd_ship_remote import Refusal  # noqa: PLC0415
-    try:
-        sd_ship_body.docs_lint(worktree, body, base)
-    except Refusal as error:
-        raise LaneError(f"{error}\nnothing was queued or pushed. Fix what the lint names, commit, then enqueue "
-                        "again.", code=error.workflow["blocker"]["code"]) from None
+    as_prepare(sd_ship_body.docs_lint, worktree, body, base,
+               then="\nnothing was queued or pushed. Fix what the lint names, commit, then enqueue again.")
 
 
 def check_item(connection: Any, worktree: pathlib.Path, item: int, body: str, claim: str | None,

@@ -197,18 +197,6 @@ def whole_tree_rule(root: pathlib.Path, path: str, revisions: tuple[str, ...]) -
 JSON_KINDS = {list: "array", str: "string", int: "number", float: "number", bool: "boolean", type(None): "null"}
 
 
-def design_only(paths: list[str]) -> bool:
-    """Whether a branch changes design records and agent instructions alone, one record at least (sd:3519).
-
-    PR #260 changed `docs/work/` and `CLAUDE.md`, merged with `--deliver` and
-    closed two build items whose steps nobody built. A design associates with
-    its item; the build delivers it.
-    """
-    return any(path.startswith(DESIGN_RECORDS) for path in paths) and all(
-        path.startswith((DESIGN_RECORDS, ".claude/rules/")) or path.split("/")[-1].casefold() in AGENT_INSTRUCTION_NAMES
-        for path in paths)
-
-
 def capture_too_deep(data: bytes, limit: int = REVIEW_CAPTURE_DEPTH) -> bool:
     """Whether `data` nests containers deeper than `limit`, decided here.
 
