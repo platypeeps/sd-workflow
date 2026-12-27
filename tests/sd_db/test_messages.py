@@ -333,7 +333,8 @@ class TheMentions(Case):
         messages.add(self.db, {"watcher": "proj-example-watch", "messages": [sent("one more", hours=1)]})
         group = messages.read(self.db)["watchers"][0]
         self.assertEqual(len(group["recent"]), messages.PAGE_LIMIT)
-        self.assertTrue(group["recent_cut"].startswith(sent("", hours=2)["at"][:13]), "when the newest one left out was sent")
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(group["recent_cut"])
+        self.assertEqual(age // timedelta(hours=1), 2, "when the newest one left out was sent")
 
     def test_attention_reads_a_watchers_newest_rows_and_nothing_when_all_are_read(self):
         """Review of sd:16090: message rows are never deleted, and each read grouped the watcher's every own message."""

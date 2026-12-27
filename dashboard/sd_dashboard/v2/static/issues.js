@@ -198,10 +198,10 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     return html`<button type="button" class="btn quiet sm" data-key="${r.key}"${BUSY.has(r.key) ? html` disabled` : ''}>File as item</button>
       ${REFUSED.has(r.key) ? html`<p class="refused" role="alert">${REFUSED.get(r.key)}</p>` : ''}`;
   }
-  // sd:16087: Repo picks one repo's issues; ?inrepo= keeps it, as owner/name: a repo's short
+  // sd:16087: Repo picks one repo's issues; ?inrepo= keeps it, as owner/name, case ignored: a repo's short
   // label changes with the repos listed beside it. The head box, a bulk run and the tally follow it.
-  const pickedRepo = () => new URLSearchParams(location.search).get('inrepo') || '';
-  const slugOf = r => r.key.replace(/^github:|#\d+$/g, '');
+  const pickedRepo = () => (new URLSearchParams(location.search).get('inrepo') || '').toLowerCase();
+  const slugOf = r => r.key.replace(/^github:|#\d+$/g, '').toLowerCase();
   const ofRepo = r => !pickedRepo() || slugOf(r) === pickedRepo();
   const shownIntake = () => FAILED ? [] : INTAKE.filter(r => inView(r) && ofRepo(r) && !FILED.has(r.key));
   const intakeIds = () => new Set(INTAKE.map(oid));

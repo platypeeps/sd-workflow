@@ -291,6 +291,7 @@ def _attention(connection: sqlite3.Connection, watcher: str, read_id: int, patte
     thread = "coalesce(thread, source_id)"
     own = {row["key"]: row["last"] for row in connection.execute(
         f"SELECT {thread} AS key, max(at) AS last FROM message WHERE watcher = ? AND own = 1 GROUP BY {thread}", (watcher,))}
+    # shortcut: the newest `SCAN_ROWS` new messages; say so on the page, as the mention scan does, once a watcher holds more unread.
     rows = connection.execute(
         f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND id > ? AND own = 0 ORDER BY at DESC, id DESC LIMIT ?",
         (watcher, read_id, SCAN_ROWS))

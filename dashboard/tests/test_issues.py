@@ -1204,6 +1204,18 @@ class TheIntakeBulk(ScreenCase):
         self.assertNotIn("inrepo", r["cleared"])
         self.assertIn("Docs typo", r["back"])
 
+    def test_repo_holds_one_github_repo_spelled_in_two_cases(self):
+        """Review of sd:16087: GitHub ignores the case of owner/name, and an issue keeps the case it was read with."""
+        rows = [INTAKE_ROWS[0], {**INTAKE_ROWS[0], "ref": "#77", "key": "github:Example/Project#77", "title": "Other case"}]
+        repo = "ELS['intake-filters'].listeners.change[0]({ target: { dataset: { pick: 'inrepo' }, value: '%s' } }); await flush();"
+        for picked in ("example/project", "Example/Project"):
+            out = self.run_page(self.PICK + "show('intake'); await flush(); " + repo % picked + " R.bar = ELS['intake-filters'].html; R.rows = ELS.intake.html;",
+                                intake_rows=rows)["R"]
+            self.assertIn('<option value="example/project" selected>anvil · 2</option>', out["bar"])
+            self.assertEqual(out["bar"].count("anvil ·"), 1)
+            self.assertIn("Other case", out["rows"])
+            self.assertIn("#21", out["rows"])
+
     def test_file_as_item_on_the_picked_rows_files_each_and_names_the_one_refused(self):
         out = self.page("show('intake'); await flush(); all(true); await flush(); R.bar = shared();"
                         " bulk('github issue.file'); await flush(); R.toast = lastToast().msg; R.rows = ELS.intake.html;"
