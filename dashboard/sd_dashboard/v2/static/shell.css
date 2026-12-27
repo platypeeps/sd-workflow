@@ -34,9 +34,10 @@ html, body { overflow-x: clip; }
 }
 /* A filter's select sits with chips, so it takes their height and pill; a form select keeps the inputs' radius. Every filter
  * dropdown (sd:5281): shell.list.pick's single select (.fsel) wherever a page puts it, a page's .filters bar, the column
- * filter (.tgrid) and the toolbar row. A filter narrowed to a value wears the accent, as a picked .fpick does. */
+ * filter (.tgrid) and the toolbar row. A filter narrowed to a value wears the accent, as a picked .fpick does;
+ * one with no All option (a view choice) narrows nothing. */
 :where(.fsel, .filters select, .tgrid select, .toolbar select) { min-height: 1.75rem; border-radius: 999px; font-size: var(--text-xs); }
-:where(.fsel, .filters select, .toolbar select):where(:has(option:checked:not([value=""]))) { border-color: var(--color-accent); background-color: var(--color-accent-bg); }
+:where(.fsel, .filters select, .toolbar select):where(:has(option[value=""]):has(option:checked:not([value=""]))) { border-color: var(--color-accent); background-color: var(--color-accent-bg); }
 :where(select:not(.tile-f):hover:not(:disabled)) { border-color: var(--color-ink-2); }
 :where(select:not(.tile-f):focus-visible) { outline: 2px solid var(--color-focus); outline-offset: 1px; }
 :where(select:not(.tile-f):disabled) { color: var(--color-muted); background-color: var(--color-well); cursor: not-allowed; }

@@ -514,6 +514,8 @@ window.TODAY_PINNED = [];
   // Operator 2026-12-24: the Queue as a table, one row per repo, or as Flow, one board of every repo's rows by state.
   const QVIEW = 'sd.queue.view';
   let qView = (() => { try { const kept = localStorage.getItem(QVIEW); return ['flow', 'stages'].includes(kept) ? kept : 'table'; } catch (_) { return 'table'; } })();
+  const qViewSet = v => { qView = v; try { localStorage.setItem(QVIEW, v); } catch (_) { /* blocked: the choice lasts this page */ } };
+  let qBar = ''; // the filter bar as drawn: a refresh that changes none of it leaves it, and a list open in it, as they stand
   let qTile = null; // pack sd:8138: the open repo's pressed box, { repo, box }; it holds only while that repo is open
   // sd:9258: a repo's row is keyed by the repo row's path, the database key every read names (a lane's `key`, an
   // item's repo); a path is shortened only for display: its folder name, or the key where two rows share that name.
@@ -1040,9 +1042,10 @@ window.TODAY_PINNED = [];
       : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup: ${pk.on ? 'on' : 'off'}</button>`;
     // sd:15969 (operator 2026-12-26): Show reads as work moves, every open item, the suggested ones, the ended builds; then the
     // lists that are no step of it. sd:12211: Parked comes after Advisories; sd:13784: External last. Auto-pickup closes the
-    // row, at its right end (today.css), after the view switch.
-    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}<div class="vseg" role="group" aria-label="Queue view">${[['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']].map(([v, label]) =>
-      html`<button type="button" data-qview="${v}" aria-pressed="${String(v === qView)}">${label}</button>`)}</div>${pkBtn}`);
+    // row, at its right end (shell.css), after View.
+    const bar = html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}${
+      shell.list.pick('qview', 'View', [['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']], qView, { all: null })}`;
+    if (qBar !== (qBar = `${bar}${pkBtn}`)) put($('queue-filters'), html`${bar}${pkBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
     // ('–') adds nothing.
     const prs = prTally(groups.flatMap(g => g.rows));
@@ -1935,10 +1938,10 @@ window.TODAY_PINNED = [];
       await loadQueue();
     }
     $('queue-flow').addEventListener('click', e => { const b = e.target.closest('[data-flow-open]'); if (!b) return;
-      qView = 'table'; qOpen = b.dataset.flowOpen; try { localStorage.setItem(QVIEW, qView); } catch (_) { /* blocked: the choice lasts this page */ } queueView(); });
+      qViewSet('table'); qOpen = b.dataset.flowOpen; queueView(); });
+    $('queue-filters').addEventListener('change', e => { const F = { qview: qView };
+      shell.list.pickChange(e, F, () => { qViewSet(F.qview); queueView(); }); });
     $('queue-filters').addEventListener('click', e => {
-      const pickView = e.target.closest('[data-qview]');
-      if (pickView) { qView = pickView.dataset.qview; try { localStorage.setItem(QVIEW, qView); } catch (_) { /* blocked: the choice lasts this page */ } queueView(); return; }
       const pb = e.target.closest('button[data-pickup]'); if (pb) { if (!pb.disabled) pickupAct(pb); return; }
       const h = e.target.closest('button[data-f="qhost"]');
       if (h) { qHost = h.dataset.v; qUrl(); queueView(); return; }

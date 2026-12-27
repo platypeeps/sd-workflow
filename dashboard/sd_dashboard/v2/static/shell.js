@@ -1564,7 +1564,7 @@
   }
   // Filter dropdowns (sd:5158): one control for a filter with many values, in place of a row of chips. A multi filter is a
   // <details> menu of checkboxes whose summary names the pick (All, the one value, or a count); a single filter is a native
-  // <select> with an All option; help is html`…` drawn after it. opts: [[value, label, n, off]], n the count beside it, off why it cannot be picked: its box
+  // <select> with an All option, left out by all: null (a view choice, sd:15980); help is html`…` drawn after it. opts: [[value, label, n, off]], n the count beside it, off why it cannot be picked: its box
   // keeps aria-disabled and the tab order, and describes itself by the reason. on is the page's Set (multi) or string
   // (single); a value in on that no option has is still an option, so an address from another day can be unpicked.
   // Every control carries data-pick="key"; pickChange applies a change event to the page's F, redraws, and keeps the menu
@@ -1576,7 +1576,7 @@
     const set = on instanceof Set ? on : new Set(on ? [on] : []);
     const vals = [...opts, ...[...set].filter(v => !opts.some(o => o[0] === v)).map(v => [v, v])];
     if (!multi) {
-      return html`<div class="fgroup"><label class="label" for="f-${key}">${name}</label><select id="f-${key}" class="fsel" data-pick="${key}"><option value=""${set.size ? '' : html` selected`}>${all}</option>${
+      return html`<div class="fgroup"><label class="label" for="f-${key}">${name}</label><select id="f-${key}" class="fsel" data-pick="${key}">${all === null ? '' : html`<option value=""${set.size ? '' : html` selected`}>${all}</option>`}${
         vals.map(([v, l, n]) => html`<option value="${v}"${set.size === 1 && set.has(v) ? html` selected` : ''}>${l}${n != null ? ` · ${n}` : ''}</option>`)}${set.size > 1 ? html`<option value="" disabled selected>${set.size} picked</option>` : ''}</select>${help}</div>`;
     }
     const one = set.size === 1 && vals.find(o => set.has(o[0]));

@@ -615,6 +615,14 @@ R.two = String(list.pick('repo', 'Repo', opts, new Set(['system', 'hoa']), { mul
         self.assertIn(".fpick > summary > span, .fpick-size > span { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; }", SHELL_CSS)
         self.assertIn(".fpick-size { display: contents; visibility: hidden; }", SHELL_CSS)
 
+    def test_a_single_pick_with_no_all_option_lists_its_choices_alone(self):
+        """sd:15980: a view choice has no All, so `all: null` leaves the option out; every other single pick keeps it."""
+        R = run_js("""const opts = [['table', 'Table'], ['flow', 'Flow']];
+R.none = String(list.pick('view', 'View', opts, 'flow', { all: null }));
+R.all = String(list.pick('view', 'View', opts, 'flow'));""")
+        self.assertIn('data-pick="view"><option value="table">Table</option><option value="flow" selected>Flow</option></select>', R["none"])
+        self.assertIn('data-pick="view"><option value="">All</option><option value="table">Table</option>', R["all"])
+
     def test_enter_on_a_pick_summary_opens_its_menu_not_the_selected_row(self):
         R = run_keys("""R.summary = press('Enter', el('summary'));
 R.row = press('Enter', el('div', { 'data-id': 'row-1' }));
@@ -770,7 +778,7 @@ class AFilterBarsActionsSitAtItsRight(unittest.TestCase):
 
     BAR = re.compile(r'class="[^"]*\b(?:filters|toolbar-2)\b')
     #: What marks a bar's button as a filter, a pick, a segment, a view switch or help, by its class or its data key.
-    FILTER = re.compile(r'class="(?:chip|tok|pick|help|linkbtn|intent)\b|\bdata-(?:f|v|r|range|qview|qhost|aside|fclear|facet|intent)\b')
+    FILTER = re.compile(r'class="(?:chip|tok|pick|help|linkbtn|intent)\b|\bdata-(?:f|v|r|range|qhost|aside|fclear|facet|intent)\b')
     TAG = re.compile(r"<(/?)(div|section|label|span|details|button|a)\b([^>]*)")
 
     def test_the_shared_rule_sends_the_first_action_right_and_the_others_after_it(self):
@@ -2709,7 +2717,8 @@ class TheSelect(unittest.TestCase):
 
     def test_a_filter_narrowed_to_a_value_wears_the_accent_pill(self):
         # The picked .fpick and an active column filter wear the accent; a single select with a value does too.
-        self.assertIn(":where(.fsel, .filters select, .toolbar select):where(:has(option:checked:not([value=\"\"]))) "
+        # A pick with no All option (a view choice) narrows nothing, so it never wears it.
+        self.assertIn(":where(.fsel, .filters select, .toolbar select):where(:has(option[value=\"\"]):has(option:checked:not([value=\"\"]))) "
                       "{ border-color: var(--color-accent); background-color: var(--color-accent-bg); }", SHELL_CSS)
 
     def test_the_open_list_follows_the_theme_where_the_browser_allows(self):

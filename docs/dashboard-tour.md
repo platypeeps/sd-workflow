@@ -24,7 +24,7 @@ What needs you, and what waits on a ruling.
 
 - **Today**: what is going on, then what needs you. It is always first.
   Its views are Needs you, Queue, Since yesterday and Timeline.
-  The Queue has three forms, picked by a switch: Table, Flow (one column per stage) and Stages (what needs you, then one bar per repository).
+  The Queue has three forms, picked in the View dropdown: Table, Flow (one column per stage) and Stages (what needs you, then one bar per repository).
 - **Briefs**: the routine briefs, new first. Mark one read, or mark all read.
 - **Decide**: the questions and rulings that wait on you, and the Ideas and Followups queues.
 - **Messages**: the Slack messages that the watchers flagged.

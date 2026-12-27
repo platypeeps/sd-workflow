@@ -2282,6 +2282,10 @@ class QueueView(Lane, ReaderCase):
 // A repo row by its key or its shown name (sd:9258: the key is the repo row's path; the name is for display).
 const keyOf = k => ([...String(ELS.queue.html || '').matchAll(/class="pick" data-open="([^"]*)">([^<]*)</g)].find(m => m[2] === k) || [0, k])[1];
 const open = k => ELS.queue.listeners.click[0]({ target: { closest: s => s === 'tr.repo' ? { dataset: { repo: keyOf(k) } } : null } });
+// A change on one of the bar's selects (shell.list.pick); OUT.focus is the select the redraw gives the keyboard back to.
+const choose = (key, value) => ELS['queue-filters'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: key }, value },
+  currentTarget: { querySelectorAll: () => [...ELS['queue-filters'].html.matchAll(/<select [^>]*data-pick="(\\w+)"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { OUT.focus = m[1]; } })) } });
+const pickView = v => choose('qview', v);
 const press = v => ELS['queue-filters'].listeners.click[0]({ target: { closest: s => s === 'button[data-f="qshow"]' ? { dataset: { v } } : null } });
 const act = (sel, data) => ELS.queue.listeners.click[0]({ target: { closest: s => s === sel ? { disabled: false, dataset: data } : null } });
 const repos = () => [...ELS.queue.html.matchAll(/<tr class="repo" data-repo="[^"]*" aria-expanded="(true|false)">[\\s\\S]*?class="pick" data-open="[^"]*">([^<]*)</g)].map(m => m[2] + ':' + m[1]);
@@ -2637,13 +2641,13 @@ class TheView(QueueView):
 
     def test_auto_pickup_closes_the_filter_row_at_its_right_end(self):
         """Operator 2026-12-26: "move the auto pickup button to the right". The filter row reads Show, then Lane host, then
-        the view switch, then the Auto-pickup button, a .btn straight in the row, which shell.css sends to its right end."""
+        View, then the Auto-pickup button, a .btn straight in the row, which shell.css sends to its right end."""
         answers = {**self.host_answers(), "/api/queue/builds?show=all": [200, {**self.BUILDS, "pickup": {
             "on": True, "value": "on", "error": ""}}]}
         bar = self.run_view("R.filters = ELS['queue-filters'].html;", answers=answers)["R"]["filters"]
         self.assertLess(bar.index('data-f="qshow"'), bar.index('data-f="qhost"'))
-        self.assertLess(bar.index('data-f="qhost"'), bar.index('aria-label="Queue view"'))
-        self.assertRegex(bar, r'>Stages</button></div><button class="btn quiet sm" type="button" data-pickup="off" aria-pressed="true"[^>]*>'
+        self.assertLess(bar.index('data-f="qhost"'), bar.index('data-pick="qview"'))
+        self.assertRegex(bar, r'>Stages</option></select></div><button class="btn quiet sm" type="button" data-pickup="off" aria-pressed="true"[^>]*>'
                               r'Auto-pickup: on</button>$')
         css = {name: (v2.HERE / "static" / name).read_text(encoding="utf-8") for name in ("shell.css", "today.css")}
         self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn:not(.btn ~ .btn) { margin-left: auto; }", css["shell.css"])
@@ -5891,9 +5895,8 @@ const board = () => { if (BOARD.html !== FLOW.html) { BOARD.html = FLOW.html; BO
 FLOW.querySelectorAll = sel => board().querySelectorAll(sel);
 FLOW.classList.toggle = (name, on) => { FLOW_CLASS[name] = !!on; };
 const said = n => n.textContent.replace(/\s+/g, ' ').trim();
-const pickView = v => ELS['queue-filters'].listeners.click[0]({ target: { closest: s => s === '[data-qview]' ? { dataset: { qview: v } } : null } });
 const flowOpen = key => FLOW.listeners.click[0]({ target: { closest: s => s === '[data-flow-open]' ? { dataset: { flowOpen: key } } : null } });
-const pressed = () => Object.fromEntries([...ELS['queue-filters'].html.matchAll(/data-qview="(\w+)" aria-pressed="(true|false)"/g)].map(m => [m[1], m[2]]));
+const shownView = () => (ELS['queue-filters'].html.match(/<select id="f-qview"[^>]*>(.*?)<\/select>/) || ['', ''])[1].match(/value="(\w+)" selected/)?.[1];
 // Each column: its name, its count and each card as [repo, what, detail, age, state, the repo key it opens].
 const columns = () => board().querySelectorAll('section').filter(s => s.matches('.flow-col')).map(s => ({ name: s.attrs['aria-label'], none: s.matches('.none'),
   head: said(s.querySelectorAll('h3')[0]), empty: s.querySelectorAll('.flow-none').map(said),
@@ -5907,25 +5910,26 @@ KEPT = "var STORE = %s; var localStorage = { getItem: k => k in STORE ? STORE[k]
 
 
 class TheFlow(QueueView):
-    """Operator 2026-12-24: the Queue has a view switch. Table is the list per repo; Flow is one board of every repo's rows,
+    """Operator 2026-12-24: the Queue has a view choice, a dropdown since 2026-12-26. Table is the list per repo; Flow is one board of every repo's rows,
     a column per state; Stages is what needs the operator beside one bar per repo. A card or a repo's line opens that repo
     in the table, where the row's controls are. The choice is kept in localStorage under sd.queue.view."""
 
     def run_flow(self, body, kept=None, **more):
         return self.run_view(body, before=FLOW_DOM, first=KEPT % json.dumps(kept or {}), **more)
 
-    def test_the_switch_reads_table_flow_stages_and_the_table_shows_first(self):
-        out = self.run_flow("R.bar = ELS['queue-filters'].html; R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];")
-        self.assertIn('<div class="vseg" role="group" aria-label="Queue view"><button type="button" data-qview="table" aria-pressed="true">'
-                      'Table</button><button type="button" data-qview="flow" aria-pressed="false">Flow</button>'
-                      '<button type="button" data-qview="stages" aria-pressed="false">Stages</button></div>', out["R"]["bar"])
-        self.assertEqual(out["R"]["pressed"], {"table": "true", "flow": "false", "stages": "false"})
+    def test_the_view_select_reads_table_flow_stages_and_the_table_shows_first(self):
+        out = self.run_flow("R.bar = ELS['queue-filters'].html; R.view = shownView(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];")
+        # A view choice has no All: every option is a view.
+        self.assertIn('<label class="label" for="f-qview">View</label><select id="f-qview" class="fsel" data-pick="qview">'
+                      '<option value="table" selected>Table</option><option value="flow">Flow</option>'
+                      '<option value="stages">Stages</option></select>', out["R"]["bar"])
+        self.assertEqual(out["R"]["view"], "table")
         self.assertEqual(out["R"]["hidden"], [False, True], "the table shows and the board is hidden")
 
     def test_flow_hides_the_table_and_draws_one_column_per_state(self):
-        out = self.run_flow("pickView('flow'); R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];"
+        out = self.run_flow("pickView('flow'); R.view = shownView(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];"
                             " R.cols = columns(); R.stages = FLOW_CLASS.stages; R.rows = stageRows();")
-        self.assertEqual(out["R"]["pressed"], {"table": "false", "flow": "true", "stages": "false"})
+        self.assertEqual(out["R"]["view"], "flow")
         self.assertEqual(out["R"]["hidden"], [True, False], "the board shows in place of the table")
         self.assertIs(out["R"]["stages"], False)
         self.assertEqual(out["R"]["rows"], [], "Flow draws no bar per repo")
@@ -5970,9 +5974,9 @@ class TheFlow(QueueView):
         self.assertIn("gamma", [card[0] for card in out["R"]["on"][3]["cards"]])
 
     def test_stages_lists_what_needs_you_beside_one_bar_per_repo(self):
-        out = self.run_flow("pickView('stages'); R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];"
+        out = self.run_flow("pickView('stages'); R.view = shownView(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];"
                             " R.stages = FLOW_CLASS.stages; R.cols = columns(); R.rows = stageRows(); R.html = FLOW.html;")
-        self.assertEqual(out["R"]["pressed"], {"table": "false", "flow": "false", "stages": "true"})
+        self.assertEqual(out["R"]["view"], "stages")
         self.assertEqual(out["R"]["hidden"], [True, False])
         self.assertIs(out["R"]["stages"], True, "the board carries .stages, which today.css lays out")
         # Needs you: the blocked rows, as cards.
@@ -6013,18 +6017,29 @@ class TheFlow(QueueView):
     def test_a_card_opens_its_repo_in_the_table(self):
         for view in ("flow", "stages"):
             with self.subTest(view=view):
-                out = self.run_flow(f"pickView('{view}'); flowOpen('/repos/alpha'); R.pressed = pressed(); R.repos = repos();"
+                out = self.run_flow(f"pickView('{view}'); flowOpen('/repos/alpha'); R.view = shownView(); R.repos = repos();"
                                     " R.hidden = [!!TABLE.hidden, !!FLOW.hidden]; R.kept = STORE['sd.queue.view'];")
-                self.assertEqual(out["R"]["pressed"], {"table": "true", "flow": "false", "stages": "false"})
+                self.assertEqual(out["R"]["view"], "table")
                 self.assertEqual(out["R"]["hidden"], [False, True])
                 self.assertEqual(out["R"]["repos"], ["system:false", "alpha:true", "sd:false"])
                 self.assertEqual(out["R"]["kept"], "table")
 
     def test_a_press_on_the_board_but_no_card_changes_nothing(self):
         out = self.run_flow("pickView('flow'); FLOW.listeners.click[0]({ target: { closest: () => null } });"
-                            " R.pressed = pressed(); R.kept = STORE['sd.queue.view'];")
-        self.assertEqual(out["R"]["pressed"], {"table": "false", "flow": "true", "stages": "false"})
+                            " R.view = shownView(); R.kept = STORE['sd.queue.view'];")
+        self.assertEqual(out["R"]["view"], "flow")
         self.assertEqual(out["R"]["kept"], "flow")
+
+    def test_a_change_keeps_the_keyboard_on_the_select(self):
+        out = self.run_flow("pickView('flow');")
+        self.assertEqual(out["focus"], "qview", "the redraw replaced the select, so the pick lost the keyboard")
+
+    def test_a_refresh_that_changes_no_filter_leaves_the_bar_as_it_stands(self):
+        """The Queue reads again every 30 s, and a redraw would close the list the operator has open."""
+        out = self.run_flow("const bar = ELS['queue-filters'], put = bar.replaceChildren; let drawn = 0;"
+                            " bar.replaceChildren = function (...a) { drawn += 1; return put.apply(this, a); };"
+                            " open('system'); R.same = drawn; press('ended'); R.changed = drawn;")
+        self.assertEqual([out["R"]["same"], out["R"]["changed"]], [0, 1])
 
     def test_the_choice_is_kept_and_the_page_starts_in_it(self):
         out = self.run_flow("pickView('flow'); R.flow = STORE['sd.queue.view']; pickView('stages'); R.stages = STORE['sd.queue.view'];"
@@ -6032,25 +6047,25 @@ class TheFlow(QueueView):
         self.assertEqual([out["R"]["flow"], out["R"]["stages"], out["R"]["table"]], ["flow", "stages", "table"])
         for kept, hidden, rows in (("flow", [True, False], 0), ("stages", [True, False], 3), ("table", [False, True], 0)):
             with self.subTest(kept=kept):
-                out = self.run_flow("R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden]; R.rows = stageRows().length;"
+                out = self.run_flow("R.view = shownView(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden]; R.rows = stageRows().length;"
                                     " R.cols = columns().length;", kept={"sd.queue.view": kept})
-                self.assertEqual([view for view, on in out["R"]["pressed"].items() if on == "true"], [kept])
+                self.assertEqual(out["R"]["view"], kept)
                 self.assertEqual([out["R"]["hidden"], out["R"]["rows"]], [hidden, rows])
                 self.assertEqual(out["R"]["cols"], {"flow": 4, "stages": 1, "table": 0}[kept])
 
     def test_a_kept_value_that_names_no_view_is_the_table(self):
-        out = self.run_flow("R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];", kept={"sd.queue.view": "board"})
-        self.assertEqual(out["R"]["pressed"], {"table": "true", "flow": "false", "stages": "false"})
+        out = self.run_flow("R.view = shownView(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];", kept={"sd.queue.view": "board"})
+        self.assertEqual(out["R"]["view"], "table")
         self.assertEqual(out["R"]["hidden"], [False, True])
 
     def test_a_browser_that_refuses_storage_still_switches_for_this_page(self):
         refuses = "var localStorage = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };\n"
-        out = self.run_view("R.first = pressed(); pickView('stages'); R.then = pressed(); R.rows = stageRows().length;"
-                            " flowOpen('/repos/alpha'); R.back = pressed();", before=FLOW_DOM, first=refuses)
-        self.assertEqual(out["R"]["first"], {"table": "true", "flow": "false", "stages": "false"})
-        self.assertEqual(out["R"]["then"], {"table": "false", "flow": "false", "stages": "true"})
+        out = self.run_view("R.first = shownView(); pickView('stages'); R.then = shownView(); R.rows = stageRows().length;"
+                            " flowOpen('/repos/alpha'); R.back = shownView();", before=FLOW_DOM, first=refuses)
+        self.assertEqual(out["R"]["first"], "table")
+        self.assertEqual(out["R"]["then"], "stages")
         self.assertEqual(out["R"]["rows"], 3)
-        self.assertEqual(out["R"]["back"], {"table": "true", "flow": "false", "stages": "false"})
+        self.assertEqual(out["R"]["back"], "table")
 
     def test_the_board_and_the_table_share_the_queues_section_and_heading(self):
         html = (V2 / "today.html").read_text(encoding="utf-8")
