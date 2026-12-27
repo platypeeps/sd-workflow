@@ -1562,6 +1562,131 @@ await PAGE_AGAIN.run(); await flush(); R.details = ELS.details.html;""", search=
             self.doc = saved
         self.assertIn("Renamed elsewhere", out["R"]["details"])
 
+    # sd:16020: no listed row carries a linked task's revision, so a failed read again leaves nothing that vouches for its row.
+    # READ_AGAIN(broken) presses Read again with the task's own read failing or answering.
+    UNREAD = """await flush(); const KEY = String(%d); R.before = C.get(KEY).type;
+var BROKEN = true; DETAIL = id => BROKEN ? [500, { error: 'the store is locked' }] : [200, detailNow(id)];
+const READ_AGAIN = async broken => { BROKEN = broken; await PAGE_AGAIN.run(); await flush(); return { html: ELS.details.html, type: C.get(KEY).type }; };
+"""
+    OFF = "The fields are off: this task was not read again: the store is locked."
+
+    def left_out(self, body, name="port", answer="null"):
+        """Run `body` on the page opened at a task /api/tasks leaves out."""
+        item, saved = self.ids[name], self.doc
+        self.doc = {**saved, "rows": [r for r in saved["rows"] if r["id"] != item]}
+        try:
+            out = self.run_page(self.UNREAD % item + body, answer, search=f"?view=board&row={item}")
+        finally:
+            self.doc = saved
+        self.assertEqual(out["R"]["before"], "item")
+        return out
+
+    def test_a_failed_read_again_of_a_linked_task_turns_its_row_off_until_a_read_answers(self):
+        out = self.left_out("""R.failed = await READ_AGAIN(true); R.twice = await READ_AGAIN(true);
+DETAILS[KEY].row.title = 'Renamed elsewhere'; R.good = await READ_AGAIN(false);""")
+        fields = r'<(?:input|select|textarea) id="(det-[a-z]+)"([^>]*)>'
+        for name in ("failed", "twice"):
+            with self.subTest(read=name):
+                got = out["R"][name]
+                self.assertIn(self.OFF, got["html"])
+                self.assertIn("<h2>Port the page</h2>", got["html"])
+                self.assertEqual([f for f, attrs in re.findall(fields, got["html"]) if "disabled" not in attrs], [])
+                self.assertNotIn('<div class="bar">', got["html"])
+                self.assertEqual(got["type"], "not listed")
+        good = out["R"]["good"]
+        self.assertIn("<h2>Renamed elsewhere</h2>", good["html"])
+        self.assertNotIn("not read again", good["html"])
+        self.assertIn('<div class="bar">', good["html"])
+        self.assertNotIn("disabled", dict(re.findall(fields, good["html"]))["det-title"])
+        self.assertEqual(good["type"], "item")
+        self.assertEqual(out["posts"], [])
+
+    # The Details' fields as typed in: a title, a half-typed due date, a two-line description, and a row the saved one equals.
+    # A disabled field reports no bad input, as in the browser, and a good read's draw takes the fields that were off out.
+    TYPED = """const field = (id, name, value, more) => Object.assign(El(id), { value, defaultValue: 'saved', labels: [{ textContent: name }], ...more });
+const due = field('det-due', 'Due', '', { defaultValue: '' }); due.validity = { get badInput() { return !due.disabled; } };
+const typed = [field('det-title', 'Title', 'Half a title'), due, field('det-body', 'Description', 'one <b>\\ntwo')], same = field('det-exp-row', 'Row', 'saved');
+let shown = [...typed, same]; ELS.details.querySelectorAll = s => /input\\.fld/.test(s) ? shown : [];
+const swaps = [];
+['det-title', 'det-due', 'det-body', 'det-exp-row'].forEach(id => { ELS[id] = Object.assign(El(id), { replaceWith: n => swaps.push([id, n.value, n.disabled, typed.includes(n)]) }); });
+const rc = ELS.details.replaceChildren, unsaved = () => ELS['det-unsaved']?.html || ''; let fire = true;
+ELS.details.replaceChildren = f => { if (fire && C.get(KEY).type === 'not listed') { fire = false; ELS.details.listeners.change.forEach(g => g({ target: typed[0] })); }
+  if (C.get(KEY).type === 'item') shown = shown.filter(f => !f.disabled); swaps.length = 0; rc(f); };
+"""
+
+    def test_text_typed_before_a_failed_read_stays_in_its_field_and_a_good_read_shows_it_as_not_saved(self):
+        # The browser reports the focused field's text as a change when the redraw takes the field out; nothing is sent.
+        out = self.left_out(self.TYPED + """await READ_AGAIN(true); R.first = [...swaps]; await READ_AGAIN(true); R.second = [...swaps]; R.off = unsaved();
+await READ_AGAIN(false); R.good = [...swaps]; R.said = unsaved(); R.fired = !fire;
+await READ_AGAIN(false); R.again = unsaved(); await READ_AGAIN(true); R.failed = unsaved();""")
+        kept = [["det-title", "Half a title", True, True], ["det-due", "", True, True], ["det-body", "one <b>\ntwo", True, True]]
+        self.assertTrue(out["R"]["fired"])
+        self.assertEqual(out["R"]["first"], kept)
+        self.assertEqual(out["R"]["second"], kept)
+        self.assertEqual(out["R"]["good"], [], "a good read draws the fields as they are saved")
+        self.assertEqual(out["R"]["off"], "", "the text is still in its fields")
+        self.assertEqual(re.findall(r"<pre[^>]*>([^<]*)</pre>", out["R"]["said"]),
+                         ["Not saved: Title: Half a title", "Not saved: Due", "Not saved: Description: one &lt;b&gt;\ntwo"])
+        self.assertEqual((out["R"]["again"], out["R"]["failed"]), (out["R"]["said"], out["R"]["said"]), "a later read keeps it")
+        self.assertEqual(out["posts"], [])
+
+    def test_the_unsaved_text_goes_when_a_field_is_saved_or_another_task_is_selected(self):
+        other = f"ELS['view-list'].listeners.click.forEach(f => f({{ target: {{ closest: q => q === '[data-open]' ? {{ dataset: {{ open: '{self.ids['plan']}' }} }} : null }} }}));"
+        saved = "() => [200, " + json.dumps(state_answer(self.row("port"), priority=1)) + "]"
+        for name, step, posts in (("saved", "ELS.details.listeners.change.forEach(f => f({ target: { id: 'det-p', value: '1' } }));", 1),
+                                  ("selected", other, 0)):
+            with self.subTest(step=name):
+                out = self.left_out(self.TYPED + f"""await READ_AGAIN(true); await READ_AGAIN(false); R.said = unsaved();
+{step} await flush(); R.gone = unsaved();""", answer=saved)
+                self.assertIn("Not saved: Title: Half a title", out["R"]["said"])
+                self.assertEqual(out["R"]["gone"], "")
+                self.assertEqual(len(out["posts"]), posts)
+
+    def test_text_that_differs_from_the_saved_one_only_in_whitespace_is_shown_as_not_saved(self):
+        # The description is saved as typed, so its spaces and line ends are an edit; a <pre> shows them.
+        for text, stored in (("\nOld words", "Old words"), ("Old words  ", "Old words"), ("Old words", "Old words\n")):
+            with self.subTest(text=text, stored=stored):
+                out = self.left_out(self.TYPED + f"""typed[2].value = {json.dumps(text)}; ELS['det-body'].value = {json.dumps(stored)};
+await READ_AGAIN(true); await READ_AGAIN(false); R.said = unsaved();""")
+                self.assertIn(f'<pre class="body">Not saved: Description: {text}</pre>', out["R"]["said"])
+                self.assertEqual(out["posts"], [])
+
+    def test_typed_text_that_was_saved_meanwhile_is_not_called_unsaved(self):
+        out = self.left_out(self.TYPED + """await READ_AGAIN(true); ELS['det-title'].value = 'Half a title'; await READ_AGAIN(false); R.said = unsaved();""")
+        self.assertNotIn("Title", out["R"]["said"])
+        self.assertIn("Not saved: Due", out["R"]["said"])
+
+    def test_the_newest_read_of_a_linked_task_decides_whether_it_is_off(self):
+        # The first of two overlapping reads answers last: neither its answer nor its failure counts.
+        for late, broken, kind in (("held[0].ok(JSON.parse(JSON.stringify(detailNow(KEY))))", "true", "not listed"),
+                                   ("held[0].no(new Error('a late failure'))", "false", "item")):
+            with self.subTest(late=late):
+                out = self.left_out(f"""const get = window.shell.getJSON, held = [];
+window.shell.getJSON = p => p === '/api/tasks/' + KEY && !held.length ? new Promise((ok, no) => held.push({{ ok, no }})) : get(p);
+await READ_AGAIN(true); R.newest = await READ_AGAIN({broken}); {late}; await flush();
+R.late = {{ html: ELS.details.html, type: C.get(KEY).type }};""")
+                self.assertEqual(out["R"]["newest"]["type"], kind)
+                self.assertEqual(out["R"]["late"], out["R"]["newest"])
+
+    def test_a_dialog_open_when_the_read_fails_writes_nothing_and_says_why(self):
+        plan = self.ids["plan"]
+        out = self.left_out("""const D = MADE.find(e => /date-dlg/.test(e.className || '')), form = El('form'), fields = {};
+form.querySelector = s => fields[s] ??= El(s); D.querySelector = () => form;
+const during = async (id, press) => { await READ_AGAIN(false); shellRun(cmd(id), C.get(KEY)); await READ_AGAIN(true); press(); D.onclose(); await flush(); };
+await during('item.move', () => { fields['#mv-why'].value = ''; D.returnValue = 'blocked'; });
+await during('item.edit', () => { fields['#pri-in'].value = '1'; fields['#due-in'].value = ''; D.returnValue = 'set'; });""", "plan")
+        self.assertEqual(out["posts"], [])
+        said = [text for text, _ in out["toasts"] if "not changed: this task was not read again: the store is locked" in text]
+        self.assertEqual(len(said), 2, out["toasts"])
+        self.assertTrue(all(f"#{plan}" in text for text in said), said)
+
+    def test_a_refused_dones_buttons_go_while_the_linked_task_is_not_read_again(self):
+        refuse = "path => [400, { error: `item ${path.split('/')[3]} has open actions; resolve each first` }]"
+        out = self.left_out("""BROKEN = false; ELS.details.listeners.change.forEach(f => f({ target: { id: 'det-status', value: 'done' } })); await flush();
+R.refused = ELS.details.html; R.failed = await READ_AGAIN(true);""", "plan", refuse)
+        self.assertIn('data-cmd="item.done.resolve"', out["R"]["refused"])
+        self.assertNotIn('data-cmd="item.done.resolve"', out["R"]["failed"]["html"])
+
     def test_the_kind_filter_narrows_the_rows(self):
         # Followups left the board on main and the seed's `work` row is a task since sd:11977: `task` is the
         # one kind left, and picking it keeps both task rows.

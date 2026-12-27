@@ -12,6 +12,7 @@
 //     select    selects a task (File issue)  view      'list', 'board' or 'matrix', which a row's primary move follows;
 //               'place' on a place page, where Done is every row's primary act, its acknowledge (sd:5752)
 //     got       a Details reading answered (Tasks' linked item, sd:5462): true selects it
+//     unread    a Details reading failed, with why (Tasks' linked item, sd:16020): its row's `unread`, so nothing runs on it
 //     draftFirst  a task whose first action is Draft email, not its next status (HOA's followups, sd:5671)
 //     empty, note, foot, more   the page's lines: nothing selected, under the title, the footer, a link to Tasks
 //     landed    marks a landed write's card
@@ -187,9 +188,10 @@
       const p = (pending.get(key) || Promise.resolve()).then(() => { const t = byKey(key) || (rev !== undefined ? wrote.get(key) : null);
         if (!t) throw new Error('the task is no longer listed');
         if (rev !== undefined && t.revision !== rev) throw new Error(CHANGED);
+        if (rev === undefined && t.unread) throw new Error(lost(t)); // a dialog or a pick from before the failed read (sd:16020)
         const on = check ? check(t) : true; if (on !== true) throw new Error(on);
         sent?.(t); return window.shell.post(path(t), { ...body, revision: t.revision }, undefined, bound(seconds)).catch(e => { throw e && e.status ? e : unknown(e); }); })
-        .then(out => { absorb(key, out); const t = byKey(key); if (t) wrote.set(key, t); host.render(); const again = host.reread(); return wait ? again.then(() => out) : out; });
+        .then(out => { if (unsaved.key === key) unsaved.list = []; absorb(key, out); const t = byKey(key); if (t) wrote.set(key, t); host.render(); const again = host.reread(); return wait ? again.then(() => out) : out; });
       pending.set(key, p.catch(() => {}));
       return p;
     }
@@ -245,13 +247,14 @@
     const DET = { items: {}, reading: {}, failed: {}, gen: {}, body: {} }, detOf = t => (t && t.id && DET.items[t.id]) || null;
     async function readDet(id, force) {
       if (!id || (!force && (DET.items[id] || DET.reading[id] === (DET.gen[id] || 0)))) return;
-      const gen = DET.gen[id] || 0;
+      // A forced read is newer than one in flight, whose late answer or failure is dropped (sd:16020).
+      const gen = DET.gen[id] = (DET.gen[id] || 0) + (force ? 1 : 0);
       DET.reading[id] = gen; delete DET.failed[id];
       let got, err;
       try { got = await window.shell.getJSON(`/api/tasks/${encodeURIComponent(id)}`); } catch (e) { err = e; }
-      if ((DET.gen[id] || 0) !== gen) return; // a write landed meanwhile; the read it started is the one that counts
+      if ((DET.gen[id] || 0) !== gen) return; // a write landed or a newer read started meanwhile; that read is the one that counts
       delete DET.reading[id];
-      if (err) DET.failed[id] = err.message; else { DET.items[id] = got; DET.body[id] = { text: bodyText(got.item.body), rev: got.revision }; }
+      if (err) { DET.failed[id] = err.message; host.unread?.(id, err.message); } else { DET.items[id] = got; DET.body[id] = { text: bodyText(got.item.body), rev: got.revision }; }
       // The page's linked item (Tasks' PIN, sd:5462) takes its row from the reading; its first one selects it.
       const first = !err && !!host.got?.(id, got);
       putAll();
@@ -267,7 +270,8 @@
       else if (d.notes.some(n => n.answerable)) { if (selected() === t.key) readDet(t.id, true); else staleDet(t.id); } });
     // The rows' objects are the reader's (adopt below): it puts them after each read and retires a row the read stopped
     // listing. The Details' notes and builds follow their row: once it is not listed, they run nothing either.
-    const objectOf = t => ({ id: t.key, type: 'item', label: `${label(t)} ${t.title}`, item: t.id });
+    const objectOf = t => ({ id: t.key, type: t.unread ? 'not listed' : 'item', label: `${label(t)} ${t.title}`, item: t.id });
+    const lost = t => `this task was not read again${t.unread ? `: ${t.unread}` : ' after the change'}`;
     const live = key => { const o = C.get(key); return !!o && o.type !== 'not listed'; };
     function putAll() {
       Object.values(DET.items).forEach(d => {
@@ -737,24 +741,32 @@
     }
 
     let detKey = null; // the task whose Details are on screen, so a redraw of another one carries nothing over
+    // sd:16020: text a good read's draw replaced, as [field name, text], shown to copy and never put back in a field, where it
+    // could overwrite a newer edit. Another task's Details or a landed write on this one ends it.
+    let unsaved = { key: null, list: [] };
     function renderDetails() {
       const t = byKey(selected()), el = host.details;
       if (!t) { detKey = null; put(el, html`<p class="note">${host.empty?.() || 'Select a task to see its fields and moves.'}</p>`); return; }
       // sd:12696: the status field reads as the card and row do: a Landing task shows Landing, not Blocked.
       const [dt] = dueText(t), act = C.bar(t.key), gone = !live(t.key), st = shown(t);
       // build (sd:3439): status, priority, due, repo and quadrant are fields; a change writes at once (fieldChange below).
-      const off = gone ? 'this task was not read again after the change' : EDITABLE(t) ? '' : noEdit(t);
+      const off = gone ? lost(t) : EDITABLE(t) ? '' : noEdit(t);
       const dis = off ? html` disabled aria-describedby="det-off"` : '';
       // A redraw (a Details read, a refresh, another field's write) keeps the field the operator is in, as it stands: when its
       // text differs from the saved value, or a date is half typed, the live field moves into the new Details with its caret.
       // Review 2026-10-12 (high): the title and description were redrawn from saved data mid-edit.
       const a = document.activeElement, focused = a?.id, mine = detKey === t.key && focused?.startsWith('det-') && a.isConnected && a.closest?.('#details');
       const caret = mine ? (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return [null, null]; } })() : null;
+      // sd:16020: while the row is not read again its fields are off; text typed in one stays there, off too (`held`), until a
+      // read answers. A field that is off may report no bad input, so `held` remembers a half-typed date.
+      const typed = detKey === t.key ? [...el.querySelectorAll('input.fld, textarea.fld')].filter(f => f.dataset.held || (gone && (f.value !== f.defaultValue || f.validity?.badInput)))
+        .map(f => [f, f.labels?.[0]?.textContent || f.id]) : [];
       detKey = t.key;
+      if (unsaved.key !== t.key) unsaved = { key: t.key, list: [] };
       put(el, html`<div class="kind"><span class="label">${t.kind}</span><span class="tag real">observed</span></div>
         <h2>${t.title}</h2>
         ${host.note?.(t, detOf(t)) || ''}
-        ${doneWaits(t)}
+        ${gone ? '' : doneWaits(t)}
         <dl class="fields">
           <dt>Id${hint('Id', 'The item\'s number in the workflow database; every sd command names the item by it.')}</dt><dd>#${t.id}</dd>
           <dt><label for="det-title">Title</label>${hint('Title', 'The name lists, the board and briefs show for this item.')}</dt><dd><input id="det-title" class="fld" value="${t.title}" required${dis}></dd>
@@ -773,12 +785,19 @@
           ${t.build ? html`<dt>Build${hint('Build', 'Whether an agent is working on this task now.')}</dt><dd>${t.build}</dd>` : ''}
         </dl>
         ${off ? html`<p class="why" id="det-off">The fields are off: ${off}.</p>` : ''}
-        <h3>Act</h3>${gone ? html`<p class="why">This task was not read again after the change, so no command runs on it. Reload reads it.</p>` : act}
+        <div id="det-unsaved"></div>
+        <h3>Act</h3>${gone ? html`<p class="why">No command runs on this task until it is read again. Reload reads it.</p>` : act}
         ${window.commands.reviewPane('task', t.id)}
         ${issuePane(t)}
         ${more(t, dis)}${host.more?.(t) || ''}
         <p class="foot">${host.foot?.() || ''}</p>`);
       sized(el);
+      typed.forEach(([f, name]) => {
+        const fresh = document.getElementById(f.id);
+        if (gone && fresh) { f.dataset.held ||= f.validity?.badInput ? 'half' : 'text'; f.disabled = true; f.setAttribute('aria-describedby', 'det-off'); fresh.replaceWith(f); }
+        else if (!fresh || f.dataset.held === 'half' || f.value !== fresh.value) unsaved.list.push([name, f.value]);
+      });
+      put(document.getElementById('det-unsaved'), html`${unsaved.list.map(([name, text]) => html`<pre class="body">Not saved: ${name}${text ? `: ${text}` : ''}</pre>`)}`);
       if (mine) {
         const fresh = document.getElementById(focused), keep = fresh && !fresh.disabled && (a.value !== fresh.value || a.validity?.badInput);
         const f = keep ? a : fresh;
@@ -802,7 +821,7 @@
     // sd:6231: Kind, a select of the hand kinds. edit_item takes a kind change on any hand kind, so an idea, whose
     // other fields are off, can still be reclassified; a kind with a producer (report, idea) is off with the reason.
     function kindField(t, gone) {
-      const why = gone ? 'this task was not read again after the change' : KINDS.includes(t.kind) ? '' : `${t.kind} items are owned by their producer; their kind cannot be changed here`;
+      const why = gone ? lost(t) : KINDS.includes(t.kind) ? '' : `${t.kind} items are owned by their producer; their kind cannot be changed here`;
       return html`<dt><label for="det-kind">Kind</label>${hint('Kind', 'What the item is: a task, a followup or an idea. An idea carries no repo.')}</dt><dd><select id="det-kind" class="fld"${why ? html` disabled title="${why}"` : ''}>${
         // sd:13589: a folder row keeps its repo, so a repo-less kind, whose save clears it, is not offered.
         (KINDS.includes(t.kind) ? KINDS : [t.kind, ...KINDS]).filter(k => k === t.kind || !(t.repo_locked && REPO_LESS.includes(k))).map(k => html`<option value="${k}"${k === t.kind ? html` selected` : ''}>${k}</option>`)}</select></dd>`;
@@ -974,7 +993,7 @@
     // The stage select is the row's own write: edit_item's refusal of an idea's other fields does not turn it off.
     function baseOf(t, d) {
       const b = d.base; if (!b) return '';
-      const off = b.reason || (!live(t.key) && 'this task was not read again after the change') || (!b.stages.length && 'no move leaves this stage');
+      const off = b.reason || (!live(t.key) && lost(t)) || (!b.stages.length && 'no move leaves this stage');
       return html`<h3>Base · ${b.kind} ${src('Base', `This record's stage and fields, as the ${b.kind} base defines them.`)}</h3>
         <dl class="fields"><dt><label for="det-stage">Stage</label>${hint('Stage', 'The row\'s stage in its base; a change moves the row.')}</dt><dd><select id="det-stage" class="fld"${off ? html` disabled aria-describedby="det-base-off"` : ''}><option value="${b.stage}" selected>${b.stage}</option>${b.stages.map(s => html`<option value="${s}">${s}</option>`)}</select></dd>
           ${b.declared.map(f => html`<dt>${f}${hint(f, `A field the ${b.kind} base declares, as the row holds it.`)}</dt><dd>${Array.isArray(b.fields[f]) ? b.fields[f].join(', ') : b.fields[f] ?? '—'}</dd>`)}</dl>
