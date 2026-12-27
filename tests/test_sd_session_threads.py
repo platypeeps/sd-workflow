@@ -210,7 +210,8 @@ class StopHook(unittest.TestCase):
         """Rule 10: no writing call since the last collection is no work."""
         reads = (call("Read"), call("Grep"), json.dumps({"type": "user", "message": {"content": [
             {"type": "tool_use", "name": "Write"}]}}), "{not json", json.dumps([1]), json.dumps({"type": "assistant"}),
-            json.dumps({"type": "assistant", "message": {"content": "Write"}}))
+            json.dumps({"type": "assistant", "message": {"content": "Write"}}),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": []}]}}))
         self.wrote(*reads)
         self.silent()
         self.assertFalse(self.marker.exists())
@@ -218,6 +219,12 @@ class StopHook(unittest.TestCase):
         self.mark(age=31 * 60)  # the call sits before the offset
         self.wrote(*reads, mode="a")
         self.silent()
+
+    def test_a_call_whose_line_holds_a_line_separator_is_work(self) -> None:
+        """sd:15932: U+2028 may stand unescaped inside a JSON string, and splitting there hid the call."""
+        self.wrote(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "Next.\u2028\x85"}, {"type": "tool_use", "name": "Write"}]}}, ensure_ascii=False))
+        self.spoke()
 
     def test_a_long_or_a_replaced_transcript_counts_from_what_it_can_read(self) -> None:
         """More than 2 MB past the offset counts as work; a transcript smaller than the offset is read whole."""
