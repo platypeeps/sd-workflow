@@ -2479,6 +2479,25 @@ class LifecycleTests(PluginFixture):
         self.assertIn("kept 1 shared settings for aa", removed.stdout)
         self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
 
+    def test_the_named_unset_deletes_a_shared_row_after_the_last_registration_went(self) -> None:
+        """sd:15986: only the row writer, called by hand, cleared the rows a removed plugin left."""
+        self.with_rows()
+        removed = self.run_in("plugin", "remove", "aa", stdin="n\n")
+        named = re.search(r"`(sd config unset [^`]*aa\.google_account)`", removed.stdout)
+        assert named is not None, removed.stdout
+        done = self.run_sd(*shlex.split(named[1])[1:])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNone(self.settings_row("aa.google_account"))
+        self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
+        again = self.run_sd(*shlex.split(named[1])[1:])
+        self.assertIn("not set in the workflow database", again.stderr)
+        # The core's own rows, and every other verb, still need a registered prefix.
+        for args in (("--shared", "skills.off"), ("--shared", "hoa.google_account"), ("aa.drive_writing_folder",)):
+            with self.subTest(args=args):
+                refused = self.run_sd("config", "unset", *args)
+                self.assertEqual(refused.returncode, 1, refused.stdout)
+                self.assertIn("no plugin registered", refused.stderr)
+
     def test_the_shared_row_command_a_remove_names_keeps_the_kept_line(self) -> None:
         """Lane review of sd:13217: a remove named one `sd config unset` for its kept file line and for a
         shared row, and unset deletes the line first; run for the row, it deleted the line and kept the row.

@@ -9,7 +9,13 @@ import re
 import sys
 
 import sd_lib
-from sd_main_base import Refusal, UsageError
+from sd_main_base import (
+    CORE_SETTINGS,
+    PREFIX_PATTERN,
+    RESERVED_PREFIXES,
+    Refusal,
+    UsageError,
+)
 from sd_main_manifest import validate_config, validate_kinds, validate_store
 from sd_main_plugin import (
     SETTINGS_KEY,
@@ -174,7 +180,9 @@ def replace_setting(dotted: str, value: str) -> tuple[object, bool]:
 @config_lock()
 def config_unset(args: argparse.Namespace) -> int:
     prefix, key = split_setting(args.key)
-    declared_config(prefix)
+    # `remove` keeps the shared rows, so their prefix may have no plugin left (sd:15986). The core's own rows still refuse.
+    if not args.shared or not PREFIX_PATTERN.fullmatch(prefix) or prefix in RESERVED_PREFIXES or args.key in CORE_SETTINGS:
+        declared_config(prefix)
     if args.shared:
         return unset_row(args.key, prefix, key)
     config_path = sd_lib.machine_config_path()

@@ -324,8 +324,8 @@ def named_manifest(path: str, does: str) -> pathlib.Path:
     does to that folder."""
     root = pathlib.Path(path).expanduser().resolve()
     if root.is_file() and root.name != MANIFEST_NAME:
-        # sd:15862: its folder is what registers, and every later read takes that folder's own manifest, not this file.
-        raise Refusal(f"{root} is not a plugin folder or its {MANIFEST_NAME}: `add` registers {root.parent}, "
+        # sd:15862: the folder is what the verb takes, and every later read takes that folder's own manifest, not this file.
+        raise Refusal(f"{root} is not a plugin folder or its {MANIFEST_NAME}: {does} {root.parent}, "
                       f"and every later read takes {root.parent / MANIFEST_NAME}")
     return root / MANIFEST_NAME if root.is_dir() else root
 
@@ -1177,8 +1177,7 @@ def plugin_remove(args: argparse.Namespace) -> int:
     workflow database's rows stay (review of sd:12211): they are the fleet's,
     and a registration is one machine's. No record says which other machines
     register the plugin, so a remove here cannot know it is the last one; it
-    names each row and `sd config unset --shared`, which deletes one while a machine
-    still registers the plugin.
+    names each row and `sd config unset --shared`, which deletes one.
     """
 
     config_path = sd_lib.machine_config_path()
@@ -1212,11 +1211,11 @@ def removed_settings(root: str, prefix: object, *, count: int, delete: bool, own
     rows = shared_rows(str(prefix)) if owned else []
     if isinstance(rows, str):
         print(f"could not list the shared settings for {prefix} in the workflow database ({rows}); any there "
-              f"stay. To delete one, run on a machine that registers {prefix}: "
+              f"stay. To delete one, run "
               f"`sd config unset --shared {prefix}.<key>`")
     elif rows:
         print(f"kept {len(rows)} shared settings for {prefix} in the workflow database: another machine may "
-              f"register {prefix} and read them. To delete them, run on a machine that registers {prefix}: "
+              f"register {prefix} and read them. To delete them, run: "
               + "; ".join(f"`sd config unset --shared {key}`" for key in rows))
 
 
