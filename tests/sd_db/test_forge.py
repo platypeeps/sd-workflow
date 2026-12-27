@@ -79,6 +79,9 @@ class Forge:
     def issue_url(self, slug, number):
         return f"https://github.com/{slug}/issues/{number}"
 
+    def pull_url(self, slug, number):
+        return f"https://github.com/{slug}/pull/{number}"
+
     def commit_url(self, slug, commit):
         return f"https://github.com/{slug}/commit/{commit}"
 
@@ -432,6 +435,27 @@ class TheCloseBack(CloseCase):
                                         f"Commit: https://github.com/{SLUG}/commit/{SHA}"])
         self.assertNotIn("Reason:", self.posted()[0])
 
+    def test_a_delivery_whose_pull_request_is_not_stored_waits_for_the_next_sync(self):
+        """sd:15831: the comment left the verified commit out, so the issue closed under the neutral line."""
+        upsert_shadow(self.connection, tracker="github", repo=SLUG, number=40, kind="pull", state="open",
+                      url=f"https://github.com/{SLUG}/pull/40")
+        self.delivered(39)
+        self.pull(39)
+        self.done(f"delivered at {SHA} on main")
+        for number in (40, 41):  # stored before its merge, and not stored at all
+            self.delivered(number, commit=str(number) * 20)
+            with self.subTest(number):
+                result = self.run_loop()
+                self.assertEqual((self.posted(), self.forge.closed, self.close_state(self.item)), ([], {}, None))
+                self.assertEqual((result.closed, result.ok), ([], True))
+                self.assertEqual(result.skipped, [
+                    f"github:{SLUG}#12 (sd:{self.item}): its merged pull request https://github.com/{SLUG}/pull/{number} "
+                    "is not stored yet, so the close waits for the next sync"])
+            self.pull(number)
+        self.assertEqual([line for line in self.links() if line.startswith("Pull")],
+                         [f"Pull request: https://github.com/{SLUG}/pull/{number}" for number in (39, 40, 41)])
+        self.assertEqual(self.forge.closed, {12: "completed"})
+
     def test_a_train_member_links_the_pull_request_its_delivery_record_names(self):
         """Review round 9 of sd:15778: the links were guessed from the branch name, so a merged pull request of an
         earlier, unrelated use of the name was published as this item's. The item's own delivery record decides."""
@@ -462,6 +486,7 @@ class TheCloseBack(CloseCase):
         self.pull(7, slug="example-org/other")
         self.pull(7)  # the same number here is another pull request
         self.delivered(7, slug="example-org/other")
+        self.delivered(8, slug="example-org/benchmark-other")  # not stored, and not this repository's: no wait
         self.done(f"delivered at {SHA} on main")
         self.assertEqual(self.links(), [])
 

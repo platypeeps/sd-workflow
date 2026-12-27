@@ -20,6 +20,8 @@ a comment, and a close.
     close read    nothing; `close.state` = moved for an    the issue is not read          reads it again, posts nothing
                   issue that left the repository, pull
                   for a pull request
+    close wait    nothing: a delivery's pull request is    the item's rows are not read   reads them again
+                  not stored as merged yet
     close intent  `fields.forge.close` = commenting, with  nothing left the machine       posts under the same token
                   the comment's token, outcome and hold
     comment       the forge's comment, marked with the     unknown: posted or not         looks for the token in the
@@ -202,6 +204,9 @@ class GitHub:
     def issue_url(self, slug: str, number: int) -> str:
         return f"https://github.com/{slug}/issues/{number}"
 
+    def pull_url(self, slug: str, number: int) -> str:
+        return f"https://github.com/{slug}/pull/{number}"
+
     def commit_url(self, slug: str, commit: str) -> str:
         return f"https://github.com/{slug}/commit/{commit}"
 
@@ -380,8 +385,9 @@ def _outcome(row, notes: list) -> tuple[str, str]:
     return COMPLETED, ""
 
 
-def _links(connection: sqlite3.Connection, provider, slug: str, notes: list) -> list[str]:
-    """The pull requests and commits of the item's own delivery record, in the issue's repository, as lines.
+def _links(connection: sqlite3.Connection, provider, slug: str, notes: list) -> tuple[list[str], list[str]]:
+    """`(lines, unstored)`: the pull requests and commits of the item's own delivery record, in the issue's
+    repository, and that record's pull requests of this repository the forge's rows do not hold as merged yet.
 
     The record is the note `ship.note_merge` wrote for each verified merge of the item (`CODE_DELIVERY`: a pull
     request and its merge commit; `sd task show` prints it as "delivered by"), and the commit its move to done names
@@ -398,8 +404,10 @@ def _links(connection: sqlite3.Connection, provider, slug: str, notes: list) -> 
     pulls = [here[url] for url in dict.fromkeys(record.values()) if url in here]
     commits = [commit for commit in dict.fromkeys([*reads.deliveries(notes), *reversed(record)])
                if _SHA.fullmatch(commit) and record.get(commit, "") in ("", *here)]
+    ours = provider.pull_url(slug, 0).lower().removesuffix("0")
     return ([f"Pull request: {url}" for url in pulls[-LINKS_MAX:]]
-            + [f"Commit: {provider.commit_url(slug, commit)}" for commit in commits[:LINKS_MAX]])
+            + [f"Commit: {provider.commit_url(slug, commit)}" for commit in commits[:LINKS_MAX]],
+            [url for url in dict.fromkeys(record.values()) if url.startswith(ours) and url not in here])
 
 
 def comment_text(outcome: str, reason: str, links: list[str], check, slug: str) -> tuple[str, str]:
@@ -461,8 +469,9 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
                result: Looped, check) -> str:
     """One item's comment and close, from the step `state` names: `""` once closed. Raises at the step that failed.
 
-    Else why it gets no comment and no close, which the item records: the issue moved to another repository since
-    intake, where this repository's policy says nothing, or the forge says the number is a pull request (sd:15834).
+    Else why it gets no comment and no close. The item records that the issue moved to another repository since
+    intake, where this repository's policy says nothing, or that the number is a pull request (sd:15834). It records
+    nothing while a delivery's pull request is not stored: the next run decides (sd:15831).
     """
     _tracker, slug, number = ref
     item = row["id"]
@@ -482,8 +491,10 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
         # A token is an earlier attempt: its comment may be there, so look before posting a second one.
         if token is None or not _step("the search for its earlier comment", provider.has_comment, slug, number,
                                       MARK.format(token=token), _since(state.get("at"))):
-            links = (_step("the read of the item's deliveries", _links, connection, provider, slug, notes)
-                     if row["repo"] == path else [])
+            links, unstored = (_step("the read of the item's deliveries", _links, connection, provider, slug, notes)
+                               if row["repo"] == path else ([], []))
+            if unstored:  # not read yet is not "no delivery": the comment would drop a verified commit (sd:15831)
+                return f"its merged pull request {unstored[0]} is not stored yet, so the close waits for the next sync"
             text, held = comment_text(outcome, reason, links, check, slug)
             # Before the post, each time: the outcome and the hold recorded are those of the comment that lands,
             # so the close below says what the comment said (review of sd:15778).

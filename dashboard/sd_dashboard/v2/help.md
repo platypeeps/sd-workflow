@@ -351,6 +351,8 @@ When that task is done, the pass posts one comment on the issue and closes it: c
 cancelled task. The comment names the reason you gave and the merged pull request and commit links;
 a text that fails the File issue check, which reads the checkout's branch and worktree names too, is left out or
 replaced by one neutral line. The issue still closes, and a `held:` line and the task's closing note say what was held.
+A task whose merged pull request the sync has not stored yet keeps its issue open: a `skipped:` line names the pull
+request, and the pass after the next sync closes the issue. If the line stays, run `sd shadow sync --since` with a time before the merge.
 A failed comment or close prints `not done, retried next run`, fails a `--strict` run and records nothing closed.
 A recovery run makes no pass. Its lines start `shadow sync[issue loop]:`; a pass with nothing to do prints none.
 
