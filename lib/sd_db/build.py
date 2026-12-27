@@ -180,6 +180,7 @@ from .build_claim import bundle_of as bundle_of
 from .build_claim import bundle_plan as bundle_plan
 from .build_claim import bundled as bundled
 from .build_claim import claim as claim
+from .build_claim import designs as designs
 from .build_claim import eligible as eligible
 from .build_claim import health_failed as health_failed
 from .build_claim import hold_key as hold_key

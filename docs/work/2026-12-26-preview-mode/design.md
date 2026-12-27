@@ -99,7 +99,8 @@ A row alone cannot do this. The preview and the live server may read one databas
 | A plugin, or another repository | The variable in its process, or `sd config get sd.preview` |
 | The operator's own repository with no `sd` at run time | The variable alone, read by its own build or start. A team repository never reads it. |
 
-Pages register when the server starts, so a new value shows after one restart. Settings has the Restart control.
+Pages register when the server starts, so a new value shows after one restart.
+A change of the switch alone needs a restart outside Settings (`launchctl kickstart -k` on the service). Settings' Restart answers 409 unless a plugin changed (`source:dashboard/sd_dashboard/settings_screen.py::request_restart`).
 Ruled: read at the start. A per-request read would cost a database read on every page. Wrong costs one restart per change of the switch.
 
 A failed read of the row is unknown. `fleet_setting` raises `DatabaseUnreadable`, and `preview_on` does not turn that into off.

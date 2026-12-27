@@ -795,6 +795,29 @@ class TheReviewerAccuracy(Fixture):
                           for row in accuracy["reviewers"]], [("lane codex", 1, 0, 0, 0), ("lead claude", 0, 1, 0, 0)])
         self.assertEqual(accuracy["total"]["total"], 2, "a finding older than 30 days counts nothing")
 
+    def test_precision_is_accepted_over_raised_by_severity_for_a_reviewer_with_a_ruling(self):
+        """sd:16028: a fixed or filed blocker was accepted, a rebutted one was not, an open one is not judged yet.
+        A reviewer no ruling judged has no figure, though its every finding was fixed."""
+        from sd_db.writes import record_state
+
+        day = "2026-09-05T10:00:00+00:00"
+        rows = {name: {**self.blocker(backend, name), "severity": severity} for name, backend, severity in (
+            ("fixed", "codex", "high"), ("rebutted", "codex", "high"), ("parked", "codex", "medium"),
+            ("odd", "codex", ["high"]), ("open", "codex", "high"), ("other", "claude", "high"))}
+        record_state(self.connection, "checkpoint", key="ship:example", timestamp=day, body={
+            "item": 7, "repository": "example/repo", "branch": "build/sd-1", "passes": [
+                {"started_at": "2026-09-05T09:00:00+00:00",
+                 "report": {"status": "blocking", "findings": list(rows.values())}},
+                {"started_at": "2026-09-05T09:30:00+00:00",
+                 "report": {"status": "blocking", "reviewed_by": ["codex", "claude"], "findings": [rows["open"]]}}]})
+        record_state(self.connection, "checkpoint", key="ship-adjudication:example", timestamp=day, body={
+            "decision": "accepted", "proposal": {"bindings": {"repository": "example/repo", "branch": "build/sd-1"},
+                                                 "findings": [{"response_disposition": name, "reason": "r",
+                                                               "raw_finding": rows[name]} for name in ("rebutted", "parked")]}})
+        self.assertEqual(self.doc()["accuracy"]["precision"], {"codex": [
+            {"severity": "high", "accepted": 1, "raised": 2}, {"severity": "medium", "accepted": 1, "raised": 1},
+            {"severity": "unspecified", "accepted": 1, "raised": 1}]})
+
     def test_only_a_completed_later_review_shows_a_fix(self):
         """Review of build/sd-2446: a clean lead review records no `findings`, so it showed no fix; a lane pass
         that failed or was refused lists none, so it showed one. Only a completed review decides."""
@@ -4172,6 +4195,27 @@ FIELD_VALUES = { enabled: 'kimi, opus' }; C.run(cmd('providers.configure'), OBJ.
         self.assertEqual(out["posts"][0][1]["enabled"], {"claude": False, "kimi": True})
         self.assertEqual(len(out["posts"]), 1)
         self.assertEqual(out["toasts"][-1], ["kimi not changed: no provider opus; the registry names claude, kimi.", False])
+
+    def test_the_reviewer_order_field_shows_each_ruled_reviewers_precision(self):
+        """sd:16028: accepted over raised, by severity, beside the field that sets the order, and in Details. A
+        reviewer with no ruled finding shows no figure; a failed read says so."""
+        doc = self.doc()
+        doc["accuracy"] = {**doc["accuracy"], "precision": {"kimi": [
+            {"severity": "high", "accepted": 3, "raised": 4}, {"severity": "low", "accepted": 1, "raised": 2}]}}
+        read = """R.help = cmd('providers.configure').fields(OBJ.get('sc:kimi')).map(f => f.help);
+open('sc:kimi'); R.kimi = ELS.details.html; open('sc:claude'); R.claude = ELS.details.html;"""
+        out = self.write(read, doc)["R"]
+        self.assertEqual(out["help"][2], "Blank keeps it. Blocking findings accepted of raised, 30 days: "
+                                         "kimi high 3/4 (75%), low 1/2 (50%).")
+        self.assertEqual((out["help"][1], out["help"][3]), ("Blank keeps it.", "Blank keeps it."))
+        self.assertIn("<dt>Accepted of raised, 30 days</dt><dd>high 3/4 (75%), low 1/2 (50%)</dd>", out["kimi"])
+        self.assertIn("<dt>Accepted of raised, 30 days</dt><dd>no ruled finding</dd>", out["claude"])
+        doc["accuracy"]["precision"] = {}
+        self.assertEqual(self.write(read, doc)["R"]["help"][2], "Blank keeps it.")
+        doc["accuracy"] = {"error": "OperationalError: database is locked"}
+        out = self.write(read, doc)["R"]
+        self.assertEqual(out["help"][2], "Blank keeps it. Reviewer accuracy was not read.")
+        self.assertIn("<dt>Accepted of raised, 30 days</dt><dd>— (not read)</dd>", out["kimi"])
 
     def test_a_providers_details_name_its_place_in_each_order(self):
         out = self.write("open('sc:kimi'); R.det = ELS.details.html;")

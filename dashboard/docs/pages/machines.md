@@ -221,7 +221,8 @@ folder, or `target/`, `node_modules/` or `.venv/` at the tree's top, or a
 `target/` or `node_modules/` below it beside the manifest that rebuilds it
 (`Cargo.toml`, `package.json`; sd:15861): a `.venv/` below the top, a folder
 of such a name anywhere else, or a file of that name, is the operator's and
-keeps the tree. The tree stays on disk until
+keeps the tree, unless the repository's `generated` declaration names it
+(`sd db repo declare`; sd:15821). The tree stays on disk until
 the last step, so a stop between steps leaves it in the next read, and the
 next run finishes it. A branch that moved, here or on origin, keeps the tree.
 Clean all safe heads Checkouts: its confirm lists every row whose own cleanup

@@ -56,6 +56,12 @@ line, else the next one in order, and a ruling covers the copy at its own
 line. A pass whose review cleared but whose gate failed still counts as a
 review (sd:11369).
 
+Configure's reviewer order field, and a provider's Details, show each
+reviewer's precision (sd:16028): its blocking findings accepted (fixed or
+filed) over raised in the last 30 days, by severity, its lead and lane
+reviews together. An open finding is in neither number. A reviewer with no
+ruled finding shows no figure. The figure changes no order.
+
 Cost and attention (sd:11194) holds one headline line per metric, its
 table in a closed `<details>`. Areas reads the last 8 local weeks: per area
 (work, personal, home, research), the items delivered and the run and bound

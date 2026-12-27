@@ -204,7 +204,8 @@ def kept_files(git: Collection[str], work: str, *, env: dict | None = None,
     `generated` (sd:10752) is the paths the repository declares its tools write: an ignored file one names
     is no kept line. This only reads. `git worktree remove` is the one delete, so a declared file goes with
     its tree or not at all: a tree git refuses (locked, a submodule) or a later check keeps loses nothing.
-    A line git quotes, or an ignored folder git lists whole, is never a declared file.
+    A line git quotes is never a declared file; a folder git lists whole, a nested repository, is declared
+    only under a declared folder (sd:15821).
 
     With `build_output`, the sweep's read alone (sd:10830): also less a `BUILD_OUTPUT` folder beside its
     manifest. Every other caller keeps the plain read, where such a folder is still a file the run holds.
@@ -220,7 +221,7 @@ def kept_files(git: Collection[str], work: str, *, env: dict | None = None,
     # `split`, not `splitlines`: git ends a line at "\n" alone, and U+2028 in a name is part of it.
     return "\n".join(line for line in lines.split("\n") if line.strip() and not (
         line.startswith("!! ") and (rebuilt(line) or (
-            not line.startswith('!! "') and not line.endswith("/") and _declared(line[3:], generated)))))
+            not line.startswith('!! "') and _declared(line[3:], generated)))))
 
 
 #: What a worktree's folder is named while it is being removed: beside it, so the move is one rename.
@@ -297,9 +298,12 @@ def remove_unheld(connection, git: Collection[str], repo: str, work: str, *, exc
 
 def _declared(path: str, patterns: Collection[str]) -> bool:
     """Whether `path`, as git names it from the root, is one `patterns` declares (`repos.generated_problems`):
-    name by name, so `*` never crosses a `/`; a pattern ending in `/` takes every path under that folder."""
+    name by name, so `*` never crosses a `/`; a pattern ending in `/` takes every path under that folder.
+    A `path` ending in `/` is a folder git lists whole: only a pattern ending in `/` takes one (sd:15821)."""
     names = path.split("/")
     for pattern in patterns:
+        if path.endswith("/") and not pattern.endswith("/"):
+            continue
         wanted = pattern.removesuffix("/").split("/")
         if (len(names) > len(wanted) if pattern.endswith("/") else len(names) == len(wanted)) and all(
                 fnmatch.fnmatchcase(name, want) for name, want in zip(names[:len(wanted)], wanted, strict=True)):
