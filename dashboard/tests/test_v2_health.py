@@ -1073,6 +1073,19 @@ class TheDocument(Collectors, ScreenCase):
         self.assertIn("not measured: du paused after an earlier overrun until", second["list"][1])
         self.assertEqual((none["state"], none["what"]), ("unknown", "2 worktree build folders: sizes not read"))
 
+    def test_a_du_that_failed_is_not_a_size_though_it_printed_one(self):
+        """sd:16026 review: du prints the total of what it could read and exits 1, which read as the folder's whole size."""
+        stub = self.stub("du", 'case "$3" in */partial) echo "du: $3/deep: Permission denied" >&2; printf "8192\\t$3\\n"; exit 1;; '
+                               '*/silent) printf "4096\\t$3\\n"; exit 2;; esac\nprintf "1024\\t$3\\n"\n')
+        with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}):
+            sizes = health_collectors.build_sizes(health_collectors.Walk(60, "the Disk reading"),
+                                                  ["/work/partial", "/work/silent", "/work/whole"])
+        self.assertEqual(sizes, {"measured": [{"path": "/work/whole", "kb": 1024}], "unmeasured": [
+            {"path": "/work/partial", "why": "du: /work/partial/deep: Permission denied"},
+            {"path": "/work/silent", "why": "du exited 2 and gave no whole size"}]})
+        (row,) = health_collectors.largest_build_rows(sizes)
+        self.assertEqual(row["detail"], "/work/whole · largest of 1 measured; 2 not measured, which may be larger")
+
     def test_a_storage_folder_that_spends_the_budget_does_not_starve_the_build_folders(self):
         """sd:16026: on the hub a storage folder's du took all of the 8 s, so the one build folder read as not measured."""
         root = self.built_worktrees({"small": (".venv", 1024), "big": ("target", 8192)})

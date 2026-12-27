@@ -701,11 +701,13 @@ def build_sizes(walk: Walk, folders: list[str]) -> dict:
     for folder, found in zip(folders, _each(folders, lambda path: _du(walk, path, "-s")), strict=True):
         done, why = (None, "the Disk budget was spent before this folder") if isinstance(found, reads.OverBudget) else found
         size = done.stdout.partition("\t")[0] if done else ""
-        if size.isdigit():
+        # A du that exits non-zero still prints the total of what it could read: a part, not the folder's size.
+        if done and done.returncode == 0 and size.isdigit():
             measured.append({"path": folder, "kb": int(size)})
         else:
-            said = done.stderr.strip().splitlines()[-1:] if done else []
-            unmeasured.append({"path": folder, "why": why or "".join(said) or "du gave no size"})
+            if done:
+                why = (done.stderr.strip().splitlines() or [f"du exited {done.returncode} and gave no whole size"])[-1]
+            unmeasured.append({"path": folder, "why": why})
     return {"measured": sorted(measured, key=lambda one: (-one["kb"], one["path"])), "unmeasured": unmeasured}
 
 
