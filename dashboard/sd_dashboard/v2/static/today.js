@@ -297,14 +297,16 @@ window.TODAY_PINNED = [];
       : html`<b>${gates.running}/${gates.cap}</b> ${gates.waiting} waiting${load != null ? html`<small>load5 ${load}</small>` : ''}`);
     // sd:15969: Running now as a lamp, so every view of Today holds its summary, the Queue view too (operator 2026-12-26);
     // the band under the strip keeps the track and shows with Needs you alone. The counts are runningRows', as the band's.
-    // A part that was not read leaves the lamp unknown with the counts of the part that was: never ok on half a read.
+    // A part that was not read leaves the lamp unknown with the counts of the parts that were, and draws no number itself.
     const run = $('lamp-running'), RB = DOC.builders || {}, RQ = DOC.queues || {}, all = runningRows(DOC), runs = all.filter(r => !r.lane);
-    const lateOf = k => runs.filter(r => r.late === k).length, lateN = runs.filter(r => r.over).length, landedN = L.landed;
-    const unreadRun = [RB.error && `The build runs were not read: ${RB.error}`, RQ.error && `The lane was not read: ${RQ.error}`].filter(Boolean);
+    const lateOf = k => runs.filter(r => r.late === k).length, lateN = runs.filter(r => r.over).length, gap = landedGap(DOC);
+    const unreadRun = [RB.error && `The build runs were not read: ${RB.error}`, RQ.error && `The lane was not read: ${RQ.error}`, gap && `The count landed today was not read: ${gap}`].filter(Boolean);
+    const counted = [!RB.error && [runs.length, runs.length === 1 ? 'builder' : 'builders'], !RQ.error && [all.length - runs.length, 'in lane'],
+      lateN && [lateN, 'late'], !gap && Number.isFinite(L.landed) && [L.landed, 'landed']].filter(Boolean);
     run.dataset.state = unreadRun.length ? 'unknown' : lateN ? 'caution' : 'ok';
     tip(run, 'running', [...unreadRun, ...['over budget', 'past its usual time'].filter(lateOf).map(k => `${lateOf(k)} ${k}`)].join('\n'));
-    put(run.querySelector('.val'), unreadRun.length === 2 ? html`<span class="ph">not read</span>`
-      : html`<b>${runs.length}</b> ${runs.length === 1 ? 'builder' : 'builders'}<small>${all.length - runs.length} in lane${lateN ? ` · ${lateN} late` : ''}${Number.isFinite(landedN) ? ` · ${landedN} landed` : ''}</small>`);
+    put(run.querySelector('.val'), RB.error && RQ.error ? html`<span class="ph">not read</span>`
+      : html`<b>${counted[0][0]}</b> ${counted[0][1]}${counted.length > 1 ? html`<small>${counted.slice(1).map(c => c.join(' ')).join(' · ')}</small>` : ''}`);
   }
 
   // build (sd:2483): one object per row, for shell.read to put, and to retire once a read stops listing the row.
@@ -425,6 +427,8 @@ window.TODAY_PINNED = [];
     const due = r => r.due ? +new Date(r.due) : Infinity, rank = r => r.lane ? { warning: 1, caution: 2 }[r.s] || 3 : 0;
     return rows.map((r, i) => [r, i]).sort(([a, i], [b, j]) => b.over - a.over || due(a) - due(b) || rank(a) - rank(b) || i - j).map(([r]) => r);
   }
+  // Why the count landed today is not known: the lane read failed, or left out a checkout; '' when it was read whole.
+  const landedGap = doc => (doc.sources || {}).lane || ((doc.lane || {}).unread ? doc.lane.unread_why || 'a lane was not read' : '');
   const runSaid = r => `sd:${r.item ?? '?'} ${r.title}${r.more > 0 ? ` and ${r.more} more` : ''}, ${r.repo || 'no repository'}: ${r.state}${r.due ? `, due ${clockAt(r.due)}` : ''}`;
   const runRing = r => html`<svg class="run-ring${r.over ? ' over' : r.due ? '' : ' noeta'}" viewBox="0 0 28 28" aria-hidden="true"><circle class="trk" cx="14" cy="14" r="11"/>${r.over
     ? html`<text x="14" y="18" text-anchor="middle">${GLYPH.caution}</text>` : r.due ? html`<circle class="arc" cx="14" cy="14" r="11" pathLength="100" stroke-dasharray="${`${r.left} 100`}" transform="rotate(-90 14 14)"/>` : ''}</svg>`;
@@ -435,18 +439,18 @@ window.TODAY_PINNED = [];
     const el = $('running'); if (!el) return;
     const head = sum => html`<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="<b>Each open builder run and each lane entry, at its stage:</b> Build, Review, Gate or Merge, then the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle, and with no due time it is dotted. A lane entry shows its state's glyph. A marker opens its item, and N more opens the Queue view. The table under the track lists the same rows by due time."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>${sum ? html`<p class="run-sum">${sum}</p>` : ''}</div>`;
     if (!DOC) return put(el, html`${head('')}${runUnknown('Running now was not read', failed, '')}`);
-    const B = DOC.builders || {}, Q = DOC.queues || {}, rows = runningRows(DOC), n = (DOC.lane || {}).landed;
+    const B = DOC.builders || {}, Q = DOC.queues || {}, rows = runningRows(DOC), gap = landedGap(DOC), n = gap ? null : (DOC.lane || {}).landed;
     const landed = Number.isFinite(n) ? html`<a href="#view=timeline">${n} landed today.</a>` : '';
     // A part that was not read is said, and the part that was read still draws: never an empty track that reads as quiet.
     const unread = html`${B.error ? runUnknown('The build runs were not read', B.error, Q.error ? '' : 'The lane rows still show.') : ''}${Q.error
-      ? runUnknown('The lane was not read', Q.error, B.error ? '' : 'The build runs still show.') : ''}`;
-    if (!rows.length) return put(el, B.error || Q.error ? html`${head('')}${unread}` : html`${head(html`Nothing is running. ${landed}`)}`);
+      ? runUnknown('The lane was not read', Q.error, B.error ? '' : 'The build runs still show.') : ''}${gap ? runUnknown('The count landed today was not read', gap, '') : ''}`;
+    if (!rows.length) return put(el, html`${head(B.error || Q.error ? '' : html`Nothing is running. ${landed}`)}${unread}`);
     const runs = rows.filter(r => !r.lane), late = k => runs.filter(r => r.late === k).length;
     const lateSaid = k => late(k) ? html`, <span class="g-caution" aria-hidden="true">${GLYPH.caution}</span> ${late(k)} ${k}` : '';
-    const sum = html`${plural(runs.length, 'builder')}, ${plural(rows.length - runs.length, 'change')} in the lane${lateSaid('over budget')}${lateSaid('past its usual time')}`;
+    const sum = html`${[!B.error && plural(runs.length, 'builder'), !Q.error && `${plural(rows.length - runs.length, 'change')} in the lane`].filter(Boolean).join(', ')}${lateSaid('over budget')}${lateSaid('past its usual time')}`;
     const open = !!el.querySelector('details')?.open;
-    put(el, html`${head(sum)}${unread}<div class="run-track">${RUN_STAGES.map(([id, name]) => { const here = rows.filter(r => r.stage === id);
-      return html`<div class="run-stage"><h3>${name} <span class="num">${here.length}</span>${here.length > RUN_SHOWN ? html` <a class="run-more" href="#view=queue" aria-label="${`${here.length - RUN_SHOWN} more in ${name}: open the Queue view`}">${here.length - RUN_SHOWN} more</a>` : ''}</h3><ul>${here.slice(0, RUN_SHOWN).map(runMark)}</ul></div>`; })}
+    put(el, html`${head(sum)}${unread}<div class="run-track">${RUN_STAGES.map(([id, name]) => { const here = rows.filter(r => r.stage === id), dark = id === 'build' || id === 'review' ? B.error : Q.error;
+      return html`<div class="run-stage"><h3>${name} <span class="num">${dark ? 'not read' : here.length}</span>${here.length > RUN_SHOWN ? html` <a class="run-more" href="#view=queue" aria-label="${`${here.length - RUN_SHOWN} more in ${name}: open the Queue view`}">${here.length - RUN_SHOWN} more</a>` : ''}</h3><ul>${here.slice(0, RUN_SHOWN).map(runMark)}</ul></div>`; })}
       ${Number.isFinite(n) ? html`<a class="run-landed" href="#view=timeline"><b>${n}</b><span>landed today</span></a>` : ''}</div>
       <details class="run-fold"${open ? html` open` : ''}><summary>Running now as a table</summary>
       <table class="ledger" data-tgrid="off" aria-labelledby="running-h"><thead><tr><th scope="col">Item</th><th scope="col">Repository</th><th scope="col">Kind</th><th scope="col">Stage</th><th scope="col">Since</th><th scope="col">Due</th><th scope="col">State</th></tr></thead>

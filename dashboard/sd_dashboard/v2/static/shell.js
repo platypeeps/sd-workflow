@@ -91,7 +91,6 @@
   const fbUrl = fbPlugin ? (FB.pages || {})[document.body.dataset.page] : FB.core;
   const FEEDBACK = /^https:\/\//.test(fbUrl || '') ? fbUrl.replace('__PAGE__', encodeURIComponent(document.body.dataset.page || '')) : '';
   const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Jobs: 'jobs.html', Notes: 'notes.html', Contributions: 'contributions.html', Machines: 'machines.html', Designs: 'designs.html', Help: 'help.html' };
-  if (!PAGES.Files) PAGES.Files = PAGES.Documents; // Files opens the first of its pages a reader looks for
   // places:start
   // sd:15772: a plugin page sits in the rail where its `area` says (pages.Area): in the Areas group, by name; or in the
   // group `group` names, after that group's own entries; or under the rail entry `under` names, as its sub-entry: a core
@@ -167,6 +166,9 @@
   // Every sub menu is one list by name (operator 2026-12-24), after what the operator's own order (order|<entry>|...) names.
   const subSort = (entry, nameOf) => (a, b) => { const mine = Array.isArray(ORDER[entry]) ? ORDER[entry] : [], at = v => (mine.indexOf(nameOf(v)) + 1) || mine.length + 1;
     return at(a) - at(b) || nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true }); };
+  const subsOf = name => GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort(subSort(name, i => i[0]));
+  // Where the rail, the palette and the g keys open an entry: its own page, else its first sub-entry's (Files).
+  const openOf = name => hrefOf(name) || hrefOf(subsOf(name)[0]?.[0]);
   const hrefOf = name => PAGES[name];
   const body = document.body;
   const page = body.dataset.page;
@@ -190,9 +192,7 @@
     </div>
     <nav aria-label="Sections" id="sections">${GROUPS.filter(([, items]) => items.some(i => !i[3])).map(([g, items]) => html`
       <div>${g ? html`<span class="label">${g}</span>` : ''}<ul>${items.filter(i => !i[3]).map(([name, icon, key]) => {
-        const under = GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort(subSort(name, i => i[0]));
-        // An entry with no page of its own (Files) opens its first sub-entry: a click must not answer "not built".
-        const href = hrefOf(name) || (under[0] && hrefOf(under[0][0])) || '#';
+        const under = subsOf(name), href = openOf(name) || '#';
         // sd:15772: the pages that sit under this entry (pages.Area `under`) are its sub-entries, each with its badge. They show
         // while the entry is open (it or one of them is the shown page), as a page's views do (operator 2026-12-24). Closed,
         // the entry carries the worst badge among its own and those it hides, each named, so a count is not lost with the list.
@@ -1479,7 +1479,8 @@
   rail.querySelector('#open-palette').addEventListener('click', openPal);
 
   function go(name) {
-    if (hrefOf(name)) { location.href = hrefOf(name); return; }
+    const href = openOf(name);
+    if (href) { location.href = href; return; }
     toast(`${name} is not ${window.SHELL_PAGES ? 'built yet, and has no classic screen' : 'in this mockup round'}.`);
   }
 

@@ -764,10 +764,12 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
         band = self.band("DOC0.builders = { rows: [], error: 'no such table: runner_run' };")
         self.assertIn('<p class="run-unknown"><span class="said"><span class="g-unknown" aria-hidden="true">▨</span> '
                       '<b>The build runs were not read:</b> no such table: runner_run. The lane rows still show.</span></p>', band)
-        self.assertEqual((self.stage(band, "Build"), self.stage(band, "Merge")), (("0", []), ("1", [("sd:411", "widgets", "6m")])))
+        self.assertEqual((self.stage(band, "Build"), self.stage(band, "Merge")), (("not read", []), ("1", [("sd:411", "widgets", "6m")])))
+        self.assertIn('<p class="run-sum">4 changes in the lane</p>', band)
         band = self.band("DOC0.queues = { rows: [], suggested: [], error: 'database is locked' };")
         self.assertIn("<b>The lane was not read:</b> database is locked. The build runs still show.</span></p>", band)
-        self.assertEqual((self.stage(band, "Review"), self.stage(band, "Gate")), (("1", [("sd:425", "docs", "no ETA")]), ("0", [])))
+        self.assertEqual((self.stage(band, "Review"), self.stage(band, "Gate")), (("1", [("sd:425", "docs", "no ETA")]), ("not read", [])))
+        self.assertIn('<p class="run-sum">3 builders, <span class="g-caution" aria-hidden="true">▲</span> 1 over budget</p>', band)
         # With neither part read there is no track and no "Nothing is running".
         band = self.band("DOC0.builders = { rows: [], error: 'x' }; DOC0.queues = { rows: [], suggested: [], error: 'y' };")
         self.assertEqual(band.count('class="run-unknown"'), 2)
@@ -777,6 +779,21 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
         band = self.band("DOC0.builders = { rows: [], error: 'x' }; DOC0.queues.rows = [];")
         self.assertIn("The build runs were not read", band)
         self.assertNotIn("Nothing is running", band)
+
+    #: The lane read (DOC.lane) failed whole, and failed for one checkout, as lane_summary writes each.
+    LANE_FAILED = "DOC0.sources = { ...DOC0.sources, lane: 'read failed' }; DOC0.lane = { ...DOC0.lane, landed: 0 };"
+    LANE_PART = "DOC0.lane = { ...DOC0.lane, landed: 0, unread: 1, unread_why: 'gadgets: the lane log is unreadable' };"
+
+    def test_the_band_draws_no_landed_count_the_lane_read_does_not_back(self):
+        """Batch review of sd:15969: a lane read that failed left `landed: 0`, and the band said 0 landed today."""
+        for unread, why in ((self.LANE_FAILED, "read failed"), (self.LANE_PART, "gadgets: the lane log is unreadable")):
+            for more in ("", "DOC0.builders.rows = []; DOC0.queues.rows = [];"):
+                with self.subTest(why=why, rows=not more):
+                    band = self.band(unread + more)
+                    self.assertNotIn("run-landed", band)
+                    self.assertNotIn("landed today.</a>", band)
+                    self.assertIn(f"<b>The count landed today was not read:</b> {why}.</span></p>", band)
+                    self.assertIn("Nothing is running." if more else "3 builders, 4 changes in the lane", band)
 
     LAMP = "refresh(); await flush(); { const c = ELS['lamp-running']; R.lamp = [c.dataset.state, c.val.html, c.title.split('\\n').slice(1)]; }"
 
@@ -796,10 +813,22 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
     def test_the_running_lamp_is_unknown_on_a_part_that_was_not_read(self):
         """Half a read is never ok: the lamp keeps the counts of the part that was read and names the part that was not."""
         self.assertEqual(self.lamp("DOC0.queues = { error: 'the lane store did not answer', rows: [] };"),
-                         ["unknown", "<b>3</b> builders<small>0 in lane · 1 late · 7 landed</small>",
+                         ["unknown", "<b>3</b> builders<small>1 late · 7 landed</small>",
                           ["The lane was not read: the lane store did not answer", "1 over budget"]])
+        self.assertEqual(self.lamp("DOC0.builders = { error: 'no runs', rows: [] };"),
+                         ["unknown", "<b>4</b> in lane<small>7 landed</small>", ["The build runs were not read: no runs"]])
         self.assertEqual(self.lamp("DOC0.builders = { error: 'no runs', rows: [] }; DOC0.queues = { error: 'no lane', rows: [] };"),
                          ["unknown", '<span class="ph">not read</span>', ["The build runs were not read: no runs", "The lane was not read: no lane"]])
+
+    def test_the_running_lamp_counts_no_landed_on_a_lane_read_that_failed_or_is_partial(self):
+        """Batch review of sd:15969: with the lane read failed the lamp said ok and 0 landed."""
+        quiet = "DOC0.builders.rows = DOC0.builders.rows.slice(0, 1);"
+        self.assertEqual(self.lamp(quiet + self.LANE_FAILED),
+                         ["unknown", "<b>1</b> builder<small>4 in lane</small>", ["The count landed today was not read: read failed"]])
+        self.assertEqual(self.lamp(quiet + self.LANE_PART),
+                         ["unknown", "<b>1</b> builder<small>4 in lane</small>",
+                          ["The count landed today was not read: gadgets: the lane log is unreadable"]])
+        self.assertEqual(self.lamp(quiet + self.LANE_FAILED + "DOC0.queues = { error: 'no lane', rows: [] };")[:2], ["unknown", "<b>1</b> builder"])
 
     def test_a_run_past_its_budget_draws_over_budget(self):
         band = self.band()

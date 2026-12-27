@@ -257,7 +257,10 @@ addEventListener('DOMContentLoaded', () => {
       TOPICS = doc.topics || { state: 'error', reason: 'no topics in the answer', rows: [] };
       BRIEFS = READER.state === 'error' ? [] : (doc.briefs || []);
       SOURCES = [...new Set(BRIEFS.map(b => b.src))].sort((a, b) => a.localeCompare(b));
-      [...F.src].forEach(s => { if (!SOURCES.includes(s)) F.src.delete(s); });
+      // sd:15969: a pick or a link may name a source as it was before or after the read folded it (briefs_screen._fold), so it
+      // resolves through the filed series. One this read does not hold stays picked and matches nothing: dropped, it was no
+      // filter, and Mark all read reached every new brief.
+      F.src = new Set([...F.src].map(s => SOURCES.includes(s) ? s : BRIEFS.find(b => b.series === s || b.series?.startsWith(`${s}, `))?.src ?? s));
       DAYS = days(); LOADED = true;
       const source = READER.source || '/api/briefs';
       const state = READER.state === 'error' ? { kind: 'error', text: `The briefs were not read: ${READER.reason}. Reload retries it.`, source }
@@ -269,7 +272,7 @@ addEventListener('DOMContentLoaded', () => {
     },
     // Nothing from the last read stays on screen: rows and the observed time.
     clear: err => { READ = null; READER = { state: 'error', reason: err.message, total: 0, shown: 0 }; BRIEFS = [];
-      TOPICS = { state: 'error', reason: err.message, rows: [] }; SOURCES = []; F.src.clear(); LOADED = true; },
+      TOPICS = { state: 'error', reason: err.message, rows: [] }; SOURCES = []; LOADED = true; },
     draw: () => { renderRange(); update(); },
     current: () => selected,
     first: () => (BRIEFS.filter(match)[0] || BRIEFS[0])?.id,

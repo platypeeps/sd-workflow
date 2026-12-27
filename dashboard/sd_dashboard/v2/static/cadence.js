@@ -11,7 +11,8 @@
   const NONE = { read: null, reader: { state: 'error' }, watch: '', briefs: [], sources: [] };
   let M = NONE, DAYS = [], reader = null;
   // 7d, not 24h, is the default: most sources write once a day, so 24h shows one tick per lane and no cadence.
-  const asked = new URLSearchParams(location.search), src = asked.getAll('src').filter(Boolean);
+  const asked = new URLSearchParams(location.search);
+  let src = asked.getAll('src').filter(Boolean);
   let range = Object.hasOwn(RANGES, asked.get('range')) ? asked.get('range') : '7d';
   const ranged = () => M.briefs.filter(b => b.day >= DAYS[0] && b.day <= DAYS[DAYS.length - 1]);
 
@@ -53,6 +54,8 @@
     const briefs = failed ? [] : doc.briefs || [];
     M = { read: doc.read, reader: read, briefs, watch: doc.watchdog?.available ? 'read' : doc.watchdog?.reason || 'no watchdog reader',
       sources: [...new Set(briefs.map(b => b.src))].sort((a, b) => a.localeCompare(b)) };
+    // A link may name a source as it was before or after the read folded it, as briefs.js resolves a pick (sd:15969).
+    src = [...new Set(src.map(s => M.sources.includes(s) ? s : briefs.find(b => b.series === s || b.series?.startsWith(`${s}, `))?.src ?? s))];
     return { objects: [], state: failed ? { kind: 'error', text: `The briefs were not read: ${read.reason}. Reload retries it.`, source }
       : !briefs.length ? { kind: 'empty', title: 'No briefs', text: 'The workflow database holds no routine brief.', source }
       : read.skipped || read.capped ? { kind: 'partial', text: `${read.skipped ? `${plural(read.skipped, 'row')} skipped: not a brief. ` : ''}${read.capped ? `Only the newest ${read.shown} briefs are read; an older day can look quiet.` : ''}`.trim(), source } : null };
