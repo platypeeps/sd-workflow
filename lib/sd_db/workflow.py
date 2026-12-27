@@ -1776,9 +1776,9 @@ def add_item_note(
 ) -> dict:
     """Add a human note; status and execution history have their own writers.
 
-    `session` is the note's session, `who` when not given (sd:6023).
-    `harness_session` is the harness session beside a `session` that names
-    the user, as a CLI ruling keeps (pack sd:6046).
+    `session` is the note's session, `who` when not given (sd:6023). `harness_session` is the harness session beside
+    a `session` that names the user, as a CLI ruling keeps (pack sd:6046). Every writer's claim is refused while
+    another session's holds the item, in the write's own transaction: two cannot both pass (sd:11059, sd:15882).
     """
     who = _text(who, "who")
     body = _text(body, "body")
@@ -1788,6 +1788,8 @@ def add_item_note(
         _checked_state(connection, item, expected_revision)
         if kind == "decision":
             _whole_cap_ruling(connection, body)
+        if status_notes.is_claim(body) and (held := status_notes.held_claim(connection, item, session or who)):
+            raise WorkflowError(held)
         note = add_note(connection, item, kind, body, session=session or who, harness_session=harness_session)
         state = item_state(connection, item)
         state["note"] = next(row for row in state["notes"] if row["id"] == note)

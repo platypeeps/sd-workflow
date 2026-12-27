@@ -60,14 +60,11 @@ def note_id(text: str) -> int:
     return value
 
 
-def is_claim(body: Any) -> bool:
-    """Whether a note is a claim, `sd task note N "claimed: triaging"` (sd:11059)."""
-    return str(body or "").lstrip().casefold().startswith("claimed:")
-
-
 def claim_session(note) -> str:
     """`session <id>` on a claim note, so a reader sees who holds the item (sd:15718); "" on any other note or with
     no session. Its whitespace is folded: the id comes from the environment and must stay on the note's line."""
+    from sd_db.status_notes import is_claim  # noqa: PLC0415 - a note was read, so the library is loaded
+
     session = " ".join(str(note["session"] or "").split()) if is_claim(note["body"]) else ""
     return f"session {session}" if session else ""
 
