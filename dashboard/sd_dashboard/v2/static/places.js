@@ -128,7 +128,7 @@
       return [table('reports', [[html`<span class="sr">State</span>`], ['Job'], ['Report'], ['Status', 'hide-sm'], ['When'], ACT],
         rows.map(r => html`<tr data-id="r${r.id}" aria-selected="${String('r' + r.id === sel.reports)}"><td class="g ${state(r)}"><span aria-hidden="true">${GLYPH[state(r)]}</span><span class="sr">${state(r)}</span></td>
           <td class="job">${r.job}</td><td class="what"><button type="button">${r.title}</button></td><td class="hide-sm">${r.status}</td><td class="when">${day(r.at)}</td>${act('r' + r.id)}</tr>`),
-        !doc.jobs.length ? 'No scheduled job reports for this area.' : rows.length || !doc.rows.length ? `No report from ${doc.jobs.join(', ')} among the newest ${doc.limit}.`
+        !doc.jobs.length && doc.area !== 'personal' ? 'No scheduled job reports for this area.' : rows.length || !doc.rows.length ? `No report ${doc.jobs.length ? `from ${doc.jobs.join(', ')} ` : ''}among the newest ${doc.limit}.`
           : `No open report from ${doc.jobs.join(', ')}. All lists the ${plural(doc.rows.length, 'acknowledged report')}.`),
         `${plural(doc.rows.filter(r => r.status !== 'done').length, 'open report')} · ${doc.jobs.length} jobs`];
     },

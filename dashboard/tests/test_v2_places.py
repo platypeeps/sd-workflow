@@ -1608,6 +1608,10 @@ await go('#view=reports'); R.reports = ELS['reports-rows'].html;""", docs)
         docs["/api/hoa/reports"] = [200, {"read": NOW, "area": "hoa", "state": "read", "reason": "", "rows": [], "jobs": [], "limit": 200, "details": None}]
         out = self.run_page("await go('#view=reports'); R.reports = ELS['reports-rows'].html;", docs)
         self.assertIn("No scheduled job reports for this area.", out["R"]["reports"])
+        # Personal's jobs are read off the newest reports, so none there does not say it has no job.
+        docs["/api/hoa/reports"][1]["area"] = "personal"
+        out = self.run_page("await go('#view=reports'); R.reports = ELS['reports-rows'].html;", docs)
+        self.assertIn("No report among the newest 200.", out["R"]["reports"])
 
     def test_read_again_reads_the_shown_view_again_and_a_view_without_a_read_reads_nothing(self):
         # sd:5638: the shell's Read again on HOA, Home and a realm place reads the shown place view's document again.
