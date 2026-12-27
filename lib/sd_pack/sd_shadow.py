@@ -260,7 +260,7 @@ def issue_loop(sd_db, connection, *, strict: bool, recovery: bool = False) -> in
     except (SdDbError, sqlite3.Error, OSError, ValueError) as error:
         print(f"{LOOP} not run: {error}")
         return 1 if strict else 0
-    if result.filed or result.closed or result.skipped or result.problems or result.waiting:
+    if any((result.filed, result.closed, result.assigned, result.taken, result.skipped, result.problems, result.waiting)):
         print("\n".join(f"{LOOP} {line}" for line in result.report()))
     return 0 if result.ok else (1 if strict else 0)
 

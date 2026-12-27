@@ -1,16 +1,28 @@
 """The ticket guard: no take of an item whose ticket another person holds (pack sd:15875).
 
-The failure table in `docs/work/2026-12-25-team-hub/design.md` names these tests; they are its slice 1. The
+The failure table in `docs/work/2026-12-25-team-hub/design.md` names these tests. Slice 1 is the guard. The
 guard is `reads.ticket_hold`, off until the setting row `sd.ticket_guard` is `on`, and four places ask it:
 `writes.transition` into `in_progress`, the Build's press (`build_queue._press_refusal`), `teammate.start` and
 the Unpark of `workflow.edit_item`.
-The rows of slice 2 (the Jira job reads and leaves a ticket) have no test here: that slice is not built.
+Slice 2 is the Jira job under the same key (`TheJiraJob`, `TheJobsReads`): it reads and leaves a ticket. Slice 3,
+the assign of a GitHub issue, is in `test_forge`.
 """
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest import mock
 
-from sd_db import build, build_run, reads, repos, runner, teammate, workflow
+from sd_db import (
+    build,
+    build_run,
+    jira_moves,
+    reads,
+    repos,
+    runner,
+    shadow_jira,
+    shadow_sync,
+    teammate,
+    workflow,
+)
 from sd_db.writes import (
     TransitionRefused,
     create_build,
@@ -24,6 +36,8 @@ from sd_db.writes import (
 )
 
 from .test_build import Case as BuildCase
+from .test_jira_moves import FIELDS, STATUS, FakeJira, refused, sentence
+from .test_shadow_jira import JIRA_ENV
 
 #: A repository whose issues the sync takes in (`policy.issues` is `read`), and its GitHub name.
 INTAKE, SLUG = "/fixture/intake", "Fixture/Intake"
@@ -337,7 +351,7 @@ class ThePasses(Case):
         self.assertEqual(self.status(item), "in_progress")
 
     def test_an_unassigned_ticket_passes_and_its_assign_is_read_back(self):
-        """Slice 1's half: an unassigned ticket is free. Slice 2 reads the job's assign back."""
+        """An unassigned ticket is free. The job's assign is read back (`TheJiraJob`)."""
         self.jira("TEAM-7", assignee="")
         self.github(12, assignee="")
         self.passes("jira:TEAM-7")
@@ -374,11 +388,22 @@ class ThePasses(Case):
         self.passes(f"github:{SLUG}#14")
 
     def test_a_jira_ref_with_no_row_passes_until_the_job_reads_tickets(self):
-        """Slice 1 passes what no shadow row tells: a Jira ref with no row, and an assignee that did not read."""
+        """A hub whose Jira sync never succeeded reads no ticket, so a ref with no row passes there. Once it did, the
+        ref refuses until the job read it. An assignee that did not read passes in both."""
         self.jira("TEAM-8", assignee=None)
         self.jira("TEAM-70")
         self.passes("jira:TEAM-7")
         self.passes("jira:TEAM-8")
+        record_state(self.db, "heartbeat", key="tracker-sync:jira", body={"ok": True, "windowed": False})
+        self.jira("TEAM-9", assignee=None)
+        self.passes("jira:TEAM-9")
+        unknown = self.ticketed("jira:TEAM-10")
+        with self.assertRaisesRegex(TransitionRefused, "jira:TEAM-10 is not read yet, so who holds it is not known"):
+            self.take(unknown)
+        late = reads.ticket_hold(self.db, unknown, now=datetime.now(UTC) + timedelta(days=3))
+        self.assertIn(r"is not read yet (the jira sync is stale)", str(late))
+        create_build(self.db, item=unknown, role="author", status="queued")
+        self.assertIsNone(reads.ticket_hold(self.db, unknown))
 
     def test_two_rows_for_one_ref_pass(self):
         """Neither row is known to be the ticket."""
@@ -404,6 +429,270 @@ class ThePasses(Case):
             self.assertIsNotNone(reads.ticket_hold(self.db, held))
             self.assertIsNone(reads.ticket_hold(self.db, free))
         self.assertEqual(self.db.total_changes, before)
+
+
+class Tracker(FakeJira):
+    """`FakeJira` with a person's name on each account, the whole-ticket read of the job, and a log of requests."""
+
+    NAMES = {"acct-1": "Fixture Operator", "acct-person": "Robin Fixture"}
+
+    def __init__(self, tickets, **options):
+        super().__init__(tickets, **options)
+        #: Every request, as `(method, url after the site)`.
+        self.asked: list[tuple[str, str]] = []
+        #: Runs once, just after an assignment: another person's hub.
+        self.after_assign = lambda: None
+        #: key -> the answer to the job's whole read of a ticket, in place of its own.
+        self.answers: dict = {}
+
+    def __call__(self, url, headers, body, method=None):
+        self.asked.append((method or ("GET" if body is None else "POST"), url.partition("/rest/api/3/")[2]))
+        whole = "?fields=" in url and not url.endswith(FIELDS)
+        key = url.partition("/issue/")[2].partition("?")[0].partition("/")[0]
+        if whole and key in self.answers:
+            return self.answers[key]
+        payload, error = super().__call__(url.partition("?")[0] + FIELDS if whole else url, headers, body, method)
+        if url.endswith("/assignee") and not error:
+            self.after_assign()
+        if error or "?fields=" not in url:
+            return payload, error
+        fields = payload["fields"]
+        if fields["assignee"]:
+            fields["assignee"]["displayName"] = self.NAMES[fields["assignee"]["accountId"]]
+        if whole:
+            fields["status"]["statusCategory"]["name"] = "Done" if STATUS[fields["status"]["name"]] == "done" else "Open"
+            payload.update(key=key)
+            fields.update(summary="A ticket", reporter={"accountId": "acct-9", "displayName": "Fixture Reporter"})
+        return payload, error
+
+    def writes(self):
+        return [one for one in self.asked if one[0] != "GET"]
+
+
+class JobCase(Case):
+    """The Jira job past its first run, with the key on."""
+
+    def setUp(self):
+        super().setUp()
+        self.tracker = Tracker({"TEAM-7": "To Do"})
+        self.job()
+        self.on()
+        record_state(self.db, "heartbeat", key="tracker-sync:jira", body={"ok": True, "windowed": False})
+
+    def job(self):
+        self.tracker.asked.clear()
+        return jira_moves.run(self.db, self.tracker, JIRA_ENV)
+
+    def said(self, item):
+        return [row[0] for row in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'comment' ORDER BY id", (item,))]
+
+    def started(self, key="TEAM-7"):
+        """An item taken while its ticket's row said free."""
+        self.jira(key, assignee="")
+        item = self.ticketed(f"jira:{key}")
+        self.take(item)
+        return item
+
+
+class TheJiraJob(JobCase):
+    """The job moves no ticket another person holds, and reads its own assign back."""
+
+    TAKEN = "ticket-taken: jira:TEAM-7 is assigned to Robin Fixture; the sync leaves it"
+    HELD = "ticket-held: jira:TEAM-7 is assigned to Robin Fixture; the sync leaves it"
+
+    def test_a_lost_assign_writes_one_ticket_taken_note_and_moves_nothing(self):
+        """Two people take one unassigned ticket: the read back names the other one."""
+        item = self.started()
+        self.tracker.assignees["TEAM-7"] = None
+        self.tracker.after_assign = lambda: self.tracker.assignees.update({"TEAM-7": "acct-person"})
+        self.assertEqual(self.job(), [f"jira moves: item {item}: {self.TAKEN}"])
+        self.assertEqual((self.said(item), self.tracker.posted), ([self.TAKEN], []))
+        self.assertEqual(self.job(), [])
+
+    def test_a_take_another_hub_assigned_first_is_a_lost_take_though_the_ticket_needs_no_move(self):
+        """The other person's hub ran first: the ticket is theirs and already In Progress. It gets no write."""
+        item = self.started()
+        self.tracker.tickets["TEAM-7"] = "In Progress"
+        self.job()
+        self.assertEqual((self.said(item), self.tracker.writes()), ([self.TAKEN], []))
+
+    def test_an_assign_that_holds_is_read_back_and_the_ticket_moves(self):
+        item = self.started()
+        self.tracker.assignees["TEAM-7"] = None
+        self.assertEqual(self.job(), ["jira moves: TEAM-7: assigned to the sync's account, moved to In Progress"])
+        self.assertEqual((self.said(item), self.tracker.posted), ([], [("TEAM-7", "In Progress")]))
+
+    def test_a_ticket_taken_mid_build_stops_the_moves_and_keeps_the_build(self):
+        """The take was synced; the ticket changed hands since. The job leaves it, the build runs on, and the note is
+        no lost take."""
+        item = self.started()
+        self.tracker.assignees["TEAM-7"] = "acct-1"
+        self.job()
+        ident = create_build(self.db, item=item, role="author", status="running")
+        self.tracker.assignees["TEAM-7"] = "acct-person"
+        self.tracker.posted.clear()
+        transition(self.db, item, "done", who="fixture")
+        self.job()
+        self.assertEqual((self.said(item), self.tracker.writes()), ([self.HELD], []))
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (ident,)).fetchone()[0], "running")
+
+    def test_a_run_repeated_after_a_stop_writes_the_note_once(self):
+        """The run stopped between the note and its cursor: the next one leaves the ticket again and adds no note."""
+        item = self.started()
+        with mock.patch.object(jira_moves, "_write_cursor", side_effect=OSError("stopped")), self.assertRaises(OSError):
+            self.job()
+        self.assertEqual(self.said(item), [self.TAKEN])
+        self.job()
+        self.assertEqual(self.said(item), [self.TAKEN])
+
+    def test_a_failed_read_back_holds_the_cursor_and_the_next_run_moves_the_ticket(self):
+        item = self.started()
+        self.tracker.assignees["TEAM-7"] = None
+        self.tracker.after_assign = lambda: self.tracker.down.update({"TEAM-7": sentence(refused(503))})
+        self.assertIn("cursor held", self.job()[0])
+        self.assertEqual((self.said(item), self.tracker.posted), ([], []))
+        self.tracker.down.clear()
+        self.assertEqual(self.job(), ["jira moves: TEAM-7: moved to In Progress"])
+        self.assertEqual(len(self.tracker.assigned), 1)
+
+    def test_a_failed_account_check_holds_the_cursor_and_moves_nothing(self):
+        item = self.started()
+        self.tracker.myself = (None, sentence(refused(503)))
+        self.assertIn("cursor held for the next run: the account check failed", self.job()[0])
+        self.assertEqual((self.said(item), self.tracker.writes()), ([], []))
+
+    def test_a_ticket_already_there_or_in_a_release_status_gets_no_note(self):
+        """A reviewer holds a ticket that needs no move: nothing is left undone, so nothing is said."""
+        item = self.started()
+        self.tracker.assignees["TEAM-7"] = "acct-1"
+        self.job()
+        self.tracker.assignees["TEAM-7"] = "acct-person"
+        self.tracker.tickets["TEAM-7"] = "Awaiting Release"
+        transition(self.db, item, "done", who="fixture")
+        self.assertEqual(self.job(), ["jira moves: TEAM-7: in Awaiting Release, a release status, left as it is"])
+        self.assertEqual(self.said(item), [])
+
+    def test_a_name_with_newlines_is_one_line_and_a_missing_one_is_another_person(self):
+        for name, shown in ((" Robin\n\n## Fixture\ud800 ", "Robin ## Fixture?"), (None, "another person"), (7, "another person")):
+            with self.subTest(name):
+                fields = {"assignee": {"accountId": "acct-person", "displayName": name}}
+                self.assertEqual(jira_moves._holder(shadow_jira.settings(JIRA_ENV), fields, self.tracker), shown)
+
+    def test_with_the_key_unset_the_job_moves_every_linked_ticket_as_before(self):
+        item = self.started()
+        unread = self.ticketed("jira:TEAM-8")
+        self.db.execute("DELETE FROM state WHERE kind = 'setting' AND key = 'sd.ticket_guard'")
+        self.assertEqual(self.job(), ["jira moves: TEAM-7: moved to In Progress"])
+        self.assertEqual((self.said(item), self.said(unread), self.tracker.assigned), ([], [], []))
+        self.assertEqual([url for _method, url in self.tracker.asked if "TEAM-8" in url or "myself" in url], [])
+
+
+class TheJobsReads(JobCase):
+    """The job reads each open item's ticket the shadow does not hold, so the guard's unknown answer ends."""
+
+    def row(self, key="TEAM-7"):
+        return self.db.execute("SELECT assignee, reason, state FROM shadow WHERE url LIKE ?", (f"%/browse/{key}",)).fetchone()
+
+    def test_a_read_of_another_persons_ticket_stores_its_row_and_writes_nothing_to_the_tracker(self):
+        item = self.ticketed("jira:TEAM-7")
+        self.assertIn("is not read yet", str(reads.ticket_hold(self.db, item)))
+        self.assertEqual(self.job(), ["jira tickets: 1 read"])
+        self.assertEqual(tuple(self.row()), ("Robin Fixture", "watched", "open"))
+        self.assertEqual((self.tracker.writes(), self.said(item)), ([], []))
+        self.assertIn("jira:TEAM-7 is assigned to Robin Fixture", str(reads.ticket_hold(self.db, item)))
+
+    def test_a_free_ticket_is_read_once_and_then_taken(self):
+        self.tracker.assignees["TEAM-7"] = None
+        item = self.ticketed("jira:TEAM-7")
+        self.job()
+        self.take(item)
+        self.assertEqual(self.status(item), "in_progress")
+        self.assertEqual(jira_moves._unread_tickets(self.db), [])
+
+    def test_a_ticket_its_holder_let_go_is_read_again_and_passes(self):
+        """The collect returns only tickets that involve the operator, so no other read frees this one."""
+        item = self.ticketed("jira:TEAM-7")
+        self.job()
+        self.tracker.assignees["TEAM-7"] = None
+        self.job()
+        self.assertIsNone(reads.ticket_hold(self.db, item))
+
+    def test_an_unreadable_jira_ticket_gets_one_note_and_passes(self):
+        """A 404 whose account check passes is the ticket's own: one note, no second read, and the take passes."""
+        item = self.ticketed("jira:TEAM-7")
+        self.tracker.down["TEAM-7"] = sentence(refused(404, "Not Found"))
+        self.job()
+        self.assertEqual(self.said(item), ["ticket-unread: jira:TEAM-7: Jira returned 404 Not Found; a take of this item "
+                                           "no longer waits for the ticket"])
+        self.assertEqual((self.job(), len(self.said(item))), ([], 1))
+        self.take(item)
+        self.assertEqual(self.status(item), "in_progress")
+
+    def test_a_ticket_deleted_after_its_row_was_stored_passes_until_a_later_row(self):
+        """The note counts from the row it answers: a row read after it decides again."""
+        item = self.ticketed("jira:TEAM-7")
+        self.job()
+        self.tracker.down["TEAM-7"] = sentence(refused(404, "Not Found"))
+        self.job()
+        self.assertIsNone(reads.ticket_hold(self.db, item))
+        self.db.execute("UPDATE shadow SET last_seen = '2999-01-01T00:00:00+00:00'")
+        self.assertIn("is assigned to Robin Fixture", str(reads.ticket_hold(self.db, item)))
+
+    def test_a_note_on_another_ticket_or_another_item_frees_nothing(self):
+        item, other = self.ticketed("jira:TEAM-1"), self.ticketed("jira:TEAM-12")
+        self.tracker.down["TEAM-12"] = sentence(refused(404, "Not Found"))
+        self.tracker.down["TEAM-1"] = sentence(refused(503))
+        self.job()
+        self.assertEqual((self.said(item), len(self.said(other))), ([], 0))  # TEAM-1 failed first, so the reads stopped
+        del self.tracker.down["TEAM-1"]
+        self.tracker.tickets["TEAM-1"] = "To Do"
+        self.job()
+        self.assertIsNone(reads.ticket_hold(self.db, other))
+        self.assertIsNotNone(reads.ticket_hold(self.db, item))
+
+    def test_a_transient_failure_stores_nothing_notes_nothing_and_the_moves_still_run(self):
+        self.tracker.tickets["TEAM-8"] = "To Do"
+        self.tracker.assignees["TEAM-8"] = "acct-1"
+        self.started("TEAM-8")
+        item = self.ticketed("jira:TEAM-7")
+        self.tracker.down["TEAM-7"] = sentence(refused(503))
+        lines = self.job()
+        self.assertIn("jira tickets: TEAM-7: not read, the reads stop until the next run", lines[1])
+        self.assertEqual(lines[2:], ["jira moves: TEAM-8: moved to In Progress"])
+        self.assertEqual((self.said(item), self.row()), ([], None))
+        self.assertIn("is not read yet", str(reads.ticket_hold(self.db, item)))
+
+    def test_an_answer_of_the_wrong_shape_is_that_tickets_note_and_the_next_is_read(self):
+        good = {"status": {"name": "To Do", "statusCategory": {"key": "new", "name": "To Do"}}, "assignee": None}
+        shapes = {"no object": [], "no fields": {"key": "TEAM-7"}, "moved": {"key": "NEW-1", "fields": good},
+                  "title a list": {"key": "TEAM-7", "fields": {**good, "summary": ["x"]}},
+                  "reporter a string": {"key": "TEAM-7", "fields": {**good, "reporter": "Robin"}},
+                  "category name a number": {"key": "TEAM-7", "fields": {
+                      **good, "status": {"name": "To Do", "statusCategory": {"key": "new", "name": 7}}}},
+                  "a lone surrogate": {"key": "TEAM-7", "fields": {**good, "summary": "\ud800"}}}
+        self.tracker.tickets["TEAM-8"] = "To Do"
+        first, second = self.ticketed("jira:TEAM-7"), self.ticketed("jira:TEAM-8")
+        for name, answer in shapes.items():
+            with self.subTest(name):
+                self.db.execute("DELETE FROM shadow")
+                self.db.execute("DELETE FROM note WHERE kind = 'comment'")
+                self.tracker.answers["TEAM-7"] = (answer, "")
+                self.job()
+                self.assertEqual([body[:27] for body in self.said(first)], ["ticket-unread: jira:TEAM-7:"])
+                self.assertEqual((self.row(), self.said(second)), (None, []))
+                self.assertIsNotNone(self.row("TEAM-8"))
+
+    def test_a_run_reads_no_more_than_its_limit_and_no_ticket_of_a_done_item(self):
+        for number in range(1, shadow_sync.REVISIT_LIMIT + 3):
+            self.tracker.tickets[f"TEAM-{number}"] = "To Do"
+            self.ticketed(f"jira:TEAM-{number}")
+        self.tracker.tickets["TEAM-99"] = "To Do"
+        self.ticketed("jira:TEAM-99", status="done")
+        self.assertEqual(self.job(), ["jira tickets: 20 read, 2 wait for the next run"])
+        self.job()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM shadow WHERE tracker = 'jira'").fetchone()[0], 22)
+        self.assertIsNone(self.row("TEAM-99"))
 
 
 if __name__ == "__main__":

@@ -396,7 +396,8 @@ CORE_CONFIG = {
     "notion_experiment_tasks": {"pattern": NOTION_DATA_SOURCE,
                                 "description": "The team's Notion experiment tasks database (data source id) that research projects add "
                                                "rows to. Unset reads $SD_NOTION_EXPERIMENT_TASKS while no row exists. It grants nothing."},
-    "ticket_guard": {"pattern": "on|off", "description": "on: no build or session starts an item whose open ticket another person holds. Unset reads off."},
+    "ticket_guard": {"pattern": "on|off", "description": "on: no build or session starts an item whose open ticket another person holds, "
+                     "and the hourly sync leaves that ticket. Unset reads off."},
     "preview": {"pattern": r"[1-9][0-9]*(,[1-9][0-9]*)*",
                 "description": "The preview items whose unfinished work is on for everyone, as item ids, comma-separated. "
                                "SD_PREVIEW adds ids for one process and removes none. Unset names none. It grants nothing."},

@@ -444,7 +444,8 @@ The reserved `sd` namespace declares these settings:
   (`SD_NOTION_PRIVATE_FOLDER`, `SD_NOTION_TEAM_FOLDER`, `SD_NOTION_EXPERIMENTS`, `SD_NOTION_EXPERIMENT_TASKS`).
   A machine with no database refuses `set`. They grant nothing.
 - `sd.ticket_guard`: `on` refuses a take of an item whose open ticket another person holds, as the last sync
-  read it: a move to in progress, a Build and a teammate start. A row every machine reads; absence is off.
+  read it: a move to in progress, a Build and a teammate start. The hourly sync then moves no such Jira ticket, and
+  assigns to you the GitHub issue of an item in progress in a `file` repository. A row every machine reads; absence is off.
   A machine with no database refuses `set`. It grants nothing; docs/sd-db-reference.md § Ticket guard has the cases.
 - `sd.preview`: the preview items whose unfinished work is on for everyone, as item ids, comma-separated, such as
   `15925,16000`. `SD_PREVIEW` adds ids for one process and removes none. Absence names none, and nothing reads it yet.

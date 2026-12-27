@@ -307,7 +307,16 @@ This page has no roster, so no agreement is recorded here. What each slice reads
    It reads no ticket that no open item names.
    It also reads its own assign back, and writes `ticket-taken:`.
    The guard then gets its unknown rule for Jira.
+   Built, with three rules this page did not state:
+   - The job also reads again a ticket whose row refuses a take. The collect returns only tickets that involve the operator,
+     so a colleague's ticket would refuse for ever after they let it go.
+   - `ticket-taken:` is for a take that the last sync did not see yet, or for a lost read back. Any other ticket that the job
+     leaves gets a `ticket-held:` note, since a hand-over after the take is no lost take and must not count for the trigger.
+   - On a hub whose Jira sync never succeeded, a ref with no row passes. No next sync would end that refusal.
 3. **GitHub issues.** `assign` in the forge provider, with the same rules.
+   Built: a pass of `source:lib/sd_db/forge.py::run` assigns the unassigned issue of an item in progress, in a `file` repository.
+   GitHub adds an assignee and replaces none. An issue that another person holds gets no assign, and the item a `ticket-taken:` note.
+   The close of a done item's issue is unchanged: ruling 1 is about the Jira job alone.
 
 Each lands alone on main and leaves every machine working. A shared database is no slice: it waits for the trigger.
 
@@ -352,7 +361,11 @@ Each lands alone on main and leaves every machine working. A shared database is 
 
 **Lost takes:** the items that got a `ticket-taken:` note, per 30 days. Slice 2 writes the note; before it, no number exists.
 Three in 30 days is the trigger for the shared database. The operator reads it on 2027-03-31.
-Slice 2's pull request body holds the query.
+The query:
+
+    SELECT count(DISTINCT item) FROM note
+    WHERE kind = 'comment' AND body LIKE 'ticket-taken:%'
+      AND timestamp >= strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-30 days');
 
 ## Open questions
 
