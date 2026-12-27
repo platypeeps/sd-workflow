@@ -234,9 +234,11 @@ class TheDialog(unittest.TestCase):
         out = self.run_block("""ANSWER = () => [403, { error: 'Open the dashboard again.' }];
   openFeedback(); dlg().querySelector('#fb-snap').checked = false; await press('yes', 'It broke\\nbadly'); body.dataset.page = 'Health';
   const kept = () => [dlg().querySelector('#fb-in').value, dlg().querySelector('#fb-snap').checked, dlg().querySelector('h2').textContent, dlg().querySelector('[role="alert"]').textContent];
-  R.refused = kept(); ANSWER = () => { throw new TypeError('Load failed'); }; dlg().querySelector('#fb-snap').checked = true; await press('yes'); R.lost = kept(); R.toasts = TOASTS;""")
+  R.refused = kept(); ANSWER = () => { throw new TypeError('Load failed'); }; dlg().querySelector('#fb-snap').checked = true; await press('yes'); R.lost = kept();
+  ANSWER = () => [200, []]; await press('yes'); R.empty = kept()[3]; R.toasts = TOASTS;""")
         self.assertEqual(out["refused"], ["It broke\nbadly", False, "Feedback on Tasks", "Not filed: Open the dashboard again."])
         self.assertEqual(out["lost"], ["It broke\nbadly", True, "Feedback on Tasks", "Not known if it filed: Load failed. Look in Tasks before you capture it again."])
+        self.assertEqual(out["empty"], "Not known if it filed: the server named no item. Look in Tasks before you capture it again.")
         self.assertEqual(out["toasts"], [])
 
     def test_the_page_and_the_server_hold_the_same_limits(self):

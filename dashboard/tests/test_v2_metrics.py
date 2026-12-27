@@ -4073,6 +4073,13 @@ R.said = said(); lastUndo().undo(); await flush();""")
         self.assertEqual(out["toasts"][-1], ["Cap set to $50.00 undone · capped bill", False])
         self.assertEqual(out["R"]["said"], ["landed", "Cap set to $50.00."])
 
+    def test_an_undo_pressed_on_settled_selects_no_bill_there(self):
+        """Batch review of sd:15969: the Undo of a cap, pressed after a switch to Settled, put the bill back in Details."""
+        out = self.write("""open('bill:capped'); FIELD_VALUES = { cap: '50' }; C.run(cmd('bill.cap'), OBJ.get('bill:capped')); await flush();
+window.shell.view.current = () => 'settled'; ELS.details.html = 'theirs'; lastUndo().undo(); await flush(); R.det = ELS.details.html;""")
+        self.assertEqual(out["R"]["det"], "theirs")
+        self.assertEqual(out["toasts"][-1], ["Cap set to $50.00 undone · capped bill", False])
+
     def test_none_clears_the_cap_and_a_start_bill_is_off_with_the_reason(self):
         self.doc()  # the first read seeds the `sub` row the cost below names
         self.cost("run", "2026-09-04T10:00:00Z", provider="claude", bill="sub", role="author", usd=1)

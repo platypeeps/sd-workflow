@@ -562,7 +562,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   // One write: post, then read again. Landed: reread, and a toast with Undo when the command has an inverse. A 400 or 409
   // wrote nothing (server.action_route; queue_screen.py has the same contract): load again and say so. Anything else (a
   // 503, a refused session, no answer) may follow a landed write: load again and say the outcome is not known.
-  const said = (id, kind, text) => { SAID = { id, kind, text }; if (selected === id) show(id, false); };
+  const said = (id, kind, text) => { SAID = { id, kind, text }; if (selected === id && mine()) show(id, false); };
   function write(o, what, path, body, inverse) {
     const S = window.shell;
     S.post(path, body).then(answer => {

@@ -76,7 +76,8 @@
     if (e.detail.id !== 'cadence') return;
     window.PAGE_AGAIN = { title: 'Read the briefs again', run: () => reader.load() };
     unselect();
-    if (reader) return address(); // another view of the page wrote its own query
+    address(); // another view of the page wrote its own query
+    if (reader) return;
     reader = window.shell.read({ source: '/api/briefs', what: 'the briefs', slot: 'state-cadence', active: shown,
       adopt, clear: () => { M = NONE; }, draw, current: () => null, first: () => null, select() {}, unselect });
     reader.load();

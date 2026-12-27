@@ -700,6 +700,13 @@ fire('drive', 'jobs'); R.other = F.q;""")
 ANSWER = () => [500, { error: 'boom' }]; await reader.load(); await flush(); R.at = document.body.dataset.observed ?? null;""")
         self.assertEqual(out["R"]["at"], "theirs")
 
+    def test_coming_back_from_another_view_reads_the_reports_again(self):
+        """Batch review of sd:15969: a job run on Schedules left its old state and revision on Reports. A pick of an area
+        fires for the view that shows already, and reads nothing."""
+        out = self.run_page("""const show = id => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id } }));
+show('reports'); await flush(); R.same = OUT.gets.length; show('jobs'); show('reports'); await flush(); R.back = OUT.gets.slice(R.same);""")
+        self.assertEqual((out["R"]["same"], out["R"]["back"]), (1, ["/api/reports"]))
+
     def test_coming_back_to_no_report_ends_the_other_views_selection(self):
         """Batch review of sd:15969: Schedules selected a job; back on Reports with a filter no report fits, Details said
         nothing was selected while `.` and Enter still acted on that job."""

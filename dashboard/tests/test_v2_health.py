@@ -2772,6 +2772,14 @@ R.observed = document.body.dataset.observed;""")
         self.assertEqual((r["when"], r["left"], r["sub"]), (True, False, False))
         self.assertEqual(out["attention"], [], "the badge is the first script's")
 
+    def test_coming_back_from_another_scripts_view_reads_the_rows_again(self):
+        """Batch review of sd:15969: a job started on Reports stayed idle on Schedules with Run now, whose revision the server
+        refuses; an Undo pressed on Reports left its row hidden here."""
+        first = "window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }]; PANELS.push('reports'); window.PAGE_LIST = { theirs: 1 }; window.PAGE_AGAIN = { theirs: 1 };\n"
+        out = self.run_page("shell.view.show('jobs'); await flush(); shell.view.show('reports'); await flush(); R.away = OUT.gets.length;"
+                            " shell.view.show('jobs'); await flush(); R.back = OUT.gets.slice(R.away);", view=None, page="jobs", pre=first)
+        self.assertIn("/api/health/jobs", out["R"]["back"])
+
     def test_an_areas_title_line_counts_its_rows_while_a_filter_hides_some_and_the_bar_holds_no_count(self):
         """sd:5504: Activity's bar on Health; the count moved from the bar's end to each area's title line (sd:5281)."""
         # State starts on warning, caution and unknown (sd:7207): taking out warning and unknown leaves caution alone.

@@ -297,10 +297,12 @@ function human(schedule) {
     const keep = MINE.find(v => v.id === id).areas;
     [...F.area].forEach(a => { if (!keep.includes(a)) F.area.delete(a); });
     lamps(); window.snooze.draw($('snoozed'), SNOOZED); apply();
-    if (left) { left = false; show(selected); }
+    const back = left; left = false;
+    if (back) show(selected);
     if (!started && !OWNER) readSummary();
     // Fleet's Details keep a machine for this view and open it (management.js).
     if (id === 'machine' && host !== kept()) { host = kept(); selected = null; if (!first) load(); }
+    else if (back && !first) load(); // a write or an Undo on the other script's view may have changed these rows
     if (first) { readers[id] = shell.read(spec(id)); load(!started); started = true; }
   }
 

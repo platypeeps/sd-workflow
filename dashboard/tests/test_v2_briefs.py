@@ -1056,6 +1056,11 @@ R.gets = OUT.gets.slice(); window.PAGE_AGAIN.run(); await flush();""", pre="wind
                                search="?range=30d&src=drive")
         self.assertEqual(out["R"]["url"], [[["src", "drive"], ["range", "30d"]]])
 
+    def test_the_first_switch_to_cadence_drops_the_other_views_query(self):
+        """Batch review of sd:15969: ?job= of Reports stayed in the address, so a bookmark of Cadence opened with it."""
+        out = self.run_cadence("R.url = OUT.urls.slice();", search="?job=nightly-sync")
+        self.assertEqual(out["R"]["url"], [[]])
+
     def test_a_cadence_with_no_read_is_unknown_and_says_why(self):
         out = self.run_cadence("R.ann = ELS['annunciator-cadence'].html;", answer=f"() => [200, {json.dumps(self.refused())}]")
         self.assertEqual(out["states"][-1]["kind"], "error")

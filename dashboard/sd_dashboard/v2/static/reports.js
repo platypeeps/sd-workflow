@@ -148,12 +148,14 @@ const tbody = byId('rows');
 byId('rows-head').addEventListener('click', e => { if (window.shell.list.sortBy(e, L)) window.shell.list.keepFocus(e, renderRows); });
 byId('pager').addEventListener('click', e => { if (window.shell.list.paging(e, L)) window.shell.list.keepFocus(e, renderRows); });
 // Another view of the page took the address, the clock and Details while it showed: this one takes them back.
+let away = false;
 document.addEventListener('shell:view', e => {
-  if (e.detail.id !== 'reports') return;
+  if (e.detail.id !== 'reports') { away = true; return; }
   window.PAGE_LIST = LISTED; window.PAGE_AGAIN = AGAIN;
   L.page = 1; if (!DOC) return;
   if (READ) document.body.dataset.observed = READ;
   renderRows(true); pick(sel); writeURL();
+  if (away) { away = false; load(); } // a write on the other view may have changed these rows
 });
 const matches = r => window.shell.view.inArea(r) && fits(r);
 function fits(r) {

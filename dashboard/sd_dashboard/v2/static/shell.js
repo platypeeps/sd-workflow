@@ -1332,7 +1332,7 @@
   async function fileCapture({ kind, title, item, priority = null, repo = '', feedback, filed }) {
     const unknown = why => new Error(`Not known if it filed: ${why}. Look in Tasks before you capture it again.`);
     try {
-      if (kind === 'feedback') { const { message } = await post('/api/feedback', feedback); filed(message); return message; }
+      if (kind === 'feedback') { const { message } = await post('/api/feedback', feedback); if (!message) throw unknown('the server named no item'); filed(message); return message; }
       if (kind === 'note') {
         if (!item) throw Object.assign(new Error('select a row that has an item first'), { status: 0 });
         const { revision } = await getJSON(`/api/items/${item}/capture-context`).catch(e => { throw Object.assign(e, { status: 0 }); });
