@@ -30,7 +30,7 @@
 - [Tickets](/issues): Your tickets, the GitHub issues and Jira rows assigned to you, filed by you or watched, and Ticket Intake, the issues to file as items.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review. Today shows "Writing: N in review, N ready to publish" while a piece waits on you at Review or Ready.
 - Research, at `/research` from the research plugin: the research repositories and their documents.
-  A queued copy that carries `hold` is never sent: Publish now is off with its reason until the next render that is queued replaces it.
+  A queued copy that carries `hold` is never sent: Publish now is off with its reason until the next render that is queued replaces it. A queued copy that could not be read is not sent either, and the run names it.
   Without the plugin, Publish to and Publish now refuse, an adversarial review of a source is refused, Render is off, and no brief, piece or document is queued for Notion or Drive; each says so.
 - [Learning](/learning): the vault's books, articles, courses and videos in one list; Kind picks one of them.
 - [Documents](/documents): every document and generated report on disk.

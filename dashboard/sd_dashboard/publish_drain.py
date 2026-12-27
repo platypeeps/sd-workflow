@@ -7,6 +7,7 @@ A Documents row posts `/api/documents/publish-now` with `{"root", "file"}`, a Br
 2. The document's requests: `<key>.<out>.notion.json` and `<key>.<out>.drive.json` in the pack's `QUEUE` whose `repo`
    is this checkout. None is a 400: tick a destination first. One that carries `hold` (sd:16001) is never drained, as
    it may show a team page's readers a local path: the run names it `held`, and a document with no other request is a 400.
+   One that cannot be read is held the same way, with `could not be read`: nobody can say what it carries.
 3. The run's state file, `<state>/runs/<id>.json`, as `queued`, with each request's name and fingerprint, and the
    prompt beside it as `<id>.prompt.md`.
 4. This file as a script, in a session of its own, holding the lock's descriptor.
@@ -171,11 +172,13 @@ def _requests(queue: Path, checkout: Path, out: str) -> list[dict]:
     """This document's pending Notion and Drive requests: name, path, fingerprint and why it is held, if it is."""
     from . import publishing
 
-    found = []
+    found: list[dict] = []
     for channel in publishing.OUTWARD:
         path = queue / f"{publishing.repo_key(checkout)}.{out}.{channel}.json"
         record = publishing._record(path)
-        if record and publishing._same(record.get("repo"), checkout):
+        if why := _unread(path):
+            found.append({"name": path.name, "path": str(path), "channel": channel, "hold": why})
+        elif record and publishing._same(record.get("repo"), checkout):
             found.append({"name": path.name, "path": str(path), "channel": channel,
                           "hold": publishing.held(record),
                           "fingerprint": record.get("fingerprint"), "trash": record.get("action") == publishing.TRASH,
@@ -352,6 +355,17 @@ def _record(path: Path) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _unread(path: Path) -> str:
+    """Why the request at `path` could not be read, or `""` for one that reads and for none (sd:16001)."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError) as problem:
+        return f"could not be read ({type(problem).__name__})"
+    return "" if isinstance(value, dict) else "could not be read (not a JSON object)"
+
+
 def outcome(document: dict) -> tuple[list[dict], str | None]:
     """Each request's result from the queue and its receipt, and the run's failure reason (None when all delivered)."""
     from . import publishing
@@ -370,6 +384,8 @@ def outcome(document: dict) -> tuple[list[dict], str | None]:
                             "newer": "a render queued newer content; the next drain writes it" if newer else None})
         elif "hold" in pending:  # marked while the drain ran
             held.append((asked["name"], publishing.held(pending)))
+        elif why := _unread(Path(asked["path"])):
+            held.append((asked["name"], why))
         else:
             results.append({"name": asked["name"], "state": "left", "url": None, "newer": None})
             left.append(asked["name"])
