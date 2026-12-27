@@ -31,6 +31,16 @@ a comment, and a close.
                                                                                           same state
     closed        `close.state` = closed, and a note       the issue is closed, unrecorded  closes again, then records
 
+With the setting row `sd.ticket_guard` on, a third step runs beside the two (pack sd:15875, slice 3 of
+docs/work/2026-12-25-team-hub/design.md): the issue of an item in progress is assigned to the signed-in user, so a
+colleague sees the take on the issue itself. An issue another person holds is not assigned; the item gets one
+`ticket-taken:` note. Close-back does not ask who holds an issue.
+
+    assign read   nothing                                  the issue is not read          reads it again
+    assign        the issue's assignees; GitHub adds       unknown: assigned or not       the sync's row or the read
+                  one, never replaces one                                                 names the user, so no write
+    taken note    the item's note                          no note                        reads who holds it, notes once
+
 A failed call is unknown, never a negative answer: nothing is recorded closed until the forge answered the close.
 """
 
@@ -47,7 +57,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-from . import reads, repos, untrusted
+from . import reads, repos, tickets, untrusted
 from .database import transaction
 from .errors import SdDbError
 from .review import REF_SOURCE
@@ -105,6 +115,15 @@ class ForgeError(SdDbError):
 
 class OverBudget(Exception):
     """The pass spent its requests or its time, so a call was not made. No `ForgeError`: it ends the pass, no one issue."""
+
+
+def _logins(found) -> list[str] | None:
+    """The logins an issue's answer names as its assignees; None when it does not say."""
+    held = found.get("assignees") if isinstance(found, dict) else None
+    if not isinstance(held, list):
+        return None
+    logins = [each["login"] for each in held if isinstance(each, dict) and isinstance(each.get("login"), str) and each["login"]]
+    return logins if len(logins) == len(held) else None
 
 
 def parse_ref(value) -> tuple[str, str, int] | None:
@@ -198,6 +217,29 @@ class GitHub:
                 "pull": "pull_request" in found,
                 "author": user["login"] if isinstance(user, dict) and isinstance(user.get("login"), str) else ""}
 
+    def assignees(self, slug: str, number: int) -> list[str] | None:
+        """Who holds the open issue; None for one that is closed, moved to another repository or a pull request."""
+        first, self.begun = not self.begun, True
+        found = self._api(f"repos/{slug}/issues/{number}", started=first)
+        place = _PLACE.fullmatch(found["html_url"]) if isinstance(found, dict) and isinstance(found.get("html_url"), str) else None
+        if place is None or found.get("state") not in ("open", "closed"):
+            raise ForgeError("the issue read does not say where the issue lives and whether it is open")
+        if place[1].lower() != slug.lower() or "pull_request" in found or found["state"] == "closed":
+            return None
+        held = _logins(found)
+        if place[2] != str(number) or held is None:
+            raise ForgeError("the issue read does not say who holds the issue asked for")
+        return held
+
+    def assign(self, slug: str, number: int, login: str) -> list[str]:
+        """Add `login` to the issue's assignees; who holds it then. GitHub leaves out, with no error, a login that
+        may not hold the issue, so an answer without `login` is a failed assign."""
+        held = _logins(self._api(f"repos/{slug}/issues/{number}/assignees", method="POST", body={"assignees": [login]},
+                                 started=True))
+        if held is None or login.lower() not in {each.lower() for each in held}:
+            raise ForgeError(f"the assign's answer does not name {login} as an assignee")
+        return held
+
     def comment(self, slug: str, number: int, body: str) -> None:
         if not isinstance(self._api(f"repos/{slug}/issues/{number}/comments", method="POST", body={"body": body},
                                     started=True), dict):
@@ -243,6 +285,10 @@ class Looped:
 
     filed: list[str] = field(default_factory=list)
     closed: list[str] = field(default_factory=list)
+    #: Issues of items in progress the run assigned to the signed-in user (`sd.ticket_guard`).
+    assigned: list[str] = field(default_factory=list)
+    #: Issues of items in progress another person holds, each with their login.
+    taken: list[str] = field(default_factory=list)
     #: Repositories set to `file` the loop cannot serve, and issues it does not close, each with its reason.
     skipped: list[str] = field(default_factory=list)
     #: What failed, each retried by the next run.
@@ -263,6 +309,9 @@ class Looped:
             lines.append(f"filed: {', '.join(self.filed)}")
         if self.closed:
             lines.append(f"closed: {', '.join(self.closed)}")
+        if self.assigned:
+            lines.append(f"assigned: {', '.join(self.assigned)}")
+        lines += [f"taken: {line}" for line in self.taken]
         if self.waiting:
             lines.append(f"{self.waiting} new issue(s) wait for the next run")
         lines += [f"held: {line}" for line in self.held]
@@ -396,6 +445,56 @@ def _intake(connection: sqlite3.Connection, served: dict, result: Looped, limit:
             result.problems.append(f"{ref}: not filed: {error}")
             continue
         result.filed.append(f"sd:{item} {ref}")
+
+
+def _assign_taken(connection: sqlite3.Connection, served: dict, result: Looped) -> None:
+    """Assign the issue of each item in progress to the signed-in user, or note that another person holds it.
+
+    The sync's row says who holds the issue; only one it shows as unassigned is read live, then written. One the
+    signed-in user holds, alone or with others, needs neither."""
+    if not tickets.guard_on(connection):
+        return
+    rows = tickets.issue_rows(connection)
+    viewers: dict = {}
+    for item in _drawn(connection.execute("SELECT id, repo, external_id FROM item WHERE source = ? AND status = 'in_progress' "
+                                          "ORDER BY id", (REF_SOURCE,)).fetchall()):
+        ref = parse_ref(item["external_id"])
+        if ref is None or ref[1].lower() not in served:
+            continue
+        path, provider = served[ref[1].lower()]
+        if provider.tracker != ref[0]:
+            continue
+        row = rows.get((ref[0], f"{ref[1].lower()}#{ref[2]}"))
+        if not isinstance(row, sqlite3.Row) or row["state"] != "open" or not _on(
+                connection, _governing(connection, item, ref[1], provider, path)):
+            continue
+        name = f"{item['external_id']} (sd:{item['id']})"
+        try:
+            if provider not in viewers:
+                viewers[provider] = provider.viewer()
+            others = _take(provider, ref, row, viewers[provider], result, name)
+            if others:
+                tickets.note_once(connection, item["id"], f"{tickets.TAKEN} {item['external_id']} is assigned to "
+                                  f"{others} while this item is in progress", who=SESSION)
+                result.taken.append(f"{name}: {others}")
+        except ForgeError as error:
+            result.problems.append(f"{name}: not assigned: {error}")
+        except (SdDbError, sqlite3.Error) as error:
+            result.problems.append(f"{name}: its ticket-taken note was not written: {error}")
+
+
+def _take(provider, ref: tuple[str, str, int], row, me: str, result: Looped, name: str) -> str:
+    """Make `me` hold the issue when nobody does; the other people the take was lost to, joined, or ""."""
+    held: list[str] | None = [login.strip() for login in (row["assignee"] or "").split(",") if login.strip()]
+    assigned = False
+    if not held:
+        held = provider.assignees(ref[1], ref[2])
+        if held == []:
+            held, assigned = provider.assign(ref[1], ref[2], me), True
+            result.assigned.append(name)
+    others = [login for login in held or [] if login.lower() != me.lower()]
+    # Beside others the user holds it already, unless this run put them there: then the others took it meanwhile.
+    return ", ".join(others) if assigned or len(others) == len(held or []) else ""
 
 
 def _outcome(row, notes: list) -> tuple[str, str]:
@@ -591,7 +690,8 @@ def _step(step: str, call, *args):
 
 def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: dict | None = None,
         limit: int = INTAKE_LIMIT, max_requests: int = MAX_REQUESTS, max_seconds: float = MAX_SECONDS) -> Looped:
-    """One pass of the loop under the shadow-sync lock: intake, then close-back. Raises `SyncBusy` when it is held.
+    """One pass of the loop under the shadow-sync lock: intake, the assigns of `sd.ticket_guard` and close-back.
+    Raises `SyncBusy` when it is held.
 
     `check(slug, text)` is the public-safety check of each comment (`comment_text`); the pack's verb passes the
     dashboard's `issue_filing` rules and the leak guard's scan. `runner` is the test seam of the default providers,
@@ -604,6 +704,7 @@ def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: d
     with sync_lock(connection):
         served = file_repos(connection, made, result.skipped)
         for step, work in _drawn([("intake", lambda: _intake(connection, served, result, limit)),
+                                  ("the assigns", lambda: _assign_taken(connection, served, result)),
                                   ("close-back", lambda: _close_back(connection, served, result, check))]) if served else ():
             try:
                 work()

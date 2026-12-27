@@ -354,6 +354,17 @@ class TheIssueLoop(ShadowCase):
         self.run_verb(sd_shadow.shadow_sync, strict=True)
         self.assertEqual(len(self.writes()), 2)  # once
 
+    def test_an_issue_another_person_holds_is_named_when_the_run_did_nothing_else(self):
+        """Pack sd:15875, slice 3: the run's only line is the lost take, so the verb has to print for it alone."""
+        self.run_verb(sd_shadow.shadow_sync, strict=True)
+        item = self.filed()["github:o/r#11"]["id"]
+        self.connection.execute("UPDATE item SET status = 'in_progress' WHERE id = ?", (item,))
+        sd_db.writes.set_setting(self.connection, "sd.ticket_guard", "on")
+        self.environment(GH_ISSUE=json.dumps({"state": "open", "assignees": [{"login": "example"}]}))
+        code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual((code, self.writes()), (0, []), out)
+        self.assertIn(f"shadow sync[issue loop]: taken: github:o/r#11 (sd:{item}): example", self.lines(out))
+
     def test_a_text_the_check_passes_is_posted_with_the_reason(self):
         self.run_verb(sd_shadow.shadow_sync, strict=True)
         item = self.filed()["github:o/r#11"]["id"]

@@ -2,9 +2,10 @@
 
 An item whose ref is `github:<owner>/<repo>#N` or `jira:<KEY-N>` names a ticket, and the `shadow` row of that
 ticket names its creator and its assignee. Tasks draws both (`shadow_people`). `ticket_hold` is the guard of
-`docs/work/2026-12-25-team-hub/design.md`, slice 1: the tracker is the team's shared store, so a take of an item
+`docs/work/2026-12-25-team-hub/design.md`: the tracker is the team's shared store, so a take of an item
 whose ticket another person holds refuses, once the setting row `sd.ticket_guard` is `on`. The reads are
-`reads`' own, which names them: that module is at its line ceiling, so they live here.
+`reads`' own, which names them: that module is at its line ceiling, so they live here. So do the notes the two
+tracker jobs write under that key, `jira_moves` (slice 2) and `forge` (slice 3).
 """
 
 from __future__ import annotations
@@ -20,6 +21,34 @@ UNKNOWN = "unknown"
 PULL = "pull"
 #: The setting row that turns `ticket_hold` on. Unset, or any value but `on`, it is off (pack sd:15875).
 GUARD = "sd.ticket_guard"
+#: How a tracker job's note starts, before the ticket's ref: a take the ticket's assignee shows was lost (the
+#: design's Measurement counts these), a ticket left where it is because another person holds it, and a Jira ticket
+#: the tracker will not give.
+TAKEN, HELD, UNREAD = "ticket-taken:", "ticket-held:", "ticket-unread:"
+
+
+def guard_on(connection: sqlite3.Connection) -> bool:
+    """Whether the setting row `sd.ticket_guard` is `on`."""
+    from .writes import read_settings  # noqa: PLC0415 -- writes imports reads, which names this module's reads
+    return read_settings(connection, [GUARD]).get(GUARD) == "on"
+
+
+def note_once(connection: sqlite3.Connection, item: int, body: str, *, who: str) -> None:
+    """Write `body` as a comment on `item` unless it holds that very note, so a run repeated after a stop adds none."""
+    from .database import transaction  # noqa: PLC0415 -- as above
+    from .writes import add_note  # noqa: PLC0415
+    with transaction(connection):
+        if connection.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'comment' AND body = ?",
+                              (item, body)).fetchone() is None:
+            add_note(connection, item, "comment", body, session=who)
+
+
+def unread(connection: sqlite3.Connection, item: int, name: str, *, since: str = "") -> bool:
+    """Whether the job noted, at or after `since`, that Jira will not give the ticket `name` of `item`."""
+    start = f"{UNREAD} jira:{name}: "
+    return connection.execute(
+        "SELECT 1 FROM note WHERE item = ? AND kind = 'comment' AND substr(body, 1, ?) = ? AND timestamp >= ? LIMIT 1",
+        (item, len(start), start, since)).fetchone() is not None
 
 
 def ref_of(row) -> tuple[str, str] | None:
@@ -91,22 +120,25 @@ def ticket_hold(connection: sqlite3.Connection, item: int, *, now: datetime | No
     """Why no session or build takes `item`, or None: its ticket is open and other people hold it (pack sd:15875).
 
     Off until the setting row `sd.ticket_guard` is `on`: unset, this reads that row and returns. On, it refuses on
-    one thing, a shadow row that shows an open ticket assigned to other people only, and names the ticket, its
-    assignee and, while the tracker's sync is not fresh, the row's age. Every other case passes and says nothing:
-    an item that names no ticket, a pull request, a closed row, no row, two rows for one ref, an assignee that
-    did not read, and a GitHub repository outside intake (`_mine`). So it never refuses a ticket the sync cannot
-    read. An item an open build owns passes too (`_building`): the claim is no new take. It reads the shadow
-    alone, in the caller's transaction, and calls no tracker.
+    two things. One is a shadow row that shows an open ticket assigned to other people only: it names the ticket,
+    its assignee and, while the tracker's sync is not fresh, the row's age. The other is a Jira ref no row names yet
+    (`_not_read`). Every other case passes and says nothing: an item that names no ticket, a pull request, a closed
+    row, a GitHub ref with no row, two rows for one ref, an assignee that did not read, and a GitHub repository
+    outside intake (`_mine`). A Jira ticket the job noted as unread since its row passes, so the guard never refuses
+    a ticket the sync cannot read. An item an open build owns passes too (`_building`): the claim is no new take.
+    It reads the shadow alone, in the caller's transaction, and calls no tracker.
     """
-    from .writes import read_settings  # noqa: PLC0415 -- writes imports reads, which names this module's reads
-    if read_settings(connection, [GUARD]).get(GUARD) != "on":
+    if not guard_on(connection):
         return None
     named = connection.execute("SELECT source, external_id FROM item WHERE id = ?", (item,)).fetchone()
     ref = ref_of(named) if named is not None else None
     if ref is None:
         return None
     tracker, name = ref
-    row = issue_rows(connection, ref).get((tracker, name.lower()) if tracker == "github" else ref)
+    rows = issue_rows(connection, ref)
+    if tracker == "jira" and ref not in rows:
+        return _not_read(connection, item, name, now or datetime.now(UTC))
+    row = rows.get((tracker, name.lower()) if tracker == "github" else ref)
     if not isinstance(row, sqlite3.Row) or row["state"] != "open":
         return None
     # Jira's assignee is one name, which may hold a comma; GitHub's is the logins, joined (`shadow_sync.assignees`).
@@ -114,9 +146,24 @@ def ticket_hold(connection: sqlite3.Connection, item: int, *, now: datetime | No
     holders = [held] if tracker == "jira" else [login.strip() for login in held.split(",") if login.strip()]
     if not held or _mine(connection, row, name, holders) or _building(connection, item):
         return None
+    if tracker == "jira" and unread(connection, item, name, since=row["last_seen"]):
+        return None
     return (f"item {item}'s ticket {tracker}:{name} is assigned to {', '.join(holders)}"
             f"{_as_read(connection, row, now or datetime.now(UTC))}; take it once the tracker names you or nobody, "
             f"after the next sync ({GUARD})")
+
+
+def _not_read(connection: sqlite3.Connection, item: int, name: str, now: datetime) -> str | None:
+    """The refusal of a Jira ticket no shadow row names: it may be another person's, and the next sync reads it
+    (`jira_moves`). It passes once the job noted that Jira will not give the ticket, while an open build owns the
+    item, and on a hub whose Jira sync never succeeded, where no next sync would end the wait."""
+    from .progress import tracker_freshness  # noqa: PLC0415 -- progress imports reads
+    sync = tracker_freshness(connection, "jira", now=now)
+    if sync["last_success_at"] is None or unread(connection, item, name) or _building(connection, item):
+        return None
+    late = "" if sync["state"] == "fresh" else f" (the jira sync is {sync['state']})"
+    return (f"item {item}'s ticket jira:{name} is not read yet{late}, so who holds it is not known; take it after "
+            f"the next sync, or run `sd shadow sync` on the hub ({GUARD})")
 
 
 def _mine(connection: sqlite3.Connection, row: sqlite3.Row, name: str, holders: list[str]) -> bool:
