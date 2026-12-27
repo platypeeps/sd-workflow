@@ -16,6 +16,7 @@ import sys
 from typing import Any
 
 import sd_handoff_rows
+import sd_lib
 
 #: SQLite's INTEGER is signed 64-bit. A larger id cannot name a row, and
 #: binding one raises `OverflowError` out of the driver, which reached the
@@ -63,7 +64,8 @@ def note_id(text: str) -> int:
 def claim_session(note) -> str:
     """`session <id>` on a claim note, so a reader sees who holds the item (sd:15718); "" on any other note or with
     no session. Its whitespace is folded: the id comes from the environment and must stay on the note's line."""
-    from sd_db.status_notes import is_claim  # noqa: PLC0415 - a note was read, so the library is loaded
+    sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+    from sd_db.status_notes import is_claim  # noqa: PLC0415
 
     session = " ".join(str(note["session"] or "").split()) if is_claim(note["body"]) else ""
     return f"session {session}" if session else ""
