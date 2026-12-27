@@ -953,8 +953,6 @@ table + .sec-head { margin-top: var(--space-lg); }
  * is one size (sd:6693). */
 .vseg { display: flex; gap: var(--space-3xs); width: max-content; max-width: 100%; overflow-x: auto; padding: var(--space-3xs); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-panel); }
 .vseg > button:hover { color: var(--color-ink); background: var(--color-well); }
-.vseg > button[aria-disabled="true"] { color: var(--color-muted); cursor: not-allowed; }
-.vseg > button[aria-disabled="true"]:hover { background: transparent; }
 .vseg > button:active { box-shadow: inset 0 0 0 var(--rule-hair) var(--color-rule); }
 .vseg > button[aria-pressed="true"] { color: var(--color-ink); background: var(--color-accent-bg); box-shadow: inset 0 0 0 var(--rule-hair) var(--color-accent); }
 .vseg > button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: calc(-1 * var(--rule-focus)); }

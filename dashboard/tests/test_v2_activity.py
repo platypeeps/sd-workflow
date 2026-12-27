@@ -871,7 +871,7 @@ await flush(); R.after = OUT.urls[OUT.urls.length - 1];""", "p => p === '/api/ac
         out = self.run_page("R.all = ELS.rows.html; R.bar = ELS.filters.html;" + day_ + "R.back = ELS.rows.html;",
                             pre="location.search = '?range=all';")
         self.assertIn(f'data-id="cmd:{older}"', out["R"]["all"])
-        self.assertIn('<option value="all" selected>Any</option>', out["R"]["bar"])
+        self.assertIn('<option value="all" selected>All</option>', out["R"]["bar"])
         self.assertNotIn('value="all"', day["R"]["bar"], "only a link reads every record")
         self.assertNotIn(f'data-id="cmd:{older}"', out["R"]["back"])
 

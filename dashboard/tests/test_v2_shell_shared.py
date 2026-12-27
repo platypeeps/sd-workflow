@@ -627,13 +627,13 @@ R.all = String(list.pick('view', 'View', opts, 'flow'));""")
     def test_a_date_range_is_one_dropdown_in_one_set_of_words(self):
         """sd:15980: the page names its own address words; the label and the words shown are the shell's."""
         R = run_js("""R.past = String(list.range('range', ['1h', '24h', '7d', '30d', '6mo'], '7d', { '30d': 'no rows yet' }));
-R.days = String(list.range('days', ['1', '7', '30'], '30')); R.any = String(list.range('age', ['', '7', '30'], '')); R.today = String(list.range('window', ['today'], 'today'));""")
+R.days = String(list.range('days', ['1', '7', '30'], '30')); R.any = String(list.range('age', ['', '7', '30'], '')); R.today = String(list.range('window', ['today', '1y', 'all'], 'today'));""")
         self.assertIn('<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range"><option value="1h">1 hour</option>'
                       '<option value="24h">1 day</option><option value="7d" selected>7 days</option><option value="30d" disabled title="no rows yet">30 days</option>'
                       '<option value="6mo">6 months</option></select>', R["past"])
         self.assertIn('<option value="1">1 day</option><option value="7">7 days</option><option value="30" selected>30 days</option></select>', R["days"])
         self.assertIn('data-pick="age"><option value="" selected>Any</option><option value="7">7 days</option>', R["any"])
-        self.assertIn('<option value="today" selected>Today</option></select>', R["today"])
+        self.assertIn('<option value="today" selected>Today</option><option value="1y">1 year</option><option value="all">All</option></select>', R["today"])
 
     def test_no_page_draws_a_date_range_another_way(self):
         """sd:15980 (operator 2026-12-26): one look for a date range. The label Range and a span as a control's word are
