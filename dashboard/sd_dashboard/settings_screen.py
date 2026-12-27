@@ -802,7 +802,7 @@ def _files_in(root: Path, pages: PurePosixPath) -> list[tuple[str, bool]]:
             paths = [Path(at) / name for name in (*folders, *files)]
             found += [(path.relative_to(folder).as_posix(), path.is_symlink()) for path in paths if path.is_symlink() or path.name in files]
         # Outside git this lists nothing. A tracked cache file can run in place of its source (sd:16010).
-        for name in _git("ls-files", "-z", cwd=folder).stdout.split("\0"):
+        for name in _git("ls-files", "-z", "--deduplicate", cwd=folder).stdout.split("\0"):
             if "__pycache__" in PurePosixPath(name).parts and os.path.lexists(folder / name):
                 found.append((name, (folder / name).is_symlink()))
     except OSError as error:
