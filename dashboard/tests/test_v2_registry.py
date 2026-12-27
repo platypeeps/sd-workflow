@@ -351,6 +351,10 @@ class ScriptViews(unittest.TestCase):
                               "const OTHER = [{ id: 'other', label: 'Other' }];\n", encoding="utf-8")
             self.assertEqual(v2.plugins._script_views(*v2.plugins._stamp(script)), (("list", "List"), ("map", "Map")))
 
+    def test_a_list_that_ends_with_computed_entries_keeps_its_literal_ones(self):
+        """Settings ends its list with one view per plugin; the literal ones before them still name the page's views."""
+        self.assertEqual([view["label"] for view in v2.plugins.page_views(V2 / "settings.html")], ["General", "Plugins", "Sidebar"])
+
 
 if __name__ == "__main__":
     unittest.main()
