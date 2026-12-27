@@ -1231,11 +1231,10 @@ def hold_for_tests(environ: typing.MutableMapping[str, str], stream: TextIO, lab
     A session's hand-made runner started 13 `python -m unittest` processes
     beside two full gates: only `make test` and `sd-check` took a slot
     (sd:13991). A test package calls this on import, so a bare run queues as
-    any gate does; an import that runs no suite takes none
-    (`runs_a_suite`). A run with `SD_GATE_SLOTS` set (a holder's `0`, or a
-    count `make test` passed on) or under CI takes none. It waits under
-    the machine's count and load rule, as `sd gate run` does; a setting
-    that cannot be read is the default count and rule.
+    any gate does; an import that runs no suite takes none (`runs_a_suite`). A run with `SD_GATE_SLOTS` set (a
+    holder's `0`, or a count `make test` passed on) or under CI takes none. It waits under the machine's count and
+    load rule, as `sd gate run` does; a setting that cannot be read is the default count and rule. A wait that ran
+    out ends the process: `unittest` reports an import's exception, `SystemExit` too, as a failed test (sd:15984).
     """
     if SLOTS_VARIABLE in environ or environ.get("CI") or environ.get("GITHUB_ACTIONS") or not runs_a_suite():
         return None
@@ -1249,9 +1248,10 @@ def hold_for_tests(environ: typing.MutableMapping[str, str], stream: TextIO, lab
     slot = acquire(slots, {PLACE_VARIABLE: os.path.realpath(os.getcwd()), **environ}, stream=stream, label=label,
                    rule=rule, timeout=HAND_RUN_WAIT_SECONDS, mirrored=False)  # keyed by its checkout (sd:15445)
     if slot is None:
-        stream.write(f"error: no gate slot came free within {HAND_RUN_WAIT_SECONDS}s, so no test ran; a run again from "
+        stream.write(f"error: no gate slot within {HAND_RUN_WAIT_SECONDS} s: not run (exit {RUN_NO_SLOT}); a run again from "
                      "this checkout within 30 minutes takes back its place in the queue (sd:13887, sd:15445)\n")
-        raise SystemExit(RUN_NO_SLOT)
+        stream.flush()
+        os._exit(RUN_NO_SLOT)
     environ.update(holder_environment(environ, slots))
     return slot
 
