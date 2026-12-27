@@ -441,6 +441,7 @@ addEventListener('DOMContentLoaded', () => {
   }
   function dayDraw() {
     if (window.shell.view.current() !== 'day') return; // drawn only while it shows
+    if (SWIM.back && F.range !== '7d' && !SWIM.week && !SWIM.why && SWIM.reading !== SWIM.seq) dayWeek(); // a read from Events dropped it
     const zone = DOC?.zone || zoneHere(), today = dayIn(DOC ? OBSERVED : Date.now(), zone), day = dayAdd(today, -SWIM.back);
     const doc = !SWIM.back || F.range === '7d' ? DOC : SWIM.week, state = $('day-state'), read = $('day-read');
     put($('day-h'), html`Runs of <time datetime="${day}">${dayName(day)}</time>`);

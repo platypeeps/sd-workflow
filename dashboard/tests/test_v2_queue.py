@@ -2764,8 +2764,8 @@ class TheView(QueueView):
                             search="?show=suggested")
         order = re.findall(r'data-f="qshow" data-v="(\w+)"', out["R"]["filters"])
         # sd:15969 (operator 2026-12-26): Suggested, then Ended builds, as work moves; then the lists that are no step:
-        # Advisories, External last (sd:13784). Parked leads the row (operator 2026-12-26, sd:15983).
-        self.assertEqual(order, ["parked", "open", "suggested", "ended", "advisory", "external"])
+        # Advisories, External last (sd:13784). Parked follows All items (operator 2026-12-26), though its box leads the row's.
+        self.assertEqual(order, ["open", "parked", "suggested", "ended", "advisory", "external"])
         seg = {v: b for b, v in re.findall(r'(<button type="button" data-f="qshow" data-v="(\w+)"[^>]*>)',
                                            out["R"]["filters"])}
         self.assertEqual(seg["advisory"].replace("advisory", "suggested"), seg["suggested"])

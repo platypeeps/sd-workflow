@@ -503,8 +503,8 @@ window.TODAY_PINNED = [];
   // A repo row's boxes, left to right, as work moves (operator 2026-12-26, sd:15969): suggested, working, building, next,
   // review, merging; then blocked and the two lists, which are no step of it. today.html's Detail head names them in this
   // order (sd:9315), each label titled with its MEANS line, which help.md's Queue section lists too.
-  // Operator 2026-12-26 (sd:15983): "move parked to the left in the columns and filter": Parked leads the boxes, the
-  // Flow columns and the Show filter. sd:9247 had put its box last.
+  // Operator 2026-12-26 (sd:15983): Parked leads the boxes and the Flow columns; in the Show filter it follows All items.
+  // sd:9247 had put its box last.
   const BOXES = ['parked', 'suggested', 'working', 'building', 'next', 'review', 'merging', 'blocked', 'advisory'];
   // The repo sort's own order, nearest to landing first (pack sd:7679): the boxes' order moved, the repos did not.
   const BUSY = ['merging', 'review', 'next', 'building', 'working', 'blocked', 'advisory', 'suggested', 'parked'];
@@ -1054,10 +1054,10 @@ window.TODAY_PINNED = [];
     // sd:15448 (operator 2026-12-22): one button, last in the bar; its title keeps those facts.
     const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
       : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup: ${pk.on ? 'on' : 'off'}</button>`;
-    // sd:15969 (operator 2026-12-26): Show opens with Parked (sd:15983), then reads as work moves: every open item, the suggested ones, the ended builds; then the
+    // sd:15969 (operator 2026-12-26): Show opens with every open item, then Parked; then it reads as work moves: the suggested ones, the ended builds; then the
     // lists that are no step of it. sd:13784: External last. Auto-pickup closes the
     // row, at its right end (shell.css), after View.
-    const bar = html`${shell.list.fseg('qshow', 'Show', [seg(['parked', 'Parked']), ...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['external', 'External'])])}${hostPick}${
+    const bar = html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['parked', 'Parked'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['external', 'External'])])}${hostPick}${
       shell.list.pick('qview', 'View', [['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']], qView, { all: null })}`;
     if (qBar !== (qBar = `${bar}${pkBtn}`)) put($('queue-filters'), html`${bar}${pkBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off

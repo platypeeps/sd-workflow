@@ -1559,6 +1559,18 @@ window.PAGE_AGAIN.run(); await flush();""", doc=self.day_doc(), view="day",
         self.assertEqual(out["gets"], ["/api/activity", "/api/activity?range=7d", "/api/activity?range=7d", "/api/activity"],
                          "one 7-day read for the two steps, and Read again reads the earlier day's range again")
 
+    def test_a_read_from_the_events_view_leaves_the_earlier_day_readable(self):
+        """A range picked on Events drops the 7-day read. The Day view asked for it only at a step, so it said Reading for good."""
+        out = self.run_page("""const dp = id => document.getElementById('day-' + id);
+dp('prev').listeners.click[0]({}); await flush();
+showView('timeline'); window.PAGE_AGAIN.run(); await flush();
+showView('day'); await flush(); R.state = dp('state').hidden ? '' : dp('state').html; R.head = (/datetime="([0-9-]+)"/.exec(dp('h').html) || [])[1];""",
+                            doc=self.day_doc(), view="day",
+                            answer="path => path === '/api/activity?range=7d' ? [200, DOC] : [404, { error: 'no answer' }]")
+        self.assertEqual(out["R"]["head"], "2026-09-05")
+        self.assertNotIn("Reading the runs", out["R"]["state"])
+        self.assertEqual(out["gets"], ["/api/activity", "/api/activity?range=7d", "/api/activity", "/api/activity?range=7d"])
+
     def test_a_day_is_the_display_zones_day(self):
         # 12:00 UTC on 6 September is 02:00 in Honolulu: a run from 20:00 to 21:00 UTC the evening before is yesterday's there.
         runs = ((1, 412, "widgets", "done", "2026-09-05T20:00:00Z", "2026-09-05T21:00:00Z", None),

@@ -396,6 +396,7 @@ class ThePage(BrowserSession):
         self.assertEqual(re.findall(r'<section id="view-(\w+)"', page), ["reports", "jobs", "cadence"])
         self.assertEqual(re.findall(r'<annunciator-strip[^>]*data-views="(\w+)"', page), ["reports", "jobs", "cadence"])
         self.assertEqual((page.count("<h1"), page.count('id="sub"')), (1, 1))
+        self.assertIn('<div data-views="reports"><div id="state" hidden></div></div>', page, "Reports' read state shows on Reports alone")
         for gone in ("/reports", "/briefs/cadence"):
             self.assertEqual(self.request(gone, headers={"Accept": "text/html"})[0], 404, gone)
 

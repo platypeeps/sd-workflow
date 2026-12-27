@@ -341,5 +341,16 @@ class TheRoutes(BrowserSession):
         self.assertEqual(found, [])
 
 
+
+class ScriptViews(unittest.TestCase):
+    def test_a_list_over_several_lines_is_read_and_ends_at_its_own_bracket(self):
+        """A plugin may write one entry per line, with a comma after the last. No later list of the script joins it."""
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / "page.js"
+            script.write_text('window.PAGE_VIEWS = [\n  { id: "list", label: "List" },\n  { id: "map", label: "Map" },\n];\n'
+                              "const OTHER = [{ id: 'other', label: 'Other' }];\n", encoding="utf-8")
+            self.assertEqual(v2.plugins._script_views(*v2.plugins._stamp(script)), (("list", "List"), ("map", "Map")))
+
+
 if __name__ == "__main__":
     unittest.main()

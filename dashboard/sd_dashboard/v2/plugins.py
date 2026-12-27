@@ -308,7 +308,7 @@ def _undeclarable(page, prefix: str, held: set[str], posts: list, configured: se
 
 #: A script's literal `window.PAGE_VIEWS = [{...}, ...]`, the list a page's scripts share (`(window.PAGE_VIEWS || []).concat([{...}])`)
 #: too; a comment that shows the form is not one.
-_VIEWS = re.compile(r"^(?!\s*//)[^\n]*?window\.PAGE_VIEWS\s*=[^{;\n]*\[(\{.*?\})\s*\]", re.S | re.M)
+_VIEWS = re.compile(r"^(?!\s*//)[^\n]*?window\.PAGE_VIEWS\s*=[^{;\n]*\[\s*(\{.*?\})\s*,?\s*\]", re.S | re.M)
 
 
 def _stamp(path: Path) -> tuple[str, int, int]:
