@@ -200,7 +200,7 @@ function registerCommands() {
     { id: 'design.brief', on: 'brief', label: 'Read brief', does: 'Shows the product\'s design brief in Details.', key: 'b', icon: 'file-text', risk: 'safe', executes: false,
       when: o => !!o.brief || 'this product has no brief', cli: o => `less ${REPO()}/${o.brief}`, run: o => { select(o.id, true); return `Brief of ${o.product} shown in Details`; } },
     { id: 'design.open', on: 'page', label: 'Open as drawn', does: 'Opens the drawn page in a new tab.', key: 'o', icon: 'arrow-up-right', risk: 'safe',
-      cli: o => `open ${location.origin}${UP + o.path}`, run: o => { window.open(UP + o.path, '_blank', 'noopener'); return `Opened in a new tab · ${o.label}`; } },
+      secret: true, cli: o => `open ${location.origin}${UP + o.path}`, run: o => { window.open(UP + o.path, '_blank', 'noopener'); return `Opened in a new tab · ${o.label}`; } },
     ...hiding('page'), ...hiding('brief'),
   );
 }

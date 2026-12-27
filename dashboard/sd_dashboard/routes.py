@@ -17,11 +17,13 @@ from typing import Any, Callable
 from sd_db import workflow
 from sd_db.errors import SdDbError
 
+from .feedback import BODY_BYTES
 from .server import (
     BROKEN_REF,
     DOCTOR_REF,
     FLAKY_REF,
     GITHUB_REF,
+    MAX_BODY,
     SESSION_ENDED,
     NotFound,
     _acknowledge_report,
@@ -92,6 +94,13 @@ def _post_snooze(post, match, values):
 
     # Today and Health both post it (sd:1896), so it is not one page's `Api` write.
     return snooze.request(values)
+
+
+def _post_feedback(post, match, values):
+    from . import feedback
+
+    # sd:15969: the shell's Feedback button, on every page.
+    return feedback.request(values)
 
 
 def _post_contribution_acknowledge(post, match, values):
@@ -602,6 +611,19 @@ def _get_capture_context(handler, context, match, split, parameters, connection)
     })
 
 
+def _get_feedback(handler, context, match, split, parameters, connection):
+    from . import feedback
+
+    # The snapshot a feedback item holds, as a page for the item's frame: only the dashboard may frame it.
+    if not handler._session(context):
+        return handler._page(403, f"Reload the page to see the snapshot: {SESSION_ENDED}")
+    item = int(match[1])
+    body = feedback.read(connection, item) if not split.query and item <= 9223372036854775807 else None
+    if body is None:
+        return handler._page(404, "No snapshot at this address.")
+    return handler._send(200, body, "text/html; charset=utf-8", policy=feedback.POLICY, overrides={"X-Frame-Options": "SAMEORIGIN"})
+
+
 #: What a GET under `/api/` that no page and no table names answers, as JSON.
 NO_ROUTE = "Nothing at this address."
 
@@ -613,7 +635,7 @@ class Route:
     `pattern` full-matches the path and `example` is a path it matches, which the table test requests. A GET handler
     takes the request handler, its `auth` context, the match, the split URL, the parsed query and the read connection,
     None when `store` is false: such a read runs before a read slot is taken. A POST handler takes `Post`, the match and
-    the payload's values, with `action_route`'s contract.
+    the payload's values, with `action_route`'s contract. `limit` is the most bytes a POST's body may hold.
     """
 
     method: str
@@ -621,6 +643,7 @@ class Route:
     example: str
     handler: Callable
     store: bool = True
+    limit: int = MAX_BODY
 
 
 @dataclass(frozen=True)
@@ -644,6 +667,8 @@ ROUTES: dict[str, tuple[Route, ...]] = {
         Route("GET", "/api/capture-repos", "/api/capture-repos", _get_capture_repos),
         Route("GET", r"/api/items/([1-9][0-9]{0,18})/capture-context", "/api/items/1/capture-context",
               _get_capture_context),
+        Route("GET", r"/api/feedback/([1-9][0-9]{0,18})", "/api/feedback/1", _get_feedback),
+        Route("POST", "/api/feedback", "/api/feedback", _post_feedback, limit=BODY_BYTES),
         Route("POST", "/api/adversarial", "/api/adversarial", _post_adversarial),
         Route("POST", "/api/chat", "/api/chat", _post_chat),
         Route("POST", "/api/actions/run", "/api/actions/run", _post_run_action),

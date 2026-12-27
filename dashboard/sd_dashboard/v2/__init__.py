@@ -121,6 +121,18 @@ def first_run(connection) -> bool:
         return False
 
 
+def page_root(label: str) -> str:
+    """The checkout the code of the page `label` comes from: its plugin's root (empty when the plugin names none), else
+    the core's. The Feedback button's issue link and the item it files both go there (sd:15969)."""
+    from . import plugins
+
+    for entry in registry.PAGES[len(CORE):]:
+        if entry.section == label:
+            prefix = entry.routes[0].split("/")[1]
+            return next((row["root"] for row in plugins.LOADED if row["prefix"] == prefix and row.get("root")), "")
+    return str(Path(__file__).resolve().parents[3])
+
+
 def sections(badges: dict | None = None, realms: list | None = None, pins: list | None = None, order: dict | None = None,
              first: bool = False, feedback: bool = True) -> bytes:
     """`/ui/sections.js`: the rail's section map, as `SHELL_COUNTS` each page's kept badge from `Badges.read`, and as
@@ -142,7 +154,6 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
     from .. import forge, places
     from . import plugins
 
-    roots = {row["prefix"]: row["root"] for row in plugins.LOADED if row.get("root")}
     #: A realm an area page stands for goes by the page's name, on every page that lists realms (sd:15772).
     named = places.plugin_areas()
     added = registry.PAGES[len(CORE):]
@@ -164,9 +175,9 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
                        ("SHELL_ORDER", order or {}),
                        ("SHELL_FIRST_RUN", bool(first)),
                        # The feedback link (operator 2026-12-24): the core's repository, and each plugin page's own.
-                       ("SHELL_FEEDBACK", {"core": forge.feedback_url(str(Path(__file__).resolve().parents[3])), "pages": {
+                       ("SHELL_FEEDBACK", {"core": forge.feedback_url(page_root("")), "pages": {
                            entry.section: url for entry in added
-                           for url in [forge.feedback_url(roots.get(entry.routes[0].split("/")[1], ""))] if url}} if feedback else {}),
+                           for url in [forge.feedback_url(page_root(entry.section))] if url}} if feedback else {}),
                        ("TODAY_PINS", pins)):
         lines.append(f"window.{key} = {json.dumps(value)};")
     return ("\n".join(lines) + "\n").encode("utf-8")

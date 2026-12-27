@@ -862,7 +862,7 @@ function uploadSection() {
     ${!u ? unknown('Shared upload was not read', why('upload'), 'local-shared-upload') : !u.set_up ? html`<p class="empty">Not set up. ${u.remedy}</p>`
       : html`<table class="ledger" aria-labelledby="up-h"><tbody><tr data-id="upload:link"><td class="g g-${st}">${GLYPH[st]}<span class="sr">${u.link_state}</span></td><td class="what"><button type="button">${u.prefix} upload link</button></td><td class="d mono">${upWords(u)}</td><td class="d mono">${l ? html`<time class="rel" datetime="${l.expiry}" data-future></time>` : u.link_reason || '—'}</td>${ACT('upload:link')}</tr></tbody></table>
       ${u.link_state === 'current' ? html`<p class="why">Expires <time class="rel" datetime="${l.expiry}" data-future data-long></time>. Links handed out before keep working until they expire.</p>
-      <div class="cli fold"><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${l.curl}</code></button><button class="icon-btn" type="button" data-copy="${l.curl}" aria-label="Copy the curl line">${I('copy')}</button></div>
+      <div class="cli fold" data-secret><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${l.curl}</code></button><button class="icon-btn" type="button" data-copy="${l.curl}" aria-label="Copy the curl line">${I('copy')}</button></div>
       <p class="why">The line asks for the file: type its path, paste it or drag the file in. Each file is public at <code>${l.public}</code>.</p>${l.temporary ? html`<p class="why">Signed with temporary keys: the link stops when they expire (${l.temporary}), even before its own expiry.</p>` : ''}`
         : html`<p class="why">Regenerate signs a link for uploads under ${u.prefix} that works for 7 days. Each file is public at <code>${u.public}</code>.</p>`}`}`;
 }
@@ -1094,7 +1094,7 @@ function selectRow(id, open) {
       <dl><dt>Bucket</dt><dd><a href="${u.console}" target="_blank" rel="noopener noreferrer">${u.bucket}</a> · ${u.region}</dd><dt>Prefix</dt><dd class="mono">${u.prefix}</dd>
       <dt>Expires</dt><dd>${l ? html`<time class="rel" datetime="${l.expiry}" data-future data-long></time>` : '—'}</dd><dt>Signed</dt><dd>${l ? html`<time class="rel" datetime="${l.signed}" data-long></time>` : '—'}</dd>
       <dt>Public URL</dt><dd class="mono">${l ? l.public : u.public}</dd><dt>Config</dt><dd class="mono">${u.config}</dd></dl>
-      ${u.link_reason ? html`<p class="why">${u.link_reason}.</p>` : ''}${u.link_state === 'current' ? html`<div class="cli fold"><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${l.curl}</code></button><button class="icon-btn" type="button" data-copy="${l.curl}" aria-label="Copy the curl line">${I('copy')}</button></div>` : ''}
+      ${u.link_reason ? html`<p class="why">${u.link_reason}.</p>` : ''}${u.link_state === 'current' ? html`<div class="cli fold" data-secret><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${l.curl}</code></button><button class="icon-btn" type="button" data-copy="${l.curl}" aria-label="Copy the curl line">${I('copy')}</button></div>` : ''}
       <p class="why">Regenerate replaces the link shown here. Links handed out before keep working until they expire; to stop them all, deactivate the uploader's access key in IAM.</p>${act}`;
   } else if (kind === 'sat') {
     const x = SATS?.satellites.find(y => y.host === key); if (!x) return;

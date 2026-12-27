@@ -26,7 +26,7 @@ from sd_dashboard import decisions, review_screen, v2
 from sd_db import review, workflow
 from support import ScreenCase, before_5648
 from test_v2_registry import GROUP_BLOCK, Registers
-from test_v2_tasks import MARKUP_JS, SHELL, STAND_IN
+from test_v2_tasks import FEEDBACK_SENT, MARKUP_JS, PRESS, SHELL, STAND_IN
 from test_v2_today import OSASCRIPT
 from test_workflow_actions import BrowserSession
 
@@ -773,6 +773,13 @@ class TheScript(unittest.TestCase):
                             " : [200, { revision: 'd'.repeat(64), note: { id: 77 } }])", doc=doc_with())
         self.assertEqual(out["posts"], [["/api/items/11/notes", {"body": "On note #10: looks off", "kind": "comment", "revision": "a" * 64}, 64]])
         self.assertEqual(out["R"]["toast"], "Comment on note #10 added to sd:11")
+
+    def test_feedback_filed_from_review_writes_the_feedback_and_nothing_else(self):
+        """sd:15969: Review files feedback through the shell and lists only batches, so it reads nothing again."""
+        out = self.run_page(PRESS + "OUT.gets.length = 0; await pressFile(); R.reopened = REOPENED;",
+                            "((path, body) => path === '/api/review' ? [200, DOC] : [201, { item: { id: 7 }, message: 'Filed sd:7' }])", doc=doc_with())
+        self.assertEqual((out["posts"], out["gets"]), ([["/api/feedback", FEEDBACK_SENT, 64]], []))
+        self.assertEqual((out["toasts"], out["R"]["reopened"]), ([["Filed sd:7", False]], []))
 
     def test_the_page_binds_digits_alone_and_names_its_keys(self):
         self.assertIn("/^[1-9]$/", PAGE_JS)

@@ -62,6 +62,7 @@ A route refuses a query string unless `query` is true.
 `lines` true makes the row a list, saved whole; `pattern` is a value's full-match regex; `problems(text)` names what else is wrong with a text.
 `place_views(area)` adds an area page's Tasks, Briefs and Reports reads.
 Files in `pages/static/` serve at `/ui/<prefix>/<name>`.
+Mark each element that draws a credential (a signed link, a token, a sign-in code) with `data-secret`, and give a command whose line holds one `secret: true`: a feedback snapshot leaves both out.
 
 The dashboard reads plugins once, at its start.
 A plugin that breaks a rule above is skipped whole, and Machines names why, under This machine. The other pages keep serving.

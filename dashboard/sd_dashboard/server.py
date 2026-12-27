@@ -891,6 +891,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 or not hmac.compare_digest(csrf, self._csrf(session))):
             return self._json(403, {"error": "Open the dashboard again before saving. The browser session, identity or origin is invalid."})
         from . import v2
+        from .routes import route_for
 
         split = urlsplit(self.path)
         upload = v2.upload(split.path) if not split.query else None
@@ -909,9 +910,9 @@ class Dashboard(BaseHTTPRequestHandler):
                 return self._json(503, {"error": f"The file was not staged: {problem}"})
         if self.headers.get_content_type() != "application/json":
             return self._json(415, {"error": "Expected application/json."})
-        lengths = self.headers.get_all("Content-Length", [])
+        lengths, served = self.headers.get_all("Content-Length", []), route_for("POST", split.path)[0]
         if (len(lengths) != 1 or not lengths[0].isdigit()
-                or not 0 < int(lengths[0]) <= MAX_BODY or self.headers.get("Transfer-Encoding")):
+                or not 0 < int(lengths[0]) <= (served.limit if served else MAX_BODY) or self.headers.get("Transfer-Encoding")):
             return self._json(400, {"error": "A bounded request body is required."})
         try:
             payload = json.loads(self.rfile.read(int(lengths[0])))

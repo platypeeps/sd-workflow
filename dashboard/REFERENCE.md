@@ -143,6 +143,13 @@ it is added on; `sd note resolve` closes it. Migration 056 (sd:11276) renamed
 that note kind from `followup`, so the word names the item alone. Adding a
 note does not reopen or unpark its parent. sd:3402 retired the classic Today's
 capture panel, with its related-item picker.
+The rail's Feedback (sd:15969) files a Task with the page's label, address, window
+and scroll position in its first note. Its snapshot, at most 2 MB, is one file in
+`$XDG_STATE_HOME/system/feedback/` (default `~/.local/state`) on the host that
+served the page; `sd_dashboard/feedback.py` holds the rules. The copy holds what
+showed on the page, and never what an element marked `data-secret` draws: a page
+marks each credential it draws, and a command whose line holds one says
+`secret: true` (sd:15982).
 The CLI's note default is Comment, matching the item note form.
 Work items keep their delivery rules and their repository's status ownership;
 the generic status control cannot complete code delivery or override an active
