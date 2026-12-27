@@ -93,7 +93,7 @@ class TheSettingsHelp(unittest.TestCase):
         helps = " ".join(setting_rows.LISTS.values())
         for word in ("cswap", "usage_sources.py", "pack ", "system "):
             self.assertNotIn(word, helps)
-        self.assertIn("Health > Machine", setting_rows.LISTS["dashboard.disk_storage"])
+        self.assertIn("Machines > This machine", setting_rows.LISTS["dashboard.disk_storage"])
         self.assertIn("A realm is", setting_rows.LISTS["dashboard.realms"])
         self.assertIn("Personal", setting_rows.LISTS["dashboard.realms"])
 

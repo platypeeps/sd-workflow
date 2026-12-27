@@ -250,8 +250,9 @@ tbody.addEventListener('click', e => {
   const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true);
 });
 
-// The shell's Shapeshift bar (sd:5539) gives the list its text, bodies included.
-document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if (!on() || q === F.q) return; F.q = q; L.page = 1; if (DOC) renderRows(); });
+// The shell's Shapeshift bar (sd:5539) gives the list its text, bodies included. The event names its view: the shell fires
+// the first one, a ?q= link's, before window.shell is set.
+document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if ((e.detail.view || 'reports') !== 'reports' || q === F.q) return; F.q = q; L.page = 1; if (DOC) renderRows(); });
 window.PAGE_FILTER = { reports: 'reports, bodies included' };
 // Status's Needs action replaces the old Needs attention view (sd:5724).
 window.PAGE_AREAS = 'reports';

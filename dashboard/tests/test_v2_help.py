@@ -527,10 +527,10 @@ class TheGroups(unittest.TestCase):
 
 class TheLinks(unittest.TestCase):
     def test_each_help_md_link_opens_a_registered_page(self):
-        # Lane review: [Health](/health) opened the server's probe, not the Health page.
+        # Lane review: a link to /health opened the server's probe, not a page.
         body = help_screen.HELP.read_text(encoding="utf-8")
         links = re.findall(r"(?<!!)\[[^\]]+\]\((/[^)\s]*)\)", body)
-        self.assertIn("/health", links)
+        self.assertIn("/machines", links)
         self.assertEqual([link for link in links if re.split(r"[?#]", link)[0] not in v2.PAGES], [])
 
     def test_the_workflow_rules_live_on_the_docs_pages_and_each_doc_link_names_a_section(self):

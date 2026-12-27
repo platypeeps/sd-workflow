@@ -99,14 +99,14 @@ class TheRail(unittest.TestCase):
         self.assertNotIn("Designs", [name for name, _, _ in group("Fleet")])
         self.assertNotIn("Intake", [name for name, _, _ in group("Fleet")])
 
-    def test_fleet_holds_activity_jobs_and_metrics(self):
+    def test_fleet_holds_activity_jobs_machines_and_metrics(self):
         # sd:15772 (operator 2026-12-24): Settings and Help left Fleet for the group with no name, in that order.
         # sd:15977 (operator 2026-12-26): Reports and Brief Cadence are views of Jobs, and nothing sits under Activity.
-        # sd:15969 (operator 2026-12-26): Health and Management are the two sub-entries of Operations.
-        self.assertEqual(sorted(under("Fleet")), ["Activity", "Jobs", "Metrics", "Operations"])
+        # Health and Management are views of Machines, and Operations is gone.
+        self.assertEqual(sorted(under("Fleet")), ["Activity", "Jobs", "Machines", "Metrics"])
         self.assertEqual(under("Fleet", "Activity"), [])
         self.assertIn(("Jobs", "clipboard-list", "p"), group("Fleet"))
-        self.assertEqual(sorted(under("Fleet", "Operations")), ["Health", "Management"])
+        self.assertIn(("Machines", "hard-drive", "g"), group("Fleet"))
         self.assertEqual(under(""), ["Settings", "Help"])
 
     def test_work_is_tasks_tickets_writing_and_research(self):

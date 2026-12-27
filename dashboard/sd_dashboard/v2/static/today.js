@@ -51,11 +51,11 @@ window.TODAY_PINNED = [];
   // now_screen bands → design.md state grammar.
   const STATE = { broken: 'warning', look: 'caution', queued: 'queued' };
   const GLYPH = { warning: '■', caution: '▲', queued: '◌', ok: '●', unknown: '▨' };
-  // Each source's label, icon, and the page that shows it in full, with that page's name (sd:3402); jobs are Health's (sd:11304).
+  // Each source's label, icon, and the page that shows it in full, with that page's name (sd:3402); jobs are Jobs' (sd:15977).
   // sd:15785: pull requests are the GitHub plugin's page, so the link is there only where that page is (SHELL_PAGES).
-  // sd:15865: Repos is a plugin's page too; Management has no Repos view.
+  // sd:15865: Repos is a plugin's page too.
   const GITHUB = window.SHELL_PAGES?.GitHub, REPOS = window.SHELL_PAGES?.Repos;
-  const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/management#view=sessions', 'Management'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
+  const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/machines#view=sessions', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
     lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/jobs#view=reports', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
   const TYPE = { job: 'job', pr: 'pull request', ahead: 'repo', dirty: 'repo', pinned: 'repo', worktree: 'sessions', dark: 'collector', item: 'work item',
@@ -1497,7 +1497,7 @@ window.TODAY_PINNED = [];
   // the dial moves on a read, never on a timer. The rows beside the ring are the controls: each is a link, and the row
   // under focus or the pointer marks its arc. launchd keeps one result per job, so only a job's newest slot behind the
   // hand shows it. The list holds every fact the marks hold: the next DIAL_ROWS rows, then two folds, later and earlier.
-  // A job that runs more often than `jobs_day` draws (now_screen.DAY_SLOTS) is counted in the key and left to Health.
+  // A job that runs more often than `jobs_day` draws (now_screen.DAY_SLOTS) is counted in the key and left to Jobs.
   const AG = { doc: null, error: '', n: 0, busy: false }, DIAL = { sel: null, ring: null };
   const hasCalendar = () => (window.SHELL_PLUGINS || []).some(p => p && p.route === '/calendar');
   // Of overlapping reads only the newest draws; a failed one leaves no meeting from the last read.
@@ -1581,7 +1581,7 @@ window.TODAY_PINNED = [];
     const often = ((DOC.jobs_day || {}).rows || []).filter(j => !j.slots.length).length, fold = (said, list) => list.length
       ? html`<details class="dial-fold"><summary>${said}</summary><ul class="dial-next" aria-label="${said}">${list.map(row)}</ul></details>` : '';
     const key = html`<ul class="dial-key" aria-label="Bands, outside in">${cal ? html`<li>${unread.meet ? dialSaid(ag && ag.state === 'partial' ? 'Meetings, in part' : 'Meetings were not read', unread.meet) : html`Meetings: Calendar, read <time datetime="${ag.read}">${clockAt(ag.read)}</time>`}</li>` : ''}
-      <li>${unread.job ? dialSaid('Job slots were not read', unread.job) : `Jobs: launchd slots and the last result${often ? `; ${plural(often, 'job')} that ${often === 1 ? 'runs' : 'run'} more often ${often === 1 ? 'is' : 'are'} in Health, not drawn` : ''}`}</li>
+      <li>${unread.job ? dialSaid('Job slots were not read', unread.job) : `Jobs: launchd slots and the last result${often ? `; ${plural(often, 'job')} that ${often === 1 ? 'runs' : 'run'} more often ${often === 1 ? 'is' : 'are'} on Jobs, not drawn` : ''}`}</li>
       <li>${unread.run ? dialSaid('Builder runs were not read', unread.run) : 'Builders: start to due'}</li></ul>`;
     const quiet = !marks.length && !unread.run && !unread.job && !unread.meet;
     put($('dial-side'), quiet ? html`<p class="dial-empty"><b>Nothing on the day yet.</b> No ${cal ? 'meeting, ' : ''}job slot or builder run.</p>${key}`

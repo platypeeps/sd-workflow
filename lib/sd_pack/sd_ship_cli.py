@@ -568,7 +568,7 @@ def dispatch(root, connection, database, args, store, readonly):
     elsewhere = None if readonly else lane_host_refusal(root, connection, database)
     if elsewhere and args.command != "prepare":
         raise Refusal(elsewhere, code="lane_elsewhere", boundary="runtime", state="operator_decision",
-                      next_action="Run it on the lane host, or move the lane: dashboard, Management, Move lane.")
+                      next_action="Run it on the lane host, or move the lane: dashboard, GitHub, Repos, Move lane.")
     if args.no_item and args.command in ("review", "verify-review", "adjudicate"):
         import sd_ship_no_item
         return sd_ship_no_item.run_no_item(root, connection, database, args, store, review_runtime())

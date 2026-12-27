@@ -69,12 +69,12 @@ An area groups the rows that belong together, such as the rows of one set of rep
 
 The state of the machines and the jobs.
 
-- **Activity**: the merges, runner work and jobs of the last 24 hours.
-  **Reports**, the job reports and alerts, is a sub-entry of it. A plugin can add more.
-- **Metrics**: spend, delivery flow, review quality, and cost and attention.
-- **Operations**: the machines and their state. It has two sub-entries, and a click opens the first:
-  - **Health**: the lamps by area, with the views Jobs, Machine and Service status.
-  - **Management**: the machines, the hub and its satellites with what each runs, and the sessions.
+Each entry answers one question. A plugin can add its own pages under one.
+
+- **Activity**: what happened? The merges, runner work and jobs of the last 24 hours.
+- **Jobs**: what runs on a schedule, and what did it say? Its views are Reports, Schedules and Cadence.
+- **Machines**: are the machines well? Its views are Fleet (the hub and its satellites), This machine, Services and Sessions.
+- **Metrics**: what does it cost, and how fast is it? Spend, delivery flow, review quality, cost and attention, and the settled contributions.
 
 ### Settings and Help
 

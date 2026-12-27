@@ -1,6 +1,6 @@
-"""The v2 Management page (sd:2118).
+"""Machines' Fleet and Sessions, and the Repos page (sd:2118).
 
-What this slice promises: `/management` answers under the shared policy and
+What this slice promises: `/api/management` answers under the shared policy and
 loads its script before `shell.js`; `/api/management` is one document built
 from the reads v1 already makes (the sd db repo table with each row's review
 declaration and protection reading, the fleet's git state and
@@ -27,15 +27,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import management_screen, queue_screen, server, upload_link, v2
+from sd_dashboard import management_screen, queue_screen, upload_link, v2
 from sd_db import repos, upsert_repo, upsert_shadow, workflow, writes
 from sd_db.errors import SdDbError
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend, fleet_document, tree
 from test_v2_read import READ_SHELL
-from test_v2_registry import Registers
 from test_v2_tasks import SHELL, STAND_IN
-from test_v2_today import OSASCRIPT, Refused
+from test_v2_today import OSASCRIPT
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
@@ -1168,16 +1167,9 @@ class ThePage(BrowserSession):
         super().setUp()
         self.ids = seed(self)
 
-    def test_the_route_answers_under_the_shared_policy(self):
-        status, headers, body = self.request("/management")
-        self.assertEqual(status, 200)
-        self.assertEqual(headers["Content-Security-Policy"], server.CSP)
-        self.assertIn("<title>Management · system</title>", body)
-        self.assertEqual(Refused(body).found, [])
-        scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "management.js", "shell.js"])
-        for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
-            self.assertEqual(self.request(path)[0], 200, path)
+    def test_the_old_address_answers_404(self):
+        """sd:15977: Machines holds this script's Fleet and Sessions; test_v2_health reads that page's policy and scripts."""
+        self.assertEqual(self.request("/management")[0], 404)
 
     def test_the_data_route_needs_a_session_and_takes_no_query(self):
         self.assertEqual(self.request("/api/management")[0], 403)
@@ -1355,9 +1347,9 @@ window.shell.view = { ...window.shell.view,
     if (was !== id) document.dispatchEvent(new CustomEvent('shell:view', { detail: { id } })); return true; },
   count: (id, n) => { (OUT.counts = OUT.counts || {})[id] = n; } };
 """
-# The two documents that load management.js (sd:15784): Management holds Machines and Sessions; Repos is the GitHub
+# The two documents that load management.js (sd:15784, sd:15977): Machines holds Fleet and Sessions; Repos is the GitHub
 # plugin's page, whose document holds the one panel. Each entry is the address and the panels.
-PAGES = {"management": ("/management", ["machines", "sessions"]), "repos": ("/github/repos", ["repos"])}
+PAGES = {"machines": ("/machines", ["machines", "sessions"]), "repos": ("/github/repos", ["repos"])}
 # Health's Machine document of one machine as Machines reads it (/api/health/machine): the hub alone, nothing to watch.
 HUB = "hub-a"
 
@@ -1384,7 +1376,7 @@ class PageScript(ScreenCase):
         self.doc = management_screen.document(self.connection, now=NOW, fleet=fleet, jobs=jobs, services=NoServices())
 
     #: The document a test of this class loads the script in, unless it names one (PAGES).
-    page = "management"
+    page = "machines"
 
     def run_page(self, body, answer="null", doc=None, search="", extra="", hash="", page=None, machines=None, answers=""):
         """`page` names the document (PAGES); `machines` is Health's Machine document per host, the hub's first (a string
@@ -1664,7 +1656,7 @@ R.label = c.label; R.does = c.does; R.got = await c.run(C.get('repos:git')); awa
         self.assertEqual(out["states"][-1]["kind"], "partial")
         self.assertIn("git, sessions", out["states"][-1]["text"])
         self.assertIn("git state not read: stopped at its budget", out["R"]["repos"])
-        out = self.run_page("R.sess = ELS['view-sessions'].html;", doc=doc, page="management")
+        out = self.run_page("R.sess = ELS['view-sessions'].html;", doc=doc, page="machines")
         self.assertEqual(out["states"][-1]["kind"], "partial")
         self.assertIn("git, sessions", out["states"][-1]["text"])
         self.assertIn("Sessions were not read", out["R"]["sess"])
@@ -1673,7 +1665,7 @@ R.label = c.label; R.does = c.does; R.got = await c.run(C.get('repos:git')); awa
         """sd:5106: task, last action, waits on you and safe to exit per session; Details say why it is not safe."""
         out = self.run_page("""R.sess = ELS['view-sessions'].html; const cell = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=')[0];
 R.lamp = [/data-state="([a-z]+)"/.exec(cell)[1], cell];
-selectRow('cs:s-wait', false); R.details = ELS.details.html;""", search="?view=sessions", page="management")
+selectRow('cs:s-wait', false); R.details = ELS.details.html;""", search="?view=sessions", page="machines")
         sess = out["R"]["sess"]
         self.assertLess(sess.index('data-id="cs:s-wait"'), sess.index('data-id="cs:s-idle"'))
         self.assertIn("#7 Port the page", sess)
@@ -1697,7 +1689,7 @@ selectRow('cs:s-wait', false); R.details = ELS.details.html;""", search="?view=s
         wait["watches"] = [{"pid": 900, "command": "sd-ship lane watch"}]
         out = self.run_page("""R.sess = ELS['view-sessions'].html; const o = C.get('cs:s-wait');
 R.why = cmd('cs.end').consequence(o); R.cli = cmd('cs.end').cli(o); R.primary = [cmd('cs.end').primary(o), cmd('cs.end').primary(C.get('cs:s-idle'))];
-C.run(cmd('cs.end'), o); await flush();""", doc=doc, search="?view=sessions", page="management",
+C.run(cmd('cs.end'), o); await flush();""", doc=doc, search="?view=sessions", page="machines",
                             answer="(p, b) => [200, {id: 's-wait', pid: 100, name: 'hoa', ended: 'SIGTERM sent'}]")
         claude = out["R"]["sess"].split('id="agents-h"')[0]
         self.assertIn('<th scope="col">Safe to exit</th><th scope="col" class="act">', claude)
@@ -1716,13 +1708,13 @@ C.run(cmd('cs.end'), o); await flush();""", doc=doc, search="?view=sessions", pa
     def test_end_session_is_off_without_a_pid(self):
         doc = json.loads(json.dumps(self.doc))
         doc["claude"]["sessions"][1]["pid"] = None
-        out = self.run_page("R.when = cmd('cs.end').when(C.get('cs:s-idle'));", doc=doc, search="?view=sessions", page="management")
+        out = self.run_page("R.when = cmd('cs.end').when(C.get('cs:s-idle'));", doc=doc, search="?view=sessions", page="machines")
         self.assertEqual(out["R"]["when"], "claude agents gave no pid, so there is nothing to signal")
 
     def test_claude_sessions_not_read_render_unknown_with_the_reason(self):
         doc = dict(self.doc, claude=None, sources=dict(self.doc["sources"], claude="claude is not on PATH"))
         out = self.run_page("""R.sess = ELS['view-sessions'].html;
-R.lamp = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=')[0];""", doc=doc, search="?view=sessions", page="management")
+R.lamp = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=')[0];""", doc=doc, search="?view=sessions", page="machines")
         self.assertIn("Claude sessions were not read", out["R"]["sess"])
         self.assertIn("claude is not on PATH", out["R"]["sess"])
         self.assertNotIn("on you", out["R"]["lamp"])
@@ -1731,16 +1723,16 @@ R.lamp = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=
         """Review class (sd:5106 round 1): a wait that was not read is not "nobody waits"."""
         quiet = self.doc["sessions"]
         cell = """R.lamp = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=')[0]; R.sess = ELS['view-sessions'].html;"""
-        out = self.run_page(cell, doc=dict(self.doc, sessions=quiet, claude=None), search="?view=sessions", page="management")
+        out = self.run_page(cell, doc=dict(self.doc, sessions=quiet, claude=None), search="?view=sessions", page="machines")
         self.assertIn('data-state="unknown"', out["R"]["lamp"])
         self.assertIn("Claude sessions not read", out["R"]["lamp"])
         unheard = dict(CLAUDE, sessions=[dict(claude_row("s-mute", "mute", status="unknown", safe="unknown"), waiting=None)])
-        out = self.run_page(cell, doc=dict(self.doc, sessions=quiet, claude=unheard), search="?view=sessions", page="management")
+        out = self.run_page(cell, doc=dict(self.doc, sessions=quiet, claude=unheard), search="?view=sessions", page="machines")
         self.assertIn('data-state="unknown"', out["R"]["lamp"])
         self.assertIn("not known to wait", out["R"]["lamp"])
         self.assertIn("▨</span> not read</td>", out["R"]["sess"])
         out = self.run_page(cell, doc=dict(self.doc, sessions=quiet, claude=dict(CLAUDE, sessions=[claude_row("s-idle", "system")])),
-                            search="?view=sessions", page="management")
+                            search="?view=sessions", page="machines")
         self.assertIn('data-state="ok"', out["R"]["lamp"])
 
     def test_a_snapshot_section_says_when_it_was_observed_and_a_stale_one_is_not_green(self):
@@ -1751,7 +1743,7 @@ R.lamp = ELS.annunciator.html.split('data-view="sessions"')[1].split('data-view=
         self.assertIn("git read 11:52 UTC", repos)
         self.assertNotIn("stale", repos)
         out = self.run_page("""R.sess = ELS['view-sessions'].html;
-R.lamp = /data-view="sessions" data-state="(\\w+)"/.exec(ELS.annunciator.html)[1];""", doc=doc, page="management")
+R.lamp = /data-view="sessions" data-state="(\\w+)"/.exec(ELS.annunciator.html)[1];""", doc=doc, page="machines")
         self.assertIn("fleet · 11:31 UTC · <span class=\"g-unknown\">▨</span> stale: git did not answer", out["R"]["sess"])
         self.assertEqual(out["R"]["lamp"], "unknown")
 
@@ -2214,8 +2206,8 @@ class TheFindings(PageScript):
                 self.assertEqual(out["R"]["view"], "repos")
                 self.assertIn("busy", out["R"]["repos"])
         for name in ("constructor", "nope", "repos", "deploys"):
-            with self.subTest(name=name, page="management"):
-                out = self.run_page("R.view = view; R.drawn = ELS['view-machines'].html;", search=f"?view={name}", page="management")
+            with self.subTest(name=name, page="machines"):
+                out = self.run_page("R.view = view; R.drawn = ELS['view-machines'].html;", search=f"?view={name}", page="machines")
                 self.assertEqual((out["R"]["view"], out["shown"]), ("machines", []))
                 self.assertIn('id="machines-h"', out["R"]["drawn"])
         out = self.run_page("view = 'constructor'; try { render(); R.drew = true; } catch (e) { R.refused = e.message; }")
@@ -2558,21 +2550,47 @@ R.lamps = PAGE_VIEWS.map(v => [v.id, new RegExp(`data-view="${v.id}" data-state=
 
 class TheViews(PageScript):
     """sd:5080: the areas are the shell's views (PAGE_VIEWS); the page draws no tabs of its own. sd:15784: a view is
-    declared where its panel is, so Management declares Machines and Sessions, and the Repos document Repos alone."""
+    declared where its panel is, so Machines declares Fleet and Sessions, and the Repos document Repos alone."""
 
     def test_the_areas_are_page_views_and_the_page_has_no_tabs_of_its_own(self):
-        page = (V2 / "management.html").read_text(encoding="utf-8")
+        page = (V2 / "machines.html").read_text(encoding="utf-8")
         self.assertNotRegex(page, r'role="tab|class="subviews|class="sv"')
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]);")
         # pack sd:7115: the Ship lane view folded into Queue (its Overview since pack sd:7217).
         # sd:11304 moved Schedules to Health > Jobs.
         # sd:15772 folded Deploys into Machines; sd:15784 moved Repos to the GitHub plugin's page.
-        self.assertEqual(out["R"]["views"], [["machines", "Machines", None], ["sessions", "Sessions", None]])
-        self.assertEqual(re.findall(r'<section id="view-(\w+)"', page), ["machines", "sessions"])
+        self.assertEqual(out["R"]["views"], [["machines", "Fleet", "f"], ["sessions", "Sessions", "e"]])
+        self.assertEqual(re.findall(r'<section id="view-(\w+)"', page), ["machines", "machine", "status", "sessions"])
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]); R.areas = window.PAGE_AREAS;", page="repos")
         self.assertEqual((out["R"]["views"], out["R"]["areas"]), ([["repos", "Repos", None]], "repos"))
         # sd:11202 moved Machine to Health.
         self.assertNotIn('id="view-lane"', page)
+
+    def test_beside_another_scripts_views_it_acts_only_while_one_of_its_own_shows(self):
+        """sd:15977: Machines holds health.js's views too, and health.js, loaded first, owns the badge. While one of its
+        views shows, this script reads nothing, writes no address and leaves Details and the page's keys alone."""
+        beside = "window.PAGE_VIEWS = [{ id: 'machine', label: 'This machine' }]; window.PAGE_COMMANDS = [{ label: 'theirs' }];\n"
+        filter_ = "document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: '%s', view: '%s' } }));"
+        out = self.run_page("R.views = PAGE_VIEWS.map(v => v.id); R.commands = PAGE_COMMANDS.map(c => c.label); R.before = OUT.gets.slice();"
+                            " window.PAGE_LIST = window.PAGE_AGAIN = null; ELS.details.html = 'theirs';" + filter_ % ("disk", "machine")
+                            + " R.urls = OUT.urls.length; R.det = ELS.details.html;"
+                            " shell.view.show('sessions'); await flush(); R.after = OUT.gets.slice(); R.again = PAGE_AGAIN.title; R.list = PAGE_LIST.when(); R.q = text.q;"
+                            " shell.view.show('machine'); R.away = PAGE_LIST.when(); R.n = OUT.urls.length;" + filter_ % ("", "machine") + " R.still = OUT.urls.length;"
+                            " R.sub = (ELS.subhead || {}).textContent || '';", hash="#view=machine", extra=beside)
+        got = out["R"]
+        self.assertEqual((got["views"], got["commands"]), (["machine", "machines", "sessions"], ["theirs", "Show scheduled jobs"]))
+        self.assertEqual((got["before"], got["urls"], got["det"]), ([], 0, "theirs"))
+        self.assertEqual(got["after"][:2], ["/api/management", "/api/health/machine"], "the first of its views to show starts the read")
+        self.assertEqual((got["again"], got["list"], got["q"]), ("Refresh this page", True, ""), "another view's text is not this one's")
+        self.assertEqual((got["away"], got["still"]), (False, got["n"]))
+        self.assertEqual((got["sub"], out.get("attention") or []), ("", []), "the badge and the head's count are the first script's")
+
+    def test_the_phone_row_grid_is_this_scripts_own_views(self):
+        """sd:15977: health.css lays out This machine's and Services' rows on the same page; a bare `.ledger tbody tr` grid
+        here won over it, and those rows drew a third column their cells do not fill."""
+        css = (V2 / "static" / "management.css").read_text(encoding="utf-8")
+        grids = re.findall(r"^\s*([^{\n]*tbody tr[^{\n]*) \{ display: grid", css, re.M)
+        self.assertEqual(grids, [":is(#view-machines, #view-repos, #view-sessions) .ledger tbody tr:not([hidden])"])
 
     def test_a_lamp_shows_its_view_and_says_its_state(self):
         out = self.run_page("""R.before = ELS.annunciator.html;
@@ -2592,41 +2610,20 @@ await flush(); R.shown = OUT.shown.slice(); R.view = view; R.after = ELS.annunci
         self.assertEqual((out["R"]["view"], out["shown"]), ("machines", []))
 
 
-class TheMachineMove(PageScript):
-    """sd:11202: Management's Machine view moved to Health > Machine; an old Machine link lands there."""
-
-    def test_management_has_no_machine_tab_and_an_old_machine_link_opens_health(self):
-        out = self.run_page("R.views = PAGE_VIEWS.map(v => v.id); R.lamps = ELS.annunciator.html;")
-        self.assertEqual(out["R"]["views"], ["machines", "sessions"])
-        self.assertNotIn('data-view="machine"', out["R"]["lamps"])
-        self.assertNotIn("replaced", out)
-        for search, hash in (("", "#view=machine"), ("?view=machine", "")):
-            moved = self.run_page("", search=search, hash=hash, extra="location.pathname = '/management';\n")
-            self.assertEqual(moved.get("replaced"), "/health#view=machine", (search, hash))
-        page = next(entry for entry in v2.registry.PAGES if entry.section == "Management")
-        self.assertNotIn("/api/management/machine", [api.path for api in page.api])
-
-
 class TheHealthMove(PageScript):
-    """sd:11304: Health is the one machine and jobs view. Management's Schedules view and Deploys' services table moved
-    there; Management links to Health instead, and an old Schedules link lands on Health > Jobs. sd:15772: the links are
-    in a machine's Details, under Open."""
+    """sd:11304: This machine lists the services, and Jobs the schedules; Fleet links them from a machine's Details, under
+    Open (sd:15772)."""
 
-    def test_management_draws_links_to_health_not_its_own_services_or_schedules(self):
+    def test_fleet_draws_links_not_its_own_services_or_schedules(self):
         out = self.run_page("R.views = PAGE_VIEWS.map(v => v.id); R.machines = ELS['view-machines'].html; R.lamps = ELS.annunciator.html;"
                             + press_card(HUB) + " R.det = ELS.details.html;")
         self.assertEqual(out["R"]["views"], ["machines", "sessions"])
         self.assertNotIn('data-view="schedules"', out["R"]["lamps"])
-        self.assertIn(f'<a href="/health#view=machine" data-machine-health="{HUB}">Health of {HUB}</a>', out["R"]["det"])
+        self.assertIn(f'<a href="#view=machine" data-machine-health="{HUB}">Every finding on {HUB}</a>', out["R"]["det"])
         self.assertIn('<a href="/jobs#view=jobs">Jobs</a>', out["R"]["det"])
         for where in (out["R"]["machines"], out["R"]["det"]):
             self.assertNotIn('data-id="svc:', where)
             self.assertNotIn('id="svc-h"', where)
-
-    def test_an_old_schedules_link_opens_health_jobs(self):
-        for search, hash in (("", "#view=schedules"), ("?view=schedules", "")):
-            moved = self.run_page("", search=search, hash=hash, extra="location.pathname = '/management';\n")
-            self.assertEqual(moved.get("replaced"), "/jobs#view=jobs", (search, hash))
 
 
 class TheResearchFilter(PageScript):
@@ -2685,7 +2682,7 @@ class TheResearchFilter(PageScript):
         self.assertEqual(got["reads"], 0)
 
     def test_the_route_answers_the_research_tile(self):
-        page = next(entry for entry in v2.registry.PAGES if entry.section == "Management")
+        page = next(entry for entry in v2.registry.PAGES if entry.section == "Machines")
         route = next(api for api in page.api if api.path == "/api/management/research")
         with patch("sd_dashboard.reports_screen.collect", return_value={"paths": []}) as collect:
             self.assertEqual(route.read(None), {"paths": []})
@@ -2826,7 +2823,7 @@ class TheSatellites(PageScript):
         self.assertEqual(re.findall(r'data-id="machine:([\w-]+)"', mac), [HUB])
         for part in ("fleet-links", "fleet-sats", "fleet-note"):
             self.assertNotIn(part, mac)
-        self.assertIn('href="/health#view=machine"', out["R"]["det"])
+        self.assertIn('href="#view=machine"', out["R"]["det"])
         self.assertNotIn("<h3>Act</h3>", out["R"]["det"])
         self.assertEqual(out["R"]["ids"], [])
         self.assertIn("<b>1</b> machine · nothing to watch", out["R"]["lamps"])
@@ -3159,13 +3156,6 @@ R.posts = OUT.posts.map(p => p.slice(0, 2)); R.toast = lastToast().msg; R.reads 
         self.assertEqual((repos["R"]["drawn"], repos["R"]["views"], repos["R"]["areas"]), (["repos"], ["repos"], "repos"))
         self.assertEqual(repos["gets"], ["/api/management"])
 
-    def test_an_old_deploys_link_opens_machines(self):
-        """sd:15772: Deploys is inside Machines. The old address is rewritten on Management only, before the views are named."""
-        moved = self.run_page("", hash="#view=deploys", search="?q=x", extra=self.BROWSER + "location.pathname = '/management';\n")
-        self.assertEqual(moved["address"], "/management?q=x#view=machines")
-        for hash, page in (("#view=sessions", "management"), ("#view=deploys", "repos")):
-            self.assertNotIn("address", self.run_page("", hash=hash, page=page, extra=self.BROWSER), (hash, page))
-
     def test_repos_narrow_to_the_area_picked_and_every_area_is_counted(self):
         """sd:15772: the rail's Area pick narrows the Repos rows; the counts are of every row, whichever area shows."""
         pick = "window.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'work', label: 'Work' }];\n"
@@ -3181,7 +3171,7 @@ R.all = rows(); window.shell.view.areaSet('work'); R.work = rows(); R.n = OUT.co
 
     def test_the_route_gives_each_repo_its_area(self):
         """sd:15772: `/api/management` tags each repo with the area the rail's pick narrows by (`places.placer`)."""
-        page = next(entry for entry in v2.registry.PAGES if entry.section == "Management")
+        page = next(entry for entry in v2.registry.PAGES if entry.section == "Machines")
         route = next(api for api in page.api if api.path == "/api/management")
         assert route.read is not None
         read = types.SimpleNamespace(connection=self.connection, now=NOW, fleet=fleet, jobs=JobsBackend(self.tmp.name, jobs=[]), services=NoServices())
@@ -3270,7 +3260,3 @@ class TheSharedUpload(PageScript):
         self.assertEqual(out["gets"], ["/api/management", "/api/health/machine", "/api/management"])
 
 
-class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = ("management", "Management", "/management",
-                                 ("/api/management", "/api/management/research", "/api/repos/land/preview", "/api/repos/land",
-                                  "/api/repos/standard/preview", "/api/repos/standard", "/api/claude-sessions/end"))

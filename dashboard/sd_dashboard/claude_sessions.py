@@ -1,4 +1,4 @@
-"""Management > Sessions: each Claude session on this Mac, what it works on, and whether it may exit (sd:5106).
+"""Machines > Sessions: each Claude session on this Mac, what it works on, and whether it may exit (sd:5106).
 
 No ledger records a session; each fact is read from what Claude Code, git and `ps` already keep:
 

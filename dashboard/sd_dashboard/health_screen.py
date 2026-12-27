@@ -1,6 +1,6 @@
-"""Health: the rows behind the default UI's Health page (sd:2115).
+"""Health: the rows of the views in `VIEWS`, on Machines, Jobs and Checkouts (sd:2115).
 
-The page is `v2/health.html`; it holds no rows. It reads `summary`, every
+`v2/static/health.js` draws them; it holds no rows. It reads `summary`, every
 area's lamp and the rail badge without waiting on a walker, and `part`, the
 areas of one of `VIEWS`, each its own request, so a slow or failing view holds
 up and takes down no other. `document` is every area at once, `/api/health`.
@@ -115,9 +115,9 @@ AREAS = (
 #: sd:9260). Each is one request, `/api/health/<view>`.
 VIEWS = (
     ("checkouts", "Checkouts", ("wt", "br", "gone")),
-    ("machine", "Machine", ("disk", "svc", "ports", "ctr", "doc", "aws")),
+    ("machine", "This machine", ("disk", "svc", "ports", "ctr", "doc", "aws")),
     ("jobs", "Schedules", ("cred",)),
-    ("status", "Service status", ("stat",)),
+    ("status", "Services", ("stat",)),
 )
 #: What the nightly GitHub sync stored, the GitHub page's Protection view (sd:11202): `part(connection, "github")`,
 #: `/api/github/protection`. Health's views, lamps and badge leave it out.

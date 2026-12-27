@@ -685,6 +685,14 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
             out = self.run_page(f"shellRun(cmd('report.fix'), C.get('r{n}')); await flush(); await flush();", answer=answer)
             self.assertEqual(out["gets"], ["/api/reports"] * reads, answer)
 
+    def test_the_shells_first_filter_arrives_before_the_shell_and_another_views_is_not_taken(self):
+        """sd:15977: shell.js fires a ?q= link's filter while it loads, before `window.shell` is set; reading the shown view
+        from it threw on every open of Jobs, and the text was lost. The event names its view."""
+        out = self.run_page("""const was = window.shell, fire = (q, view) => document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q, view } }));
+window.shell = undefined; DOC = null; try { fire('Backup', 'reports'); } finally { window.shell = was; } R.first = F.q;
+fire('drive', 'jobs'); R.other = F.q;""")
+        self.assertEqual((out["R"]["first"], out["R"]["other"]), ("backup", "backup"))
+
     def test_fix_on_an_expired_login_opens_its_credentials_row_and_leads_the_bar(self):
         """sd:6964: the cold-outreach-triage run of sd:6951, its account made an example; no session can sign in, so
         Fix opens Health > Credentials on that Google login's row, asks nothing and posts nothing. The plain failed
@@ -702,11 +710,11 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
 R.primary = [fix.primary(o), ack.primary(o), fix.primary(p), ack.primary(p)]; R.ask = [!!fix.askFirst(o), !!fix.askFirst(p)];
 R.does = fix.does(o); shellRun(fix, o); await flush(); R.href = location.href;""", doc=doc)
         self.assertEqual(out["R"]["href"], "/jobs?area=cred&row=cred%3Agoogle%3Aops%40example.test")
-        self.assertEqual(out["toasts"][-1], ["Health opens on google:ops@example.test", False])
+        self.assertEqual(out["toasts"][-1], ["Jobs opens on google:ops@example.test", False])
         self.assertEqual((out["posts"], out["confirms"]), ([], []))
         self.assertEqual(out["R"]["primary"], [True, False, False, True])
         self.assertEqual(out["R"]["ask"], [False, True])
-        self.assertEqual(out["R"]["does"], "Opens the expired login's row on Health, where Sign in is.")
+        self.assertEqual(out["R"]["does"], "Opens the expired login's row on Jobs, where Sign in is.")
 
     def test_undo_reopens_the_report_under_the_revision_the_acknowledgement_answered(self):
         n = self.ids["clean"]

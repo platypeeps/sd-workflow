@@ -940,7 +940,7 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         self.assertRegex(rest, r'<a href="/jobs#view=jobs" data-k="\d+"><time>18:00</time>')
         self.assertIn("5 meetings, 4 job slots, 2 builder runs", out["sum"])
         self.assertIn('Meetings: Calendar, read <time datetime="2026-09-06T11:59:00.000Z">11:59</time>', earlier)
-        self.assertIn("Jobs: launchd slots and the last result; 1 job that runs more often is in Health, not drawn", earlier)
+        self.assertIn("Jobs: launchd slots and the last result; 1 job that runs more often is on Jobs, not drawn", earlier)
 
     def test_a_full_day_folds_the_rows_after_the_next_eight(self):
         # A machine with fifty job slots a day: the list beside the ring stays short, and the fold holds the rest.
@@ -1176,7 +1176,7 @@ R.primary = [fix.primary(o), ack.primary(o), fix.primary(p), ack.primary(p)]; R.
 location = {{ search: location.search, set href(u) {{ R.href = u; }}, get href() {{ return R.href; }} }};
 shellRun(fix, o); await flush();""")
         self.assertEqual(out["R"]["href"], "/jobs?area=cred&row=cred%3Aclaude")
-        self.assertEqual(out["toasts"][-1]["msg"], "Health opens on claude")
+        self.assertEqual(out["toasts"][-1]["msg"], "Jobs opens on claude")
         self.assertEqual((out["posts"], out["confirms"]), ([], []))
         self.assertEqual(out["R"]["primary"], [True, False, False, True])
         self.assertIs(out["R"]["off"], True)

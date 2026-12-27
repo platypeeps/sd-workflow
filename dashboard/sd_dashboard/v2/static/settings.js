@@ -304,7 +304,7 @@ function sections(S) {
         }
       } catch (err) { /* down while it restarts */ }
     }
-    out.textContent = 'The dashboard did not answer within 90 seconds. Health names its kickstart line.';
+    out.textContent = 'The dashboard did not answer within 90 seconds. Machines names its kickstart line, under This machine.';
   }
   const on = (id, f) => document.getElementById(id).addEventListener('click', f);
   on('main', e => {
@@ -380,7 +380,7 @@ function sections(S) {
       box.checked = companionsOf(companions()?.value, repo).includes(path);
     }).catch(err => say(COMPANIONS, `Outcome unknown: ${err.message}`));
   });
-  // A link to one row, as Health's and Today's to the status services and usage providers lists (pack sd:9260),
+  // A link to one row, as Machines' and Today's to the status services and usage providers lists (pack sd:9260),
   // names its field: the rows draw after the read, so the browser's own jump to the anchor finds nothing.
   read().then(() => {
     const at = location.hash ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null, view = at?.closest('[id^="view-"]');

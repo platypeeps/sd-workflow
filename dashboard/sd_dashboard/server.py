@@ -624,8 +624,8 @@ class Dashboard(BaseHTTPRequestHandler):
         # is withheld by SameSite, and this refusal holds if a browser ever sends one anyway.
         if path.startswith("/api/") and self.headers.get_all("Origin", [context.origin]) != [context.origin]:
             return self._json(403, {"error": "A dashboard read must come from the dashboard's own origin."})
-        # sd:11304: /health is the Health page for a browser's navigation, whose Accept names text/html first; every other
-        # client (runtime.py, machine-setup, curl) gets the service's own JSON check.
+        # /health is the service's own JSON check for runtime.py, machine-setup and curl. A browser's navigation, whose
+        # Accept names text/html first, finds no page there since sd:15977 (Machines).
         if path == "/health" and not wants_page(self.headers.get("Accept")):
             return self._health()
         if path == "/favicon.ico":

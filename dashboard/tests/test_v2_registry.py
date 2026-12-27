@@ -80,7 +80,7 @@ class TheRegistry(unittest.TestCase):
         self.assertEqual(len(ENTRIES), len(re.findall(r"\['[A-Za-z ]+', '[a-z0-9-]+', '", GROUP_BLOCK)))
         self.assertEqual(len(ENTRIES), len(set(ENTRIES)))
         self.assertLess(set(GROUPS), set(ENTRIES))
-        for name in ("Files", "Learning", "Jobs", "Health"):
+        for name in ("Files", "Learning", "Jobs", "Machines"):
             self.assertIn(name, ENTRIES)
 
     def test_each_page_module_registers_one_page(self):
@@ -311,10 +311,32 @@ class TheRoutes(BrowserSession):
     def test_every_page_route_serves_its_page(self):
         for page in registry().PAGES:
             for route in page.routes:
-                # A browser's navigation asks for HTML first: /health answers any other client with its JSON check (sd:11304).
+                # A browser's navigation asks for HTML first: the server answers any other client's /health with its JSON check (sd:11304).
                 status, _, body = self.request(route, headers={"Accept": "text/html,*/*;q=0.8"})
                 self.assertEqual(status, 200, route)
                 self.assertIn(" · system</title>", body, route)
+
+    #: sd:15977 (operator 2026-12-26): no redirect. The pages behind these are views of Jobs, Machines and Metrics.
+    GONE = ("/health", "/management", "/reports", "/briefs/cadence")
+
+    def test_a_removed_address_answers_404_to_a_browser(self):
+        for route in self.GONE:
+            self.assertEqual(self.request(route, headers={"Accept": "text/html,*/*;q=0.8"})[0], 404, route)
+
+    def test_no_file_of_the_pack_links_to_a_removed_address(self):
+        """An address in quotes, in a Markdown link or behind a host, with or without a query or a view. /health alone stays the
+        service's own JSON check, which the runtime and the scripts read; no file opens it as a page."""
+        gone = "|".join(route[1:] for route in self.GONE)
+        link = re.compile(rf"""(?:["'`(=]|:\d{{2,5}}|example\.test)/({gone})(?=[?#"'`)\s])""")
+        found = []
+        for name in subprocess.run(["git", "-C", str(HERE.parent), "ls-files", "-z", "--deduplicate"], capture_output=True, text=True, check=True).stdout.split("\0"):
+            path = HERE.parent / name
+            if not name or name.startswith("docs/work/") or "/tests/" in f"/{name}" or path.suffix not in {".py", ".js", ".html", ".md", ".sh", ".json", ""} or not path.is_file():
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                found += [f"{name}:{number}: {line.strip()[:160]}" for match in link.finditer(line)
+                          if match[1] != "health" or line[match.end():match.end() + 1] in "?#"]
+        self.assertEqual(found, [])
 
 
 if __name__ == "__main__":

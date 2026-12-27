@@ -12,7 +12,7 @@ and the count in its head, so it reads when the page opens.
 `#view=jobs`, `health.js` over `GET /api/health/jobs`: the launchd calendar
 jobs with Run now, Cancel, Show log and Print, and each job's last seven local
 days from its log; a job's Details link its reports. Under it, Credentials, the
-logins the jobs need. [Health](health.md) has the areas, the filters, Snooze
+logins the jobs need. [Machines](machines.md) has the areas, the filters, Snooze
 and Ignore, which this view shares.
 
 ## Cadence
@@ -49,5 +49,5 @@ lists every job the reading names, with or without a report (sd:2430).
 The bulk bar acknowledges picked reports one by one. A clean run files no
 report since the quiet-run rule, so the page has no clean preview or batch;
 `sd reports acknowledge --all-clean` stays a CLI verb.
-Retry posts the job route, as Management does. The old Reports area was
-retired in sd:3402; the Resources views moved to Management, Notes and Tasks in pack sd:7527.
+Retry posts the job route, as Schedules does. The old Reports area was
+retired in sd:3402; the Resources views moved to Machines, Repos, Notes and Tasks in pack sd:7527.

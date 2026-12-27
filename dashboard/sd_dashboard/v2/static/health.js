@@ -1,6 +1,6 @@
 // Health v2 (sd:2115): the page script. It loads before shell.js, which reads what it declares.
-// Views (sd:15977): the ones whose panel the document holds. Jobs holds Schedules, Health Machine and Service status, and the
-// GitHub plugin's page Checkouts. Beside another script's views this one acts only while one of its own shows. Each is its own reader of /api/health/<view> (health_screen.part),
+// Views (sd:15977): the ones whose panel the document holds. Jobs holds Schedules, Machines This machine and
+// Services, and the GitHub plugin's page Checkouts. Beside another script's views this one acts only while one of its own shows. Each is its own reader of /api/health/<view> (health_screen.part),
 // started the first time the view opens; PAGE_VIEWS declares them to the shell's view switch, which owns #view=<id>. The
 // lamps, the badge and each view's count are /api/health/summary, read at start and again after a view's read (after the
 // page's first only when that answer is newer than the lamps: sd:15863); it waits on no walker, so the strip draws before
@@ -12,8 +12,7 @@
 // Rows: the areas health_screen.document builds from the fleet child (worktree registrations),
 // Operations > Ports' reader (ports), the nightly credentials heartbeat (sd:2203) and
 // health_collectors (disk and merged branches, sd:2202 and sd:2204, and the machine-setup doctor, sd:3393).
-// Branch protection and Security moved to the GitHub page (sd:11202, protection.js); an old #view=github link goes
-// there. The Machine view also draws /api/health/toolbox, the other agents and drift (Management > Machine
+// Branch protection and Security moved to the GitHub page (sd:11202, protection.js). This machine also draws /api/health/toolbox, the other agents and drift (Management > Machine
 // until sd:11202), as markup.tile draws it.
 // Ported from the design source's products/system/designs/v2/health page, its stylesheet and script, at d82daa1.
 // An area with no reader shows as unknown with what it does not read, never as a clean lamp.
@@ -22,9 +21,6 @@
 // the cleanups (sd:3393, sd:5105) and Clean all safe, which lists every ready one first, each behind a confirm that names what goes, posting the row's revision, and a service's
 // Restart, Start and Stop (sd:3707), each a confirm that posts /api/services/<label>/<action>, `sd services`' own code.
 // Markup is html`…` from markup.js: every value put in it is escaped, and put() is the only way into the page.
-// sd:11202: an old Health > GitHub link opens the GitHub page's Protection view. sd:15785: that page is its plugin's
-// (SHELL_PAGES); without the plugin nothing serves it, so the link stays here.
-if (/^#view=github$/.test(location.hash) && location.pathname === '/health' && window.SHELL_PAGES?.GitHub) location.replace(`${window.SHELL_PAGES.GitHub}#view=protection`);
 // The Jobs view's calendar words (sd:11304, Management > Schedules' until then): pure, so a test calls them.
 // launchd calendars (StartCalendarInterval dicts) in the viewer's clock, which is the Mac's when the dashboard runs there.
 // A calendar entry names any of Month, Day, Weekday, Hour and Minute; the next run is the earliest entry's next match.
@@ -99,9 +95,9 @@ function human(schedule) {
   const OWNER = !window.PAGE_VIEWS;
   window.PAGE_VIEWS = (window.PAGE_VIEWS || []).concat([{ id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br', 'gone'] },
     { id: 'jobs', label: 'Schedules', key: 's', api: '/api/health/jobs', areas: ['cred'] },
-    { id: 'machine', label: 'Machine', api: '/api/health/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
-    { id: 'status', label: 'Service status', api: '/api/health/status', areas: ['stat'] },
-  // sd:15784: a view is on the page that holds its panel. Jobs holds Schedules, Health Machine and Service status; Checkouts
+    { id: 'status', label: 'Services', key: 's', api: '/api/health/status', areas: ['stat'] },
+    { id: 'machine', label: 'This machine', key: 't', api: '/api/health/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
+  // sd:15784: a view is on the page that holds its panel. Jobs holds Schedules, Machines This machine and Services; Checkouts
   // is the GitHub plugin's page (its document loads this script with the one panel).
   ].filter(v => document.getElementById(`view-${v.id}`)));
   const MINE = window.PAGE_VIEWS.filter(v => v.areas), HERE = new Set(MINE.map(v => v.id)), WHOLE = HERE.has('machine'), ELSEWHERE = { checkouts: 'Checkouts', jobs: 'Jobs' };
@@ -116,7 +112,9 @@ function human(schedule) {
   // The Machine view's chooser (sd:9757): the hub first, then each machine with a stored reading. The viewer's pick is
   // kept in localStorage; the hub is no ?host=, another machine its stored reading at /api/health/machine?host=<name>.
   const HOST_KEY = 'health.machine';
-  let host = (() => { try { return localStorage.getItem(HOST_KEY) || ''; } catch (_) { return ''; } })();
+  let host = '';
+  const kept = () => { try { return localStorage.getItem(HOST_KEY) || ''; } catch (_) { return host; } };
+  host = kept();
   const machineSource = () => host ? `/api/health/machine?host=${encodeURIComponent(host)}` : '/api/health/machine';
   function chooseHost(value) {
     const hub = S.machine?.DOC?.machines?.hub;
@@ -301,6 +299,8 @@ function human(schedule) {
     lamps(); window.snooze.draw($('snoozed'), SNOOZED); apply();
     if (left) { left = false; show(selected); }
     if (!started && !OWNER) readSummary();
+    // Fleet's Details keep a machine for this view and open it (management.js).
+    if (id === 'machine' && host !== kept()) { host = kept(); selected = null; if (!first) load(); }
     if (first) { readers[id] = shell.read(spec(id)); load(!started); started = true; }
   }
 
@@ -389,7 +389,7 @@ function human(schedule) {
       <h3>Fix</h3>${shell.commands.bar(r.id)}
       ${r.note ? html`<p class="why">${r.note}</p>` : ''}`);
     shell.commands.select(r.id);
-    shell.suggest([`Why is this ${r.state}?`, 'What does the fix touch?', 'Which Health row should I fix first?']);
+    shell.suggest([`Why is this ${r.state}?`, 'What does the fix touch?', 'Which row should I fix first?']);
   }
   function select(id, open) {
     selected = id;
@@ -414,7 +414,7 @@ function human(schedule) {
     // The selection is always a row the viewer can see: the first visible one, or none with the reason.
     // sd:9312: S[VIEW] is undefined until the view's first read settles, null after a failed one.
     shell.reconcile({ rows: rowEls(), current: selected, select: id => select(id, false),
-      clear: () => { selected = null; put($('details'), html`<p class="why">${!DOC ? (S[VIEW] === undefined ? 'Nothing is selected: Health is still being read.' : 'Nothing is selected: Health could not be read.') : showing === 'ignored' ? 'Nothing is selected: an ignored row has Unignore only. Show findings to pick a row.' : !ROWS.some(scoped) ? (ROWS.length ? 'Nothing is selected: every row here is of a repo that is not managed. Repos all lists them.' : 'Nothing is selected: no area raised a row.') : filtering() ? 'No row matches the filter, so nothing is selected.' : 'Nothing is selected: no row here wants you. Press ok or queued in State to list those rows.'}</p>`); } });
+      clear: () => { selected = null; put($('details'), html`<p class="why">${!DOC ? (S[VIEW] === undefined ? 'Nothing is selected: the view is still being read.' : 'Nothing is selected: the view could not be read.') : showing === 'ignored' ? 'Nothing is selected: an ignored row has Unignore only. Show findings to pick a row.' : !ROWS.some(scoped) ? (ROWS.length ? 'Nothing is selected: every row here is of a repo that is not managed. Repos all lists them.' : 'Nothing is selected: no area raised a row.') : filtering() ? 'No row matches the filter, so nothing is selected.' : 'Nothing is selected: no row here wants you. Press ok or queued in State to list those rows.'}</p>`); } });
     writeURL();
   }
   // Clear all returns State to its start, the problem states, not to no State pressed: the page's home is what wants you.
@@ -432,7 +432,7 @@ function human(schedule) {
     shell.attention(window.PAGE_ATTENTION);
     const a = window.PAGE_ATTENTION, failed = lampsNow().filter(l => l.error).length;
     put($('subhead'), SUMMARY ? html`${a.n ? `${a.n} ${a.state} ${a.n === 1 ? 'row wants' : 'rows want'} you` : 'no row wants you'}${failed ? ` · ${plural(failed, 'area')} not read` : ''} · read <time class="rel" datetime="${SUMMARY.read}"></time>`
-      : html`Health's summary could not be read.`);
+      : html`The summary could not be read.`);
   }
   // The summary: every lamp, the badge and each view's count of rows that want you, read at start and again after a view's
   // read. A failed one clears the strip; a view with an area not read has no count.
@@ -512,9 +512,9 @@ function human(schedule) {
   }, e => {
     load();
     if (e.status >= 400 && e.status < 500) throw e;
-    return `Not known what changed · ${o.label}: ${e.message}. Health was read again; check the row before you act again.`;
+    return `Not known what changed · ${o.label}: ${e.message}. The page was read again; check the row before you act again.`;
   });
-  const revised = o => !!o.revision || 'the row carries no revision: read Health again';
+  const revised = o => !!o.revision || 'the row carries no revision: read the page again';
   // The Checkouts cleanups by row type: when each runs, what it does in a few words, and its line. Each command's `when`
   // is its `ready`, and Clean all safe runs a row only where that answers true.
   const CLEAN = {
@@ -536,7 +536,7 @@ function human(schedule) {
       } catch (e) {
         if (!(e.status >= 400 && e.status < 500)) {
           load();
-          return `Clean all safe stopped · not known what changed · ${r.what}: ${e.message}.${said.length ? ` Before it: ${said.join(' · ')}.` : ''} Health was read again; check the rows before you act again.`;
+          return `Clean all safe stopped · not known what changed · ${r.what}: ${e.message}.${said.length ? ` Before it: ${said.join(' · ')}.` : ''} The page was read again; check the rows before you act again.`;
         }
         said.push(`${r.what}: not changed (${e.message})`);
       }
@@ -551,7 +551,7 @@ function human(schedule) {
   }, e => {
     load();
     if (e.status >= 400 && e.status < 500) throw e;
-    return `Not known what changed · ${o.facts.Label}: ${e.message}. Health was read again; check the row before you act again.`;
+    return `Not known what changed · ${o.facts.Label}: ${e.message}. The page was read again; check the row before you act again.`;
   });
   // A job write (sd:3388, sd:11304): its 200 carries launchctl's answer (commands.answered); a 4xx wrote nothing and says
   // why; any other failure, or no answer, may follow a request that was sent, so the page reads again and says it is not known.
@@ -562,7 +562,7 @@ function human(schedule) {
   }, e => {
     load();
     if (e.status >= 400 && e.status < 500) throw e;
-    return `Not known whether ${o.job} was ${verb}: ${e.message}. Health was read again; check ${o.job} before you act again.`;
+    return `Not known whether ${o.job} was ${verb}: ${e.message}. The page was read again; check ${o.job} before you act again.`;
   });
   // A routine write (sd:11887): on only for a routine the read found. A 4xx wrote nothing and says why; any other
   // failure may follow a write that landed, so the page reads again and says it is not known.
@@ -571,7 +571,7 @@ function human(schedule) {
   // newer draft (sd:11887 lane review).
   const SAVING = new Set();
   const routineFound = o => !o.routine ? 'this job\'s prompt names no routine' : o.routine.error
-    || (!o.routine.revision ? 'the routine carries no revision: read Health again' : true);
+    || (!o.routine.revision ? 'the routine carries no revision: read the page again' : true);
   const routineReady = o => routineFound(o) !== true ? routineFound(o)
     : SAVING.has(o.routine.item) ? 'a save of this routine is still pending: wait for its answer'
     : o.routine.body.includes('\u0000') ? 'the prompt holds a NUL character, which a browser cannot edit: edit it with sd store' : true;
@@ -639,13 +639,13 @@ function human(schedule) {
       return `Routine saved · ${r.name}`;
     }, e => {
       const known = e.status >= 400 && e.status < 500;
-      const why = e.status === 409 ? `The stored prompt changed since you opened it (${e.message}); Health was read again: saving replaces the new text with yours.`
-        : known ? `Not saved: ${e.message}.` : `Not known whether it was saved: ${e.message}; Health was read again.`;
+      const why = e.status === 409 ? `The stored prompt changed since you opened it (${e.message}); the page was read again: saving replaces the new text with yours.`
+        : known ? `Not saved: ${e.message}.` : `Not known whether it was saved: ${e.message}; the page was read again.`;
       // A draft kept while this save was pending is newer than its body: it stays, and only the page is read again.
       const newer = JSON.stringify(draft(o) ?? null) !== before;
       return (newer ? load() : reopen(o, body, why)).then(() => {
         if (known) throw e;
-        return `Not known whether ${r.name} was saved: ${e.message}. Health was read again; check its body before you edit again.`;
+        return `Not known whether ${r.name} was saved: ${e.message}. The page was read again; check its body before you edit again.`;
       });
     });
   };
@@ -663,7 +663,7 @@ function human(schedule) {
     }, e => {
       load();
       if (e.status >= 400 && e.status < 500) throw e;
-      return `Not known whether ${r.name} was ${verb}: ${e.message}. Health was read again; check its stage before you act again.`;
+      return `Not known whether ${r.name} was ${verb}: ${e.message}. The page was read again; check its stage before you act again.`;
     }); };
   const statusHref = o =>(o.list || []).find(x => x.href)?.href || o.url || '';
   // A satellite's row is a stored reading: an action here would run on this hub, so its line is for that host.
@@ -678,9 +678,9 @@ function human(schedule) {
     C.put({ id: 'cleanup:safe', type: 'safe cleanups', label: 'Clean all safe' });
     C.register(
       // sd:5886: a doctor or credentials row runs its read and shows it in Details; every other check reads Health again.
-      { id: 'check.recheck', on: 'check', label: 'Re-check', does: o => RECHECK.test(o.id) ? 'Runs this check again and shows its output in Details.' : 'Reads Health again.', key: 'e', icon: 'rotate-ccw', risk: 'safe', executes: true, primary: () => true,
+      { id: 'check.recheck', on: 'check', label: 'Re-check', does: o => RECHECK.test(o.id) ? 'Runs this check again and shows its output in Details.' : 'Reads the view again.', key: 'e', icon: 'rotate-ccw', risk: 'safe', executes: true, primary: () => true,
         cli: o => o.cli, sends: o => RECHECK.test(o.id) ? `POST /api/actions/run {action: check.run, row: ${o.id}}` : 'GET /api/health/summary',
-        run: o => RECHECK.test(o.id) ? run(o, 'check.run', { row: o.id }) : (load(), 'Reading Health again') },
+        run: o => RECHECK.test(o.id) ? run(o, 'check.run', { row: o.id }) : (load(), 'Reading the view again') },
       // pack sd:6684: a doctor row runs the doctor again, and Fix files its finding in the system repo, or reuses the open item
       // with its ref, then starts a builder on it through the item's Fix (commands.js).
       { id: 'doctor check.run', on: 'doctor check', label: 'Run doctor', does: 'Runs the machine self-check and shows the result in Details.', key: 'e', icon: 'rotate-ccw', risk: 'safe', executes: true, primary: () => true,

@@ -264,7 +264,7 @@ class LaneElsewhere(WorkflowError):
         name = re.sub(r"^~/(repos/)?", "", path) if path else repository.rpartition("/")[2]
         super().__init__(
             f"The lane for {repository} runs on {host or 'the hub'}, not on this machine.\n"
-            f"Run it there, or move the lane: dashboard, Management, {name}, Move lane.")
+            f"Run it there, or move the lane: dashboard, GitHub, Repos, {name}, Move lane.")
 
 
 def this_host() -> str:
@@ -308,7 +308,7 @@ def _lane(connection, database, repository: str) -> tuple[bool, str | None, str 
         rows = ", ".join(f"{clone} {host or 'hub'}" for clone, host in matched)
         raise LaneUnknown(
             f"The clones of {repository} name different lane hosts: {rows}. Nothing was locked.\n"
-            f"Move the lane once to set every clone: dashboard, Management, Move lane.")
+            f"Move the lane once to set every clone: dashboard, GitHub, Repos, Move lane.")
     host = hosts.pop() if hosts else None
     hub = served_by(database) is None
     if not (host == this_host() if host is not None else hub):

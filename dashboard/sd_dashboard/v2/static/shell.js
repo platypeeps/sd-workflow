@@ -75,9 +75,9 @@
     ['Knowledge', [['Notes', 'notebook-pen', 'n'], ['Watches', 'eye', 'y'], ['Skills', 'sparkles', 's'], ['Files', 'archive', ''],
       ['Designs', 'palette', 'x', 'Files'], ['Documents', 'file-text', 'd', 'Files'], ['Learning', 'book-open', '', 'Files'],
       ['Studio', 'mic', 'z', 'Files']]],
-    // Operator 2026-12-26 (sd:15969): Health and Management are the two pages of one entry, Operations.
-    ['Fleet',     [['Activity', 'activity', 'a'], ['Jobs', 'clipboard-list', 'p'], ['Metrics', 'chart-no-axes-column', 'm'], ['Operations', 'heart-pulse', ''],
-      ['Management', 'sun-moon', 'g', 'Operations'], ['Health', 'heart-pulse', 'e', 'Operations']]],
+    // Operator 2026-12-26 (sd:15977): each entry is one question: what happened, what runs on a schedule and what it said,
+    // are the machines well, what it costs and how fast it is.
+    ['Fleet',     [['Activity', 'activity', 'a'], ['Jobs', 'clipboard-list', 'p'], ['Machines', 'hard-drive', 'g'], ['Metrics', 'chart-no-axes-column', 'm']]],
     // sd:15772: Settings stands with no group name, and Help below it (operator 2026-12-24): the two keep this order.
     // Settings' views are General and Plugins, with one per plugin under Plugins.
     ['',          [['Settings', 'settings', 'v'], ['Help', 'circle-help', 'f']]],
@@ -90,7 +90,7 @@
   const FB = window.SHELL_FEEDBACK || {}, fbPlugin = (window.SHELL_PLUGINS || []).some(p => p.label === document.body.dataset.page);
   const fbUrl = fbPlugin ? (FB.pages || {})[document.body.dataset.page] : FB.core;
   const FEEDBACK = /^https:\/\//.test(fbUrl || '') ? fbUrl.replace('__PAGE__', encodeURIComponent(document.body.dataset.page || '')) : '';
-  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Help: 'help.html' };
+  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Jobs: 'jobs.html', Notes: 'notes.html', Contributions: 'contributions.html', Machines: 'machines.html', Designs: 'designs.html', Help: 'help.html' };
   if (!PAGES.Files) PAGES.Files = PAGES.Documents; // Files opens the first of its pages a reader looks for
   // places:start
   // sd:15772: a plugin page sits in the rail where its `area` says (pages.Area): in the Areas group, by name; or in the
@@ -101,7 +101,7 @@
   const core = new Set(GROUPS.flatMap(([, items]) => items.map(([n]) => n)));
   const joined = [], PLACED = []; // PLACED: [entry, after, before, group], a plugin page's own position
   // sd:15862: the rail has two levels, so only a top entry draws sub-entries. `above` is each core sub-entry's own top
-  // entry: a page that names a sub-entry (Reports, under Activity) sits beside it, under that top entry. Filed under
+  // entry: a page that names a sub-entry (Documents, under Files) sits beside it, under that top entry. Filed under
   // the sub-entry itself, no entry drew the page.
   const above = new Map(GROUPS.flatMap(([, items]) => items.filter(i => i[3]).map(i => [i[0], i[3]])));
   const tops = new Set([...[...core].filter(n => !above.has(n)), 'Personal', ...areas.filter(a => !a.area.under).map(a => a.label)]); // every entry a sub-entry may sit under
@@ -191,7 +191,7 @@
     <nav aria-label="Sections" id="sections">${GROUPS.filter(([, items]) => items.some(i => !i[3])).map(([g, items]) => html`
       <div>${g ? html`<span class="label">${g}</span>` : ''}<ul>${items.filter(i => !i[3]).map(([name, icon, key]) => {
         const under = GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort(subSort(name, i => i[0]));
-        // An entry with no page of its own (Files, Operations) opens its first sub-entry: a click must not answer "not built".
+        // An entry with no page of its own (Files) opens its first sub-entry: a click must not answer "not built".
         const href = hrefOf(name) || (under[0] && hrefOf(under[0][0])) || '#';
         // sd:15772: the pages that sit under this entry (pages.Area `under`) are its sub-entries, each with its badge. They show
         // while the entry is open (it or one of them is the shown page), as a page's views do (operator 2026-12-24). Closed,
@@ -2142,7 +2142,7 @@
   // again on every page, a <details> menu that closes as the filter dropdowns' (.fpick) do: Esc, a press outside or focus leaving
   // closes it). It reads /api/usage/strip (usage_screen.strip) when the page loads and each time it opens: one row per
   // provider, and per cswap account for claude, with the windows its reading has, each with use, reset in this zone with
-  // its label, and pace; its read time; and the flag of the services that name it (Health's Status view). A reading not
+  // its label, and pace; its read time; and the flag of the services that name it (Machines' Services view). A reading not
   // read, or over 30 minutes old, is unknown with why and no number. The summary wears the worst state of the rows and
   // their flags; a read that failed is unknown, never ok. The lists' add and remove are Settings'.
   const UGLYPH = { ok: '●', caution: '▲', warning: '■', queued: '◌', unknown: '▨' };
@@ -2169,7 +2169,7 @@
   };
   function usageRow(r) {
     const f = r.service;
-    const flag = f && f.state !== 'ok' ? html`<a class="flag" href="${f.url && f.state !== 'unknown' ? f.url : '/health#view=status'}"${f.url && f.state !== 'unknown' ? html` target="_blank" rel="noopener noreferrer"` : ''}><span class="g-${f.state}" aria-hidden="true">${UGLYPH[f.state]}</span> ${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}</a>` : '';
+    const flag = f && f.state !== 'ok' ? html`<a class="flag" href="${f.url && f.state !== 'unknown' ? f.url : '/machines#view=status'}"${f.url && f.state !== 'unknown' ? html` target="_blank" rel="noopener noreferrer"` : ''}><span class="g-${f.state}" aria-hidden="true">${UGLYPH[f.state]}</span> ${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}</a>` : '';
     const body = r.state === 'unknown' ? html`<span class="why">Unknown: ${r.why}</span>`
       : html`${r.windows.map(w => html`<span class="w"><span class="wl">${w.label}</span><svg class="track" viewBox="0 0 100 1" preserveAspectRatio="none" role="img" aria-label="${`${w.label} window ${w.used}% used`}"><rect class="fill${w.used >= 100 ? ' warning' : w.used >= 80 ? ' caution' : ''}" width="${ubar(w.used)}" height="1"/></svg><b>${Math.round(w.used)}%</b>${w.resets_at ? html` · <time datetime="${w.resets_at}" title="${zoned(w.resets_at)}">${until(w.resets_at)}</time>` : ''}${pace(w.pace)}</span>`)}${money(r.balance, 'balance')}${money(r.spend, 'spent')}`;
     return html`<li data-state="${r.state}"><span class="nm"><span class="g-${r.state}" aria-hidden="true">${UGLYPH[r.state]}</span><span class="sr">${r.state} · </span>${r.label}${r.active ? html`<span class="act" title="active account" aria-hidden="true">◆</span><span class="sr"> · active account</span>` : ''}</span>
@@ -2193,7 +2193,7 @@
   const statusSum = state => html`${ICON('activity')}<span>Service status</span>${state ? html`<span class="g-${state}" aria-hidden="true">${UGLYPH[state]}</span><span class="sr"> ${state}</span>` : ''}`;
   const statusBody = down => html`<ul class="urows">${down.map(f => html`<li data-state="${f.state}"><span class="nm"><span class="g-${f.state}" aria-hidden="true">${UGLYPH[f.state]}</span><span class="sr">${f.state} · </span>${f.name}</span>
       <span class="ws">${f.url ? html`<a class="flag" href="${f.url}" target="_blank" rel="noopener noreferrer">${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}</a>` : `${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}`}</span><span class="age">${f.lasted ? `for ${f.lasted}` : ''}</span></li>`)}</ul>
-      <p class="foot"><a href="/health#view=status">Service status in Health</a></p>`;
+      <p class="foot"><a href="/machines#view=status">Services in Machines</a></p>`;
   const statusDrop = html`<details class="usage-drop" id="status-drop" hidden><summary class="btn quiet sm" id="status-sum">${statusSum('')}</summary><div class="fpick-menu ustrip" id="status-menu" role="group" aria-label="Service status"></div></details>`;
   // Wires the drawn dropdowns and returns their read, which Read again calls too: of overlapping reads only the newest
   // draws. A failed read, an answer without rows and a row that does not render all draw "Not read: why", unknown.

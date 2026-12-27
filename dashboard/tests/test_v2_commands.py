@@ -63,7 +63,7 @@ class OneDeclaration(unittest.TestCase):
         # sd:15772: the GitHub page and Contributions are the GitHub plugin's documents now. The pack still serves their
         # scripts (contributions.js, dependabot.js, today-github.js) at /ui/, and no document of the pack loads them: the
         # plugin's own documents do, and the plugin's tests hold their order.
-        modules = {"brief-details.js": ["briefs.html", "place.html"], "report-details.js": ["health.html", "jobs.html"], "health.js": ["health.html", "jobs.html"],
+        modules = {"brief-details.js": ["briefs.html", "place.html"], "report-details.js": ["jobs.html", "machines.html"], "health.js": ["jobs.html", "machines.html"],
                    # sd:11304: Jobs draws Schedules' last-7-days strip with report-details.js.
                    "task-details.js": ["item.html", "place.html", "tasks.html", "today.html"],
                    "contributions.js": [], "today-github.js": [], "learning.js": ["documents.html"], "dependabot.js": [],
