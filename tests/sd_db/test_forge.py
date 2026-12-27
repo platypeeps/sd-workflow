@@ -1116,6 +1116,10 @@ class TheGitHubProvider(unittest.TestCase):
         self.assertIs(forge.PROVIDERS["github"], forge.GitHub)
         self.assertEqual((forge.GitHub.kind, forge.GitHub.tracker), ("github", "github"))
 
+    def test_the_new_issue_page_quotes_the_text_it_prefills(self):
+        self.assertEqual(forge.GitHub().new_issue_url("o/r", "Page: /a?b&c #1\nné"),
+                         "https://github.com/o/r/issues/new?body=Page%3A%20/a%3Fb%26c%20%231%0An%C3%A9")
+
     def test_an_issue_read_is_one_get_and_says_whether_it_is_a_pull_request(self):
         runner = Runner(said({"number": 12, "title": "t", "body": None, "state": "open", "html_url": at(12)}),
                         said({"number": 13, "title": "t", "body": "b", "state": "closed", "pull_request": {},
