@@ -338,6 +338,19 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertIn("No new message here waits for you.", out["groups"])
         self.assertEqual(re.findall(r'<details[^>]*?( open)?>', out["groups"]), [" open", ""])
 
+    def test_range_shows_the_newest_message_behind_a_full_unread_page(self):
+        """Review of sd:16090: Range filtered `messages`, which starts at the oldest unread row, so the last hour read empty."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
+        def ago(**span):
+            return (datetime.now(timezone.utc) - timedelta(**span)).isoformat()
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            *({"id": f"1.{n}", "text": "plain", "at": ago(hours=2)} for n in range(messages.PAGE_LIMIT)),
+            {"id": "2.1", "text": "just now", "at": ago(minutes=1)}]})
+        doc = messages.read(self.connection)
+        self.assertEqual(re.findall(r'<p class="text">([^<]*)', self.run_page(doc, days="1h")["filtered"]["groups"]), ["just now"])
+        day = self.run_page(doc, days="24h")["filtered"]["groups"]
+        self.assertIn("300 messages, the newest; older ones in this range are not shown", day)
+
     def test_range_shows_the_messages_sent_inside_it(self):
         writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
         def ago(**span):

@@ -287,12 +287,12 @@ def _mentioned(connection: sqlite3.Connection, watcher: str, pattern: re.Pattern
 def _attention(connection: sqlite3.Connection, watcher: str, read_id: int, pattern: re.Pattern[str] | None) -> list[Any]:
     """`watcher`'s new messages that wait on the operator (sd:16090), newest sent first, up to `PAGE_LIMIT`: another's
     message that names them or sits in a thread they wrote in, with none of theirs in that thread since."""
-    thread = "coalesce(thread, source_id)"
+    # Both read the watcher's newest `SCAN_ROWS` rows along its index, as the mention scan does: no row is ever deleted.
+    newest = f"(SELECT {COLUMNS} FROM message WHERE watcher = ? ORDER BY at DESC, id DESC LIMIT ?)"
     own = {row["key"]: row["last"] for row in connection.execute(
-        f"SELECT {thread} AS key, max(at) AS last FROM message WHERE watcher = ? AND own = 1 GROUP BY {thread}", (watcher,))}
+        f"SELECT coalesce(thread, source_id) AS key, max(at) AS last FROM {newest} WHERE own = 1 GROUP BY key", (watcher, SCAN_ROWS))}
     rows = connection.execute(
-        f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND id > ? AND own = 0 ORDER BY at DESC, id DESC LIMIT ?",
-        (watcher, read_id, SCAN_ROWS))
+        f"SELECT {COLUMNS} FROM {newest} WHERE id > ? AND own = 0 ORDER BY at DESC, id DESC", (watcher, SCAN_ROWS, read_id))
     found = []
     for row in rows:
         last = own.get(row["thread"] or row["source_id"])
@@ -310,10 +310,10 @@ def read(connection: sqlite3.Connection) -> dict[str, Any]:
     mention behind them, as a filter over `messages` did. `mention_scan` is `SCAN_ROWS` when the match read the
     group's newest rows only, else None.
 
-    `attention` holds the new messages that wait on the operator (`_attention`).
+    `attention` holds the new messages that wait on the operator (`_attention`). `recent` holds those sent in the last
+    `RANGE_DAYS`, read or not, newest sent first up to `PAGE_LIMIT`, and `recent_cut` says an older one was left out.
 
-    `messages` holds the unread ones (`new`), oldest filed first up to `PAGE_LIMIT`, then up to `READ_LIMIT` read ones, or
-    all those sent in the last `RANGE_DAYS` when they are more, up to `PAGE_LIMIT`;
+    `messages` holds the unread ones (`new`), oldest filed first up to `PAGE_LIMIT`, then up to `READ_LIMIT` read ones;
     `mark` is the newest unread row shown, what Mark read posts, and `more` how many unread rows are past it.
     """
     held = read_settings(connection, [MENTIONS_KEY])
@@ -331,11 +331,12 @@ def read(connection: sqlite3.Connection) -> dict[str, Any]:
         unread_rows = connection.execute(
             f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND id > ? ORDER BY id LIMIT ?",
             (name, read_id or 0, PAGE_LIMIT)).fetchall()
-        recent = connection.execute("SELECT count(*) FROM message WHERE watcher = ? AND id <= ? AND at >= ?",
-                                    (name, read_id or 0, since)).fetchone()[0]
+        recent = connection.execute(
+            f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND at >= ? ORDER BY at DESC, id DESC LIMIT ?",
+            (name, since, PAGE_LIMIT + 1)).fetchall()
         read_rows = connection.execute(
             f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND id <= ? ORDER BY at DESC, id DESC LIMIT ?",
-            (name, read_id or 0, max(READ_LIMIT, min(recent, PAGE_LIMIT)))).fetchall()
+            (name, read_id or 0, READ_LIMIT)).fetchall()
         mentioned, cut = _mentioned(connection, name, pattern) if pattern else ([], False)
         unread = connection.execute("SELECT count(*) FROM message WHERE watcher = ? AND id > ?",
                                     (name, read_id or 0)).fetchone()[0]
@@ -345,7 +346,9 @@ def read(connection: sqlite3.Connection) -> dict[str, Any]:
                        "mark": unread_rows[-1]["id"] if unread_rows else None, "more": unread - len(unread_rows),
                        "messages": [shown(row, True) for row in unread_rows] + [shown(row, False) for row in read_rows],
                        "mentioned": [shown(row, row["id"] > (read_id or 0)) for row in mentioned],
-                       "attention": [shown(row, True) for row in _attention(connection, name, read_id or 0, pattern)],
+                       "attention": [shown(row, True) for row in (_attention(connection, name, read_id or 0, pattern) if unread else [])],
+                       "recent": [shown(row, row["id"] > (read_id or 0)) for row in recent[:PAGE_LIMIT]],
+                       "recent_cut": len(recent) > PAGE_LIMIT,
                        "mention_scan": SCAN_ROWS if cut else None})
     return {"watchers": groups, "problems": problems, "list": WATCHERS_KEY,
             "mentions": {"names": len(mine), "list": MENTIONS_KEY, "problems": unnamed}}

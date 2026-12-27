@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -318,14 +319,34 @@ class TheMentions(Case):
         messages.mark_read(self.db, "proj-example-watch", group["mark"])
         self.assertEqual(messages.read(self.db)["watchers"][0]["attention"], [])
 
-    def test_the_read_carries_every_read_message_of_the_last_seven_days(self):
-        """sd:16090: the page's range filters what the read sent, so a bound inside the range would hide messages."""
+    def test_recent_holds_the_newest_sent_messages_of_the_last_seven_days(self):
+        """sd:16090: `messages` starts at the oldest unread row, so a range over it hid the newest past one page."""
         writes.set_setting(self.db, messages.WATCHERS_KEY, "proj-example-watch\n")
+        def sent(id, **ago):
+            return {"id": id, "text": id, "at": (datetime.now(timezone.utc) - timedelta(**ago)).isoformat()}
         messages.add(self.db, {"watcher": "proj-example-watch", "messages": [
-            {"id": str(n), "text": "plain", "at": writes.now()} for n in range(messages.READ_LIMIT + 9)]})
+            sent("old", days=8), *(sent(str(n), hours=2) for n in range(messages.PAGE_LIMIT - 1)), sent("now")]})
         group = messages.read(self.db)["watchers"][0]
+        self.assertNotIn("now", [m["text"] for m in group["messages"]])
+        self.assertEqual((group["recent"][0]["text"], len(group["recent"]), group["recent_cut"]), ("now", messages.PAGE_LIMIT, False))
+        self.assertNotIn("old", [m["text"] for m in group["recent"]])
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [sent("one more", hours=1)]})
+        group = messages.read(self.db)["watchers"][0]
+        self.assertEqual((len(group["recent"]), group["recent_cut"]), (messages.PAGE_LIMIT, True))
+
+    def test_attention_reads_a_watchers_newest_rows_and_nothing_when_all_are_read(self):
+        """Review of sd:16090: message rows are never deleted, and each read grouped the watcher's every own message."""
+        writes.set_setting(self.db, messages.WATCHERS_KEY, "proj-example-watch\n")
+        writes.set_setting(self.db, messages.MENTIONS_KEY, "@operator\n")
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [
+            {"id": str(n), "text": "@operator", "at": f"2026-11-30T17:{n:02d}:00Z"} for n in range(9)]})
+        with unittest.mock.patch.object(messages, "SCAN_ROWS", 3):
+            group = messages.read(self.db)["watchers"][0]
+        self.assertEqual([m["source_id"] for m in group["attention"]], ["8", "7", "6"])
         messages.mark_read(self.db, "proj-example-watch", group["mark"])
-        self.assertEqual(len(messages.read(self.db)["watchers"][0]["messages"]), messages.READ_LIMIT + 9)
+        with unittest.mock.patch.object(messages, "_attention") as asked:
+            self.assertEqual(messages.read(self.db)["watchers"][0]["attention"], [])
+        asked.assert_not_called()
 
 
 class ThroughTheHub(unittest.TestCase):
