@@ -221,6 +221,38 @@ class Beats(Registry):
                     self.assertEqual(self.holders(one, now=now), [case])
                 sessions.end(self.db, case)
 
+    def test_a_mention_adds_two_hours_to_a_hold_and_never_a_day(self):
+        """sd:16006: `git -C <tree> status` renewed a full hold for a day. The tree is free `ends` hours after the
+        first write, whichever of the hold and the last mention runs out later."""
+        one, two = self.worktree("one", "feat/one"), self.worktree("two", "feat/two")
+
+        def at(hours: float) -> str:
+            return (datetime.fromisoformat(T0) + timedelta(hours=hours)).isoformat(timespec="seconds")
+
+        for case, touches, ends in (("early", [(1, True)], 24), ("late", [(23, True)], 25),
+                                    ("again", [(1, True), (2, True), (23, True), (24.5, True)], 26.5),
+                                    ("after the hold", [(30, True)], 32), ("a write after", [(1, True), (3, False)], 27),
+                                    ("a mention first", [(-1, True), (0, False), (1, True)], 24)):
+            with self.subTest(case):
+                for hours, mention in sorted([(0, False), *touches]):
+                    self.beat(case, two, now=at(hours - 0.1))
+                    found = [{**entry, **({"mention": True} if mention else {})} for entry in sessions.worktrees([str(one)])]
+                    sessions.beat(self.db, case, machine=HUB, cwd=None, found=found, now=at(hours))
+                self.beat(case, two, now=at(ends))
+                around = self.holders(one, now=at(ends - 0.1)), self.holders(one, now=at(ends + 0.1))
+                sessions.end(self.db, case)
+                self.assertEqual(around, ([case], []))
+
+    def test_a_mention_of_a_hold_whose_time_does_not_read_keeps_the_hold(self):
+        """sd:16006: unknown keeps the tree, by its row's beat, after a mention as before one."""
+        one = self.worktree("one", "feat/one")
+        mention = [{**entry, "mention": True} for entry in sessions.worktrees([str(one)])]
+        self.beat("session-a", one, now=T0)
+        self.db.execute("UPDATE state SET body = json_remove(body, '$.worktrees[0].at')")
+        for now in (T2, "2026-10-25T11:00:00+00:00"):
+            sessions.beat(self.db, "session-a", machine=HUB, cwd=None, found=mention, now=now)
+        self.assertEqual(self.holders(one, now="2026-10-26T09:00:00+00:00"), ["session-a"])
+
     def test_two_sessions_hold_one_worktree(self):
         one = self.worktree("one", "feat/one")
         self.beat("session-a", one)
