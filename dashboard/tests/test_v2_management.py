@@ -1634,14 +1634,19 @@ R.label = c.label; R.does = c.does; R.got = await c.run(C.get('repos:git')); awa
         self.assertNotIn("merge grant", repos)
         self.assertIn("change through the row's review declaration", repos)
         self.assertNotIn("data-set=", repos)
-        self.assertNotIn("<select", repos)
+        self.assertEqual(re.findall(r'<select id="([^"]+)"', repos), ["f-cols"], "the table edits nothing: its one select picks the columns")
 
     def test_the_column_set_is_a_control_kept_in_the_url(self):
-        click = ("ELS['view-repos'].listeners.click[0]({ target: { closest: s => s === '[data-f=\"cols\"]' ? { dataset: { f: 'cols', v: '%s' } } : null } });"
-                 " R.%s = ELS['view-repos'].html;")
-        out = self.run_page(click % ("settings", "a") + click % ("git", "b"), doc=self.settings_doc())
+        """sd:15980: the column set is a display mode, so it is the shell's single select with no All option."""
+        pick = ("ELS['view-repos'].listeners.change.forEach(f => f({ target: { type: 'select-one', dataset: { pick: 'cols' }, value: '%s', closest: () => null },"
+                " currentTarget: { querySelectorAll: () => [...ELS['view-repos'].html.matchAll(/<select [^>]*data-pick=\"(\\w+)\"/g)]"
+                ".map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } })); R.%s = ELS['view-repos'].html;")
+        out = self.run_page("R.first = ELS['view-repos'].html;" + pick % ("settings", "a") + pick % ("git", "b"), doc=self.settings_doc())
+        self.assertIn('<label class="label" for="f-cols">Columns</label><select id="f-cols" class="fsel" data-pick="cols">'
+                      '<option value="git" selected>git</option><option value="settings">settings</option></select>', out["R"]["first"])
+        self.assertEqual(out["R"]["focus"], "cols", "the redraw replaced the select, so the pick lost the keyboard")
         self.assertIn('data-k="floor"', out["R"]["a"])
-        self.assertIn('data-f="cols" data-v="settings" aria-pressed="true"', out["R"]["a"])
+        self.assertIn('<option value="settings" selected>settings</option>', out["R"]["a"])
         self.assertIn('data-k="branch"', out["R"]["b"])
         self.assertNotIn('data-k="floor"', out["R"]["b"])
         self.assertEqual(out["qs"][-2:], ["cols=settings", ""])
