@@ -937,7 +937,7 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         # Each row is a link, and a declined meeting is struck through.
         self.assertRegex(rest, r'<li class="declined"><a href="/calendar" data-k="\d+"><time>15:00</time>')
         self.assertRegex(rest, r'<a href="[^"]*431" data-k="\d+"><time>12:38</time>')
-        self.assertRegex(rest, r'<a href="/health#view=jobs" data-k="\d+"><time>18:00</time>')
+        self.assertRegex(rest, r'<a href="/jobs#view=jobs" data-k="\d+"><time>18:00</time>')
         self.assertIn("5 meetings, 4 job slots, 2 builder runs", out["sum"])
         self.assertIn('Meetings: Calendar, read <time datetime="2026-09-06T11:59:00.000Z">11:59</time>', earlier)
         self.assertIn("Jobs: launchd slots and the last result; 1 job that runs more often is in Health, not drawn", earlier)
@@ -1175,7 +1175,7 @@ R.primary = [fix.primary(o), ack.primary(o), fix.primary(p), ack.primary(p)]; R.
 // The stand-in's href only reads; this one records where the page goes.
 location = {{ search: location.search, set href(u) {{ R.href = u; }}, get href() {{ return R.href; }} }};
 shellRun(fix, o); await flush();""")
-        self.assertEqual(out["R"]["href"], "/health?area=cred&row=cred%3Aclaude")
+        self.assertEqual(out["R"]["href"], "/jobs?area=cred&row=cred%3Aclaude")
         self.assertEqual(out["toasts"][-1]["msg"], "Health opens on claude")
         self.assertEqual((out["posts"], out["confirms"]), ([], []))
         self.assertEqual(out["R"]["primary"], [True, False, False, True])
@@ -1283,7 +1283,7 @@ REG.find(c => c.id === 'today.group.open').run({ group: 'group:pr-attention' });
             self.assertIn(f'<a class="icon-btn" href="{url}" target="_blank"', line)
         self.assertIn("<b>3</b> open", r["lamp"])
         self.assertEqual(r["type"], "item group")
-        self.assertEqual(r["href"], "/reports?job=pr-attention")
+        self.assertEqual(r["href"], "/jobs?job=pr-attention#view=reports")
 
     def test_a_refresh_keeps_the_selected_report_of_an_open_group(self):
         """sd:14715: newer reports pushed the selected one past the five an open group draws, so the refresh dropped
@@ -1665,18 +1665,18 @@ R.drawn = OUT.drawn; R.jobs = icons('dark:jobs'); R.prs = icons('dark:prs');""")
 
     def test_details_link_a_rows_source_on_the_page_and_view_that_lists_it(self):
         """sd:15772: pull requests are the Pull requests view of the GitHub page, so the link names that view, as the
-        link to jobs names Health's Jobs view (sd:11304). sd:15785: the GitHub page is its plugin's, at the address the
+        link to jobs names the Schedules view of Jobs (sd:15977). sd:15785: the GitHub page is its plugin's, at the address the
         registry gives (SHELL_PAGES); without the plugin nothing serves it, so Details shows no link."""
         body = BAR + ACT + """DOC0.needs.push(DARK('jobs'), DARK('prs')); refresh(); await flush();
 const pick = id => ROWS_EL.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id } } : null } });
 pick('dark:prs'); R.prs = ELS.details.html; pick('dark:jobs'); R.jobs = ELS.details.html;"""
         out = self.run_page(body, before="window.SHELL_PAGES = { GitHub: '/github' };\n")
         self.assertIn('<p><a href="/github#view=pulls">Open Pull requests in GitHub</a></p>', out["R"]["prs"])
-        self.assertIn('<p><a href="/health#view=jobs">Open Jobs in Health</a></p>', out["R"]["jobs"])
+        self.assertIn('<p><a href="/jobs#view=jobs">Open Jobs in Schedules</a></p>', out["R"]["jobs"])
         bare = self.run_page(body)
         self.assertNotIn("Open Pull requests", bare["R"]["prs"])
         self.assertNotIn("/github", bare["R"]["prs"])
-        self.assertIn('<p><a href="/health#view=jobs">Open Jobs in Health</a></p>', bare["R"]["jobs"])
+        self.assertIn('<p><a href="/jobs#view=jobs">Open Jobs in Schedules</a></p>', bare["R"]["jobs"])
 
     def test_details_link_a_repo_row_to_the_repos_page_only_where_that_page_is(self):
         """sd:15865: a repo row linked to /management ("Open Repos in Management"), which has no Repos view since Repos

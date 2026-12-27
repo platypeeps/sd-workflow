@@ -2618,7 +2618,7 @@ class TheHealthMove(PageScript):
         self.assertEqual(out["R"]["views"], ["machines", "sessions"])
         self.assertNotIn('data-view="schedules"', out["R"]["lamps"])
         self.assertIn(f'<a href="/health#view=machine" data-machine-health="{HUB}">Health of {HUB}</a>', out["R"]["det"])
-        self.assertIn('<a href="/health#view=jobs">Jobs</a>', out["R"]["det"])
+        self.assertIn('<a href="/jobs#view=jobs">Jobs</a>', out["R"]["det"])
         for where in (out["R"]["machines"], out["R"]["det"]):
             self.assertNotIn('data-id="svc:', where)
             self.assertNotIn('id="svc-h"', where)
@@ -2626,7 +2626,7 @@ class TheHealthMove(PageScript):
     def test_an_old_schedules_link_opens_health_jobs(self):
         for search, hash in (("", "#view=schedules"), ("?view=schedules", "")):
             moved = self.run_page("", search=search, hash=hash, extra="location.pathname = '/management';\n")
-            self.assertEqual(moved.get("replaced"), "/health#view=jobs", (search, hash))
+            self.assertEqual(moved.get("replaced"), "/jobs#view=jobs", (search, hash))
 
 
 class TheResearchFilter(PageScript):
@@ -3058,7 +3058,7 @@ ANSWER = (path, body) => path !== '/api/health/machine' ? real(path, body) : new
         self.assertIn("<dt>Role</dt><dd>Reaches the hub&#39;s database over the tailnet.</dd>", sat)
         self.assertIn('<p class="why">Nothing to watch on this machine.</p>', sat)
         self.assertNotIn("<h3>Here</h3>", sat)
-        self.assertNotIn('<a href="/health#view=jobs">Jobs</a>', sat)
+        self.assertNotIn('<a href="/jobs#view=jobs">Jobs</a>', sat)
 
     def test_the_health_link_of_a_machine_says_which_machine_health_opens_on(self):
         """Health's Machine view shows the machine its chooser last kept (`health.machine`): the hub is no name."""
@@ -3139,11 +3139,11 @@ R.posts = OUT.posts.map(p => p.slice(0, 2)); R.toast = lastToast().msg; R.reads 
         bare = self.run_page(body, machines=self.fleet())["R"]
         self.assertNotIn("Repos</a>", bare["det"])
         self.assertIn('<a href="#view=sessions">Sessions</a>', bare["det"])
-        self.assertEqual(bare["labels"], ["Show scheduled jobs in Health"])
+        self.assertEqual(bare["labels"], ["Show scheduled jobs"])
         self.assertIsNone(bare["href"])
         there = self.run_page(body, machines=self.fleet(), extra="window.SHELL_PAGES = { Repos: '/github/repos' };\n")["R"]
         self.assertIn(' · <a href="/github/repos#view=repos">Repos</a> · <a href="#view=sessions">Sessions</a>', there["det"])
-        self.assertEqual(there["labels"], ["Show scheduled jobs in Health", "Open system repo settings"])
+        self.assertEqual(there["labels"], ["Show scheduled jobs", "Open system repo settings"])
         self.assertEqual(there["href"], "/github/repos?repo=~%2Frepos%2Fsystem#view=repos")
         # On the Repos page itself the command opens the repo there.
         own = self.run_page("R.labels = window.PAGE_COMMANDS.map(c => c.label); window.PAGE_COMMANDS[1].run(); R.href = location.href;", page="repos")["R"]

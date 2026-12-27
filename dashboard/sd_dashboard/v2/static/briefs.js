@@ -7,17 +7,11 @@ const { html, put, plural, cells } = window.markup;
 // sd:11229: the rail counts the new briefs (the document's attention); unknown until the first read.
 window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'briefs not read' };
 window.PAGE_COMMANDS = [];
-// sd:5080: the list and the cadence strip are the shell's views (shell.js, view:start). The Range chips sit in each view's
-// head and set one range for both; a tick or a lane shows the list with that brief or that source.
+// The list and Topics are the shell's views (shell.js, view:start). The cadence strip is Jobs' Cadence view (cadence.js).
 // system sd:5778: Topics is the second view, one row per research topic (briefs_screen.topics).
 window.PAGE_AREAS = 'list';
-// Operator 2026-12-24: the cadence strip is the rail's Brief Cadence, under Activity, at /briefs/cadence (pages/cadence.py).
-// It is this page with that view alone; a tick or a source there opens the list on /briefs.
-const BRIEF_CADENCE = location.pathname === '/briefs/cadence';
-if (BRIEF_CADENCE) { document.body.dataset.page = 'Brief Cadence'; document.title = document.title.replace('Briefs', 'Brief Cadence'); }
-else if (location.hash === '#view=cadence') location.replace('/briefs/cadence');
-window.PAGE_VIEWS = BRIEF_CADENCE ? [{ id: 'cadence', label: 'Cadence' }] : [{ id: 'list', label: 'Briefs', key: 'b' }, { id: 'topics', label: 'Topics' }];
-// The shell's Shapeshift bar (sd:5539) filters the list through shell:filter, and the cadence fallback table itself.
+window.PAGE_VIEWS = [{ id: 'list', label: 'Briefs', key: 'b' }, { id: 'topics', label: 'Topics' }];
+// The shell's Shapeshift bar (sd:5539) filters the list through shell:filter.
 window.PAGE_FILTER = { list: 'subject, source and first lines' };
 addEventListener('DOMContentLoaded', () => {
   const shell = window.shell, C = shell.commands;
@@ -38,7 +32,6 @@ addEventListener('DOMContentLoaded', () => {
   const inRange = b => b.day >= DAYS[0] && b.day <= DAYS[DAYS.length - 1];
   const { dayLabel } = window.briefDetails;
   const hhmm = iso => iso ? iso.slice(11, 16) : '–';
-  const srcOf = id => SOURCES.find(s => s.id === id);
   const ago = iso => { const m = Math.round((Date.parse(READ) - Date.parse(iso)) / 60000); return m < 60 ? `${Math.max(m, 0)}m ago` : m < 2880 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
 
   // ---------- State (mirrored in the URL) ----------
@@ -89,43 +82,13 @@ addEventListener('DOMContentLoaded', () => {
     ]));
   }
 
-  // ---------- Cadence strip (hand-rolled SVG, patterns.md § Charts) ----------
-  const W = 700, H = 24;
-  // build: a tick sits at its time; a brief with no known time sits at noon of its day.
-  const x = b => { const t0 = Date.parse(DAYS[0] + 'T00:00:00Z'), span = DAYS.length * DAY_MS;
-    return ((Date.parse(b.at || b.day + 'T12:00:00Z') - t0) / span) * W; };
-  const RANGE_HOSTS = () => ['range', 'range-cad'].map(id => document.getElementById(id));
+  // ---------- Range ----------
   function renderRange() {
-    RANGE_HOSTS().forEach(el => put(el, html`${Object.keys(RANGES).map(r => html`<button class="chip" type="button" data-r="${r}" aria-pressed="${String(r === range)}">${r}</button>`)}`));
+    put(document.getElementById('range'), html`${Object.keys(RANGES).map(r => html`<button class="chip" type="button" data-r="${r}" aria-pressed="${String(r === range)}">${r}</button>`)}`);
   }
-  // 7d, not 24h, is this view's default: most sources write once a day, so 24h shows one tick per lane and no cadence.
-  RANGE_HOSTS().forEach(el => el.addEventListener('click', e => {
+  document.getElementById('range').addEventListener('click', e => {
     const c = e.target.closest('.chip'); if (!c || !RANGES[c.dataset.r]) return;
     range = c.dataset.r; DAYS = days(); if (F.day && !DAYS.includes(F.day)) F.day = ''; page = 1; renderRange(); update();
-  }));
-  function renderLanes() {
-    const step = W / DAYS.length, label = DAYS.length <= 7 ? 1 : 5;
-    const grid = html`${DAYS.map((d, i) => html`<line x1="${(i * step).toFixed(1)}" x2="${(i * step).toFixed(1)}" y1="0" y2="${H}"/>`)}<line x1="${W}" x2="${W}" y1="0" y2="${H}"/>`;
-    const lanes = SOURCES.map(s => {
-      const mine = ranged().filter(b => b.src === s.id);
-      const btn = html`<button class="lane-btn" type="button" data-src="${s.id}" aria-pressed="${String(F.src.has(s.id))}"><span class="nm">${s.id}</span><span class="n">${mine.length}</span></button>`;
-      const ticks = mine.map(b => html`<rect class="tick${b.id === selected ? ' sel' : ''}" data-id="${b.id}" x="${(x(b) - 1.5).toFixed(1)}" y="4" width="3" height="${H - 8}"><title>${b.subj} · ${b.day} ${b.at ? hhmm(b.at) + 'Z' : 'time not known'}</title></rect>`);
-      return html`<div class="lane">${btn}<div class="track"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${s.id}: ${plural(mine.length, 'brief')} in ${DAYS.length} days"><g class="grid">${grid}</g>${ticks}</svg></div></div>`;
-    });
-    const axis = html`<div class="lane"><span class="axis axis-label"></span><div class="axis"><svg viewBox="0 0 ${W} 16" preserveAspectRatio="none" aria-hidden="true">${DAYS.map((d, i) => i % label ? '' : html`<text x="${(i * step + 4).toFixed(1)}" y="12">${d.slice(8)}</text>`)}</svg></div></div>`;
-    put(document.getElementById('lanes'), html`${lanes}${axis}`);
-    // Table fallback: counts per source per day.
-    put(document.getElementById('cad-table'), html`<table><caption class="sr">Briefs per source and day</caption><thead><tr><th scope="col">Source</th>${DAYS.map(d => html`<th scope="col">${d.slice(5)}</th>`)}<th scope="col">Total</th></tr></thead><tbody>${SOURCES.map(s => html`<tr><td>${s.id}</td>${DAYS.map(d => html`<td>${BRIEFS.filter(b => b.src === s.id && b.day === d).length}</td>`)}<td>${ranged().filter(b => b.src === s.id).length}</td></tr>`)}</tbody></table>`);
-  }
-  document.getElementById('lanes').addEventListener('click', e => {
-    const t = e.target.closest('rect.tick');
-    if (t && BRIEF_CADENCE) { location.href = `/briefs?row=${encodeURIComponent(t.dataset.id)}`; return; }
-    if (t) { shell.view.show('list'); return select(t.dataset.id, true); }
-    const b = e.target.closest('.lane-btn'); if (!b) return;
-    const s = b.dataset.src;
-    if (BRIEF_CADENCE) { location.href = `/briefs?src=${encodeURIComponent(s)}`; return; }
-    F.src.has(s) ? F.src.delete(s) : F.src.add(s); page = 1; update(); shell.view.show('list');
-    if (F.src.has(s)) showSource(s);
   });
 
   // ---------- Topics (system sd:5778) ----------
@@ -163,7 +126,7 @@ addEventListener('DOMContentLoaded', () => {
   function renderFilters() {
     const L = shell.list, all = ranged();
     const busy = DAYS.slice().reverse().filter(d => all.some(b => b.day === d));
-    put(document.getElementById('filters'), L.fbar(html`${L.pick('src', 'Source', SOURCES.map(s => [s.id, s.id, all.filter(b => b.src === s.id).length]), F.src, { multi: true })}${
+    put(document.getElementById('filters'), L.fbar(html`${L.pick('src', 'Source', SOURCES.map(s => [s, s, all.filter(b => b.src === s).length]), F.src, { multi: true })}${
       L.pick('day', 'Day', busy.map(d => [d, dayLabel(d), all.filter(b => b.day === d).length]), F.day, { all: 'Any day' })}${
       F.fresh ? L.tok('new', '', 'New') : ''}${[...F.src].map(s => L.tok('src', s, s))}${F.q ? L.tok('q', '', `“${F.q}”`) : ''}`, { clear: active() }));
   }
@@ -236,32 +199,17 @@ addEventListener('DOMContentLoaded', () => {
   });
   tbody.addEventListener('click', e => { if (e.target.closest('.rowact')) return; const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true); });
 
-  function update() { renderAnnunciator(); renderLanes(); renderTopics(); renderFilters(); renderRows(); writeURL(); }
+  function update() { renderAnnunciator(); renderTopics(); renderFilters(); renderRows(); writeURL(); }
 
   // ---------- Details ----------
   const details = document.getElementById('details');
-  function swap() { details.setAttribute('data-swap', ''); requestAnimationFrame(() => details.removeAttribute('data-swap')); }
   // sd:5620: a brief's Details and commands are brief-details.js's, which the HOA and Home pages' Briefs views draw too.
   const brief = window.briefDetails.attach({ details, reread: () => briefs.reread(), read: () => READ, watch: () => WATCH });
   function show(id) {
     const b = BRIEFS.find(r => r.id === id); if (!b) return false;
     tbody.querySelectorAll('tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', tr.dataset.id === id));
-    document.querySelectorAll('#lanes rect.tick').forEach(r => r.classList.toggle('sel', r.dataset.id === id));
     brief.show(b);
     return true;
-  }
-  // build: a source has no Act bar. The reference's Retry and Show log ran on the job behind the source; the file name gives a
-  // kind, not a job, so there is nothing to run them on.
-  function showSource(id) {
-    const s = srcOf(id); if (!s) return;
-    brief.forget();
-    const mine = ranged().filter(b => b.src === id), on = new Set(mine.map(b => b.day)).size;
-    put(details, html`<div class="brief-det"><p class="kind">Source · ${mine.length ? 'quiet days are gaps' : 'no brief in range'}</p>
-      <h2>${s.id}</h2>
-      <dl><dt>Briefs, ${DAYS.length} days</dt><dd>${mine.length} on ${on} of ${DAYS.length} days</dd><dt>Newest</dt><dd>${s.newest}</dd>
-        <dt>All read</dt><dd>${s.n}${capped() ? ` of the newest ${READER.shown}` : ''}</dd><dt>Watchdog</dt><dd><span class="g-unknown" aria-hidden="true">▨</span> ${WATCH}</dd></dl>
-      <p class="why">A quiet day is a gap, not a fault. Without a watchdog reader the page cannot say whether the job ran and had nothing to write, or failed. The file name gives the kind, not the job, so there is no job to retry from here.</p></div>`);
-    C.select(null); shell.suggest([`Why is ${s.id} quiet?`, 'Which jobs missed a run this week?']); shell.openPane('tab-details'); swap();
   }
   function select(id, open) { if (!show(id)) return; selected = id; if (open) shell.openPane('tab-details'); }
 
@@ -308,11 +256,8 @@ addEventListener('DOMContentLoaded', () => {
       WATCH = doc.watchdog?.available ? 'read' : (doc.watchdog?.reason || 'no watchdog reader');
       TOPICS = doc.topics || { state: 'error', reason: 'no topics in the answer', rows: [] };
       BRIEFS = READER.state === 'error' ? [] : (doc.briefs || []);
-      const by = new Map();
-      BRIEFS.forEach(b => { const s = by.get(b.src) || { id: b.src, n: 0, newest: b.day }; s.n++; if (b.day > s.newest) s.newest = b.day; by.set(b.src, s); });
-      // build: lanes in name order; the reference's lane order was a hand-made list of its sample jobs.
-      SOURCES = [...by.values()].sort((a, b) => a.id.localeCompare(b.id));
-      [...F.src].forEach(s => { if (!by.has(s)) F.src.delete(s); });
+      SOURCES = [...new Set(BRIEFS.map(b => b.src))].sort((a, b) => a.localeCompare(b));
+      [...F.src].forEach(s => { if (!SOURCES.includes(s)) F.src.delete(s); });
       DAYS = days(); LOADED = true;
       const source = READER.source || '/api/briefs';
       const state = READER.state === 'error' ? { kind: 'error', text: `The briefs were not read: ${READER.reason}. Reload retries it.`, source }
@@ -322,7 +267,7 @@ addEventListener('DOMContentLoaded', () => {
       const topics = TOPICS.rows.map(t => ({ id: `topic:${t.item}`, type: 'topic', label: t.title, item: t.item, stage: t.stage }));
       return { objects: [...BRIEFS.map(window.briefDetails.object), ...topics, { id: 'topics', type: 'topic list', label: 'Topics' }], state };
     },
-    // Nothing from the last read stays on screen: rows, lanes and the observed time.
+    // Nothing from the last read stays on screen: rows and the observed time.
     clear: err => { READ = null; READER = { state: 'error', reason: err.message, total: 0, shown: 0 }; BRIEFS = [];
       TOPICS = { state: 'error', reason: err.message, rows: [] }; SOURCES = []; F.src.clear(); LOADED = true; },
     draw: () => { renderRange(); update(); },
@@ -333,7 +278,6 @@ addEventListener('DOMContentLoaded', () => {
     unselect: () => { selected = null; put(details, html`<p class="why">Select a brief to see it.</p>`); },
   });
   readURL();
-  if (BRIEF_CADENCE) { document.querySelector('main h1').textContent = 'Brief Cadence'; ['list', 'topics'].forEach(id => { document.getElementById(`view-${id}`).hidden = true; }); }
   briefs.load();
   // Read again (sd:5638): the shell's head button reads the briefs again; sd:6697 dropped the Observed lamp.
   window.PAGE_AGAIN = { title: 'Read the briefs again', run: () => briefs.load() };

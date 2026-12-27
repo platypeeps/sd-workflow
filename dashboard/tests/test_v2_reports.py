@@ -1,6 +1,6 @@
-"""The v2 Reports page (sd:2121).
+"""The Reports view of the Jobs page (sd:2121, sd:15977).
 
-What this slice promises: `/reports` answers under the shared policy and loads
+What this slice promises: `/jobs` answers under the shared policy and loads
 its script before `shell.js`; `/api/reports` gives the newest reports v1
 lists, each with its provenance, the revision the acknowledge route checks
 and the followups that hold it, the launchd jobs, each job's runs per local
@@ -30,7 +30,7 @@ from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import places, reports_screen, server, v2
-from sd_dashboard.v2.pages import reports as reports_page
+from sd_dashboard.v2.pages import jobs as jobs_page
 from sd_db import reporting, workflow
 from sd_db.writes import set_setting
 from support import ScreenCase
@@ -67,7 +67,7 @@ COMMANDS = [
     ["report.log", "report", "Show log", "l", "safe"],
     ["report.task", "report", "Make task", "k", "safe"],
     ["report.fix", "report", "Fix", "f", "safe"],  # sd:3456: a debug session in herdr; asks first
-    ["jobs.retry", "job", "Run now", "t", "safe"],
+    ["report-job.retry", "report-job", "Run now", "t", "safe"],
 ]
 
 
@@ -346,7 +346,7 @@ class TheAreas(ScreenCase):
         self.enterContext(mock.patch.object(reports_screen, "_html_folders", lambda: 0))
 
     def read(self):
-        doc = reports_page._read(types.SimpleNamespace(connection=self.connection, now=LATER, jobs=self.jobs))
+        doc = jobs_page._read(types.SimpleNamespace(connection=self.connection, now=LATER, jobs=self.jobs))
         return {report["id"]: report["area"] for report in doc["reports"]}
 
     def test_a_report_is_in_the_area_its_job_family_names_else_personal(self):
@@ -378,19 +378,26 @@ class ThePage(BrowserSession):
         self.enterContext(mock.patch.object(reports_screen, "_html_folders", lambda: 0))
 
     def test_the_route_answers_under_the_shared_policy(self):
-        status, headers, body = self.request("/reports")
+        status, headers, body = self.request("/jobs")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Security-Policy"], server.CSP)
-        self.assertIn("<title>Reports · system</title>", body)
+        self.assertIn("<title>Jobs · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "report-details.js", "reports.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "snooze.js", "commands.js", "report-details.js", "reports.js", "health.js", "cadence.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
-    def test_the_rail_opens_the_new_page_and_the_old_screen_is_retired(self):
-        self.assertEqual(v2.SECTIONS.get("Reports"), "/reports")
-        # sd:3402 retired the classic Reports area; Resources' views moved off Operations in pack sd:7527.
+    def test_the_page_holds_three_views_and_a_lamp_strip_for_each(self):
+        """sd:15977: Reports, Schedules and Cadence are three scripts on one document, under one heading and one lead."""
+        page = (V2 / "jobs.html").read_text(encoding="utf-8")
+        self.assertEqual(v2.SECTIONS.get("Jobs"), "/jobs")
+        self.assertEqual([(v["id"], v["label"]) for v in v2.plugins.page_views(V2 / "jobs.html")], [("cadence", "Cadence"), ("reports", "Reports"), ("jobs", "Schedules")])
+        self.assertEqual(re.findall(r'<section id="view-(\w+)"', page), ["reports", "jobs", "cadence"])
+        self.assertEqual(re.findall(r'<annunciator-strip[^>]*data-views="(\w+)"', page), ["reports", "jobs", "cadence"])
+        self.assertEqual((page.count("<h1"), page.count('id="sub"')), (1, 1))
+        for gone in ("/reports", "/briefs/cadence"):
+            self.assertEqual(self.request(gone, headers={"Accept": "text/html"})[0], 404, gone)
 
     def test_the_data_routes_need_a_session_and_the_reading_takes_no_query(self):
         self.assertEqual(self.request("/api/reports")[0], 403)
@@ -563,20 +570,12 @@ class TheScript(ScreenCase):
         # Acknowledge is the one command with an Undo: reporting.reopen (sd:2395).
         self.assertEqual(out["R"]["undo"], ["report.ack"])
 
-    def test_reports_links_to_health_jobs_not_its_own_cadence_table(self):
-        """sd:11304: Health is the one jobs view. Reports keeps the cadence for its family lamps and drops its Cadence
-        table, linking to Health > Jobs; an old #view=cadence link lands there."""
+    def test_reports_links_to_the_schedules_and_keeps_the_family_lamps(self):
+        """sd:11304: Schedules is the one jobs view. Reports keeps the cadence for its family lamps and links the view."""
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id); R.lamps = ELS.annunciator.html;")
         self.assertEqual(out["R"]["views"], ["reports"])
-        self.assertNotIn("cadence", out["R"]["views"])
         self.assertIn('data-fam=', out["R"]["lamps"], "the family lamps still read the cadence")
-        page = (V2 / "reports.html").read_text(encoding="utf-8")
-        self.assertNotIn('id="view-cadence"', page)
-        self.assertNotIn('id="cad-body"', page)
-        # Review of sd:11304: the link names what Health now holds, each job's last seven days.
-        self.assertIn('<a href="/health#view=jobs">Each job\'s last 7 days and schedule: Health &gt; Jobs</a>', page)
-        moved = self.run_page("", prelude="location.pathname = '/reports'; location.hash = '#view=cadence';")
-        self.assertEqual(moved.get("replaced"), "/health#view=jobs")
+        self.assertIn('href="#view=jobs"', (V2 / "jobs.html").read_text(encoding="utf-8"))
 
     def test_open_item_goes_to_the_reports_row_on_tasks(self):
         """sd:3526 (review 2026-10-12, A2 F12): Reports opened the classic /item/<n> page; Management opens Tasks."""
@@ -702,7 +701,7 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
         out = self.run_page(f"""const fix = cmd('report.fix'), ack = cmd('report.ack'), o = C.get('r{n}'), p = C.get('r{plain}');
 R.primary = [fix.primary(o), ack.primary(o), fix.primary(p), ack.primary(p)]; R.ask = [!!fix.askFirst(o), !!fix.askFirst(p)];
 R.does = fix.does(o); shellRun(fix, o); await flush(); R.href = location.href;""", doc=doc)
-        self.assertEqual(out["R"]["href"], "/health?area=cred&row=cred%3Agoogle%3Aops%40example.test")
+        self.assertEqual(out["R"]["href"], "/jobs?area=cred&row=cred%3Agoogle%3Aops%40example.test")
         self.assertEqual(out["toasts"][-1], ["Health opens on google:ops@example.test", False])
         self.assertEqual((out["posts"], out["confirms"]), ([], []))
         self.assertEqual(out["R"]["primary"], [True, False, False, True])
@@ -910,7 +909,7 @@ TB.querySelector = () => TB.querySelectorAll()[0] || null;"""
         out = self.run_page("R.lamps = ELS.annunciator.html;")
         self.assertNotIn("Runner", out["R"]["lamps"])
         self.assertNotIn("status mail", json.dumps(out["states"]))
-        page = (V2 / "reports.html").read_text(encoding="utf-8")
+        page = (V2 / "jobs.html").read_text(encoding="utf-8")
         for heading in ("Acknowledge clean reports", "Also on the classic Resources screen"):
             self.assertNotIn(heading, page)
 
@@ -940,19 +939,19 @@ window.shell.view.areaSet(''); await flush(); R.back = shown.length;""", doc=doc
         self.assertEqual(r["back"], 3)
 
     def test_the_page_declares_its_view_and_a_family_lamp_shows_the_reports(self):
-        """The shell's view switch: Reports, the list; the Cadence table moved to Health > Jobs (sd:11304). A lamp filters the list; the segment counts the
+        """The shell's view switch: Reports, the list; the Cadence table moved to Schedules (sd:11304). A lamp filters the list; the segment counts the
         rows shown."""
         lamp = "ELS.annunciator.listeners.click[0]({ target: { closest: s => s === 'button.cell' ? { id: '', dataset: { fam: 'sync' } } : null } });"
         doc = json.loads(json.dumps(self.doc))
         doc["families"]["list"] = [{"key": "sync", "label": "Sync", "icon": "bot", "jobs": ["nightly-sync"]}]
         out = self.run_page(f"R.decl = window.PAGE_VIEWS || null; R.before = OUT.views.slice(); {lamp} R.lamp = [OUT.views.slice(), F.fam, shown.length];"
                             " R.counts = OUT.counts;", doc=doc)
-        self.assertEqual(out["R"]["decl"], [{"id": "reports", "label": "Reports"}])
+        self.assertEqual(out["R"]["decl"], [{"id": "reports", "label": "Reports", "first": True}])
         self.assertEqual(out["R"]["before"], [])
         self.assertEqual(out["R"]["lamp"], [["reports"], "sync", 1])
         self.assertEqual({k: v for k, v in out["R"]["counts"].items() if k != "attention"}, {"reports": 1})
         self.assertNotIn("attention", out["R"]["counts"])
-        page = (V2 / "reports.html").read_text(encoding="utf-8")
+        page = (V2 / "jobs.html").read_text(encoding="utf-8")
         # The lamps sit above the switch, which goes before the list.
         self.assertLess(page.index('id="annunciator"'), page.index('id="view-reports"'))
 
@@ -971,7 +970,7 @@ window.shell.view.areaSet(''); await flush(); R.back = shown.length;""", doc=doc
                             answer="(() => { globalThis.SECOND = false; return " + answer + "; })()")
         # The picks the reading no longer lists are dropped; the one it still lists stays picked.
         self.assertEqual(out["picks"], [f"r{clean}", "job:weekly-scan"])
-        self.assertEqual(out["R"]["types"], ["not listed", "not listed", "report", "job"])
+        self.assertEqual(out["R"]["types"], ["not listed", "not listed", "report", "report-job"])
         self.assertIn("(no longer listed)", out["R"]["label"])
         self.assertEqual(out["R"]["offered"], [[], []])
 
@@ -1018,7 +1017,7 @@ window.shell.view.areaSet(''); await flush(); R.back = shown.length;""", doc=doc
         }
         for answer, said in cases.items():
             with self.subTest(said=said):
-                out = self.run_page("shellRun(cmd('jobs.retry'), C.get('job:nightly-sync')); await flush();",
+                out = self.run_page("shellRun(cmd('report-job.retry'), C.get('job:nightly-sync')); await flush();",
                                     answer=self.LAUNCHCTL.replace("ANSWER", answer).replace("DOC_JSON", json.dumps(self.doc)))
                 self.assertEqual(out["toasts"][-1], [said, False])
                 self.assertEqual([path for path in out["gets"] if path == "/api/reports"], ["/api/reports", "/api/reports"])
@@ -1027,13 +1026,13 @@ window.shell.view.areaSet(''); await flush(); R.back = shown.length;""", doc=doc
         """sd:3392, ruled 2026-09-30: the exit is the last run's, and a path fixed outside the dashboard needs Retry to test it."""
         doc = json.loads(json.dumps(self.doc))
         next(j for j in doc["jobs"] if j["name"] == "nightly-sync")["last_exit"] = 127
-        out = self.run_page("""const c = cmd('jobs.retry'), o = C.get('job:nightly-sync');
+        out = self.run_page("""const c = cmd('report-job.retry'), o = C.get('job:nightly-sync');
 R.on = c.when(o); R.primary = !!c.primary(o); R.ask = !!c.askFirst(o); R.says = c.consequence(o);
 R.other = !!c.askFirst(C.get('job:weekly-scan')); shellRun(c, o); await flush();""", doc=doc,
                             answer=self.LAUNCHCTL.replace("ANSWER", "{ request: { status: 'accepted', message: 'launchctl accepted the request' } }").replace("DOC_JSON", json.dumps(doc)))
         self.assertEqual((out["R"]["on"], out["R"]["primary"], out["R"]["ask"], out["R"]["other"]), (True, False, True, False))
         self.assertIn("exit 127", out["R"]["says"])
-        self.assertEqual(out["confirms"], ["jobs.retry"])
+        self.assertEqual(out["confirms"], ["report-job.retry"])
         self.assertEqual([p for p, _, _ in out["posts"]], ["/api/jobs/nightly-sync/retry"])
         self.assertEqual(out["toasts"][-1], ["Run started · nightly-sync", False])
 
@@ -1044,13 +1043,13 @@ R.other = !!c.askFirst(C.get('job:weekly-scan')); shellRun(c, o); await flush();
         jobs["weekly-scan"].update(state="idle", capabilities={**jobs["weekly-scan"].get("capabilities", {}),
                                                                 "retry": {"allowed": True, "label": "Run now"}})
         jobs["nightly-sync"].update(state="interrupted")
-        out = self.run_page("""const c = cmd('jobs.retry');
+        out = self.run_page("""const c = cmd('report-job.retry');
 R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.primary(C.get(id))]);""", doc=doc)
         self.assertEqual(out["R"]["p"], [[False, False], [True, True]], "an idle job read as failed, or an interrupted one did not")
 
     def test_retry_posts_the_job_route_with_its_revision(self):
         job = next(j for j in self.doc["jobs"] if j["name"] == "nightly-sync")
-        out = self.run_page("shellRun(cmd('jobs.retry'), C.get('job:nightly-sync')); await flush(); R.off = cmd('jobs.retry').when(C.get('job:weekly-scan'));",
+        out = self.run_page("shellRun(cmd('report-job.retry'), C.get('job:nightly-sync')); await flush(); R.off = cmd('report-job.retry').when(C.get('job:weekly-scan'));",
                             answer=self.LAUNCHCTL.replace("ANSWER", "{ request: { status: 'accepted', message: 'launchctl accepted the request' } }").replace("DOC_JSON", json.dumps(self.doc)))
         self.assertEqual(out["posts"], [["/api/jobs/nightly-sync/retry", {"revision": job["revision"]}, 64]])
         self.assertEqual(out["toasts"][-1], ["Run started · nightly-sync", False])
@@ -1099,7 +1098,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
         self.assertIn("page=4", out["R"]["url2"])
         self.assertIn('<span class="range">1–100 of 130</span>', out["R"]["pager3"])
         self.assertEqual(out["R"]["url3"], "size=100&sort=what&dir=desc")
-        self.assertNotIn("Newer", (V2 / "reports.html").read_text(encoding="utf-8"))
+        self.assertNotIn("Newer", (V2 / "jobs.html").read_text(encoding="utf-8"))
 
     def test_there_is_no_needs_attention_view_and_status_needs_action_still_filters(self):
         # sd:5724: the Needs attention view is gone; Status's Needs action shows the same rows.
@@ -1135,7 +1134,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
         self.assertIn(f'datetime="{row["at"]}"', out["R"]["rows"])
 
     def test_a_job_with_no_report_needing_action_says_so_and_offers_the_way_back(self):
-        """sd:10438: a job's filter under Needs action showed only "Nothing matches"; sd:11304: its runs are on Health > Jobs."""
+        """sd:10438: a job's filter under Needs action showed only "Nothing matches"; sd:11304: its runs are on Schedules."""
         job = "F.job = '%s'; renderRows();"
         empty = "ELS.rows.listeners.click[0]({ target: { closest: s => s === '[data-empty]' ? { dataset: { empty: '%s' } } : null } });"
         out = self.run_page("F.status = 'act'; " + job % "weekly-scan" + " R.scan = ELS.rows.html; "
@@ -1145,7 +1144,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
         self.assertIn("No weekly-scan report needs action: the filters hide its 2 reports. Its last run succeeded.", R["scan"])
         self.assertIn('<button class="linkbtn" type="button" data-empty="all">Show all reports</button>', R["scan"])
         # Review of sd:11304: the link lands on the job's own row, with its last seven days.
-        self.assertIn('<a href="/health?q=weekly-scan#view=jobs">Its last 7 days on Health &gt; Jobs</a>', R["scan"])
+        self.assertIn('<a href="/jobs?q=weekly-scan#view=jobs">Its last 7 days on Schedules</a>', R["scan"])
         self.assertNotIn("Nothing matches", R["scan"])
         self.assertEqual(R["F"], ["", "", True])
         self.assertIn("quiet-one has filed no report.", R["quiet"])
@@ -1188,7 +1187,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
 
     def test_the_page_has_no_view_chips_and_no_needs_action_checkbox(self):
         # sd:5064: the filter bar is the one filter control, so the saved-view row and the f-act box are gone.
-        page = (V2 / "reports.html").read_text(encoding="utf-8")
+        page = (V2 / "jobs.html").read_text(encoding="utf-8")
         self.assertNotIn('id="views"', page)
         self.assertNotIn('id="f-act"', page)
         self.assertIn("st('act', 'Needs action'", REPORTS_JS)
@@ -1208,7 +1207,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "reports", "Reports", "/reports", ("/api/reports",)
+    page, section, route, api = "jobs", "Jobs", "/jobs", ("/api/reports",)
 
 
 if __name__ == "__main__":

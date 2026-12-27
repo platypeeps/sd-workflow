@@ -111,7 +111,7 @@ def about_of(dirs, name: str) -> str:
 
 
 def routine_of(connection, dirs, name: str) -> dict | None:
-    """The sys.routine row a job's prompt names, for Health > Jobs' routine panel (sd:11887), or None for a job whose
+    """The sys.routine row a job's prompt names, for Schedules' routine panel (sd:11887), or None for a job whose
     prompt names no routine.
 
     The job file is the one `cron-jobs.sh` runs: the first of `dirs` that holds `<name>.job`. Its JOB_PROMPT line names

@@ -1,11 +1,33 @@
-# Reports
+# Jobs
 
-Reports is at `/reports` (sd:2121): job-family lamps, the report ledger with
-filters and saved views, and Details with a line diff against the job's
-previous report. The seven-day cadence feeds the lamps and a report's Last 7
-days; its table moved to Health > Jobs (sd:11304), which the ledger's head
-links, and an old `#view=cadence` link opens there. A family lamp filters the
-ledger.
+Jobs is at `/jobs` (sd:15977): what runs on a schedule, and what each run said.
+Its views are Reports, which opens first, Schedules and Cadence. Each is drawn
+by its own script, which adds the views whose panel the document holds, reads
+when its view first shows, and leaves the address, the keys and Details to the
+view on screen. Each view has its own lamp strip. Reports owns the page's badge
+and the count in its head, so it reads when the page opens.
+
+## Schedules
+
+`#view=jobs`, `health.js` over `GET /api/health/jobs`: the launchd calendar
+jobs with Run now, Cancel, Show log and Print, and each job's last seven local
+days from its log; a job's Details link its reports. Under it, Credentials, the
+logins the jobs need. [Health](health.md) has the areas, the filters, Snooze
+and Ignore, which this view shares.
+
+## Cadence
+
+`#view=cadence`, `cadence.js` over `GET /api/briefs`: a lane per brief source, a
+tick per brief, over 24 hours, 7 or 30 days, and the same as a table. A tick or
+a source opens on Briefs. The Missed lamp is unknown: no watchdog reader exists.
+
+## Reports
+
+`#view=reports` (sd:2121): job-family lamps, the report ledger with filters, and
+Details with a line diff against the job's previous report. The seven-day
+cadence feeds the lamps and a report's Last 7 days; the ledger's head links
+Schedules. A family lamp filters the ledger. A `?job=`, `?status=`, `?fam=` or
+`?day=` link opens this view.
 `GET /api/reports`
 (`reports_screen.document`) gives the newest 200 reports v1 lists, the launchd
 jobs, and each job's runs per local day, read from its `cron-jobs.sh` log. A

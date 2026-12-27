@@ -13,9 +13,9 @@ if (HAS('repos')) window.PAGE_AREAS = 'repos';
 // sd:15772: Deploys is part of Machines: a satellite's refresh is its card's, and the upload link sits under the cards.
 if (location.pathname === '/management' && location.hash === '#view=deploys') history.replaceState(history.state, '', `${location.pathname}${location.search}#view=machines`);
 window.PAGE_VIEWS = [{ id: 'machines', label: 'Machines' }, { id: 'repos', label: 'Repos' }, { id: 'sessions', label: 'Sessions' }].filter(v => HAS(v.id));
-// sd:11202: Machine moved to Health > Machine, and sd:11304 Schedules to Health > Jobs: an old Management link to either
+// sd:11202: Machine moved to Health > Machine, and sd:11304 Schedules to Jobs > Schedules: an old Management link to either
 // (#view=<id> or ?view=<id>) lands there.
-const MOVED = { machine: '/health#view=machine', schedules: '/health#view=jobs' };
+const MOVED = { machine: '/health#view=machine', schedules: '/jobs#view=jobs' };
 (() => { const asked = (/^#view=([a-z]+)$/.exec(location.hash) || [])[1] || new URLSearchParams(location.search).get('view');
   if (location.pathname === '/management' && Object.hasOwn(MOVED, asked || '')) location.replace(MOVED[asked]); })();
 // Chat scope = the selected repo. Set before shell.js reads it; a repo page is its own URL, so the scope is right on load.
@@ -991,7 +991,7 @@ function machineDetails(host, open) {
     ${m.tiles.map(x => html`<h3>${x.label}</h3>${x.id === 'fallback' ? html`<p class="why">${host} takes over as hub when the hub is lost. The test rehearses that on ${host} and leaves it as it is.</p>` : ''}
       <ul class="reasons">${x.actions.map(a => html`<li>${a.label}: ${ranOf(a.last)}${a.last?.output ? html` <details><summary>Output${a.last.cut ? ', the end' : ''}</summary><pre class="mono">${a.last.output}</pre></details>` : ''}</li>`)}</ul>
       <p class="tile-acts">${x.actions.map(a => html`<button class="btn" type="button" data-tile="${x.id}" data-tile-act="${a.label}" title="${a.help || a.command}"${RUNS.has(a.last?.state) ? html` aria-busy="true" disabled` : ''}>${a.label}</button>`)}</p>`)}
-    <h3>Open</h3><p><a href="/health#view=machine" data-machine-health="${host}">Health of ${host}</a>${REPOS_AT || HAS('repos') ? html` · <a href="${REPOS_AT}#view=repos">Repos</a>` : ''}${HAS('sessions') ? html` · <a href="#view=sessions">Sessions</a>` : ''}${m.hub ? html` · <a href="/health#view=jobs">Jobs</a>` : ''}</p>
+    <h3>Open</h3><p><a href="/health#view=machine" data-machine-health="${host}">Health of ${host}</a>${REPOS_AT || HAS('repos') ? html` · <a href="${REPOS_AT}#view=repos">Repos</a>` : ''}${HAS('sessions') ? html` · <a href="#view=sessions">Sessions</a>` : ''}${m.hub ? html` · <a href="/jobs#view=jobs">Jobs</a>` : ''}</p>
     ${m.sat && shell.commands.get('sats:request') ? html`<h3>Act</h3>${shell.commands.bar('sats:request')}` : ''}`);
   swap(); shell.setContext(host);
   if (open) shell.openPane('tab-details');
@@ -1016,7 +1016,7 @@ details.addEventListener('click', e => {
 });
 
 // The badge is the read's own (sd:3446, management_screen._attention): scheduled jobs whose last run failed, which
-// Health > Jobs lists (sd:11304).
+// Jobs lists (sd:11304).
 function pageAttention() {
   window.PAGE_ATTENTION = DOC && DOC.attention || { state: 'unknown', n: 0, what: 'scheduled jobs not read' };
   window.shell?.attention?.(window.PAGE_ATTENTION);
@@ -1132,7 +1132,7 @@ window.PAGE_LIST = { rows: () => document.querySelectorAll(`#view-${view} tbody 
 window.PAGE_REPO = o => o && o.type === 'repo' ? o.path : null;
 
 window.PAGE_COMMANDS = [
-  { label: 'Show scheduled jobs in Health', icon: 'calendar-clock', run: () => location.href = '/health#view=jobs' },
+  { label: 'Show scheduled jobs', icon: 'calendar-clock', run: () => location.href = '/jobs#view=jobs' },
   // sd:15784: only where the Repos page is; without it the address would name a view this document does not hold.
   ...(REPOS_AT || HAS('repos') ? [{ label: 'Open system repo settings', icon: 'settings', run: () => location.href = `${REPOS_AT}?repo=${encodeURIComponent('~/repos/system')}#view=repos` }] : []),
 ];

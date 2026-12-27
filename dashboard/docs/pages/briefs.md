@@ -1,8 +1,8 @@
 # Briefs
 
 Briefs is at `/briefs` (sd:2112): the routine briefs the workflow database
-holds (sd:3459), as cadence lanes per series and a ledger, over 24 hours, 7 or
-30 days. `GET /api/briefs` (`briefs_screen.document`) reads them through the
+holds (sd:3459), as a ledger over 24 hours, 7 or 30 days; the lanes per series
+are Jobs' Cadence view (sd:15977). `GET /api/briefs` (`briefs_screen.document`) reads them through the
 pack's `routine_briefs.rows`, newest first and at most 200, without their
 text. A row's source is the brief's series, and its time is when it was first
 filed, given only when that falls on the brief's own day. A failed read is an

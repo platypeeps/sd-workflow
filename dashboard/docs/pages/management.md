@@ -30,6 +30,6 @@ The classic Jobs and Repos areas were retired in
 sd:3402; Services, Sessions and Protection stay as palette screens.
 Repos filters through Activity's bar (sd:5504): its segments, the text as a
 token, then Clear all; the title line counts its rows while a filter hides some.
-Schedules and the Deploys services table moved to Health > Jobs and Health >
-Machine (sd:11304); Deploys links there, and an old `#view=schedules` link opens
-Health > Jobs.
+Schedules and the Deploys services table moved to Jobs > Schedules and
+Health > Machine (sd:11304); Deploys links there, and an old `#view=schedules`
+link opens Schedules.

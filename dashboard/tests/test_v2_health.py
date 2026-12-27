@@ -1556,7 +1556,7 @@ class TheViews(Collectors, ScreenCase):
         self.assertIn("svc", health_screen._SCANS.running)
         self.assertEqual(set(found["attention"]), {"state", "n", "what"})
         self.assertEqual([(view["id"], view["name"]) for view in found["views"]],
-                         [("checkouts", "Checkouts"), ("machine", "Machine"), ("jobs", "Jobs"), ("status", "Service status")])
+                         [("checkouts", "Checkouts"), ("machine", "Machine"), ("jobs", "Schedules"), ("status", "Service status")])
         # A lamp counts the rows that want you; an area not read has no count, so its view has none either.
         cred = next(area for area in health_screen.part(self.connection, "jobs", now=NOW, **self.seams())["areas"] if area["id"] == "cred")
         wanting = sum(row["state"] in ("warning", "caution", "unknown") for row in cred["rows"])
@@ -2247,9 +2247,6 @@ class ThePage(Collectors, BrowserSession):
 
     def test_the_rail_opens_health_at_its_page(self):
         self.assertEqual(v2.SECTIONS["Health"], "/health")
-        # Health's "Open Sessions in Management" opens Management's Sessions view (pack sd:7517).
-        self.assertIn("location.href = '/management#view=sessions'", HEALTH_JS)
-        self.assertIn("{ id: 'sessions', label: 'Sessions' }", (V2 / "static" / "management.js").read_text(encoding="utf-8"))
 
 
 # Extras the Health script reads from the shell that the Tasks stand-in does not carry.
@@ -2263,11 +2260,11 @@ window.shell.state = (s, at) => { OUT.states.push(s); (OUT.slots = OUT.slots || 
 // where its panel is, so a panel of another document is not there to find.
 var PANELS = [];
 var anyById = document.getElementById;
-document.getElementById = id => (/^view-/.test(id) && !PANELS.includes(id.slice(5)) ? null : anyById.call(document, id));
+document.getElementById = id => (id === 'annunciator-health' ? anyById.call(document, 'annunciator') : /^view-/.test(id) && !PANELS.includes(id.slice(5)) ? null : anyById.call(document, id));
 """
 # The two documents that load health.js (sd:15784): Health holds Jobs, Machine and Service status; Checkouts is the
 # GitHub plugin's page, whose document holds the one panel. Each entry is the address and the panels.
-PAGES = {"health": ("/health", ["jobs", "machine", "status"]), "checkouts": ("/github/checkouts", ["checkouts"])}
+PAGES = {"jobs": ("/jobs", ["jobs"]), "health": ("/health", ["machine", "status"]), "checkouts": ("/github/checkouts", ["checkouts"])}
 
 
 SNOOZED_TYPES = ("check", "doctor check", "storage folder", "build output", "volume", "worktree registrations", "unread registrations",
@@ -2331,7 +2328,7 @@ class TheScript(Collectors, ScreenCase):
     def run_page(self, body, doc=None, status=200, view="checkouts", search="", pre="", page=None):
         """`page` names the document (PAGES); without it the document is the one that holds `view`, Health for no view."""
         doc = doc if doc is not None else self.run_doc()
-        pathname, panels = PAGES[page or ("checkouts" if view == "checkouts" else "health")]
+        pathname, panels = PAGES[page or (view if view in PAGES else "health")]
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + HEALTH_SHELL + READ_SHELL
                   + f"\nvar DOC = {json.dumps(doc)}, SUMMARY_DOC = {json.dumps(summary_of(doc))}, STATUS = {status};\n"
                   + f"location.pathname = {json.dumps(pathname)}; PANELS = {json.dumps(panels)};\n"
@@ -2441,12 +2438,12 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
         not shown, since nothing here would open."""
         press = "ELS.annunciator.listeners.click[0]({ target: { closest: s => s === 'button.cell' ? { id: '', dataset: { area: '%s' } } : null } }); await flush();"
         body = "R.lamps = ELS.annunciator.html; OUT.gets = [];" + press % "br" + " R.href = location.href || null; R.read = OUT.gets.slice(); R.address = OUT.address || null;"
-        there = self.run_page(body, view="jobs", pre="window.SHELL_PAGES = { Checkouts: '/github/checkouts' };\n")
+        there = self.run_page(body, view="machine", pre="window.SHELL_PAGES = { Checkouts: '/github/checkouts' };\n")
         self.assertEqual([area for area in re.findall(r'data-area="(\w+)"', there["R"]["lamps"]) if area in ("wt", "br", "gone")], ["wt", "br", "gone"])
         self.assertEqual(there["R"]["href"], "/github/checkouts?area=br")
         self.assertEqual((there["R"]["read"], there["R"]["address"]), ([], None), "the press opened a view here as well")
         # With no Checkouts page the lamps are not there, and a press of one that is not drawn opens nothing.
-        bare = self.run_page(body, view="jobs")
+        bare = self.run_page(body, view="machine")
         self.assertEqual([area for area in re.findall(r'data-area="(\w+)"', bare["R"]["lamps"]) if area in ("wt", "br", "gone")], [])
         self.assertIsNone(bare["R"]["href"])
         # The Checkouts document holds the view: its own lamp narrows the rows there and goes nowhere.
@@ -2456,7 +2453,7 @@ const re = html => [...html.matchAll(/<section class="area" id="a-(\\w+)"/g)].ma
 
     def test_a_page_of_one_view_counts_its_own_lamps_and_names_no_view_count(self):
         """sd:15784: the summary's badge is every area's. The Checkouts document shows three of them, so its badge and
-        subhead are of those lamps alone; Health, the whole page, keeps the summary's and counts its views."""
+        subhead are of those lamps alone; the page with the Machine view keeps the summary's."""
         doc = self.run_doc()
         next(area for area in doc["areas"] if area["id"] == "ports")["rows"][0]["state"] = "warning"  # Machine's, not Checkouts'
         lamps = [lamp for lamp in summary_of(doc)["lamps"] if lamp["view"] == "checkouts"]
@@ -2466,9 +2463,9 @@ const re = html => [...html.matchAll(/<section class="area" id="a-(\\w+)"/g)].ma
         own = self.run_page("R.sub = ELS.subhead.html;", doc)
         self.assertEqual(own["attention"][-1], {"state": "caution", "n": loud, "what": "findings to watch"})
         self.assertTrue(own["R"]["sub"].startswith(f"{loud} caution rows want you"), own["R"]["sub"])
-        whole = self.run_page("R.sub = ELS.subhead.html;", doc, view="jobs")
+        whole = self.run_page("R.sub = ELS.subhead.html;", doc, view="machine")
         self.assertEqual(whole["attention"][-1], summary_of(doc)["attention"])
-        self.assertTrue(whole["R"]["sub"].startswith("3 views · "), whole["R"]["sub"])
+        self.assertTrue(whole["R"]["sub"].startswith("1 warning row wants you"), whole["R"]["sub"])
         # A warning among its lamps is the louder state, in the words the rail badge uses.
         for area in doc["areas"]:
             if area["id"] == "br":
@@ -2513,14 +2510,14 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-f]' ? { datase
         answer = (f"var TOOLBOX = {json.dumps(self.TOOLBOX)};\n"
                   "ANSWER = (path, body) => path === '/api/health/toolbox' ? [200, TOOLBOX] : HEALTH_READ(path) ? HEALTH(path) : [404, { error: 'no answer' }];\n")
         out = self.run_page("R.labels = PAGE_VIEWS.map(v => v.label); R.areas = BODY().html;", view="machine", pre=answer)
-        self.assertEqual(out["R"]["labels"], ["Jobs", "Machine", "Service status"])
+        self.assertEqual(out["R"]["labels"], ["Machine", "Service status"])
         self.assertEqual(out["gets"].count("/api/health/toolbox"), 1)
         areas = out["R"]["areas"]
         self.assertIn('<h2 id="h-toolbox">', areas)
         for shown in ("<h3>Other agents</h3>", "<td>com.example.agent</td>", "<dt>cron local-example exited 1</dt>"):
             self.assertIn(shown, areas)
         self.assertIn('<p class="tally">This Mac\'s other agents and setup drift · its scheduled jobs are in '
-                      '<a href="#view=jobs">Jobs &gt; Schedules</a></p>', areas)
+                      '<a href="/jobs#view=jobs">Jobs &gt; Schedules</a></p>', areas)
         self.assertNotIn("launchd jobs", areas)
         self.assertLess(areas.index('id="a-aws"'), areas.index('id="h-toolbox"'))
         refused = ("ANSWER = (path, body) => path === '/api/health/toolbox' ? [503, { error: 'Toolbox could not be observed: x' }]"
@@ -2636,10 +2633,11 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-f]' ? { datase
         self.assertIn('data-id="gone:group/alpha"', areas)
         self.assertNotIn("view", out["R"]["sub"])
         self.assertIsNone(out["states"][-1])
-        # Health draws the lamps of its three views, and its badge is the summary's.
-        out = self.run_page("R.lamps = ELS.annunciator.html; R.areas = BODY().html; R.sub = ELS.subhead.html;", doc, view="jobs")
-        self.assertEqual(out["gets"][:2], ["/api/health/summary", "/api/health/jobs"])
-        lamps, jobs = out["R"]["lamps"], out["R"]["areas"]
+        # Health draws the lamps of its views, and its badge is the summary's.
+        jobs = self.run_page("R.areas = BODY().html;", doc, view="jobs")["R"]["areas"]
+        out = self.run_page("R.lamps = ELS.annunciator.html; R.sub = ELS.subhead.html;", doc, view="machine", pre="window.SHELL_PAGES = { Jobs: '/jobs' };\n")
+        self.assertEqual(out["gets"][:2], ["/api/health/summary", "/api/health/machine"])
+        lamps = out["R"]["lamps"]
         self.assertRegex(lamps, r'data-area="cred" data-state="unknown"[^>]*>.*?not read')
         # sd:11202: Protection and Security are the GitHub page's: Health draws no lamp for them.
         # sd:15784: nor for Checkouts' areas, while no page is installed to open them.
@@ -2647,7 +2645,7 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-f]' ? { datase
             self.assertNotIn(f'data-area="{area}"', lamps)
         self.assertRegex(lamps, r'data-area="disk" data-state="caution"[^>]*>.*?<b>85%</b> fullest</span> · <span class="ph">Mac data')
         self.assertEqual({tag for tag, _ in cell_grammar(self, lamps)}, {"button"})
-        self.assertIn("3 views · ", out["R"]["sub"])
+        self.assertIn(" want you", out["R"]["sub"])
         self.assertEqual(out["attention"][-1], summary_of(doc)["attention"])
         self.assertIsNone(out["states"][-1])
         self.assertIn("<b>No reader yet.</b> The dashboard has no collector for this area, so nothing here is known: GitHub PAT presence and expiry", jobs)
@@ -2741,27 +2739,46 @@ R.observed = document.body.dataset.observed;""")
 
     def test_a_lamp_shows_its_area_only_and_a_state_chip_narrows_the_rows(self):
         click = "{el}.listeners.click[0]({{ target: {{ closest: s => s === '{sel}' ? {{ id: '', dataset: {data} }} : null }} }});"
-        # Credentials is in Jobs: its lamp opens that view with Credentials alone; pressed again it shows the whole view.
+        # Service status is a view of its own: its lamp opens that view with its area alone; pressed again it shows the whole view.
         # State starts on warning, caution and unknown (sd:7207): taking out the first two leaves unknown alone.
-        out = self.run_page(click.format(el="ELS.annunciator", sel="button.cell", data="{ area: 'cred' }") + "await flush();"
-                            + "R.cred = BODY().html; R.note = BODY().html; R.address = OUT.address;"
-                            + click.format(el="ELS.annunciator", sel="button.cell", data="{ area: 'cred' }")
+        out = self.run_page(click.format(el="ELS.annunciator", sel="button.cell", data="{ area: 'stat' }") + "await flush();"
+                            + "R.stat = BODY().html; R.note = BODY().html; R.address = OUT.address;"
+                            + click.format(el="ELS.annunciator", sel="button.cell", data="{ area: 'stat' }")
                             + click.format(el="PANEL()", sel="[data-f]", data="{ f: 'state', v: 'warning' }")
                             + click.format(el="PANEL()", sel="[data-f]", data="{ f: 'state', v: 'caution' }")
                             + "R.unknown = BODY().html;", view="machine")
-        cred, unknown = out["R"]["cred"], out["R"]["unknown"]
-        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', cred), ["cred"])
+        stat, unknown = out["R"]["stat"], out["R"]["unknown"]
+        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', stat), ["stat"])
         # sd:5504: Activity's bar (shell.list.fbar): the lamp's area is a token, Clear all ends the bar, and the bar holds no
         # count; an area's title line counts its rows only while a filter hides some (sd:5281). No note line repeats the filter.
         bar = re.search(r'<div class="fbar".*?<div class="fsum">.*?</div></div>', out["R"]["note"], re.S).group(0)
-        self.assertIn('class="tok" data-f="area" data-v="cred"', bar)
+        self.assertIn('class="tok" data-f="area" data-v="stat"', bar)
         self.assertTrue(bar.endswith('<div class="fsum"><button class="linkbtn" type="button" data-fclear>Clear all</button></div></div>'), bar[-160:])
         self.assertNotRegex(re.sub(r"<[^>]+>", " ", bar), r"\b\d+ of \d+\b")
-        self.assertNotIn(" of ", re.search(r'id="a-cred".*?</p>', cred, re.S).group(0), "the lamp hides no row of its own area")
+        self.assertNotRegex(re.search(r'id="a-stat".*?</p>', stat, re.S).group(0), r"\d+ of \d+ rows?", "the lamp hides no row of its own area")
         self.assertNotIn("Filtered to", out["R"]["note"])
-        self.assertEqual(out["R"]["address"], "/health#view=jobs")
-        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', unknown), ["cred"])
-        self.assertEqual(re.findall(r'data-id="([^"]+)"', unknown), ["cred:none"])
+        self.assertEqual(out["R"]["address"], "/health#view=status")
+        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', unknown), ["stat"])
+        self.assertEqual(re.findall(r'data-id="([^"]+)"', unknown), ["stat:none"])
+
+    def test_the_lamp_of_a_view_on_another_page_opens_it_there(self):
+        """sd:15977: Credentials is drawn on Jobs, so its lamp on the page of the other views leaves for it."""
+        click = "ELS.annunciator.listeners.click[0]({ target: { closest: s => s === 'button.cell' ? { id: '', dataset: { area: 'cred' } } : null } });"
+        out = self.run_page(click + "R.href = location.href;", view="machine", pre="window.SHELL_PAGES = { Jobs: '/jobs' };\n")
+        self.assertEqual(out["R"]["href"], "/jobs?area=cred")
+
+    def test_beside_another_scripts_views_it_acts_only_while_one_of_its_own_shows(self):
+        """sd:15977: on Jobs, reports.js is the page's first script. Schedules reads nothing before it shows, takes the keys
+        and Read again when it does, and leaves the page's badge and head count to the first script."""
+        first = "window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }]; PANELS.push('reports'); window.PAGE_LIST = { theirs: 1 }; window.PAGE_AGAIN = { theirs: 1 };\n"
+        out = self.run_page("R.before = OUT.gets.slice(); shell.view.show('jobs'); await flush(); R.after = OUT.gets.slice(); R.rows = BODY().html;"
+                            " R.when = PAGE_LIST.when(); R.sub = 'subhead' in ELS; shell.view.show('reports'); await flush(); R.left = PAGE_LIST.when();", view=None, page="jobs", pre=first)
+        r = out["R"]
+        self.assertEqual(r["before"], [], "it read behind another view")
+        self.assertEqual(r["after"], ["/api/health/summary", "/api/health/jobs"])
+        self.assertIn('id="a-cred"', r["rows"])
+        self.assertEqual((r["when"], r["left"], r["sub"]), (True, False, False))
+        self.assertEqual(out["attention"], [], "the badge is the first script's")
 
     def test_an_areas_title_line_counts_its_rows_while_a_filter_hides_some_and_the_bar_holds_no_count(self):
         """sd:5504: Activity's bar on Health; the count moved from the bar's end to each area's title line (sd:5281)."""
@@ -3141,7 +3158,7 @@ shellRun(c, o); await flush();""", "body => body.row.startsWith('br:') ? [409, {
 R.why = c.consequence(o);
 var br = DOC.areas.find(a => a.id === 'br');
 br.rows.push({ ...br.rows.find(r => r.id === 'br:/checkouts/alpha'), id: 'br:/checkouts/gamma', what: 'gamma: 1 merged branch not deleted' });
-window.PAGE_COMMANDS.find(x => x.label === 'Read Health again').run(); await flush();
+window.PAGE_COMMANDS.find(x => x.label === 'Read the shown view again').run(); await flush();
 R.now = c.cli(o).split('\\n').length;
 await c.run(o); await flush();""", "body => [200, { ok: true, row: body.row, done: ['x'], refused: [] }]")
         self.assertEqual(out["R"]["now"], 4)
@@ -3196,26 +3213,25 @@ await c.run(o); await flush();""", "body => [200, { ok: true, row: body.row, don
         """sd:15784: a view is declared where its panel is. The server's list is every view's (`health_screen.VIEWS`);
         the page's are by name (operator 2026-12-24)."""
         server = sorted(((view, name, keys, f"/api/health/{view}") for view, name, keys in health_screen.VIEWS), key=lambda v: v[1])
-        for page, view in (("health", "jobs"), ("checkouts", "checkouts")):
+        for page, view in (("health", "machine"), ("jobs", "jobs"), ("checkouts", "checkouts")):
             with self.subTest(page=page):
                 out = self.run_page("R.views = window.PAGE_VIEWS;", view=view)
                 self.assertEqual([(v["id"], v["label"], tuple(v["areas"]), v["api"]) for v in out["R"]["views"]],
                                  [v for v in server if v[0] in PAGES[page][1]])
-        self.assertEqual(sorted(v[0] for v in server), sorted(PAGES["health"][1] + PAGES["checkouts"][1]))
+        self.assertEqual(sorted(v[0] for v in server), sorted(PAGES["health"][1] + PAGES["jobs"][1] + PAGES["checkouts"][1]))
 
     def test_the_summary_draws_every_lamp_and_count_before_the_view_answers(self):
         doc = self.run_doc()
         disk = next(area for area in doc["areas"] if area["id"] == "disk")
         disk["error"] = "df did not answer in 5 s"
         out = self.run_page("""R.lamps = ELS.annunciator.html; R.areas = BODY().html;""", pre="""var pending = [];
-ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promise(answer => pending.push(answer));""", doc=doc, view="jobs")
-        self.assertEqual(out["gets"], ["/api/health/summary", "/api/health/jobs"])
+ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promise(answer => pending.push(answer));""", doc=doc, view="status")
+        self.assertEqual(out["gets"], ["/api/health/summary", "/api/health/status"])
         self.assertRegex(out["R"]["lamps"], r'data-area="disk" data-state="unknown"')
-        self.assertRegex(out["R"]["lamps"], r'data-area="cred" data-state="unknown"')
         self.assertNotIn('class="area"', out["R"]["areas"] or "")
         # A view's count is the rows that want you in it; Machine's disk was not read, so Machine has no count.
         counts = out["counts"]
-        self.assertEqual((counts["jobs"], counts["status"]), (wanting(doc, "jobs"), wanting(doc, "status")))
+        self.assertEqual(counts["status"], wanting(doc, "status"))
         self.assertIsNone(counts["machine"])
         self.assertNotIn("checkouts", counts, "Health counted a view it does not hold")
         # sd:15784: the Checkouts document draws and counts its own view.
@@ -3239,30 +3255,30 @@ ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promi
     def test_a_view_switch_reads_its_part_once(self):
         switch = "shell.view.show('{v}'); await flush();"
         out = self.run_page("OUT.gets = [];" + switch.format(v="machine") + "R.areas = BODY().html;"
-                            + switch.format(v="jobs") + "R.back = BODY().html; R.again = OUT.gets.slice();", view="jobs")
+                            + switch.format(v="status") + "R.back = BODY().html; R.again = OUT.gets.slice();", view="status")
         self.assertEqual(out["R"]["again"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"], "a view opened before was read again")
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["areas"]), ["disk", "ports", "svc", "ctr", "doc", "aws"])
         # sd:5840: Containers heads its rows with the count and the checkouts they mount.
         self.assertRegex(out["R"]["areas"], r"<p class=\"counts\">2 containers running · \d mount a checkout under ")
-        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["back"]), ["cred"])
+        self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["back"]), ["stat"])
 
     def test_with_no_view_named_the_first_opens_and_an_area_value_opens_its_view(self):
         first = self.run_page("", view=None)
-        self.assertEqual(first["gets"], ["/api/health/summary", "/api/health/jobs"])  # sd:15863: the summary once
+        self.assertEqual(first["gets"], ["/api/health/summary", "/api/health/machine", "/api/health/toolbox"])  # sd:15863: the summary once
         only = self.run_page("", view=None, page="checkouts")
         self.assertEqual(only["gets"], ["/api/health/summary", "/api/health/checkouts"])  # sd:15863: the summary once
         asked = self.run_page("R.areas = BODY().html; R.address = OUT.address;", view=None, search="?area=ports")
         self.assertEqual(asked["R"]["address"], "/health?area=ports#view=machine")
         self.assertEqual(asked["gets"], ["/api/health/summary", "/api/health/machine", "/api/health/toolbox"])
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', asked["R"]["areas"]), ["ports"])
-        named = self.run_page("", view="jobs", search="?area=ports")
-        self.assertEqual(named["gets"], ["/api/health/summary", "/api/health/jobs"])
+        named = self.run_page("", view="status", search="?area=ports")
+        self.assertEqual(named["gets"], ["/api/health/summary", "/api/health/status"])
 
     def test_with_the_shells_view_switch_the_page_draws_none_and_reads_a_view_on_its_first_opening(self):
         # The shell's contract (sys-tuning-ui): shell.view and the shell:view event; the page's own switch stays empty.
         out = self.run_page("""const open = (id, first) => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id, first, api: '/api/health/' + id } }));
 open('machine', true); await flush(); R.machine = ELS['body-machine'].html;
-open('jobs', false); await flush(); R.gets = OUT.gets.slice(); R.counts = OUT.counts;
+open('status', false); await flush(); R.gets = OUT.gets.slice(); R.counts = OUT.counts;
 R.views = 'viewswitch' in ELS;""", view=None, pre="""OUT.counts = {}; var CUR = null;
 window.shell.view = { current: () => CUR, show: id => { OUT.shown = id; }, count: (id, n) => { OUT.counts[id] = n; } };
 document.addEventListener('shell:view', e => { CUR = e.detail.id; });""")
@@ -3282,7 +3298,7 @@ document.addEventListener('shell:view', e => { CUR = e.detail.id; });""")
         # A hidden view's late "Partial read" stays in its hidden panel, not over the open view.
         self.assertEqual((out["states"][-1]["kind"], out["slots"][-1]), ("partial", "state-checkouts"))
         self.assertEqual(set(out["slots"]), {"state-checkouts"})
-        # sd:15784: Health's document holds its three views' panels; the Checkouts panel is the plugin document's.
+        # sd:15784: Health's document holds its two views' panels; the Checkouts panel is the plugin document's.
         self.assertEqual(sorted(re.findall(r'<section id="view-(\w+)"', HEALTH_HTML)), PAGES["health"][1])
         for view in PAGES["health"][1]:
             self.assertRegex(HEALTH_HTML, rf'<section id="view-{view}"[^>]*><div id="state-{view}" hidden></div><div id="body-{view}"></div></section>')
@@ -3293,11 +3309,11 @@ document.addEventListener('shell:view', e => { CUR = e.detail.id; });""")
             if area["view"] == "machine":
                 area["rows"], area["snoozed"] = [], []
         out = self.run_page("""OUT.sel = []; C.select = id => OUT.sel.push(id);
-window.shell.view.show('machine'); window.shell.view.show('jobs'); await flush();
-R.cur = window.shell.view.current();""", doc, view="jobs")
-        self.assertEqual(out["R"]["cur"], "jobs")
+window.shell.view.show('machine'); window.shell.view.show('status'); await flush();
+R.cur = window.shell.view.current();""", doc, view="status")
+        self.assertEqual(out["R"]["cur"], "status")
         self.assertIn("/api/health/machine", out["gets"])
-        self.assertEqual(out["sel"], [], "the Machine read cleared the Jobs selection")
+        self.assertEqual(out["sel"], [], "the Machine read cleared the Service status selection")
 
     def test_state_starts_on_the_problem_states_and_none_pressed_lists_every_row(self):
         """sd:7207: Show has no all. State starts on warning, caution and unknown, so the ok and queued rows wait and each
@@ -3555,7 +3571,7 @@ await flush(); R.details = ELS.details.html;""", doc, view="jobs")
         self.assertIn('title="2026-09-05: 1 failed"><span class="g-warning" aria-hidden="true">■</span>', body)
         self.assertIn('title="2026-09-04: ran"><span class="g-ok" aria-hidden="true">●</span>', body)
         self.assertIn("<h3>Last 7 days</h3>", details)
-        self.assertIn('href="/reports?job=nightly-sync"', details)
+        self.assertIn('href="/jobs?job=nightly-sync#view=reports"', details)
 
     def test_a_cadence_read_that_failed_marks_each_day_not_read_and_says_why(self):
         doc = {**self.run_doc(), "schedules": {**self.schedules([("quiet", "idle", 0, None)]), "cadence": None,

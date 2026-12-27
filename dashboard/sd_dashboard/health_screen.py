@@ -116,7 +116,7 @@ AREAS = (
 VIEWS = (
     ("checkouts", "Checkouts", ("wt", "br", "gone")),
     ("machine", "Machine", ("disk", "svc", "ports", "ctr", "doc", "aws")),
-    ("jobs", "Jobs", ("cred",)),
+    ("jobs", "Schedules", ("cred",)),
     ("status", "Service status", ("stat",)),
 )
 #: What the nightly GitHub sync stored, the GitHub page's Protection view (sd:11202): `part(connection, "github")`,

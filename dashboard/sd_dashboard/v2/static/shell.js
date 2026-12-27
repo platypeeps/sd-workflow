@@ -76,8 +76,8 @@
       ['Designs', 'palette', 'x', 'Files'], ['Documents', 'file-text', 'd', 'Files'], ['Learning', 'book-open', '', 'Files'],
       ['Studio', 'mic', 'z', 'Files']]],
     // Operator 2026-12-26 (sd:15969): Health and Management are the two pages of one entry, Operations.
-    ['Fleet',     [['Metrics', 'chart-no-axes-column', 'm'], ['Operations', 'heart-pulse', ''], ['Management', 'sun-moon', 'g', 'Operations'], ['Health', 'heart-pulse', 'e', 'Operations'], ['Activity', 'activity', 'a'], ['Reports', 'clipboard-list', 'p', 'Activity'],
-      ['Brief Cadence', 'inbox', '', 'Activity']]], // operator 2026-12-24: the Briefs page's cadence strip, at /briefs/cadence
+    ['Fleet',     [['Activity', 'activity', 'a'], ['Jobs', 'clipboard-list', 'p'], ['Metrics', 'chart-no-axes-column', 'm'], ['Operations', 'heart-pulse', ''],
+      ['Management', 'sun-moon', 'g', 'Operations'], ['Health', 'heart-pulse', 'e', 'Operations']]],
     // sd:15772: Settings stands with no group name, and Help below it (operator 2026-12-24): the two keep this order.
     // Settings' views are General and Plugins, with one per plugin under Plugins.
     ['',          [['Settings', 'settings', 'v'], ['Help', 'circle-help', 'f']]],

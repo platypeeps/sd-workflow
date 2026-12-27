@@ -42,9 +42,9 @@
 - [Skills](/skills): the skills the command pack ships (Catalog, Sources, Usage) and the repositories watched for ideas (Watched).
 - [Metrics](/metrics): what the work costs and how fast it is. Settled counts the contributions GitHub merged or closed, per day and per repository. The other four are groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. Cost and attention adds a waste line: what the last 30 days spent on cancelled builds and on items cancelled after they were built, with the repeat rounds and the lane retries; a run with no recorded cost reads as unknown. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
 - [Management](/management): Machines, the hub over its satellites with each one's state and its last refresh; and the sessions. The repository table and each repository's settings are the GitHub plugin's Repos page, at `/github/repos`.
-- [Health](/health): the first of the two pages under Operations in the sidebar's Fleet group (a click on Operations opens it; Management is the other). The fleet's lamps, by area; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip. Checkouts is the GitHub plugin's page, at `/github/checkouts`: its Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it, and a checkout a host's last reading cannot confirm.
+- [Health](/health): the first of the two pages under Operations in the sidebar's Fleet group (a click on Operations opens it; Management is the other). The fleet's lamps, by area; Machine holds this Mac's services. Checkouts is the GitHub plugin's page, at `/github/checkouts`: its Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it, and a checkout a host's last reading cannot confirm.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours. Its Landed wall draws what landed on each day of the last 53 weeks, a square a day: press a day or step with the two arrow buttons, then Show its items; the Area pick narrows it, and the days fold out as a table. Its Day view draws one day's runs on a time axis, a lane per repository and a bar per build from its start to its end: a bar opens its item, a line marks a run's due time with hatching past it, and the arrow buttons step back up to six days; the runs fold out as a table.
-- [Reports](/reports): the job reports and alerts.
+- [Jobs](/jobs): what runs on a schedule, and what it said. Reports lists the job reports and alerts, newest first, with Acknowledge. Schedules lists the scheduled jobs with their last 7 days, Run now and Cancel, and the credentials they need; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip. Cadence draws a lane per brief source with a tick per brief, so a quiet day shows.
 - [Designs](/designs): the design pages the dashboard serves.
 - [Settings](/settings): the `sd.*` keys; under Sidebar the order of each sidebar group's dashboards, with Up and Down; under Plugins each plugin with its description, Update and Remove, its declared keys, and the plugins you can install; the sweeps; and each GitHub owner's policy preset.
 - Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail where each page's `Area` says (the Areas group, another group, or under an entry), else in the Plugins group, and in the command palette. Health lists one it skipped, with why. A static `.html` it ships, such as a diagram, opens at `/ui/<prefix>/<name>.html` and runs only the pinned diagram scripts. `sd plugin api /api/<prefix>/...` prints a page's read as JSON on the hub, with no browser.
@@ -61,7 +61,7 @@
 
 Work still owed on an item is an `action` note, not an item: `sd task note N TEXT --kind action` adds one,
 `sd note resolve NOTE` closes it, and a report's open action holds its Acknowledge until it is resolved.
-Resolve the one that holds it on the Reports page; `--resolve-actions` closes every open action. Migration 056 (sd:11276) renamed it from the `followup` note kind.
+Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes every open action. Migration 056 (sd:11276) renamed it from the `followup` note kind.
 
 # Installation
 
@@ -108,7 +108,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
 - `~/.claude/CLAUDE.md` is generated: `agent-prompt.sh` writes `system`'s `prompt/shared.md`, then the config repository's `agent-prompt/local.md` overlay. Edit those, not the generated file.
 - Hub failover: `sd config get sd.hub_name` names the machine that holds the hub role; `sd db fence` answers only whether this machine holds it, from its own database. A satellite promoted after a hub failure holds it until `machine-setup.sh promote --undo` hands the role back.
-- To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
+- To check: `agent-prompt.sh status`, and each satellite's last follow run on [Jobs](/jobs#view=reports) (a failed follow files a report).
 
 ## Load and capacity
 
@@ -379,7 +379,7 @@ the observation changes. The pack has no runner command;
 - [Decide](/decide): the questions that wait on you.
 - Watched repositories: a weekly run of `sd skill intake --review-watched` files one question per changed repository on its watch item, adopt, watch or untrack; its pin moves after the question. The run exits non-zero, and names the repository and why, when a step fails, a watch is lost (its pin left the branch) or a pin write is refused.
 - Skill study: a run of `sd skill intake --study` reads one watched repository in depth, never-studied first, then the one studied longest ago that changed, and files one question of adoption ideas on its watch item, starting `Studied at`; it moves no pin. Decisions lists that question, and the weekly watch review's, while the watch item stays parked.
-- [Reports](/reports): the job reports and alerts.
+- [Jobs](/jobs): the job reports and alerts, and the schedules.
 - How the pack is installed, what it writes, and its commands: [Installation](https://platypeeps.github.io/sd-workflow/installation.html).
 - Local models, security, modes, defaults, standing authorization and overrides: [Configuration](https://platypeeps.github.io/sd-workflow/configuration.html).
 - Reviewer roles and the provider registry: [Providers](https://platypeeps.github.io/sd-workflow/providers.html).

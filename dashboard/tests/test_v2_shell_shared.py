@@ -885,7 +885,7 @@ class EveryFoldControlIsALink(unittest.TestCase):
         # The sweep reaches each page that draws one, so a renamed control cannot leave it empty. today-github.js pages its
         # table with the shell's pager since sd:5899, so it draws none. Today's group folds are today.js's
         # since sd:5921 deleted today-status.js.
-        # reports.html's run table, with its Show all jobs, moved to Health > Jobs (sd:11304).
+        # reports.js's run table, with its Show all jobs, moved to Schedules (sd:11304).
         self.assertLessEqual({"shell.js", "notes.js", "today.js"}, set(found))
 
 
@@ -2387,31 +2387,30 @@ class TheRail(unittest.TestCase):
             ["Knowledge", [["Files", False, ["Designs", "Documents", "Learning", "Studio"]], "Notes", "Skills", "Watches"]],
             ["Areas", ["Personal"]],
             # Operator 2026-12-26 (sd:15969): Health and Management are the two pages of Operations.
-            ["Fleet", [["Activity", False, ["Brief Cadence", "Reports"]], "Metrics", ["Operations", False, ["Health", "Management"]]]],
+            ["Fleet", ["Activity", "Jobs", "Metrics", ["Operations", False, ["Health", "Management"]]]],
             ["", ["Settings", "Help"]]])  # the group with no name keeps its written order
 
     def test_sub_entries_show_only_while_their_entry_or_one_of_them_is_the_page(self):
         def shown(page):
             return {entry[0]: entry[1] for _, entries in self.rail(page)[0] for entry in entries if isinstance(entry, list)}
 
-        self.assertEqual(shown("Today"), {"Files": False, "Activity": False, "Operations": False})
-        self.assertEqual(shown("Files"), {"Files": True, "Activity": False, "Operations": False})
-        self.assertEqual(shown("Learning"), {"Files": True, "Activity": False, "Operations": False})
-        self.assertEqual(shown("Brief Cadence"), {"Files": False, "Activity": True, "Operations": False})
-        self.assertEqual(shown("Health"), {"Files": False, "Activity": False, "Operations": True})
-        self.assertEqual(shown("Management"), {"Files": False, "Activity": False, "Operations": True})
-        _, nav = self.rail("Reports")
+        self.assertEqual(shown("Today"), {"Files": False, "Operations": False})
+        self.assertEqual(shown("Files"), {"Files": True, "Operations": False})
+        self.assertEqual(shown("Learning"), {"Files": True, "Operations": False})
+        self.assertEqual(shown("Health"), {"Files": False, "Operations": True})
+        self.assertEqual(shown("Management"), {"Files": False, "Operations": True})
+        _, nav = self.rail("Health")
         self.assertIn('<ul class="subnav" aria-label="Files pages" hidden>', nav)
-        self.assertIn('<ul class="subnav" aria-label="Activity pages">', nav)
+        self.assertIn('<ul class="subnav" aria-label="Operations pages">', nav)
         # The sub-entry that is the page is the current one; its entry is not.
-        self.assertRegex(nav, r'data-section="Reports" aria-current="page"><span class="nm">Reports</span>')
-        self.assertNotRegex(nav, r'data-section="Activity"[^>]*aria-current')
+        self.assertRegex(nav, r'data-section="Health" aria-current="page"><span class="nm">Health</span>')
+        self.assertNotRegex(nav, r'data-section="Operations"[^>]*aria-current')
         self.assertIn('.rail nav .subnav[hidden] { display: none; }', SHELL_CSS)
 
     def test_an_entry_with_no_page_opens_its_first_sub_entry(self):
         """sd:15969: Files and Operations have no page. A click on one answered "not built yet"; it now opens the first
         sub-entry, in the operator's order. An entry with a page keeps it, and one with neither stays unbuilt."""
-        pages = "window.SHELL_PAGES = { Health: '/health', Management: '/management', Designs: '/designs', Studio: '/studio', Activity: '/activity', Reports: '/reports' };\n"
+        pages = "window.SHELL_PAGES = { Health: '/health', Management: '/management', Designs: '/designs', Studio: '/studio', Activity: '/activity' };\n"
 
         def link(nav, name):
             found = re.search(rf'<a href="([^"]*)" data-section="{name}"([^>]*)>', nav)
@@ -2456,12 +2455,12 @@ class TheRail(unittest.TestCase):
         self.assertEqual(groups["Work"], ["Writing", "Tasks", "Research", "Tickets"])
         self.assertEqual(groups["Now"], ["Decide", "Today", "Briefs", "Messages"], "the operator's order outranks the core's first entry")
         self.assertEqual(groups["Knowledge"][0], ["Files", False, ["Studio", "Documents", "Designs", "Learning"]])
-        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Metrics", ["Operations", False, ["Health", "Management"]]], "an order that is no list is no order")
+        self.assertEqual(groups["Fleet"], ["Activity", "Jobs", "Metrics", ["Operations", False, ["Health", "Management"]]], "an order that is no list is no order")
         self.assertEqual(groups[""], ["Settings", "Help"], "the group with no name is not ordered")
         # sd:15785: the order before the operator's own goes to Settings' Sidebar view, each group's entries without the sub-entries.
         self.assertEqual(self.usual, {"Now": ["Today", "Briefs", "Decide", "Messages"], "Work": ["Research", "Tasks", "Tickets", "Writing"],
                                       "Knowledge": ["Files", "Notes", "Skills", "Watches"], "Areas": ["Personal"],
-                                      "Fleet": ["Activity", "Metrics", "Operations"]})
+                                      "Fleet": ["Activity", "Jobs", "Metrics", "Operations"]})
         self.assertIn("groups: GROUPS, railDefault: RAIL_DEFAULT,", SHELL_JS)
 
     PLUGINS = ("window.SHELL_PLUGINS = [\n"
@@ -2476,7 +2475,7 @@ class TheRail(unittest.TestCase):
         groups = dict(self.rail(before=self.PLUGINS)[0])
         self.assertEqual(groups["Areas"], ["Alpha", "Personal", "Zebra"], "an area with no group is a dashboard of Areas, by name")
         self.assertEqual(groups["Work"], ["Research", "Tasks", "Boards", "Tickets", "Writing"], "after: right behind the entry it names")
-        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Zoo", "Metrics", ["Operations", False, ["Health", "Management"]]],
+        self.assertEqual(groups["Fleet"], ["Activity", "Jobs", "Zoo", "Metrics", ["Operations", False, ["Health", "Management"]]],
                          "before, with no group: the group of the entry it names, right ahead of it")
         self.assertEqual(groups["Knowledge"][0], ["Files", False, ["Albums", "Designs", "Documents", "Learning", "Studio"]], "under: a sub-entry, by name")
         self.assertEqual(groups["Plugins"], ["Plain"], "a page with no area keeps the Plugins group")
@@ -2490,15 +2489,15 @@ class TheRail(unittest.TestCase):
     def test_a_closed_entry_carries_the_badge_its_hidden_sub_entries_would_show(self):
         """A count is not lost with the list: closed, the entry shows the worst badge among its own and its sub-entries',
         and says which page it is of. Open, each shows its own."""
-        counts = ("window.SHELL_COUNTS = { pages: { Reports: { n: 2, state: 'warning', what: 'late' }, 'Brief Cadence': { n: 5, state: 'info', what: 'due' },"
+        counts = ("window.SHELL_COUNTS = { pages: { Management: { n: 2, state: 'warning', what: 'late' }, Health: { n: 5, state: 'info', what: 'due' },"
                   " Documents: { n: 1, state: 'ok', what: 'new' } } };\n")
         _, closed = self.rail(before=counts)
-        self.assertIn('data-section="Activity"><svg data-icon="activity"></svg><span class="nm">Activity</span><span class="count warning" title="2 late in Reports">2', closed)
+        self.assertIn('data-section="Operations"><svg data-icon="heart-pulse"></svg><span class="nm">Operations</span><span class="count warning" title="2 late in Management">2', closed)
         self.assertNotIn('title="1 new', closed, "a badge whose state is ok does not show")
-        _, opened = self.rail("Activity", before=counts)
-        self.assertIn('<span class="nm">Activity</span><kbd>g a</kbd>', opened)
-        self.assertIn('data-section="Reports"><span class="nm">Reports</span><span class="count warning" title="2 late">2', opened)
-        self.assertIn('data-section="Brief Cadence"><span class="nm">Brief Cadence</span><span class="count info" title="5 due">5', opened)
+        _, opened = self.rail("Operations", before=counts)
+        self.assertIn('<span class="nm">Operations</span></a>', opened)
+        self.assertIn('data-section="Management"><span class="nm">Management</span><span class="count warning" title="2 late">2', opened)
+        self.assertIn('data-section="Health"><span class="nm">Health</span><span class="count info" title="5 due">5', opened)
 
     def test_files_opens_the_first_of_its_pages_and_personal_its_place(self):
         pages = "window.SHELL_PAGES = { Today: '/', Documents: '/documents', Designs: '/designs' };\n"
@@ -2513,8 +2512,8 @@ class TheRail(unittest.TestCase):
         core = "https://example.test/pack/issues/new?body=Dashboard%20page%3A%20__PAGE__%0A"
         said = ("window.SHELL_PLUGINS = [{ label: 'Boards', route: '/bd', views: [] }, { label: 'No Origin', route: '/no', views: [] }];\n"
                 f"window.SHELL_FEEDBACK = {{ core: '{core}', pages: {{ Boards: 'https://example.test/boards/issues/new?body=__PAGE__' }} }};\n")
-        self.rail("Brief Cadence", before=said)
-        self.assertEqual(self.feedback, core.replace("__PAGE__", "Brief%20Cadence"))
+        self.rail("Jobs", before=said)
+        self.assertEqual(self.feedback, core.replace("__PAGE__", "Jobs"))
         self.rail("Boards", before=said)
         self.assertEqual(self.feedback, "https://example.test/boards/issues/new?body=Boards")
         self.rail("No Origin", before=said)
@@ -2663,7 +2662,7 @@ class TheShapeshiftBar(unittest.TestCase):
         # now on every page that marks row 1 (data-shift). The pages whose own bar has readings of its own keep theirs.
         marked = [p for p in sorted(V2.glob("*.html")) if "data-shift" in p.read_text(encoding="utf-8")]
         # sd:15772: Contributions and GitHub are the GitHub plugin's documents now, so the pack holds neither.
-        for name in ("reports", "activity", "briefs", "today", "health", "designs", "management", "decide"):
+        for name in ("jobs", "activity", "briefs", "today", "health", "designs", "management", "decide"):
             self.assertIn(V2 / f"{name}.html", marked)
         for name in ("contributions", "github"):
             self.assertFalse((V2 / f"{name}.html").exists(), name)
@@ -2818,7 +2817,6 @@ class TheOneViewModel(unittest.TestCase):
         kept: set[str] = set()
         for name in re.findall(r'src="/ui/([\w-]+\.js)', self.PAGES[stem]):
             js = PAGE_JS.get(name, "")
-            # The whole statement: Briefs declares one list for /briefs and one for /briefs/cadence (`? [...] : [...]`).
             block = re.search(r"^ *window\.PAGE_VIEWS = (\(window\.PAGE_VIEWS \|\| \[\]\)\.concat\()?([^{;\n]*\[?\n?\s*\{ id: .*?\])(\.filter\(v => [^\n]*\))?\)?;", js, re.S | re.M)
             if not block:
                 continue
@@ -2838,11 +2836,11 @@ class TheOneViewModel(unittest.TestCase):
         from sd_dashboard import v2
         # A page served only under another section's route (watch.html, sd:11214) is not a rail page.
         more = {html.removesuffix(".html") for entry in v2.registry.PAGES for _, html in entry.more}
-        # sd:15772: two rail pages share another's document: Brief Cadence is on briefs.html and Learning on documents.html.
+        # sd:15772: one rail page shares another's document: Learning is on documents.html.
         self.assertEqual(set(self.PAGES) - more, {entry.html.removesuffix(".html") for entry in v2.registry.PAGES},
                          "a page joined the rail without this test reading it")
         self.assertEqual({entry.section: entry.html for entry in v2.registry.PAGES if entry.html != f"{entry.name}.html"},
-                         {"Brief Cadence": "briefs.html", "Learning": "documents.html"})
+                         {"Learning": "documents.html"})
 
     def test_no_page_draws_tabs_outside_the_shells_view_switch(self):
         found = [(name, m.group(0)) for name, text in [*((f"{k}.html", v) for k, v in self.PAGES.items()), *PAGE_JS.items()]
@@ -2862,7 +2860,7 @@ class TheOneViewModel(unittest.TestCase):
             if kept - panels:
                 elsewhere[stem] = sorted(kept - panels)
         self.assertEqual((stray, missing), ([], []))
-        self.assertEqual(elsewhere, {"health": ["checkouts"], "management": ["repos"]})
+        self.assertEqual(elsewhere, {"health": ["checkouts", "jobs"], "jobs": ["checkouts", "machine", "status"], "management": ["repos"]})
 
 
 class TheFilterBar(unittest.TestCase):

@@ -80,7 +80,7 @@ class TheRegistry(unittest.TestCase):
         self.assertEqual(len(ENTRIES), len(re.findall(r"\['[A-Za-z ]+', '[a-z0-9-]+', '", GROUP_BLOCK)))
         self.assertEqual(len(ENTRIES), len(set(ENTRIES)))
         self.assertLess(set(GROUPS), set(ENTRIES))
-        for name in ("Files", "Learning", "Brief Cadence", "Reports"):
+        for name in ("Files", "Learning", "Jobs", "Health"):
             self.assertIn(name, ENTRIES)
 
     def test_each_page_module_registers_one_page(self):
