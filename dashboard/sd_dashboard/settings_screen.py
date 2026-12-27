@@ -39,6 +39,7 @@ setting rows read and written on the page's own connection (`sd_db.writes`), as 
 from __future__ import annotations
 
 import contextlib
+import importlib.machinery
 import json
 import re
 import sqlite3
@@ -537,9 +538,12 @@ def request_plugin(payload) -> object:
 
 #: A full commit id, as the preview names it and the verb takes it back.
 COMMIT = re.compile(r"[0-9a-f]{40}")
+#: What a pages folder runs: the page's script, and each file Python here imports, compiled ones too (sd:16010). `.pyd` is
+#: Windows' extension module, which `all_suffixes` names there only.
+CODE = (".js", ".pyd", *importlib.machinery.all_suffixes())
 #: The files of a plugin's checkout that run on this machine: its pages' code, its manifest's commands, its scripts, and
 #: the skills and agents the next `sd_install.py --user` copies for the operator's agents to follow (sd:15862).
-RUNS = re.compile(r"(?:^|/)(?:sd-plugin\.json|bin/[^/]+|(?:skills|agents)/.+|[^/]+\.(?:py|js|sh))$")
+RUNS = re.compile(rf"(?:^|/)(?:sd-plugin\.json|bin/[^/]+|(?:skills|agents)/.+|[^/]+(?:\.sh|{'|'.join(map(re.escape, CODE))}))$")
 PREVIEW_COMMITS = 30
 PREVIEW_FILES = 80
 PREVIEW_VERSIONS = 5
@@ -742,8 +746,8 @@ def _pages(body: dict) -> PurePosixPath | None:
 def _code(pages: PurePosixPath, files) -> list[str]:
     """The code of a pages folder's (path, whether it is a link) files. A link of another name may be a package the
     dashboard imports, so it is named too."""
-    return sorted(f"{pages / path}{'' if path.endswith(('.py', '.js')) else ' (a link, not followed)'}"
-                  for path, link in files if link or path.endswith((".py", ".js")))
+    return sorted(f"{pages / path}{'' if path.endswith(CODE) else ' (a link, not followed)'}"
+                  for path, link in files if link or path.endswith(CODE))
 
 
 def _files_at(top: str, commit: str, plugin: PurePosixPath, pages: PurePosixPath) -> list[tuple[str, bool]]:
@@ -781,7 +785,7 @@ def _files_at(top: str, commit: str, plugin: PurePosixPath, pages: PurePosixPath
 
 
 def _files_in(root: Path, pages: PurePosixPath) -> list[tuple[str, bool]]:
-    """`_files_at` for the folder on disk."""
+    """`_files_at` for the folder on disk. Of a `__pycache__`, only what git tracks: the rest is this machine's own cache."""
     import os
 
     def stop(error: OSError):
@@ -797,6 +801,10 @@ def _files_in(root: Path, pages: PurePosixPath) -> list[tuple[str, bool]]:
             folders[:] = [name for name in folders if name not in ("__pycache__", ".git")]
             paths = [Path(at) / name for name in (*folders, *files)]
             found += [(path.relative_to(folder).as_posix(), path.is_symlink()) for path in paths if path.is_symlink() or path.name in files]
+        # Outside git this lists nothing. A tracked cache file can run in place of its source (sd:16010).
+        for name in _git("ls-files", "-z", cwd=folder).stdout.split("\0"):
+            if "__pycache__" in PurePosixPath(name).parts and os.path.lexists(folder / name):
+                found.append((name, (folder / name).is_symlink()))
     except OSError as error:
         raise PagesUnread(f"{str(pages)!r}: {error.strerror}") from None
     return found
