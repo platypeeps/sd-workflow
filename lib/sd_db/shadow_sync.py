@@ -404,15 +404,21 @@ class _SearchBudget:
     deadline: float
     requests: int = 0
 
-    def page(self, query, cursor, runner):
-        left = self.deadline - time.monotonic()
-        if self.remaining <= 0:
-            return {}, "collection request limit exhausted"
+    def take(self, *, started: bool = False) -> tuple[float, str]:
+        """Spend one request: `(its timeout, "")`, or `(0, the limit that ran out)` with nothing spent. A `started`
+        one is counted and never refused."""
+        left = GH_TIMEOUT_SECONDS if started else self.deadline - time.monotonic()
+        if self.remaining <= 0 and not started:
+            return 0, "collection request limit exhausted"
         if left <= 0:
-            return {}, "collection time limit exhausted"
+            return 0, "collection time limit exhausted"
         self.remaining -= 1
         self.requests += 1
-        return _page(query, cursor, runner, timeout=min(GH_TIMEOUT_SECONDS, left))
+        return min(GH_TIMEOUT_SECONDS, left), ""
+
+    def page(self, query, cursor, runner):
+        timeout, spent = self.take()
+        return ({}, spent) if spent else _page(query, cursor, runner, timeout=timeout)
 
 
 def search(query: str, runner=None, *, budget=None, observed=None) -> tuple[list[dict], bool, str]:
@@ -1190,11 +1196,13 @@ def _sync(
     search_budget = _SearchBudget(max_requests - reserve,
                                  budget.deadline - (min(120, max_seconds / 2) if reserve else 0))
     previous = read_watermark(connection, tracker)
-    taking = repos.intake_repos(connection)
+    unread_policies: list[str] = []
+    taking = repos.intake_repos(connection, unread_policies)
     intake = tuple(dict.fromkeys(taking.values()))
     mine = tuple(dict.fromkeys(slug for path, slug in taking.items() if repos.issues_scope(connection, path) == "mine"))
     result = collect(previous, moment, runner, since=since, max_requests=max_requests,
                      max_seconds=max_seconds, budget=search_budget, intake=intake, mine=mine)
+    result.incomplete += unread_policies
     # Stale rows wait for a run whose buckets completed: one that failed may fail these reads too.
     reader = Client(search_budget, runner=runner)
     closing, unconfirmed, opened = confirm_absent(connection, result.swept, reader, tracker=tracker)

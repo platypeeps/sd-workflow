@@ -1254,20 +1254,15 @@ def is_audit_note(note: Any) -> bool:
 def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict | None = None) -> list[str]:
     """The status choices a write through `change_status` accepts.
 
-    `state` is the item's `item_state` when the caller holds it already, read
-    in the same snapshot, so a caller listing many items reads each history
-    once (sd:2380); it must be this item's.
+    `state` is the item's `item_state` when the caller holds it already, read in the same snapshot, so a caller
+    listing many items reads each history once (sd:2380); it must be this item's.
 
-    A `TASK_STATUS_KINDS` item gets `TASK_STATUSES`; a `hand_idea` row gets
-    `IDEA_STATUSES`;
-    every other kind, and any item with a queued or running build,
-    gets none. A vault base row is an `idea` that is no `hand_idea`, so it
-    gets none: it moves by stage only (sd:3972).
+    A `TASK_STATUS_KINDS` item gets `TASK_STATUSES`; a `hand_idea` row gets `IDEA_STATUSES`; every other kind, and
+    any item with a queued or running build, gets none. A vault row gets none, whatever its kind: it moves by stage
+    only (`writes.refuse_base_status`, sd:3972, sd:15889).
 
-    The dashboard item screen offers exactly these choices, but only on the
-    panels it renders: `task`, `TASK_STATUS_KINDS` and `hand_idea` items
-    always, and no other kind. `edit_item` accepts a followup's details since sd:809, and since sd:816 the screen renders the matching
-    form instead of a hint naming the CLI's `sd task edit`.
+    The dashboard item screen offers exactly these choices, but only on the panels it renders: `task`,
+    `TASK_STATUS_KINDS` and `hand_idea` items always, and no other kind.
     """
     if state is not None and state["item"]["id"] != item:
         raise WorkflowError(f"the state given is item {state['item']['id']}'s, not item {item}'s")
@@ -1276,7 +1271,10 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
         "SELECT 1 FROM build WHERE item = ? AND status IN ('queued', 'running') LIMIT 1",
         (item,),
     ).fetchone()
-    if active:
+    # Read when the rule runs: `sources` imports this module.
+    from .sources.vault import SOURCE as VAULT
+
+    if active or row["source"] == VAULT:
         return []
     if row["kind"] in TASK_STATUS_KINDS:
         return list(TASK_STATUSES)
@@ -1778,9 +1776,9 @@ def add_item_note(
 ) -> dict:
     """Add a human note; status and execution history have their own writers.
 
-    `session` is the note's session, `who` when not given (sd:6023).
-    `harness_session` is the harness session beside a `session` that names
-    the user, as a CLI ruling keeps (pack sd:6046).
+    `session` is the note's session, `who` when not given (sd:6023). `harness_session` is the harness session beside
+    a `session` that names the user, as a CLI ruling keeps (pack sd:6046). Every writer's claim is refused while
+    another session's holds the item, in the write's own transaction: two cannot both pass (sd:11059, sd:15882).
     """
     who = _text(who, "who")
     body = _text(body, "body")
@@ -1790,6 +1788,8 @@ def add_item_note(
         _checked_state(connection, item, expected_revision)
         if kind == "decision":
             _whole_cap_ruling(connection, body)
+        if status_notes.is_claim(body) and (held := status_notes.held_claim(connection, item, session or who)):
+            raise WorkflowError(held)
         note = add_note(connection, item, kind, body, session=session or who, harness_session=harness_session)
         state = item_state(connection, item)
         state["note"] = next(row for row in state["notes"] if row["id"] == note)

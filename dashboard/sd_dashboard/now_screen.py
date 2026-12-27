@@ -87,7 +87,7 @@ from urllib.parse import quote
 
 from sd_db import operations, progress, reads, repos
 from sd_db.errors import SdDbError
-from sd_db.lane_rows import WAITS_ON_PR
+from sd_db.lane_rows import WAITS_ON_PR, lane_read_once
 
 from . import (
     active_sessions,
@@ -1089,14 +1089,18 @@ ETA_RUNS = 3
 def queues(connection: sqlite3.Connection, now: str) -> dict:
     """The Queues panel (pack sd:6946): `sd_db.today.queues`, ready items, builds and the lane in one list, as
     `sd today` prints it, and `suggested`, what sd-next offers next, which the Queue view's Suggested rows show
-    (pack sd:7314). A read that failed is `error`, so the page says the queues were not read, never empty."""
+    (pack sd:7314). A read that failed is `error`, so the page says the queues were not read, never empty; the
+    suggested read has its own, `suggested_error`, so its failure is not told as the lane's (sd:15996)."""
     from sd_db import today
 
+    found, reading = {"rows": [], "suggested": [], "error": "", "suggested_error": ""}, "error"
     try:
-        rows = today.queues(connection, now=now)
-        return {"rows": rows, "suggested": today.suggested(connection, now=now, queued=rows), "error": ""}
+        found["rows"] = today.queues(connection, now=now)
+        reading = "suggested_error"
+        found["suggested"] = today.suggested(connection, now=now, queued=found["rows"])
     except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
-        return {"rows": [], "suggested": [], "error": str(failure) or "the queues could not be read"}
+        found[reading] = str(failure) or "the queues could not be read"
+    return found
 
 
 #: sd:10915: an advisory item is a `task-ref` item whose ref starts with one of these. One prefix for every filing
@@ -1272,7 +1276,14 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     `digest` is Since yesterday (sd:6002, `digest`): merged per repo, failed with why and fix, questions waiting.
     The flaky heads (pack sd:7663, `flaky_rows`) are look rows in `needs`, a group of two or more; a lane read that failed,
     or lane entries it could not read (pack sd:7706), is the partial `dark:flaky` row.
+
+    The document's reads share one scan of the lane's rows (sd:15990, `lane_read_once`): fourteen took half of it.
     """
+    with lane_read_once(connection):
+        return _document(connection, now=now, fleet=fleet, jobs=jobs, jev=jev, herdr=herdr, lanes=lanes)
+
+
+def _document(connection: sqlite3.Connection, *, now: str, fleet, jobs, jev, herdr, lanes) -> dict:
     collect_area, kept = fleet or fleet_module.collect, {}
 
     def read(area):

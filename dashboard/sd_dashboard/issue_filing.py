@@ -174,6 +174,7 @@ class _Folded:
     def spans(self, text: str) -> list[list[int]]:
         """Where a name stands in `text`, merged where two overlap. A fold can change a length (`ß` is `ss`), so each
         end of a match is mapped to the text by the folded length of the text before it, outward: never half a name.
+        A match takes the combining marks after it: `J` and a caron fold to one character, so the length ends at `J`.
 
         A plain name keeps an ASCII boundary, or `github` would lose its tail to a host named `hub`. It is read in
         the text as given: `é` beside the name is no letter of a word here, and neither is `ß`, though it folds to `ss`.
@@ -187,6 +188,8 @@ class _Folded:
             while at >= 0:
                 start = bisect.bisect_right(range(len(text) + 1), at, key=before) - 1
                 end = bisect.bisect_left(range(len(text) + 1), at + len(name), key=before)
+                while unicodedata.category(text[end:end + 1] or " ").startswith("M"):
+                    end += 1
                 if not (self.plain and (text[start - 1:start] in _WORD | {"."} or text[end:end + 1] in _WORD)):
                     found.append([start, end])
                 at = folded.find(name, at + 1)

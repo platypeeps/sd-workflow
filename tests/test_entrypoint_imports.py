@@ -10,6 +10,9 @@ level run under another name so its `main` does not start. Then each helper
 module its source imports, at any depth, must be found on the path it set.
 """
 
+# A library change breaks this census and names no path of it: about 1 s or less, so the precheck runs it (sd:15960).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import ast

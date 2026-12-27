@@ -1005,7 +1005,7 @@ details.addEventListener('click', e => {
   b.disabled = true; b.setAttribute('aria-busy', 'true');
   shell.post('/api/place/tiles', { realm: 'machines', tile: b.dataset.tile, action: b.dataset.tileAct })
     .then(got => shell.toast(got?.host ? `${b.dataset.tileAct}: asked ${got.host}; it starts within five minutes` : `${b.dataset.tileAct} started`), err => shell.toast(`${b.dataset.tileAct} did not start: ${err.message}`))
-    .then(reread).then(() => { if (machineShown) machineDetails(machineShown, false); });
+    .then(reread).then(() => { if (view === 'machines' && machineShown) machineDetails(machineShown, false); }); // another view keeps its own Details
 });
 // This machine (health.js) shows the machine its chooser last kept: the link says which before it opens.
 details.addEventListener('click', e => {

@@ -240,12 +240,13 @@ def public_check(connection):
     return lambda slug, text: filing.comment_findings(connection, slug, text)
 
 
-def issue_loop(sd_db, connection, *, strict: bool, recovery: bool = False) -> int:
+def issue_loop(sd_db, connection, *, strict: bool, recovery: bool = False, **budget) -> int:
     """One pass of the forge issue loop after the syncs, and its exit code (pack sd:15778).
 
     A recovery run and a library without the loop make no pass. A pass with nothing to say prints nothing, so a
     machine with no `file` repository reads as before. A forge call that failed is named, exits 1 under `--strict`,
     and is retried by the next run; a held lock is named and is no failure: the run that holds it makes the pass.
+    `budget` is the verb's `max_requests` and `max_seconds`, which the pass has to itself, as each tracker has.
     """
     run = getattr(sd_db, "issue_loop", None)
     if recovery or run is None:
@@ -253,7 +254,7 @@ def issue_loop(sd_db, connection, *, strict: bool, recovery: bool = False) -> in
     from sd_db.errors import SdDbError  # noqa: PLC0415 - `library()` made it importable
 
     try:
-        result = run(connection, check=public_check(connection))
+        result = run(connection, check=public_check(connection), **budget)
     except tuple(refusals()) as error:
         print(f"{LOOP} not run: {error}")
         return 0
@@ -316,7 +317,8 @@ def shadow_sync(args) -> int:
                 alerts["mention_days"] = days
             result = sd_db.sync_shadow(connection, tracker=name, **options, **alerts)
             code = max(code, report_sync(result, name=name, strict=strict))
-        code = max(code, issue_loop(sd_db, connection, strict=strict, recovery=recovery))
+        # Outside a recovery run, which makes no pass, `options` holds the two limits only.
+        code = max(code, issue_loop(sd_db, connection, strict=strict, recovery=recovery, **options))
     except tuple(refused) as error:
         print(f"sd: {error}", file=sys.stderr)
         return next(value for kind, value in refused.items() if isinstance(error, kind))

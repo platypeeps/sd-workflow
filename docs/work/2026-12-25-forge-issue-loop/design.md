@@ -49,11 +49,14 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   hand-written reason, and the pull requests and commits of the item's own delivery record in that repository:
   the `Code delivery <pull request> at <commit>` note `sd-ship` writes for each verified merge, which
   `sd task show` prints as "delivered by", and the commit the move to done names. A pull request is linked when
-  the forge's synced rows hold it as a merged one of that repository. No branch name and no closing reference is
+  the forge's synced rows hold it as a merged one of that repository. While they do not hold it yet, the close
+  waits for the next sync and the run names the pull request (sd:15831). A delivery older than 90 days holds
+  nothing: the nightly prune drops such a row. No branch name and no closing reference is
   read. A train member's record names its own pull request, which GitHub merges when the train lands and which
   holds its review; the train's pull request is not linked. A delivery in another repository links nothing here.
   The issue is read first: one that moved to another repository gets no comment and no close, and the item
-  records the move (`fields.forge.close.state` = `moved`, and a note).
+  records the move (`fields.forge.close.state` = `moved`, and a note). A number the forge says is a pull request
+  gets none either, and the item records `pull` (sd:15834).
   The clauses the machine adds to a close reason (`resolved open notes 12`, `kept open notes 9`, `waived: ...`) are
   no part of it, with or without a reason before them. An item with no reason and no link gets the neutral line.
 - **Public-safety check.** The caller passes `check(slug, text)`. The pack's verb passes the dashboard's
@@ -78,6 +81,10 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   one neutral line with no item text. The issue closes either way. What was held back and why is recorded in
   `fields.forge.close.held`, in the item's closing note and in a `held:` line of the run; none of them quote the text.
 - **Verb and job.** `sd shadow sync` runs one pass after its per-tracker syncs, under the shadow-sync lock.
+  `--max-requests` and `--max-seconds` bound the pass's own forge calls, as they bound each tracker's (sd:15827).
+  They are read before each issue but the first, not inside one: a close cut short would be cut at the same call by
+  each retry, and so would the read of who is signed in. Each pass starts at a random entry, of the two phases and
+  of the issues in each, so one that fails each time keeps no other waiting for ever. No cursor is stored.
   A recovery run (`--since`, `--until`) skips it. The existing hourly hub job therefore runs it:
   no new verb, no new job, no change in the system repository. `shadow_sync.sync` still closes nothing.
 
@@ -108,8 +115,10 @@ Rejected: a new state kind for the close steps. The item's own `fields.forge` ho
 | Intake read | Nothing | The issue read fails or answers another issue | Reported; no item; the next run reads it again | `TheIntake.test_a_failed_read_files_nothing_and_the_next_run_files_it` |
 | Intake file | Item, its outside-text note and `fields.forge.intake`, one transaction | The process stops before the commit | The transaction rolls back; the next run files it once; the unique `(source, external_id)` index refuses a second item | `TheIntake.test_a_run_stopped_between_the_read_and_the_write_leaves_nothing_and_the_next_files_once` |
 | Intake viewer | Nothing | The read of who is signed in fails | Reported; no issue is filed this run; close-back still runs; the next run reads it again | `TheIntake.test_an_unknown_signed_in_user_files_nothing` |
-| Intake skip | The `shadow` row's `filed`, `state` or `kind`, one statement | The write fails | The run stops with the error and exits 1 under `--strict`; the row is read again next run | `TheIntake.test_twenty_own_issues_ahead_of_one_outside_issue_do_not_starve_it` covers the write, not its failure |
-| Close read | Nothing, or `close.state` = `moved` and a note, one transaction | The read fails | Reported; no comment and no close; the next run reads again | `TheCloseBack.test_a_failed_read_before_the_comment_posts_nothing`, `test_a_transferred_issue_gets_no_comment_and_no_close` |
+| Intake skip | The `shadow` row's `filed`, `state` or `kind`, one statement | The write fails | Intake stops and the error is reported beside the items it filed; close-back still runs; exits 1 under `--strict`; the row is read again next run (sd:15832) | `TheIntake.test_a_database_failure_during_intake_reports_the_items_filed_and_runs_close_back` |
+| Close read | Nothing, or `close.state` = `moved` or `pull` and a note, one transaction | The read of the issue, or of the item's own rows, fails | Reported under that read's name; no comment and no close; the next run reads again | `TheCloseBack.test_a_failed_read_before_the_comment_posts_nothing`, `test_a_failed_database_read_is_named_as_that_read_and_posts_nothing`, `test_a_transferred_issue_gets_no_comment_and_no_close`, `test_a_pull_request_gets_no_comment_and_no_close` |
+| Close wait | Nothing: the delivery's pull request is not stored as merged | The sync never stores it | The run names it each time under `skipped:`; `sd shadow sync --since <before the merge>` stores it; the next run closes | `TheCloseBack.test_a_delivery_whose_pull_request_is_not_stored_waits_for_the_next_sync` |
+| Read of an issue or the viewer | Nothing | The pass spent its request or time budget | No call; the pass stops and says so, exits 1 under `--strict`; the next run goes on. The first issue is always read, and an issue already read finishes: at most four calls over | `TheGitHubProvider.test_a_pass_that_spends_its_budget_stops_and_the_next_goes_on`, `test_the_smallest_budget_files_one_issue_and_closes_one_in_a_pass`, `test_no_row_that_fails_each_time_keeps_the_rest_waiting_for_ever` |
 | Any close record | `fields.forge.close`, read and written in one write transaction | Another writer commits an edit of the item's `fields`, an area say, while the loop records a step | The edit lands before the loop's read or after its write, never between: both stand | `TheCloseBack.test_an_edit_committed_while_the_close_is_recorded_is_not_lost` |
 | Close intent | `fields.forge.close` = `commenting` with the comment's token, and the outcome and hold of the comment about to post, written before each post | The process stops before the post | The next run finds no comment with the token and posts under the same token; the close says the outcome of the comment that landed (`test_a_comment_posted_again_and_its_close_say_the_same_outcome`) | `TheCloseBackResumes.test_a_run_stopped_before_the_comment_posts_it_under_the_recorded_token` |
 | Comment | The forge's comment, marked with the token | The post fails, or its answer is lost | Unknown, so the next run searches the issue's comments for the token before it posts; a failed search posts nothing | `test_a_failed_comment_is_reported_not_recorded_closed_and_retried`, `test_a_comment_whose_answer_was_lost_is_found_by_its_token_and_not_posted_twice`, `test_a_failed_search_for_the_comment_posts_nothing` |

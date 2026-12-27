@@ -172,8 +172,8 @@ def whole_tree_rule(root: pathlib.Path, path: str, revisions: tuple[str, ...]) -
     always-run marker, a line of its own, in the file at one of `revisions`. The gate runs such a module on every
     change, and `make lint` runs the type ratchet of one, so a later head that raises its ceiling was checked
     by that ceiling alone. `single_round` reads the head and the fork: a head that drops the marker, or the
-    module, changes the gate as well. No list of names is kept. A file that does not decode, or that git reads
-    at none of them, counts: unread is not plain.
+    module, changes the gate as well. No list of names is kept. A file that does not decode, that is at none of
+    them, or that git could not read at one counts: unread is not plain (sd:15888).
 
     Every other test a later head weakens stays unread: that is the one-round rule's stated cost, not this
     fence's."""
@@ -186,24 +186,15 @@ def whole_tree_rule(root: pathlib.Path, path: str, revisions: tuple[str, ...]) -
             texts.append(sd_lib.git_show(root, f"{revision}:{path}"))
         except UnicodeError:
             return True
+        # No text is a file `revision` does not hold only when git lists none there: any other answer is a failed read.
+        if texts[-1] is None and sd_lib.git_output(["ls-tree", "--full-tree", "--name-only", revision, "--", path], root) != "":
+            return True
     return all(text is None for text in texts) or any(
         line.rstrip() == ALWAYS_RUN_MARKER for text in texts for line in (text or "").splitlines())
 #: What a decoded value is called when the receipt refuses it for not being an
 #: object. JSON's names, not Python's: the reader is looking at a review's
 #: output. `bool` is looked up by exact type, so it does not fall into `int`.
 JSON_KINDS = {list: "array", str: "string", int: "number", float: "number", bool: "boolean", type(None): "null"}
-
-
-def design_only(paths: list[str]) -> bool:
-    """Whether a branch changes design records and agent instructions alone, one record at least (sd:3519).
-
-    PR #260 changed `docs/work/` and `CLAUDE.md`, merged with `--deliver` and
-    closed two build items whose steps nobody built. A design associates with
-    its item; the build delivers it.
-    """
-    return any(path.startswith(DESIGN_RECORDS) for path in paths) and all(
-        path.startswith((DESIGN_RECORDS, ".claude/rules/")) or path.split("/")[-1].casefold() in AGENT_INSTRUCTION_NAMES
-        for path in paths)
 
 
 def capture_too_deep(data: bytes, limit: int = REVIEW_CAPTURE_DEPTH) -> bool:

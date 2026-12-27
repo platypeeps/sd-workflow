@@ -186,6 +186,7 @@ def eligible(connection, *, now: str | None = None) -> list[dict]:
     A recurring row is a chore, not code: a weekly one was picked up and
     skipped (pack sd:8861); a press still takes one by hand.
     """
+    from . import teammate  # noqa: PLC0415 -- it imports `build`
     hosts, found = lane_hosts(connection), []
     # An item whose own build the hub blocked on a quiet dispatcher waits for that build to queue again
     # (`_requeue_beat_blocked`): a fresh one from main drops its branch's work (sd:9774).
@@ -195,9 +196,7 @@ def eligible(connection, *, now: str | None = None) -> list[dict]:
     halted = paused_repos(connection)["paused"]  # a paused repository's items wait for Resume (sd:11820)
     lanes: dict | None = None
     for row in reads.backlog_items(connection, status="ready", now=now):
-        if row["recurrence"] or row["id"] in waiting:  # a scheduled occurrence recurs too
-            continue
-        if is_paused(halted, row["repo"]):
+        if row["recurrence"] or row["id"] in waiting or is_paused(halted, row["repo"]):  # an occurrence recurs too
             continue
         try:
             taken = _item(connection, row["id"])
@@ -205,11 +204,11 @@ def eligible(connection, *, now: str | None = None) -> list[dict]:
             continue
         if lane_of(connection, taken["lane_host"]) not in hosts:  # first: another host's items cost no reads
             continue
-        # Its work already waits in the lane or on its pull request: a fresh build from main is empty and
-        # blocks the item (sd:11980). The lane is read once per call, not once per item (sd:12336).
+        # Its work already waits in the lane, on its pull request or on a teammate's branch (sd:15975): a fresh build from
+        # main is empty and blocks the item (sd:11980). The lane is read once per call, not once per item (sd:12336).
         if lanes is None:
             lanes = reads.lane_entries_by_item(connection)
-        if lane_waits(connection, row["id"], lanes) or _pull_waits(connection, row["id"]):
+        if lane_waits(connection, row["id"], lanes) or _pull_waits(connection, row["id"]) or teammate.unlanded(connection, row["id"], lanes):
             continue
         if work_kind(connection, row["id"]) == DESIGN_KIND and connection.execute(
                 "SELECT 1 FROM build WHERE id = (SELECT MAX(id) FROM build WHERE item = ? AND scope = ?) "
@@ -442,11 +441,12 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
 
     An owning build; a run of any of its builds open, or its standing build's ended `lane_failed` and
     waiting on Fix (`lane_fix_check`); a live lane entry, or its newest uncancelled one failed or skipped (Retry);
-    a note since `cutoff`; an item it waits on not done; a hand claim with a reason; or its own pull request open
-    (`_pull_waits`). A hand claim no build followed holds too (sd:12399, sd:12567: a study run or a hand-opened PR
-    has no build to watch), until its linked pull request or a lane entry ends after it (`_ended_after`). Each of
-    those is judged by its time against the claim's: an end older than the claim says nothing of the work the claim
-    began."""
+    a note since `cutoff`; an item it waits on not done; a hand claim with a reason; its own pull request open
+    (`_pull_waits`); or an ended teammate run's branch not landed (`teammate.unlanded`). A hand claim no build followed
+    holds too (sd:12399, sd:12567: a study run or a hand-opened PR has no build to watch), until its linked pull request
+    or a lane entry ends after it (`_ended_after`). Each of those is judged by its time against the claim's: an end older
+    than the claim says nothing of the work the claim began."""
+    from . import teammate  # noqa: PLC0415 -- it imports `build`
     if connection.execute(
             f"SELECT 1 FROM build WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
             "SELECT 1 FROM note WHERE item = ? AND timestamp > ? LIMIT 1", (item, *OWNING, item, cutoff)).fetchone():
@@ -459,7 +459,7 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
         if run is not None and (run["outcome"] is None or run["outcome"] == "lane_failed" and row["scope"] == SCOPE
                                 and _current(connection, {"item": item, "id": row["id"]})):
             return True
-    if lane_waits(connection, item):
+    if lane_waits(connection, item) or teammate.unlanded(connection, item):
         return True
     # An item it waits on that is not done holds it: ready would offer work that cannot start, such as an item
     # waiting on another's open pull request (sd:12089). Unreadable fields hold too (`waiting_on` fails closed).

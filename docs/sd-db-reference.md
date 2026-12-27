@@ -299,6 +299,7 @@ There is no `auto` (note #34749).
 Absence from a search does not close a row, since GitHub's index can omit an open issue: after a complete sweep, each stored open issue of its repositories that neither it nor this run's buckets saw is read directly (`GET repos/{owner}/{repo}/issues/{n}`, on the sync's budget).
 Only the read's own answer closes it: state `closed`, a `pull_request` key, another issue number, or HTTP 410, which GitHub gives for a deleted issue and for a repository whose Issues are disabled (pack sd:5415); its url spelling decides nothing, so an issue that still answers open under its number stays open, renamed or transferred. Any other failed, refused or over-budget read, a 404 too, leaves it open and prints `intake sweep incomplete`.
 A failed or capped sweep reads and closes nothing, holds no cursor and prints the same line.
+An owner preset (`policy.owner.<owner>`) that does not read leaves out that owner's repositories alone, each named on that line (sd:15833).
 A stored open issue of any other repository that no search has seen for a week is read the same way, oldest first, after a run whose buckets completed (pack sd:5415); an open answer counts as a sighting.
 Each GitHub row also keeps `merged_at` and `closed_at` (migration 38, sd:5303), read from the same search page and the direct read: no extra request.
 A reopened row loses both; a date that does not parse keeps the stored one. Rows older than the nightly window get theirs from one `sd shadow sync --since <date>`.

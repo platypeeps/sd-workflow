@@ -193,6 +193,7 @@ kinds.listeners.change[0]({ target: { dataset: { pick: 'other' }, value: '' } })
                             "(path, body) => [500, { error: 'database is locked' }]")
         self.assertIn("The tracked rows were not read: ", out["R"]["rows"])
         self.assertEqual(out["counts"], {"tracked": None})
+        self.assertEqual(out["areaCounts"], {"tracked": None}, "the area pick counts no row nobody read (sd:15890)")
 
 
 if __name__ == "__main__":

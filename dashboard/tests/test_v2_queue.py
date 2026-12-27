@@ -5539,13 +5539,16 @@ const band = () => [...ELS.running.html.matchAll(/<span class="id">sd:(\\d+)</g)
 
     def test_an_answer_with_no_time_does_not_freeze_running_now(self):
         """The review of f023e5a69: the shell reads an unreadable 200 as {}. After a failed read that answer was kept,
-        and no later document could replace one with no time. It is dropped, and the next good read draws."""
-        out = self.run_view("window.shell.view.current = () => 'queue';"
-                            f" NOW_IS = [500, {{ error: 'no answer' }}]; TICKS[0](); {self.MOVES}"
-                            f" NOW_IS = [200, {{}}]; TICKS[0](); {self.MOVES} R.empty = ELS.running.html;"
-                            f" NOW_IS = [200, lists([14])]; TICKS[0](); {self.MOVES} R.again = band();", before=self.BAND)["R"]
-        self.assertIn("<b>Running now was not read:</b> the answer could not be read.", out["empty"])
-        self.assertEqual(out["again"], [14])
+        and no later document could replace one with no time. It is dropped, and the next good read draws. So is one
+        whose time does not read: as text it sorts past every real time (sd:16005)."""
+        for bad in ("{}", "{ ...lists([15]), now: 'unknown' }"):
+            with self.subTest(answer=bad):
+                out = self.run_view("window.shell.view.current = () => 'queue';"
+                                    f" NOW_IS = [500, {{ error: 'no answer' }}]; TICKS[0](); {self.MOVES}"
+                                    f" NOW_IS = [200, {bad}]; TICKS[0](); {self.MOVES} R.empty = ELS.running.html;"
+                                    f" NOW_IS = [200, lists([14])]; TICKS[0](); {self.MOVES} R.again = band();", before=self.BAND)["R"]
+                self.assertIn("<b>Running now was not read:</b> the answer could not be read.", out["empty"])
+                self.assertEqual(out["again"], [14])
 
     def test_an_unreadable_answer_after_a_good_one_is_said(self):
         """Batch review of sd:15969: a 200 that is not JSON reads as {}, and the band kept the old entries as current; a

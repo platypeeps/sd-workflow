@@ -13,12 +13,15 @@ a comment, and a close.
 
     step          state moved                              a failure there                next run
     intake read   nothing                                  the issue is not read          reads it again
-    intake skip   the row's `filed`, `state` or `kind`     the run stops with the error   reads the row again
+    intake skip   the row's `filed`, `state` or `kind`     intake stops, close-back runs  reads the row again
     intake file   the item, its outside-text note and      the transaction rolls back     files it; the unique ref
                   `fields.forge.intake`, one transaction                                  index refuses a second item
     intake viewer nothing                                  who is signed in is not read   files nothing; reads it again
     close read    nothing; `close.state` = moved for an    the issue is not read          reads it again, posts nothing
-                  issue that left the repository
+                  issue that left the repository, pull
+                  for a pull request
+    close wait    nothing: a delivery's pull request is    the item's rows are not read   reads them again
+                  not stored as merged yet
     close intent  `fields.forge.close` = commenting, with  nothing left the machine       posts under the same token
                   the comment's token, outcome and hold
     comment       the forge's comment, marked with the     unknown: posted or not         looks for the token in the
@@ -28,7 +31,7 @@ a comment, and a close.
                                                                                           same state
     closed        `close.state` = closed, and a note       the issue is closed, unrecorded  closes again, then records
 
-With the setting row `sd.ticket_guard` on, a third pass runs between the two (pack sd:15875, slice 3 of
+With the setting row `sd.ticket_guard` on, a third step runs beside the two (pack sd:15875, slice 3 of
 docs/work/2026-12-25-team-hub/design.md): the issue of an item in progress is assigned to the signed-in user, so a
 colleague sees the take on the issue itself. An issue another person holds is not assigned; the item gets one
 `ticket-taken:` note. Close-back does not ask who holds an issue.
@@ -48,16 +51,24 @@ import re
 import secrets
 import sqlite3
 import subprocess
+import time
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from . import reads, repos, tickets, untrusted
 from .database import transaction
 from .errors import SdDbError
 from .review import REF_SOURCE
-from .shadow_sync import GH_TIMEOUT_SECONDS, parse_iso, sync_lock
+from .shadow_sync import (
+    GH_TIMEOUT_SECONDS,
+    MAX_REQUESTS,
+    MAX_SECONDS,
+    _SearchBudget,
+    parse_iso,
+    sync_lock,
+)
 from .workflow import CODE_DELIVERY
 from .writes import add_note, create_item, now, set_item_fields
 
@@ -99,7 +110,11 @@ _GENERATED = re.compile(r"(?:(?:\A|; )(?:resolved open (?:notes?|questions?) \d+
 
 
 class ForgeError(SdDbError):
-    """A forge call that failed or answered what the loop cannot read: its result is unknown."""
+    """A forge call or a read that failed, or an answer the loop cannot read: its result is unknown."""
+
+
+class OverBudget(Exception):
+    """The pass spent its requests or its time, so a call was not made. No `ForgeError`: it ends the pass, no one issue."""
 
 
 def _logins(found) -> list[str] | None:
@@ -142,19 +157,26 @@ class GitHub:
     """GitHub's issues through `gh api`: the one provider, and the shape a second one copies.
 
     `kind` is the remote kind it serves and `tracker` the collector's name for it, which is the ref's prefix too.
-    Every method raises `ForgeError` for a call that failed or an answer that does not read.
+    Every method raises `ForgeError` for a call that failed or an answer that does not read. `viewer` and `issue`
+    raise `OverBudget` past `budget`, the pass's one `_SearchBudget`, but never before the first issue is read: one
+    provider is one pass, and each pass gets one issue whole. The other calls finish an issue whose read it allowed.
+    Refused, any of these would stop each retry of a small budget at the same call (sd:15827).
     """
 
     kind = "github"
     tracker = "github"
     name = "GitHub"
 
-    def __init__(self, runner=None, *, timeout: float = GH_TIMEOUT_SECONDS):
-        self.runner, self.timeout = runner, timeout
+    def __init__(self, runner=None, *, budget: _SearchBudget | None = None):
+        self.runner, self.budget = runner, budget or _SearchBudget(MAX_REQUESTS, time.monotonic() + MAX_SECONDS)
+        self.begun = False  # whether this pass read an issue
 
-    def _api(self, path: str, *, method: str = "GET", body: dict | None = None):
+    def _api(self, path: str, *, method: str = "GET", body: dict | None = None, started: bool = False):
         argv = ["gh", "api", path] if method == "GET" else ["gh", "api", "--method", method, path, "--input", "-"]
-        code, out, err = _run(argv, self.runner, stdin=None if body is None else json.dumps(body), timeout=self.timeout)
+        timeout, spent = self.budget.take(started=started)
+        if spent:
+            raise OverBudget(spent)
+        code, out, err = _run(argv, self.runner, stdin=None if body is None else json.dumps(body), timeout=timeout)
         if code != 0:
             said = [line for line in err.splitlines() if line.strip()]
             raise ForgeError(said[-1].strip()[:300] if said else f"gh exited {code}")
@@ -165,7 +187,7 @@ class GitHub:
 
     def viewer(self) -> str:
         """The login the calls are signed in as: the operator's, whose own issues intake leaves alone."""
-        found = self._api("user")
+        found = self._api("user", started=not self.begun)
         if not isinstance(found, dict) or not isinstance(found.get("login"), str) or not found["login"]:
             raise ForgeError("the read of the signed-in user names no login")
         return found["login"]
@@ -179,7 +201,8 @@ class GitHub:
         nothing of that answer is returned. A url that is no such url, or this repository's with another number,
         is unknown, as every other answer that does not read.
         """
-        found = self._api(f"repos/{slug}/issues/{number}")
+        first, self.begun = not self.begun, True
+        found = self._api(f"repos/{slug}/issues/{number}", started=first)
         place = _PLACE.fullmatch(found["html_url"]) if isinstance(found, dict) and isinstance(found.get("html_url"), str) else None
         if place is None:
             raise ForgeError("the issue read does not say where the issue lives")
@@ -196,7 +219,8 @@ class GitHub:
 
     def assignees(self, slug: str, number: int) -> list[str] | None:
         """Who holds the open issue; None for one that is closed, moved to another repository or a pull request."""
-        found = self._api(f"repos/{slug}/issues/{number}")
+        first, self.begun = not self.begun, True
+        found = self._api(f"repos/{slug}/issues/{number}", started=first)
         place = _PLACE.fullmatch(found["html_url"]) if isinstance(found, dict) and isinstance(found.get("html_url"), str) else None
         if place is None or found.get("state") not in ("open", "closed"):
             raise ForgeError("the issue read does not say where the issue lives and whether it is open")
@@ -210,19 +234,21 @@ class GitHub:
     def assign(self, slug: str, number: int, login: str) -> list[str]:
         """Add `login` to the issue's assignees; who holds it then. GitHub leaves out, with no error, a login that
         may not hold the issue, so an answer without `login` is a failed assign."""
-        held = _logins(self._api(f"repos/{slug}/issues/{number}/assignees", method="POST", body={"assignees": [login]}))
+        held = _logins(self._api(f"repos/{slug}/issues/{number}/assignees", method="POST", body={"assignees": [login]},
+                                 started=True))
         if held is None or login.lower() not in {each.lower() for each in held}:
             raise ForgeError(f"the assign's answer does not name {login} as an assignee")
         return held
 
     def comment(self, slug: str, number: int, body: str) -> None:
-        if not isinstance(self._api(f"repos/{slug}/issues/{number}/comments", method="POST", body={"body": body}), dict):
+        if not isinstance(self._api(f"repos/{slug}/issues/{number}/comments", method="POST", body={"body": body},
+                                    started=True), dict):
             raise ForgeError("the comment's answer is not an object")
 
     def has_comment(self, slug: str, number: int, mark: str, since: str | None) -> bool:
         """Whether a comment written at or after `since` carries `mark`. A full page without it is unknown."""
         query = f"?per_page={COMMENTS_PAGE}" + (f"&since={quote(since, safe='')}" if since else "")
-        found = self._api(f"repos/{slug}/issues/{number}/comments{query}")
+        found = self._api(f"repos/{slug}/issues/{number}/comments{query}", started=True)
         if not isinstance(found, list) or not all(isinstance(each, dict) for each in found):
             raise ForgeError("the comment list is not a list of objects")
         if any(isinstance(each.get("body"), str) and mark in each["body"] for each in found):
@@ -234,12 +260,16 @@ class GitHub:
         return False
 
     def close(self, slug: str, number: int, reason: str) -> None:
-        found = self._api(f"repos/{slug}/issues/{number}", method="PATCH", body={"state": "closed", "state_reason": reason})
+        found = self._api(f"repos/{slug}/issues/{number}", method="PATCH", started=True,
+                          body={"state": "closed", "state_reason": reason})
         if not isinstance(found, dict) or found.get("state") != "closed":
             raise ForgeError("the close's answer does not say closed")
 
     def issue_url(self, slug: str, number: int) -> str:
         return f"https://github.com/{slug}/issues/{number}"
+
+    def pull_url(self, slug: str, number: int) -> str:
+        return f"https://github.com/{slug}/pull/{number}"
 
     def commit_url(self, slug: str, commit: str) -> str:
         return f"https://github.com/{slug}/commit/{commit}"
@@ -259,7 +289,7 @@ class Looped:
     assigned: list[str] = field(default_factory=list)
     #: Issues of items in progress another person holds, each with their login.
     taken: list[str] = field(default_factory=list)
-    #: Repositories set to `file` the loop cannot serve, and issues that moved away, each with its reason.
+    #: Repositories set to `file` the loop cannot serve, and issues it does not close, each with its reason.
     skipped: list[str] = field(default_factory=list)
     #: What failed, each retried by the next run.
     problems: list[str] = field(default_factory=list)
@@ -319,6 +349,13 @@ def _a(kind: str) -> str:
     return f"an {kind}" if kind[:1] in "aeiou" else f"a {kind}"
 
 
+def _drawn(work: list) -> list:
+    """`work` from a random entry on, round to the one before it. A pass its budget cuts short, or `INTAKE_LIMIT`,
+    reads the first entries only, and one that fails each time would else keep the rest waiting for ever (sd:15827)."""
+    at = secrets.randbelow(len(work)) if work else 0
+    return work[at:] + work[:at]
+
+
 def _on(connection: sqlite3.Connection, path: str) -> bool:
     """Whether `path` is set to `file` now. Read before each issue's writes: a run is long, and the switch is live."""
     try:
@@ -359,11 +396,12 @@ def _intake(connection: sqlite3.Connection, served: dict, result: Looped, limit:
     # one only the sweep saw has no mark, so the forge says who opened it and who is signed in, below.
     own = {row["url"] for row in connection.execute("SELECT url FROM shadow WHERE filed = 1")}
     # Unscoped: `issues_scope` is what a page lists, and an outside reporter's issue has no reason of the operator's.
-    new = [(path, row) for path, rows in repos.intake_issues(connection, scoped=False).items() if path in paths
+    # A policy that does not read is named by `file_repos`, and stops no other repository's intake (sd:15833).
+    new = [(path, row) for path, rows in repos.intake_issues(connection, scoped=False, unread=[]).items() if path in paths
            for row in rows if row["url"] not in own]
     result.waiting = max(0, len(new) - limit)
     viewers: dict = {}
-    for path, row in new[:limit]:
+    for path, row in _drawn(new)[:limit]:
         provider, slug, number = paths[path], row["repo"], row["number"]
         if provider not in viewers:
             try:
@@ -418,8 +456,8 @@ def _assign_taken(connection: sqlite3.Connection, served: dict, result: Looped) 
         return
     rows = tickets.issue_rows(connection)
     viewers: dict = {}
-    for item in connection.execute("SELECT id, repo, external_id FROM item WHERE source = ? AND status = 'in_progress' "
-                                   "ORDER BY id", (REF_SOURCE,)).fetchall():
+    for item in _drawn(connection.execute("SELECT id, repo, external_id FROM item WHERE source = ? AND status = 'in_progress' "
+                                          "ORDER BY id", (REF_SOURCE,)).fetchall()):
         ref = parse_ref(item["external_id"])
         if ref is None or ref[1].lower() not in served:
             continue
@@ -475,8 +513,10 @@ def _outcome(row, notes: list) -> tuple[str, str]:
     return COMPLETED, ""
 
 
-def _links(connection: sqlite3.Connection, provider, slug: str, notes: list) -> list[str]:
-    """The pull requests and commits of the item's own delivery record, in the issue's repository, as lines.
+def _links(connection: sqlite3.Connection, provider, slug: str, notes: list) -> tuple[list[str], list[str]]:
+    """`(lines, unstored)`: the pull requests and commits of the item's own delivery record, in the issue's
+    repository, and that record's pull requests of this repository the forge's rows do not hold as merged yet. A
+    delivery older than `retention.ROW_AGE` is not among them: the prune drops such a row, so no sync brings it.
 
     The record is the note `ship.note_merge` wrote for each verified merge of the item (`CODE_DELIVERY`: a pull
     request and its merge commit; `sd task show` prints it as "delivered by"), and the commit its move to done names
@@ -485,16 +525,21 @@ def _links(connection: sqlite3.Connection, provider, slug: str, notes: list) -> 
     reference is read: a branch name used twice published an unrelated pull request as the item's (review round 9
     of sd:15778). No record links the commit of the close alone, if it names one, else nothing.
     """
-    record = {found[2]: found[1].lower() for note in notes
-              if note["kind"] == "comment" and (found := CODE_DELIVERY.match(str(note["body"] or "")))}
+    from .retention import ROW_AGE  # noqa: PLC0415 -- it loads the whole prune
+    delivered = [(note["timestamp"], found[2], found[1].lower()) for note in notes
+                 if note["kind"] == "comment" and (found := CODE_DELIVERY.match(str(note["body"] or "")))]
+    record = {commit: url for _stamp, commit, url in delivered}
     here = {row["url"].lower(): row["url"] for row in connection.execute(
         "SELECT url FROM shadow WHERE tracker = ? AND kind = 'pull' AND merged_at IS NOT NULL AND repo = ? "
         "COLLATE NOCASE", (provider.tracker, slug)) if isinstance(row["url"], str)}
     pulls = [here[url] for url in dict.fromkeys(record.values()) if url in here]
     commits = [commit for commit in dict.fromkeys([*reads.deliveries(notes), *reversed(record)])
                if _SHA.fullmatch(commit) and record.get(commit, "") in ("", *here)]
+    ours, pruned = provider.pull_url(slug, 0).lower().removesuffix("0"), datetime.now(timezone.utc) - ROW_AGE
     return ([f"Pull request: {url}" for url in pulls[-LINKS_MAX:]]
-            + [f"Commit: {provider.commit_url(slug, commit)}" for commit in commits[:LINKS_MAX]])
+            + [f"Commit: {provider.commit_url(slug, commit)}" for commit in commits[:LINKS_MAX]],
+            [url for stamp, _commit, url in delivered
+             if url.startswith(ours) and url not in here and (parse_iso(stamp) or pruned) >= pruned])
 
 
 def comment_text(outcome: str, reason: str, links: list[str], check, slug: str) -> tuple[str, str]:
@@ -553,29 +598,35 @@ def _record(connection: sqlite3.Connection, item: int, close: dict, /, **change)
 
 
 def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], provider, path: str, state: dict,
-               result: Looped, check) -> bool:
-    """One item's comment and close, from the step `state` names. Raises at the step that failed.
+               result: Looped, check) -> str:
+    """One item's comment and close, from the step `state` names: `""` once closed. Raises at the step that failed.
 
-    False for an issue that moved to another repository since intake: this repository's policy says nothing there,
-    so it gets no comment and no close, and the item records the move.
+    Else why it gets no comment and no close. The item records that the issue moved to another repository since
+    intake, where this repository's policy says nothing, or that the number is a pull request (sd:15834). It records
+    nothing while a delivery's pull request is not stored: the next run decides (sd:15831).
     """
     _tracker, slug, number = ref
     item = row["id"]
-    if _step("the read of the issue", provider.issue, slug, number)["state"] == "moved":
+    issue = _step("the read of the issue", provider.issue, slug, number)
+    if issue["state"] == "moved" or issue["pull"]:
+        settled, why = ("moved", "moved to another repository") if issue["state"] == "moved" else ("pull", "is a pull request")
         with transaction(connection):
-            _record(connection, item, state, state="moved")
-            add_note(connection, item, "comment", f"{provider.name} issue {slug}#{number} moved to another repository: "
-                     "it gets no comment and no close from this one.", session=SESSION)
-        return False
-    notes = connection.execute("SELECT kind, body, session FROM note WHERE item = ? ORDER BY timestamp, id",
-                               (item,)).fetchall()
+            _record(connection, item, state, state=settled)
+            add_note(connection, item, "comment", f"{provider.name} issue {slug}#{number} {why}: "
+                     "it gets no comment and no close from this repository.", session=SESSION)
+        return f"the issue {why}, so it gets no comment and no close"
+    notes = _step("the read of the item's notes", lambda: connection.execute(
+        "SELECT kind, body, session, timestamp FROM note WHERE item = ? ORDER BY timestamp, id", (item,)).fetchall())
     outcome, reason = _outcome(row, notes)
     if state.get("state") != "commented":
         token = state.get("token") if isinstance(state.get("token"), str) and state.get("token") else None
         # A token is an earlier attempt: its comment may be there, so look before posting a second one.
         if token is None or not _step("the search for its earlier comment", provider.has_comment, slug, number,
                                       MARK.format(token=token), _since(state.get("at"))):
-            links = _links(connection, provider, slug, notes) if row["repo"] == path else []
+            links, unstored = (_step("the read of the item's deliveries", _links, connection, provider, slug, notes)
+                               if row["repo"] == path else ([], []))
+            if unstored:  # not read yet is not "no delivery": the comment would drop a verified commit (sd:15831)
+                return f"its merged pull request {unstored[0]} is not stored yet, so the close waits for the next sync"
             text, held = comment_text(outcome, reason, links, check, slug)
             # Before the post, each time: the outcome and the hold recorded are those of the comment that lands,
             # so the close below says what the comment said (review of sd:15778).
@@ -595,11 +646,12 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
                  session=SESSION)
     if held:
         result.held.append(f"{row['external_id']} (sd:{item}): {held}")
-    return True
+    return ""
 
 
 def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, check) -> None:
     """Comment on and close the issue of each done item intake filed, resuming a close a run left part-way."""
+    due = []
     for row in connection.execute("SELECT * FROM item WHERE source = ? AND status = 'done' AND external_id IS NOT NULL "
                                   "AND fields LIKE '%\"forge\"%' ORDER BY id", (REF_SOURCE,)).fetchall():
         forge = _fields(row).get("forge")
@@ -609,48 +661,56 @@ def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, ch
         held = forge.get("close")
         state: dict = dict(held) if isinstance(held, dict) else {}
         path, provider = served.get(ref[1].lower(), (None, None))
-        if state.get("state") in ("closed", "moved") or provider is None or provider.tracker != ref[0]:
+        if state.get("state") in ("closed", "moved", "pull") or provider is None or provider.tracker != ref[0]:
             continue  # settled, or no checkout of its repository is `file`
-        path = _governing(connection, row, ref[1], provider, path)
-        if not _on(connection, path):
-            continue  # its checkout is not `file` now: the policy is read again before each item
+        due.append((row, ref, state, path, provider))
+    for row, ref, state, path, provider in _drawn(due):
         name = f"{row['external_id']} (sd:{row['id']})"
         try:
-            closed = _close_one(connection, row, ref, provider, path, state, result, check)
+            path = _step("the read of the item's checkout", _governing, connection, row, ref[1], provider, path)
+            if not _step("the read of the policy", _on, connection, path):
+                continue  # its checkout is not `file` now: the policy is read again before each item
+            left = _close_one(connection, row, ref, provider, path, state, result, check)
         except ForgeError as error:
             result.problems.append(f"{name}: {error}")
         except (SdDbError, sqlite3.Error) as error:
             result.problems.append(f"{name}: its close state was not written: {error}")
         else:
-            (result.closed if closed else result.skipped).append(
-                name if closed else f"{name}: the issue moved to another repository, so it gets no comment and no close")
+            (result.skipped if left else result.closed).append(f"{name}: {left}" if left else name)
 
 
 def _step(step: str, call, *args):
-    """`call(*args)`, its failure named after the step that made it: a failed search is no failed post."""
+    """`call(*args)`, its failure named after the step that made it: a failed search is no failed post, and a failed
+    database read is no failed write (sd:15828)."""
     try:
         return call(*args)
-    except ForgeError as error:
+    except (SdDbError, sqlite3.Error) as error:
         raise ForgeError(f"{step} failed, the issue is not recorded closed: {error}") from error
 
 
 def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: dict | None = None,
-        limit: int = INTAKE_LIMIT) -> Looped:
-    """One pass of the loop under the shadow-sync lock: intake, the assigns of `sd.ticket_guard`, then close-back.
+        limit: int = INTAKE_LIMIT, max_requests: int = MAX_REQUESTS, max_seconds: float = MAX_SECONDS) -> Looped:
+    """One pass of the loop under the shadow-sync lock: intake, the assigns of `sd.ticket_guard` and close-back.
     Raises `SyncBusy` when it is held.
 
     `check(slug, text)` is the public-safety check of each comment (`comment_text`); the pack's verb passes the
     dashboard's `issue_filing` rules and the leak guard's scan. `runner` is the test seam of the default providers,
-    `providers` replaces them.
+    `providers` replaces them. `max_requests` and `max_seconds` bound the pass's own forge calls, as they bound each
+    tracker's sync (sd:15827); a pass that spends them finishes the issue it is on, the first one at least, and reads no other.
     """
-    made = {kind: each(runner) for kind, each in PROVIDERS.items()} if providers is None else providers
+    budget = _SearchBudget(max_requests, time.monotonic() + max_seconds)
+    made = {kind: each(runner, budget=budget) for kind, each in PROVIDERS.items()} if providers is None else providers
     result = Looped()
     with sync_lock(connection):
         served = file_repos(connection, made, result.skipped)
-        if served:
-            _intake(connection, served, result, limit)
-            _assign_taken(connection, served, result)
-            _close_back(connection, served, result, check)
+        for step, work in _drawn([("intake", lambda: _intake(connection, served, result, limit)),
+                                  ("the assigns", lambda: _assign_taken(connection, served, result)),
+                                  ("close-back", lambda: _close_back(connection, served, result, check))]) if served else ():
+            try:
+                work()
+            except (SdDbError, sqlite3.Error, OSError, ValueError, OverBudget) as error:
+                # Raised, it would read as a pass that never ran, over the items it filed (sd:15832).
+                result.problems.append(f"{step} stopped: {error}")
     return result
 
 

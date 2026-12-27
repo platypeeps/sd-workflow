@@ -478,6 +478,24 @@ class TheSanitizer(FilingCase):
                 self.assertEqual(found, ["branch name"])
         self.assertEqual(issue_filing.comment_findings(self.connection, "example/tool", "Reason: fixed on feat/cafe"), [])
 
+    def test_a_name_goes_with_its_last_combining_mark_and_keeps_its_boundary_on_both_sides(self):
+        """sd:15829: a span ended before the mark, so half a character stayed and the mark hid the letter after it."""
+        for case, name, written in (("composes in the folded form only", "acme-\u01f0", "ACME-J\u030c"),
+                                    ("two marks", "acme-\u01f0", "ACME-J\u0338\u030c"),
+                                    ("composes in no form", "acme-hub", "acme-hub\u0338")):
+            for before, after, goes in (("", "", True), ("(", ").", True), ("\u00e9", "\u00e9", True),
+                                        ("x\u0338", "", True), ("", "x", False), ("", "-2", False), ("x", "", False),
+                                        (".", "", False), ("x", "x", False)):
+                for slashed in ("", "feat/"):  # a name with a slash goes even glued to a word
+                    with self.subTest(case, before=before, after=after, slashed=slashed):
+                        context = {"hosts": [slashed + name]}
+                        text = f"It broke on {before}{slashed}{written}{after} again"
+                        gone = goes or bool(slashed)
+                        clean = sanitize("Export fails", text, context)
+                        self.assertEqual(clean["body"], text.replace(slashed + written, REMOVED) if gone else text)
+                        self.assertEqual((clean["removed"], clean["blocked"]), ({"host name": 1} if gone else {}, []))
+                        self.assertEqual(findings("", text, context), ["host name"] if gone else [])
+
     def test_the_repositorys_own_folder_and_public_name_are_no_private_names(self):
         """Review round 2 of sd:15778: git lists the main checkout among the worktrees, and its folder is the
         repository's public name. Its own pull-request and commit links pass; a linked worktree's folder and a

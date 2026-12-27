@@ -43,7 +43,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sd_db import paths, reads
+from sd_db import lane_rows, paths, reads
 from sd_db.errors import SdDbError
 from sd_db.sessions import cancelled_build, item_of
 
@@ -162,11 +162,8 @@ def _inside(real: str, joined: dict[str, int]) -> str | None:
 
 def _lane(connection) -> list[dict]:
     entries = []
-    for key, _, body in reads.lane_entries(connection):
-        try:
-            entry = json.loads(body)
-        except (TypeError, ValueError):
-            entry = None
+    for row in lane_rows.lane_rows(connection):
+        key, entry = row.key, row.entry
         _expect(isinstance(entry, dict) and type(entry.get("item")) is int and _item_id(entry["item"]) is not None
                 and _text(entry, "worktree", "status", "step", "started_at", "enqueued_at")
                 and isinstance(entry.get("holder"), (dict, type(None))), f"lane entry {key} is not a lane entry")

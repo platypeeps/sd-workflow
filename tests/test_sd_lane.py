@@ -57,6 +57,7 @@ esac
 """
 real_scratch_git = sd_lane.scratch_git
 import sd_lane_train  # noqa: E402
+import sd_lane_watch  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_ship_body  # noqa: E402
 
@@ -1752,6 +1753,24 @@ class CircuitBreaker(Lane):
         [line] = lines
         self.assertIn("held by the lane circuit breaker at round 6", line)
         self.assertIn(f"sd-ship lane release {self.item}", line)
+
+    def test_a_watch_leaves_the_worktree_it_started_in(self) -> None:
+        """sd:15959: cleanup keeps a tree a process works in, so a second `sd-ship -C <tree> lane watch` kept the
+        merged tree it waited on."""
+        self.addCleanup(os.chdir, os.getcwd())
+        folders: list[str] = []
+
+        def end(*_args: Any, **_kwargs: Any) -> int:
+            folders.append(os.getcwd())
+            raise KeyboardInterrupt
+
+        with mock.patch.object(sd_lane_watch, "watch_items", end), mock.patch.object(sd_lane_watch.time, "sleep", end):
+            for watch in (lambda: sd_lane_watch.watch_main(self.feature, self.environ,
+                                                           argparse.Namespace(items=[self.item], mine=False)),
+                          lambda: sd_lane_watch.watch(self.tmp / "lanes", once=False)):
+                os.chdir(self.feature)
+                self.assertRaises(KeyboardInterrupt, watch)
+        self.assertEqual(folders, [str(self.repo.resolve()), "/"])
 
     def cancel_build(self) -> None:
         """The item's build this session queued, cancelled by the operator after its entry tripped."""
@@ -6829,7 +6848,7 @@ class EndedBodies(SharedQueue):
         self.assertEqual(self.entries()[0]["status"], "prepared")
 
     def test_the_enqueue_read_under_the_lock_leaves_out_ended_bodies(self) -> None:
-        self.ended("Item: sd:1\n" + "ended words\n" * 20000)
+        self.ended("Item: sd:1\n" + "ended words\n" * 5000)
         import sd_db.workflow as workflow
         real, reads = workflow.lane_stored, []
 
@@ -6937,9 +6956,10 @@ class EnqueuePrechecks(SharedQueue):
 
     def test_a_docs_lint_failure_the_branch_adds_is_refused_before_any_push(self) -> None:
         tree = self.worktree("topic")
+        (tree / "built.py").write_text("", encoding="utf-8")  # a design alone cannot deliver (sd:15992)
         (tree / "docs/work/not-dated").mkdir(parents=True)
         (tree / "docs/work/not-dated/design.md").write_text("---\nitem: sd:1\n---\n\n# Design\n", encoding="utf-8")
-        git(tree, "add", "docs/work/not-dated/design.md")
+        git(tree, "add", "built.py", "docs/work/not-dated/design.md")
         git(tree, "commit", "-q", "-m", "a work item off the shape")
         refused = self.refused(tree)
         self.assertEqual(refused.code, "docs_lint_failed")
@@ -10698,6 +10718,35 @@ class LineLimits(SharedQueue):
         self.assertIn(f"the title is 64 characters (limit 63); body line 3 is 75 characters (limit 72); "
                       f"commit {first[:12]} line 1 is 73 characters (limit 72); "
                       f"commit {first[:12]} line 4 is 80 characters (limit 72); nothing was queued", str(refused))
+
+    def test_a_body_github_would_refuse_is_named_before_any_push(self) -> None:
+        """sd:15936: GitHub takes 65,536 characters, and answered 422 to a longer body after a whole gate run. The
+        count holds the `Work:` line prepare appends, so a body that fits alone can be too long."""
+        tree, _ = self.committed("topic", "fix: x")
+        line = "b" * 71 + "\n"
+        work = len("\n\nWork: sd:1\n")
+        fits = (line * 911)[:65_536 - work]
+        self.body.write_text(fits + "b", encoding="utf-8")
+        refused = self.refused(tree, "fix: x")
+        self.assertEqual(refused.code, "body_too_long")
+        self.assertIn("the pull request body is 65,537 characters with the lines sd-ship adds; GitHub takes 65,536", str(refused))
+        self.body.write_text(fits, encoding="utf-8")
+        self.assertEqual(sd_lane.enqueue_entry(tree, 1, "fix: x", self.body, self.environ, claim="deliver")["status"], "pending")
+
+    def test_a_delivery_of_design_records_alone_is_refused_before_any_push(self) -> None:
+        """sd:15992: prepare refused it minutes later, once the entry reached the head of the queue."""
+        tree, _ = self.committed("topic", "docs: x")
+        record = tree / "docs/work/2026-12-26-x/design.md"
+        record.parent.mkdir(parents=True)
+        record.write_text("# x\n", encoding="utf-8")
+        git(tree, "add", "docs")
+        git(tree, "commit", "-q", "-m", "docs: design x")
+        self.body.write_text("## Summary\n\nWords.\n", encoding="utf-8")
+        refused = self.refused(tree, "docs: design x")
+        self.assertEqual(refused.code, "design_only_delivery")
+        self.assertIn("cannot deliver sd:1; ship it with --associate-only", str(refused))
+        entry = sd_lane.enqueue_entry(tree, 1, "docs: design x", self.body, self.environ, claim="associate-only")
+        self.assertEqual(entry["status"], "pending")
 
     def test_an_agent_attribution_line_is_refused_before_any_push(self) -> None:
         """sd:11282: the operator's no-attribution rule, held by enqueue in every repository."""

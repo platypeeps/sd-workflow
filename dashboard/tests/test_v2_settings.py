@@ -110,7 +110,7 @@ class TheUnsetHint(unittest.TestCase):
     def test_an_empty_value_names_the_shared_unset_and_the_local_unset(self):
         for ask, key in ((settings_screen.request, "sd.copilot_review"), (settings_screen.request_plugin, "pp.folder")):
             with self.assertRaises(ValueError) as said:
-                ask({"key": key.removeprefix("sd."), "value": " "} if key.startswith("sd.") else {"key": key, "value": ""})
+                ask({"key": key.removeprefix("sd."), "value": " ", "before": None} if key.startswith("sd.") else {"key": key, "value": ""})
             self.assertIn(f"sd config unset --shared {key}", str(said.exception))
             self.assertIn(f"sd config unset --local {key} removes this machine's line", str(said.exception))
             self.assertNotIn(f"sd config unset {key}", str(said.exception))
@@ -162,7 +162,7 @@ class TheFleetRead(unittest.TestCase):
 
 
 class TheFleetSet(BrowserSession):
-    """sd:3989: POST /api/settings/fleet {key, value} writes as `sd config set sd.<key> <value>` does and answers the value
+    """sd:3989: POST /api/settings/fleet {key, value, before} writes as `sd config set sd.<key> <value>` does and answers the value
     it replaced. A refusal is a 400 with the pack's reason."""
 
     def setUp(self):
@@ -171,37 +171,52 @@ class TheFleetSet(BrowserSession):
 
     def test_a_set_writes_the_row_and_answers_the_replaced_value(self):
         setting(self.home, "sd.copilot_review", "deep")
-        status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "never"})
+        status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "never", "before": "deep"})
         self.assertEqual(status, 200, answer)
         self.assertEqual(answer, {"key": "copilot_review", "value": "never", "was": "deep", "database": True})
         self.assertEqual(setting(self.home, "sd.copilot_review"), "never")
 
     def test_an_unset_key_reads_back_as_none(self):
-        status, _, answer = self.post("/api/settings/fleet", {"key": "fleet_owners", "value": " example-org,other "})
+        status, _, answer = self.post("/api/settings/fleet", {"key": "fleet_owners", "value": " example-org,other ", "before": None})
         self.assertEqual((status, answer.get("was"), answer.get("value")), (200, None, "example-org,other"), answer)
 
     def test_a_value_or_old_value_holding_an_arrow_reads_back_whole(self):
         """sd:12382: the reply line split at the last ' -> ', so a value holding one came back cut."""
         setting(self.home, "sd.status_companions", "~/old -> one=~/b")
-        status, _, answer = self.post("/api/settings/fleet", {"key": "status_companions", "value": "~/new -> two=~/b"})
+        status, _, answer = self.post("/api/settings/fleet", {"key": "status_companions", "value": "~/new -> two=~/b", "before": "~/old -> one=~/b"})
         self.assertEqual((status, answer.get("value"), answer.get("was")), (200, "~/new -> two=~/b", "~/old -> one=~/b"), answer)
 
     def test_a_refusal_is_a_400_with_the_packs_reason_and_nothing_written(self):
-        status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "sometimes"})
+        status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "sometimes", "before": None})
         self.assertEqual(status, 400)
         self.assertRegex(answer["error"], r"sd config set sd\.copilot_review refused: 'sometimes' does not match")
         self.assertIsNone(setting(self.home, "sd.copilot_review"))
 
     def test_a_write_the_database_refuses_is_a_400_that_says_nothing_was_written(self):
         with mock.patch("sd_db.writes.set_setting", side_effect=sqlite3.OperationalError("database is locked")):
-            status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "always"})
+            status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "always", "before": None})
         self.assertEqual(status, 400, answer)
         self.assertIn("was not written to the workflow database: OperationalError: database is locked", answer["error"])
         self.assertIsNone(setting(self.home, "sd.copilot_review"))
 
+    def test_a_value_that_changed_since_the_page_read_it_is_a_409_and_stays(self):
+        """sd:15942: a companions tick sends the whole value, and one built on an older read replaced a change that landed
+        since. The post names the value it was built on, and the row holds another."""
+        setting(self.home, "sd.status_companions", "~/a=~/b")
+        for before in ("~/a=~/c", None):
+            status, _, answer = self.post("/api/settings/fleet", {"key": "status_companions", "value": "~/a=~/d", "before": before})
+            self.assertEqual((status, answer.get("reload")), (409, True), answer)
+            self.assertIn("sd.status_companions", answer["error"])
+        self.assertEqual(setting(self.home, "sd.status_companions"), "~/a=~/b")
+        setting(self.home, "sd.copilot_review", "deep")  # another key's value is no word on this one
+        status, _, answer = self.post("/api/settings/fleet", {"key": "status_companions", "value": "~/a=~/d", "before": "deep"})
+        self.assertEqual((status, setting(self.home, "sd.status_companions")), (409, "~/a=~/b"), answer)
+
     def test_another_key_an_option_value_or_another_shape_is_refused_before_a_write(self):
-        for payload in ({"key": "gate_slots", "value": "4"}, {"key": "fleet_owners", "value": "-h"},
-                        {"key": "fleet_owners", "value": "  "}, {"key": "fleet_owners"}, {"key": "fleet_owners", "value": 3}):
+        for payload in ({"key": "gate_slots", "value": "4", "before": None}, {"key": "fleet_owners", "value": "-h", "before": None},
+                        {"key": "fleet_owners", "value": "  ", "before": None}, {"key": "fleet_owners", "before": None},
+                        {"key": "fleet_owners", "value": 3, "before": None}, {"key": "fleet_owners", "value": "example-org"},
+                        {"key": "fleet_owners", "value": "example-org", "before": 3}):
             status, _, answer = self.post("/api/settings/fleet", payload)
             self.assertEqual(status, 400, (payload, answer))
         self.assertIsNone(setting(self.home, "sd.fleet_owners"))
@@ -630,6 +645,133 @@ class TheInstallGateRead(unittest.TestCase):
         found = self.preview("add", commit=self.first)
         self.assertEqual((found["why"], found["declares"]), (f"sd-plugin.json of this plugin, or of one that moves with it, in its folder{why}", {}))
 
+    def test_a_pages_folder_that_is_a_link_inside_the_plugin_names_the_code_it_points_to(self):
+        """sd:15933: `git ls-tree` lists a link and not what is behind it. The question said the plugin adds no dashboard
+        code, while the pack takes a link that stays inside the plugin and the dashboard imports its folder."""
+        (self.upstream / "src" / "ui" / "static").mkdir(parents=True)
+        (self.upstream / "src" / "ui" / "linked.py").write_text("PAGE = 2\n", encoding="utf-8")
+        (self.upstream / "src" / "ui" / "static" / "linked.js").write_text("1;\n", encoding="utf-8")
+        os.symlink("src/ui", self.upstream / "shown")
+        (self.upstream / "sd-plugin.json").write_text(json.dumps({**self.MANIFEST, "dashboard": {"pages": "shown/"}}), encoding="utf-8")
+        git(self.upstream, "add", "-A")
+        git(self.upstream, "commit", "-q", "-m", "Second")
+        git(self.clone, "fetch", "-q", "--tags")
+        code = ["shown/linked.py", "shown/static/linked.js"]
+        found = self.preview("update")["declares"]
+        self.assertEqual((found["code"], found["code_total"]), (code, 2))
+        # The folder on disk, once it is there, says the same.
+        git(self.clone, "merge", "-q", "--ff-only", "origin/main")
+        self.assertEqual(self.preview("add")["declares"]["code"], code)
+
+    def test_a_link_git_does_not_read_stops_the_question(self):
+        """Review of the batch 3 branch (sd:15933): a link whose target git did not give was passed over, and the list
+        named the files of the folder above it."""
+        os.symlink("pages", self.upstream / "shown")
+        real = settings_screen._git
+        with mock.patch.object(settings_screen, "_git", lambda *a, **k: subprocess.CompletedProcess(a, 128, "", "") if a[:2] == ("cat-file", "blob") else real(*a, **k)):
+            moved, _ = self.at_a_commit_and_on_disk("shown")
+        self.assertEqual((moved["declares"], "git did not read the link 'shown'" in moved["why"]), ({}, True), moved["why"])
+
+    def at_a_commit_and_on_disk(self, pages, plugin="", **dashboard):
+        """The question on a plugin whose manifest names `pages`: read from the commit an Update moves to, then in its folder."""
+        folder = self.upstream / plugin
+        folder.mkdir(exist_ok=True)
+        (folder / "sd-plugin.json").write_text(json.dumps({**self.MANIFEST, "dashboard": {"pages": pages, **dashboard}}), encoding="utf-8")
+        git(self.upstream, "add", "-A")
+        git(self.upstream, "commit", "-q", "--allow-empty", "-m", "Next")
+        git(self.clone, "reset", "-q", "--hard", self.first)
+        git(self.clone, "fetch", "-q", "--tags")
+        (self.clone / plugin).mkdir(exist_ok=True)
+        moved = self.preview("update", self.clone / plugin)
+        git(self.clone, "merge", "-q", "--ff-only", "origin/main")
+        return moved, self.preview("add", self.clone / plugin)
+
+    def accepted(self, pages, plugin=""):
+        """Whether the pack's own manifest check takes the folder, on the clone as it stands."""
+        manifest = pack_module("sd_main_manifest")
+        try:
+            return manifest.validate_pages({"dashboard": {"pages": pages}}, self.clone / plugin) is not None
+        except pack_module("sd_main_base").Refusal:
+            return False
+
+    def test_the_question_names_the_code_for_every_pages_value_the_manifest_check_takes(self):
+        """Review of the batch 3 branch (sd:15933): `"pages": "."` passes the check, and git answers `missing` for
+        `<commit>:.` and `dangling` for a link through a `.`: the question said the plugin adds no dashboard code."""
+        for plugin in ("", "inner"):
+            folder = self.upstream / plugin
+            (folder / "pages").mkdir(parents=True, exist_ok=True)
+            (folder / "pages" / "demo.py").write_text("PAGE = 1\n", encoding="utf-8")
+            (folder / "top.py").write_text("PAGE = 1\n", encoding="utf-8")
+            for link, target in (("whole", "."), ("dotted", "./pages/"), ("chain", "dotted"), ("back", f"../{plugin}/pages" if plugin else "pages/../pages")):
+                os.symlink(target, folder / link)
+        links = ["back", "chain", "dotted", "whole"]
+        whole = ["pages/demo.py", "top.py", *(f"{link} (a link, not followed)" for link in links)]
+        deep = [f"inner/{one}" for one in whole]
+        for plugin in ("", "inner"):
+            here = whole if plugin else whole + deep
+            for pages, code in ((".", here), ("./", here), ("./.", here), ("whole", [f"whole/{one}" for one in here]),
+                                *((value, ["pages/demo.py"]) for value in ("pages", "pages/", "./pages", "pages/.", ".//pages//")),
+                                ("dotted", ["dotted/demo.py"]), ("chain", ["chain/demo.py"]), ("back", ["back/demo.py"]),
+                                ("whole/pages", ["whole/pages/demo.py"])):
+                with self.subTest(plugin=plugin, pages=pages):
+                    moved, there = self.at_a_commit_and_on_disk(pages, plugin)
+                    self.assertTrue(self.accepted(pages, plugin))
+                    for found in (moved, there):
+                        self.assertEqual((found["why"], found["declares"].get("code"), found["declares"].get("code_total")), ("", sorted(code), len(code)))
+
+    def test_a_pages_folder_that_does_not_read_stops_the_question(self):
+        """Review of the batch 3 branch (sd:15933): a folder the preview could not read had an empty code list, which
+        the question says as `It adds no dashboard code.` A reason leaves nothing to press Install on."""
+        (self.upstream / "notes.md").write_text("Notes.\n", encoding="utf-8")
+        for link, target in (("loop", "loop"), ("gone", "nowhere"), ("out", "../.."), ("away", str(self.tmp))):
+            os.symlink(target, self.upstream / link)
+        for pages in ("missing", "notes.md", "loop", "gone", "out", "away", "pages/../pages", "..", "/", "", " ", None, 7):
+            with self.subTest(pages=pages):
+                moved, there = self.at_a_commit_and_on_disk(pages)
+                self.assertFalse(self.accepted(pages))
+                for found, at in ((moved, f"at {moved['to'][:12]}"), (there, "in its folder")):
+                    self.assertEqual(found["declares"], {})
+                    self.assertTrue(found["why"].startswith(
+                        f"The dashboard.pages folder of this plugin, or of one that moves with it, could not be read {at}: "), found["why"])
+        # A plugin in a folder of the checkout: a link to a folder beside it leaves the plugin.
+        (self.upstream / "inner").mkdir()
+        os.symlink("../pages", self.upstream / "inner" / "beside")
+        for found in self.at_a_commit_and_on_disk("beside", "inner"):
+            self.assertEqual((found["declares"], "'beside' leads outside the plugin" in found["why"]), ({}, True))
+        self.assertFalse(self.accepted("beside", "inner"))
+        # A folder that opens for no one is one the walk cannot read, not an empty one.
+        self.at_a_commit_and_on_disk("pages")
+        (self.clone / "pages").chmod(0)
+        self.addCleanup((self.clone / "pages").chmod, 0o755)
+        found = self.preview("add")
+        self.assertEqual((found["declares"], "could not be read in its folder: " in found["why"]), ({}, True))
+
+    def test_a_link_inside_the_pages_folder_is_named(self):
+        """`pages.collect` imports a package folder that is a link; its files sit elsewhere, so the link is what is named."""
+        (self.upstream / "src").mkdir()
+        (self.upstream / "src" / "__init__.py").write_text("PAGE = 1\n", encoding="utf-8")
+        os.symlink("../src", self.upstream / "pages" / "more")
+        for found in self.at_a_commit_and_on_disk("pages"):
+            self.assertEqual(found["declares"]["code"], ["pages/demo.py", "pages/more (a link, not followed)"])
+
+    def test_a_sibling_whose_pages_folder_is_the_root_or_does_not_read_is_asked_the_same_way(self):
+        """The move takes a registered sibling along, and its pages run as the picked plugin's do."""
+        for folder in ("alpha", "beta"):
+            (self.upstream / folder).mkdir()
+            (self.upstream / folder / "page.py").write_text("PAGE = 1\n", encoding="utf-8")
+            (self.upstream / folder / "sd-plugin.json").write_text(json.dumps({"prefix": folder[:1] * 2}), encoding="utf-8")
+        git(self.upstream, "add", "-A")
+        git(self.upstream, "commit", "-q", "-m", "Two")
+        git(self.clone, "pull", "-q", "--ff-only")
+        entries = [{"root": str(self.clone / folder), "checkout": self.top, "prefix": folder[:1] * 2} for folder in ("alpha", "beta")]
+        for pages, code in ((".", ["bb: page.py"]), ("nowhere", None)):
+            with self.subTest(pages=pages), mock.patch.object(settings_screen, "_entries", return_value=entries):
+                (self.upstream / "beta" / "sd-plugin.json").write_text(json.dumps({"prefix": "bb", "dashboard": {"pages": pages}}), encoding="utf-8")
+                git(self.upstream, "commit", "-q", "-a", "-m", "Next")
+                git(self.clone, "fetch", "-q")
+                found = self.preview("update", self.clone / "alpha")
+                self.assertEqual((found["moves"], found["declares"].get("code"), "could not be read at" in found["why"]), (["bb"], code, code is None))
+
     def test_the_versions_are_latest_then_the_tags_and_latest_follows(self):
         second = self.move_upstream()
         git(self.upstream, "tag", "-a", "v1.1.0", "-m", "v1.1.0")
@@ -706,10 +848,21 @@ class TheInstallGateRead(unittest.TestCase):
                                            "config": [], "kinds": []})
         self.assertEqual(update["why"], f"{plain} is not in a git checkout, so it has nothing to update.")
 
+    def test_a_latest_whose_manifest_does_not_read_still_names_the_versions(self):
+        """sd:15933: the refusal carries the versions, and each tag's own preview reads, so one of them can be picked."""
+        (self.upstream / "sd-plugin.json").unlink()
+        git(self.upstream, "commit", "-q", "-am", "Second")
+        latest = git(self.upstream, "rev-parse", "HEAD")
+        git(self.clone, "fetch", "-q")
+        found = self.preview("update")
+        self.assertIn(f"at {latest[:12]} is a link, is missing", found["why"])
+        self.assertEqual([(v["label"], v["commit"]) for v in found["versions"]], [("Latest", latest), ("v1.0.0", self.first)])
+        self.assertEqual(self.preview("update", commit=self.first)["why"], "")
+
     def test_a_checkout_with_no_upstream_and_no_pick_has_nothing_to_update_to(self):
         git(self.clone, "checkout", "-q", "--detach")
         git(self.clone, "remote", "remove", "origin")
-        self.assertEqual(self.preview("update")["why"], "Its checkout follows no upstream branch and has no tag, so there is no commit to move to.")
+        self.assertEqual(self.preview("update")["why"], "Its checkout names no default branch on origin, so there is no Latest to move to.")
 
     def test_git_that_does_not_answer_is_a_reason_not_an_empty_preview(self):
         real = settings_screen._git
@@ -861,6 +1014,80 @@ class TheInstallGateRun(unittest.TestCase):
         self.assertEqual(self.where(target), (self.first, "main"))
         self.assertIn("reserved by the backbone", str(said.exception))
 
+    class Killed(BaseException):
+        """The dashboard's process ends here: no `except` or answer of its own runs."""
+
+    def stopped(self, at, payload):
+        """Run a verb whose process ends as the step `at` starts, by the first word `_verb` or `_git` gets there."""
+        verb, real = settings_screen._verb, settings_screen._git
+
+        def end(step):
+            def run(*args, **kwargs):
+                if args[0] == at:
+                    raise self.Killed()
+                return step(*args, **kwargs)
+            return run
+
+        with mock.patch.object(settings_screen, "_verb", end(verb)), mock.patch.object(settings_screen, "_git", end(real)), \
+                self.assertRaises(self.Killed):
+            plugin_verb(payload)
+
+    def test_an_install_stopped_after_the_move_goes_back_when_its_retry_is_refused(self):
+        """sd:15894: the clone moves, then the plugin is registered. A process that ended between the two left the clone at
+        the picked commit, and the retry took that commit for where the clone had been. The move names the way back in
+        git's own log of HEAD."""
+        clone, fresh = self.clone(managed=True), self.fresh(settings_screen.clones_folder() / "example  fresh")
+        pinned = self.fresh(settings_screen.clones_folder() / "example-pinned")
+        git(pinned, "checkout", "-q", "--detach")
+        second = self.commit("Second", **{"alpha/README.md": "Two.\n", "beta/sd-plugin.json": json.dumps({"prefix": "bb", "configg": {}})})
+        for folder, on, follow in ((clone, "main", {}), (clone, "main", {"follow": True}), (fresh, "main", {}),
+                                   (fresh, "main", {"follow": True}), (pinned, "", {"follow": True})):
+            with self.subTest(folder=folder.name, follow=bool(follow)):
+                git(folder, "fetch", "-q")
+                install = {"verb": "add", "name": str(folder / "beta"), "commit": second, **follow}
+                if follow:
+                    self.stopped("branch", install)  # on the branch, before it tracks origin
+                self.stopped("add", install)  # and the retry can end one step on
+                self.assertEqual(self.where(folder), (second, "main" if follow else ""))
+                with self.assertRaises(ValueError) as said:
+                    plugin_verb(install)
+                self.assertIn("outside the closed vocabulary: configg", str(said.exception))
+                self.assertTrue(str(said.exception).endswith(f". {folder} is back at {self.first[:12]}."), str(said.exception))
+                self.assertEqual(self.where(folder), (self.first, on))
+
+    def test_an_install_that_ended_or_a_clone_moved_since_is_not_taken_back(self):
+        """sd:15894, the other side: the way back is one stopped Install's. It is not used once that Install registered its
+        plugin, once a newer move is in the log, or where the branch holds a commit made since."""
+        clone = self.clone(managed=True)
+        second = self.commit("Second", **{"gamma/sd-plugin.json": json.dumps({"prefix": "sd"})})
+        git(clone, "fetch", "-q")
+        beta, gamma = ({"verb": "add", "name": str(clone / name), "commit": second} for name in ("beta", "gamma"))
+
+        def refused():
+            with self.assertRaises(ValueError) as said:
+                plugin_verb(gamma)
+            self.assertIn("reserved by the backbone", str(said.exception))
+            return self.where(clone)
+
+        self.stopped("reflog", beta)  # registered, and the process ended before the log said so
+        self.assertEqual(sorted(e["prefix"] for e in settings_screen._entries()), ["aa", "bb"])
+        self.assertEqual(refused(), (second, ""))
+        real_sd("plugin", "remove", str(clone / "beta"))
+        git(clone, "checkout", "-q", "main")
+        plugin_verb(beta)
+        real_sd("plugin", "remove", str(clone / "beta"))  # an Install that ended, then a Remove: nothing was stopped
+        self.assertEqual(refused(), (second, ""))
+        git(clone, "checkout", "-q", "main")
+        self.stopped("add", beta)
+        git(clone, "checkout", "-q", "main")
+        git(clone, "checkout", "-q", "--detach", second)  # moved by hand since
+        self.assertEqual(refused(), (second, ""))
+        git(clone, "checkout", "-q", "main")
+        self.stopped("add", beta)
+        mine = git(clone, "commit-tree", "-p", self.first, "-m", "Mine", "main^{tree}")
+        git(clone, "branch", "-f", "main", mine)
+        self.assertEqual((refused(), git(clone, "rev-parse", "main")), ((second, ""), mine))
+
     def test_the_question_names_what_a_sibling_the_move_takes_along_declares(self):
         """Lead review (sd:15929): a move takes every registered plugin of the checkout to the commit, and the
         question read the picked plugin's manifest only. A command the commit adds to a sibling was not in it, and
@@ -952,6 +1179,27 @@ class TheInstallGateRun(unittest.TestCase):
                                                   f"Merge or reset it by hand, or pick a version.{back}")
             self.assertEqual((git(folder, "rev-parse", "main"), self.where(folder)), (mine[folder], (self.first, "")), verb)
         self.assertEqual([e["prefix"] for e in settings_screen._entries()], ["aa"])
+
+    def asked(self, verb, root):
+        """What the page reads before it asks."""
+        return settings_screen.preview({"verb": [verb], "name": [str(root)]})
+
+    def test_latest_is_the_default_branch_s_head_for_a_clone_that_sits_on_another_branch(self):
+        """sd:15917: Latest was the upstream of the branch the clone sat on, and the default branch then moved to that
+        branch's commit. Latest is origin's default branch, whatever the clone is on."""
+        git(self.upstream, "checkout", "-q", "-b", "feature")
+        feature = self.commit("Feature", **{"alpha/README.md": "Feature.\n"})
+        git(self.upstream, "checkout", "-q", "main")
+        second = self.commit("Second", **{"beta/README.md": "Two.\n"})
+        clone, fresh = self.clone(managed=True), self.fresh(settings_screen.clones_folder() / "example-fresh")
+        for folder, verb, plugin in ((clone, "update", "alpha"), (fresh, "add", "beta")):
+            with self.subTest(verb=verb):
+                git(folder, "checkout", "-q", "feature")
+                self.assertEqual((self.where(folder), git(folder, "rev-parse", "--abbrev-ref", "@{upstream}")), ((feature, "feature"), "origin/feature"))
+                found = self.asked(verb, folder / plugin)
+                self.assertEqual((found["to"], found["versions"]), (second, [{"label": "Latest", "commit": second, "follow": True}]))
+                plugin_verb({"verb": verb, "name": str(folder / plugin), "commit": found["to"], "follow": True})
+                self.assertEqual((self.where(folder), git(folder, "rev-parse", "feature")), ((second, "main"), feature))
 
     def test_an_update_that_cannot_follow_latest_goes_back_and_says_not_updated(self):
         """The update moved the checkout, then git refused to put it on the branch: the page says the update failed."""
@@ -1153,7 +1401,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         with self.assertRaises(ValueError) as said:
             plugin_verb(forget)
         self.assertEqual(str(said.exception), "example-extras holds zeta/local.env, a file git ignores and no remote keeps: "
-                                              f"move it, or delete the clone by hand: {target}")
+                                              f"move it, or move the clone aside by hand: {target}")
         self.assertTrue((target / "zeta" / "local.env").is_file())
         (target / "zeta" / "local.env").unlink()
         # The dashboard writes these itself when it loads a plugin's pages: they are no one's work.
@@ -1172,14 +1420,13 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         git(target, "commit", "-q", "-m", "Mine")
         git(target, "tag", "kept")
         git(target, "reset", "-q", "--hard", "origin/main")
+        git(target, "reflog", "expire", "--expire=now", "--all")  # the tag alone names it: the reflog read would refuse too
         with self.assertRaises(ValueError) as said:
             plugin_verb(forget)
         self.assertEqual(str(said.exception), f"example-extras has unpushed commits, or git could not say: {target}")
         self.assertTrue((target / ".git").is_dir())
-        # A tag on a commit origin's branch reaches is no work of the clone's. The commit left the tag and, here, the
-        # reflogs: while one names it, Remove keeps it (lead review).
+        # A tag on a commit origin's branch reaches is no work of the clone's.
         git(target, "tag", "-d", "kept")
-        git(target, "reflog", "expire", "--expire=now", "--all")
         git(target, "tag", "seen", "origin/main")
         # No annotated tag (second review): no remote is asked, so one that is not there changes nothing.
         git(target, "remote", "set-url", "origin", str(self.tmp / "gone"))
@@ -1196,13 +1443,55 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         git(target, "commit", "-q", "-m", "Mine")
         mine = git(target, "rev-parse", "HEAD")
         git(target, "checkout", "-q", "--detach", "origin/main")  # another version: the commit is in HEAD's reflog only
+        refusal = ("example-extras has a commit that no branch or tag holds, only git's log of the clone (git reflog): made here, "
+                   f"or since rewritten on the remote. Or git could not say: {target}")
         with self.assertRaises(ValueError) as said:
             plugin_verb(forget)
-        self.assertEqual(str(said.exception), f"example-extras has unpushed commits, or git could not say: {target}")
+        self.assertEqual(str(said.exception), refusal)
         self.assertEqual(git(target, "log", "--format=%s", "-1", mine), "Mine")
+        # The entry that made it can expire first: the next one, that leaves it, names it as the commit it was at.
+        log = target / ".git" / "logs" / "HEAD"
+        log.write_text(log.read_text(encoding="utf-8").splitlines(keepends=True)[-1], encoding="utf-8")
+        self.assertNotIn(mine, git(target, "log", "-g", "--format=%H"))
+        with self.assertRaises(ValueError) as said:
+            plugin_verb(forget)
+        self.assertEqual(str(said.exception), refusal)
+        # The log a branch had names it too, when HEAD's does not.
+        git(target, "reflog", "expire", "--expire=now", "--all")
+        git(target, "branch", "draft", mine)
+        git(target, "branch", "-f", "draft", "origin/main")
+        with self.assertRaises(ValueError) as said:
+            plugin_verb(forget)
+        self.assertEqual(str(said.exception), refusal)
+        # A clone that keeps no such log file is asked for every log git itself has.
+        log.unlink()
+        with mock.patch.object(settings_screen, "_git", side_effect=self.real) as ran, self.assertRaises(ValueError) as said:
+            plugin_verb(forget)
+        self.assertEqual((str(said.exception), any("--reflog" in call.args for call in ran.call_args_list)), (refusal, True))
         # Once no reflog names it, the commit is no one's to keep.
         git(target, "reflog", "expire", "--expire=now", "--all")
         self.aside(plugin_verb(forget), target)
+
+    def test_remove_takes_a_clone_that_fetched_a_branch_its_remote_rewrote_since(self):
+        """sd:15921: the read asked every reflog, a remote-tracking ref's too. The old tip of a branch the remote rewrote
+        stays in that one, and Remove refused a clone with no work in it until the entry expired."""
+        git(self.source, "checkout", "-q", "-b", "topic")
+        git(self.source, "commit", "-q", "--allow-empty", "-m", "Draft")
+        target = Path(self.add()["name"])
+        git(target, "checkout", "-q", "--detach", "origin/main")
+        git(target, "branch", "-D", "topic")
+        git(target, "reflog", "expire", "--expire=now", "--all")
+        old = git(self.source, "rev-parse", "topic")
+        git(self.source, "commit", "-q", "--amend", "--allow-empty", "-m", "Final")
+        git(target, "fetch", "-q", "origin")
+        self.assertIn(old, (target / ".git/logs/refs/remotes/origin/topic").read_text(encoding="utf-8"))
+        # The clone's own branch at that old tip is work the remote no longer holds: Remove keeps it.
+        git(target, "branch", "mine", old)
+        with self.assertRaises(ValueError) as said:
+            plugin_verb({"verb": "forget", "name": str(target)})
+        self.assertEqual(str(said.exception), f"example-extras has unpushed commits, or git could not say: {target}")
+        git(target, "branch", "-D", "mine")
+        self.aside(plugin_verb({"verb": "forget", "name": str(target)}), target)
 
     def test_remove_keeps_a_clone_whose_commit_only_a_ref_of_its_own_reaches(self):
         """Lead review (sd:15862): the same read knew `refs/heads` and `refs/tags` only. A commit under another ref, a
@@ -1234,7 +1523,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         with self.assertRaises(ValueError) as said:
             plugin_verb({"verb": "forget", "name": str(target)})
         self.assertEqual(str(said.exception), "example-extras has an initialized submodule, lib: its work is not read, "
-                                              f"so delete the clone by hand: {target}")
+                                              f"so move the clone aside by hand: {target}")
         self.assertIn("stash@{0}", git(target / "lib", "stash", "list"))
         # A submodule `.gitmodules` names and nobody initialized holds nothing of its own: the clone goes.
         other = Path(self.add("https://example.test/example/other.git")["name"])
@@ -1253,7 +1542,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         with self.assertRaises(ValueError) as said:
             plugin_verb(forget)
         self.assertEqual(str(said.exception), "example-extras holds __pycache__/draft.txt, a file git ignores and no remote "
-                                              f"keeps: move it, or delete the clone by hand: {target}")
+                                              f"keeps: move it, or move the clone aside by hand: {target}")
         self.assertEqual((target / "__pycache__" / "draft.txt").read_text(encoding="utf-8"), "mine\n")
         # With the compiled file alone, the folder holds nothing of anyone's.
         (target / "__pycache__" / "draft.txt").unlink()
@@ -1272,8 +1561,8 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
                 with self.assertRaises(ValueError) as said:
                     plugin_verb(forget)
                 self.assertEqual(str(said.exception), f"example-{repo} hides zeta/sd-plugin.json from git status (skip-worktree or "
-                                                      f"assume-unchanged), so an edit to it is not seen: clear the flag, or delete "
-                                                      f"the clone by hand: {target}")
+                                                      f"assume-unchanged), so an edit to it is not seen: clear the flag, or move "
+                                                      f"the clone aside by hand: {target}")
                 self.assertIn("mine", manifest.read_text(encoding="utf-8"))
                 # With no flag git shows the edit; with the edit gone too, the clone holds nothing of anyone's.
                 git(target, "update-index", f"--no-{flag}", "zeta/sd-plugin.json")
@@ -1304,7 +1593,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         with self.assertRaises(ValueError) as said:
             plugin_verb(forget)
         self.assertEqual(str(said.exception), f"example-extras has a linked worktree, {other}: remove it first "
-                                              f"(git worktree remove), or delete the clone by hand: {target}")
+                                              f"(git worktree remove): {target}")
         self.assertEqual(git(other, "log", "--format=%s", "-1"), "Mine")
         git(target, "worktree", "remove", "--force", str(other))
         self.aside(plugin_verb(forget), target)
@@ -1319,7 +1608,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
             with self.assertRaises(ValueError) as said:
                 plugin_verb(forget)
             self.assertEqual(str(said.exception), "example-extras holds the tag v1, which its remote does not: "
-                                                  f"push it, or delete the clone by hand: {target}")
+                                                  f"push it, or move the clone aside by hand: {target}")
             # A remote that does not answer has not said it holds the tag.
             git(target, "remote", "set-url", "origin", str(self.tmp / "gone"))
             with self.assertRaises(ValueError) as said:
@@ -1897,7 +2186,7 @@ class TheFleetSection(unittest.TestCase):
     def test_a_change_posts_the_key_and_value_reads_again_and_says_saved(self):
         out = self.run_page(self.CHANGE + " R.out = ELS['f-copilot_review-out'].textContent;",
                             self.answer("[200, { key: 'copilot_review', value: 'never', was: 'deep', database: true }]"))
-        self.assertEqual(out["posts"], [["/api/settings/fleet", {"key": "copilot_review", "value": "never"}, 64]])
+        self.assertEqual(out["posts"], [["/api/settings/fleet", {"key": "copilot_review", "value": "never", "before": "deep"}, 64]])
         self.assertEqual(out["gets"], ["/api/settings"] * 2)
         self.assertEqual(out["R"]["out"], "Saved")
 
@@ -1920,7 +2209,7 @@ class TheFleetSection(unittest.TestCase):
 
     def test_a_sweep_change_posts_the_value_shown_and_a_409_reads_again(self):
         """sd:5109: the Sweeps rows draw from the same read; a set names the value shown, and a stale row reads again."""
-        doc = {**FLEET_DOC, "sweeps": [{"key": "sweep.work.mail_query", "value": "in:inbox", "row": "in:inbox", "source": "database",
+        doc = {**FLEET_DOC, "sweeps": [{"key": "sweep.work.mail_query", "value": "in:inbox", "source": "database",
                                         "description": "The Work sweep's Gmail search.", "choices": None}], "sweeps_reason": ""}
         change = ("fire('change', { dataset: { key: 'sweep.work.mail_query' }, value: 'is:unread' });"
                   " await flush(); R.out = ELS['f-sweep.work.mail_query-out'].textContent; R.sweeps = ELS.sweeps.html;")
@@ -2022,7 +2311,8 @@ class TheCompanionsPicker(unittest.TestCase):
 
     def answer(self, value=STORED, refuse=None, registered=REGISTERED, reads=None, elsewhere=None,
                down="[500, { error: 'the hub is down' }]", rows=(), lost=None):
-        """The read answers the stored value, which a fleet post replaces unless `refuse` names the 400 it answers.
+        """The read answers the stored value, which a fleet post replaces unless `refuse` names the 400 it answers or the
+        post names another value as the one it was built on (409).
         Only the first `reads` reads answer it; a later one answers `down`, as read number `lost` and every other post do. `elsewhere` is
         the value another session stores right after the page's first read. `rows` are the Fleet rows before the
         picker's; a post of one of them answers and leaves the stored value."""
@@ -2035,6 +2325,7 @@ class TheCompanionsPicker(unittest.TestCase):
                 f" if (OUT.gets.length === 1) held = {json.dumps(elsewhere)} ?? held; return read; }}"
                 f" if (path !== '/api/settings/fleet') return down;"
                 f" if (body.key !== 'status_companions') return [200, {{ key: body.key, value: body.value, was: null, database: true }}];"
+                f" if (body.before !== held) return [409, {{ error: 'sd.status_companions changed since it was read', reload: true }}];"
                 f" {post} }}; }})()")
 
     def posted(self, out):
@@ -2167,6 +2458,17 @@ class TheCompanionsPicker(unittest.TestCase):
         # The row drawn after shows the other session's line too: gamma now lists alpha.
         self.assertEqual(re.findall(r'<optgroup label="With companions">(.*?)</optgroup>', out["list"])[0].count("<option"), 2)
 
+    def test_a_tick_on_a_value_that_changes_before_its_post_saves_nothing_and_says_so(self):
+        """sd:15942: the value changes between the tick's own read and its post. The page reads again and shows the change."""
+        changed = f"{EX}alpha={EX}gamma"
+        answer = self.answer().replace("if (OUT.gets.length === 1) held = null ?? held;", f"if (OUT.gets.length === 2) held = '{changed}';")
+        self.assertIn(changed, answer)
+        out = self.run_page(PICK_ALPHA + tick("beta", False), answer)
+        self.assertEqual([body["before"] for _, body, _ in out["posts"]], [STORED])
+        self.assertEqual((out["R"]["out"], out["R"]["checked"]),
+                         ("Not saved: sd.status_companions changed since it was read. The value shown is the one read now.", False))
+        self.assertEqual([name for name, on in re.findall(BOXES, out["list"]) if on], [EX + "gamma"])
+
     def test_a_tick_whose_read_fails_posts_nothing_puts_the_box_back_and_says_why(self):
         unread = "[200, { fleet: null, reason: 'sd config list sd exited 1' }]"
         for down, why in ((None, "the hub is down"), (unread, "sd config list sd exited 1")):
@@ -2178,7 +2480,8 @@ class TheCompanionsPicker(unittest.TestCase):
 
     #: A browser's focus over the Fleet list, which the stand-in page does not hold: each draw makes the owners field and
     #: the boxes anew, an element a draw removed holds the focus no longer, and focusing one element blurs the one that
-    #: held it. OWNERS() is the fleet_owners field, unset in these tests, and BOX(name) a companion's box.
+    #: held it. OWNERS() is the fleet_owners field, unset in these tests, BOX(name) a companion's box, and PART(kind) the
+    #: picker's repository select ('repo') or its filter field ('filter'), which keeps the selection it was given.
     FOCUS = ("let DRAWN = []; const drew = ELS.fleet.replaceChildren;\n"
              "const focusOn = e => { const was = document.activeElement; document.activeElement = e;"
              " if (was && was !== e) (was.listeners.blur || []).splice(0).forEach(f => f()); };\n"
@@ -2187,9 +2490,14 @@ class TheCompanionsPicker(unittest.TestCase):
              "  const owners = ELS['f-fleet_owners'] = El('f-fleet_owners'); owners.defaultValue = '';\n"
              "  owners.dispatchEvent = ev => fire(ev.type, { dataset: { key: 'fleet_owners' }, value: owners.value });\n"
              "  DRAWN = [owners, ...[...f.parsed.matchAll(/data-companion=\"([^\"]*)\"/g)].map(m => Object.assign(El('box'), { dataset: { companion: m[1] } }))];\n"
+             "  for (const [id, kind] of [['f-status_companions', 'repo'], ['f-status_companions-q', 'filter']]) {\n"
+             "    const e = ELS[id] = Object.assign(El(id), { id, dataset: { companions: kind }, value: ELS[id]?.value ?? '' });\n"
+             "    if (kind === 'filter') e.setSelectionRange = (a, b) => { e.selectionStart = a; e.selectionEnd = b; };\n"
+             "    DRAWN.push(e); }\n"
              "  for (const e of DRAWN) { e.isConnected = true; e.focus = () => focusOn(e); } };\n"
              "ELS.fleet.replaceChildren({ parsed: ELS.fleet.html });\n"
-             "document.querySelectorAll = sel => sel === '#f-status_companions-list input' ? DRAWN.slice(1) : [];\n"
+             "document.querySelectorAll = sel => sel === '#f-status_companions-list input' ? DRAWN.filter(e => e.dataset.companion) : [];\n"
+             "const PART = kind => DRAWN.find(e => e.dataset.companions === kind);\n"
              f"const OWNERS = () => ELS['f-fleet_owners'], BOX = name => DRAWN.find(e => e.dataset.companion === '{EX}' + name);\n")
 
     def test_a_field_typed_in_while_a_tick_saves_keeps_the_focus_and_sends_nothing(self):
@@ -2200,7 +2508,7 @@ class TheCompanionsPicker(unittest.TestCase):
                 " R.focus = document.activeElement === OWNERS(); R.value = OWNERS().value; R.said = ELS['f-fleet_owners-out'].textContent;")
         out = self.run_page(body, self.answer(rows=[FLEET_DOC["fleet"][0]]))
         self.assertEqual([sent for _, sent, _ in out["posts"]],
-                         [{"key": "status_companions", "value": f"{EX}gone={EX}alpha,{EX}beta;{EX}alpha={EX}beta,{EX}lost"}],
+                         [{"key": "status_companions", "value": f"{EX}gone={EX}alpha,{EX}beta;{EX}alpha={EX}beta,{EX}lost", "before": STORED}],
                          "the box took the focus back, and the field sent a value nobody finished")
         self.assertEqual((out["R"]["focus"], out["R"]["value"], out["R"]["said"]), (True, "exa", "Not saved yet"))
 
@@ -2209,6 +2517,31 @@ class TheCompanionsPicker(unittest.TestCase):
                 " await flush(); R.focus = document.activeElement === BOX('beta'); R.drawn = BOX('beta') !== ticked;")
         out = self.run_page(body, self.answer(rows=[FLEET_DOC["fleet"][0]]))
         self.assertEqual((out["R"]["focus"], out["R"]["drawn"]), (True, True))
+
+    def test_the_filter_or_select_that_holds_the_focus_as_the_row_draws_again_gets_it_back(self):
+        """sd:15957: the draw after a save replaced the filter and gave the focus back to a box only, so the next key typed
+        went to the shell's shortcuts."""
+        body = (self.FOCUS + "fire('change', Object.assign(BOX('beta'), { checked: true })); const was = PART('KIND'); was.focus();"
+                " was.setSelectionRange?.(1, 2); await flush(); const now = document.activeElement;"
+                " R.focus = now === PART('KIND'); R.drawn = now !== was; R.caret = [now?.selectionStart ?? null, now?.selectionEnd ?? null];")
+        for kind, caret in (("filter", [1, 2]), ("repo", [None, None])):
+            with self.subTest(kind=kind):
+                out = self.run_page(body.replace("KIND", kind), self.answer(rows=[FLEET_DOC["fleet"][0]]))
+                self.assertEqual(out["R"], {"focus": True, "drawn": True, "caret": caret})
+
+    def test_a_refusal_stays_in_sight_after_the_ticks_queued_behind_it(self):
+        """sd:15957: a tick queued behind a refused one said Saved in its place, so nobody saw which change failed."""
+        beta, hint = f"{EX}alpha={EX}beta", "sd.status_companions takes a value"
+        answer = self.answer(beta).replace("const was = held;", f"if (!body.value) return [400, {{ error: '{hint}' }}]; const was = held;")
+        self.assertIn(hint, answer)
+        said = " R.out = ELS['f-status_companions-out'].textContent;"
+        two = (f"fire('change', {{ dataset: {{ companion: '{EX}beta' }}, checked: false }});"
+               f" fire('change', {{ dataset: {{ companion: '{EX}gamma' }}, checked: true }}); await flush();" + said)
+        out = self.run_page(two, answer)
+        self.assertEqual(self.posted(out), ["", f"{beta},{EX}gamma"])
+        self.assertEqual(out["R"]["out"], f"Saved. Earlier, {EX}beta under {EX}alpha: Not saved: {hint}")
+        # A tick made once the queue is done starts over: the operator has seen it.
+        self.assertEqual(self.run_page(two + tick("gone"), answer)["R"]["out"], "Saved")
 
     #: Two ticks made in a row under alpha, the second one queued behind the first one's save.
     TWO_TICKS = (PICK_ALPHA + f" fire('change', {{ dataset: {{ companion: '{EX}gamma' }}, checked: true }});"
@@ -2580,6 +2913,18 @@ class TheInstallGate(PluginsPage):
         self.assertEqual(body[3:12], [f"  c{n} Change {n}" for n in range(8)] + ["  … 7 more"])
         self.assertEqual(body[13:26], [f"  M bin/tool{n:02}" for n in range(12)] + ["  … 2 more"])
 
+    def test_the_question_shows_every_command_skill_and_agent_the_plugin_brings(self):
+        """sd:15928: the lists stopped at eight, so a plugin with nine channels hid one command behind "… 1 more", though
+        the pack runs each. The dialog's body scrolls."""
+        brings = {key: [f"{key}-{n}" for n in range(12)] for key in ("commands", "skills", "agents", "bin")}
+        for click in (self.INSTALL, self.UPDATE):
+            body = self.run_page(click, self.answer(self.DONE, preview={**PREVIEW, "declares": brings}))["asks"][0]["body"].split("\n")
+            self.assertEqual([line for line in body if re.match(r"  (commands|skills|agents|bin)-", line)],
+                             [f"  {name}" for names in brings.values() for name in names])
+            self.assertFalse([line for line in body if "more" in line])
+        shell = (V2 / "static" / "shell.css").read_text(encoding="utf-8")
+        self.assertRegex(shell, r"#confirm-said \{[^}]*max-height: [^}]*overflow-y: auto")
+
     def test_two_versions_are_a_version_field_and_each_is_previewed_before_the_dialog(self):
         by_commit = f"q => ({{ ...{json.dumps({**PREVIEW, 'versions': self.VERSIONS})}, to: q.get('commit') || '{NEW}', commits: [q.get('commit') ? 'ccccccc Tag v1.2.0' : 'bbbbbbb Fix the rows'] }})"
         out = self.run_page(self.UPDATE, self.answer(self.DONE, preview=by_commit))
@@ -2608,6 +2953,24 @@ class TheInstallGate(PluginsPage):
         self.assertEqual(ask["fields"], [], "one version left is no choice")
         refused = f"q => q.get('commit') ? {{ why: 'This checkout holds no commit cccccccccccc.' }} : {json.dumps({**PREVIEW, 'versions': self.VERSIONS})}"
         self.assertEqual(self.run_page(self.UPDATE, self.answer(self.DONE, preview=refused))["asks"][0]["fields"], [])
+
+    def test_a_latest_that_does_not_read_offers_the_other_versions_and_says_why(self):
+        """sd:15933: the page stopped at Latest's refusal, so a valid tagged release could not be picked. The tag is the one
+        version offered: the field shows it although it is one, as the operator asked for Latest."""
+        why = "sd-plugin.json at bbbbbbbbbbbb is missing."
+        by_commit = (f"q => ({{ ...{json.dumps({**PREVIEW, 'versions': self.VERSIONS})}, to: q.get('commit') || '{NEW}',"
+                     f" why: q.get('commit') === '{TAG}' ? '' : '{why}' }})")
+        for click, verb, name in ((self.UPDATE, "update", "/example/alpha"), (self.INSTALL, "add", "/example/plugins/demo")):
+            out = self.run_page(click, self.answer(self.DONE, preview=by_commit))
+            [ask] = out["asks"]
+            self.assertEqual(ask["fields"], [{"name": "version", "label": "Version", "value": f"pin:{TAG}", "options": [
+                {"value": f"pin:{TAG}", "label": "v1.2.0 · cccccccccccc · pinned"}]}])
+            self.assertEqual(ask["body"].split("\n")[:2], [f"Latest is not offered: {why}", ""])
+            self.assertIn("Commit aaaaaaaaaaaa to cccccccccccc", ask["body"])
+            self.assertEqual(out["posts"][0][1], {"verb": verb, "name": name, "commit": TAG})
+        # With no version that reads, nothing is asked: the refusal is the answer.
+        none = self.run_page(self.UPDATE, self.answer(self.DONE, preview={**PREVIEW, "versions": self.VERSIONS, "why": why}))
+        self.assertEqual((none["asks"], none["posts"], none["out"]), ([], [], f"Not updated: {why}"))
 
     def test_the_version_the_checkout_is_at_is_marked_and_an_update_to_it_posts_nothing(self):
         at = {**PREVIEW, "from": TAG, "to": NEW, "following": False, "versions": self.VERSIONS}

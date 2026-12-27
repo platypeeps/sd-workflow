@@ -827,6 +827,19 @@ class LockTests(PluginFixture):
         self.assertTrue(lock["vendor"]["up"]["hash"].startswith("sha256:"))
         self.assertEqual(lock["vendor"]["up"]["source"], "o/up")
 
+    def test_a_file_that_is_not_the_manifest_refuses_and_writes_no_lock(self) -> None:
+        """sd:15880: `lock` pinned any file, in a lock `--check` of the folder reads against its own manifest."""
+        root = self.kinded()
+        draft = root / "draft.json"
+        draft.write_bytes((root / "sd-plugin.json").read_bytes())
+        for verb in ((), ("--check",)):
+            with self.subTest(verb=verb):
+                refused = self.run_sd("plugin", "lock", str(draft), *verb)
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""), refused.stderr)
+                self.assertIn(f"{draft} is not a plugin folder or its sd-plugin.json: `lock` pins {root}", refused.stderr)
+        self.assertFalse((root / "sd-plugin.lock").exists())
+        self.assertEqual(self.run_sd("plugin", "lock", str(root / "sd-plugin.json")).returncode, 0)
+
     def test_check_passes_on_an_unchanged_checkout(self) -> None:
         root = self.kinded(vendor={"up": {"source": "o/up", "path": "vendor"}})
         self.assertEqual(self.run_sd("plugin", "lock", str(root)).returncode, 0)
@@ -1306,6 +1319,13 @@ class NewTests(PluginFixture):
 
     def files(self, root: pathlib.Path) -> list[str]:
         return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+
+    def test_the_command_to_run_next_holds_a_folder_with_a_space_as_one_argument(self) -> None:
+        """sd:15934: printed bare, the pasted command named two folders."""
+        made = self.new("my notes")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual(made.stdout.splitlines()[-1],
+                         f"Next: sd plugin add '{self.tmp / 'my notes'}', restart the dashboard, then open /mynotes.")
 
     def test_it_writes_a_manifest_one_page_its_html_and_its_script_and_registers_nothing(self) -> None:
         root = self.tmp / "my-notes"
@@ -2458,6 +2478,45 @@ class LifecycleTests(PluginFixture):
         removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
         self.assertIn("kept 1 shared settings for aa", removed.stdout)
         self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
+
+    def test_a_shared_unset_with_no_plugin_takes_no_key_a_manifest_could_not_declare(self) -> None:
+        """sd:15986, lead review: the core's rows whose key holds a dot of its own were cleared as a removed plugin's."""
+        self.with_rows()
+        core = ("policy.owner.example", "google.accounts.home.email")
+        connection = sd_db.connect(home=self.tmp / "home")
+        try:
+            for key in core:
+                sd_writes.set_setting(connection, key, "kept")
+        finally:
+            connection.close()
+        for prefix in ("aa", "bb"):
+            self.assertEqual(self.run_in("plugin", "remove", prefix, stdin="n\n").returncode, 0)
+        for key in core:
+            with self.subTest(key=key):
+                refused = self.run_sd("config", "unset", "--shared", key)
+                self.assertEqual((refused.returncode, self.settings_row(key)), (1, "kept"), refused.stdout)
+                self.assertIn("no plugin registered", refused.stderr)
+        done = self.run_sd("config", "unset", "--shared", "aa.google_account")
+        self.assertEqual((done.returncode, self.settings_row("aa.google_account")), (0, None), done.stderr)
+
+    def test_the_named_unset_deletes_a_shared_row_after_the_last_registration_went(self) -> None:
+        """sd:15986: only the row writer, called by hand, cleared the rows a removed plugin left."""
+        self.with_rows()
+        removed = self.run_in("plugin", "remove", "aa", stdin="n\n")
+        named = re.search(r"`(sd config unset [^`]*aa\.google_account)`", removed.stdout)
+        assert named is not None, removed.stdout
+        done = self.run_sd(*shlex.split(named[1])[1:])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNone(self.settings_row("aa.google_account"))
+        self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
+        again = self.run_sd(*shlex.split(named[1])[1:])
+        self.assertIn("not set in the workflow database", again.stderr)
+        # The core's own rows, and every other verb, still need a registered prefix.
+        for args in (("--shared", "skills.off"), ("--shared", "hoa.google_account"), ("aa.drive_writing_folder",)):
+            with self.subTest(args=args):
+                refused = self.run_sd("config", "unset", *args)
+                self.assertEqual(refused.returncode, 1, refused.stdout)
+                self.assertIn("no plugin registered", refused.stderr)
 
     def test_the_shared_row_command_a_remove_names_keeps_the_kept_line(self) -> None:
         """Lane review of sd:13217: a remove named one `sd config unset` for its kept file line and for a

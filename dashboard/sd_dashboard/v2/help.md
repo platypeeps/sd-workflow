@@ -24,11 +24,13 @@
   Each item has its own page at `/items/<n>`; an old `/item/<n>` link opens it there.
   Its Details' Apply proposals queues a skill review's proposals as one build; Run registered command runs a `commands.yaml` entry on the item, its output in Activity.
   Add note there writes a comment, action, question, decision or proposal, and Resolve closes one; a note typed in Capture is a comment.
+  A note that starts `claimed:` is refused while another session's claim, under 24 hours old, holds the item, as `sd task note` refuses it.
   Move to takes an optional reason, recorded on the move; a Done on a task whose branch has no recorded merge needs one. Priority's "not recorded" clears a priority.
 - GitHub, at `/github` from the GitHub plugin: your pull requests, open and recently merged, with Contributions, Dependabot, Tracked and Protection as its other views. Its merged and closed rows are counted on Metrics, under Settled.
 - [Tickets](/issues): Your tickets, the GitHub issues and Jira rows assigned to you, filed by you or watched, and Ticket Intake, the issues to file as items.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review. Today shows "Writing: N in review, N ready to publish" while a piece waits on you at Review or Ready.
 - Research, at `/research` from the research plugin: the research repositories and their documents.
+  A queued copy that carries `hold` is never sent: Publish now is off with its reason until the next render that is queued replaces it. A queued copy that could not be read is not sent either, and the run names it.
   Without the plugin, Publish to and Publish now refuse, an adversarial review of a source is refused, Render is off, and no brief, piece or document is queued for Notion or Drive; each says so.
 - [Learning](/learning): the vault's books, articles, courses and videos in one list; Kind picks one of them.
 - [Documents](/documents): every document and generated report on disk.
@@ -98,7 +100,7 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
 - A plugin page also declares the commands Activity records for it, its uploads' file types and size limit, and the rows Settings lists for it under Dashboard. It can also add its own Run actions, and links under `/<prefix>/` that open or download something, such as Home's link to Home Assistant. With the plugin gone, its rows leave Settings but keep their values.
 - The Writing and Watches pages come from the sdw plugin, under `/sdw`, and Studio from the Studio plugin, under `/songs`: the core holds no copy, so their rail entries open a page only once `sd plugin add` registered it (sd:11262).
 - Restart the dashboard after an add, a remove or an update that changed a manifest or Python, the hub's own updates included, whose log line then says `restart pending`: it reads plugins at its start. Text a page reads on each request, such as a list of sources, needs no restart. Machines, under This machine, shows the commit each plugin was read at.
-- Settings, under Plugins, does the same from the page: Install lists each `sd-plugin.json` in a repository checkout, or one folder below it, that is not registered yet, and takes any other folder by its path; each plugin row has Update and Remove, which act on that row's folder, so two plugins that share a prefix stay apart. A change shows Restart pending and a Restart dashboard control, which asks first, runs the start check a changed build runs, and reloads the page once the new dashboard answers; when that check fails, the dashboard keeps serving and Restart says why. Save an edited list first: Restart refuses while one is unsaved, as the reload would drop it. A plugin or checkout on a volume that does not answer, such as an ejected disk, is one row that says so; the others and Restart still work.
+- Settings, under Plugins, does the same from the page: Install lists each `sd-plugin.json` in a repository checkout, or one folder below it, that is not registered yet, and takes any other folder by its path; each plugin row has Update and Remove, which act on that row's folder, so two plugins that share a prefix stay apart. Install and Update ask first and name every command the plugin may run. Latest is the newest commit of the repository's default branch, whatever branch the checkout is on; when Latest does not read, the question says why and offers the tagged versions. A change shows Restart pending and a Restart dashboard control, which asks first, runs the start check a changed build runs, and reloads the page once the new dashboard answers; when that check fails, the dashboard keeps serving and Restart says why. Save an edited list first: Restart refuses while one is unsaved, as the reload would drop it. A plugin or checkout on a volume that does not answer, such as an ejected disk, is one row that says so; the others and Restart still work.
 - A manifest's `description` says in one line what the plugin adds and for whom; Settings and `sd plugin list` show it, or No description.
 
 # Configuration
@@ -130,6 +132,7 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
 - An item that waits on another is blocked. Parked is a status of its own: Park keeps the status it left, and Unpark brings that back. A parked item waits until Unpark, or until Retry when a build parked it; a recurring one waits until its opening day; no build takes either. A due date is a deadline: it holds no build.
+- Auto-pickup leaves an item alone after its teammate run ends, until that run's branch lands: a merged lane entry, a merged linked pull request or done. To offer it again without that, move it from In progress to Ready, or press Build (sd:15958, sd:15975).
 - An item with a question still waiting on you builds nothing fresh: the Build, auto-pickup and the claim skip it before any worktree. Answer or resolve the question, then Build it (sd:13626).
 - A Build queues one build per item, and the claim bundles a repository's queued items. `sd builds build A B C --closed` names a closed bundle: one build takes exactly those items, each built fresh, and no other queued item joins it. It waits its turn like any bundle, and the Queue marks its rows `closed bundle`. The press refuses, writing nothing, when one bundle would not take them all or another open bundle holds one (sd:14119). It builds whole or not at all: when a member cannot build at the claim (a question or a dependency since the press, a cancelled build, a moved item), every build of the press ends blocked and its items are parked until you Build them again. While the lane holds one member, the whole bundle waits and the repository's other queued items still build.
 - An item closed without a build is done, with the reason in a note.
@@ -353,7 +356,13 @@ When that task is done, the pass posts one comment on the issue and closes it: c
 cancelled task. The comment names the reason you gave and the merged pull request and commit links;
 a text that fails the File issue check, which reads the checkout's branch and worktree names too, is left out or
 replaced by one neutral line. The issue still closes, and a `held:` line and the task's closing note say what was held.
+A task whose merged pull request the sync has not stored yet keeps its issue open: a `skipped:` line names the pull
+request, and the pass after the next sync closes the issue. If the line stays, run `sd shadow sync --since` with a time before the merge.
+A merge older than 90 days holds nothing back.
 A failed comment or close prints `not done, retried next run`, fails a `--strict` run and records nothing closed.
+`--max-requests` and `--max-seconds` bound the pass too, with its own full amount, as for each tracker. A pass that
+spends them finishes the issue it is on, the first one at least, prints `not done, retried next run`, and the next run goes on with the rest.
+Each pass starts at a random issue, so one that fails each time does not hold up the others.
 A recovery run makes no pass. Its lines start `shadow sync[issue loop]:`; a pass with nothing to do prints none.
 
 Two refusals print one `sd:` line on stderr and collect nothing more.

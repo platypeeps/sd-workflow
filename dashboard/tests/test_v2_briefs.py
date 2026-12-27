@@ -155,6 +155,10 @@ class TheDocument(BriefCase):
         self.assertEqual({name: b["subj"] for name, b in found.items()}, {name: f"2026-09-05 - {name}" for name in series}, "the stem stays")
         return {name: b["src"] for name, b in found.items()}
 
+    def test_a_series_that_starts_with_a_comma_keeps_its_name_as_its_source(self):
+        """sd:15996: two such series shared the empty text before the comma, so `src` was "", which a pick drops."""
+        self.assertEqual(self.sources(", bed 1", ", bed 2"), {", bed 1": ", bed 1", ", bed 2": ", bed 2"})
+
     def test_series_that_share_the_text_before_a_comma_are_one_source(self):
         """sd:15969 (operator 2026-12-26): "Brief Cadence shows multiple ... entries": a job that named each file
         `<Series>, <what>` drew one lane per file."""

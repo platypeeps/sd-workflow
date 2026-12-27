@@ -69,7 +69,6 @@ from sd_ship_cli_base import capture_too_deep as capture_too_deep
 from sd_ship_cli_base import clean_up_merged as clean_up_merged
 from sd_ship_cli_base import commit_paths as commit_paths
 from sd_ship_cli_base import dated as dated
-from sd_ship_cli_base import design_only as design_only
 from sd_ship_cli_base import moment as moment
 from sd_ship_cli_base import requested_reviewers as requested_reviewers
 from sd_ship_cli_base import required_approvals as required_approvals

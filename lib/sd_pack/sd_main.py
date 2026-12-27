@@ -352,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     unsetter.add_argument("key", help="<prefix>.<key>")
     unset_store = unsetter.add_mutually_exclusive_group()
     unset_store.add_argument("--shared", action="store_true",
-                             help="the workflow database row alone; this machine's line stays")
+                             help="the workflow database row alone, a removed plugin's too; this machine's line stays")
     unset_store.add_argument("--local", action="store_true",
                              help="this machine's line alone; the workflow database row stays")
     unsetter.set_defaults(handler=config_unset)

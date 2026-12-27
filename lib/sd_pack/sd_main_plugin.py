@@ -319,13 +319,19 @@ def write_config(config: dict[str, object], path: pathlib.Path) -> None:
     scratch.replace(path)
 
 
-def add(args: argparse.Namespace) -> int:
-    root = pathlib.Path(args.path).expanduser().resolve()
-    manifest_path = root / MANIFEST_NAME if root.is_dir() else root
+def named_manifest(path: str, does: str) -> pathlib.Path:
+    """The manifest of the plugin folder, or of its own manifest file, that `path` names; `does` says what the verb
+    does to that folder."""
+    root = pathlib.Path(path).expanduser().resolve()
     if root.is_file() and root.name != MANIFEST_NAME:
-        # sd:15862: its folder is what registers, and every later read takes that folder's own manifest, not this file.
-        raise Refusal(f"{root} is not a plugin folder or its {MANIFEST_NAME}: `add` registers {root.parent}, "
+        # sd:15862: the folder is what the verb takes, and every later read takes that folder's own manifest, not this file.
+        raise Refusal(f"{root} is not a plugin folder or its {MANIFEST_NAME}: {does} {root.parent}, "
                       f"and every later read takes {root.parent / MANIFEST_NAME}")
+    return root / MANIFEST_NAME if root.is_dir() else root
+
+
+def add(args: argparse.Namespace) -> int:
+    manifest_path = named_manifest(args.path, "`add` registers")
     manifest = read_manifest(manifest_path)
 
     plugin_root = str(manifest_path.parent)
@@ -616,8 +622,7 @@ def plugin_lock(args: argparse.Namespace) -> int:
     ceremony beyond doing it.
     """
 
-    root = pathlib.Path(args.path).expanduser().resolve()
-    manifest_path = root / MANIFEST_NAME if root.is_dir() else root
+    manifest_path = named_manifest(args.path, "`lock` pins")
     computed = compute_lock(manifest_path)
     lock_path = manifest_path.parent / LOCK_NAME
 
@@ -1172,8 +1177,7 @@ def plugin_remove(args: argparse.Namespace) -> int:
     workflow database's rows stay (review of sd:12211): they are the fleet's,
     and a registration is one machine's. No record says which other machines
     register the plugin, so a remove here cannot know it is the last one; it
-    names each row and `sd config unset --shared`, which deletes one while a machine
-    still registers the plugin.
+    names each row and `sd config unset --shared`, which deletes one.
     """
 
     config_path = sd_lib.machine_config_path()
@@ -1207,11 +1211,11 @@ def removed_settings(root: str, prefix: object, *, count: int, delete: bool, own
     rows = shared_rows(str(prefix)) if owned else []
     if isinstance(rows, str):
         print(f"could not list the shared settings for {prefix} in the workflow database ({rows}); any there "
-              f"stay. To delete one, run on a machine that registers {prefix}: "
+              f"stay. To delete one, run "
               f"`sd config unset --shared {prefix}.<key>`")
     elif rows:
         print(f"kept {len(rows)} shared settings for {prefix} in the workflow database: another machine may "
-              f"register {prefix} and read them. To delete them, run on a machine that registers {prefix}: "
+              f"register {prefix} and read them. To delete them, run: "
               + "; ".join(f"`sd config unset --shared {key}`" for key in rows))
 
 

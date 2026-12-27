@@ -174,7 +174,7 @@ window.shell.view.areaSet('elsewhere'); R.none = bands();""",
 show(); await flush(); window.shell.view.areaSet('work'); R.rows = ELS['dependabot'].html;""",
                                "(path, body) => [500, { error: 'database is locked' }]")
         self.assertIn("database is locked", failed["R"]["rows"])
-        self.assertEqual(failed["areaCounts"]["dependabot"], {"all": 0})
+        self.assertEqual(failed["areaCounts"]["dependabot"], None)
 
     def test_fix_on_a_group_files_the_repos_item_then_posts_its_fix_route(self):
         doc = health_screen.dependabot_document(FOUND)

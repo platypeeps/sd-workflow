@@ -5,7 +5,7 @@ both built here from the reads v1 already makes, so the port adds no second
 query of the store:
 
 - `/api/tasks` is `document`: every row `reads.backlog_items` returns for v1
-  /backlog (unparked open items, and `done` for the week), then the open items
+  /backlog (unparked open items; `done` for the week only with `done=1`, and no open idea, sd:15881), then the open items
   the nightly prune parked (`parked`, its stamp; None on every other row), each with the
   revision a write sends back and the statuses `workflow.allowed_statuses`
   accepts for it, so the board refuses a move for the reason the library
@@ -118,9 +118,11 @@ def hotfix_unread(row) -> str | None:
     return None if workflow.item_hotfix(row) else workflow.hotfix_scope(row)
 
 
-def document(connection, *, now: str, decide: bool = False) -> dict:
+def document(connection, *, now: str, decide: bool = False, done: bool = False) -> dict:
     """The Tasks rows: one object per `reads.backlog_items` row, in its order. `decide` keeps only the rows Decide's
     Ideas and Followups list (`on_decide`), which is all that page reads of it (sd:15863); its counts cover those rows.
+    The Tasks read leaves out the open ideas, which it only counts, and the rows done this week, which only the list and
+    the board's Done column show: `done` adds those. The two were 2.1 of the read's 2.8 MB (sd:15881).
 
     One read snapshot holds every read below (`operations_screen.one_snapshot`). Each was its own before, so an edit
     committed between the row read and its `item_state` paired the old fields with the new revision, and a write chosen
@@ -129,26 +131,36 @@ def document(connection, *, now: str, decide: bool = False) -> dict:
     from .operations_screen import one_snapshot
 
     with one_snapshot(connection):
-        return _document(connection, now=now, decide=decide)
+        return _document(connection, now=now, decide=decide, done=done)
 
 
-def _document(connection, *, now: str, decide: bool = False) -> dict:
+def _document(connection, *, now: str, decide: bool = False, done: bool = False) -> dict:
     from .places import realms
 
     found = realms(connection)
     # The parked rows follow the listed ones (sd:3012): the page shows them only under its Parked chip, for Unpark.
     rows = reads.backlog_items(connection, now=now) + reads.backlog_items(connection, now=now, parked=True)
+    # Before a row is dropped: a repository keeps one name whether or not the done rows are read.
+    label = repo_labels(row["repo"] for row in rows)
+    repos = {label(row["repo"]): row["repo"] for row in rows if row["repo"]}
+    if not done:
+        rows = [row for row in rows if row["status"] != "done"]
     if decide:  # by kind before the per-row reads, then by the rule itself
         rows = [row for row in rows if row["kind"] == "followup" or row["kind"] in reads.IDEA_KINDS]
-    out = [row for row in _rows(connection, rows, found, now=now) if not decide or on_decide(row)]
+    out = [row for row in _rows(connection, rows, found, now=now, label=label) if not decide or on_decide(row)]
     # sd:15863: a repository's filing targets once, under its path, not on each of its rows; Details' row keeps its own.
     targets = {row["repo_path"] or "": row.pop("issue_targets") for row in out}
+    counts = _decide_counts(out)
+    if not decide:
+        out = [row for row in out if on_decide(row) != "ideas"]
     # The histogram's buckets with nothing counted: their keys and the labels Operations draws on its bars.
     ages = [{"key": bucket.key, "label": bucket.label} for bucket in reads.age_histogram([], now=now)]
     # sd:11216: open ideas and followups have their Decide tabs; Tasks lists neither, so its badge counts neither.
     listed = [row for row in out if on_decide(row) is None]
     return {"read": now, "statuses": list(STATUSES), "ages": ages, "rows": out, "attention": _attention(listed, now=now),
-            "decide": _decide_counts(out), "issue_targets": targets,
+            "decide": counts, "issue_targets": targets,
+            # Every repository the capture box takes as #name, one whose rows were left out too.
+            "repos": repos,
             "lead": has_lead(connection),
             # pack sd:6743: the idea kinds, off every row and count until Kind picks one (the Vault view).
             "ideas": list(reads.IDEA_KINDS),
@@ -282,10 +294,11 @@ def issue_people(people: dict, item) -> dict | None:
     return None if found == PULL else found or {"by": UNKNOWN, "owner": UNKNOWN}
 
 
-def _rows(connection, rows, found, *, now: str) -> list[dict]:
+def _rows(connection, rows, found, *, now: str, label=None) -> list[dict]:
     """One Tasks row per item row, in order: the shape `/api/tasks` lists and `details` gives an item it leaves out.
 
-    `found` is `places.realms`, the realm rules each row's `realm` follows.
+    `found` is `places.realms`, the realm rules each row's `realm` follows; `label` names a repository, by default
+    among those of `rows`.
     """
     from sd_db import build
     from sd_db.today import landing_ids
@@ -301,7 +314,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
         report_realm,
     )
 
-    label = repo_labels(row["repo"] for row in rows)
+    label = label or repo_labels(row["repo"] for row in rows)
     live = _build_states(connection, now=now)
     # sd:11468: a blocked row a live lane entry holds shows as landing; its `status` stays the store's for writes.
     landing = landing_ids(connection, rows)

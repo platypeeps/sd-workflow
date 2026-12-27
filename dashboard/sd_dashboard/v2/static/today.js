@@ -78,7 +78,7 @@ window.TODAY_PINNED = [];
   // stamps to the second, so of two answers with one time the later asked wins.
   let RUN = null, runWhy = '', runN = 0, runOut = 0, runBy = 0;
   const runDoc = (doc, n) => {
-    if (doc.now && (!RUN || doc.now > RUN.now || (doc.now === RUN.now && n >= runBy))) { RUN = doc; runBy = n; }
+    if (Date.parse(doc.now) && (!RUN || doc.now > RUN.now || (doc.now === RUN.now && n >= runBy))) { RUN = doc; runBy = n; }
   };
   // pack sd:7271: the Queue view's suggested rows, keyed by item number as Tasks keys a task (?row=<id>): SUGG is each one
   // the read suggests, SROW its /api/tasks row once its Details were read, and TD the Tasks page's Details (task-details.js).
@@ -1008,7 +1008,8 @@ window.TODAY_PINNED = [];
     if (!QV.runner) unread.push(`Runner builds not read: ${QV.runnerErr || 'no answer yet'}`);
     Object.entries((ACTIVE || {}).sources || {}).filter(([, why]) => why).forEach(([k, why]) => unread.push(`${SOURCE[k] || k} not read: ${why}`));
     if (ACTIVE && ACTIVE.error) unread.push(`Sessions not read: ${ACTIVE.error}`);
-    if (qShow.has('suggested') && (DOC.queues || {}).error) unread.push(`Suggested items not read: ${DOC.queues.error}`);
+    const suggOff = (DOC.queues || {}).error || (DOC.queues || {}).suggested_error;
+    if (qShow.has('suggested') && suggOff) unread.push(`Suggested items not read: ${suggOff}`);
     if (qShow.has('open') && !QV.tasks) unread.push(`Open items not read: ${QV.tasksErr || 'no answer yet'}`);
     else if (qShow.has('suggested') && !QV.tasks) unread.push(`Suggested items' and parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     else if (!QV.tasks) unread.push(`Parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
@@ -1151,7 +1152,7 @@ window.TODAY_PINNED = [];
   function readRun() {
     const n = ++runN;
     return shell.getJSON('/api/now')
-      .then(doc => { if (!doc?.now) throw new Error('the answer could not be read'); return doc; }) // the shell reads a 200 that is not JSON as {}
+      .then(doc => { if (!Date.parse(doc?.now)) throw new Error('the answer could not be read'); return doc; }) // the shell reads a 200 that is not JSON as {}
       .then(doc => { if (n > runOut) runDoc(doc, n); }, err => { if (n === runN) { RUN = null; runWhy = err.message; runOut = n; } })
       .then(() => { runningBand(); if (DOC) lamps(); });
   }

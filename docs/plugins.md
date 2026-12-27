@@ -22,7 +22,7 @@ An installed plugin runs inside the dashboard, with your rights. Install only co
 | `description` | What the plugin adds and for whom. One line, 300 characters at most. |
 | `dashboard` | `pages`: a folder inside the plugin that holds the page modules. No other key: `actions` refuses, as nothing ran one. |
 | `config` | The settings the plugin accepts. Each key has a `description` and may have a `pattern`. |
-| `channels` | The ways the plugin delivers one message to you, each `{id, label, send}`. `send` is the command as a list, with `{title}` and `{body}`. |
+| `channels` | The ways the plugin delivers one message to you, each `{id, label, send}`. `send` is the command as a list, with `{title}` and `{body}`. A message that starts with a hyphen gets a space in front unless `--` stands before it. |
 | `skills`, `agents`, `bin` | Names whose files `sd_install.py --user` installs: `skills/<name>/SKILL.md`, `agents/<name>.md`, `bin/<name>`. |
 
 `kinds`, `store`, `workflow`, `issues`, `vendor` and `interface` are for plugins that keep notes of their own.
@@ -245,6 +245,10 @@ Or open Settings, then Plugins, in the dashboard:
 - **A plugin folder** takes any folder on the machine that holds an `sd-plugin.json`.
 - **Plugin repositories** takes a git address. It clones the repository and lists its plugins under Available.
   Nothing in it runs until you install a plugin.
+
+Install and Update ask first, and name every command the plugin may run.
+Latest is the newest commit of the repository's default branch.
+When Latest does not read, the question says why and offers the tagged versions.
 
 Restart the dashboard after an install, an update or a remove.
 With `dashboard.sh serve` in a terminal, stop it and start it again.

@@ -11,6 +11,7 @@ import html
 import json
 import pathlib
 import re
+import shlex
 import sys
 import tempfile
 from typing import Any
@@ -162,5 +163,5 @@ def plugin_new(args: Any) -> int:
         return 2
     for relative, text in files.items():
         print(f"wrote {_put(root, relative, text)}")
-    print(f"Next: sd plugin add {root}, restart the dashboard, then open /{prefix}.")
+    print(f"Next: sd plugin add {shlex.quote(str(root))}, restart the dashboard, then open /{prefix}.")
     return 0

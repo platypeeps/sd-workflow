@@ -744,8 +744,7 @@ def push_failures(connection: Any, environ: dict[str, str] | None = None) -> lis
     for row in sorted(today.push_due(connection, ends=pushes_ends(environ)), key=lambda row: tried.get(row["key"], "")):
         body = f"{dashboard_origin(environ)}/items/{row['item']}" if "item" in row else row["body"]
         # sd:15772: through the hook, so each plugin channel gets it and Activity lists what went out and where.
-        said = sd_notify.notify_operator(connection, row["title"], body, key=row["key"],
-                              legacy=["-t", row["title"], "-c", "ntfy", body], environ=environ)
+        said = sd_notify.notify_operator(connection, row["title"], body, key=row["key"], environ=environ)
         if "sent" in said.values():
             sent.append(row["key"])
         if time.monotonic() - began > sd_notify.SECONDS:

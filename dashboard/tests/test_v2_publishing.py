@@ -129,6 +129,8 @@ class Designate(unittest.TestCase):
 
     def runner(self, code=0, said="mirror: queued plan -> notion private folder, page lab\n"):
         def run(argv, **options):
+            env = options.pop("env", {})  # the caller's own environment: a failed assertion would print its secrets
+            self.env = {name: env.get(name) for name in ("SD_RESEARCH_TRIGGER", "SD_PACK", "SD_PUBLISH_FROM_WORKTREE", "SD_MIRROR_DRY_RUN")}
             self.calls.append((argv, options))
             return subprocess.CompletedProcess(argv, code, said, "")
         return run
@@ -149,11 +151,10 @@ class Designate(unittest.TestCase):
         self.assertTrue(self.kit.conf_trusted(self.checkout, after))
         argv, options = self.calls[0]
         self.assertEqual((argv[-2].rsplit("/", 1)[1], argv[-1], options["cwd"]), ("sd-research-kit", "publish", str(self.checkout)))
-        self.assertEqual(options["env"]["SD_RESEARCH_TRIGGER"], "dashboard")
         # The plugin's kit finds core by SD_PACK (sd:13594).
-        self.assertEqual(options["env"]["SD_PACK"], str(Path(publish_drain_bin("sd")).parents[1]))
-        self.assertNotIn("SD_PUBLISH_FROM_WORKTREE", options["env"])
-        self.assertNotIn("SD_MIRROR_DRY_RUN", options["env"])
+        self.assertEqual(self.env, {"SD_RESEARCH_TRIGGER": "dashboard", "SD_PACK": str(Path(publish_drain_bin("sd")).parents[1]),
+                                    "SD_PUBLISH_FROM_WORKTREE": None, "SD_MIRROR_DRY_RUN": None})
+        self.assertFalse("env" in options, "the fixture records the caller's environment")
         self.assertEqual(options["timeout"], publishing.PUBLISH_SECONDS)
 
     def test_the_file_keeps_its_mode(self):
@@ -392,6 +393,13 @@ class Copies(ScreenCase):
         self.put(self.queue, "notion", fingerprint="t1", action="trash")
         self.assertEqual(self.copies()["copies"], [
             {"channel": "notion", "url": NOTION_URL, "state": "queued", "title": "Notion: queued for the trash, not yet drained"}])
+
+    def test_a_held_request_reads_held_with_its_reason(self):
+        self.put(self.queue, "notion", fingerprint="f2", hold="holds a home-folder path")
+        self.assertEqual(self.copies()["copies"], [
+            {"channel": "notion", "url": None, "state": "queued", "held": "holds a home-folder path",
+             "title": "Notion: held, not sent: holds a home-folder path"}])
+        self.assertEqual(publishing.brief_copies({}, publishing.brief_queued(self.checkout, "plan", self.queue))["copies"], self.copies()["copies"])
 
     def test_another_checkout_of_the_same_name_is_not_this_one(self):
         other = self.base / "elsewhere" / "lab"
@@ -901,6 +909,16 @@ R.kind = [un.risk, un.askFirst];""", row="'lab/plan.html'")
         self.assertEqual(out["R"]["kind"], ["undo", True])
         self.assertIn("nothing is queued", out["R"]["now"])
 
+    def test_publish_now_is_off_while_every_queued_copy_is_held(self):
+        """sd:16001: the server refuses it, so the control says why instead."""
+        held = {"channel": "notion", "url": None, "state": "queued", "held": "holds a home-folder path", "title": "Notion: held"}
+        nows = []
+        for copies in ([held], [held, {"channel": "drive", "url": None, "state": "queued", "title": "Google Drive: queued"}]):
+            self.plan({"unread": "", "copies": copies, "choice": {"notion": True, "drive": True, "why": ""}})
+            nows.append(self.run_page("R.now = REG.find(c => c.id === 'document.publish-now').when(OBJ.get('lab/plan.html'));",
+                                      row="'lab/plan.html'")["R"]["now"])
+        self.assertEqual(nows, ["the queued copy is held, not sent: holds a home-folder path", True])
+
     def test_a_render_flag_shows_and_ticking_says_why(self):
         """sd:5898: a config that builds DOCS in code shows the render's flags; a designated destination with no copy is a
         gap, and every box refuses with the reason."""
@@ -951,11 +969,12 @@ esac
         self.enterContext(mock.patch.object(publishing.kit(), "QUEUE", self.queue))
         self.spawned = []
 
-    def request(self, fingerprint="f1"):
-        (self.queue / "lab.plan.notion.json").write_text(json.dumps({"repo": str(self.checkout), "fingerprint": fingerprint}),
+    def request(self, fingerprint="f1", **fields):
+        (self.queue / "lab.plan.notion.json").write_text(json.dumps({"repo": str(self.checkout), "fingerprint": fingerprint, **fields}),
                                                           encoding="utf-8")
 
     def spawn(self, argv, **options):
+        options.pop("env", None)  # the caller's own environment: a failed assertion would print its secrets
         self.spawned.append((argv, options))
         return mock.Mock(wait=lambda: 0)
 
@@ -982,6 +1001,93 @@ esac
         (self.queue / "lab.plan.notion.json").write_text(json.dumps({"repo": "/elsewhere/lab", "fingerprint": "f1"}), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Nothing is queued"):
             publish_drain.start(None, self.checkout, "plan", spawn=self.spawn)
+
+    #: What the research plugin writes (plugin sd:15891), then what counts as held as well: the key alone is enough.
+    HOLDS = (("holds a home-folder path, which a team page shows to readers",) * 2,
+             *((odd, "its hold gives no reason") for odd in ("", " ", None, False, 0, ["x"], {"why": "x"})))
+
+    def test_a_held_request_is_never_drained(self):
+        """sd:16001: a `hold` says the request may show a team page's readers a local path; an odd one holds too."""
+        for hold, why in self.HOLDS:
+            with self.subTest(hold=hold):
+                self.request(hold=hold)
+                with self.assertRaisesRegex(ValueError, f"^Nothing was sent for plan: lab.plan.notion.json is held: {why}"):
+                    publish_drain.start(None, self.checkout, "plan", spawn=self.spawn)
+        self.assertEqual(self.spawned, [])
+
+    def test_a_drain_leaves_the_held_request_sends_the_other_and_names_it(self):
+        self.request()
+        (self.queue / "lab.plan.drive.json").write_text(json.dumps({
+            "repo": str(self.checkout), "fingerprint": "d1", "file": "1AbCdEf", "hold": "holds an earlier diagram"}), encoding="utf-8")
+        code, document = self.ran("deliver")
+        prompt = (self.base / "prompt").read_text(encoding="utf-8")
+        self.assertIn("lab.plan.notion.json", prompt)
+        self.assertNotIn("lab.plan.drive.json", prompt)
+        self.assertNotIn("update_drive_file", document["allowed"], "a held request adds no tool")
+        self.assertEqual([r["state"] for r in document["results"]], ["delivered", "held"])
+        self.assertEqual((code, document["state"]), (1, "failed"))
+        self.assertEqual(document["reason"], "held, not sent: lab.plan.drive.json: holds an earlier diagram; the next render that is queued replaces it")
+        self.assertTrue((self.queue / "lab.plan.drive.json").is_file())
+
+    def test_a_request_held_while_the_drain_ran_is_named_as_held(self):
+        """A render may mark it after the start listed it: the prompt and the contract tell the drain to read for it."""
+        self.request()
+        record = self.started()
+        self.request(hold="holds a home-folder path")
+        with mock.patch.dict(os.environ, {"FAKE_MODE": "leave"}):
+            # As `start` runs it, by path and outside the package: an import that needs the package ends it unrecorded.
+            with open(self.base / "lock", "w", encoding="utf-8") as lock:
+                ended = subprocess.run([sys.executable, publish_drain.__file__, "run", str(record), str(lock.fileno())],
+                                       pass_fds=(lock.fileno(),), stderr=subprocess.DEVNULL, timeout=60, check=False)
+        document = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual((ended.returncode, document["state"]), (1, "failed"))
+        self.assertEqual(document["results"][0]["state"], "held")
+        self.assertIn("held, not sent: lab.plan.notion.json: holds a home-folder path", document["reason"])
+        self.assertNotIn("the next drain picks them up", document["reason"])
+        self.request(hold=None)
+        self.assertIn("lab.plan.notion.json: its hold gives no reason;", publish_drain.outcome(document)[1])
+        said = "with a `hold` field is not drained"
+        self.assertIn(said, " ".join((self.base / "prompt").read_text(encoding="utf-8").split()))
+        contract = (Path(__file__).resolve().parents[2] / "skills/_shared/references/publication-contract.md").read_text(encoding="utf-8")
+        self.assertIn(said, " ".join(contract.split()))
+
+    #: How a request that is there cannot be read, and what the run says of it.
+    UNREAD = (("no permission", lambda path: path.chmod(0), "PermissionError"),
+              ("broken JSON", lambda path: path.write_text('{"repo": ', encoding="utf-8"), "JSONDecodeError"),
+              ("no object", lambda path: path.write_text("[]", encoding="utf-8"), "not a JSON object"))
+
+    def test_a_request_that_cannot_be_read_is_never_drained_and_is_named(self):
+        """sd:16001: nobody can say whether it carries `hold`, so it stays, and the run does not skip it in silence."""
+        path = self.queue / "lab.plan.notion.json"
+        for name, spoil, why in self.UNREAD:
+            with self.subTest(name):
+                path.unlink(missing_ok=True)
+                self.request()
+                spoil(path)
+                with self.assertRaisesRegex(ValueError, f"^Nothing was sent for plan: lab.plan.notion.json is held: could not be read .{why}"):
+                    publish_drain.start(None, self.checkout, "plan", spawn=self.spawn)
+                self.assertTrue(path.is_file())
+        self.assertEqual(self.spawned, [])
+
+    def test_a_drain_leaves_the_unreadable_request_sends_the_other_and_names_it(self):
+        self.request()
+        (self.queue / "lab.plan.drive.json").write_text('{"repo": ', encoding="utf-8")
+        code, document = self.ran("deliver")
+        self.assertNotIn("lab.plan.drive.json", (self.base / "prompt").read_text(encoding="utf-8"))
+        self.assertEqual([r["state"] for r in document["results"]], ["delivered", "held"])
+        self.assertEqual((code, document["state"]), (1, "failed"))
+        self.assertIn("held, not sent: lab.plan.drive.json: could not be read (JSONDecodeError)", document["reason"])
+        self.assertTrue((self.queue / "lab.plan.drive.json").is_file())
+
+    def test_a_request_spoiled_while_the_drain_ran_is_named_as_not_read(self):
+        self.request()
+        record = self.started()
+        (self.queue / "lab.plan.notion.json").write_text('{"repo": ', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"FAKE_MODE": "leave"}):
+            publish_drain.run(record)
+        document = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(document["results"][0]["state"], "held")
+        self.assertIn("lab.plan.notion.json: could not be read (JSONDecodeError)", document["reason"])
 
     def test_a_second_start_while_one_runs_is_refused(self):
         self.request()
@@ -1012,6 +1118,7 @@ esac
         self.request()
         record = self.started()
         argv, options = self.spawned[0]
+        self.assertFalse("env" in options, "the fixture records the caller's environment")
         self.assertEqual((argv[2:4], options["start_new_session"]), (["run", str(record)], True))
         self.assertEqual(options["pass_fds"], (int(argv[4]),))
         publish_drain.run(record)

@@ -157,28 +157,6 @@ class Worktrees(Registry):
                          ["/w", "/ü/ñ", "/ü/ñ/日本", "/😀 x"])
 
 
-class ReadsOnly(unittest.TestCase):
-    """sd:14984: a command counts as reading only when each part is a known reader; in doubt it holds the tree."""
-
-    def reads(self, command: object) -> bool:
-        return sessions.reads_only({"tool_name": "Bash", "tool_input": {"command": command}})
-
-    def test_known_readers_read(self):
-        for command in ("ls /w", "[ -d /w ] && echo yes", "/usr/bin/git -C /w diff --stat 2>&1 | tail -3",
-                        "rtk proxy git -C /w show HEAD", "cat /w/a >/dev/null; grep '=>' /w/b", "wc -l < /w/a"):
-            self.assertTrue(self.reads(command), command)
-
-    def test_anything_else_does_not(self):
-        for command in ("", None, 7, "rm /w/a", "ls /w\nrm /w/a", "ls /w # x\nrm /w/a", "ls /w;rm /w/a", "ls /w&rm /w/a",
-                        "cat a | tee /w/a", "cat a >/w/a", "cat a >>/w/a", "ls;>/w/a", "cat a >&/w/a", "echo $(rm /w/a)",
-                        'echo "$(rm /w/a)"', "echo `rm /w/a`", "cat <(rm /w/a)", "ls $'a\\'' ; rm /w/a '",
-                        "git -C /w checkout main", "git -C /w diff --output=/w/a", "git -c alias.log=x log", "git -C /w",
-                        "git", "rtk", "sh -c 'ls /w'", "cd /w", "A=1 ls /w", "/w/bin/ls", "ls 'open", "ls " + "x" * 20000):
-            self.assertFalse(self.reads(command), str(command)[:60])
-        for payload in ({}, {"tool_name": "Bash"}, {"tool_name": "Bash", "tool_input": []}, {"tool_name": "Write"}):
-            self.assertFalse(sessions.reads_only(payload), payload)
-
-
 class Beats(Registry):
     def test_a_beat_is_one_row_per_session(self):
         one, two = self.worktree("one", "feat/one"), self.worktree("two", "feat/two")
@@ -214,6 +192,34 @@ class Beats(Registry):
         self.beat("session-a", one, now=T0)
         self.assertEqual(self.holders(one, now=LATE), [])
         self.assertEqual(sessions.live(self.db, now=LATE), [])
+
+    def test_a_session_that_works_on_elsewhere_does_not_renew_a_hold(self):
+        """sd:15959: a session's beat, renewed all day in the main checkout, kept a tree it left a day ago.
+        A hold whose own time does not read falls back to its row's beat: unknown keeps the tree."""
+        one, two = self.worktree("one", "feat/one"), self.worktree("two", "feat/two")
+        self.beat("session-a", one, now=T0)
+        self.beat("session-a", two, now="2026-10-26T09:00:00+00:00")
+        self.assertEqual(self.holders(one, now="2026-10-26T09:59:00+00:00"), ["session-a"])
+        self.assertEqual((self.holders(one, now=LATE), self.holders(two, now=LATE)), ([], ["session-a"]))
+        for stamp in ('"no time"', "null", "7"):
+            with self.subTest(stamp):
+                self.db.execute("UPDATE state SET body = json_set(body, '$.worktrees[1].at', json(?))", (stamp,))
+                self.assertEqual(self.holders(one, now=LATE), ["session-a"])
+
+    def test_a_write_just_after_a_beat_elsewhere_renews_an_old_hold(self):
+        """sd:15959 review: the beat of another tree throttled the write, and the old hold then ran out under it."""
+        one, two = self.worktree("one", "feat/one"), self.worktree("two", "feat/two")
+        for case, payload in (("edit", {"tool_name": "Edit", "tool_input": {"file_path": str(one / "a.py")}}),
+                              ("cwd", {"tool_name": "Bash", "cwd": str(one), "tool_input": {"command": "make"}})):
+            with self.subTest(case):
+                self.beat(case, one, now=T0)
+                self.beat(case, two, now="2026-10-26T12:00:00+00:00")
+                self.assertEqual(self.holders(one, now="2026-10-26T12:00:05+00:00"), [])
+                for now, wrote in (("2026-10-26T12:00:10+00:00", True), ("2026-10-26T12:00:20+00:00", False)):
+                    self.assertEqual(sessions.beat(self.db, case, machine=HUB, cwd=str(self.root), now=now,
+                                                   found=sessions.held_by(payload)), wrote)
+                    self.assertEqual(self.holders(one, now=now), [case])
+                sessions.end(self.db, case)
 
     def test_two_sessions_hold_one_worktree(self):
         one = self.worktree("one", "feat/one")
@@ -268,21 +274,25 @@ class Hook(Registry):
         return any(entry["path"] == str(tree) for session in sessions.live(self.db, now=later)
                    for entry in session["worktrees"])
 
-    def test_a_read_only_mention_holds_a_tree_for_two_hours(self):
-        """sd:14984: a `[ -d ]` test and `git -C <tree> status` held a merged, clean tree for a day."""
+    def test_a_named_tree_is_held_for_two_hours(self):
+        """sd:14984: a `[ -d ]` test and `git -C <tree> status` held a merged, clean tree for a day.
+        sd:15959: so did `sh -c '...'` round the same reads. No command line says what it works in."""
         for name, tool, given in (("bash", "Bash", {"command": "[ -d {0} ] && git -C {0} status 2>/dev/null | head -5"}),
                                   ("rtk", "Bash", {"command": "rtk git -C {0} --no-pager log --oneline\nls {0}"}),
+                                  ("script", "Bash", {"command": "rtk proxy sh -c 'for t in {0}; do git -C {0} status; done'"}),
+                                  ("cd", "Bash", {"command": "cd {0} && git status"}),
+                                  ("redirect", "Bash", {"command": "echo x > {0}/notes"}),
+                                  ("commit", "Bash", {"command": "git -C {0} commit -m x"}),
                                   ("read", "Read", {"file_path": "{0}/README.md"})):
             with self.subTest(name):
                 tree = self.worktree(name, f"feat/{name}")
                 self.call(tool, {key: value.format(tree) for key, value in given.items()})
                 self.assertEqual((self.held_after(tree, 1.9), self.held_after(tree, 2.1)), (True, False))
 
-    def test_a_cwd_or_a_write_holds_a_tree_while_the_session_lives(self):
-        for name, tool, given in (("cd", "Bash", {"command": "cd {0} && git status"}),
-                                  ("edit", "Edit", {"file_path": "{0}/README.md"}),
-                                  ("redirect", "Bash", {"command": "echo x > {0}/notes"}),
-                                  ("commit", "Bash", {"command": "git -C {0} commit -m x"})):
+    def test_a_cwd_or_a_write_holds_a_tree_for_a_day(self):
+        for name, tool, given in (("edit", "Edit", {"file_path": "{0}/README.md"}),
+                                  ("notebook", "NotebookEdit", {"notebook_path": "{0}/a.ipynb"}),
+                                  ("other", "SomeNewWriter", {"path": "{0}/a"})):
             with self.subTest(name):
                 tree = self.worktree(name, f"feat/{name}")
                 self.call(tool, {key: value.format(tree) for key, value in given.items()})

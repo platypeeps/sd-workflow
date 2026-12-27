@@ -36,7 +36,8 @@ import tempfile
 from typing import Callable
 
 import sd_lib
-from sd_ship_remote import Refusal, completed_process
+from sd_review_lenses import AGENT_INSTRUCTION_NAMES, DESIGN_RECORDS
+from sd_ship_remote import Refusal, completed_process, git
 
 BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
 
@@ -1058,6 +1059,33 @@ def published(body: str, item: int) -> str:
     return f"{body}\n\n{sd_lib.WORK_TRAILER} sd:{item}\n"
 
 
+def design_only(paths: list[str]) -> bool:
+    """Whether a branch changes design records and agent instructions alone, one record at least (sd:3519).
+
+    PR #260 changed `docs/work/` and `CLAUDE.md`, merged with `--deliver` and
+    closed two build items whose steps nobody built. A design associates with
+    its item; the build delivers it.
+    """
+    return any(path.startswith(DESIGN_RECORDS) for path in paths) and all(
+        path.startswith((DESIGN_RECORDS, ".claude/rules/")) or path.split("/")[-1].casefold() in AGENT_INSTRUCTION_NAMES
+        for path in paths)
+
+
+def refuse_design_delivery(root: pathlib.Path, item: int, base: str, head: str) -> None:
+    """Refuse `--deliver` on a branch `design_only` names, before anything is saved (sd:3519) or queued (sd:15992).
+
+    Only an explicit claim: a receipt that stored one before this check
+    keeps it, since an open pull request cannot change its claim.
+    """
+    paths = git(root, "diff", "--name-only", "--no-renames", "-z", f"origin/{base}...{head}").split("\0")
+    if design_only([path for path in paths if path]):
+        raise Refusal(f"this branch changes only design records (docs/work/) and instruction files, so it cannot "
+                      f"deliver sd:{item}; ship it with --associate-only and deliver the build",
+                      code="design_only_delivery", boundary="input", state="operator_decision",
+                      next_action="Run the command again with --associate-only; a design that is the deliverable "
+                                  "takes its own item.")
+
+
 #: The longest commit message or body line; some repositories lint it
 #: (operator ruling 2026-10-22, sd:5793).
 LINE_LIMIT = 72
@@ -1106,6 +1134,19 @@ def refuse_long_lines(title: str, body: str, commits) -> None:
                       code="line_too_long", boundary="input", state="operator_decision",
                       next_action=f"Keep the title at {TITLE_LIMIT} characters or less, wrap the named "
                                   f"body and commit lines at {LINE_LIMIT}, then enqueue again.")
+
+
+#: The most characters GitHub takes as a pull-request body; past it the create answers 422, after the gate (sd:15936).
+BODY_LIMIT = 65_536
+
+
+def refuse_long_body(body: str, item: int) -> None:
+    """Refuse a body over `BODY_LIMIT` as `sd-ship` would publish it, its `Work:` line counted."""
+    count = len(published(normalize(body, item)[0], item))
+    if count > BODY_LIMIT:
+        raise Refusal(f"the pull request body is {count:,} characters with the lines sd-ship adds; GitHub takes "
+                      f"{BODY_LIMIT:,}", code="body_too_long", boundary="input", state="operator_decision",
+                      next_action="Shorten the body, then enqueue again.")
 
 
 def refuse_unconventional_title(title: str) -> None:

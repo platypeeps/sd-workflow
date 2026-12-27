@@ -5556,10 +5556,10 @@ roles:
         self.assertFalse(self.operation().state["deliver"])
 
     def test_design_only_needs_a_design_record_and_nothing_built(self):
-        self.assertTrue(ship.design_only(["docs/work/x/design.md", "AGENTS.md", ".claude/rules/a.md"]))
+        self.assertTrue(ship.sd_ship_body.design_only(["docs/work/x/design.md", "AGENTS.md", ".claude/rules/a.md"]))
         for paths in (["CLAUDE.md"], ["docs/work/x/design.md", "bin/sd"], ["docs/work/x/design.md", "README.md"], []):
             with self.subTest(paths=paths):
-                self.assertFalse(ship.design_only(paths))
+                self.assertFalse(ship.sd_ship_body.design_only(paths))
 
     def test_prepare_names_other_work_on_the_item_or_its_files_and_refuses_nothing(self):
         """sd:1151. #1120 and #1122 fixed one defect from two sessions; both
@@ -9476,6 +9476,12 @@ roles:
         self.assertFalse(rule(["tests/test_value.py", "tests/test_was_rule.py"], (head, fork)), "the head dropped the marker")
         self.assertTrue(rule(["tests/test_value.py", "tests/test_was_rule.py"], (head,)), "the fork is what still names it")
         self.assertFalse(rule(["tests/test_value.py", "tests/test_gone.py"], (head, fork)), "a module git cannot read is unread")
+        # sd:15888: one read that fails is not a file the revision does not hold, which stays plain.
+        read = ship.sd_lib.git_show
+        with patch.object(ship.sd_lib, "git_show", lambda root, spec: None if spec == f"{fork}:tests/test_was_rule.py" else read(root, spec)):
+            self.assertFalse(rule(["tests/test_was_rule.py"], (head, fork)), "the fork's marker was not read")
+            self.assertTrue(rule(["tests/test_value.py"], (head, fork)), "a module new at the head")
+        self.assertFalse(rule(["tests/test_value.py"], (head, "0" * 40)), "a revision git does not hold is unread")
         self.assertIn(f'\nALWAYS_RUN_MARKER = "{self.TREE_RULE.splitlines()[0]}"\n',
                       (ROOT / ".github/scripts/select-tests.py").read_text(), "the selector reads another marker")
 

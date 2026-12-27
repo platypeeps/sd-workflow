@@ -26,6 +26,7 @@ one.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timedelta
 from typing import Literal
@@ -47,6 +48,8 @@ GRACE_MINUTES = 30
 MAX_BUDGET_MINUTES = 1440
 #: The item statuses a run may not start on.
 CLOSED = ("done", "cancelled")
+#: A status note's move to done or ready, and who made it (`unlanded`).
+MOVE = re.compile(r"\S+ -> (done|ready) by ([^\s,:]+)")
 #: Why a repository may hold a second open branch beside its open bundle (pack sd:7737): a change that moves
 #: state in steps gets its own PR, and a bundle already in the lane takes no more commits; an urgent item
 #: (`fields.urgent`) builds beside it, alone or with items of its own area (operator ruling #64744, sd:9700).
@@ -87,6 +90,52 @@ def holding(connection, item: int) -> dict | None:
         "ON runner_run.build = COALESCE(holder.parent, holder.id) WHERE holder.item = ? AND holder.scope = ? "
         "AND runner_run.released_at IS NULL AND runner_run.outcome IS NULL LIMIT 1", (item, SCOPE)).fetchone()
     return dict(row) if row else None
+
+
+def unlanded(connection, item: int, lanes: dict | None = None) -> bool:
+    """Whether `item`'s newest teammate run holds it: open, or ended with its branch not proved landed (sd:15958).
+
+    A lead ends the run once its builder reports, then reviews and lands the branch by hand, with no build and no
+    lane entry to read: a build from main would only repeat that work. What settles the branch, each since the run
+    ended: a merged lane entry of `item` from the run's branch or the one it merges into, its linked pull request
+    merged, its done, a person's move to ready, or a later build of it that ran. A time or record that does not read
+    settles nothing, so the item stays held; Build still takes it by hand. `lanes` is as in `build.lane_waits`.
+    """
+    from . import contributions  # noqa: PLC0415 -- it imports `build`
+    run = connection.execute(
+        "SELECT runner_run.id, runner_run.build, runner_run.branch, runner_run.released_at, holder.id AS row "
+        "FROM build holder JOIN runner_run ON runner_run.build = COALESCE(holder.parent, holder.id) "
+        "WHERE holder.item = ? AND holder.scope = ? ORDER BY holder.id DESC LIMIT 1", (item, SCOPE)).fetchone()
+    if run is None:
+        return False
+    ended = run["released_at"]
+    if ended is None:
+        return True
+
+    def since(stamp) -> bool:
+        try:
+            return datetime.fromisoformat(stamp) >= datetime.fromisoformat(ended)
+        except (TypeError, ValueError):
+            return False
+
+    if connection.execute("SELECT 1 FROM build WHERE item = ? AND scope = ? AND id > ? AND run_count > 0 LIMIT 1",
+                          (item, build.SCOPE, run["row"])).fetchone():
+        return False
+    for note in connection.execute("SELECT timestamp, body FROM note WHERE item = ? AND kind = 'status_change'", (item,)):
+        move = MOVE.match(note["body"] or "")
+        if move and since(note["timestamp"]) and (
+                move[1] == "done" or move[2] not in (*build.MACHINE_CLAIMANTS, build.PICKUP)):
+            return False
+    branches = [name for name in (run["branch"], _into(connection, dict(run))) if name is not None]
+    entries = (reads.lane_entries_by_item(connection) if lanes is None else lanes).get(item, [])
+    if any(entry.get("status") == "merged" and entry.get("branch") in branches and since(entry.get("finished_at"))
+           for _key, _first, entry in entries):
+        return False
+    try:
+        url = build._pull_url(connection, item)
+    except SdDbError:
+        return True
+    return not (url and since(contributions._shadow_times(connection, url).get("merged_at")))
 
 
 def design_left(connection, items) -> str | None:

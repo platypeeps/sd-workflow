@@ -522,6 +522,7 @@ def _disk_rows(scan: dict) -> tuple[list[dict], dict]:
                      "detail": f"{scan['config']} · each line is storage|<path>", "kind": "Disk · storage folder",
                      "facts": {"Config": scan["config"]}, "list": list(scan["refused"])})
     build = scan["build"]
+    rule = {"Rule": "delete build output once the PR merges (2026-09-25)", "Checked": f"{build['checked']} worktrees"}
     if build["merged"]:
         merged = build["merged"]
         # Only a clean worktree's folders go; one with uncommitted changes is listed and kept.
@@ -531,8 +532,7 @@ def _disk_rows(scan: dict) -> tuple[list[dict], dict]:
             "id": "build:merged", "state": "caution", "type": "build output",
             "what": f"{len(merged)} merged {_plural(len(merged), 'worktree keeps', 'worktrees keep')} build output",
             "detail": " · ".join(tree["path"] for tree in merged), "kind": "Disk · worktree build output",
-            "facts": {"Rule": "delete build output once the PR merges (2026-09-25)", "Checked": f"{build['checked']} worktrees",
-                      "Found": str(len(merged)), "Clean": str(len(clean))},
+            "facts": {**rule, "Found": str(len(merged)), "Clean": str(len(clean))},
             "list": [f"{tree['path']} · {', '.join(name + '/' for name in tree['dirs'])} · {tree['branch'] or 'detached'}"
                      + ("" if tree in clean else " · uncommitted changes: kept") for tree in merged],
             "cli": "\n".join(f"rm -rf {shlex.quote(path)}" for path in remove) or "no clean worktree: nothing to remove",
@@ -544,17 +544,17 @@ def _disk_rows(scan: dict) -> tuple[list[dict], dict]:
             "id": "build:merged", "state": "ok", "type": "check", "what": "No merged worktree keeps build output",
             "detail": f"checked {', '.join(name + '/' for name in health_collectors.BUILD_DIRS)} in {build['checked']} registered "
                       f"{_plural(build['checked'], 'worktree', 'worktrees')}; run the line in each repo, then ls -d <path>/{{target,node_modules,.venv}}",
-            "kind": "Disk · worktree build output",
-            "facts": {"Rule": "delete build output once the PR merges (2026-09-25)", "Checked": f"{build['checked']} worktrees",
-                      "Found": "0 merged with build output"},
-            "cli": "git worktree list --porcelain",
+            "kind": "Disk · worktree build output", "cli": "git worktree list --porcelain",
+            "facts": {**rule, "Found": "0 merged with build output"},
         })
-    if build["unread"]:
+    if repos := build.get("unread_repos"):  # a scan kept from before sd:15893 has none
+        rows.append(_unread_repos(repos, "build", "a git error or a failed folder lookup, so its worktrees were not listed",
+                                  "git -C <repo> worktree list --porcelain", "unread-repos"))
+    if trees := build["unread"]:
         rows.append({"id": "build:unread", "state": "unknown", "type": "check",
-                     "what": f"{len(build['unread'])} {_plural(len(build['unread']), 'worktree', 'worktrees')} with build output: merge not read",
+                     "what": f"{len(trees)} {_plural(len(trees), 'worktree', 'worktrees')} with build output: merge not read",
                      "detail": "git merge-base --is-ancestor or git status failed, so nobody can say whether it may go",
-                     "kind": "Disk · worktree build output", "facts": {"Worktrees": str(len(build["unread"]))},
-                     "list": list(build["unread"])})
+                     "kind": "Disk · worktree build output", "facts": {"Worktrees": str(len(trees))}, "list": list(trees)})
     return rows, {"volumes": volumes}
 
 

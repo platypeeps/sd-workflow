@@ -3142,6 +3142,11 @@ R.posts = OUT.posts.map(p => p.slice(0, 2)); R.toast = lastToast().msg; R.reads 
                 # The page reads again after the answer, and the machine's Details are drawn from that reading.
                 self.assertEqual(out["R"]["reads"], 1)
                 self.assertIn(f"<h2>{self.SAT}</h2>", out["R"]["det"])
+        # Another view opened before the reading ends: its Details stay (sd:16005).
+        out = self.run_page(press_card(self.SAT) + self.PRESS + """pressTile(); window.shell.view.show('changelog');
+ELS.details.html = 'the other view'; await flush(); R.det = ELS.details.html;""",
+                            answer="(path, body) => [202, { state: 'starting' }]", doc=self.tiled(), machines=self.fleet())
+        self.assertEqual(out["R"]["det"], "the other view")
         # A button that is off posts nothing.
         out = self.run_page(press_card(self.SAT) + self.PRESS + "B.disabled = true; pressTile(); await flush(); R.posts = OUT.posts;",
                             doc=self.tiled(), machines=self.fleet())

@@ -403,6 +403,11 @@ class ThePluginPages(BrowserSession):
                 ("more=", 'raw=(Api(pattern="/ex/ok|/item/[0-9]+", example="/ex/ok", read=_x),), more=', "raw route /ex/ok|/item/[0-9]+ is outside /ex/"),
                 # Closing review (sd:15862): the prefix's own slash made optional matches `/exother`, outside it.
                 ('"/ex/[0-9]+"', '"/ex/?other"', "address /ex/?other is outside /ex/"),
+                # sd:15897: a parenthesis in a comment, or in a class that starts with `]`, is no group: the branch after it counts.
+                ('"/ex/[0-9]+"', '"/ex/ok(?#()|/zz/page"', "address /ex/ok(?#()|/zz/page is outside /ex/"),
+                ('"/ex/[0-9]+"', '"/ex/[](]|/zz/page"', "address /ex/[](]|/zz/page is outside /ex/"),
+                ('"/ex/[0-9]+"', '"/ex/[^](]|/zz/page"', "address /ex/[^](]|/zz/page is outside /ex/"),
+                ('"/ex/[0-9]+"', '"/ex/ok(?#()|/ex/[](]"', None),
                 # Every branch under the prefix, and a choice inside a group, serve.
                 ('"/ex/[0-9]+"', '"/ex/[0-9]+|/ex/(shelf|bin)"', None)):
             with self.subTest(new=new):
@@ -410,6 +415,22 @@ class ThePluginPages(BrowserSession):
                 (folder / "ex.py").write_text(source.replace(old, new), encoding="utf-8")
                 plugins.install()
                 self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], [why] if why else [])
+
+    def test_two_patterns_are_compared_by_each_branch_the_regex_engine_reads(self):
+        """sd:15897: the branches were cut by a count of parentheses, so one after a comment or a class that holds a
+        parenthesis was not compared. Each pair here with an address of both matches it; the rest share none."""
+        core = "/b/[0-9]+"
+        for pattern, address in (("/a/x(?#()|/b/[0-9]+", "/b/7"), ("/a/[](]|/b/[0-9]+", "/b/7"), ("/a/[^](]|/b/7", "/b/7"),
+                                 ("/(?:a|b)/7", "/b/7"), ("/[ab]/7", "/b/7"), (r"/b/\d+", "/b/7"), ("/c?/b/7|/b/(?:7){1}", "/b/7"),
+                                 ("(?i)/B/7", "/b/7"), ("(?i:/B)/7", "/b/7"), ("(?x) /b / 7", "/b/7"), ("(/a)?/b/7", "/b/7"),
+                                 ("/a/x(?#()|/c/[0-9]+", None), ("/a/[](]|/c/7", None), ("/b/x|/b7", None), (r"/b/7\.txt", None)):
+            with self.subTest(pattern=pattern):
+                if address:
+                    self.assertTrue(re.fullmatch(pattern, address) and re.fullmatch(core, address), address)
+                self.assertEqual((plugins._overlap(pattern, core), plugins._overlap(core, pattern)), (bool(address),) * 2)
+        # More choices than are worth spelling out is a pattern taken to meet any other with the same start.
+        many = "/a/" + "[abcdefgh]" * 6 + "/x"
+        self.assertEqual((plugins._overlap(many, "/a/[0-9]+"), plugins._overlap(many, core), plugins._within(many, "/a/")), (True, False, True))
 
     def test_a_plugin_route_that_answers_a_core_request_is_skipped(self):
         """sd:15785: the server asks the plugin pages before `routes.py`'s table and a raw route before a core detail

@@ -170,7 +170,7 @@
     return at(a) - at(b) || nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true }); };
   const subsOf = name => GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort(subSort(name, i => i[0]));
   // Where the rail, the palette and the g keys open an entry: its own page, else its first sub-entry's (Files).
-  const openOf = name => hrefOf(name) || hrefOf(subsOf(name)[0]?.[0]);
+  const openOf = name => hrefOf(name) || subsOf(name).map(i => hrefOf(i[0])).find(Boolean);
   const hrefOf = name => PAGES[name];
   const body = document.body;
   const page = body.dataset.page;
@@ -203,10 +203,10 @@
         const held = all.find(c => c.state === 'warning') || all[0];
         // sd:15969: on a page under it the entry's own views stay in the list, as links (SHELL_VIEWS, /ui/sections.js); on the
         // entry's own page the view switch (view:start) adds them.
-        const rows = [...under.map(([n]) => ({ n, href: hrefOf(n), page: true })), ...(open && name !== page ? (window.SHELL_VIEWS || {})[name] || [] : [])
+        const rows = [...under.map(([n]) => ({ n, href: hrefOf(n) || '#', page: true })), ...(open && name !== page ? (window.SHELL_VIEWS || {})[name] || [] : [])
           .map(v => ({ n: v.label, href: `${hrefOf(name)}#view=${v.id}` }))].sort(subSort(name, r => r.n));
         return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}${href === '#' ? html` data-unbuilt` : ''}>${ICON(icon)}<span class="nm">${name}</span>${badge(held || counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a>${
-          under.length ? html`<ul class="subnav" aria-label="${name} pages"${open ? '' : html` hidden`}>${rows.map(r => html`<li><a href="${r.href}"${r.page ? html` data-section="${r.n}"` : ''}${r.page && r.n === page ? html` aria-current="page"` : ''}><span class="nm">${r.n}</span>${r.page ? badge(counts[r.n]) : ''}</a></li>`)}</ul>` : ''}</li>`;
+          under.length ? html`<ul class="subnav" aria-label="${name} pages"${open ? '' : html` hidden`}>${rows.map(r => html`<li><a href="${r.href}"${r.page ? html` data-section="${r.n}"` : ''}${r.page && r.n === page ? html` aria-current="page"` : ''}${r.href === '#' ? html` data-unbuilt` : ''}><span class="nm">${r.n}</span>${r.page ? badge(counts[r.n]) : ''}</a></li>`)}</ul>` : ''}</li>`;
       })}</ul></div>`)}
     </nav>
     <div class="foot">
@@ -310,7 +310,8 @@
   // it narrows, and the pick shows on those. The page filters with shell.view.inArea(row), counts with
   // shell.view.split(id, rows) and draws again on 'shell:area' (detail { id }, '' for All); 'shell:view' fires again for the
   // shown view too. The choice is the page's own, kept in localStorage. shell.view.area() is the choice, areaSet(id) makes
-  // it, as a link's ?realm= does on Tasks, and areaCounts(rows or { id: n }, view) puts each area's count beside its name.
+  // it, as a link's ?realm= does on Tasks, and areaCounts(rows or { id: n }, view) puts each area's count beside its name;
+  // null for rows a failed read did not give, so every area says it was not read and none says 0 (sd:15890).
   const AREAS = [{ id: '', label: 'All areas' }, ...(window.SHELL_AREAS || []).filter(a => a.id)], AKEY = `sd.area.${location.pathname}`, areaN = {};
   let areaNow = ''; try { areaNow = localStorage.getItem(AKEY) || ''; } catch (_) {}
   if (!window.PAGE_AREAS || !AREAS.some(a => a.id === areaNow)) areaNow = '';
@@ -325,7 +326,7 @@
     areaBox.hidden = !areaOn();
     const n = areaN[viewPanelId() || ''];
     // A null count is an area whose rows were not read: its name alone, where "· 0" would say it holds nothing (sd:15869).
-    [...areaSel.options].forEach((o, i) => { const said = n && n[o.value] !== null ? `${AREAS[i].label} · ${n[o.value] ?? 0}` : AREAS[i].label; if (o.textContent !== said) o.textContent = said; });
+    [...areaSel.options].forEach((o, i) => { const said = n === null ? `${AREAS[i].label} · not read` : n && n[o.value] !== null ? `${AREAS[i].label} · ${n[o.value] ?? 0}` : AREAS[i].label; if (o.textContent !== said) o.textContent = said; });
   }
   function areaCounts(rows, id = viewPanelId() || '') {
     const n = Array.isArray(rows) ? rows.reduce((m, r) => { if (r.area) m[r.area] = (m[r.area] || 0) + 1; return m; }, { '': rows.length }) : rows;

@@ -831,50 +831,50 @@ def mine_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
     return found
 
 
-def intake_repos(connection: sqlite3.Connection) -> dict[str, str]:
+def intake_repos(connection: sqlite3.Connection, unread: list[str] | None = None) -> dict[str, str]:
     """Each repository whose `policy.issues` is `read`, `ask` or `file`, to the GitHub `owner/name` its remote
-    names (sd:4880, pack sd:6849, pack sd:15778).
-
-    The shadow sync searches these for every issue, not only the operator's,
-    and `intake_issues` reads what it stored. A repository whose remote is not
-    on github.com has no GitHub issues to take, so it is left out.
-    The value is `issues_policy`'s, the row over its owner's preset (sd:12018 review): a preset of
-    `issues: read` takes in every repository of its owner. A row whose own declarations do not read is
-    left out, as before; a preset that does not read raises, as `issues_policy` does.
+    names (sd:4880, pack sd:6849, pack sd:15778). The shadow sync searches these for every issue, not only the
+    operator's, and `intake_issues` reads what it stored. A repository whose remote is not on github.com has no
+    GitHub issues to take, so it is left out. The value is `issues_policy`'s, the row over its owner's preset
+    (sd:12018 review): a preset of `issues: read` takes in every repository of its owner. A row whose own declarations
+    do not read is left out, as before; a preset that does not read raises, or is named in `unread` when given
+    (sd:15833).
     """
     found: dict[str, str] = {}
     for row in connection.execute(
             "SELECT path, remote FROM repo WHERE declarations IS NULL OR (json_valid(declarations) "
             "AND json_type(declarations) = 'object') ORDER BY path"):
         remote = parse_remote(row["remote"])
-        if remote.kind == "github" and issues_policy(connection, row["path"]) in ISSUES[1:]:
-            found[row["path"]] = f"{remote.owner}/{remote.name}"
+        try:
+            if remote.kind == "github" and issues_policy(connection, row["path"]) in ISSUES[1:]:
+                found[row["path"]] = f"{remote.owner}/{remote.name}"
+        except SdDbError as error:
+            if unread is None:
+                raise
+            unread.append(f"{row['path']}: its policy does not read ({error})")
     return found
 
 
-def intake_issues(connection: sqlite3.Connection, *, scoped: bool = True) -> dict[str, list[dict]]:
+def intake_issues(connection: sqlite3.Connection, *, scoped=True, unread: list[str] | None = None) -> dict[str, list[dict]]:
     """Each intake repository's open third-party issues that no sd item carries (sd:4880).
 
-    `{path: [row, ...]}`, newest `last_seen` first. Third-party is an author
-    who is not the operator, and the operator's login is the author of every
-    `filed` row, which only an `author:@me` search writes. The reason cannot
-    say it: `assigned` outranks `filed`, and a row only the open sweep saw has
-    none. An author GitHub no longer names is third-party. Before the first
-    `filed` row every author reads third-party, and the operator maps their
-    own issue too, as `on` asks for every open issue. An issue is carried
-    once an item holds `sd task add --ref github:<owner>/<repo>#N`, in any
-    status and any letter case. Pull requests stay out, as in `mine_issues`.
+    `{path: [row, ...]}`, newest `last_seen` first. Third-party is an author who is not the operator, and the
+    operator's login is the author of every `filed` row, which only an `author:@me` search writes. The reason cannot
+    say it: `assigned` outranks `filed`, and a row only the open sweep saw has none. An author GitHub no longer names
+    is third-party. Before the first `filed` row every author reads third-party, and the operator maps their own issue
+    too, as `on` asks for every open issue. An issue is carried once an item holds `sd task add --ref
+    github:<owner>/<repo>#N`, in any status and any letter case. Pull requests stay out, as in `mine_issues`.
 
     A repository whose `issues_scope` is `mine` (pack sd:7672) keeps only the rows whose reason is in `SCOPE_MINE`.
-    The windowed buckets alone would leave an older issue without one, so `sd shadow sync` searches such a
-    repository unwindowed and restates every open row's reason (`shadow_sync.MINE_SWEEPS`,
-    `writes.restate_reasons`). The scope is what a page lists and governs no write: `scoped=False` reads every
-    row, as `forge.run` does, since an outside reporter's issue has no reason of the operator's (pack sd:15778).
+    The windowed buckets alone would leave an older issue without one, so `sd shadow sync` searches such a repository
+    unwindowed and restates every open row's reason (`shadow_sync.MINE_SWEEPS`, `writes.restate_reasons`). The scope is
+    what a page lists and governs no write: `scoped=False` reads every row, as `forge.run` does, since an outside
+    reporter's issue has no reason of the operator's (pack sd:15778). `unread` is as in `intake_repos`.
     """
     from .review import REF_SOURCE
 
     found: dict[str, list[dict]] = {}
-    for path, slug in intake_repos(connection).items():
+    for path, slug in intake_repos(connection, unread).items():
         mine = scoped and issues_scope(connection, path) == "mine"
         rows = connection.execute(
             "SELECT tracker, repo, url, number, title, state, reason, author, last_seen FROM shadow "

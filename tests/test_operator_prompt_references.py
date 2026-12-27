@@ -894,19 +894,19 @@ class ReviewRoundFixes(unittest.TestCase):
     def test_triage_saves_a_drafted_check_any_kind_takes_and_no_shell_runs(self):
         """sd:12338 review: the drafted check went to `sd task edit --body`, which edit_item refuses for any
         kind but task and followup, and into double quotes, where a backtick in the check runs as a command.
-        The check goes in a decision note alone, ANSI-C quoted; that quoting keeps markup literal."""
+        The check goes in a decision note alone, in single quotes, which keep markup literal."""
         triage = reference("sd-next", "triage.md")
         decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
         drafted = decide.split("lacks only the acceptance check", 1)[1].split("\n   - ", 1)[0]
         self.assertNotIn("sd task edit N --body", drafted)
-        [template] = re.findall(r"`(sd task note N \$'[^`]*' --kind decision)`", drafted)
+        [template] = re.findall(r"`(sd task note N '[^`]*' --kind decision)`", drafted)
         check = "`touch pwned` $(id) passes; it's \\ done"
-        escaped = check.replace("\\", "\\\\").replace("'", "\\'")
+        escaped = check.replace("'", "'\\''")
         line = template.replace("<the check>", escaped).replace("<reason>", "a <b>reason</b>")
         argv = subprocess.run(
             ["bash", "-c", "printf '%s\\0' " + line.split(" ", 4)[4]],
             capture_output=True, text=True, check=True).stdout.split("\0")
-        self.assertEqual(argv[0], f"Check: {check}\nReason: a <b>reason</b>")
+        self.assertEqual(argv[0], f"Check: {check}. Reason: a <b>reason</b>")
 
     def test_triage_collects_failed_lane_entries_from_queues(self):
         """sd:11185: two triages missed four failed lane entries the Queues table listed."""
@@ -925,7 +925,7 @@ class ReviewRoundFixes(unittest.TestCase):
         triage = reference("sd-next", "triage.md")
         collect = triage.split("\n1. Collect\n", 1)[1].split("\n2. Decide", 1)[0]
         decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
-        self.assertIn("sd-ship -C <checkout> lane list", collect)
+        self.assertIn("`sd-ship lane list`, run in that repo's checkout", collect)
         self.assertIn("a comment on a hub-hosted lane", collect)
         self.assertNotIn("followup notes", collect)
         self.assertNotIn("`build`)", collect)
@@ -1367,8 +1367,21 @@ class PrescribedCommandsMatchTheCli(unittest.TestCase):
             for command in prescribed_commands(text):
                 if "--kind decision" in command:
                     with self.subTest(path=path, command=command):
-                        # `$'...'` holds drafted text a double quote would run (sd:12338 review).
-                        self.assertRegex(command, r"note N (([\"'])<[^>]+>\2|\$'[^']*<[^>]+>[^']*') --kind decision")
+                        # Single quotes hold drafted text a double quote would run (sd:12338 review).
+                        self.assertRegex(command, r"note N (\"<[^>]+>\"|'[^']*<[^>]+>[^']*') --kind decision")
+
+    def test_the_unattended_run_s_texts_use_forms_its_shell_check_passes(self):
+        """sd:15993: the morning run holds these texts, and its check refused every note in `$'...'` and
+        `sd-ship -C <checkout> lane list`: it reads a command from its first word, and no `$'...'`."""
+        shared = (ROOT / "skills/_shared/references/decide-ask-record.md").read_text(encoding="utf-8")
+        for name, text in (("triage", reference("sd-next", "triage.md")), ("health", reference("sd-next", "health.md")),
+                           ("decide-ask-record", shared), ("sd-next", skill_text("sd-next"))):
+            with self.subTest(text=name):
+                self.assertNotRegex(text, r"`[^`\n]* \$'[^`\n]*`|sd-ship -C <checkout> lane")
+        [asked] = re.findall(r"(?ms)^```\n(sd task note N .*? --kind question)\n```$", shared)
+        argv = subprocess.run(["bash", "-c", "printf '%s\\0' " + asked.split(" ", 4)[4]],
+                              capture_output=True, text=True, check=True).stdout.split("\0")
+        self.assertEqual(argv[0].splitlines(), ["<question>", "Option: <a> (Recommended)", "Option: <b>"])
 
     def test_no_reference_looks_a_ref_up_by_wildcard(self):
         """`sd store items --ref` matches one exact reference; `--grep` reads the body."""
@@ -1523,8 +1536,8 @@ class TakenUnasked(unittest.TestCase):
         steps = [take.index(step) for step in ("file its question", "answer it at once", "do the step",
                                                "report it in one line")]
         self.assertEqual(steps, sorted(steps), "the question is filed and answered before the step runs")
-        # In `$'...'`, as every drafted note: a double quote would run a command the `Undo:` text holds (sd:12338).
-        self.assertIn("`sd task note N $'Taken unasked: <option>. Reason: <why>. Cost if wrong: <cost>. Undo: <command>' "
+        # In single quotes, as every drafted note: a double quote would run a command the `Undo:` text holds (sd:12338).
+        self.assertIn("`sd task note N 'Taken unasked: <option>. Reason: <why>. Cost if wrong: <cost>. Undo: <command>' "
                       "--kind decision --answers <note>`", self.line("- Write the answer as"))
         # The five lines stand before the rule that asks every other question, in the design's order.
         lines = self.decide()
