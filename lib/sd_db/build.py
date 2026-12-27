@@ -103,6 +103,7 @@ from .build_base import _lead_age as _lead_age
 from .build_base import _leave as _leave
 from .build_base import _members as _members
 from .build_base import _open_run as _open_run
+from .build_base import _pull_url as _pull_url
 from .build_base import _pull_waits as _pull_waits
 from .build_base import _ran_on as _ran_on
 from .build_base import _refuse_in_lane as _refuse_in_lane
@@ -162,6 +163,7 @@ from .build_base import work_kind as work_kind
 from .build_base import write as write
 from .build_claim import _BEAT_RESULT as _BEAT_RESULT
 from .build_claim import LOAD_FACTOR as LOAD_FACTOR
+from .build_claim import MACHINE_CLAIMANTS as MACHINE_CLAIMANTS
 from .build_claim import _bundle as _bundle
 from .build_claim import _model as _model
 from .build_claim import _refuse as _refuse
