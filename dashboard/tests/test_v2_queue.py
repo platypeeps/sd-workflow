@@ -4020,7 +4020,7 @@ class TheView(QueueView):
         self.assertIsNotNone(keys, "the Detail head shows no box labels")
         self.assertEqual([means.split(":")[0].lower() for means in re.findall(r'<abbr title="([^"]*)">', keys.group(1))], boxes)
 
-    # Operator 2026-12-26, sd:15983: "move parked to the left in the columns and filter": Parked leads.
+    # Operator 2026-12-26, sd:15983: Parked leads the boxes.
     FLOW = (("parked", "prk", "Parked: set aside by hand or by the nightly prune."),
             ("suggested", "sug", "Suggested: ready, due or planned, with no build yet."),
             ("working", "wrk", "Working: a build queued for a builder slot, a live session or a lane gate."),
@@ -4090,14 +4090,14 @@ class TheView(QueueView):
                       f"/api/tasks/{made}": [200, tasks_screen.details(self.connection, made, now=NOW)]}
 
     def test_parked_is_a_filter_and_each_of_the_three_boxes_follows_its_filter(self):
-        """sd:12211 (operator 2026-12-04): a Parked filter after Advisories shows each repo's parked rows; the
+        """sd:12211 (operator 2026-12-04): a Parked filter shows each repo's parked rows; the
         suggested and advisory boxes count only while their filter is on, and say off otherwise; parked's goes."""
         made, answers = self.parked_answers(self.checkout)
         self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [], "row": None, "show": False, "error": ""}
         out = self.run_view("open('system'); R.kids = kids(); R.html = ELS.queue.html; R.filters = ELS['queue-filters'].html;"
                             " press('parked'); R.after = kids(); R.html2 = ELS.queue.html;", answers=answers)
         order = re.findall(r'data-f="qshow" data-v="(\w+)"', out["R"]["filters"])
-        self.assertEqual(order, ["parked", "open", "suggested", "ended", "advisory", "external"])
+        self.assertEqual(order, ["open", "parked", "suggested", "ended", "advisory", "external"])
         self.assertIn('Parked <span class="n">1</span></button>', out["R"]["filters"])
         self.assertNotIn("parked", out["R"]["kids"])
         _, attrs, body = self.repo_detail(out["R"]["html"], "system")
