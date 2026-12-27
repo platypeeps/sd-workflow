@@ -209,7 +209,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   const onScreen = () => { const out = new Set([...(document.querySelectorAll?.('#intake tr[data-tout]') || [])].map(tr => tr.dataset.id));
     return shownIntake().filter(r => !out.has(oid(r))); };
   // Many picks at once (the head box, a redraw's unpick) paint once, after the last.
-  let QUIET = false;
+  let QUIET = false, SHOWN = false; // SHOWN: Ticket Intake is the view on screen
   const picks = ids => { const C = window.shell?.commands; if (!C?.pick || !ids.length) return;
     QUIET = true; try { ids.forEach(id => C.pick(id)); } finally { QUIET = false; } paintIntake(); };
   const pickBox = r => html`<label class="pick"><input type="checkbox" data-intake-pick="${oid(r)}" aria-label="Select GitHub ${r.ref}"${PICKED.has(oid(r)) ? html` checked` : ''}><span></span></label>`;
@@ -288,9 +288,9 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     EVERY = intake; INTAKE = intake.filter(inArea); FAILED = error; STORE = storeOff(store); REFUSED.clear(); drawIntake();
   });
   // The shell owns the picked set and its bar; the rows and the head box show it. Its x key picks the selected row, which a
-  // filter may hide: that pick is dropped here.
-  document.addEventListener('shell:picked', e => { PICKED = new Set(e.detail || []); if (!QUIET) { unpick(); paintIntake(); } });
-  document.addEventListener('shell:view', e => { if (e.detail?.id !== 'intake') unpick(true); });
+  // filter may hide: that pick is dropped here. Your tickets lists some of the same issues; its picks stay.
+  document.addEventListener('shell:picked', e => { PICKED = new Set(e.detail || []); if (!QUIET) { if (SHOWN) unpick(); paintIntake(); } });
+  document.addEventListener('shell:view', e => { SHOWN = e.detail?.id === 'intake'; if (!SHOWN) unpick(true); });
   document.addEventListener('change', e => {
     const t = e.target, C = window.shell?.commands; if (!t || !C?.pick) return;
     if (t.id === 'intake-all') return picks(onScreen().map(oid).filter(id => PICKED.has(id) !== !!t.checked));

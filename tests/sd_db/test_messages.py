@@ -345,6 +345,10 @@ class TheMentions(Case):
         with unittest.mock.patch.object(messages, "SCAN_ROWS", 3):
             group = messages.read(self.db)["watchers"][0]
         self.assertEqual([m["source_id"] for m in group["attention"]], ["8", "7", "6"])
+        self.assertTrue(group["attention_cut"], "six older new messages were not read")
+        with unittest.mock.patch.object(messages, "PAGE_LIMIT", 8):
+            self.assertTrue(messages.read(self.db)["watchers"][0]["attention_cut"], "a ninth match was left out")
+        self.assertFalse(messages.read(self.db)["watchers"][0]["attention_cut"])
         messages.mark_read(self.db, "proj-example-watch", group["mark"])
         with unittest.mock.patch.object(messages, "_attention") as asked:
             self.assertEqual(messages.read(self.db)["watchers"][0]["attention"], [])

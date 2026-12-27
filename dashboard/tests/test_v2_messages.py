@@ -363,6 +363,21 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertNotIn("not shown", self.run_page(doc, days="1h")["filtered"]["groups"])
         self.assertIn("not shown", self.run_page(doc, days="24h")["filtered"]["groups"])
 
+    def test_needs_me_says_when_older_new_messages_were_not_read(self):
+        """Review of sd:16090: a scan that stopped short read as nothing waiting."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
+        writes.set_setting(self.connection, messages.MENTIONS_KEY, "@operator\n")
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": str(n), "text": "@operator look?" if n in (0, 5) else "plain", "at": f"2026-11-30T17:{n:02d}:00Z"} for n in range(6)]})
+        for rows, said in ((1, "1 message, older new ones not checked"), (6, "2 messages</span>")):
+            with mock.patch.object(messages, "SCAN_ROWS", rows):
+                self.assertIn(said, self.run_page(messages.read(self.connection), press="need")["filtered"]["groups"])
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": "9", "text": "plain", "at": "2026-11-30T18:00:00Z"}]})
+        with mock.patch.object(messages, "SCAN_ROWS", 1):
+            self.assertIn("None of the newest new messages waits for you; older ones were not checked.",
+                          self.run_page(messages.read(self.connection), press="need")["filtered"]["groups"])
+
     def test_range_shows_the_messages_sent_inside_it(self):
         writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
         def ago(**span):

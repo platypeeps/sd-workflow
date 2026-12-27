@@ -1204,6 +1204,14 @@ class TheIntakeBulk(ScreenCase):
         self.assertNotIn("inrepo", r["cleared"])
         self.assertIn("Docs typo", r["back"])
 
+    def test_the_repo_filter_drops_no_pick_made_on_your_tickets(self):
+        """Review of sd:16087: an issue both views list, picked with x on Your tickets, left the set by Intake's filter."""
+        repo = "ELS['intake-filters'].listeners.change[0]({ target: { dataset: { pick: 'inrepo' }, value: 'example/bellows' } }); await flush();"
+        out = self.run_page(self.PICK + "show('intake'); await flush(); " + repo + " show('issues'); await flush();"
+                            " window.shell.commands.pick('iss:github:example/project#21'); await flush(); R.picked = [...PICKED];",
+                            intake_rows=INTAKE_ROWS)["R"]
+        self.assertEqual(out["picked"], ["iss:github:example/project#21"])
+
     def test_repo_holds_one_github_repo_spelled_in_two_cases(self):
         """Review of sd:16087: GitHub ignores the case of owner/name, and an issue keeps the case it was read with."""
         rows = [INTAKE_ROWS[0], {**INTAKE_ROWS[0], "ref": "#77", "key": "github:Example/Project#77", "title": "Other case"}]
