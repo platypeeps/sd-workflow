@@ -328,11 +328,12 @@ class TheMentions(Case):
             sent("old", days=8), *(sent(str(n), hours=2) for n in range(messages.PAGE_LIMIT - 1)), sent("now")]})
         group = messages.read(self.db)["watchers"][0]
         self.assertNotIn("now", [m["text"] for m in group["messages"]])
-        self.assertEqual((group["recent"][0]["text"], len(group["recent"]), group["recent_cut"]), ("now", messages.PAGE_LIMIT, False))
+        self.assertEqual((group["recent"][0]["text"], len(group["recent"]), group["recent_cut"]), ("now", messages.PAGE_LIMIT, None))
         self.assertNotIn("old", [m["text"] for m in group["recent"]])
         messages.add(self.db, {"watcher": "proj-example-watch", "messages": [sent("one more", hours=1)]})
         group = messages.read(self.db)["watchers"][0]
-        self.assertEqual((len(group["recent"]), group["recent_cut"]), (messages.PAGE_LIMIT, True))
+        self.assertEqual(len(group["recent"]), messages.PAGE_LIMIT)
+        self.assertTrue(group["recent_cut"].startswith(sent("", hours=2)["at"][:13]), "when the newest one left out was sent")
 
     def test_attention_reads_a_watchers_newest_rows_and_nothing_when_all_are_read(self):
         """Review of sd:16090: message rows are never deleted, and each read grouped the watcher's every own message."""
@@ -347,6 +348,20 @@ class TheMentions(Case):
         with unittest.mock.patch.object(messages, "_attention") as asked:
             self.assertEqual(messages.read(self.db)["watchers"][0]["attention"], [])
         asked.assert_not_called()
+
+    def test_attention_holds_an_old_threads_reply_and_a_late_mention_past_the_scan(self):
+        """Review of sd:16090: a bound by the time sent dropped a reply in a thread older than it, and a mention filed late."""
+        writes.set_setting(self.db, messages.WATCHERS_KEY, "proj-example-watch\n")
+        writes.set_setting(self.db, messages.MENTIONS_KEY, "@operator\n")
+        def file(*rows):
+            messages.add(self.db, {"watcher": "proj-example-watch", "messages": [
+                {"id": id, "text": text, "at": f"2026-11-30T17:{minute:02d}:00Z", **more} for id, minute, text, more in rows]})
+        file(("root", 0, "Mine", {"own": True}), *((str(n), n, "Plain", {}) for n in range(10, 20)))
+        messages.mark_read(self.db, "proj-example-watch", messages.read(self.db)["watchers"][0]["mark"])
+        file(("reply", 30, "Yes", {"thread": "root"}), ("late", 5, "@operator look?", {}))
+        with unittest.mock.patch.object(messages, "SCAN_ROWS", 3):
+            group = messages.read(self.db)["watchers"][0]
+        self.assertEqual([m["source_id"] for m in group["attention"]], ["reply", "late"])
 
 
 class ThroughTheHub(unittest.TestCase):

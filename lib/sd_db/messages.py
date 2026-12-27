@@ -287,12 +287,13 @@ def _mentioned(connection: sqlite3.Connection, watcher: str, pattern: re.Pattern
 def _attention(connection: sqlite3.Connection, watcher: str, read_id: int, pattern: re.Pattern[str] | None) -> list[Any]:
     """`watcher`'s new messages that wait on the operator (sd:16090), newest sent first, up to `PAGE_LIMIT`: another's
     message that names them or sits in a thread they wrote in, with none of theirs in that thread since."""
-    # Both read the watcher's newest `SCAN_ROWS` rows along its index, as the mention scan does: no row is ever deleted.
-    newest = f"(SELECT {COLUMNS} FROM message WHERE watcher = ? ORDER BY at DESC, id DESC LIMIT ?)"
+    # shortcut: the operator's own rows are read whole, as a reply can come in a thread of any age; index them when that is slow.
+    thread = "coalesce(thread, source_id)"
     own = {row["key"]: row["last"] for row in connection.execute(
-        f"SELECT coalesce(thread, source_id) AS key, max(at) AS last FROM {newest} WHERE own = 1 GROUP BY key", (watcher, SCAN_ROWS))}
+        f"SELECT {thread} AS key, max(at) AS last FROM message WHERE watcher = ? AND own = 1 GROUP BY {thread}", (watcher,))}
     rows = connection.execute(
-        f"SELECT {COLUMNS} FROM {newest} WHERE id > ? AND own = 0 ORDER BY at DESC, id DESC", (watcher, SCAN_ROWS, read_id))
+        f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND id > ? AND own = 0 ORDER BY at DESC, id DESC LIMIT ?",
+        (watcher, read_id, SCAN_ROWS))
     found = []
     for row in rows:
         last = own.get(row["thread"] or row["source_id"])
@@ -311,7 +312,7 @@ def read(connection: sqlite3.Connection) -> dict[str, Any]:
     group's newest rows only, else None.
 
     `attention` holds the new messages that wait on the operator (`_attention`). `recent` holds those sent in the last
-    `RANGE_DAYS`, read or not, newest sent first up to `PAGE_LIMIT`, and `recent_cut` says an older one was left out.
+    `RANGE_DAYS`, read or not, newest sent first up to `PAGE_LIMIT`, and `recent_cut` is when the newest one left out was sent, else None.
 
     `messages` holds the unread ones (`new`), oldest filed first up to `PAGE_LIMIT`, then up to `READ_LIMIT` read ones;
     `mark` is the newest unread row shown, what Mark read posts, and `more` how many unread rows are past it.
@@ -348,7 +349,7 @@ def read(connection: sqlite3.Connection) -> dict[str, Any]:
                        "mentioned": [shown(row, row["id"] > (read_id or 0)) for row in mentioned],
                        "attention": [shown(row, True) for row in (_attention(connection, name, read_id or 0, pattern) if unread else [])],
                        "recent": [shown(row, row["id"] > (read_id or 0)) for row in recent[:PAGE_LIMIT]],
-                       "recent_cut": len(recent) > PAGE_LIMIT,
+                       "recent_cut": recent[PAGE_LIMIT]["at"] if len(recent) > PAGE_LIMIT else None,
                        "mention_scan": SCAN_ROWS if cut else None})
     return {"watchers": groups, "problems": problems, "list": WATCHERS_KEY,
             "mentions": {"names": len(mine), "list": MENTIONS_KEY, "problems": unnamed}}

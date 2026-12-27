@@ -19,8 +19,9 @@ addEventListener('DOMContentLoaded', () => {
   // inside it, from `recent`, the newest sent: `messages` starts at the oldest unread one. Either is read-only for the same reason. The two chips are one choice: the second press takes over.
   const HOURS = { '1h': 1, '24h': 24, '7d': 168 };
   const filtered = () => mine || need || !!range;
+  const within = at => Date.now() - Date.parse(at) <= HOURS[range] * 3600e3;
   const shown = g => (mine ? g.mentioned : need ? g.attention : range ? g.recent : g.messages)
-    .filter(m => !range || Date.now() - Date.parse(m.at) <= HOURS[range] * 3600e3);
+    .filter(m => !range || within(m.at));
   const none = g => range ? 'No such message in this range.' : need ? 'No new message here waits for you.' : !mine ? 'No messages filed yet.'
     : g.mention_scan ? `None of its newest ${g.mention_scan} messages mentions you.` : 'No message here mentions you.';
   const when = iso => { const d = new Date(iso);
@@ -46,7 +47,7 @@ addEventListener('DOMContentLoaded', () => {
     const ms = shown(g);
     return html`<details class="msg-group" data-watcher="${g.watcher}"${(all ? all === 'open' : filtered() ? ms.length : g.unread) ? html` open` : ''}>
       <summary>${g.watcher} ${g.unread ? html`<span class="count" title="${plural(g.unread, 'new message')}">${g.unread} new</span> ` : ''}<span class="n">${
-        plural(ms.length, mine ? 'mention' : 'message')}${mine && g.mention_scan ? ` in its newest ${g.mention_scan} messages` : ''}${range && !mine && !need && g.recent_cut && ms.length === g.recent.length ? ', the newest; older ones in this range are not shown' : ''}${g.more && !filtered() ? `, ${g.more} more new after Mark read` : ''}</span></summary>
+        plural(ms.length, mine ? 'mention' : 'message')}${mine && g.mention_scan ? ` in its newest ${g.mention_scan} messages` : ''}${range && !mine && !need && g.recent_cut && within(g.recent_cut) ? ', the newest; older ones in this range are not shown' : ''}${g.more && !filtered() ? `, ${g.more} more new after Mark read` : ''}</span></summary>
       ${g.summary ? html`<p class="msg-summary">${g.summary}</p>` : html`<p class="why">The watcher has kept no summary.</p>`}
       ${g.mark && !filtered() ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${g.mark}">Mark read</button></p>` : ''}
       ${ms.length ? html`<ol class="msg-list">${threads(ms).map(t => html`<li>${t.root ? one(t.root) : ''}${

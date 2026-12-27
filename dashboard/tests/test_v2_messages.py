@@ -351,6 +351,18 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         day = self.run_page(doc, days="24h")["filtered"]["groups"]
         self.assertIn("300 messages, the newest; older ones in this range are not shown", day)
 
+    def test_range_says_older_ones_are_left_out_only_when_they_fall_inside_it(self):
+        """Review of sd:16090: a full page inside the hour said so for a message two hours old."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
+        def ago(**span):
+            return (datetime.now(timezone.utc) - timedelta(**span)).isoformat()
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": "1.0", "text": "older", "at": ago(hours=2)},
+            *({"id": f"2.{n}", "text": "plain", "at": ago(minutes=5)} for n in range(messages.PAGE_LIMIT))]})
+        doc = messages.read(self.connection)
+        self.assertNotIn("not shown", self.run_page(doc, days="1h")["filtered"]["groups"])
+        self.assertIn("not shown", self.run_page(doc, days="24h")["filtered"]["groups"])
+
     def test_range_shows_the_messages_sent_inside_it(self):
         writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
         def ago(**span):
