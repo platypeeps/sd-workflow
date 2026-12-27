@@ -2424,7 +2424,7 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
         self.assertNotIn("/api/health/machine", out["gets"], "the hub's machine was read for a viewer who chose sat-a")
         self.assertIn('data-id="sat-a:vol:/System/Volumes/Data"', out["R"]["areas"])
 
-    #: `/api/health/toolbox` as `pages/health._toolbox` answers it: the tile less its Containers part (sd:11202).
+    #: `/api/health/toolbox` as `pages/machines._toolbox` answers it: the tile less its Containers part (sd:11202).
     TOOLBOX = {"title": "Toolbox", "rows": [{"rank": 0, "kind": "cron", "id": "cron-exit:local-example:1",
                                              "what": "cron local-example exited 1", "detail": "daily 03:00"}],
                "sections": [{"figures": [["jobs", "1"], ["agents", "1"]]},
