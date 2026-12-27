@@ -679,6 +679,10 @@ def preview(parameters: dict) -> object:
         out["declares"] = _with_siblings(top, str(to), own, siblings)
         if not out["declares"]:
             return {**out, "why": UNREAD.format(at="in its folder" if to == head else f"at {str(to)[:12]}")}
+    except PagesUnread as unread:
+        at = "in its folder" if out["to"] == out["from"] else f"at {str(out['to'])[:12]}"
+        return {**out, "why": f"The dashboard.pages folder of this plugin, or of one that moves with it, could not be read {at}: {unread}. "
+                              "The code it would run cannot be shown. Read it, then use `sd plugin add` or `sd plugin update` in a terminal."}
     except (OSError, subprocess.TimeoutExpired) as error:
         return {**out, "why": f"git did not answer: {type(error).__name__}"}
     return out
@@ -716,14 +720,83 @@ def _declares_at(top: str, commit: str, folder: Path) -> dict:
         body = None
     if not isinstance(body, dict):
         return {}
-    dashboard = body.get("dashboard") if isinstance(body.get("dashboard"), dict) else {}
-    pages = PurePosixPath(dashboard["pages"]).as_posix() if isinstance(dashboard.get("pages"), str) and dashboard["pages"] else ""
-    # sd:15933: the folder may be a link inside the plugin, whose code runs as a plain folder's does; `ls-tree` lists the
-    # link alone, so `cat-file` first follows it within the commit.
-    found = _git("cat-file", "--batch-check", "--follow-symlinks", "-z", cwd=top, stdin=f"{commit}:{at}{pages}\0").stdout.split() if pages else []
-    listed = _git("ls-tree", "-r", "--name-only", "-z", found[0], cwd=top).stdout.split("\0") if found[1:2] == ["tree"] else []
-    code = sorted((PurePosixPath(pages) / path).as_posix() for path in listed if path.endswith((".py", ".js")))
-    return _runs(body, code)
+    pages = _pages(body)
+    return _runs(body, _code(pages, _files_at(top, commit, PurePosixPath(folder.as_posix()), pages)) if pages else [])
+
+
+class PagesUnread(Exception):
+    """A pages folder the preview cannot read, and why. An empty code list would say that the plugin adds none (sd:15933)."""
+
+
+def _pages(body: dict) -> PurePosixPath | None:
+    """The pages folder a manifest names, or None where it names none; what the pack's `validate_pages` refuses is unread."""
+    dashboard = body.get("dashboard")
+    if dashboard is None or (isinstance(dashboard, dict) and "pages" not in dashboard):
+        return None
+    named = dashboard["pages"] if isinstance(dashboard, dict) else None
+    if not isinstance(named, str) or not named.strip() or PurePosixPath(named).is_absolute() or ".." in PurePosixPath(named).parts:
+        raise PagesUnread(f"{named!r} names no folder inside the plugin")
+    return PurePosixPath(named)
+
+
+def _code(pages: PurePosixPath, files) -> list[str]:
+    """The code of a pages folder's (path, whether it is a link) files. A link of another name may be a package the
+    dashboard imports, so it is named too."""
+    return sorted(f"{pages / path}{'' if path.endswith(('.py', '.js')) else ' (a link, not followed)'}"
+                  for path, link in files if link or path.endswith((".py", ".js")))
+
+
+def _files_at(top: str, commit: str, plugin: PurePosixPath, pages: PurePosixPath) -> list[tuple[str, bool]]:
+    """Each file of a pages folder in a commit, with its links followed as the disk follows them (sd:15933): git's own
+    `--follow-symlinks` stops at a `.`, as in a link to the plugin's root."""
+    listed = _git("ls-tree", "-r", "-t", "-z", commit, cwd=top)
+    if listed.returncode:
+        raise PagesUnread("git did not list the commit")
+    rows = (row.partition("\t") for row in listed.stdout.split("\0") if row)
+    tree = {path: about.split() for about, _, path in rows}  # mode, type, object
+    at: list[str] = []
+    todo, links = [*reversed((plugin / pages).parts)], 0
+    while todo:
+        part = todo.pop()
+        if part == ".." and at:
+            at.pop()
+            continue
+        mode, _, held = tree.get("/".join([*at, part]), ("", "", ""))
+        if mode == "120000" and links < 40:
+            links += 1
+            target = PurePosixPath(_git("cat-file", "blob", held, cwd=top).stdout)
+            if not target.is_absolute():
+                todo += reversed(target.parts)
+                continue
+        if mode != "040000":
+            raise PagesUnread(f"{str(pages)!r} leads to no folder")
+        at.append(part)
+    if tuple(at[:len(plugin.parts)]) != plugin.parts:
+        raise PagesUnread(f"{str(pages)!r} leads outside the plugin")
+    under = "".join(f"{part}/" for part in at)
+    return [(path[len(under):], not mode.startswith("100")) for path, (mode, *_) in tree.items() if path.startswith(under) and mode != "040000"]
+
+
+def _files_in(root: Path, pages: PurePosixPath) -> list[tuple[str, bool]]:
+    """`_files_at` for the folder on disk."""
+    import os
+
+    def stop(error: OSError):
+        raise error
+
+    folder, found = root / pages, []
+    try:
+        if not folder.is_dir():
+            raise PagesUnread(f"{str(pages)!r} leads to no folder")
+        if not folder.resolve().is_relative_to(root.resolve()):
+            raise PagesUnread(f"{str(pages)!r} leads outside the plugin")
+        for at, folders, files in os.walk(folder, onerror=stop):
+            folders[:] = [name for name in folders if name not in ("__pycache__", ".git")]
+            paths = [Path(at) / name for name in (*folders, *files)]
+            found += [(path.relative_to(folder).as_posix(), path.is_symlink()) for path in paths if path.is_symlink() or path.name in files]
+    except OSError as error:
+        raise PagesUnread(f"{str(pages)!r}: {error.strerror}") from None
+    return found
 
 
 def _declares(root: Path) -> dict:
@@ -734,11 +807,8 @@ def _declares(root: Path) -> dict:
         return {}
     if not isinstance(body, dict):
         return {}
-    dashboard = body.get("dashboard") if isinstance(body.get("dashboard"), dict) else {}
-    pages = root / str(dashboard.get("pages") or "") if dashboard.get("pages") else None
-    code = sorted(str(p.relative_to(root)) for p in pages.rglob("*") if p.suffix in (".py", ".js") and "__pycache__" not in p.parts) \
-        if pages and pages.is_dir() else []
-    return _runs(body, code)
+    pages = _pages(body)
+    return _runs(body, _code(pages, _files_in(root, pages)) if pages else [])
 
 
 def _runs(body: dict, code: list[str]) -> dict:
