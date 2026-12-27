@@ -615,6 +615,8 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   }
 
   // ---------- Reader (read.js) ----------
+  // settled.js's view stands on this page too: while it shows, Details and the selection are its own.
+  const mine = () => window.shell.view.current() !== 'settled';
   let reader = null;
   const load = () => { if (!DOC) slots({ kind: 'loading', what: 'the Metrics readings' }); return reader.load(); };
   // Read again (sd:5638): the shell's head button reads the Metrics readings again.
@@ -639,7 +641,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
       put($('subhead'), html`The Metrics readings could not be read.`);
       window.shell.attention({ state: 'unknown', n: 0, what: 'Metrics not read' });
     },
-    draw,
+    draw, active: mine,
     current: () => selected,
     first: () => FIRST,
     select: (id, opened) => show(id, opened),
@@ -649,12 +651,20 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   window.PAGE_COMMANDS = [
     { label: 'Read Metrics again', icon: 'rotate-ccw', run: () => load() },
   ];
-  window.PAGE_LIST = { rows: () => document.querySelectorAll('.tbl tbody tr[data-id]'), current: () => selected, select: id => show(id, false) };
+  window.PAGE_LIST = { rows: () => document.querySelectorAll('.tbl tbody tr[data-id]'), current: () => selected, select: id => show(id, false), when: mine };
 
   document.addEventListener('DOMContentLoaded', () => {
     const S = window.shell, C = S.commands;
     // sd:14215: every read of the Metrics document says so, whoever asks (Read again and its r key, the palette, a
     // write's reread, a new window, range or month), so a panel that reads its own document reads with it (lane-runs.js).
+    let away = false;
+    document.addEventListener('shell:view', () => {
+      if (!mine()) { away = true; return; }
+      if (!away) return;
+      away = false;
+      const id = EV[selected] ? selected : FIRST;
+      if (EV[id]) show(id); else { C.select(null); spec.unselect(); }
+    });
     const reads = S.read(spec), told = how => (...a) => { document.dispatchEvent(new CustomEvent('metrics:read')); return reads[how](...a); };
     reader = { load: told('load'), reread: told('reread') };
     // ---------- Commands (products/system/commands.md) ----------

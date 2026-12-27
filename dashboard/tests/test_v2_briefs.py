@@ -1049,6 +1049,13 @@ R.gets = OUT.gets.slice(); window.PAGE_AGAIN.run(); await flush();""", pre="wind
         idle = self.run_page("", js=CADENCE_JS, pre="window.shell.view.current = () => 'reports';\n")
         self.assertEqual(idle["gets"], [], "the view reads only once it shows")
 
+    def test_cadence_writes_its_own_address_back_when_it_shows_again(self):
+        """Batch review of sd:15969: Reports wrote its filter into the address, and a bookmark of Cadence lost its range."""
+        out = self.run_cadence("const n = OUT.urls.length; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'reports' } }));"
+                               " document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'cadence' } })); R.url = OUT.urls.slice(n);",
+                               search="?range=30d&src=drive")
+        self.assertEqual(out["R"]["url"], [[["src", "drive"], ["range", "30d"]]])
+
     def test_a_cadence_with_no_read_is_unknown_and_says_why(self):
         out = self.run_cadence("R.ann = ELS['annunciator-cadence'].html;", answer=f"() => [200, {json.dumps(self.refused())}]")
         self.assertEqual(out["states"][-1]["kind"], "error")
@@ -1204,6 +1211,21 @@ C.run(cmd('topic.restore'), g); await flush(); C.run(cmd('topic.restore'), c); a
         agents = re.split(r'(?=<tr data-topic=)', out["R"]["rows"])[2]
         self.assertIn(">08-20</", agents)
         self.assertIn("not recorded", agents)
+
+    def test_a_capped_read_that_starts_inside_the_range_never_calls_a_topic_quiet(self):
+        """Batch review of sd:15969: with more briefs than one read holds, a topic whose only signal was in a cut brief
+        said 'none in 30 days', and nothing said the read was cut."""
+        _seeded, doc = self.topics_page({"2026-09-06 - Intel Brief": ["graphs"]})
+        doc["briefs"] = [dict(b, topics=b["topics"] or []) for b in doc["briefs"] if b["day"] >= "2026-09-01"]
+        read = "R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html;"
+        whole = self.run_topics(read, answer=f"() => [200, {json.dumps(doc)}]", search="?range=30d")["R"]
+        self.assertIn("none in 30 days", whole["rows"])
+        self.assertNotIn("newest", whole["note"])
+        doc["reader"]["capped"] = True
+        cut = self.run_topics(read, answer=f"() => [200, {json.dumps(doc)}]", search="?range=30d")["R"]
+        self.assertNotIn("none in", cut["rows"])
+        self.assertIn("at least 1 day", cut["rows"])
+        self.assertIn(f"Only the newest {doc['reader']['shown']} briefs are read", cut["note"])
 
     def test_a_failed_brief_read_says_signal_was_not_read_not_that_no_brief_records_it(self):
         """Review: a failed brief read is no evidence about the briefs' records."""

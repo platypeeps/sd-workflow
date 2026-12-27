@@ -3189,11 +3189,27 @@ const showView = id => { SHOWN = id; document.dispatchEvent(new CustomEvent('she
         self.assertEqual(out["R"]["list"], ["/api/metrics", "/api/metrics"])
         self.assertEqual(out["gets"][2:], ["/api/contributions/page", "/api/contributions/page"])
 
+    def test_settled_ends_the_readings_selection_and_a_reading_view_takes_it_back(self):
+        """Batch review of sd:15969: a bill picked on Spend stayed selected on Settled, with its Cap command armed; and the
+        Metrics read that ended while Settled showed filled Details with a reading."""
+        out = self.settled("""const C = window.shell.commands, was = C.select; R.sel = []; C.select = id => { R.sel.push(id); return was(id); };
+PAGE_LIST.select('bill:capped'); R.bill = R.sel.at(-1);
+showView('settled'); await flush(); R.settled = [R.sel.at(-1), ELS.details.html, PAGE_LIST.when()];
+showView('flow'); R.back = [R.sel.at(-1), PAGE_LIST.when()]; R.det = ELS.details.html;
+window.PAGE_AGAIN.run(); showView('settled'); const n = R.sel.length; await flush(); R.late = [ELS.details.html, R.sel.length - n];""")["R"]
+        self.assertEqual(out["bill"], "bill:capped")
+        self.assertIsNone(out["settled"][0])
+        self.assertIn("Nothing to select here", out["settled"][1])
+        self.assertEqual((out["settled"][2], out["back"]), (False, [out["bill"], True]))
+        self.assertIn("<h2>", out["det"])
+        self.assertEqual(out["late"], [out["settled"][1], 0], "a read that ends under Settled leaves its Details alone")
+
     def test_the_settled_view_shows_without_the_readings_strip_and_the_range(self):
         """sd:15977: the strip and the range and month picks are the four readings views'; Settled counts 28 days of its own."""
         page = (V2 / "metrics.html").read_text(encoding="utf-8")
         readings = 'data-views="cost flow review spend"'
         self.assertIn(f"<annunciator-strip {readings}>", page)
+        self.assertIn(f'<div {readings}><div id="state" hidden></div></div>', page, "the readings' state is not Settled's")
         self.assertRegex(page, f'<div class="filters toolbar-2" id="filterbar" {readings}')
         self.assertIn({"id": "settled", "label": "Settled"}, v2.plugins.page_views(V2 / "metrics.html"))
 

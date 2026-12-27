@@ -57,11 +57,15 @@
   // Read again reads the view that shows: the page's own, or these counts.
   const again = window.PAGE_AGAIN;
   window.PAGE_AGAIN = { title: 'Read the shown view again', run: () => (shown() ? reader?.load() : again?.run()) };
+  // Nothing here is a selection, and no command of a reading stays offered; metrics.js takes both back.
+  const unselect = () => { window.shell.commands.select(null); put($('details'), html`<p class="why">Nothing to select here: Settled counts pull requests and issues.</p>`); };
   document.addEventListener('shell:view', e => {
-    if (e.detail.id !== 'settled' || reader) return;
+    if (e.detail.id !== 'settled') return;
+    unselect();
+    if (reader) return;
     reader = window.shell.read({ source: '/api/contributions/page', what: 'the settled contributions', slot: 'state-settled', active: shown,
       adopt: doc => { DOC = doc; return { objects: [], state: null }; }, clear: () => { DOC = null; }, draw,
-      current: () => null, first: () => null, select() {}, unselect() {} });
+      current: () => null, first: () => null, select() {}, unselect });
     reader.load();
   });
 })();

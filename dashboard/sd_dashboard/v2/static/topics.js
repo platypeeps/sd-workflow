@@ -24,11 +24,13 @@ addEventListener('DOMContentLoaded', () => {
     const rows = TOPICS?.state === 'read' ? TOPICS.rows : [], recorded = BRIEFS.filter(b => Array.isArray(b.topics));
     const unread = !READER || READER.state === 'error';
     const unrecorded = ranged().filter(b => !Array.isArray(b.topics)).length;
+    // A capped read holds the newest briefs only: when it starts inside the range, a count is a floor (as on Briefs).
+    const floor = !unread && READER.capped && BRIEFS.length > 0 && BRIEFS.every(inRange);
     const lines = (n, none, one, many) => n === null || n === undefined ? html`<span class="u">no ${none} section</span>` : n ? plural(n, one) : many;
     put(document.getElementById('topic-rows'), html`${rows.map(t => {
       const mine = recorded.filter(b => t.slug && b.topics.includes(t.slug));
       const last = mine.reduce((m, b) => b.day > m ? b.day : m, ''), on = new Set(mine.filter(inRange).map(b => b.day)).size;
-      const days = on ? plural(on, 'day') : unrecorded ? html`<span class="u">not recorded</span>` : `none in ${range === '24h' ? '24 hours' : `${RANGES[range]} days`}`;
+      const days = on ? `${floor ? 'at least ' : ''}${plural(on, 'day')}` : floor ? html`<span class="u">not all read</span>` : unrecorded ? html`<span class="u">not recorded</span>` : `none in ${range === '24h' ? '24 hours' : `${RANGES[range]} days`}`;
       const signal = unread ? html`<td class="u">not read</td><td class="u">not read</td>`
         : recorded.length ? html`<td>${last ? html`<time datetime="${last}">${last.slice(5)}</time>` : 'none read'}</td><td>${days}</td>`
         : html`<td class="u">not recorded</td><td class="u">not recorded</td>`;
@@ -39,7 +41,7 @@ addEventListener('DOMContentLoaded', () => {
       : unread ? 'Signal was not read: the briefs were not read. Reload retries it.'
       : !recorded.length ? 'No brief records its signal topics yet (pack sd:5798), so signal is not recorded, never quiet.'
       : unrecorded ? `${plural(unrecorded, 'brief')} in range ${unrecorded === 1 ? 'records' : 'record'} no signal topics; ${unrecorded === 1 ? 'it counts' : 'they count'} as not recorded, never as quiet.` : '';
-    put(document.getElementById('topic-note'), html`${note}`);
+    put(document.getElementById('topic-note'), html`${[floor ? `Only the newest ${READER.shown} briefs are read, and the range starts before them, so an older signal is missing.` : '', note].filter(Boolean).join(' ')}`);
     put(document.getElementById('topic-tally'), html`${TOPICS?.state === 'read' ? `${rows.filter(t => t.stage !== 'retired').length} open` : ''}`);  // sd:8018: open topics only
   }
 

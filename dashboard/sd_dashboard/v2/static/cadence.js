@@ -61,9 +61,9 @@
       : read.skipped || read.capped ? { kind: 'partial', text: `${read.skipped ? `${plural(read.skipped, 'row')} skipped: not a brief. ` : ''}${read.capped ? `Only the newest ${read.shown} briefs are read; an older day can look quiet.` : ''}`.trim(), source } : null };
   }
 
+  const address = () => window.shell.url([...src.map(s => ['src', s]), ...(range === '7d' ? [] : [['range', range]])]);
   $('range-cad').addEventListener('change', e => { const P = { range }; window.shell.list.pickChange(e, P, () => {
-    range = P.range; draw();
-    window.shell.url([...src.map(s => ['src', s]), ...(range === '7d' ? [] : [['range', range]])]);
+    range = P.range; draw(); address();
   }); });
   $('lanes').addEventListener('click', e => {
     const t = e.target.closest('rect.tick'), b = e.target.closest('.lane-btn');
@@ -76,7 +76,7 @@
     if (e.detail.id !== 'cadence') return;
     window.PAGE_AGAIN = { title: 'Read the briefs again', run: () => reader.load() };
     unselect();
-    if (reader) return;
+    if (reader) return address(); // another view of the page wrote its own query
     reader = window.shell.read({ source: '/api/briefs', what: 'the briefs', slot: 'state-cadence', active: shown,
       adopt, clear: () => { M = NONE; }, draw, current: () => null, first: () => null, select() {}, unselect });
     reader.load();
