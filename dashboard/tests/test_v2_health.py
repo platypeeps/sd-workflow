@@ -1016,6 +1016,69 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual(missing["error"], "the folder does not exist or is not mounted")
         self.assertEqual(scan["refused"], ["line 4: volume|/nowhere"])
 
+    def built_worktrees(self, sizes):
+        """A clone with one worktree per `sizes` entry, each holding one build folder of that many KiB; the last is ahead of main."""
+        root = Path(self.tmp.name).resolve()
+        alpha = cloned(root / "alpha")
+        for branch, (folder, kib) in sizes.items():
+            git("-C", str(alpha), "worktree", "add", "-q", "-b", branch, str(root / f"wt-{branch}"))
+            (root / f"wt-{branch}" / folder).mkdir()
+            (root / f"wt-{branch}" / folder / "data").write_bytes(b"x" * kib * 1024)
+        git("-C", str(root / f"wt-{branch}"), "commit", "-q", "--allow-empty", "-m", "not merged")
+        self.repo(str(alpha))
+        return root
+
+    def scanned(self, **kwargs):
+        stub = self.stub("df", f"cat <<'EOF'\n{self.DF}EOF\n")
+        with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}):
+            return REAL_DISK_SCAN(self.connection, listed=("", "the setting", ""), **kwargs)
+
+    def test_the_largest_worktree_build_folders_are_a_disk_row_largest_first(self):
+        """sd:16026: Disk said which worktrees hold build output, never which folder to remove first."""
+        root = self.built_worktrees({"small": (".venv", 1024), "middle": ("node_modules", 3072), "big": ("target", 8192)})
+        # A link to another tree's folder takes no space of its own.
+        (root / "wt-small" / "node_modules").symlink_to(root / "wt-middle" / "node_modules")
+        scan = self.scanned()
+        rows = {row["id"]: row for row in self.doc(disk=scan_of(scan))["areas"][0]["rows"]}
+        row = rows["build:largest"]
+        paths = [str(root / name) for name in ("wt-big/target", "wt-middle/node_modules", "wt-small/.venv")]
+        self.assertEqual(row["list"], [f"{size} MiB · {path}" for size, path in zip((8, 3, 1), paths, strict=True)])
+        self.assertEqual((row["state"], row["what"]), ("queued", "Largest worktree build folder holds 8 MiB"))
+        self.assertEqual(row["detail"], f"{paths[0]} · largest of 3 measured")
+        self.assertEqual(list(rows)[0], "vol:/System/Volumes/Data")
+
+    def test_a_worktree_build_folder_du_did_not_measure_is_named_not_dropped(self):
+        """sd:16026: the largest folder is the one du is least likely to finish, so its absence must show."""
+        root = self.built_worktrees({"small": (".venv", 1024), "big": ("target", 8192)})
+        self.addCleanup(health_collectors._DU_OVERRAN.clear)
+        big, real_run, asked = str(root / "wt-big" / "target"), subprocess.run, []
+
+        def run(argv, **kwargs):
+            if argv[0] == "du":
+                asked.append(argv[-1])
+                if argv[-1] == big or everything:
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return real_run(argv, **{**kwargs, "timeout": 60})
+
+        def largest():
+            return next(row for row in health_screen._disk_rows(self.scanned())[0] if row["id"] == "build:largest")
+        everything = False
+        with patch.object(health_collectors, "time", HeldClock()), patch.object(health_collectors.subprocess, "run", run):
+            first, second = largest(), largest()
+            everything = True
+            none = largest()
+        self.assertEqual(first["detail"], f"{root / 'wt-small' / '.venv'} · largest of 1 measured; 1 not measured, which may be larger")
+        self.assertEqual(first["list"][1], f"{big} · not measured: du did not finish inside the Disk budget")
+        self.assertEqual(asked.count(big), 1, "a du that ran out its time was not paused")
+        self.assertIn("not measured: du paused after an earlier overrun until", second["list"][1])
+        self.assertEqual((none["state"], none["what"]), ("unknown", "2 worktree build folders: sizes not read"))
+
+    def test_a_spent_disk_budget_leaves_the_build_folders_unmeasured_and_the_area_read(self):
+        walk = health_collectors.Walk(0, "the Disk reading")
+        sizes = health_collectors.build_sizes(walk, ["/work/wt-a/target"])
+        self.assertEqual(sizes, {"measured": [], "unmeasured": [
+            {"path": "/work/wt-a/target", "why": "the Disk budget was spent before this folder"}]})
+
     #: `df -kP <folder>` on a local drive that holds 1.5 TiB, the size du cannot walk inside the budget (sd:5879);
     #: printf format, so the percent sign is doubled.
     DRIVE = "/dev/disk6s1 2147483648 1610612736 536870912 75%% /Volumes/store"
@@ -2652,7 +2715,7 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-f]' ? { datase
         self.assertIsNone(out["states"][-1])
         self.assertIn("<b>No reader yet.</b> The dashboard has no collector for this area, so nothing here is known: GitHub PAT presence and expiry", jobs)
         machine = self.run_page("R.areas = BODY().html;", doc, view="machine")["R"]["areas"]
-        self.assertIn("<b>Not read here:</b> build output sizes", machine)
+        self.assertIn("<b>Not read here:</b> build output in repositories with no origin/HEAD", machine)
 
     def test_a_failed_reader_is_a_partial_read_and_its_lamp_is_unknown(self):
         def broken(area):

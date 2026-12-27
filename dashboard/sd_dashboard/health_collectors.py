@@ -40,9 +40,12 @@ no answer is a reason to stay, never a pass.
   that did not answer measures no folder: none is known to be local;
 - registered worktrees whose `HEAD` is in `origin/HEAD` and that still hold
   `target/`, `node_modules/` or `.venv/` (the 2026-09-25 rule: delete build
-  output once the PR merges). Presence only: sizing build output needs a
-  `du` of every tree, which the budget does not hold. Each such tree carries
-  its `git status --porcelain`: only a clean one is offered for removal.
+  output once the PR merges). Each such tree carries its `git status
+  --porcelain`: only a clean one is offered for removal;
+- the size of each registered worktree's build folder, merged or not
+  (sd:16026), from one `du -k -s` per folder, last, with what the parts above
+  left of the budget. A folder `du` did not measure is named, and one whose
+  `du` ran out is paused as a storage folder is.
 
 **Doctor** (sd:3393) is `machine-setup.sh doctor`, run as a child under the
 collectors' `Budget`, which kills its whole process group at the deadline.
@@ -571,11 +574,14 @@ def _folder(path) -> bool | None:
 def build_output(walk: Walk, keys: list[str]) -> dict:
     """Registered worktrees merged into origin/HEAD that keep build output, each with its `git status --porcelain`.
     `unread` holds the worktrees whose merge or status git did not tell, `unread_repos` the repositories git or the
-    folder lookup did not answer for, so nobody looked at their worktrees (sd:15893).
+    folder lookup did not answer for, so nobody looked at their worktrees (sd:15893). `folders` holds every worktree's
+    build folders, merged or not; a symlink is left out, as its space is another folder's.
 
     Each repository is read on the walk's threads (`_each`), as Branches reads them: in series the 329 git calls of 212
     repositories took 2 to 4.8 s of Disk's 8, which left du under the half of a read it needs to be paused (sd:15865).
     """
+    folders: set[str] = set()  # a set: two registered checkouts of one repository list the same trees
+
     def one(key):
         path = paths.disk(key)
         checked, merged, unread = 0, [], []
@@ -598,6 +604,7 @@ def build_output(walk: Walk, keys: list[str]) -> dict:
                 continue
             checked += 1
             found = [name for name in BUILD_DIRS if os.path.isdir(os.path.join(tree["path"], name))]
+            folders.update(folder for name in found if not os.path.islink(folder := os.path.join(tree["path"], name)))
             if not found or not tree["head"]:
                 continue
             ancestor = walk.git(path, "merge-base", "--is-ancestor", tree["head"], "refs/remotes/origin/HEAD")
@@ -620,7 +627,7 @@ def build_output(walk: Walk, keys: list[str]) -> dict:
             raise found  # as the serial walk raised it: the Disk reading's overrun, not a shorter list
         checked, merged, unread, unread_repos = checked + found[0], merged + found[1], unread + found[2], unread_repos + found[3]
     return {"checked": checked, "merged": merged, "unread": unread, "unread_repos": unread_repos,
-            "revision": build_revision(merged)}
+            "folders": sorted(folders), "revision": build_revision(merged)}
 
 
 #: The file system types `mount` names for a network share (sd:5726): macOS's, then Linux's.
@@ -669,6 +676,39 @@ def _share(walk: Walk, root: Path, mount: tuple[str, str]) -> dict:
     return {"root": str(root), "folders": [], "error": error, "network": use and {"type": mount[1], **use}}
 
 
+def _du(walk: Walk, folder: str, *flags: str) -> tuple[subprocess.CompletedProcess | None, str]:
+    """`du -k <flags> <folder>`, or None and why; one that ran out its time is paused for `DU_RETRY_SECONDS` (sd:7898)."""
+    overran = _DU_OVERRAN.get(folder)
+    if overran is not None and time.monotonic() - overran < DU_RETRY_SECONDS:
+        until = time.time() + overran + DU_RETRY_SECONDS - time.monotonic()
+        return None, f"du paused after an earlier overrun until {datetime.datetime.fromtimestamp(until).astimezone():%H:%M %Z}"
+    done, expired = walk.attempt(["du", "-k", *flags, folder], spare=True)
+    if done is not None:
+        _DU_OVERRAN.pop(folder, None)
+        return done, ""
+    if expired is None:
+        return None, "du could not run"
+    # Only a du that had most of a read's time shows the folder is too big; one cut short by a
+    # spent walk may finish on the next read (sd:7898 review).
+    if expired >= min(COMMAND_SECONDS, walk.within) / 2:
+        _DU_OVERRAN[folder] = time.monotonic()
+    return None, "du did not finish inside the Disk budget"
+
+
+def build_sizes(walk: Walk, folders: list[str]) -> dict:
+    """Each worktree build folder's size, largest first, and each one not measured with why (sd:16026)."""
+    measured, unmeasured = [], []
+    for folder, found in zip(folders, _each(folders, lambda path: _du(walk, path, "-s")), strict=True):
+        done, why = (None, "the Disk budget was spent before this folder") if isinstance(found, reads.OverBudget) else found
+        size = done.stdout.partition("\t")[0] if done else ""
+        if size.isdigit():
+            measured.append({"path": folder, "kb": int(size)})
+        else:
+            said = done.stderr.strip().splitlines()[-1:] if done else []
+            unmeasured.append({"path": folder, "why": why or "".join(said) or "du gave no size"})
+    return {"measured": sorted(measured, key=lambda one: (-one["kb"], one["path"])), "unmeasured": unmeasured}
+
+
 def _storage(walk: Walk, roots: list[Path]) -> list[dict]:
     """One entry per configured folder: its subfolders by size, its share's use, or the reason they were not measured."""
     out = []
@@ -690,27 +730,12 @@ def _storage(walk: Walk, roots: list[Path]) -> list[dict]:
             # sd:5879: du on a 2.1 TB local drive cannot finish inside the budget, so the drive's use, read first
             # while the budget holds, stands in when it does not.
             drive, _ = _df(walk, root, "the drive")
-            overran = _DU_OVERRAN.get(str(root))
-            again = overran is None or time.monotonic() - overran >= DU_RETRY_SECONDS
-            done, expired = walk.attempt(["du", "-k", "-d", "1", str(root)], spare=True) if again else (None, None)
+            done, why = _du(walk, str(root), "-d", "1")
             if done is None:
-                if not again:
-                    until = time.time() + overran + DU_RETRY_SECONDS - time.monotonic()
-                    entry["du"] = (f"du paused after an earlier overrun until "
-                                   f"{datetime.datetime.fromtimestamp(until).astimezone():%H:%M %Z}")
-                elif expired is None:
-                    entry["du"] = "du could not run"
-                else:
-                    entry["du"] = "du did not finish inside the Disk budget"
-                    # Only a du that had most of a read's time shows the folder is too big; one cut short by a
-                    # spent walk may finish on the next read (sd:7898 review).
-                    if expired >= min(COMMAND_SECONDS, walk.within) / 2:
-                        _DU_OVERRAN[str(root)] = time.monotonic()
-                entry["error"] = entry["du"]
+                entry["error"] = entry["du"] = why
                 if drive:
                     entry.update(error="", drive=drive)
             else:
-                _DU_OVERRAN.pop(str(root), None)
                 for line in done.stdout.splitlines():
                     size, _, name = line.partition("\t")
                     if size.isdigit() and name and Path(name) != root:
@@ -724,7 +749,7 @@ def _storage(walk: Walk, roots: list[Path]) -> list[dict]:
 
 def disk_scan(connection: sqlite3.Connection, *, within: float = DISK_SECONDS, listed: tuple | None = None,
               repo_paths: list[str] | None = None) -> dict:
-    """Volume use, each configured storage folder's sizes and merged worktrees that keep build output.
+    """Volume use, each configured storage folder's sizes, merged worktrees that keep build output and build folder sizes.
 
     `listed` is `storage_list`'s answer, which Health reads on its own thread; None reads it here. `problem` says why
     the folders were not read: then they are unknown, not "none configured".
@@ -735,7 +760,9 @@ def disk_scan(connection: sqlite3.Connection, *, within: float = DISK_SECONDS, l
     volumes = _volumes(walk)
     build = build_output(walk, keys)
     roots, refused = parse_storage(text or "")
-    return {"volumes": volumes, "build": build, "storage": _storage(walk, roots), "refused": refused,
+    storage = _storage(walk, roots)
+    build["sizes"] = build_sizes(walk, build["folders"])
+    return {"volumes": volumes, "build": build, "storage": storage, "refused": refused,
             "config": source, "problem": problem}
 
 
@@ -777,6 +804,33 @@ def record_reading(connection: sqlite3.Connection, *, interval: int = MACHINE_IN
 
 def plural(count: int, one: str, many: str) -> str:
     return one if count == 1 else many
+
+
+def human_kb(kb: int) -> str:
+    """The design's size wording: MiB, GiB or TiB from a count of KiB."""
+    if kb >= 1024 ** 3:
+        return f"{kb / 1024 ** 3:.2f} TiB"
+    return f"{kb / 1024 ** 2:.1f} GiB" if kb >= 1024 ** 2 else f"{round(kb / 1024)} MiB"
+
+
+def largest_build_rows(sizes: dict) -> list[dict]:
+    """The worktree build folders of `build_sizes`, largest first, as one Disk row; none when no worktree holds one."""
+    measured, unmeasured = sizes.get("measured") or [], sizes.get("unmeasured") or []
+    if not measured and not unmeasured:
+        return []
+    row = {"id": "build:largest", "type": "check", "kind": "Disk · worktree build output",
+           "facts": {"Measured": str(len(measured)), "Not measured": str(len(unmeasured))}, "list_head": "Largest first",
+           "list": [*(f"{human_kb(one['kb'])} · {one['path']}" for one in measured),
+                    *(f"{one['path']} · not measured: {one['why']}" for one in unmeasured)]}
+    if not measured:
+        return [{**row, "state": "unknown", "detail": unmeasured[0]["why"],
+                 "what": f"{len(unmeasured)} worktree build {plural(len(unmeasured), 'folder', 'folders')}: sizes not read"}]
+    path = measured[0]["path"]
+    return [{**row, "state": "queued", "what": f"Largest worktree build folder holds {human_kb(measured[0]['kb'])}",
+             "detail": f"{path} · largest of {len(measured)} measured"
+                       + (f"; {len(unmeasured)} not measured, which may be larger" if unmeasured else ""),
+             "cli": f"du -sh {shlex.quote(path)}",
+             "problem": [path]}]  # its size drifts with every build (sd:1896)
 
 
 #: The `who` and `reason` the prune line carries: `sd db repo remove` needs both, in its preview too.
