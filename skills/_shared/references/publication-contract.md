@@ -429,7 +429,10 @@ where a person is present.
 
 Draining is six steps per request, and the order matters:
 
-1. Read the request. It names the destination, the document, its `content`
+1. Read the request. A request with a `hold` field is not drained, whatever
+   the field holds: report its `hold` text and leave the file, as it may show
+   a team page's readers a local path. The next render that is queued
+   replaces it. Any other request names the destination, the document, its `content`
    -- the Markdown as it stood when the request was queued, and what step 3
    mirrors -- the paths its source and rendered page sit at, its
    `source_url`, the GitHub URL of the source read from the repository's

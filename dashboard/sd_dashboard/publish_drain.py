@@ -5,7 +5,8 @@ A Documents row posts `/api/documents/publish-now` with `{"root", "file"}`, a Br
 
 1. The lock, `<state>/lock`, taken without waiting: a second drain while one holds it is a 409 naming the run.
 2. The document's requests: `<key>.<out>.notion.json` and `<key>.<out>.drive.json` in the pack's `QUEUE` whose `repo`
-   is this checkout. None is a 400: tick a destination first.
+   is this checkout. None is a 400: tick a destination first. One that carries `hold` (sd:16001) is never drained, as
+   it may show a team page's readers a local path: the run names it `held`, and a document with no other request is a 400.
 3. The run's state file, `<state>/runs/<id>.json`, as `queued`, with each request's name and fingerprint, and the
    prompt beside it as `<id>.prompt.md`.
 4. This file as a script, in a session of its own, holding the lock's descriptor.
@@ -92,6 +93,9 @@ section "How an outward mirror is updated", steps 1 to 6. Read that section firs
 Requests, one JSON file each:
 {requests}
 
+Read each file first. A request with a `hold` field is not drained, whatever the field holds: write nothing outward for
+it, leave the file, and report its `hold` text as the reason it is left.
+
 - Step 2: read the channels setting with `{sd_db} repo channels {checkout}`.
 - Step 4: write the id into the request file above.
 - Step 5: {step5}
@@ -164,7 +168,7 @@ def servers() -> str:
 
 
 def _requests(queue: Path, checkout: Path, out: str) -> list[dict]:
-    """This document's pending Notion and Drive requests: name, path and fingerprint."""
+    """This document's pending Notion and Drive requests: name, path, fingerprint and why it is held, if it is."""
     from . import publishing
 
     found = []
@@ -173,6 +177,7 @@ def _requests(queue: Path, checkout: Path, out: str) -> list[dict]:
         record = publishing._record(path)
         if record and publishing._same(record.get("repo"), checkout):
             found.append({"name": path.name, "path": str(path), "channel": channel,
+                          "hold": publishing.held(record),
                           "fingerprint": record.get("fingerprint"), "trash": record.get("action") == publishing.TRASH,
                           "image": isinstance(record.get("image"), dict),
                           # A Drive request naming its file replaces that Doc's body (sd:7252); a trash request only trashes.
@@ -204,6 +209,11 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
         requests = _requests(queue, checkout, out)
         if not requests:
             raise ValueError(f"Nothing is queued for {out}: tick Drive or Notion under Publish to first.")
+        held = [r for r in requests if r["hold"]]
+        requests = [r for r in requests if not r["hold"]]
+        if not requests:
+            raise ValueError(f"Nothing was sent for {out}: " + "; ".join(f"{r['name']} is held: {r['hold']}" for r in held)
+                             + ". The next render that is queued replaces it.")
         label = re.sub(r"[^A-Za-z0-9._-]", "-", Path(out).name)[:60].strip("-.") or "x"
         run_id = f"drain-{label}-{now.astimezone(datetime.timezone.utc):%Y%m%dT%H%M%SZ}"
         record = runs / f"{run_id}.json"
@@ -231,7 +241,7 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
             update=DRIVE_UPDATE_STEP.format(kit=script, work=work) if work else ""), encoding="utf-8")
         document = {"id": run_id, "state": "queued", "reason": None, "checkout": str(checkout), "out": out,
                     "queue": str(queue), "receipts": str(kit.receipts()), "references": str(contract.parent),
-                    "requests": requests, "results": None, "prompt": str(prompt),
+                    "requests": requests, "held": held, "results": None, "prompt": str(prompt),
                     "allowed": allowed(queue, None if brief else checkout, sd_db, script, trash, image, work),
                     "work": str(folder) if work else None,
                     "servers": servers(),
@@ -344,7 +354,7 @@ def _record(path: Path) -> dict:
 
 def outcome(document: dict) -> tuple[list[dict], str | None]:
     """Each request's result from the queue and its receipt, and the run's failure reason (None when all delivered)."""
-    results, left = [], []
+    results, left, held = [], [], [(r["name"], r["hold"]) for r in document.get("held", [])]
     for asked in document["requests"]:
         receipt = _record(Path(document["receipts"]) / asked["name"])
         pending = _record(Path(asked["path"]))
@@ -356,10 +366,17 @@ def outcome(document: dict) -> tuple[list[dict], str | None]:
             newer = bool(pending) and pending.get("fingerprint") != asked["fingerprint"]
             results.append({"name": asked["name"], "state": "delivered", "url": receipt.get("url"),
                             "newer": "a render queued newer content; the next drain writes it" if newer else None})
+        elif "hold" in pending:  # marked while the drain ran
+            held.append((asked["name"], pending["hold"]))
         else:
             results.append({"name": asked["name"], "state": "left", "url": None, "newer": None})
             left.append(asked["name"])
-    return results, (f"left in the queue: {', '.join(left)}; the next drain picks them up" if left else None)
+    results += [{"name": name, "state": "held", "url": None, "newer": None} for name, _ in held]
+    reasons = [f"left in the queue: {', '.join(left)}; the next drain picks them up"] if left else []
+    if held:
+        reasons.append("held, not sent: " + "; ".join(f"{name}: {why}" for name, why in held)
+                       + "; the next render that is queued replaces it")
+    return results, "; ".join(reasons) or None
 
 
 def run(record: Path, lock: int | None = None) -> int:

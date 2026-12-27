@@ -15,7 +15,7 @@ second queue, designation store or receipt format.
   names `item=` and for every brief.
 
 An entry is `{"channel", "url", "state", "title"}`: `state` is `published`, or `queued` while a request waits (with the
-last delivered URL, if any). A channels setting that cannot be read says why in `unread`: unknown is not "no copy".
+last delivered URL, if any). One whose request no drain takes adds `held`, the reason (`held`, sd:16001). A channels setting that cannot be read says why in `unread`: unknown is not "no copy".
 There is no Obsidian copy (sd:11255): the dashboard is where a document reads.
 
 **The choice.** A research-kit document's designation is its research.conf.py entry's `notion=` or `drive=` key
@@ -61,7 +61,7 @@ import urllib.parse
 from pathlib import Path
 
 __all__ = ["CHANNELS", "DESIGNATED", "OUTWARD", "PUBLISH_SECONDS", "brief_choice", "brief_copies", "brief_request", "choices", "choices_of",
-           "designate", "designate_brief", "document_copies", "item_fields", "piece_mirror", "published_fields",
+           "designate", "designate_brief", "document_copies", "held", "item_fields", "piece_mirror", "published_fields",
            "queue_piece", "remove_key", "request",
            "undesignate", "undesignate_brief", "unrequest", "brief_unrequest"]
 
@@ -138,11 +138,28 @@ def _http(url) -> bool:
     return isinstance(url, str) and urllib.parse.urlsplit(url).scheme in ("http", "https")
 
 
+def held(record: dict) -> str:
+    """Why no drain takes this request, or `""` (sd:16001). The research plugin writes `hold` with its reason; the key
+    alone holds, whatever its value, as a request sent to other people cannot be taken back."""
+    if "hold" not in record:
+        return ""
+    why = record["hold"]
+    return why if isinstance(why, str) and why.strip() else "its hold gives no reason"
+
+
+def _pending(record: dict):
+    """`_entry`'s `queued` for a pending request."""
+    why = held(record)
+    return {"held": why} if why else TRASH if record.get("action") == TRASH else True
+
+
 def _entry(channel: str, url, queued) -> dict | None:
-    """`queued` is False, True for a mirror request, or `"trash"` for a trash request (sd:5489)."""
+    """`queued` is False, True for a mirror request, `"trash"` for a trash request (sd:5489), or `{"held": why}`."""
     url = url if _http(url) else None
     if not url and not queued:
         return None
+    if isinstance(queued, dict):
+        return {"channel": channel, "url": url, "state": "queued", **queued, "title": f"{NAMES[channel]}: held, not sent: {queued['held']}"}
     title = NAMES[channel] + (": queued for the trash, not yet drained" if queued == TRASH
                               else ": queued, not yet drained" if queued else "")
     return {"channel": channel, "url": url, "state": "queued" if queued else "published", "title": title}
@@ -169,7 +186,7 @@ def document_copies(checkout: Path, out: str, *, setting, unread: str, fields: d
         name = f"{key}.{out}.{channel}.json"
         pending = _record(queue / name) if queue else {}
         receipt = _record(receipts / name) if receipts else {}
-        queued = (TRASH if pending.get("action") == TRASH else True) if pending and _same(pending.get("repo"), checkout) else False
+        queued = _pending(pending) if pending and _same(pending.get("repo"), checkout) else False
         delivered = receipt.get("url") if receipt.get("delivered") and _same(receipt.get("repo"), checkout) else None
         entry = _entry(channel, delivered or from_item.get(channel), queued)
         if entry:
@@ -187,15 +204,15 @@ def brief_copies(published: dict, queued=()) -> dict:
 
 
 def brief_queued(checkout: Path, stem: str, queue: Path | None) -> dict[str, object]:
-    """The channels a brief has a pending request for, under this checkout's key and naming this checkout: True for a
-    mirror, `"trash"` for a trash request."""
+    """The channels a brief has a pending request for, under this checkout's key and naming this checkout, each as
+    `_pending` says it."""
     if queue is None:
         return {}
     found = {}
     for channel in OUTWARD:
         record = _record(queue / f"{repo_key(checkout)}.{stem}.{channel}.json")
         if _same(record.get("repo"), checkout):
-            found[channel] = TRASH if record.get("action") == TRASH else True
+            found[channel] = _pending(record)
     return found
 
 

@@ -456,7 +456,9 @@
                 + ([400, 404, 409].includes(err.status) ? `${PUB_NAME[at]} refused: ${err.message}` : `whether ${PUB_NAME[at]} queued is not known: ${err.message}`)));
         } },
       { id: `${on}.publish-now`, on, label: 'Publish now', does: 'Copies the queued documents to Notion or Drive now.', icon: 'send', risk: 'safe', askFirst: true, executes: true,
-        when: o => !o.pub ? `not a ${on} the dashboard publishes` : (o.pub.copies || []).some(c => c.state === 'queued') || 'nothing is queued: tick Drive or Notion under Publish to first',
+        when: o => { if (!o.pub) return `not a ${on} the dashboard publishes`;
+          const queued = (o.pub.copies || []).filter(c => c.state === 'queued');
+          return queued.some(c => !c.held) || (queued.length ? `the queued copy is held, not sent: ${queued[0].held}` : 'nothing is queued: tick Drive or Notion under Publish to first'); },
         cli: () => 'no sd verb: drain the queue in a Claude session by the publication contract',
         sends: o => `POST ${base}/publish-now ${JSON.stringify(payload(o))}`,
         consequence: o => `Has Claude copy ${o.label} to each place it is queued for, in the background. It creates or updates pages and files only in the folders you set.`,
