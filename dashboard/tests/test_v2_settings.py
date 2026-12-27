@@ -1277,7 +1277,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         with self.assertRaises(ValueError) as said:
             plugin_verb(forget)
         self.assertEqual(str(said.exception), "example-extras holds zeta/local.env, a file git ignores and no remote keeps: "
-                                              f"move it, or delete the clone by hand: {target}")
+                                              f"move it, or move the clone aside by hand: {target}")
         self.assertTrue((target / "zeta" / "local.env").is_file())
         (target / "zeta" / "local.env").unlink()
         # The dashboard writes these itself when it loads a plugin's pages: they are no one's work.
@@ -1399,7 +1399,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         with self.assertRaises(ValueError) as said:
             plugin_verb({"verb": "forget", "name": str(target)})
         self.assertEqual(str(said.exception), "example-extras has an initialized submodule, lib: its work is not read, "
-                                              f"so delete the clone by hand: {target}")
+                                              f"so move the clone aside by hand: {target}")
         self.assertIn("stash@{0}", git(target / "lib", "stash", "list"))
         # A submodule `.gitmodules` names and nobody initialized holds nothing of its own: the clone goes.
         other = Path(self.add("https://example.test/example/other.git")["name"])
@@ -1418,7 +1418,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         with self.assertRaises(ValueError) as said:
             plugin_verb(forget)
         self.assertEqual(str(said.exception), "example-extras holds __pycache__/draft.txt, a file git ignores and no remote "
-                                              f"keeps: move it, or delete the clone by hand: {target}")
+                                              f"keeps: move it, or move the clone aside by hand: {target}")
         self.assertEqual((target / "__pycache__" / "draft.txt").read_text(encoding="utf-8"), "mine\n")
         # With the compiled file alone, the folder holds nothing of anyone's.
         (target / "__pycache__" / "draft.txt").unlink()
@@ -1437,8 +1437,8 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
                 with self.assertRaises(ValueError) as said:
                     plugin_verb(forget)
                 self.assertEqual(str(said.exception), f"example-{repo} hides zeta/sd-plugin.json from git status (skip-worktree or "
-                                                      f"assume-unchanged), so an edit to it is not seen: clear the flag, or delete "
-                                                      f"the clone by hand: {target}")
+                                                      f"assume-unchanged), so an edit to it is not seen: clear the flag, or move "
+                                                      f"the clone aside by hand: {target}")
                 self.assertIn("mine", manifest.read_text(encoding="utf-8"))
                 # With no flag git shows the edit; with the edit gone too, the clone holds nothing of anyone's.
                 git(target, "update-index", f"--no-{flag}", "zeta/sd-plugin.json")
@@ -1469,7 +1469,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
         with self.assertRaises(ValueError) as said:
             plugin_verb(forget)
         self.assertEqual(str(said.exception), f"example-extras has a linked worktree, {other}: remove it first "
-                                              f"(git worktree remove), or delete the clone by hand: {target}")
+                                              f"(git worktree remove): {target}")
         self.assertEqual(git(other, "log", "--format=%s", "-1"), "Mine")
         git(target, "worktree", "remove", "--force", str(other))
         self.aside(plugin_verb(forget), target)
@@ -1484,7 +1484,7 @@ class ThePluginRepositoryVerbs(unittest.TestCase):
             with self.assertRaises(ValueError) as said:
                 plugin_verb(forget)
             self.assertEqual(str(said.exception), "example-extras holds the tag v1, which its remote does not: "
-                                                  f"push it, or delete the clone by hand: {target}")
+                                                  f"push it, or move the clone aside by hand: {target}")
             # A remote that does not answer has not said it holds the tag.
             git(target, "remote", "set-url", "origin", str(self.tmp / "gone"))
             with self.assertRaises(ValueError) as said:

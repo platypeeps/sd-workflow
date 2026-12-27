@@ -327,7 +327,7 @@ def _keep_tags(clone: Path) -> None:
     only = sorted(mine - set(held.stdout.splitlines()))
     if only:
         raise ValueError(f"{clone.name} holds the tag {only[0].partition('refs/tags/')[2]}, which its remote does not: "
-                         f"push it, or delete the clone by hand: {clone}")
+                         f"push it, or move the clone aside by hand: {clone}")
 
 
 def _keep_worktrees(clone: Path) -> None:
@@ -336,8 +336,7 @@ def _keep_worktrees(clone: Path) -> None:
     listed = _git("worktree", "list", "--porcelain", cwd=clone)
     others = [line[len("worktree "):] for line in listed.stdout.splitlines() if line.startswith("worktree ")][1:]
     if others:
-        raise ValueError(f"{clone.name} has a linked worktree, {others[0]}: remove it first (git worktree remove), "
-                         f"or delete the clone by hand: {clone}")
+        raise ValueError(f"{clone.name} has a linked worktree, {others[0]}: remove it first (git worktree remove): {clone}")
     if listed.returncode:
         raise ValueError(f"{clone.name} has worktrees git could not list: {clone}")
 
@@ -349,8 +348,8 @@ def _keep_submodules(clone: Path) -> None:
     modules = clone / ".git" / "modules"
     held = sorted(p.name for p in modules.iterdir()) if modules.is_dir() else []
     if held:
-        raise ValueError(f"{clone.name} has an initialized submodule, {held[0]}: its work is not read, so delete the "
-                         f"clone by hand: {clone}")
+        raise ValueError(f"{clone.name} has an initialized submodule, {held[0]}: its work is not read, so move the "
+                         f"clone aside by hand: {clone}")
 
 
 def _keep_flagged(clone: Path) -> None:
@@ -362,7 +361,7 @@ def _keep_flagged(clone: Path) -> None:
     hidden = [entry[2:] for entry in listed.stdout.split("\0") if entry[:1].islower() or entry[:1] == "S"]
     if hidden:
         raise ValueError(f"{clone.name} hides {hidden[0]} from git status (skip-worktree or assume-unchanged), so an edit "
-                         f"to it is not seen: clear the flag, or delete the clone by hand: {clone}")
+                         f"to it is not seen: clear the flag, or move the clone aside by hand: {clone}")
     if listed.returncode:
         raise ValueError(f"{clone.name} has files git could not list: {clone}")
 
@@ -413,7 +412,7 @@ def _forget(root: str):
                              and "__pycache__" in line[3:].strip('"').split("/")[:-1])]
             if not done.returncode and found and all(line.startswith("!! ") for line in found):
                 raise ValueError(f"{clone.name} holds {found[0][3:]}, a file git ignores and no remote keeps: "
-                                 f"move it, or delete the clone by hand: {clone}")
+                                 f"move it, or move the clone aside by hand: {clone}")
             if done.returncode or found:
                 raise ValueError(f"{clone.name} has {what}, or git could not say: {clone}")
         _keep_commits(clone)
