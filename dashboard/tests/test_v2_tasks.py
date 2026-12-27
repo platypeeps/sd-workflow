@@ -1613,9 +1613,9 @@ await during('item.edit', () => { fields['#pri-in'].value = '1'; fields['#due-in
             self.assertIn([f"#{plan} not {refused}: the task is no longer listed", False], out["toasts"])
 
     # Text typed in a linked task's Details when its read fails (review of sd:16020). HELD is what the pane keeps of it.
-    TYPED = """var SAVED = { 'det-title': 'Plan the review', 'det-body': 'Old words' }; const HELD = [];
+    TYPED = """var SAVED = { 'det-title': 'Plan the review', 'det-body': 'Old words', 'det-due': '2026-09-09' }; const HELD = [];
 const add = ELS.details.append; ELS.details.append = f => { if (f.id) { HELD.push(f.id); f.isConnected = true; } else add(f); };
-const type = (id, value) => editing(id, value, { defaultValue: SAVED[id], labels: [{ textContent: id === 'det-body' ? 'Description' : 'Title' }] });
+const type = (id, value, extra) => editing(id, value, { defaultValue: SAVED[id], labels: [{ textContent: { 'det-body': 'Description', 'det-due': 'Due' }[id] || 'Title' }], ...extra });
 const fire = (kind, f) => (ELS.details.listeners[kind] || []).forEach(on => on({ target: f }));
 const leave = f => { document.activeElement = null; fire('change', f); fire('focusout', f); };
 const again = async broken => { BROKEN = broken; HELD.length = 0; await PAGE_AGAIN.run(); await flush(); };
@@ -1653,6 +1653,22 @@ leave(f); await flush();""")
 type('det-body', 'New words'); await again(true); R.held = [...new Set(HELD)].sort();""")
         self.assertEqual(out["R"]["held"], ["det-body", "det-title"])
         self.assertEqual(out["sent"], [])
+
+    def test_leaving_a_restored_half_typed_date_keeps_the_saved_due_date(self):
+        """Review of sd:16020: a half-typed date reads as '', so leaving the restored field cleared the due date."""
+        plan = self.ids["plan"]
+        self.assertEqual(self.row("plan")["due"], "2026-09-09")
+        out = self.typed("""const f = type('det-due', '', { type: 'date', validity: { badInput: true } }); await again(true); await again(false);
+R.back = R.kept; document.activeElement = null; fire('focusout', f); await flush(); R.left = OUT.posts.slice(); R.said = lastToast()?.msg || '';
+fire('change', f); await flush(); R.changed = OUT.posts.slice();
+await again(true); R.held = HELD.slice(); await again(false);
+f.value = '2026-12-30'; f.validity = { badInput: false }; leave(f); await flush();""")
+        self.assertEqual(out["R"]["back"], "det-due")
+        self.assertEqual(out["R"]["left"], [], "leaving a half-typed date wrote the due date")
+        self.assertEqual(out["R"]["said"], f"#{plan} not changed: the date is incomplete. Finish it, then leave the field.")
+        self.assertEqual(out["R"]["changed"], [], "a change reported for a half-typed date wrote the due date")
+        self.assertEqual(out["R"]["held"], ["det-due"], "the half-typed date did not stay unsaved")
+        self.assertEqual(out["sent"], [{"due": "2026-12-30"}])
 
     def test_the_kind_filter_narrows_the_rows(self):
         # Followups left the board on main and the seed's `work` row is a task since sd:11977: `task` is the

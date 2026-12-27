@@ -918,9 +918,12 @@
         commitEdit(t, { repo: r }, `repo → ${r ? r.split('/').pop() : 'none'}`, { keep: ['repo_path'], check: x => (x.repo_path || null) !== r || 'it is already there' }); return true; }
       return false;
     }
-    function changed(f) {
+    function changed(f, left) {
       const t = byKey(selected()), id = f.id || '';
       if (!t || !id.startsWith('det-')) return;
+      // A half-typed date reads as '', which would clear the saved one: it is no value, so nothing is written and the
+      // field stays as typed, unsaved. Leaving a restored one says so; a clear of the whole field still removes the date.
+      if (f.validity?.badInput) { if (left) toast(`${label(t)} not changed: the date is incomplete. Finish it, then leave the field.`); return; }
       if (unsavedKey === t.key) UNSAVED.delete(id);
       if (!fieldChange(t, id, f.value, f.defaultValue)) renderDetails();
     }
@@ -928,7 +931,7 @@
     // The browser reports no change for text typed before the field was put back, so leaving it saves it. A change it does
     // report comes first and ends the entry in UNSAVED; a redraw's own blur has the focus back before the timer runs.
     host.details.addEventListener('focusout', e => { const f = e.target;
-      setTimeout(() => { if (unsavedKey === selected() && UNSAVED.get(f.id)?.f === f && f.isConnected && document.activeElement !== f) changed(f); }); });
+      setTimeout(() => { if (unsavedKey === selected() && UNSAVED.get(f.id)?.f === f && f.isConnected && document.activeElement !== f) changed(f, true); }); });
     // The v1 item page's sections (review item 17), each with the read it comes from. A row without a reading says so once.
     function more(t, dis = '') {
       if (!t.id) return '';
