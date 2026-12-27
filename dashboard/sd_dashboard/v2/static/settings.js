@@ -45,15 +45,15 @@ document.addEventListener('DOMContentLoaded', () => {
 // Fleet (sd:3989), Sweeps and Dashboard (sd:5109), from one read of /api/settings. A single value autosaves through its
 // section's POST and says Saved, or names the value the set replaced when it is not the one shown. A refusal keeps what
 // was typed and says why. A set past its bound has an unknown outcome, and a row changed since the read refuses (409):
-// either way the row says so, and the page reads the values again. A row post names the row value shown; an empty value
-// unsets. A list (lines) saves on its Save button through /api/settings/list with the digest of what the page showed; a
+// either way the row says so, and the page reads the values again. A fleet or row post names the value shown
+// (sd:15942); an empty row value unsets. A list (lines) saves on its Save button through /api/settings/list with the digest of what the page showed; a
 // text its grammar refuses keeps what was typed and names each problem.
 // FIRST is the page's first read of /api/settings: the Sidebar view saves against the row it held (sd:15865).
 let FIRST;
 function sections(S) {
   const { html, put } = window.markup;
   const SECTIONS = {
-    fleet: { post: '/api/settings/fleet', name: k => `sd.${k.key}`, ok: 'One value serves every machine. A change saves at once.' },
+    fleet: { post: '/api/settings/fleet', name: k => `sd.${k.key}`, before: true, ok: 'One value serves every machine. A change saves at once.' },
     // sd:12087: each registered plugin's declared keys, named <prefix>.<key>; sd checks the manifest's pattern.
     plugins: { post: '/api/settings/plugin', name: k => k.key, ok: "Each registered plugin's declared settings. A change saves at once." },
     sweeps: { post: '/api/settings/row', name: k => k.key, before: true,
@@ -338,8 +338,7 @@ function sections(S) {
       const key = e.target.dataset?.key, shown = KEYS[id]?.find(k => k.key === key);
       if (!shown || shown.lines) return;
       shown.sent = e.target.value;
-      save(key, section.before ? shown.row : shown.value,
-           () => S.post(section.post, section.before ? { key, value: e.target.value, before: shown.row } : { key, value: e.target.value }));
+      save(key, shown.value, () => S.post(section.post, { key, value: e.target.value, ...(section.before ? { before: shown.value } : {}) }));
     });
     list.addEventListener('click', e => {
       const key = e.target.closest?.('[data-save]')?.dataset.save, shown = KEYS[id]?.find(k => k.key === key);
@@ -377,7 +376,7 @@ function sections(S) {
       else {
         const others = companionsOf(fresh.value, repo).filter(o => o !== path);
         const value = withCompanions(fresh.value, repo, on ? [...others, path] : others);
-        await save(COMPANIONS, fresh.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value }));
+        await save(COMPANIONS, fresh.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value, before: fresh.value }));
       }
       box.checked = companionsOf(companions()?.value, repo).includes(path);
     }).catch(err => say(COMPANIONS, `Outcome unknown: ${err.message}`));

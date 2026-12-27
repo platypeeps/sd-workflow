@@ -162,7 +162,7 @@ class TheFleetRead(unittest.TestCase):
 
 
 class TheFleetSet(BrowserSession):
-    """sd:3989: POST /api/settings/fleet {key, value} writes as `sd config set sd.<key> <value>` does and answers the value
+    """sd:3989: POST /api/settings/fleet {key, value, before} writes as `sd config set sd.<key> <value>` does and answers the value
     it replaced. A refusal is a 400 with the pack's reason."""
 
     def setUp(self):
@@ -171,37 +171,52 @@ class TheFleetSet(BrowserSession):
 
     def test_a_set_writes_the_row_and_answers_the_replaced_value(self):
         setting(self.home, "sd.copilot_review", "deep")
-        status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "never"})
+        status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "never", "before": "deep"})
         self.assertEqual(status, 200, answer)
         self.assertEqual(answer, {"key": "copilot_review", "value": "never", "was": "deep", "database": True})
         self.assertEqual(setting(self.home, "sd.copilot_review"), "never")
 
     def test_an_unset_key_reads_back_as_none(self):
-        status, _, answer = self.post("/api/settings/fleet", {"key": "fleet_owners", "value": " example-org,other "})
+        status, _, answer = self.post("/api/settings/fleet", {"key": "fleet_owners", "value": " example-org,other ", "before": None})
         self.assertEqual((status, answer.get("was"), answer.get("value")), (200, None, "example-org,other"), answer)
 
     def test_a_value_or_old_value_holding_an_arrow_reads_back_whole(self):
         """sd:12382: the reply line split at the last ' -> ', so a value holding one came back cut."""
         setting(self.home, "sd.status_companions", "~/old -> one=~/b")
-        status, _, answer = self.post("/api/settings/fleet", {"key": "status_companions", "value": "~/new -> two=~/b"})
+        status, _, answer = self.post("/api/settings/fleet", {"key": "status_companions", "value": "~/new -> two=~/b", "before": "~/old -> one=~/b"})
         self.assertEqual((status, answer.get("value"), answer.get("was")), (200, "~/new -> two=~/b", "~/old -> one=~/b"), answer)
 
     def test_a_refusal_is_a_400_with_the_packs_reason_and_nothing_written(self):
-        status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "sometimes"})
+        status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "sometimes", "before": None})
         self.assertEqual(status, 400)
         self.assertRegex(answer["error"], r"sd config set sd\.copilot_review refused: 'sometimes' does not match")
         self.assertIsNone(setting(self.home, "sd.copilot_review"))
 
     def test_a_write_the_database_refuses_is_a_400_that_says_nothing_was_written(self):
         with mock.patch("sd_db.writes.set_setting", side_effect=sqlite3.OperationalError("database is locked")):
-            status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "always"})
+            status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "always", "before": None})
         self.assertEqual(status, 400, answer)
         self.assertIn("was not written to the workflow database: OperationalError: database is locked", answer["error"])
         self.assertIsNone(setting(self.home, "sd.copilot_review"))
 
+    def test_a_value_that_changed_since_the_page_read_it_is_a_409_and_stays(self):
+        """sd:15942: a companions tick sends the whole value, and one built on an older read replaced a change that landed
+        since. The post names the value it was built on, and the row holds another."""
+        setting(self.home, "sd.status_companions", "~/a=~/b")
+        for before in ("~/a=~/c", None):
+            status, _, answer = self.post("/api/settings/fleet", {"key": "status_companions", "value": "~/a=~/d", "before": before})
+            self.assertEqual((status, answer.get("reload")), (409, True), answer)
+            self.assertIn("sd.status_companions", answer["error"])
+        self.assertEqual(setting(self.home, "sd.status_companions"), "~/a=~/b")
+        setting(self.home, "sd.copilot_review", "deep")  # another key's value is no word on this one
+        status, _, answer = self.post("/api/settings/fleet", {"key": "status_companions", "value": "~/a=~/d", "before": "deep"})
+        self.assertEqual((status, setting(self.home, "sd.status_companions")), (409, "~/a=~/b"), answer)
+
     def test_another_key_an_option_value_or_another_shape_is_refused_before_a_write(self):
-        for payload in ({"key": "gate_slots", "value": "4"}, {"key": "fleet_owners", "value": "-h"},
-                        {"key": "fleet_owners", "value": "  "}, {"key": "fleet_owners"}, {"key": "fleet_owners", "value": 3}):
+        for payload in ({"key": "gate_slots", "value": "4", "before": None}, {"key": "fleet_owners", "value": "-h", "before": None},
+                        {"key": "fleet_owners", "value": "  ", "before": None}, {"key": "fleet_owners", "before": None},
+                        {"key": "fleet_owners", "value": 3, "before": None}, {"key": "fleet_owners", "value": "example-org"},
+                        {"key": "fleet_owners", "value": "example-org", "before": 3}):
             status, _, answer = self.post("/api/settings/fleet", payload)
             self.assertEqual(status, 400, (payload, answer))
         self.assertIsNone(setting(self.home, "sd.fleet_owners"))
@@ -2062,7 +2077,7 @@ class TheFleetSection(unittest.TestCase):
     def test_a_change_posts_the_key_and_value_reads_again_and_says_saved(self):
         out = self.run_page(self.CHANGE + " R.out = ELS['f-copilot_review-out'].textContent;",
                             self.answer("[200, { key: 'copilot_review', value: 'never', was: 'deep', database: true }]"))
-        self.assertEqual(out["posts"], [["/api/settings/fleet", {"key": "copilot_review", "value": "never"}, 64]])
+        self.assertEqual(out["posts"], [["/api/settings/fleet", {"key": "copilot_review", "value": "never", "before": "deep"}, 64]])
         self.assertEqual(out["gets"], ["/api/settings"] * 2)
         self.assertEqual(out["R"]["out"], "Saved")
 
@@ -2187,7 +2202,8 @@ class TheCompanionsPicker(unittest.TestCase):
 
     def answer(self, value=STORED, refuse=None, registered=REGISTERED, reads=None, elsewhere=None,
                down="[500, { error: 'the hub is down' }]", rows=(), lost=None):
-        """The read answers the stored value, which a fleet post replaces unless `refuse` names the 400 it answers.
+        """The read answers the stored value, which a fleet post replaces unless `refuse` names the 400 it answers or the
+        post names another value as the one it was built on (409).
         Only the first `reads` reads answer it; a later one answers `down`, as read number `lost` and every other post do. `elsewhere` is
         the value another session stores right after the page's first read. `rows` are the Fleet rows before the
         picker's; a post of one of them answers and leaves the stored value."""
@@ -2200,6 +2216,7 @@ class TheCompanionsPicker(unittest.TestCase):
                 f" if (OUT.gets.length === 1) held = {json.dumps(elsewhere)} ?? held; return read; }}"
                 f" if (path !== '/api/settings/fleet') return down;"
                 f" if (body.key !== 'status_companions') return [200, {{ key: body.key, value: body.value, was: null, database: true }}];"
+                f" if (body.before !== held) return [409, {{ error: 'sd.status_companions changed since it was read', reload: true }}];"
                 f" {post} }}; }})()")
 
     def posted(self, out):
@@ -2332,6 +2349,17 @@ class TheCompanionsPicker(unittest.TestCase):
         # The row drawn after shows the other session's line too: gamma now lists alpha.
         self.assertEqual(re.findall(r'<optgroup label="With companions">(.*?)</optgroup>', out["list"])[0].count("<option"), 2)
 
+    def test_a_tick_on_a_value_that_changes_before_its_post_saves_nothing_and_says_so(self):
+        """sd:15942: the value changes between the tick's own read and its post. The page reads again and shows the change."""
+        changed = f"{EX}alpha={EX}gamma"
+        answer = self.answer().replace("if (OUT.gets.length === 1) held = null ?? held;", f"if (OUT.gets.length === 2) held = '{changed}';")
+        self.assertIn(changed, answer)
+        out = self.run_page(PICK_ALPHA + tick("beta", False), answer)
+        self.assertEqual([body["before"] for _, body, _ in out["posts"]], [STORED])
+        self.assertEqual((out["R"]["out"], out["R"]["checked"]),
+                         ("Not saved: sd.status_companions changed since it was read. The value shown is the one read now.", False))
+        self.assertEqual([name for name, on in re.findall(BOXES, out["list"]) if on], [EX + "gamma"])
+
     def test_a_tick_whose_read_fails_posts_nothing_puts_the_box_back_and_says_why(self):
         unread = "[200, { fleet: null, reason: 'sd config list sd exited 1' }]"
         for down, why in ((None, "the hub is down"), (unread, "sd config list sd exited 1")):
@@ -2365,7 +2393,7 @@ class TheCompanionsPicker(unittest.TestCase):
                 " R.focus = document.activeElement === OWNERS(); R.value = OWNERS().value; R.said = ELS['f-fleet_owners-out'].textContent;")
         out = self.run_page(body, self.answer(rows=[FLEET_DOC["fleet"][0]]))
         self.assertEqual([sent for _, sent, _ in out["posts"]],
-                         [{"key": "status_companions", "value": f"{EX}gone={EX}alpha,{EX}beta;{EX}alpha={EX}beta,{EX}lost"}],
+                         [{"key": "status_companions", "value": f"{EX}gone={EX}alpha,{EX}beta;{EX}alpha={EX}beta,{EX}lost", "before": STORED}],
                          "the box took the focus back, and the field sent a value nobody finished")
         self.assertEqual((out["R"]["focus"], out["R"]["value"], out["R"]["said"]), (True, "exa", "Not saved yet"))
 

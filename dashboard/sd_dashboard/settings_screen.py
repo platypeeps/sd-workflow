@@ -5,11 +5,11 @@ The pack keeps them as setting rows in the workflow database (`sd_lib.FLEET_KEYS
 sd:15112): the pack holds each key's pattern, description and the row-wins rule, so none is copied here. Each row shows its value, its source (`database`, `file`
 or `default`) and its description; a key whose pattern is a list of words gets a select.
 
-A failed list is named and lists nothing. A refused set answers the pack's reason (400). There is no stale-write
-check: two concurrent manual writes are outside the threat model, and the answer carries the value the set replaced,
-so the page can say when it differs from the one it showed.
+A failed list is named and lists nothing. A refused set answers the pack's reason (400). A set names the value shown
+(`before`), and a row that changed since refuses with 409, as the rows below do (sd:15942): a companions tick sends the
+whole value, so one built on an older read replaced a change made since.
 
-The Plugins section (sd:12087) is the same path for each registered plugin's declared keys: the plugin list
+The Plugins section (sd:12087) is the same path, with no `before`, for each registered plugin's declared keys: the plugin list
 names the prefixes that declare `config`, `sd config list <prefix>` reads each, and a set is
 `sd config set <prefix>.<key> <value>`, whose refusal (the manifest's `pattern`) answers 400 with sd's reason.
 
@@ -511,14 +511,15 @@ def _unset_hint(name: str) -> str:
 
 
 def request(payload) -> object:
-    """`POST /api/settings/fleet {key, value}`: the write `sd config set` makes, or `ValueError` (400) before it."""
-    key, value = payload.get("key"), payload.get("value")
-    if set(payload) != {"key", "value"} or key not in FLEET or not isinstance(value, str):
-        raise ValueError(f"Expected {{key, value}}, the key one of {', '.join(FLEET)}.")
+    """`POST /api/settings/fleet {key, value, before}`: the write `sd config set` makes, or `ValueError` (400) before it."""
+    key, value, before = payload.get("key"), payload.get("value"), payload.get("before")
+    if (set(payload) != {"key", "value", "before"} or key not in FLEET or not isinstance(value, str)
+            or not (before is None or isinstance(before, str))):
+        raise ValueError(f"Expected {{key, value, before}}, the key one of {', '.join(FLEET)}.")
     value = value.strip()
     if not value or value.startswith("-"):
         raise ValueError(_unset_hint(f"sd.{key}"))
-    return lambda connection: _set("sd", key, value)
+    return lambda connection: _set("sd", key, value, before=before)
 
 
 def request_plugin(payload) -> object:
@@ -943,10 +944,14 @@ def _restart():
     return 202, {"restarting": True, "pid": os.getpid(), "changes": changes}
 
 
-def _set(prefix: str, key: str, value: str) -> dict:
+def _set(prefix: str, key: str, value: str, **shown: str | None):
+    from sd_db import writes
+
     name = f"{prefix}.{key}"
     try:
-        was, database = pack_call("sd_main_config", "replace_setting", name, value)
+        was, database = pack_call("sd_main_config", "replace_setting", name, value, **shown)
+    except writes.SettingStale as stale:
+        return 409, {"error": str(stale), "reload": True}
     except ValueError as error:
         raise ValueError(f"sd config set {name} refused: {error}") from None
     return {"key": key if prefix == "sd" else name, "value": value, "was": was or None, "database": database}
