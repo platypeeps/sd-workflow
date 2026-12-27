@@ -20,9 +20,9 @@ from unittest.mock import patch
 from sd_dashboard import feedback, v2
 from sd_dashboard.v2 import plugins
 from sd_db import upsert_repo, workflow
-from test_v2_shell_shared import CAPTURE, run_js
-from test_v2_tasks import SHELL_JS, TASK_DETAILS_JS
-from test_workflow_actions import BrowserSession
+from test_v2_shell_shared import CAPTURE, run_js  # type: ignore[import-not-found]
+from test_v2_tasks import SHELL_JS, TASK_DETAILS_JS  # type: ignore[import-not-found]
+from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
 
 CORE = str(Path(v2.__file__).resolve().parents[3])
 SERVER = Path(feedback.__file__).resolve().parent
@@ -177,7 +177,9 @@ class TheDialog(unittest.TestCase):
         """Every nesting of three, from a table of wrappers: `shows` is None where the wrapper changes nothing."""
         table = {"<div>": None, "<dialog open>": None, "<details open>": None, "<dialog>": "none", "<div hidden>": "none", '<div class="gone">': "none",
                  "<details>": "none", '<div class="blind">': "blind", '<div class="lit">': "lit"}
-        markup, shown, hidden = [], [], []
+        markup: list[str] = []
+        shown: list[int] = []
+        hidden: list[int] = []
         for n, path in enumerate(itertools.product(table, repeat=3)):
             leaf = f'<p title="hint-{n}.">text-{n}.</p><input value="old-{n}." id="f{n}">'
             markup.append("".join(path) + leaf + "".join(f"</{re.match('<([a-z]+)', tag)[1]}>" for tag in reversed(path)))  # type: ignore[index]
