@@ -1785,13 +1785,15 @@ class SharedReview:
         index = verified_index(passes) if additional else None
         return passes[-1 if index is None else index]
 
-    def dispatch_prior(self, passes: list[dict], prior: dict, full: bool, additional: bool) -> dict:
-        """The evidence a pass resumes, or the report a fix verification verifies (sd:2192)."""
+    def dispatch_prior(self, passes: list[dict], prior: dict, full: bool, additional: bool, retry: bool,
+                       lead: dict) -> tuple[dict, str | None]:
+        """The evidence a pass resumes, or the report a fix verification verifies and its `--base` (sd:2192)."""
         if full:
-            return self.history.aggregate(self.state)
-        if additional and reservation(passes[-1]):
-            return self.verified_pass(passes, additional)["report"]
-        return prior
+            return self.history.aggregate(self.state), None
+        if lead or not passes or retry:
+            return lead or prior, lead["subject"]["head"] if lead else None
+        verified = self.verified_pass(passes, additional)
+        return verified["report"] if additional and reservation(passes[-1]) else prior, verified["head"]
 
     def caught_up_pass(self, passes: list[dict], head: str, whole: bool, additional: bool = False) -> dict | None:
         """Where the base was merged in since the last pass, when it was (sd:2023).
@@ -1932,13 +1934,12 @@ class SharedReview:
         # checks it as one (`review_kind_switch`, review of build/sd-3728 at dc9ec1cb2).
         switched = self.switches_kind(passes, additional, lens, retry)
         full = whole or (moved and not fix_only) or caught_up is not None or switched
-        prior = self.dispatch_prior(passes, prior, full, additional)
-        base = self.verified_pass(passes, additional)["head"] if passes and not (retry or full) else None
+        lead = sd_ship_kind.lead_prior(self, head, lens, (passes, moved, retry, additional))
+        prior, base = self.dispatch_prior(passes, prior, full, additional, retry, lead)
         argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base, gate_check=self.gate_check_base(),
                                              lens=lens)
-        requested = getattr(self.args, "provider", None)
-        passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry,
-                       "requested_provider": requested, "process": reviewer_process(),
+        passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry, **sd_ship_kind.pass_link(lead),
+                       "requested_provider": getattr(self.args, "provider", None), "process": reviewer_process(),
                        # sd:13131: the receipt keeps only its newest closing set; `reads.review_costs` reads this.
                        "closing": list(self.co_delivered()), "lens": lens,  # its kind, if no report (`evidence_lens`)
                        # pack sd:13602: the cap it ran under; a request is read past it (`unrequested_below`).

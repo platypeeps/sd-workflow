@@ -67,6 +67,7 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    Plain prose is what the row's review declaration lists in `docs_skip` and not in `never_skip` (`sd db repo declare PATH review`); by default that is `docs/**` and a top-level `*.md`, but never the spec folder.
    Other prose, such as a `.md` in another folder, gets the full review; prepare names the path that kept it.
    A code branch whose head a clean or advisory plain `sd-review --scope branch` passed, or a build's verify round after it, or the fix verification a later plain review runs, or reached since by clean far merges of `origin/main`, gets the gate alone; prepare says `lead review reused` or why not. When only clean merges of main followed that pass, the full review still runs, and a blocker on lines the merges left alone is filed as a follow-up item; a data-loss, secret-leak or trust-boundary one blocks.
+   When the commits since that lead pass change only design records, `docs/**/*.md` pages and READMEs, prepare reviews those commits alone and says `verifying the prose since the lead pass`; any other file, a rebase, a merge or a lead pass that rests on a ruling gets the full review.
    Read its cap on that row in the sd-workflow checkout's `.claude/rules/sd-planning-adversarial-review.md`.
    Run `sd-docs-lint` against the built PR body.
    With no work root, use `--body-only`; do not create planning files to satisfy tree checks.

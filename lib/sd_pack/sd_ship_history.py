@@ -181,6 +181,17 @@ def verification_link(previous: dict, report: dict) -> bool:
             == (earlier.get("lens") if isinstance(earlier, dict) else None))
 
 
+def lead_link(entry: dict, report: dict) -> bool:
+    """A first pass that read a delta names the lead's pass its report verifies (`lead_pass`, sd:15846). One that
+    read the whole branch has no base, and its report verifies nothing."""
+    base, verified = entry.get("base"), report.get("verification_report_digest")
+    if base is None and verified is None:
+        return True
+    lead = entry.get("lead_pass")
+    return (isinstance(lead, dict) and isinstance(base, str) and isinstance(verified, str)
+            and lead.get("head") == base == report.get("subject", {}).get("base") and lead.get("report_digest") == verified)
+
+
 def carries(stored, prior: dict) -> bool:
     """`stored` is the digest of `prior`. A digest of the shape before sd:10008 no longer matches:
     such a receipt is prepared again (clean break 2, sd:12176)."""
@@ -375,11 +386,7 @@ class ItemHistory(ReviewHistory):
                 self.validate_retry(passes[:index + 1], current)
             return
         if index == 0:
-            # The first pass may be incomplete only where the next one
-            # retries it; every later pass is reached as a predecessor.
-            retried = len(passes) > 1 and bool(passes[1].get("retry"))
-            if not retried and not completed_depth(current):
-                raise Refusal("the original branch never completed the requested local review depth")
+            self.validate_first(passes, current)
             return
         last = index - 1
         if entry.get("additional_review_request") and (found := verified_index(passes[:index])) is not None:
@@ -389,6 +396,16 @@ class ItemHistory(ReviewHistory):
             raise Refusal("the original branch never completed the requested local review depth")
         if not verification_link(previous, current):
             raise Refusal("fix verification does not continue the initially reviewed head")
+
+    @staticmethod
+    def validate_first(passes: list[dict], current: dict) -> None:
+        """The first pass may be incomplete only where the next one retries it; every later pass is reached as a
+        predecessor. A complete one that read a delta continues the lead's pass (`lead_link`, sd:15846)."""
+        retried = len(passes) > 1 and bool(passes[1].get("retry"))
+        if not retried and not completed_depth(current):
+            raise Refusal("the original branch never completed the requested local review depth")
+        if completed_depth(current) and not lead_link(passes[0], current):
+            raise Refusal("fix verification does not continue the lead's reviewed head")
 
     def aggregate_prefix(self, entries: list[dict]) -> dict:
         """The history a full-branch pass at this point resumes."""
