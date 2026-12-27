@@ -5527,6 +5527,16 @@ const band = () => [...ELS.running.html.matchAll(/<span class="id">sd:(\\d+)</g)
         self.assertEqual(out["lamp"], ["unknown", '<span class="ph">not read</span>'])
         self.assertGreater(out["table"], 0)
 
+    def test_an_answer_with_no_time_does_not_freeze_running_now(self):
+        """The review of f023e5a69: the shell reads an unreadable 200 as {}. After a failed read that answer was kept,
+        and no later document could replace one with no time. It is dropped, and the next good read draws."""
+        out = self.run_view("window.shell.view.current = () => 'queue';"
+                            f" NOW_IS = [500, {{ error: 'no answer' }}]; TICKS[0](); {self.MOVES}"
+                            f" NOW_IS = [200, {{}}]; TICKS[0](); {self.MOVES} R.empty = ELS.running.html;"
+                            f" NOW_IS = [200, lists([14])]; TICKS[0](); {self.MOVES} R.again = band();", before=self.BAND)["R"]
+        self.assertIn("<b>Running now was not read:</b> no answer.", out["empty"])
+        self.assertEqual(out["again"], [14])
+
     def test_a_timers_read_from_before_a_write_brings_nothing_back(self):
         """The 30 s read was out when the write landed, and answered after the write's own read: the older answer is
         dropped, for the band by the document's time and for the table by the read's number."""

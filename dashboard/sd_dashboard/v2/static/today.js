@@ -78,7 +78,7 @@ window.TODAY_PINNED = [];
   // beside its documents (readRun). RUN null: runWhy says why it was not read. runN numbers the reads and runOut is the
   // newest that failed: an answer from before a failure brings nothing back.
   let RUN = null, runWhy = '', runN = 0, runOut = 0;
-  const runDoc = doc => { if (!RUN || doc.now >= RUN.now) RUN = doc; };
+  const runDoc = doc => { if (doc.now && (!RUN || doc.now >= RUN.now)) RUN = doc; };  // {} is an unreadable answer: it has no time and would never be replaced
   // pack sd:7271: the Queue view's suggested rows, keyed by item number as Tasks keys a task (?row=<id>): SUGG is each one
   // the read suggests, SROW its /api/tasks row once its Details were read, and TD the Tasks page's Details (task-details.js).
   // OPENI is All items' rows (#40961): each repo's other open tasks, in TD's task shape, from /api/tasks while it is on.
