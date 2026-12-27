@@ -329,6 +329,7 @@ body[data-pane="min"] .pane-grip { display: none; }
 }
 .cmd:hover { border-color: var(--color-ink-2); }
 .cmd kbd { margin-left: auto; font-size: var(--text-xs); color: var(--color-muted); }
+.cmd .txt { margin-right: auto; } /* Feedback has no key beside it: its label stays left where the touch rule centres the row */
 .menu { display: none; }
 
 /* Theme control: one segmented control, three choices. Settings holds it (sd:3438); theme.js wires it. */
