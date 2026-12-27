@@ -67,6 +67,7 @@ import re
 import shlex
 import socket
 import sqlite3
+import stat
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -556,8 +557,21 @@ def _read_worktrees(walk: Walk, path: Path) -> list[dict] | None:
              "main": main} for tree in trees[1:] if tree.get("worktree")]
 
 
+def _folder(path) -> bool | None:
+    """Whether `path` is a folder here; None when the lookup itself failed (a permission error, a mount that is gone),
+    which `is_dir` answers as no folder (sd:15893)."""
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+
+
 def build_output(walk: Walk, keys: list[str]) -> dict:
     """Registered worktrees merged into origin/HEAD that keep build output, each with its `git status --porcelain`.
+    `unread` holds the worktrees whose merge or status git did not tell, `unread_repos` the repositories git or the
+    folder lookup did not answer for, so nobody looked at their worktrees (sd:15893).
 
     Each repository is read on the walk's threads (`_each`), as Branches reads them: in series the 329 git calls of 212
     repositories took 2 to 4.8 s of Disk's 8, which left du under the half of a read it needs to be paused (sd:15865).
@@ -565,18 +579,20 @@ def build_output(walk: Walk, keys: list[str]) -> dict:
     def one(key):
         path = paths.disk(key)
         checked, merged, unread = 0, [], []
-        if not path.is_dir():
+        if (here := _folder(path)) is None:
+            return checked, merged, unread, [str(path)]
+        if not here:
             # A repository registered for another machine has no folder here, as in `branch_scan`: nothing to check,
             # and not unread (closing review, sd:15862: 96 of the hub's 212 rows read as unread).
-            return checked, merged, unread
+            return checked, merged, unread, []
         state, _ = _default(walk, path)
         if state != "ok":
             # A repository git did not answer for is not one with nothing to check (outside review, sd:15862): it joins
-            # `unread`, as a tree does. One with no origin/HEAD has no merged worktree to name, and stays silent.
-            return checked, merged, [str(path)] if state == "unread" else unread
+            # `unread_repos`. One with no origin/HEAD has no merged worktree to name, and stays silent.
+            return checked, merged, unread, [str(path)] if state == "unread" else []
         trees = _read_worktrees(walk, path)
         if trees is None:  # git gave no list (closing review, sd:15862): not a repository with no linked worktree
-            return checked, merged, [str(path)]
+            return checked, merged, unread, [str(path)]
         for tree in trees:
             if not os.path.isdir(tree["path"]):
                 continue
@@ -593,16 +609,18 @@ def build_output(walk: Walk, keys: list[str]) -> dict:
                     unread.append(tree["path"])
                 else:
                     merged.append({**tree, "repo": key, "dirs": found, "status": status.stdout})
-        return checked, merged, unread
+        return checked, merged, unread, []
 
     checked = 0
     merged: list = []
     unread: list = []
+    unread_repos: list = []
     for found in _each(keys, one):
         if isinstance(found, reads.OverBudget):
             raise found  # as the serial walk raised it: the Disk reading's overrun, not a shorter list
-        checked, merged, unread = checked + found[0], merged + found[1], unread + found[2]
-    return {"checked": checked, "merged": merged, "unread": unread, "revision": build_revision(merged)}
+        checked, merged, unread, unread_repos = checked + found[0], merged + found[1], unread + found[2], unread_repos + found[3]
+    return {"checked": checked, "merged": merged, "unread": unread, "unread_repos": unread_repos,
+            "revision": build_revision(merged)}
 
 
 #: The file system types `mount` names for a network share (sd:5726): macOS's, then Linux's.
