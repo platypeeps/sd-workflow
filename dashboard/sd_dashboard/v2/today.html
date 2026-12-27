@@ -48,6 +48,7 @@
       </div>
     </header>
 
+    <!-- sd:15983: the strip and its heading show with Needs you alone (today.css). -->
     <h2 class="sr">Subsystems</h2>
     <annunciator-strip><ul class="annunciator" id="annunciator">
       <li><button class="cell" type="button" data-src="jobs" data-state="unknown" aria-pressed="false"><span class="lbl">Jobs<svg class="i" aria-hidden="true"><use href="#i-siren"/></svg></span><span class="val">reading…</span></button></li>
@@ -60,10 +61,6 @@
       <li><a class="cell" href="#view=queue" id="lamp-sessions" data-state="unknown"><span class="lbl">Sessions<svg class="i" aria-hidden="true"><use href="#i-bot"/></svg></span><span class="val">reading…</span></a></li>
       <li><a class="cell" href="#view=queue" id="lamp-gate" data-state="unknown"><span class="lbl">Gate<svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg></span><span class="val">reading…</span></a></li>
     </ul></annunciator-strip>
-
-    <!-- sd:15855: Running now, the lane track and its table, from the builders, queues and lane of /api/now (today.js
-         runningBand). It shows with Needs you, the default view (today.css). -->
-    <section class="running" id="running" aria-labelledby="running-h"><div class="run-head"><h2 id="running-h">Running now</h2><p class="run-sum">Reading the runs…</p></div></section>
 
     <!-- The toolbar standard (sd:5281): the shell's Shapeshift bar (sd:5539) over every view; its text filters Needs you. -->
     <div class="toolbar" id="toolbar" data-shift></div>
@@ -114,6 +111,9 @@
     </section>
 
     <section id="view-queue" aria-labelledby="queue-h" hidden>
+      <!-- sd:15855: Running now, the lane track and its table, from the builders, queues and lane of /api/now (today.js
+           runningBand). sd:15983: it is the Queue's, above its filters, which do not filter it. -->
+      <section class="running" id="running" aria-labelledby="running-h"><div class="run-head"><h2 id="running-h">Running now</h2><p class="run-sum">Reading the runs…</p></div></section>
       <div class="sec-head">
         <h2 id="queue-h">Queue <button class="help" type="button" aria-label="Help: Queue" data-help="&lt;b&gt;What runs and what waits, one row per repo.&lt;/b&gt; A click opens a repo and closes the one that was open. Its rows, in order: working (live sessions, build runs, runner builds), merging, next and blocked (the lane entries, with the lane's own actions; an item whose pull request waits on review is blocked too, on you, on reviewers or on a required check it names, with how long it waited), suggested (up to six tasks to do next: ready, then planned, then unscheduled) and ended (ended build runs, cancelled and landed entries). The marker on the left names each row's type; its glyph is the row's state, and a repo's glyph is its worst row's. Suggested shows until you press it off; Ended builds show only once you press them. Advisories shows the advisory items (ref advisory:), hidden until you press it; the choice is kept as a setting, on every machine. Parked shows the parked tasks, hidden until you press it. Press a filter's count to show that type's rows alone; press any filter's name to show every type again. Lane host, there when lanes run on more than one machine, keeps only the repos whose lane runs on the host you press, and each repo whose lane host is not known (no lane, or a lane not read); All keeps every repo. Each repo row counts its suggested, working, building, next, review, merging, blocked, advisory and parked rows in nine boxes (building: the build runs that hold a builder now), in that order, as work moves from left to right; the suggested, advisory and parked boxes, and their labels, show only while their filter is on; each named in three letters over its box under the Detail head; review counts the pull requests waiting on a review and lights when one waits on you. Press a box to open its repo with only that box's rows, Show filters or not; press it again, or Show all, for every row. Auto-pickup, at the right end of the filter row, says on or off and turns it the other way; its title says who set it, when and why.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>

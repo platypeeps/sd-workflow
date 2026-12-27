@@ -1,5 +1,5 @@
 // Today v2 (sd:2110): the page script. It loads before shell.js, which reads what it declares.
-// pack sd:7084: the annunciator heads the page; the rail switches Needs you, Queue, Since yesterday and Timeline, each
+// pack sd:7084: the annunciator heads Needs you (sd:15983); the rail switches Needs you, Queue, Since yesterday and Timeline, each
 // a view-<id> panel, from /api/now (now_screen.document); Queue reads the lane and build documents too (pack sd:7234). A lamp that filters Needs you shows that view.
 // Needs you is the document's `needs`: every fact that asks for an act, ranked in the bands, a kind of many rows folded into
 // one group row. A group opens in place to its first rows, then "N more". A lamp or an intent shows only its rows; the
@@ -19,8 +19,8 @@
   else if (was === 'queues' || was === 'motion') history.replaceState(null, '', `/today${location.search}#view=queue`);
 }
 // moved:end
-// The bar's text filters Needs you on that view alone (sd:15855: not the folded Running now table above it).
-window.PAGE_FILTER = { needs: 'needs you' };
+// What the bar's text filters on the views with a table: on the Queue not the folded Running now table (sd:15855).
+window.PAGE_FILTER = { needs: 'needs you', queue: 'queue' };
 // pack sd:7218: what runs now comes second, after Needs you; pack sd:7234: the Queue view holds it, In motion folded in.
 window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue', label: 'Queue', key: 'q' },
   { id: 'digest', label: 'Since yesterday', key: 'y' }, { id: 'timeline', label: 'Timeline', key: 't' }];
@@ -297,8 +297,8 @@ window.TODAY_PINNED = [];
     tip(gate, 'gate', off);
     put(gate.querySelector('.val'), off ? html`<span class="ph">not read</span>`
       : html`<b>${gates.running}/${gates.cap}</b> ${gates.waiting} waiting${load != null ? html`<small>load5 ${load}</small>` : ''}`);
-    // sd:15969: Running now as a lamp, so every view of Today holds its summary, the Queue view too (operator 2026-12-26);
-    // the band under the strip keeps the track and shows with Needs you alone. The counts are runningRows', as the band's.
+    // sd:15969: Running now as a lamp, so Needs you holds its summary (operator 2026-12-26); the band with the track is
+    // the Queue view's (sd:15983). The counts are runningRows', as the band's.
     // A part that was not read leaves the lamp unknown with the counts of the parts that were, and draws no number itself.
     const run = $('lamp-running'), RB = DOC.builders || {}, RQ = DOC.queues || {}, all = runningRows(DOC), runs = all.filter(r => !r.lane);
     const lateOf = k => runs.filter(r => r.late === k).length, lateN = runs.filter(r => r.over).length, gap = landedGap(DOC);
@@ -400,7 +400,7 @@ window.TODAY_PINNED = [];
   // merge. A run's marker is a ring: the share of its time left to its ETA at the read (the page draws on a read, never
   // on a timer). Past the ETA it is a dashed ring with a triangle, first in its stage; with no ETA, a dotted ring. The lane
   // keeps one `since` per entry and no time per stage, so an entry shows its state, its place or its time since.
-  // A stage shows RUN_SHOWN markers, then "N more" to the Queue view. The table under the track holds every row and fact.
+  // A stage shows RUN_SHOWN markers, then "N more" opens the table under the track, which holds every row and fact.
   const RUN_STAGES = [['build', 'Build'], ['review', 'Review'], ['gate', 'Gate'], ['merge', 'Merge']], RUN_SHOWN = 2;
   const RUN_STOPPED = ['failed', 'skipped', 'handed_back'], RUN_HELD = ['held', 'tripped'];
   const mins = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
@@ -434,12 +434,14 @@ window.TODAY_PINNED = [];
   const runSaid = r => `sd:${r.item ?? '?'} ${r.title}${r.more > 0 ? ` and ${r.more} more` : ''}, ${r.repo || 'no repository'}: ${r.state}${r.due ? `, due ${clockAt(r.due)}` : ''}`;
   const runRing = r => html`<svg class="run-ring${r.over ? ' over' : r.due ? '' : ' noeta'}" viewBox="0 0 28 28" aria-hidden="true"><circle class="trk" cx="14" cy="14" r="11"/>${r.over
     ? html`<text x="14" y="18" text-anchor="middle">${GLYPH.caution}</text>` : r.due ? html`<circle class="arc" cx="14" cy="14" r="11" pathLength="100" stroke-dasharray="${`${r.left} 100`}" transform="rotate(-90 14 14)"/>` : ''}</svg>`;
-  const runMark = r => html`<li><a class="run-mk${r.over ? ' over' : r.stopped ? ' blocked' : ''}" href="${r.item == null ? '#view=queue' : shell.itemHref(r.item)}" title="${runSaid(r)}" aria-label="${runSaid(r)}">${r.lane
-    ? html`<span class="gl g-${r.s}" aria-hidden="true">${GLYPH[r.s]}</span>` : runRing(r)}<span class="id">${r.item == null ? 'run' : `sd:${r.item}`}${r.more > 0 ? `+${r.more}` : ''}</span><span class="repo">${r.repo}</span><span class="t">${r.t}</span></a></li>`;
+  const runMark = r => { const cls = `run-mk${r.over ? ' over' : r.stopped ? ' blocked' : ''}`, inner = html`${r.lane
+    ? html`<span class="gl g-${r.s}" aria-hidden="true">${GLYPH[r.s]}</span>` : runRing(r)}<span class="id">${r.item == null ? 'run' : `sd:${r.item}`}${r.more > 0 ? `+${r.more}` : ''}</span><span class="repo">${r.repo}</span><span class="t">${r.t}</span>`;
+    return r.item == null ? html`<li><span class="${cls}" title="${runSaid(r)}">${inner}</span></li>`
+      : html`<li><a class="${cls}" href="${shell.itemHref(r.item)}" title="${runSaid(r)}" aria-label="${runSaid(r)}">${inner}</a></li>`; };
   const runUnknown = (what, why, rest) => html`<p class="run-unknown"><span class="said"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> <b>${what}:</b> ${String(why).replace(/[.\s]*$/, '.')}${rest ? ` ${rest}` : ''}</span></p>`;
   function runningBand() {
     const el = $('running'); if (!el) return;
-    const head = sum => html`<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="<b>Each open builder run and each lane entry, at its stage:</b> Build, Review, Gate or Merge, then the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle, and with no due time it is dotted. A lane entry shows its state's glyph. A marker opens its item, and N more opens the Queue view. The table under the track lists the same rows by due time."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>${sum ? html`<p class="run-sum">${sum}</p>` : ''}</div>`;
+    const head = sum => html`<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="<b>Each open builder run and each lane entry, at its stage:</b> Build, Review, Gate or Merge, then the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle, and with no due time it is dotted. A lane entry shows its state's glyph. A marker opens its item, and N more opens the table. The table under the track lists the same rows by due time."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>${sum ? html`<p class="run-sum">${sum}</p>` : ''}</div>`;
     if (!DOC) return put(el, html`${head('')}${runUnknown('Running now was not read', failed, '')}`);
     const B = DOC.builders || {}, Q = DOC.queues || {}, rows = runningRows(DOC), gap = landedGap(DOC), n = gap ? null : (DOC.lane || {}).landed;
     const landed = Number.isFinite(n) ? html`<a href="#view=timeline">${n} landed today.</a>` : '';
@@ -452,7 +454,7 @@ window.TODAY_PINNED = [];
     const sum = html`${[!B.error && plural(runs.length, 'builder'), !Q.error && `${plural(rows.length - runs.length, 'change')} in the lane`].filter(Boolean).join(', ')}${lateSaid('over budget')}${lateSaid('past its usual time')}`;
     const open = !!el.querySelector('details')?.open;
     put(el, html`${head(sum)}${unread}<div class="run-track">${RUN_STAGES.map(([id, name]) => { const here = rows.filter(r => r.stage === id), dark = id === 'build' || id === 'review' ? B.error : Q.error;
-      return html`<div class="run-stage"><h3>${name} <span class="num">${dark ? 'not read' : here.length}</span>${here.length > RUN_SHOWN ? html` <a class="run-more" href="#view=queue" aria-label="${`${here.length - RUN_SHOWN} more in ${name}: open the Queue view`}">${here.length - RUN_SHOWN} more</a>` : ''}</h3><ul>${here.slice(0, RUN_SHOWN).map(runMark)}</ul></div>`; })}
+      return html`<div class="run-stage"><h3>${name} <span class="num">${dark ? 'not read' : here.length}</span>${here.length > RUN_SHOWN ? html` <button class="linkbtn run-more" type="button" aria-label="${`${here.length - RUN_SHOWN} more in ${name}: open the table`}">${here.length - RUN_SHOWN} more</button>` : ''}</h3><ul>${here.slice(0, RUN_SHOWN).map(runMark)}</ul></div>`; })}
       ${Number.isFinite(n) ? html`<a class="run-landed" href="#view=timeline"><b>${n}</b><span>landed today</span></a>` : ''}</div>
       <details class="run-fold"${open ? html` open` : ''}><summary>Running now as a table</summary>
       <table class="ledger" data-tgrid="off" aria-labelledby="running-h"><thead><tr><th scope="col">Item</th><th scope="col">Repository</th><th scope="col">Kind</th><th scope="col">Stage</th><th scope="col">Since</th><th scope="col">Due</th><th scope="col">State</th></tr></thead>
@@ -2005,6 +2007,7 @@ window.TODAY_PINNED = [];
     });
     document.addEventListener('shell:open', e => { if (listed(e.detail)) select(e.detail, true); });
     document.addEventListener('shell:picked', e => { picked = e.detail; mark(row()); });
+    $('running').addEventListener('click', e => { if (e.target.closest('.run-more')) $('running').querySelector('details').open = true; });
     $('annunciator').addEventListener('click', e => {
       const c = e.target.closest('button.cell'); if (!c) return;
       srcFilter = srcFilter === c.dataset.src ? null : c.dataset.src;

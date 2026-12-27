@@ -6054,7 +6054,7 @@ class TheFlow(QueueView):
 
     def test_the_board_and_the_table_share_the_queues_section_and_heading(self):
         html = (V2 / "today.html").read_text(encoding="utf-8")
-        sections = re.findall(r'<section[^>]*id="view-queue".*?</section>', html, re.S)
+        sections = re.findall(r'<section[^>]*id="view-queue".*?\n    </section>', html, re.S)
         self.assertEqual(len(sections), 1)
         self.assertRegex(sections[0], r'(?s)<tbody id="queue">.*</table>\s*<div class="flow" id="queue-flow" aria-labelledby="queue-h" hidden></div>')
         self.assertIn('id="queue-h"', sections[0])

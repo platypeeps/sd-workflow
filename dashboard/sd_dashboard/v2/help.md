@@ -11,8 +11,8 @@
 ## Pages
 
 - [Today](/today): what is going on, then what needs you. Two or more open pr-attention reports are one closed row there; open it for each pull request. From a terminal on the hub, `sd today snooze <row id> --until 2d` snoozes a row and `--clear` shows it again.
-  The Running tile of the strip at the top is on every view, the Queue view too: the builder runs at Build or Review, the changes in the lane, the late runs and the count landed today. It is amber when a run is past its due time, and a press opens the Queue view.
-  Running now, above Needs you, draws each open builder run and each lane entry at its stage (Build, Review, Gate, Merge), with the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle. The table under the track lists the same rows by due time.
+  The strip of nine tiles is on Needs you alone. Its Running tile holds the builder runs at Build or Review, the changes in the lane, the late runs and the count landed today. It is amber when a run is past its due time, and a press opens the Queue view.
+  Running now, first in the Queue view, draws each open builder run and each lane entry at its stage (Build, Review, Gate, Merge), with the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle. N more opens the table under the track, which lists the same rows by due time. The Queue's filters do not filter it.
   The Timeline view opens with the day dial: a 24-hour ring, midnight at the top, with bands for meetings (when the Calendar plugin is installed), job slots and builder runs. The hand is the time of the read. The rows beside it hold the same facts and are the links; a hatched band was not read, and the key says why.
   A `pin|<key>|<file>|<label>` line in `documents.conf` adds a view after Timeline that frames that served `*.app.html`; it loads on its first show, reloads on Read again and names when the file was written.
 - [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
