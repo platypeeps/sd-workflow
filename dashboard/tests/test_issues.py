@@ -1208,9 +1208,13 @@ class TheIntakeBulk(ScreenCase):
         """Review of sd:16087: an issue both views list, picked with x on Your tickets, left the set by Intake's filter."""
         repo = "ELS['intake-filters'].listeners.change[0]({ target: { dataset: { pick: 'inrepo' }, value: 'example/bellows' } }); await flush();"
         out = self.run_page(self.PICK + "show('intake'); await flush(); " + repo + " show('issues'); await flush();"
-                            " window.shell.commands.pick('iss:github:example/project#21'); await flush(); R.picked = [...PICKED];",
+                            " window.shell.commands.pick('iss:github:example/project#21'); await flush(); R.picked = [...PICKED];"
+                            " document.dispatchEvent(new CustomEvent('intake:read', { detail: { intake: INTAKE_AGAIN } })); await flush(); R.reread = [...PICKED];"
+                            " show('intake'); await flush(); R.entered = [...PICKED];".replace("INTAKE_AGAIN", json.dumps(INTAKE_ROWS)),
                             intake_rows=INTAKE_ROWS)["R"]
         self.assertEqual(out["picked"], ["iss:github:example/project#21"])
+        self.assertEqual(out["reread"], ["iss:github:example/project#21"], "a refresh on Your tickets keeps the pick")
+        self.assertEqual(out["entered"], [], "Intake drops a pick its Repo filter hides, so no bulk run files it")
 
     def test_repo_holds_one_github_repo_spelled_in_two_cases(self):
         """Review of sd:16087: GitHub ignores the case of owner/name, and an issue keeps the case it was read with."""
