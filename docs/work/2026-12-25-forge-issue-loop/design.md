@@ -50,7 +50,8 @@ One module, `lib/sd_db/forge.py`, holds the loop and the one provider interface.
   the `Code delivery <pull request> at <commit>` note `sd-ship` writes for each verified merge, which
   `sd task show` prints as "delivered by", and the commit the move to done names. A pull request is linked when
   the forge's synced rows hold it as a merged one of that repository. While they do not hold it yet, the close
-  waits for the next sync and the run names the pull request (sd:15831). No branch name and no closing reference is
+  waits for the next sync and the run names the pull request (sd:15831). A delivery older than 90 days holds
+  nothing: the nightly prune drops such a row. No branch name and no closing reference is
   read. A train member's record names its own pull request, which GitHub merges when the train lands and which
   holds its review; the train's pull request is not linked. A delivery in another repository links nothing here.
   The issue is read first: one that moved to another repository gets no comment and no close, and the item

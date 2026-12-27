@@ -7,6 +7,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -455,6 +456,17 @@ class TheCloseBack(CloseCase):
         self.assertEqual([line for line in self.links() if line.startswith("Pull")],
                          [f"Pull request: https://github.com/{SLUG}/pull/{number}" for number in (39, 40, 41)])
         self.assertEqual(self.forge.closed, {12: "completed"})
+
+    def test_a_delivery_the_prune_dropped_holds_no_close(self):
+        """Its merged row went at `ROW_AGE`, and no sync brings it back: the close would wait for ever."""
+        self.delivered(39, commit="39" * 20)
+        self.done(f"delivered at {SHA} on main")
+        for days, closed in ((89, {}), (91, {12: "completed"})):
+            with self.subTest(days):
+                self.connection.execute("UPDATE note SET timestamp = ? WHERE body LIKE 'Code delivery %'", (
+                    (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds"),))
+                self.run_loop()
+                self.assertEqual(self.forge.closed, closed)
 
     def test_a_train_member_links_the_pull_request_its_delivery_record_names(self):
         """Review round 9 of sd:15778: the links were guessed from the branch name, so a merged pull request of an

@@ -44,7 +44,7 @@ import subprocess
 import time
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from . import reads, repos, untrusted
@@ -403,7 +403,8 @@ def _outcome(row, notes: list) -> tuple[str, str]:
 
 def _links(connection: sqlite3.Connection, provider, slug: str, notes: list) -> tuple[list[str], list[str]]:
     """`(lines, unstored)`: the pull requests and commits of the item's own delivery record, in the issue's
-    repository, and that record's pull requests of this repository the forge's rows do not hold as merged yet.
+    repository, and that record's pull requests of this repository the forge's rows do not hold as merged yet. A
+    delivery older than `retention.ROW_AGE` is not among them: the prune drops such a row, so no sync brings it.
 
     The record is the note `ship.note_merge` wrote for each verified merge of the item (`CODE_DELIVERY`: a pull
     request and its merge commit; `sd task show` prints it as "delivered by"), and the commit its move to done names
@@ -412,18 +413,21 @@ def _links(connection: sqlite3.Connection, provider, slug: str, notes: list) -> 
     reference is read: a branch name used twice published an unrelated pull request as the item's (review round 9
     of sd:15778). No record links the commit of the close alone, if it names one, else nothing.
     """
-    record = {found[2]: found[1].lower() for note in notes
-              if note["kind"] == "comment" and (found := CODE_DELIVERY.match(str(note["body"] or "")))}
+    from .retention import ROW_AGE  # noqa: PLC0415 -- it loads the whole prune
+    delivered = [(note["timestamp"], found[2], found[1].lower()) for note in notes
+                 if note["kind"] == "comment" and (found := CODE_DELIVERY.match(str(note["body"] or "")))]
+    record = {commit: url for _stamp, commit, url in delivered}
     here = {row["url"].lower(): row["url"] for row in connection.execute(
         "SELECT url FROM shadow WHERE tracker = ? AND kind = 'pull' AND merged_at IS NOT NULL AND repo = ? "
         "COLLATE NOCASE", (provider.tracker, slug)) if isinstance(row["url"], str)}
     pulls = [here[url] for url in dict.fromkeys(record.values()) if url in here]
     commits = [commit for commit in dict.fromkeys([*reads.deliveries(notes), *reversed(record)])
                if _SHA.fullmatch(commit) and record.get(commit, "") in ("", *here)]
-    ours = provider.pull_url(slug, 0).lower().removesuffix("0")
+    ours, pruned = provider.pull_url(slug, 0).lower().removesuffix("0"), datetime.now(timezone.utc) - ROW_AGE
     return ([f"Pull request: {url}" for url in pulls[-LINKS_MAX:]]
             + [f"Commit: {provider.commit_url(slug, commit)}" for commit in commits[:LINKS_MAX]],
-            [url for url in dict.fromkeys(record.values()) if url.startswith(ours) and url not in here])
+            [url for stamp, _commit, url in delivered
+             if url.startswith(ours) and url not in here and (parse_iso(stamp) or pruned) >= pruned])
 
 
 def comment_text(outcome: str, reason: str, links: list[str], check, slug: str) -> tuple[str, str]:
@@ -500,7 +504,7 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
                      "it gets no comment and no close from this repository.", session=SESSION)
         return f"the issue {why}, so it gets no comment and no close"
     notes = _step("the read of the item's notes", lambda: connection.execute(
-        "SELECT kind, body, session FROM note WHERE item = ? ORDER BY timestamp, id", (item,)).fetchall())
+        "SELECT kind, body, session, timestamp FROM note WHERE item = ? ORDER BY timestamp, id", (item,)).fetchall())
     outcome, reason = _outcome(row, notes)
     if state.get("state") != "commented":
         token = state.get("token") if isinstance(state.get("token"), str) and state.get("token") else None
@@ -587,12 +591,9 @@ def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: d
                            ("close-back", lambda: _close_back(connection, served, result, check))) if served else ():
             try:
                 work()
-            except (SdDbError, sqlite3.Error, OSError, ValueError) as error:
+            except (SdDbError, sqlite3.Error, OSError, ValueError, OverBudget) as error:
                 # Raised, it would read as a pass that never ran, over the items it filed (sd:15832).
                 result.problems.append(f"{step} stopped: {error}")
-            except OverBudget as error:
-                result.problems.append(f"{step} stopped: {error}")
-                break
     return result
 
 
