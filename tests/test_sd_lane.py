@@ -57,6 +57,7 @@ esac
 """
 real_scratch_git = sd_lane.scratch_git
 import sd_lane_train  # noqa: E402
+import sd_lane_watch  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_ship_body  # noqa: E402
 
@@ -1752,6 +1753,24 @@ class CircuitBreaker(Lane):
         [line] = lines
         self.assertIn("held by the lane circuit breaker at round 6", line)
         self.assertIn(f"sd-ship lane release {self.item}", line)
+
+    def test_a_watch_leaves_the_worktree_it_started_in(self) -> None:
+        """sd:15959: cleanup keeps a tree a process works in, so a second `sd-ship -C <tree> lane watch` kept the
+        merged tree it waited on."""
+        self.addCleanup(os.chdir, os.getcwd())
+        folders: list[str] = []
+
+        def end(*_args: Any, **_kwargs: Any) -> int:
+            folders.append(os.getcwd())
+            raise KeyboardInterrupt
+
+        with mock.patch.object(sd_lane_watch, "watch_items", end), mock.patch.object(sd_lane_watch.time, "sleep", end):
+            for watch in (lambda: sd_lane_watch.watch_main(self.feature, self.environ,
+                                                           argparse.Namespace(items=[self.item], mine=False)),
+                          lambda: sd_lane_watch.watch(self.tmp / "lanes", once=False)):
+                os.chdir(self.feature)
+                self.assertRaises(KeyboardInterrupt, watch)
+        self.assertEqual(folders, [str(self.repo.resolve()), "/"])
 
     def cancel_build(self) -> None:
         """The item's build this session queued, cancelled by the operator after its entry tripped."""

@@ -63,7 +63,7 @@ Bare command names resolve only when the selected installation directory is on `
 - At the builder's report the run checks what enqueue would refuse: line lengths, the title, the leak guard, the failure table and the body lint. A refusal goes back to the builder before any review (sd:13230).
 - An item with a Jira key opens its pull-request body with one line that names the key, its epic and its plan step. The run checks the key at the same point.
 - A lead that runs a builder itself opens a teammate run: `sd builds beat --start ITEM --worktree PATH --branch NAME --budget MINUTES`. While it is open, `lane enqueue` refuses that item (`teammate_held`); `sd builds beat ITEM --end` closes it once the builder reported.
-- After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why. A live session on this machine keeps a tree it works in or writes to; one it only named to read, for 2 hours after the last naming.
+- After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why. A live session on this machine keeps a tree for a day after its folder was in it or a file tool wrote there; one it only named, in a command or a read, for 2 hours after the last naming. `lane watch` keeps no tree: it waits outside the worktree it started in.
 
 ![The lane: builder, lead review, enqueue, gate, merge](images/lane-gates.svg)
 
