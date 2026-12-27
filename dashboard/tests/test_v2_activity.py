@@ -167,6 +167,12 @@ class TheDocument(ScreenCase):
         self.assertNotIn("job:lost-log", self.by_id)
         self.assertEqual(self.doc["undated"], ["lost-log", "lost-stop"])
 
+    def test_no_reader_joins_the_checkouts_cron_folder_with_logs(self):
+        """sd:16072: the logs left the checkout (system sd:13544), so a page reads the backend's `logs_dir` alone."""
+        package = Path(activity_screen.__file__).parent
+        self.assertEqual([str(path.relative_to(package)) for pattern in ("*.py", "*.js") for path in sorted(package.rglob(pattern))
+                          if any(old in path.read_text(encoding="utf-8") for old in ("cron_root", "local-cron-jobs/logs"))], [])
+
     def test_an_interrupted_job_is_a_caution_that_can_retry(self):
         stopped = self.by_id["job:stopped"]
         self.assertEqual((stopped["s"], stopped["failed"], stopped["interrupted"]), ("caution", True, True))

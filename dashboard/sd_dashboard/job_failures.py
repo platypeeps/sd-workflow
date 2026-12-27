@@ -3,7 +3,7 @@
 **Rules first.** `classify` places one failed job on four levels, from
 `transient` (the next scheduled run will likely pass) to `needs a person`.
 It reads launchd's record -- the signal, else the exit code -- and then the
-last run's section of `<cron_root>/logs/<job>.log` for a few known
+last run's section of `<logs_dir>/<job>.log` for a few known
 signatures. The first rule that matches wins; no rule matching is `unclear`.
 The answer names the rule, never the log text that matched it.
 

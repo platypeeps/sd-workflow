@@ -16,6 +16,7 @@ import plistlib
 import re
 import signal
 import sqlite3
+import stat
 import subprocess
 import threading
 import uuid
@@ -174,13 +175,14 @@ class LaunchdBackend:
     parameters. No job configuration is sourced or evaluated to inspect it.
     """
 
-    def __init__(self, *, launch_agents=None, cron_root=None, jobs_dirs=None, uid=None, runner=None, boot=None):
+    def __init__(self, *, launch_agents=None, cron_root=None, logs_dir=None, jobs_dirs=None, uid=None, runner=None, boot=None):
         self.launch_agents = Path(launch_agents) if launch_agents is not None else Path.home() / "Library/LaunchAgents"
         # The checkout that holds local-cron-jobs: `$SYSTEM_TOOLS_ROOT`, else
         # `~/repos/system`. The library runs from a virtualenv, so its own
         # file path does not locate the checkout.
         root = os.environ.get("SYSTEM_TOOLS_ROOT") or str(Path.home() / "repos/system")
         self.cron_root = Path(cron_root) if cron_root is not None else Path(os.path.expanduser(root)) / "local-cron-jobs"
+        self._logs_dir = Path(logs_dir) if logs_dir is not None else None
         # The job files are private config, not checkout content: the same
         # directories `cron-jobs.sh` reads, in its order -- each
         # `CRON_JOBS_EXTRA_DIRS` entry first, then this host's
@@ -189,6 +191,11 @@ class LaunchdBackend:
         self.uid = os.getuid() if uid is None else uid
         self.runner = runner or _run
         self.boot = boot or _boot_token
+
+    @property
+    def logs_dir(self) -> Path:
+        """Where the wrapper writes each job's log and run record, for every reader of one (sd:16072)."""
+        return self._logs_dir or config.cron_logs_dir(self.cron_root)
 
     @staticmethod
     def _file(path: Path, root: Path) -> bytes:
@@ -255,8 +262,40 @@ class LaunchdBackend:
         except (OSError, subprocess.SubprocessError, UnicodeError):
             pass
         state["boot"] = self.boot()
+        state.update(self._recorded(name, state))
         state["_observation"] = _digest({"installed": installed, "observed": state})
         return state
+
+    def _beside(self, name: str, kind: str) -> str:
+        """The small file `.<job>.<kind>` the wrapper writes beside the job's log; "" when it cannot be read."""
+        try:
+            # Not blocking: a FIFO in its place would hang every page that lists the jobs.
+            with open(self.logs_dir / f".{name}.{kind}", "rb", opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as source:
+                return source.read(512).decode("ascii", "replace") if stat.S_ISREG(os.fstat(source.fileno()).st_mode) else ""
+        except OSError:
+            return ""
+
+    def _recorded(self, name: str, seen: dict) -> dict:
+        """What the job's own run record changes in launchd's verdict: the rule of `cron-jobs.sh status`
+        (`job_is_broken`, system sd:1201), whose steps this follows; change the two together.
+
+        launchd counts only the runs it starts, so a rerun by hand leaves its last exit as it was. A recorded pass
+        retires launchd's failure only when it names the run launchd last spawned, by the three identity fields, and
+        no later run of this boot started and recorded nothing. A recorded failure needs no identity: a later completed
+        run would have replaced it. No record, or one that does not parse, changes nothing. A stop stays `interrupted`
+        under a recorded failure, as `_cancelled` matches that word.
+        """
+        fields = {key: value for key, _, value in (line.partition("=") for line in self._beside(name, "runs").splitlines())}
+        if not re.fullmatch(r"[0-9]{1,3}", fields.get("exit", "")):
+            return {}
+        code = int(fields["exit"])
+        if code and seen["state"] == "idle":
+            return {"state": "failed", "last_exit": code, "last_signal": None, "reason": f"last completed run recorded exit {code}"}
+        if (code == 0 and seen["state"] in {"failed", "interrupted"}
+                and all(seen[key] is not None and fields.get(key) == str(seen[key]) for key in _RUN_IDENTITY)
+                and self._beside(name, "attempt").strip() != str(seen["boot"])):
+            return {"state": "idle", "last_exit": 0, "last_signal": None, "reason": ""}
+        return {}
 
     @staticmethod
     def _parse(output: str, installed: dict) -> dict:

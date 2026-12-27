@@ -192,11 +192,11 @@ def runs(connection, start: datetime, end: datetime) -> list[dict]:
     return out
 
 
-def _log_stamp(cron_root, name: str) -> datetime | None:
-    if not isinstance(cron_root, (str, Path)):
+def _log_stamp(logs_dir, name: str) -> datetime | None:
+    if not isinstance(logs_dir, (str, Path)):
         return None
     try:
-        return datetime.fromtimestamp((Path(cron_root) / "logs" / f"{name}.log").stat().st_mtime, tz=timezone.utc)
+        return datetime.fromtimestamp((Path(logs_dir) / f"{name}.log").stat().st_mtime, tz=timezone.utc)
     except OSError:
         return None
 
@@ -204,14 +204,14 @@ def _log_stamp(cron_root, name: str) -> datetime | None:
 def jobs(connection, backend, start: datetime, end: datetime) -> tuple[list[dict], list[str]]:
     from .operations_screen import _signal_name
 
-    root = getattr(backend, "cron_root", None)
+    logs_dir = getattr(backend, "logs_dir", None)
     out, undated = [], []
     for name in backend.names():
         try:
             job = operations.job_state(connection, name, backend=backend)
         except SdDbError:
             continue  # A job can disappear between enumeration and read, as operations.inventory allows.
-        logged = _log_stamp(root, name)
+        logged = _log_stamp(logs_dir, name)
         failed, interrupted = job["state"] == "failed", job["state"] == "interrupted"
         if logged is None or not start <= logged <= end:
             if (failed or interrupted) and logged is None:
