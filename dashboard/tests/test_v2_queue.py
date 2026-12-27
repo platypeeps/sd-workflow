@@ -2418,7 +2418,8 @@ class TheView(QueueView):
         self.assertEqual(out["R"]["open"][0], ["system:true", "alpha:false", "sd:false"])
         self.assertEqual(out["R"]["open"][1], ["working"] * 3 + ["merging", "next", "next", "blocked", "blocked"])
         self.assertEqual(out["R"]["again"], [["system:false", "alpha:false", "sd:false"], []])
-        self.assertEqual(out["gets"], ["/api/now", "/api/queue", "/api/queue/builds?show=all", "/api/queue/runner", "/api/tasks"])
+        # The view's first show reads Running now with the table (sd:15983): the page's own read may be hours old.
+        self.assertEqual(out["gets"], ["/api/now", "/api/queue", "/api/queue/builds?show=all", "/api/queue/runner", "/api/tasks", "/api/now"])
 
     def test_repos_order_by_merging_then_the_other_counts_then_name(self):
         # pack sd:7679 (operator 2026-11-05): the busiest repo first, compared count by count, nearest to landing first (merging,
@@ -5484,6 +5485,72 @@ class TheView(QueueView):
                 out = self.confirmed(act, item, False, head=head)
                 self.assertNotIn("asked", out)
                 self.assertEqual((out["posts"][0][1]["action"], out["posts"][0][1]["head"]), (act, head))
+
+    #: Running now's lane entries as /api/now lists them, `entries` before the write or tick and `then` after it: sd:9
+    #: waits in the lane, then a read no longer lists it. `NOWS` counts the reads.
+    BAND = """const waits = id => ({ queue: 'lane', id, repo: '/srv/example/widgets', title: 'Item ' + id, status: 'pending', step: null, since: DOC0.now, detail: '-', place: 1 });
+const lists = ids => ({ ...DOC0, builders: { error: '', rows: [] }, queues: { ...DOC0.queues, rows: ids.map(waits) } });
+var NOW_IS = [200, lists([9, 12])], A_NOW = ANSWER, TICKS = []; setInterval = f => TICKS.push(f);
+ANSWER = (p, b) => { if (p === '/api/queue/move') NOW_IS = [200, { ...lists([12]), now: '2026-09-06T12:00:09Z' }]; return p === '/api/now' ? NOW_IS : A_NOW(p, b); };
+const band = () => [...ELS.running.html.matchAll(/<span class="id">sd:(\\d+)</g)].map(m => +m[1]);
+"""
+    MOVES = "await flush(); await flush(); await flush();"
+
+    def lane_act(self, act, item):
+        return (f"window.shell.confirm = () => Promise.resolve(true); open('system'); act('button[data-act]', "
+                f"{{ repo: {json.dumps(str(self.checkout))}, item: '{item}', act: '{act}' }}); {self.MOVES}")
+
+    def test_a_cancelled_entry_leaves_running_now_with_the_queues_read(self):
+        """Lead review of sd:15983: the write read the Queue's documents again and not Running now's, so the band kept the
+        entry the table had dropped. Both come from one read, and that read asks each document once."""
+        out = self.run_view("R.before = band(); R.gets = OUT.gets.length; " + self.lane_act("cancel", 9)
+                            + " R.after = band(); R.said = ELS['queue-said'].textContent; R.lamp = ELS['lamp-running'].val.html;",
+                            before=self.BAND)
+        self.assertEqual((out["R"]["before"], out["R"]["after"]), ([9, 12], [12]))
+        self.assertIn("sd:9 cancelled.", out["R"]["said"])
+        self.assertIn("<small>1 in lane", out["R"]["lamp"], "the tile counts what the band counts")
+        self.assertEqual(sorted(out["gets"][out["R"]["gets"]:]),
+                         ["/api/now", "/api/queue", "/api/queue/builds?show=all", "/api/queue/runner", "/api/tasks"])
+
+    def test_running_now_follows_the_30_s_read_and_leaves_the_rest_of_today(self):
+        """The timer's read moves the band and draws no Details and no Needs you row again."""
+        out = self.run_view("window.shell.view.current = () => 'queue'; R.before = band(); NOW_IS = [200, lists([12, 14])];"
+                            f" ELS.details.html = 'as typed'; ELS.rows.html = 'as read'; TICKS[0](); {self.MOVES}"
+                            " R.after = band(); R.kept = [ELS.details.html, ELS.rows.html];"
+                            f" NOW_IS = [500, {{ error: 'no answer' }}]; TICKS[0](); {self.MOVES} R.failed = ELS.running.html;"
+                            " R.lamp = [ELS['lamp-running'].dataset.state, ELS['lamp-running'].val.html]; R.table = repos().length;"
+                            f" NOW_IS = [200, lists([14])]; TICKS[0](); {self.MOVES} R.again = band();", before=self.BAND)["R"]
+        self.assertEqual((out["before"], out["after"], out["again"]), ([9, 12], [12, 14], [14]))
+        self.assertEqual(out["kept"], ["as typed", "as read"])
+        # A timer's read that failed is said: the band keeps no entry it can no longer vouch for, and the table stays.
+        self.assertIn("<b>Running now was not read:</b> no answer.", out["failed"])
+        self.assertEqual(out["lamp"], ["unknown", '<span class="ph">not read</span>'])
+        self.assertGreater(out["table"], 0)
+
+    def test_a_timers_read_from_before_a_write_brings_nothing_back(self):
+        """The 30 s read was out when the write landed, and answered after the write's own read: the older answer is
+        dropped, for the band by the document's time and for the table by the read's number."""
+        out = self.run_view("window.shell.view.current = () => 'queue'; const A2 = ANSWER, late = []; let hold = true;"
+                            " const was = QDOCS['/api/queue'], old = NOW_IS;"
+                            " ANSWER = (p, b) => hold && ['/api/now', '/api/queue'].includes(p) ? new Promise(ok => late.push(() => ok(p === '/api/now' ? old : was))) : A2(p, b);"
+                            f" TICKS[0](); await flush(); hold = false; {self.gone(9)}" + self.lane_act("cancel", 9)
+                            + " R.before = [band(), /sd:9\\b|#9\\b/.test(ELS.queue.html)];"
+                            f" late.forEach(f => f()); {self.MOVES} R.after = [band(), /sd:9\\b|#9\\b/.test(ELS.queue.html)];", before=self.BAND)["R"]
+        self.assertEqual((out["before"], out["after"]), ([[12], False], [[12], False]))
+
+    def gone(self, item):
+        """The lanes read without `item`, as the read after a cancel finds it."""
+        doc = queue_screen.document(self.connection, now=NOW)
+        for lane in doc["lanes"]:
+            lane["rows"] = [row for row in lane["rows"] if row.get("item") != item]
+        text = json.dumps(doc).replace(self.SYSTEM, str(self.checkout))
+        return f"QDOCS['/api/queue'] = [200, {text}]; "
+
+    def test_a_failed_write_is_said_after_running_now_was_read_again(self):
+        out = self.run_view("R.gets = OUT.gets.length; " + self.lane_act("cancel", 9) + " R.said = ELS['queue-said'].textContent;",
+                            before=self.BAND, answers={"/api/queue/move": [400, {"error": "sd:9 is running"}]})
+        self.assertEqual(out["R"]["said"], "system: sd:9 not cancelled: sd:9 is running. The queue is unchanged.")
+        self.assertEqual(out["gets"][out["R"]["gets"]:].count("/api/now"), 1)
 
     def test_a_refused_write_says_so_and_names_the_repo(self):
         out = self.run_view(f"open('system'); act('button[data-act]', {{ repo: {json.dumps(str(self.checkout))}, item: '12', act: 'up' }});"

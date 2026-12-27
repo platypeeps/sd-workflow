@@ -74,6 +74,10 @@ window.TODAY_PINNED = [];
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 
   let DOC = null, NEEDS = [], ALL = new Map(), OTHER = new Map(), SNOOZED = [], ACTIVE = null, srcFilter = null, intent = null, query = '', picked = [];
+  // sd:15983: Running now draws from RUN, the newest /api/now answer: the page's own read, or the one each Queue read takes
+  // with its documents, so the band and the table under it hold one moment. RUN null: runWhy says why it was not read.
+  let RUN = null, runWhy = '';
+  const runDoc = doc => { if (!RUN || doc.now >= RUN.now) RUN = doc; };
   // pack sd:7271: the Queue view's suggested rows, keyed by item number as Tasks keys a task (?row=<id>): SUGG is each one
   // the read suggests, SROW its /api/tasks row once its Details were read, and TD the Tasks page's Details (task-details.js).
   // OPENI is All items' rows (#40961): each repo's other open tasks, in TD's task shape, from /api/tasks while it is on.
@@ -300,11 +304,12 @@ window.TODAY_PINNED = [];
     // sd:15969: Running now as a lamp, so Needs you holds its summary (operator 2026-12-26); the band with the track is
     // the Queue view's (sd:15983). The counts are runningRows', as the band's.
     // A part that was not read leaves the lamp unknown with the counts of the parts that were, and draws no number itself.
-    const run = $('lamp-running'), RB = DOC.builders || {}, RQ = DOC.queues || {}, all = runningRows(DOC), runs = all.filter(r => !r.lane);
-    const lateOf = k => runs.filter(r => r.late === k).length, lateN = runs.filter(r => r.over).length, gap = landedGap(DOC);
+    const N = RUN || { builders: { error: runWhy }, queues: { error: runWhy } }, landed = (N.lane || {}).landed;
+    const run = $('lamp-running'), RB = N.builders || {}, RQ = N.queues || {}, all = runningRows(N), runs = all.filter(r => !r.lane);
+    const lateOf = k => runs.filter(r => r.late === k).length, lateN = runs.filter(r => r.over).length, gap = landedGap(N);
     const unreadRun = [RB.error && `The build runs were not read: ${RB.error}`, RQ.error && `The lane was not read: ${RQ.error}`, gap && `The count landed today was not read: ${gap}`].filter(Boolean);
     const counted = [!RB.error && [runs.length, runs.length === 1 ? 'builder' : 'builders'], !RQ.error && [all.length - runs.length, 'in lane'],
-      lateN && [lateN, 'late'], !gap && Number.isFinite(L.landed) && [L.landed, 'landed']].filter(Boolean);
+      lateN && [lateN, 'late'], !gap && Number.isFinite(landed) && [landed, 'landed']].filter(Boolean);
     run.dataset.state = unreadRun.length ? 'unknown' : lateN ? 'caution' : 'ok';
     tip(run, 'running', [...unreadRun, ...['over budget', 'past its usual time'].filter(lateOf).map(k => `${lateOf(k)} ${k}`)].join('\n'));
     put(run.querySelector('.val'), RB.error && RQ.error ? html`<span class="ph">not read</span>`
@@ -380,7 +385,7 @@ window.TODAY_PINNED = [];
     $('unread').textContent = unread.map(([k, why]) => `${k} could not be read: ${why}. Read again tries again.`).join(' ');
     runningBand();
     queueView();
-    if (QV.seen) loadQueue();
+    if (QV.seen) loadQueue(true);
     digest();
     dayTrack();
     if (AV.seen) { loadActivity(); dayDial(); }
@@ -442,8 +447,8 @@ window.TODAY_PINNED = [];
   function runningBand() {
     const el = $('running'); if (!el) return;
     const head = sum => html`<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="<b>Each open builder run and each lane entry, at its stage:</b> Build, Review, Gate or Merge, then the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle, and with no due time it is dotted. A lane entry shows its state's glyph. A marker opens its item, and N more opens the table. The table under the track lists the same rows by due time."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>${sum ? html`<p class="run-sum">${sum}</p>` : ''}</div>`;
-    if (!DOC) return put(el, html`${head('')}${runUnknown('Running now was not read', failed, '')}`);
-    const B = DOC.builders || {}, Q = DOC.queues || {}, rows = runningRows(DOC), gap = landedGap(DOC), n = gap ? null : (DOC.lane || {}).landed;
+    if (!RUN) return put(el, html`${head('')}${runUnknown('Running now was not read', runWhy, '')}`);
+    const B = RUN.builders || {}, Q = RUN.queues || {}, rows = runningRows(RUN), gap = landedGap(RUN), n = gap ? null : (RUN.lane || {}).landed;
     const landed = Number.isFinite(n) ? html`<a href="#view=timeline">${n} landed today.</a>` : '';
     // A part that was not read is said, and the part that was read still draws: never an empty track that reads as quiet.
     const unread = html`${B.error ? runUnknown('The build runs were not read', B.error, Q.error ? '' : 'The lane rows still show.') : ''}${Q.error
@@ -1130,11 +1135,19 @@ window.TODAY_PINNED = [];
     QV.busy = false;
     await loadQueue();
   }
-  async function loadQueue() {
+  // The view's documents; `fresh`: the page has just read /api/now itself. Of overlapping reads only the newest draws the
+  // table, and an older one ends with it, so a read from before a write never brings back what the write ended.
+  function loadQueue(fresh) { return QV.flight = readQueue(DOC && !fresh, QV.n = (QV.n || 0) + 1); }
+  async function readQueue(now, mine) {
     QV.seen = true;
     const get = path => shell.getJSON(path).then(doc => [doc, ''], err => [null, err.message]);
     // The Tasks page's rows feed All items' rows and count (pack sd:8127), and Suggested's rows' tasks (pack sd:7334).
-    const [[l, le], [b, be], [r, re], [t, te]] = await Promise.all(['/api/queue', '/api/queue/builds?show=all', '/api/queue/runner', '/api/tasks'].map(get));
+    const [[l, le], [b, be], [r, re], [t, te], [d, de] = []] = await Promise.all(['/api/queue', '/api/queue/builds?show=all', '/api/queue/runner', '/api/tasks', ...(now ? ['/api/now'] : [])].map(get));
+    if (d) runDoc(d);
+    if (mine !== QV.n) return QV.flight;
+    if (de) { RUN = null; runWhy = de; }
+    if (RUN || runWhy) runningBand();
+    if (DOC) lamps();
     Object.assign(QV, { lanes: l, lanesErr: le, built: b, builtErr: be, runner: r, runnerErr: re, tasks: t, tasksErr: te, tasksAt: (QV.tasksAt || 0) + 1 });
     qAdopt();
     QV.read = true; restore();
@@ -1605,7 +1618,7 @@ window.TODAY_PINNED = [];
   // runs no command, a selection whose row is gone moves to the first row the filter shows, and a failed read clears the page.
   let reading = null, failed = '';
   function adopt(doc) {
-    DOC = doc; NEEDS = doc.needs || []; SNOOZED = doc.snoozed; ACTIVE = doc.active || null;
+    DOC = doc; runDoc(doc); NEEDS = doc.needs || []; SNOOZED = doc.snoozed; ACTIVE = doc.active || null;
     ALL = new Map(); NEEDS.forEach(r => { ALL.set(r.id, r); (r.members || []).forEach(m => ALL.set(m.id, m)); });
     OTHER = others(doc);
     ADV = advHidden(doc); SUGG = suggested(doc); OPENI = openItems(); PARKI = parkedItems(); ADVI = advItems();
@@ -1618,7 +1631,7 @@ window.TODAY_PINNED = [];
              state: doc.snooze_error ? window.snooze.unread(doc.snooze_error, '/api/now') : null,
              again: Object.values(doc.observed || {}).some(seen => seen?.refreshing) };
   }
-  function clear(err) { DOC = null; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SAT.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
+  function clear(err) { DOC = RUN = null; runWhy = err.message; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SAT.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
   function draw() {
     if (DOC) return render();
     // Nothing from the last read stays on screen: rows, counts, lamps, the observed time, the selection and the badge.
