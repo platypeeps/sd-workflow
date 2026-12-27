@@ -24,17 +24,17 @@ LISTS = {
                          "belongs to the first realm whose glob matches its repo path (* crosses folders, ~ is home); "
                          "a task no glob matches is in Personal, the built-in realm. Ids are lower case with hyphens, "
                          "not personal, hoa, home or all."),
-    "dashboard.report_families": ("Groups jobs into families on Reports, in this "
+    "dashboard.report_families": ("Groups jobs into families on Jobs > Reports, in this "
                                   "order; a family with a realm's id gives that realm a page. One "
                                   "family|<key>|<label>|<icon>|<job>,<job>,... line each. Families hoa and home feed the "
                                   "HOA and Home pages."),
-    "dashboard.disk_storage": ("The storage folders the Disk area of Health > Machine sizes, "
+    "dashboard.disk_storage": ("The storage folders the Disk area of Machines > This machine sizes, "
                                "folder by folder: the place for large uncommitted data. One storage|<path> line each "
                                "(~ and $HOME expand)."),
     "dashboard.usage_providers": ("The providers the Usage dropdown shows: one name per line, "
                                   "# comments. claude reads each Claude account's usage and codex the Codex session "
                                   "logs; a name the dashboard cannot read shows unknown."),
-    "dashboard.status_services": ("The services Health's Status view and the Usage flags watch: "
+    "dashboard.status_services": ("The services Machines' Services view and the Usage flags watch: "
                                   "one <name> <kind> <url> [provider,provider] line each; kinds statuspage, slack, "
                                   "google-incidents, http. A statuspage line may add groups=<slug>[,<slug>], "
                                   "each a group or a single component by its lower-case hyphenated name, "

@@ -95,7 +95,7 @@ class Login(ScreenCase):
         line = ("Error calling tool 'search_gmail_messages': **ACTION REQUIRED: Google Authentication Needed for Google Gmail "
                 "for 'Ops@Example.test'**\\n\\n1. Open this URL in your browser")
         self.assertEqual(self.row(line), ("google", "cred:google:ops@example.test",
-                                          "/health?area=cred&row=cred%3Agoogle%3Aops%40example.test"))
+                                          "/jobs?area=cred&row=cred%3Agoogle%3Aops%40example.test#view=jobs"))
 
     def test_a_job_that_says_it_in_its_own_words_finds_the_account_on_a_later_line(self):
         # cold-outreach-triage, sd:6951: the first match names no account, the RESULT line does.
@@ -106,19 +106,19 @@ class Login(ScreenCase):
 
     def test_a_google_login_with_no_account_filters_credentials_to_the_google_rows(self):
         self.assertEqual(self.row("`search_gmail_messages` returned \"Google Authentication Needed\"."),
-                         ("google", None, "/health?area=cred&q=Google+login"))
+                         ("google", None, "/jobs?area=cred&q=Google+login#view=jobs"))
 
     def test_claude_signed_out_is_the_claude_row(self):
         for line in ("Not logged in · Please run /login",
                      "[ERROR] API auth_error: OAuth refresh token is no longer valid; run /login to re-authenticate",
                      "Failed to authenticate: OAuth session expired and could not be refreshed"):
             with self.subTest(line=line):
-                self.assertEqual(self.row(line), ("claude", "cred:claude", "/health?area=cred&row=cred%3Aclaude"))
+                self.assertEqual(self.row(line), ("claude", "cred:claude", "/jobs?area=cred&row=cred%3Aclaude#view=jobs"))
 
     def test_an_aws_login_names_its_profile_when_the_line_does(self):
         botocore = ("botocore.exceptions.LoginRefreshRequired: Your session has expired or credentials have changed. "
                     "Please reauthenticate using 'aws login'.")
-        self.assertEqual(self.row(botocore), ("aws", None, "/health?area=cred&q=AWS+profile"))
+        self.assertEqual(self.row(botocore), ("aws", None, "/jobs?area=cred&q=AWS+profile#view=jobs"))
         self.assertEqual(self.row("botocore.errorfactory.AccessDeniedException: An error occurred (AccessDeniedException) "
                                   "when calling the CreateOAuth2Token operation: The refresh token has expired")[0], "aws")
         # Not from a log: botocore's SSO message beside the line that signs the profile in, as a wrapper prints both.
@@ -140,12 +140,12 @@ class Login(ScreenCase):
             with self.subTest(tail=tail):
                 found = job_failures.login(lead + tail)
                 self.assertEqual((found["account"], found["row"]), (profile, f"cred:aws:{profile}"))
-                self.assertEqual(found["href"], "/health?" + urlencode({"area": "cred", "row": f"cred:aws:{profile}"}))
+                self.assertEqual(found["href"], "/jobs?" + urlencode({"area": "cred", "row": f"cred:aws:{profile}"}) + "#view=jobs")
 
     def test_strongdm_signed_out_is_the_sdm_row(self):
         # The text sdm's own binary holds; no job log has caught it yet.
         line = "the strongDM listener did not load its internal state yet or the user is not logged in."
-        self.assertEqual(self.row(line), ("sdm", "cred:sdm", "/health?area=cred&row=cred%3Asdm"))
+        self.assertEqual(self.row(line), ("sdm", "cred:sdm", "/jobs?area=cred&row=cred%3Asdm#view=jobs"))
 
     def test_no_login_cause_is_none(self):
         for text in ("HTTP 401 Unauthorized", "mirror failed", "", "  ok      .local/bin/sdm-login",

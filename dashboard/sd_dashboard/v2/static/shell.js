@@ -66,18 +66,19 @@
   // item:end
   const GROUPS = [
     // sd:11203: Designs sits in Knowledge, after Studio (operator 2026-11-30).
-    // build (sd:5781): the Now group by job: Today what wants you, Decide what waits on a ruling (Decisions, Scoring), then Briefs and Queue.
+    // build (sd:5781): the Now group by job: Today what wants you, Decide what waits on a ruling (Decisions, Scoring).
+    // Operator 2026-12-26 (sd:15977): Briefs sits under Today.
     // sd:11382: Messages, the watchers' feed; the framework's own page (operator 2026-12-24).
-    ['Now',       [['Today', 'sunrise', 't'], ['Decide', 'list-checks', 'l'], ['Briefs', 'inbox', 'i'], ['Messages', 'message-square', 'j']]],
+    ['Now',       [['Today', 'sunrise', 't'], ['Briefs', 'inbox', 'i', 'Today'], ['Decide', 'list-checks', 'l'], ['Messages', 'message-square', 'j']]],
     ['Work',      [['Tasks', 'list-todo', 'k'], ['Tickets', 'circle-dot', 'u'], ['Writing', 'pen-line', 'w'], ['Research', 'flask-conical', 'r']]],
     // Operator 2026-12-24 (sd:15772): Files is an entry of Knowledge, and what is made and kept sits under it, by name
     // (the fourth field names the entry a page sits under). Books and Videos were views of Documents.
     ['Knowledge', [['Notes', 'notebook-pen', 'n'], ['Watches', 'eye', 'y'], ['Skills', 'sparkles', 's'], ['Files', 'archive', ''],
       ['Designs', 'palette', 'x', 'Files'], ['Documents', 'file-text', 'd', 'Files'], ['Learning', 'book-open', '', 'Files'],
       ['Studio', 'mic', 'z', 'Files']]],
-    // Operator 2026-12-26 (sd:15969): Health and Management are the two pages of one entry, Operations.
-    ['Fleet',     [['Metrics', 'chart-no-axes-column', 'm'], ['Operations', 'heart-pulse', ''], ['Management', 'sun-moon', 'g', 'Operations'], ['Health', 'heart-pulse', 'e', 'Operations'], ['Activity', 'activity', 'a'], ['Reports', 'clipboard-list', 'p', 'Activity'],
-      ['Brief Cadence', 'inbox', '', 'Activity']]], // operator 2026-12-24: the Briefs page's cadence strip, at /briefs/cadence
+    // Operator 2026-12-26 (sd:15977): each entry is one question: what happened, what runs on a schedule and what it said,
+    // are the machines well, what it costs and how fast it is.
+    ['Fleet',     [['Activity', 'activity', 'a'], ['Jobs', 'clipboard-list', 'p'], ['Machines', 'hard-drive', 'g'], ['Metrics', 'chart-no-axes-column', 'm']]],
     // sd:15772: Settings stands with no group name, and Help below it (operator 2026-12-24): the two keep this order.
     // Settings' views are General and Plugins, with one per plugin under Plugins.
     ['',          [['Settings', 'settings', 'v'], ['Help', 'circle-help', 'f']]],
@@ -86,11 +87,12 @@
   const SCOPE = { GitHub: 'Pull requests, the contributions you owe or wait on, Dependabot alerts and branch protection',
     Tickets: 'Jira tickets and GitHub issues assigned to you, filed by you or watched' };
   // build: a page that is built sets window.SHELL_PAGES; a section missing from it shows as not built yet.
-  // The feedback link (operator 2026-12-24): a plugin page's own repository, else the core's; a plugin with no origin has none.
+  // Feedback (sd:15969): the server names SHELL_FEEDBACK's `core` only for a request with a session, which filing needs. FEEDBACK
+  // is the dialog's public link: a plugin page's own repository, else the core's; a plugin with no origin has none.
   const FB = window.SHELL_FEEDBACK || {}, fbPlugin = (window.SHELL_PLUGINS || []).some(p => p.label === document.body.dataset.page);
-  const fbUrl = fbPlugin ? (FB.pages || {})[document.body.dataset.page] : FB.core;
+  const FB_ON = 'core' in FB, fbUrl = fbPlugin ? (FB.pages || {})[document.body.dataset.page] : FB.core;
   const FEEDBACK = /^https:\/\//.test(fbUrl || '') ? fbUrl.replace('__PAGE__', encodeURIComponent(document.body.dataset.page || '')) : '';
-  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Help: 'help.html' };
+  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Jobs: 'jobs.html', Notes: 'notes.html', Contributions: 'contributions.html', Machines: 'machines.html', Designs: 'designs.html', Help: 'help.html' };
   // places:start
   // sd:15772: a plugin page sits in the rail where its `area` says (pages.Area): in the Areas group, by name; or in the
   // group `group` names, after that group's own entries; or under the rail entry `under` names, as its sub-entry: a core
@@ -100,7 +102,7 @@
   const core = new Set(GROUPS.flatMap(([, items]) => items.map(([n]) => n)));
   const joined = [], PLACED = []; // PLACED: [entry, after, before, group], a plugin page's own position
   // sd:15862: the rail has two levels, so only a top entry draws sub-entries. `above` is each core sub-entry's own top
-  // entry: a page that names a sub-entry (Reports, under Activity) sits beside it, under that top entry. Filed under
+  // entry: a page that names a sub-entry (Documents, under Files) sits beside it, under that top entry. Filed under
   // the sub-entry itself, no entry drew the page.
   const above = new Map(GROUPS.flatMap(([, items]) => items.filter(i => i[3]).map(i => [i[0], i[3]])));
   const tops = new Set([...[...core].filter(n => !above.has(n)), 'Personal', ...areas.filter(a => !a.area.under).map(a => a.label)]); // every entry a sub-entry may sit under
@@ -163,10 +165,11 @@
     list = [...own.map(n => list.find(i => i[0] === n)), ...list.filter(i => !own.includes(i[0]))];
     items.splice(0, items.length, ...list);
   });
-  // An entry's sub-entries: by name, after those the operator's own order names (an order|<entry>|... line of the same row).
-  const subsOf = name => { const mine = Array.isArray(ORDER[name]) ? ORDER[name] : [], at = n => (mine.indexOf(n) + 1) || mine.length + 1;
-    return GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort((a, b) => at(a[0]) - at(b[0]) || a[0].localeCompare(b[0])); };
-  // Where the rail, the palette and the g keys open an entry: its own page, else its first sub-entry's (Files, Operations).
+  // Every sub menu is one list by name (operator 2026-12-24), after what the operator's own order (order|<entry>|...) names.
+  const subSort = (entry, nameOf) => (a, b) => { const mine = Array.isArray(ORDER[entry]) ? ORDER[entry] : [], at = v => (mine.indexOf(nameOf(v)) + 1) || mine.length + 1;
+    return at(a) - at(b) || nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true }); };
+  const subsOf = name => GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort(subSort(name, i => i[0]));
+  // Where the rail, the palette and the g keys open an entry: its own page, else its first sub-entry's (Files).
   const openOf = name => hrefOf(name) || hrefOf(subsOf(name)[0]?.[0]);
   const hrefOf = name => PAGES[name];
   const body = document.body;
@@ -198,15 +201,19 @@
         const open = name === page || under.some(([n]) => n === page), shows = c => c && c.n && c.state !== 'ok';
         const all = open ? [] : [counts[name], ...under.map(([n]) => counts[n] && { ...counts[n], what: `${counts[n].what} in ${n}` })].filter(shows);
         const held = all.find(c => c.state === 'warning') || all[0];
+        // sd:15969: on a page under it the entry's own views stay in the list, as links (SHELL_VIEWS, /ui/sections.js); on the
+        // entry's own page the view switch (view:start) adds them.
+        const rows = [...under.map(([n]) => ({ n, href: hrefOf(n), page: true })), ...(open && name !== page ? (window.SHELL_VIEWS || {})[name] || [] : [])
+          .map(v => ({ n: v.label, href: `${hrefOf(name)}#view=${v.id}` }))].sort(subSort(name, r => r.n));
         return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}${href === '#' ? html` data-unbuilt` : ''}>${ICON(icon)}<span class="nm">${name}</span>${badge(held || counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a>${
-          under.length ? html`<ul class="subnav" aria-label="${name} pages"${open ? '' : html` hidden`}>${under.map(([n]) => html`<li><a href="${hrefOf(n)}" data-section="${n}"${n === page ? html` aria-current="page"` : ''}><span class="nm">${n}</span>${badge(counts[n])}</a></li>`)}</ul>` : ''}</li>`;
+          under.length ? html`<ul class="subnav" aria-label="${name} pages"${open ? '' : html` hidden`}>${rows.map(r => html`<li><a href="${r.href}"${r.page ? html` data-section="${r.n}"` : ''}${r.page && r.n === page ? html` aria-current="page"` : ''}><span class="nm">${r.n}</span>${r.page ? badge(counts[r.n]) : ''}</a></li>`)}</ul>` : ''}</li>`;
       })}</ul></div>`)}
     </nav>
     <div class="foot">
       <button class="cmd menu" type="button" id="open-menu" aria-expanded="false" aria-controls="sections">Sections</button>
       <button class="cmd" type="button" id="open-chat" aria-controls="pane" aria-label="Chat (c)">${ICON('message-square')}<span class="txt">Chat</span><kbd>c</kbd></button>
       <button class="cmd" type="button" id="open-palette" aria-label="Commands (⌘K)">${ICON('command')}<span class="txt">Commands</span><kbd>⌘K</kbd></button>
-      ${FEEDBACK ? html`<a class="cmd" id="open-feedback" href="${FEEDBACK}" target="_blank" rel="noopener noreferrer" aria-label="Feedback: open an issue about this page" title="Open an issue about this page in its repository">${ICON('send')}<span class="txt">Feedback</span></a>` : ''}
+      ${FB_ON ? html`<button class="cmd" type="button" id="open-feedback" aria-haspopup="dialog" aria-label="Feedback on this page" title="File feedback on this page">${ICON('send')}<span class="txt">Feedback</span></button>` : ''}
     </div>`);
   const shell = document.querySelector('.shell');
   shell.prepend(rail);
@@ -335,8 +342,7 @@
   const viewHost = document.getElementById('viewswitch'), viewPanel = v => v && document.getElementById(`view-${v.id}`);
   // The operator's own order of the page's views: its order|<page>|... line (Settings, Sidebar); the rest read by name
   // (operator 2026-12-24: every sub menu is alphabetical). A view that names another in `under` follows it, by name too.
-  const viewAt = v => { const mine = Array.isArray(ORDER[page]) ? ORDER[page] : []; return (mine.indexOf(v.label) + 1) || mine.length + 1; };
-  const viewSort = (a, b) => viewAt(a) - viewAt(b) || a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true });
+  const viewSort = subSort(page, v => v.label);
   const VIEW_DECLARED = (window.PAGE_VIEWS || []).filter(v => /^[a-z0-9-]+$/.test(v.id) && (viewHost || viewPanel(v)));
   const VIEW_LIST = VIEW_DECLARED.filter(v => !VIEW_DECLARED.some(t => t.id === v.under)).sort(viewSort)
     .flatMap(t => [t, ...VIEW_DECLARED.filter(v => v.under === t.id).sort(viewSort)]);
@@ -361,6 +367,8 @@
       const panel = viewPanel(v); if (panel) panel.hidden = panel !== shownPanel;
       if (viewLinks[i]) on ? viewLinks[i].setAttribute('aria-current', 'true') : viewLinks[i].removeAttribute('aria-current');
     });
+    // What belongs to some of a page's views (a lamp strip, a filter row) names them in data-views and shows with them alone.
+    document.querySelectorAll('[data-views]').forEach(el => { el.hidden = !el.dataset.views.split(' ').includes(id); });
     areaLabels();
     if (viewStarted) viewFire(id);
   }
@@ -996,6 +1004,8 @@
   // A cli string that starts with "no CLI:" or "no sd verb:" is a reason, not a command.
   const noCli = s => !s || /^no (CLI|sd verb)\b/.test(s);
   const shownCli = (c, o) => { const s = cliOf(c, o); return noCli(s) ? '' : s; };
+  // sd:15982: `secret: true` says a command's line holds a credential; each place that draws it is marked `data-secret`, which a
+  // feedback snapshot leaves out.
   // executes: true when the dashboard runs the CLI line itself; false when the line is shown for Copy only. A declaration may
   // say so; otherwise an `sd` verb runs and anything else (git, rm, uv, gh, sd-review, a pipe) is copy-only (commands.md).
   const executes = (c, o) => typeof c.executes === 'boolean' ? c.executes : /^sd\s/.test(shownCli(c, o));
@@ -1074,7 +1084,7 @@
     : f.options
     ? html`<select class="cap-in" id="cf-${f.name}" name="${f.name}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>${f.options.map(x => html`<option value="${x.value}"${x.value === f.value ? html` selected` : ''}>${x.label}</option>`)}</select>`
     : html`<input class="cap-in" id="cf-${f.name}" name="${f.name}" autocomplete="off" spellcheck="false"${f.required ? html` required aria-required="true"` : ''} value="${f.value || ''}" placeholder="${f.placeholder || ''}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>`}${f.help ? html`<p id="cf-${f.name}-help">${f.help}</p>` : ''}`;
-  function confirmAction({ title, body: text = '', cli = '', ok = 'Confirm', keep = 'Keep it', danger = true, fields = [] }) {
+  function confirmAction({ title, body: text = '', cli = '', ok = 'Confirm', keep = 'Keep it', danger = true, fields = [], secret = false }) {
     let from = null;
     const line = v => typeof cli === 'function' ? cli(v) : cli;
     // sd:8014: a body may follow the fields, as the CLI line does: the bulk Decline names the rows the typed values move.
@@ -1083,7 +1093,7 @@
       put(confirmDlg, html`<form method="dialog" class="confirm-body">
         <h2 id="confirm-h">${title}</h2>${CLOSE_X}${say({}) ? html`<p id="confirm-said">${say({})}</p>` : ''}
         ${fields.map(fieldOf)}${fields.some(x => x.check) ? html`<p class="why" id="confirm-check" aria-live="polite"></p>` : ''}
-        ${line({}) ? html`<div class="cli"><code id="confirm-cli">${line({})}</code></div>` : ''}
+        ${line({}) ? html`<div class="cli"${secret ? html` data-secret` : ''}><code id="confirm-cli">${line({})}</code></div>` : ''}
         <div class="actions"><button class="btn quiet" value="no" formnovalidate data-cancel>${keep}</button><button class="btn${danger ? ' danger' : ''}" value="yes">${ok}</button></div></form>`);
       const f = confirmDlg.querySelector('form'), yes = f.querySelector('[value="yes"]');
       // A verbatim field keeps what was typed (sd:11887): a routine's prompt is Markdown, where an indent is a code block.
@@ -1129,7 +1139,7 @@
     const fields = c.fields ? c.fields(o) : [];
     if (c.previews || (c.risk !== 'confirm' && !asksFirst(c, o) && !fields.length)) return go();
     const act = actOf(c, o);
-    confirmAction({ title: `${act}: ${o.label}?`, body: c.consequence ? v => c.consequence(o, v) : '', cli: v => { const s = cliOf(c, o, v); return noCli(s) ? '' : s; }, ok: act, keep: /^cancel\b/i.test(act) ? 'Keep it' : 'Cancel', danger: c.danger ? !!c.danger(o) : c.risk === 'confirm', fields })
+    confirmAction({ title: `${act}: ${o.label}?`, body: c.consequence ? v => c.consequence(o, v) : '', cli: v => { const s = cliOf(c, o, v); return noCli(s) ? '' : s; }, secret: c.secret, ok: act, keep: /^cancel\b/i.test(act) ? 'Keep it' : 'Cancel', danger: c.danger ? !!c.danger(o) : c.risk === 'confirm', fields })
       .then(({ yes, from, values }) => { if (!yes) return; go(values); const a = document.activeElement; if (!a || a === body) refocus(from); });
   }
 
@@ -1186,7 +1196,7 @@
       ? html`<button class="btn quiet" type="button" data-cmd="${c.id}" data-obj="${id}" data-tip="${offWhy(c, o)}" disabled aria-busy="true">${ICON('rotate-ccw')}Running</button>`
       : html`<button class="btn${c === first ? '' : ' quiet'}${c.risk === 'confirm' ? ' risky' : ''}" type="button" data-cmd="${c.id}" data-obj="${id}" data-tip="${tipOf(c, o)}" aria-keyshortcuts="${c.key ? '. ' + c.key : ''}">${c.label}${c.key ? html`<kbd>${c.key}</kbd>` : ''}</button>`;
     return html`<div class="actions">${on.map(button)}</div>
-      <details class="cli-all"><summary>Same thing from the CLI</summary>${off.map(c => html`<p class="why off"><b>${c.label}</b> is off: ${offWhy(c, o)}</p>`)}${on.filter(c => noCli(cliOf(c, o))).map(c => html`<p class="why"><b>${c.label}</b> has no CLI${cliOf(c, o) ? `: ${cliOf(c, o).replace(/^no (CLI|sd verb):?\s*/, '')}` : '; it is dashboard only'}.</p>`)}${on.filter(c => !noCli(cliOf(c, o))).map(c => html`<div class="cli fold"><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${cliOf(c, o)}</code></button><button class="icon-btn" type="button" data-copy="${cliOf(c, o)}" aria-label="Copy: ${cliOf(c, o)}">${ICON('copy')}</button></div>${executes(c, o) ? (c.sends ? html`<p class="why"><b>${c.label}</b> runs here and sends <code>${c.sends(o)}</code>.</p>` : '') : html`<p class="why"><b>${c.label}</b> is copy only: the dashboard does not run this line.</p>`}`)}</details>`;
+      <details class="cli-all"><summary>Same thing from the CLI</summary>${off.map(c => html`<p class="why off"><b>${c.label}</b> is off: ${offWhy(c, o)}</p>`)}${on.filter(c => noCli(cliOf(c, o))).map(c => html`<p class="why"><b>${c.label}</b> has no CLI${cliOf(c, o) ? `: ${cliOf(c, o).replace(/^no (CLI|sd verb):?\s*/, '')}` : '; it is dashboard only'}.</p>`)}${on.filter(c => !noCli(cliOf(c, o))).map(c => html`<div class="cli fold"${c.secret ? html` data-secret` : ''}><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${cliOf(c, o)}</code></button><button class="icon-btn" type="button" data-copy="${cliOf(c, o)}" aria-label="Copy: ${cliOf(c, o)}">${ICON('copy')}</button></div>${executes(c, o) ? (c.sends ? html`<p class="why"><b>${c.label}</b> runs here and sends <code>${c.sends(o)}</code>.</p>` : '') : html`<p class="why"><b>${c.label}</b> is copy only: the dashboard does not run this line.</p>`}`)}</details>`;
   }
   // menu:start
   // Action menu: opens from ⋯ or the "." key; letters run commands.
@@ -1204,7 +1214,7 @@
     // alone or every icon command, by the row's mode. With no row to read (the "." key off the list), the menu keeps all.
     const shown = new Set([...(anchor?.closest?.('.rowact')?.querySelectorAll('[data-cmd]') || [])].filter(b => b.dataset.obj === id).map(b => b.dataset.cmd));
     const on = live(o).filter(c => c.menu !== false && !shown.has(c.id));
-    put(menuEl, html`<p class="label">${o.label}</p>${on.map(c => html`<button role="menuitem" type="button" data-cmd="${c.id}" data-obj="${id}"><span>${c.label}${c.risk === 'confirm' || c.fields ? '…' : ''}</span><small>${doesOf(c, o)}</small><code>${shownCli(c, o)}</code>${c.key ? html`<kbd>${c.key}</kbd>` : ''}</button>`)}
+    put(menuEl, html`<p class="label">${o.label}</p>${on.map(c => html`<button role="menuitem" type="button" data-cmd="${c.id}" data-obj="${id}"><span>${c.label}${c.risk === 'confirm' || c.fields ? '…' : ''}</span><small>${doesOf(c, o)}</small><code${c.secret ? html` data-secret` : ''}>${shownCli(c, o)}</code>${c.key ? html`<kbd>${c.key}</kbd>` : ''}</button>`)}
       <button role="menuitem" type="button" data-menu-open="${id}"><span>Open details</span><code></code><kbd>↵</kbd></button>
       <button role="menuitem" type="button" data-menu-ask="${id}"><span>Ask in chat</span><code></code><kbd>c</kbd></button>`);
     menuEl.hidden = false;
@@ -1319,9 +1329,10 @@
     const [p, named] = typedP(title), where = repo ? `cd ${/^~?[\w./-]+$/.test(repo) ? repo : shq(repo)} && ` : '', area = repo ? '' : pageArea();
     return `${where}sd task add${repo ? '' : ' --no-repo'}${area ? ` --area ${area}` : ''}${kind === 'followup' ? ' --kind followup' : ''}${p || priority ? ` --priority ${p || priority}` : ''} ${shq(named)}`;
   };
-  async function fileCapture({ kind, title, item, priority = null, repo = '' }) {
+  async function fileCapture({ kind, title, item, priority = null, repo = '', feedback, filed }) {
     const unknown = why => new Error(`Not known if it filed: ${why}. Look in Tasks before you capture it again.`);
     try {
+      if (kind === 'feedback') { const { message } = await post('/api/feedback', feedback); if (!message) throw unknown('the server named no item'); filed(message); return message; }
       if (kind === 'note') {
         if (!item) throw Object.assign(new Error('select a row that has an item first'), { status: 0 });
         const { revision } = await getJSON(`/api/items/${item}/capture-context`).catch(e => { throw Object.assign(e, { status: 0 }); });
@@ -1394,6 +1405,149 @@
     modal(cap, inp);
   }
 
+  // ---------- Feedback ----------
+  // feedback:start
+  // sd:15969: Feedback files a private item with a copy of the page (feedback.py), taken when the button is pressed, so it
+  // shows what the operator saw. A public issue is the link beside it, and carries no snapshot.
+  const FB_CAP = 2 * 1024 * 1024; // feedback.SNAPSHOT_BYTES
+  // Every rule the page may read, an @media sheet's under its condition; a sheet of another origin is left out, and so is a
+  // font the copy cannot load.
+  const cssOf = sheet => { try {
+    const rules = [...sheet.cssRules].map(r => r.cssText).filter(t => !/^@font-face/i.test(t) || /url\(["']?data:/i.test(t)).join('\n'), media = sheet.media && sheet.media.mediaText;
+    return sheet.disabled ? '' : media ? `@media ${media} {\n${rules}\n}` : rules;
+  } catch { return ''; } };
+  // The copy's one rule: it holds what the operator could see at the press, and never a credential, seen or not. An element the
+  // page does not draw leaves with its content: a closed dialog, [hidden], display: none by computed style, a closed details'
+  // body, a dropdown's other options. One that is drawn but not visible leaves too, or stays as an empty box around a child that
+  // is. Text a box clips is cut to what fits, and text at opacity 0 leaves. A field's typed value is copied where the whole of
+  // it shows; a password's never is. What a scrolling box holds out of view stays: it is one scroll away.
+  // A page marks an element that draws a credential with `data-secret`: a signed link, a token, a one-time code. The copy holds
+  // these words in its place. tests/test_feedback.py lists every source of one.
+  const FB_SECRET = '[credential, not copied]';
+  // An attribute carries none of the page's text, but for a label the page's styles write from it beside the element (attr() in a
+  // ::before or ::after that shows). A class or id stays when the copied styles name it. An attribute a selector
+  // names keeps the selector's own word when it matches, else '-', so each selector matches as it did. The rest is what draws:
+  // numbers and keywords, a drawing's path, an inline style's plain values and an image the copy itself holds.
+  const FB_DRAWS = new Set(('type colspan rowspan span size rows cols start multiple open checked selected disabled dir min max low high optimum width height viewBox '
+    + 'preserveAspectRatio x y r rx ry cx cy fill stroke-width stroke-dasharray pathLength text-anchor transform').split(' '));
+  const FB_MATCH = { '': (v, t) => v === t, '^': (v, t) => v.startsWith(t), '$': (v, t) => v.endsWith(t), '*': (v, t) => v.includes(t),
+    '~': (v, t) => v.split(/\s+/).includes(t), '|': (v, t) => v === t || v.startsWith(`${t}-`) };
+  function keeper(css) {
+    const words = new Set(css.match(/[.#][\w-]+/g)), written = new Set([...css.matchAll(/attr\(([\w-]+)/g)].map(m => m[1])), named = new Map();
+    for (const [, name, how, text] of css.matchAll(/\[([\w-]+)(?:([~|^$*]?)=["']?([^"'\]]*)[^\]]*)?\]/g)) named.set(name, [...(named.get(name) || []), [how, text]]);
+    const asNamed = (name, v) => named.get(name).filter(([how, text]) => text && FB_MATCH[how](v, text)).reduce((a, [, text]) => text.length > a.length ? text : a, '') || (v && '-');
+    // Chrome and Safari answer with the words the label holds, Firefox with its attr().
+    const drawn = (e, name, v, [l, t, r, b]) => { const x = e.getBoundingClientRect(); return x.right > l && x.left < r && x.bottom > t && x.top < b && ['::before', '::after'].some(at => {
+      const s = getComputedStyle(e, at); return s.display !== 'none' && s.visibility === 'visible' && +s.opacity !== 0 && [`attr(${name}`, JSON.stringify(v).slice(1, -1)].some(w => s.content.includes(w)); }); };
+    const kept = (e, name, v, clip) => {
+      if (name === 'class') return v.split(/\s+/).filter(w => words.has(`.${w}`)).join(' ');
+      if (name === 'id' && words.has(`#${v}`)) return v;
+      if (name === 'href') return e.matches('use') ? (/^#[\w-]{1,40}$/.test(v) ? v : null) : '#';
+      if (name === 'src') return /^data:image\//.test(v) ? v : null;
+      if (name === 'placeholder') return ' '; // :placeholder-shown
+      if (name === 'style') return v.split(';').filter(d => /^\s*[\w-]+\s*:[a-z\d\s.,()%#+*/-]{1,60}$/.test(d) && !d.includes('url(')).join(';');
+      if (/^(d|points)$/.test(name)) return /^[MLHVCSQTAZ\d\s.,e+-]*$/i.test(v) ? v : null;
+      if ((FB_DRAWS.has(name) || (name === 'value' && e.matches('progress, meter, li'))) && /^[\w\s.,()%#+-]{0,60}$/.test(v)) return v;
+      if (written.has(name) && drawn(e, name, v, clip)) return v;
+      return named.has(name) && !(name === 'value' && e.matches('input')) ? asNamed(name, v) : null;
+    };
+    return (e, c, clip) => [...e.attributes].forEach(({ name, value }) => { const v = kept(e, name, value, clip); if (v === null) c.removeAttribute(name); else c.setAttribute(name, v); });
+  }
+  // The box text shows in, as [left, top, right, bottom]: an ancestor that clips narrows it, and one that scrolls opens it on
+  // that axis unless it is itself clipped away. A pixel of slack, as a browser rounds boxes.
+  const ALL = [-Infinity, -Infinity, Infinity, Infinity];
+  const inside = (boxes, [l, t, r, b]) => boxes.every(x => { const mid = (x.top + x.bottom) / 2; return x.left >= l - 1 && x.right <= r + 1 && mid >= t && mid <= b; });
+  function clipOf(e, style, clip) {
+    if (+style.opacity === 0) return [0, 0, -9, -9];
+    if (style.position === 'fixed') clip = ALL;
+    const how = [style.overflowX, style.overflowY];
+    if (style.display === 'contents' || how.every(o => o === 'visible')) return clip;
+    const x = e.getBoundingClientRect(), cut = [Math.max(clip[0], x.left), Math.max(clip[1], x.top), Math.min(clip[2], x.right), Math.min(clip[3], x.bottom)];
+    if (cut[0] >= cut[2] || cut[1] >= cut[3]) return [0, 0, -9, -9];
+    return cut.map((edge, i) => /hidden|clip/.test(how[i % 2]) ? edge : how[i % 2] === 'visible' ? clip[i] : ALL[i]);
+  }
+  // The part of a text that shows: all of it, the longest start that fits with room for its ellipsis, or none.
+  function shownText(n, clip) {
+    const text = n.textContent, range = document.createRange();
+    const boxes = end => { range.setStart(n, 0); range.setEnd(n, end); return [...range.getClientRects()]; };
+    const whole = text.trim() ? boxes(text.length) : [];
+    if (!text.trim() || (whole.length && inside(whole, clip))) return text;
+    let fits = 0, over = whole.length ? text.length : 0; // a text with no box, as a drawing's title, is not drawn
+    while (over - fits > 1) { const mid = (fits + over) >> 1; if (inside(boxes(mid), clip)) fits = mid; else over = mid; }
+    return fits > 3 ? `${text.slice(0, fits - 3).trimEnd()}…` : '';
+  }
+  // trimmed() cuts `c`, the copy of the page's `e`, to that rule, and says whether `c` itself stays.
+  function trimmed(e, c, keep, clip) {
+    if (e.matches('#i-sprite, defs')) return true; // the icons and patterns the drawn marks refer to
+    const style = getComputedStyle(e), shut = e.matches('dialog, details') && !e.open, blind = style.visibility !== 'visible';
+    if (style.display === 'none' || (shut && e.matches('dialog')) || e.matches('script, style, link, template, [hidden]')) return false;
+    if (e.matches('[data-secret]')) { [...c.attributes].forEach(a => c.removeAttribute(a.name)); c.textContent = FB_SECRET; c.toggleAttribute('selected', !!e.selected); return !blind; }
+    clip = clipOf(e, style, clip); keep(e, c, clip);
+    const summary = shut && [...e.children].find(k => k.matches('summary')), field = e.matches('option, textarea');
+    [...e.childNodes].map((n, i) => [n, c.childNodes[i]]).forEach(([n, k]) => {
+      const stays = n.nodeType === 1 ? (!shut || n === summary) && trimmed(n, k, keep, clip) : n.nodeType === 3 && !shut && !blind;
+      if (!stays) k.remove(); else if (n.nodeType === 3 && !field) k.textContent = shownText(n, clip);
+    });
+    if (blind) { [...c.attributes].forEach(a => { if (a.name !== 'class') c.removeAttribute(a.name); }); return c.children.length > 0; }
+    const type = String(e.type || '').toLowerCase(), whole = () => inside([e.getBoundingClientRect()], clip) && !(e.matches('input') && e.scrollWidth > e.clientWidth + 1);
+    if (e.matches('option')) c.toggleAttribute('selected', e.selected);
+    else if (type === 'checkbox' || type === 'radio') c.toggleAttribute('checked', e.checked);
+    else if (type === 'password' || type === 'file' || !e.matches('input, textarea, select')) return true;
+    else if (!whole()) c.replaceChildren();
+    else if (e.matches('textarea')) c.textContent = e.value;
+    else if (e.matches('input')) c.setAttribute('value', e.value);
+    else if (!e.multiple && e.size < 2) c.replaceChildren(...c.querySelectorAll('option[selected]')); // its pick, as cut above: never the page's own again
+    return true;
+  }
+  // The head is made here, so the session's CSRF token in the page's own is never in the copy.
+  function pageSnapshot() {
+    const copy = document.documentElement.cloneNode(false), head = document.createElement('head'), title = document.createElement('title');
+    const css = [...document.styleSheets].map(cssOf).join('\n'), keep = keeper(css), shown = body.cloneNode(true);
+    keep(document.documentElement, copy, ALL); trimmed(body, shown, keep, ALL); title.textContent = document.title; head.append(title); copy.append(head, shown);
+    const text = `<!DOCTYPE HTML>\n${new XMLSerializer().serializeToString(copy).replace('<title>',
+      () => `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><title>`)}`;
+    // One character over the cap is enough for the server to say it is too large. An emoji cut in half, here or by the page,
+    // is no UTF-8.
+    return text.slice(0, FB_CAP + 1).replace(/[\ud800-\udfff]/gu, '\ufffd');
+  }
+  const pageNow = () => {
+    let snapshot = ''; try { snapshot = pageSnapshot(); } catch (e) { console.error('The page was not copied for feedback', e); } // sent empty, which the server refuses with a reason
+    return { page: body.dataset.page || '', address: `${location.pathname}${location.search}${location.hash}`,
+      window: `${innerWidth} × ${innerHeight}`, scroll: `${Math.round(scrollX)}, ${Math.round(scrollY)}`, agent: navigator.userAgent, snapshot };
+  };
+  const fb = document.createElement('dialog');
+  fb.className = 'palette confirm'; fb.setAttribute('aria-labelledby', 'fb-h');
+  put(fb, html`<h2 id="fb-h"></h2>`);
+  body.append(fb); trap(fb);
+  // Feedback that did not file opens again with its text, its pick and the page as it was, and says why.
+  function openFeedback(text = '', snap = true, now = pageNow(), why = '') {
+    put(fb, html`<form method="dialog" class="confirm-body">
+      <h2 id="fb-h">Feedback on ${now.page || 'this page'}</h2>${CLOSE_X}
+      ${why ? html`<p role="alert">${why}</p>` : ''}
+      <label class="label" for="fb-in">What happened, and what you expected</label>
+      <textarea id="fb-in" class="cap-in" rows="5" maxlength="20000" required aria-required="true"></textarea>
+      <label class="cap-pick"><input type="checkbox" id="fb-snap"${snap ? html` checked` : ''} aria-describedby="fb-says"> Include a snapshot of this page</label>
+      <p class="why" id="fb-says">Files a private item. The snapshot holds what you can see on this page, and stays on the dashboard's machine.</p>
+      ${FEEDBACK ? html`<p class="why"><a class="ext" id="fb-public" href="${FEEDBACK}" target="_blank" rel="noopener noreferrer">Open a public issue instead</a></p>` : ''}
+      <div class="actions"><button class="btn quiet" value="no" formnovalidate data-cancel>Cancel</button><button class="btn" value="yes">File feedback</button></div></form>`);
+    const inp = fb.querySelector('#fb-in'), box = fb.querySelector('#fb-snap'), yes = fb.querySelector('[value="yes"]');
+    const ready = () => { yes.disabled = !inp.value.trim(); };
+    inp.value = text; inp.addEventListener('input', ready); ready();
+    fb.returnValue = '';
+    fb.onclose = () => {
+      if (fb.returnValue !== 'yes' || !inp.value.trim()) return;
+      const said = inp.value, { snapshot, ...where } = now;
+      let done = false;
+      // Through a capture's hook, so a page that lists items reads its list again. The filing ends at the server's answer, which
+      // `filed` says: what the page does after it can fail or hang, and never opens the form again over an item that is filed.
+      (window.SHELL_CAPTURE || fileCapture)({ kind: 'feedback', filed: m => { done = true; toast(m); }, feedback: { text: said, ...where, ...(box.checked ? { snapshot } : {}) } })
+        .catch(e => done ? console.error('The page did not read again after feedback', e) : openFeedback(said, box.checked, now, e.message));
+    };
+    modal(fb, inp);
+  }
+  rail.querySelector('#open-feedback')?.addEventListener('click', () => openFeedback());
+  // feedback:end
+
   // ---------- Palette ----------
   // why:start
   // The why search (pack sd:6019): text typed in the palette, a file path or a rule's words, reads /api/why
@@ -1426,7 +1580,7 @@
   function buildPal() {
     const o = OBJ.get(selId);
     const grp = t => html`<li role="presentation" class="grp">${t}</li>`;
-    put(palList, html`${o && live(o).length ? [grp(`Selected · ${o.label}`), live(o).map(c => html`<li role="option" data-run="${c.id}">${ICON(c.icon || 'play')}<span>${c.label}</span><code>${shownCli(c, o)}</code>${c.key ? html`<kbd>. ${c.key}</kbd>` : ''}</li>`)] : ''
+    put(palList, html`${o && live(o).length ? [grp(`Selected · ${o.label}`), live(o).map(c => html`<li role="option" data-run="${c.id}">${ICON(c.icon || 'play')}<span>${c.label}</span><code${c.secret ? html` data-secret` : ''}>${shownCli(c, o)}</code>${c.key ? html`<kbd>. ${c.key}</kbd>` : ''}</li>`)] : ''
       }${extra.length ? [grp('This page'), extra.map((c, i) => html`<li role="option" data-cmd="${i}">${ICON(c.icon || 'play')}<span>${c.label}</span>${c.key ? html`<kbd>${c.key}</kbd>` : ''}</li>`)] : ''
       }${VIEW_LIST.length > 1 ? [grp('Views'), VIEW_LIST.map(v => html`<li role="option" data-pview="${v.id}">${ICON('layout-dashboard')}<span>View: ${v.label}</span><kbd>v ${viewKey(v)}</kbd></li>`)] : ''
       }${grp('Anywhere')}<li role="option" data-capture>${ICON('plus')}<span>Capture a task, followup or note</span><kbd>n</kbd></li><li role="option" data-chat>${ICON('message-square')}<span>Ask in chat</span><kbd>c</kbd></li>${
@@ -1565,7 +1719,7 @@
   }
   // Filter dropdowns (sd:5158): one control for a filter with many values, in place of a row of chips. A multi filter is a
   // <details> menu of checkboxes whose summary names the pick (All, the one value, or a count); a single filter is a native
-  // <select> with an All option; help is html`…` drawn after it. opts: [[value, label, n, off]], n the count beside it, off why it cannot be picked: its box
+  // <select> with an All option, left out by all: null (a view choice, sd:15980); help is html`…` drawn after it. opts: [[value, label, n, off]], n the count beside it, off why it cannot be picked: its box
   // keeps aria-disabled and the tab order, and describes itself by the reason. on is the page's Set (multi) or string
   // (single); a value in on that no option has is still an option, so an address from another day can be unpicked.
   // Every control carries data-pick="key"; pickChange applies a change event to the page's F, redraws, and keeps the menu
@@ -1577,8 +1731,8 @@
     const set = on instanceof Set ? on : new Set(on ? [on] : []);
     const vals = [...opts, ...[...set].filter(v => !opts.some(o => o[0] === v)).map(v => [v, v])];
     if (!multi) {
-      return html`<div class="fgroup"><label class="label" for="f-${key}">${name}</label><select id="f-${key}" class="fsel" data-pick="${key}"><option value=""${set.size ? '' : html` selected`}>${all}</option>${
-        vals.map(([v, l, n]) => html`<option value="${v}"${set.size === 1 && set.has(v) ? html` selected` : ''}>${l}${n != null ? ` · ${n}` : ''}</option>`)}${set.size > 1 ? html`<option value="" disabled selected>${set.size} picked</option>` : ''}</select>${help}</div>`;
+      return html`<div class="fgroup"><label class="label" for="f-${key}">${name}</label><select id="f-${key}" class="fsel" data-pick="${key}">${all === null ? '' : html`<option value=""${set.size ? '' : html` selected`}>${all}</option>`}${
+        vals.map(([v, l, n, off]) => html`<option value="${v}"${set.size === 1 && set.has(v) ? html` selected` : ''}${off ? html` disabled title="${off}"` : ''}>${l}${n != null ? ` · ${n}` : ''}</option>`)}${set.size > 1 ? html`<option value="" disabled selected>${set.size} picked</option>` : ''}</select>${help}</div>`;
     }
     const one = set.size === 1 && vals.find(o => set.has(o[0]));
     return html`<div class="fgroup"><span class="label" id="f-${key}-l">${name}</span><details class="fpick" data-pick="${key}"${PICKS.has(key) ? html` open` : ''}><summary aria-labelledby="f-${key}-l f-${key}-v"><span id="f-${key}-v">${!set.size ? all : one ? one[1] : `${set.size} picked`}</span><span class="fpick-size" aria-hidden="true">${
@@ -1586,6 +1740,12 @@
       vals.map(([v, l, n, off], i) => { const why = `f-${key}-off-${i}`;
         return html`<label class="fpick-opt"><input type="checkbox" data-pick="${key}" value="${v}"${set.has(v) ? html` checked` : ''}${off ? html` aria-disabled="true" aria-describedby="${why}"` : ''}><span class="nm">${l}</span>${n != null ? html`<span class="n">${n}</span>` : ''}${off ? html`<small class="why" id="${why}">${off}</small>` : ''}</label>`; })}</div></details>${help}</div>`;
   }
+  // The one date range (sd:15980): every page that picks one draws it here, under one label and in these words. words are
+  // the page's own address words; off is { word: why } for a span the page cannot read yet.
+  const SPANS = { '': 'Any', '1h': '1 hour', today: 'Today', '24h': '1 day', '7d': '7 days', '30d': '30 days', '6mo': '6 months', '1y': '1 year', all: 'All',
+    1: '1 day', 7: '7 days', 30: '30 days' };
+  const range = (key, words, on, off = {}) =>
+    pick(key, 'Range', words.filter(Boolean).map(v => [v, SPANS[v], null, off[v]]), on, { all: words.includes('') ? SPANS[''] : null });
   // A change on a pick control: true when it was one. A box that is off goes back as it was and changes nothing.
   function pickChange(e, F, draw) {
     const t = e.target, key = t?.dataset?.pick;
@@ -1621,7 +1781,7 @@
     if (!text && !legend.length) return html``;
     return html`<p class="list-help">${legend.map(([mark, meaning]) => html`<span class="key">${mark} ${meaning}</span>`)}${text ? html`<span>${text}</span>` : ''}</p>`;
   }
-  const list = { SIZES, sortHead, sortBy, pageOf, pager, paging, keepFocus, rangeText, pageList, chips, listParams, listQuery, pick, pickChange, fseg, tok: ftok, fbar, count, help };
+  const list = { SIZES, sortHead, sortBy, pageOf, pager, paging, keepFocus, rangeText, pageList, chips, listParams, listQuery, pick, pickChange, range, fseg, tok: ftok, fbar, count, help };
   // list:end
 
   // ---------- Layout picker: one icon button and its menu (sd:5064; shared sd:5641) ----------
@@ -2137,7 +2297,7 @@
   // again on every page, a <details> menu that closes as the filter dropdowns' (.fpick) do: Esc, a press outside or focus leaving
   // closes it). It reads /api/usage/strip (usage_screen.strip) when the page loads and each time it opens: one row per
   // provider, and per cswap account for claude, with the windows its reading has, each with use, reset in this zone with
-  // its label, and pace; its read time; and the flag of the services that name it (Health's Status view). A reading not
+  // its label, and pace; its read time; and the flag of the services that name it (Machines' Services view). A reading not
   // read, or over 30 minutes old, is unknown with why and no number. The summary wears the worst state of the rows and
   // their flags; a read that failed is unknown, never ok. The lists' add and remove are Settings'.
   const UGLYPH = { ok: '●', caution: '▲', warning: '■', queued: '◌', unknown: '▨' };
@@ -2164,7 +2324,7 @@
   };
   function usageRow(r) {
     const f = r.service;
-    const flag = f && f.state !== 'ok' ? html`<a class="flag" href="${f.url && f.state !== 'unknown' ? f.url : '/health#view=status'}"${f.url && f.state !== 'unknown' ? html` target="_blank" rel="noopener noreferrer"` : ''}><span class="g-${f.state}" aria-hidden="true">${UGLYPH[f.state]}</span> ${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}</a>` : '';
+    const flag = f && f.state !== 'ok' ? html`<a class="flag" href="${f.url && f.state !== 'unknown' ? f.url : '/machines#view=status'}"${f.url && f.state !== 'unknown' ? html` target="_blank" rel="noopener noreferrer"` : ''}><span class="g-${f.state}" aria-hidden="true">${UGLYPH[f.state]}</span> ${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}</a>` : '';
     const body = r.state === 'unknown' ? html`<span class="why">Unknown: ${r.why}</span>`
       : html`${r.windows.map(w => html`<span class="w"><span class="wl">${w.label}</span><svg class="track" viewBox="0 0 100 1" preserveAspectRatio="none" role="img" aria-label="${`${w.label} window ${w.used}% used`}"><rect class="fill${w.used >= 100 ? ' warning' : w.used >= 80 ? ' caution' : ''}" width="${ubar(w.used)}" height="1"/></svg><b>${Math.round(w.used)}%</b>${w.resets_at ? html` · <time datetime="${w.resets_at}" title="${zoned(w.resets_at)}">${until(w.resets_at)}</time>` : ''}${pace(w.pace)}</span>`)}${money(r.balance, 'balance')}${money(r.spend, 'spent')}`;
     return html`<li data-state="${r.state}"><span class="nm"><span class="g-${r.state}" aria-hidden="true">${UGLYPH[r.state]}</span><span class="sr">${r.state} · </span>${r.label}${r.active ? html`<span class="act" title="active account" aria-hidden="true">◆</span><span class="sr"> · active account</span>` : ''}</span>
@@ -2188,7 +2348,7 @@
   const statusSum = state => html`${ICON('activity')}<span>Service status</span>${state ? html`<span class="g-${state}" aria-hidden="true">${UGLYPH[state]}</span><span class="sr"> ${state}</span>` : ''}`;
   const statusBody = down => html`<ul class="urows">${down.map(f => html`<li data-state="${f.state}"><span class="nm"><span class="g-${f.state}" aria-hidden="true">${UGLYPH[f.state]}</span><span class="sr">${f.state} · </span>${f.name}</span>
       <span class="ws">${f.url ? html`<a class="flag" href="${f.url}" target="_blank" rel="noopener noreferrer">${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}</a>` : `${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}`}</span><span class="age">${f.lasted ? `for ${f.lasted}` : ''}</span></li>`)}</ul>
-      <p class="foot"><a href="/health#view=status">Service status in Health</a></p>`;
+      <p class="foot"><a href="/machines#view=status">Services in Machines</a></p>`;
   const statusDrop = html`<details class="usage-drop" id="status-drop" hidden><summary class="btn quiet sm" id="status-sum">${statusSum('')}</summary><div class="fpick-menu ustrip" id="status-menu" role="group" aria-label="Service status"></div></details>`;
   // Wires the drawn dropdowns and returns their read, which Read again calls too: of overlapping reads only the newest
   // draws. A failed read, an answer without rows and a row that does not render all draw "Not read: why", unknown.

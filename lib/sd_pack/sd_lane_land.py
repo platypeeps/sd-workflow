@@ -133,7 +133,7 @@ def local_data(tree: pathlib.Path, generated: tuple[str, ...] = ()) -> str:
 
     `git worktree remove` deletes ignored files without --force, so an
     ignored `.env` or run output keeps the tree. `--untracked-files=all`
-    overrides `status.showUntrackedFiles=no`, which hides ignored files too. Build output is the Health
+    overrides `status.showUntrackedFiles=no`, which hides ignored files too. Build output is the Machines
     page's Remove merged rule (`health_collectors._disposable`), read by name
     as `sd_operations` reads the dashboard: it is not on bin/'s lint path.
     """

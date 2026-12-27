@@ -1,4 +1,4 @@
-"""Contributions (sd:2113): the GitHub page's Contributions view since sd:15772, and Reports' GitHub Settled view.
+"""Contributions (sd:2113): the GitHub page's Contributions view since sd:15772, and Metrics' Settled view.
 
 The page's document left the pack with the GitHub plugin (sd:15784), so no test here reads one: the pack keeps the
 script (`contributions.js`), the Settled view's script (`settled.js`, a view of Reports) and the routes
@@ -933,7 +933,7 @@ R.off = [w('contribution.ack', 'issue:""" + ISSUE + """'), w('contribution.nudge
 
     def test_the_page_draws_lanes_and_lamps_and_claims_no_github_reading(self):
         # The document here comes from rows without settle dates, as a pack before sd:5303 sends them.
-        # sd:15772: the settled counts are Reports' GitHub Settled view (TheSettledView).
+        # sd:15772: the settled counts are Metrics' Settled view (TheSettledView).
         out = self.run_page("")
         rows, lamps = out["html"]["rows"], out["html"]["annunciator"]
         for box in ("tp", "tp-note", "settled-tally", "bars"):
@@ -1250,7 +1250,7 @@ ELS.annunciator.listeners.click[0]({ target: lamp }); R.on = where(); R.html = E
 
     def test_contributions_is_the_github_pages_open_view_and_declares_none_itself(self):
         # sd:11305: Filed folded into Issues > Your issues. sd:5753: the hidden rows are Open's Show hidden filter, not a view.
-        # sd:15772: github.js declares the view, named Contributions; Settled is Reports' GitHub Settled (settled.js).
+        # sd:15772: github.js declares the view, named Contributions; Settled is Metrics' Settled view (settled.js).
         self.assertNotIn("window.PAGE_VIEWS", PAGE_JS)
         self.assertIn("window.PAGE_FILTER = { open: BY_TEXT };", PAGE_JS)
         views = re.findall(r"window\.PAGE_VIEWS = \[(.*?)\];", GITHUB_JS, re.S)[0]
@@ -1354,9 +1354,9 @@ document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'lib' } })
         self.assertEqual(set(out["slots"]), {"state-contributions"})
 
     def test_an_old_address_opens_where_the_view_went(self):
-        """Settled is Reports' GitHub Settled view. `/contributions` answers 404, so the script redirects nothing from it."""
+        """Settled is Metrics' Settled view. `/contributions` answers 404, so the script redirects nothing from it."""
         at = "location.hash = '#view=settled'; location.pathname = '/github';\n"
-        self.assertEqual(self.run_page("", search="?scope=external", extra=at).get("replaced"), "/reports?scope=external#view=settled")
+        self.assertEqual(self.run_page("", search="?scope=external", extra=at).get("replaced"), "/metrics?scope=external#view=settled")
         self.assertNotIn("'/contributions'", PAGE_JS)
         self.assertNotIn("replaced", self.run_page("", extra="location.hash = '#view=open'; location.pathname = '/github';\n"))
 
@@ -1501,7 +1501,7 @@ class TheForge(unittest.TestCase):
 
 
 class TheSettledView(Script):
-    """sd:15772: Settled is Reports' GitHub Settled view, drawn by `settled.js` from the same projection; these cases were
+    """sd:15772: Settled is Metrics' Settled view, drawn by `settled.js` from the same projection; these cases were
     the Contributions page's until then. It counts every repository: the Internal and External chips stayed with the list."""
 
     # The chart's box keeps its attributes, so a case reads the label a screen reader hears.

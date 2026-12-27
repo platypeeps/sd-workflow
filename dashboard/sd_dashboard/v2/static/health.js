@@ -1,5 +1,6 @@
 // Health v2 (sd:2115): the page script. It loads before shell.js, which reads what it declares.
-// Views: one at a time, Checkouts, Machine, Jobs and Service status (pack sd:9260), each its own reader of /api/health/<view> (health_screen.part),
+// Views (sd:15977): the ones whose panel the document holds. Jobs holds Schedules, Machines This machine and
+// Services, and the GitHub plugin's page Checkouts. Beside another script's views this one acts only while one of its own shows. Each is its own reader of /api/health/<view> (health_screen.part),
 // started the first time the view opens; PAGE_VIEWS declares them to the shell's view switch, which owns #view=<id>. The
 // lamps, the badge and each view's count are /api/health/summary, read at start and again after a view's read (after the
 // page's first only when that answer is newer than the lamps: sd:15863); it waits on no walker, so the strip draws before
@@ -11,8 +12,7 @@
 // Rows: the areas health_screen.document builds from the fleet child (worktree registrations),
 // Operations > Ports' reader (ports), the nightly credentials heartbeat (sd:2203) and
 // health_collectors (disk and merged branches, sd:2202 and sd:2204, and the machine-setup doctor, sd:3393).
-// Branch protection and Security moved to the GitHub page (sd:11202, protection.js); an old #view=github link goes
-// there. The Machine view also draws /api/health/toolbox, the other agents and drift (Management > Machine
+// Branch protection and Security moved to the GitHub page (sd:11202, protection.js). This machine also draws /api/health/toolbox, the other agents and drift (Management > Machine
 // until sd:11202), as markup.tile draws it.
 // Ported from the design source's products/system/designs/v2/health page, its stylesheet and script, at d82daa1.
 // An area with no reader shows as unknown with what it does not read, never as a clean lamp.
@@ -21,9 +21,6 @@
 // the cleanups (sd:3393, sd:5105) and Clean all safe, which lists every ready one first, each behind a confirm that names what goes, posting the row's revision, and a service's
 // Restart, Start and Stop (sd:3707), each a confirm that posts /api/services/<label>/<action>, `sd services`' own code.
 // Markup is html`…` from markup.js: every value put in it is escaped, and put() is the only way into the page.
-// sd:11202: an old Health > GitHub link opens the GitHub page's Protection view. sd:15785: that page is its plugin's
-// (SHELL_PAGES); without the plugin nothing serves it, so the link stays here.
-if (/^#view=github$/.test(location.hash) && location.pathname === '/health' && window.SHELL_PAGES?.GitHub) location.replace(`${window.SHELL_PAGES.GitHub}#view=protection`);
 // The Jobs view's calendar words (sd:11304, Management > Schedules' until then): pure, so a test calls them.
 // launchd calendars (StartCalendarInterval dicts) in the viewer's clock, which is the Mac's when the dashboard runs there.
 // A calendar entry names any of Month, Day, Weekday, Hour and Minute; the next run is the earliest entry's next match.
@@ -91,21 +88,23 @@ function human(schedule) {
   const NO_LAMP = new Set(['svc', 'ctr', 'stat']);
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
   const $ = id => document.getElementById(id);
-  // The views, for the shell's view switch: each panel is #view-<id> in health.html. `areas` is the page's own: the view
-  // an area's lamp or an ?area= value opens. health_screen.VIEWS is the same list.
-  window.PAGE_VIEWS = [
-    { id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br', 'gone'] },
-    { id: 'jobs', label: 'Jobs', api: '/api/health/jobs', areas: ['cred'] },
-    { id: 'machine', label: 'Machine', api: '/api/health/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
-    { id: 'status', label: 'Service status', api: '/api/health/status', areas: ['stat'] },
-  // sd:15784: a view is on the page that holds its panel. Health holds Jobs, Machine and Service status; Checkouts is the
-  // GitHub plugin's page (its document loads this script with the one panel).
-  ].filter(v => document.getElementById(`view-${v.id}`));
-  const HERE = new Set(window.PAGE_VIEWS.map(v => v.id)), WHOLE = HERE.has('machine'), ELSEWHERE = { checkouts: 'Checkouts' };
+  // The views, for the shell's view switch: each panel is #view-<id> in the page's document. `areas` is this script's own: the
+  // view an area's lamp or an ?area= value opens. health_screen.VIEWS is the same list.
+  // sd:15977: a page's scripts share it. Each adds the views whose panel the document holds, and the first one to declare a
+  // view owns the badge and the head's count. While another script's view shows, VIEW is null and this one draws nothing.
+  const OWNER = !window.PAGE_VIEWS;
+  window.PAGE_VIEWS = (window.PAGE_VIEWS || []).concat([{ id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br', 'gone'] },
+    { id: 'jobs', label: 'Schedules', key: 's', api: '/api/health/jobs', areas: ['cred'] },
+    { id: 'status', label: 'Services', key: 's', api: '/api/health/status', areas: ['stat'] },
+    { id: 'machine', label: 'This machine', key: 't', api: '/api/health/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
+  // sd:15784: a view is on the page that holds its panel. Jobs holds Schedules, Machines This machine and Services; Checkouts
+  // is the GitHub plugin's page (its document loads this script with the one panel).
+  ].filter(v => document.getElementById(`view-${v.id}`)));
+  const MINE = window.PAGE_VIEWS.filter(v => v.areas), HERE = new Set(MINE.map(v => v.id)), WHOLE = HERE.has('machine'), ELSEWHERE = { checkouts: 'Checkouts', jobs: 'Jobs' };
   // A lamp whose view is another page's opens that page; with no such page installed it is not shown.
   const away = l => (!HERE.has(l.view) && window.SHELL_PAGES?.[ELSEWHERE[l.view]]) || '';
   // The shell's Shapeshift bar is the text filter (sd:5539): it matches a row's repo, path and branch in every view.
-  window.PAGE_FILTER = Object.fromEntries(window.PAGE_VIEWS.map(v => [v.id, 'repo, path and branch']));
+  window.PAGE_FILTER = { ...window.PAGE_FILTER, ...Object.fromEntries(MINE.map(v => [v.id, 'repo, path and branch'])) };
 
   let DOC = null, AREAS = [], ROWS = [], SNOOZED = [], IGNORED = [], selected = null, query = '';
   let SUMMARY = null, VIEW = null, showing = 'findings', repos = 'managed';
@@ -113,7 +112,9 @@ function human(schedule) {
   // The Machine view's chooser (sd:9757): the hub first, then each machine with a stored reading. The viewer's pick is
   // kept in localStorage; the hub is no ?host=, another machine its stored reading at /api/health/machine?host=<name>.
   const HOST_KEY = 'health.machine';
-  let host = (() => { try { return localStorage.getItem(HOST_KEY) || ''; } catch (_) { return ''; } })();
+  let host = '';
+  const kept = () => { try { return localStorage.getItem(HOST_KEY) || ''; } catch (_) { return host; } };
+  host = kept();
   const machineSource = () => host ? `/api/health/machine?host=${encodeURIComponent(host)}` : '/api/health/machine';
   function chooseHost(value) {
     const hub = S.machine?.DOC?.machines?.hub;
@@ -132,6 +133,7 @@ function human(schedule) {
   }
   const F = { state: new Set(), area: new Set() };
   const byId = id => ROWS.find(r => r.id === id);
+  const rowEls = () => document.querySelectorAll(`#body-${VIEW} .ledger tbody tr[data-id]`); // the shown view's; none for another script's
   // Show: the areas' rows, or the ignored ones. State does the rest: it starts on the states that want something
   // (PROBLEMS) and Clear all returns it there, the page's home; with no State pressed every row shows (sd:7207).
   const QUIET = new Set(['ok', 'queued']);
@@ -142,7 +144,7 @@ function human(schedule) {
   // An ok or queued row counts as the area's only while its State is pressed or none is: the tally and the quiet line read it.
   const drawn = r => scoped(r) && (!QUIET.has(r.state) || !F.state.size || F.state.has(r.state));
   const listed = () => (showing === 'ignored' ? IGNORED : ROWS).filter(scoped);
-  const viewOf = area => PAGE_VIEWS.find(v => v.areas.includes(area))?.id;
+  const viewOf = area => MINE.find(v => v.areas.includes(area))?.id;
 
   // A clock time in the viewer's zone, with its label: Thu 14:05 and the local zone's abbreviation.
   const zoned = iso => new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
@@ -169,12 +171,14 @@ function human(schedule) {
     const L = SUMMARY ? SUMMARY.lamps : [], own = ownLamps();
     return (own ? L.map(l => own.find(o => o.id === l.id) || l) : L).filter(l => HERE.has(l.view) || (WHOLE && away(l)));
   };
+  // The strip is #annunciator, or #annunciator-health on a page whose other views have strips of their own.
+  const strip = () => $('annunciator-health') || $('annunciator');
   // Every area's lamp, from the summary: pressing one opens its view with its area alone, or toggles it in this view.
   function lamps() {
     const L = lampsNow();
-    put($('annunciator'), cells([...L.filter(l => !NO_LAMP.has(l.id)).map(l => ({ button: true, state: l.state, pressed: F.area.has(l.id),
+    put(strip(), cells([...L.filter(l => !NO_LAMP.has(l.id)).map(l => ({ button: true, state: l.state, pressed: F.area.has(l.id),
       attrs: html` data-area="${l.id}"`, label: l.name, mark: I(LOOK[l.id]?.[0] || 'circle-help'), val: lampValue(l),
-      sr: `state ${l.state} · ${l.view === VIEW ? `shows only ${l.name} rows` : `opens ${PAGE_VIEWS.find(v => v.id === l.view)?.label || ELSEWHERE[l.view]}`}` }))]));
+      sr: `state ${l.state} · ${l.view === VIEW ? `shows only ${l.name} rows` : `opens ${MINE.find(v => v.id === l.view)?.label || ELSEWHERE[l.view]}`}` }))]));
   }
 
   // ---------- Views ----------
@@ -192,7 +196,7 @@ function human(schedule) {
   const readToolbox = () => shell.getJSON('/api/health/toolbox').then(d => { TOOLBOX = d; }, e => { TOOLBOX = { error: e.message }; })
     .then(() => { if (VIEW === 'machine') apply(); });
   const toolbox = () => VIEW !== 'machine' || DOC?.host ? '' : html`<section class="area" id="toolbox" aria-labelledby="h-toolbox">
-    <div class="sec-head"><h2 id="h-toolbox">${I('monitor')}Jobs and agents</h2><p class="tally">This Mac's other agents and setup drift · its scheduled jobs are in <a href="#view=jobs">Jobs &gt; Schedules</a></p></div>
+    <div class="sec-head"><h2 id="h-toolbox">${I('monitor')}Jobs and agents</h2><p class="tally">This Mac's other agents and setup drift · its scheduled jobs are in <a href="/jobs#view=jobs">Jobs &gt; Schedules</a></p></div>
     ${!TOOLBOX ? html`<p class="why">Reading the jobs and agents…</p>` : TOOLBOX.sections ? tile(TOOLBOX)
       : html`<p class="unread"><b>Not read:</b> ${TOOLBOX.error || 'the answer had no sections'}</p>`}</section>`;
 
@@ -278,18 +282,27 @@ function human(schedule) {
       <dt>Last exit</dt><dd>${c.last_signal != null ? `signal ${c.last_signal}` : c.last_exit ?? 'not run since load'}${c.last_exit === 127 ? ' · command not found' : ''}</dd>
       <dt>Last run</dt><dd>${lastDetail(c)}</dd><dt>Run stamp</dt><dd class="mono">local-cron-jobs/logs/.${c.name}.stamp</dd><dt>Last request</dt><dd>${requestDetail(c.last_request)}</dd></dl>
       <h3>Last 7 days</h3><p class="tally">${days(c).map(x => html`<span title="${x.d}: ${x.t}"><span class="${RD.glyphClass(x.st)}" aria-hidden="true">${x.g}</span> ${RD.dayName(x.d)}<span class="sr"> ${x.t}</span></span>`)}</p>
-      <p><a href="/reports?job=${encodeURIComponent(c.name)}">Reports from ${c.name}</a></p>
+      <p><a href="/jobs?job=${encodeURIComponent(c.name)}#view=reports">Reports from ${c.name}</a></p>
       ${c.last_exit === 127 ? html`<p class="why">Exit 127: the shell could not find the command. A retry fails the same way until the path is fixed.</p>` : ''}
       <h3>Fix</h3>${shell.commands.bar(id)}${routineDetail(c)}${logDetail(c)}`);
     shell.commands.select(id);
     shell.suggest([`Why did ${c.name} exit ${c.last_exit ?? 0}?`, `What does ${c.name} do and who reads its output?`, 'Which schedules overlap tonight?']);
   }
 
+  let left = false; // another script's view showed since: it holds the address, the clock and Details
   function onView({ id, first }) {
+    if (!HERE.has(id)) { VIEW = null; left = true; return; }
+    window.PAGE_LIST = LISTED; window.PAGE_AGAIN = AGAIN;
     VIEW = id; use(id);
-    const keep = PAGE_VIEWS.find(v => v.id === id).areas;
+    const keep = MINE.find(v => v.id === id).areas;
     [...F.area].forEach(a => { if (!keep.includes(a)) F.area.delete(a); });
     lamps(); window.snooze.draw($('snoozed'), SNOOZED); apply();
+    const back = left; left = false;
+    if (back) show(selected);
+    if (!started && !OWNER) readSummary();
+    // Fleet's Details keep a machine for this view and open it (management.js).
+    if (id === 'machine' && host !== kept()) { host = kept(); selected = null; if (!first) load(); }
+    else if (back && !first) load(); // a write or an Undo on the other script's view may have changed these rows
     if (first) { readers[id] = shell.read(spec(id)); load(!started); started = true; }
   }
 
@@ -378,11 +391,11 @@ function human(schedule) {
       <h3>Fix</h3>${shell.commands.bar(r.id)}
       ${r.note ? html`<p class="why">${r.note}</p>` : ''}`);
     shell.commands.select(r.id);
-    shell.suggest([`Why is this ${r.state}?`, 'What does the fix touch?', 'Which Health row should I fix first?']);
+    shell.suggest([`Why is this ${r.state}?`, 'What does the fix touch?', 'Which row should I fix first?']);
   }
   function select(id, open) {
     selected = id;
-    document.querySelectorAll('.ledger tbody tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', tr.dataset.id === id ? 'true' : 'false'));
+    rowEls().forEach(tr => tr.setAttribute('aria-selected', tr.dataset.id === id ? 'true' : 'false'));
     show(id);
     if (open) shell.openPane('tab-details');
   }
@@ -402,15 +415,18 @@ function human(schedule) {
     put($(`body-${VIEW}`), html`${chooser()}${DOC ? filters() : ''}${DOC && showing === 'ignored' ? ignored() : html`${areas()}${toolbox()}${schedules()}`}`);
     // The selection is always a row the viewer can see: the first visible one, or none with the reason.
     // sd:9312: S[VIEW] is undefined until the view's first read settles, null after a failed one.
-    shell.reconcile({ rows: document.querySelectorAll('.ledger tbody tr[data-id]'), current: selected, select: id => select(id, false),
-      clear: () => { selected = null; put($('details'), html`<p class="why">${!DOC ? (S[VIEW] === undefined ? 'Nothing is selected: Health is still being read.' : 'Nothing is selected: Health could not be read.') : showing === 'ignored' ? 'Nothing is selected: an ignored row has Unignore only. Show findings to pick a row.' : !ROWS.some(scoped) ? (ROWS.length ? 'Nothing is selected: every row here is of a repo that is not managed. Repos all lists them.' : 'Nothing is selected: no area raised a row.') : filtering() ? 'No row matches the filter, so nothing is selected.' : 'Nothing is selected: no row here wants you. Press ok or queued in State to list those rows.'}</p>`); } });
+    shell.reconcile({ rows: rowEls(), current: selected, select: id => select(id, false),
+      // Only where one stands: with none yet, a null would drop a link's ?row= before the first read.
+      clear: () => { selected = null; if (shell.commands.selected?.()) shell.commands.select(null); put($('details'), html`<p class="why">${!DOC ? (S[VIEW] === undefined ? 'Nothing is selected: the view is still being read.' : 'Nothing is selected: the view could not be read.') : showing === 'ignored' ? 'Nothing is selected: an ignored row has Unignore only. Show findings to pick a row.' : !ROWS.some(scoped) ? (ROWS.length ? 'Nothing is selected: every row here is of a repo that is not managed. Repos all lists them.' : 'Nothing is selected: no area raised a row.') : filtering() ? 'No row matches the filter, so nothing is selected.' : 'Nothing is selected: no row here wants you. Press ok or queued in State to list those rows.'}</p>`); } });
     writeURL();
   }
   // Clear all returns State to its start, the problem states, not to no State pressed: the page's home is what wants you.
   function clearFilters() { const had = filtering(); F.state = new Set(PROBLEMS); F.area.clear(); query = ''; shell.filter(''); lamps(); apply(); return had; }
 
+  // The owner's alone: on a page another script owns, the lamps say it.
   // The badge is the summary's (sd:3446, health_screen._attention over every area); the subhead says it in words.
   function attention() {
+    if (!OWNER) return;
     window.PAGE_ATTENTION = SUMMARY && SUMMARY.attention || { state: 'unknown', n: 0, what: 'rows' };
     // A page of one view counts its own lamps: the summary's badge is every area's.
     // shortcut: the count is the loudest lamps' rows, not the summary's row walk; read the rows once the two differ.
@@ -418,8 +434,8 @@ function human(schedule) {
       window.PAGE_ATTENTION = { state, n: L.filter(l => l.state === state).reduce((n, l) => n + (l.n || 0), 0), what: state === 'warning' ? 'findings want you' : 'findings to watch' }; }
     shell.attention(window.PAGE_ATTENTION);
     const a = window.PAGE_ATTENTION, failed = lampsNow().filter(l => l.error).length;
-    put($('subhead'), SUMMARY ? html`${WHOLE ? `${plural(PAGE_VIEWS.length, 'view')} · ` : ''}${a.n ? `${a.n} ${a.state} ${a.n === 1 ? 'row wants' : 'rows want'} you` : 'no row wants you'}${failed ? ` · ${plural(failed, 'area')} not read` : ''} · read <time class="rel" datetime="${SUMMARY.read}"></time>`
-      : html`Health's summary could not be read.`);
+    put($('subhead'), SUMMARY ? html`${a.n ? `${a.n} ${a.state} ${a.n === 1 ? 'row wants' : 'rows want'} you` : 'no row wants you'}${failed ? ` · ${plural(failed, 'area')} not read` : ''} · read <time class="rel" datetime="${SUMMARY.read}"></time>`
+      : html`The summary could not be read.`);
   }
   // The summary: every lamp, the badge and each view's count of rows that want you, read at start and again after a view's
   // read. A failed one clears the strip; a view with an area not read has no count.
@@ -428,7 +444,7 @@ function human(schedule) {
     .then(() => {
       attention(); lamps();
       // A chosen machine's tab counts its own areas alone: the view shows no other.
-      PAGE_VIEWS.forEach(v => { const L = v.id === 'machine' && ownLamps() || lampsNow().filter(l => l.view === v.id);
+      MINE.forEach(v => { const L = v.id === 'machine' && ownLamps() || lampsNow().filter(l => l.view === v.id);
         shell.view.count(v.id, L.length && L.every(l => l.n != null) ? L.reduce((n, l) => n + l.n, 0) : null); });
     });
 
@@ -446,8 +462,9 @@ function human(schedule) {
   // Read again (sd:5638): the shell's head button reads the shown view and the lamps again; sd:6697
   // dropped the Observed lamp.
   window.PAGE_AGAIN = { title: 'Refresh this view and the status lights', run: load };
+  const AGAIN = window.PAGE_AGAIN;
   const spec = view => ({
-    source: view === 'machine' ? machineSource : `/api/health/${view}`, what: `the ${PAGE_VIEWS.find(v => v.id === view).label} rows`,
+    source: view === 'machine' ? machineSource : `/api/health/${view}`, what: `the ${MINE.find(v => v.id === view).label} rows`,
     // Each view's reading state sits in its own panel, and a late read of a view not open leaves the selection alone.
     slot: `state-${view}`, active: () => view === VIEW,
     adopt: doc => {
@@ -498,9 +515,9 @@ function human(schedule) {
   }, e => {
     load();
     if (e.status >= 400 && e.status < 500) throw e;
-    return `Not known what changed · ${o.label}: ${e.message}. Health was read again; check the row before you act again.`;
+    return `Not known what changed · ${o.label}: ${e.message}. The page was read again; check the row before you act again.`;
   });
-  const revised = o => !!o.revision || 'the row carries no revision: read Health again';
+  const revised = o => !!o.revision || 'the row carries no revision: read the page again';
   // The Checkouts cleanups by row type: when each runs, what it does in a few words, and its line. Each command's `when`
   // is its `ready`, and Clean all safe runs a row only where that answers true.
   const CLEAN = {
@@ -522,7 +539,7 @@ function human(schedule) {
       } catch (e) {
         if (!(e.status >= 400 && e.status < 500)) {
           load();
-          return `Clean all safe stopped · not known what changed · ${r.what}: ${e.message}.${said.length ? ` Before it: ${said.join(' · ')}.` : ''} Health was read again; check the rows before you act again.`;
+          return `Clean all safe stopped · not known what changed · ${r.what}: ${e.message}.${said.length ? ` Before it: ${said.join(' · ')}.` : ''} The page was read again; check the rows before you act again.`;
         }
         said.push(`${r.what}: not changed (${e.message})`);
       }
@@ -537,7 +554,7 @@ function human(schedule) {
   }, e => {
     load();
     if (e.status >= 400 && e.status < 500) throw e;
-    return `Not known what changed · ${o.facts.Label}: ${e.message}. Health was read again; check the row before you act again.`;
+    return `Not known what changed · ${o.facts.Label}: ${e.message}. The page was read again; check the row before you act again.`;
   });
   // A job write (sd:3388, sd:11304): its 200 carries launchctl's answer (commands.answered); a 4xx wrote nothing and says
   // why; any other failure, or no answer, may follow a request that was sent, so the page reads again and says it is not known.
@@ -548,7 +565,7 @@ function human(schedule) {
   }, e => {
     load();
     if (e.status >= 400 && e.status < 500) throw e;
-    return `Not known whether ${o.job} was ${verb}: ${e.message}. Health was read again; check ${o.job} before you act again.`;
+    return `Not known whether ${o.job} was ${verb}: ${e.message}. The page was read again; check ${o.job} before you act again.`;
   });
   // A routine write (sd:11887): on only for a routine the read found. A 4xx wrote nothing and says why; any other
   // failure may follow a write that landed, so the page reads again and says it is not known.
@@ -557,7 +574,7 @@ function human(schedule) {
   // newer draft (sd:11887 lane review).
   const SAVING = new Set();
   const routineFound = o => !o.routine ? 'this job\'s prompt names no routine' : o.routine.error
-    || (!o.routine.revision ? 'the routine carries no revision: read Health again' : true);
+    || (!o.routine.revision ? 'the routine carries no revision: read the page again' : true);
   const routineReady = o => routineFound(o) !== true ? routineFound(o)
     : SAVING.has(o.routine.item) ? 'a save of this routine is still pending: wait for its answer'
     : o.routine.body.includes('\u0000') ? 'the prompt holds a NUL character, which a browser cannot edit: edit it with sd store' : true;
@@ -625,13 +642,13 @@ function human(schedule) {
       return `Routine saved · ${r.name}`;
     }, e => {
       const known = e.status >= 400 && e.status < 500;
-      const why = e.status === 409 ? `The stored prompt changed since you opened it (${e.message}); Health was read again: saving replaces the new text with yours.`
-        : known ? `Not saved: ${e.message}.` : `Not known whether it was saved: ${e.message}; Health was read again.`;
+      const why = e.status === 409 ? `The stored prompt changed since you opened it (${e.message}); the page was read again: saving replaces the new text with yours.`
+        : known ? `Not saved: ${e.message}.` : `Not known whether it was saved: ${e.message}; the page was read again.`;
       // A draft kept while this save was pending is newer than its body: it stays, and only the page is read again.
       const newer = JSON.stringify(draft(o) ?? null) !== before;
       return (newer ? load() : reopen(o, body, why)).then(() => {
         if (known) throw e;
-        return `Not known whether ${r.name} was saved: ${e.message}. Health was read again; check its body before you edit again.`;
+        return `Not known whether ${r.name} was saved: ${e.message}. The page was read again; check its body before you edit again.`;
       });
     });
   };
@@ -649,28 +666,24 @@ function human(schedule) {
     }, e => {
       load();
       if (e.status >= 400 && e.status < 500) throw e;
-      return `Not known whether ${r.name} was ${verb}: ${e.message}. Health was read again; check its stage before you act again.`;
+      return `Not known whether ${r.name} was ${verb}: ${e.message}. The page was read again; check its stage before you act again.`;
     }); };
   const statusHref = o =>(o.list || []).find(x => x.href)?.href || o.url || '';
   // A satellite's row is a stored reading: an action here would run on this hub, so its line is for that host.
   const local = o => !o.host || `read on ${o.host}: this hub would run it on itself; run the line on ${o.host}`;
   const can = action => o => local(o) !== true ? local(o)
     : revised(o) === true ? (o.can[action].allowed || o.can[action].reason) : revised(o);
-  window.PAGE_COMMANDS = [
-    { label: 'Read Health again', icon: 'rotate-ccw', run: () => load() },
-    { label: 'Open Sessions in Management', icon: 'folder-x', run: () => { location.href = '/management#view=sessions'; } },
-  ];
-  window.PAGE_LIST = { rows: () => document.querySelectorAll('.ledger tbody tr[data-id]'), current: () => selected,
-    select: id => select(id, false), clear: () => clearFilters() };
+  window.PAGE_COMMANDS = [...(window.PAGE_COMMANDS || []), { label: 'Read the shown view again', icon: 'rotate-ccw', run: () => window.PAGE_AGAIN.run() }];
+  const LISTED = window.PAGE_LIST = { when: () => !!VIEW, rows: rowEls, current: () => selected, select: id => select(id, false), clear: () => !!VIEW && clearFilters() };
 
   document.addEventListener('DOMContentLoaded', () => {
     const C = shell.commands;
     C.put({ id: 'cleanup:safe', type: 'safe cleanups', label: 'Clean all safe' });
     C.register(
       // sd:5886: a doctor or credentials row runs its read and shows it in Details; every other check reads Health again.
-      { id: 'check.recheck', on: 'check', label: 'Re-check', does: o => RECHECK.test(o.id) ? 'Runs this check again and shows its output in Details.' : 'Reads Health again.', key: 'e', icon: 'rotate-ccw', risk: 'safe', executes: true, primary: () => true,
+      { id: 'check.recheck', on: 'check', label: 'Re-check', does: o => RECHECK.test(o.id) ? 'Runs this check again and shows its output in Details.' : 'Reads the view again.', key: 'e', icon: 'rotate-ccw', risk: 'safe', executes: true, primary: () => true,
         cli: o => o.cli, sends: o => RECHECK.test(o.id) ? `POST /api/actions/run {action: check.run, row: ${o.id}}` : 'GET /api/health/summary',
-        run: o => RECHECK.test(o.id) ? run(o, 'check.run', { row: o.id }) : (load(), 'Reading Health again') },
+        run: o => RECHECK.test(o.id) ? run(o, 'check.run', { row: o.id }) : (load(), 'Reading the view again') },
       // pack sd:6684: a doctor row runs the doctor again, and Fix files its finding in the system repo, or reuses the open item
       // with its ref, then starts a builder on it through the item's Fix (commands.js).
       { id: 'doctor check.run', on: 'doctor check', label: 'Run doctor', does: 'Runs the machine self-check and shows the result in Details.', key: 'e', icon: 'rotate-ccw', risk: 'safe', executes: true, primary: () => true,
@@ -785,19 +798,21 @@ function human(schedule) {
       types: ['check', 'doctor check', 'storage folder', 'build output', 'volume', 'worktree registrations', 'unread registrations', 'merged branches', 'merged worktrees', 'missing checkout', 'port',
         'credential', 'service', 'dashboard service', 'launch agent', 'service status'] });
 
-    const u = new URLSearchParams(location.search);
+    // An ?area= link opens that area's view unless #view= names one. The shell's first shell:view fires after this listener.
+    let u = new URLSearchParams(location.search);
+    const asked = viewOf((u.get('area') || '').split(',')[0]);
+    if (asked && !hashView()) { history.replaceState(null, '', `${location.pathname}${location.search}#view=${asked}`); shell.view.show(asked); }
+    // The query is this script's only when the page opens on one of its views.
+    if (!HERE.has(shell.view.current())) u = new URLSearchParams();
     // No ?state= is the start; an empty one is no State pressed, as is an old ?show=all link (sd:7207).
     F.state = new Set(u.get('state') !== null ? u.get('state').split(',').filter(s => STATES.includes(s)) : u.get('show') === 'all' ? [] : PROBLEMS);
     (u.get('area') || '').split(',').filter(Boolean).forEach(a => F.area.add(a));
     query = (u.get('q') || '').trim().toLowerCase(); // the shell's bar reads ?q= too
     showing = u.get('show') === 'ignored' ? 'ignored' : 'findings';
     repos = u.get('repos') === 'all' ? 'all' : 'managed';
-    // An ?area= link opens that area's view unless #view= names one. The shell's first shell:view fires after this listener.
-    const asked = viewOf([...F.area][0]);
-    if (asked && !hashView()) { history.replaceState(null, '', `${location.pathname}${location.search}#view=${asked}`); shell.view.show(asked); }
 
     // Each panel: its filter bar (segments, tokens, Clear all) and a row.
-    PAGE_VIEWS.forEach(v => $(`view-${v.id}`).addEventListener('click', e => {
+    MINE.forEach(v => $(`view-${v.id}`).addEventListener('click', e => {
       if (e.target.closest('[data-fclear]')) { clearFilters(); return; }
       const c = e.target.closest('[data-f]');
       if (c && c.dataset.f === 'show') { if (c.dataset.v !== showing) { showing = c.dataset.v; apply(); } return; }
@@ -807,12 +822,12 @@ function human(schedule) {
       if (e.target.closest('.rowact') || e.target.closest('.help')) return;
       const tr = e.target.closest('tbody tr[data-id]'); if (tr) select(tr.dataset.id, true);
     }));
-    PAGE_VIEWS.forEach(v => $(`view-${v.id}`).addEventListener('change', e => {
+    MINE.forEach(v => $(`view-${v.id}`).addEventListener('change', e => {
       if (e.target.id === 'machine-host') { chooseHost(e.target.value); return; }
       shell.list.pickChange(e, F, () => { lamps(); apply(); });
     }));
     // A lamp is the Area pick's value for its area: pressing it adds the area to the filter, pressing it again takes it out.
-    $('annunciator').addEventListener('click', e => {
+    strip().addEventListener('click', e => {
       const c = e.target.closest('button.cell'); if (!c) return;
       const id = c.dataset.area, lamp = lampsNow().find(l => l.id === id);
       if (lamp && away(lamp)) { location.href = `${away(lamp)}?area=${encodeURIComponent(id)}`; return; }
@@ -821,11 +836,15 @@ function human(schedule) {
       lamps(); apply();
     });
     // The text filter is the shell's Shapeshift bar (sd:5539).
-    document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if (q !== query) { query = q; apply(); } });
-    document.addEventListener('shell:open', e => { if (byId(e.detail) || cronBy(e.detail)) select(e.detail, true); });
-    document.addEventListener('shell:picked', e => { document.querySelectorAll('.ledger tbody tr[data-id]').forEach(tr => tr.toggleAttribute('data-picked', e.detail.includes(tr.dataset.id))); });
+    document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if ((!e.detail.view || HERE.has(e.detail.view)) && q !== query) { query = q; apply(); } });
+    document.addEventListener('shell:open', e => {
+      const at = MINE.find(v => S[v.id]?.ROWS.some(r => r.id === e.detail) || S[v.id]?.CRON.some(c => `cron:${c.name}` === e.detail)); if (!at) return;
+      if (at.id !== VIEW) shell.view.show(at.id);
+      select(e.detail, true);
+    });
+    document.addEventListener('shell:picked', e => { rowEls().forEach(tr => tr.toggleAttribute('data-picked', e.detail.includes(tr.dataset.id))); });
 
     document.addEventListener('shell:view', e => onView(e.detail));
-    readSummary();
+    if (OWNER) readSummary();
   });
 })();

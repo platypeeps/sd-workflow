@@ -31,7 +31,7 @@ Failure table (step, state moved, failure, recovery, test in `test_pr_merge.py`)
   `StaleItem`, no branch (`test_a_head_that_moved_during_the_fetch_makes_no_branch`).
 - 2 Branch: `pr/<n>` at the head. A stop after it: the next preview names it, `resume`, and Merge skips the fetch
   (`test_a_run_stopped_before_the_worktree_adds_it_on_the_next_merge`). A `pr/<n>` at another head (an older copy, or
-  the lane's own merge commits) is refused, naming both; recovery: remove that worktree and branch (Health > Checkouts)
+  the lane's own merge commits) is refused, naming both; recovery: remove that worktree and branch (Machines > Checkouts)
   once the lane holds no entry for it, then Merge again (`test_a_branch_at_another_head_is_refused_naming_both`).
 - 3 Worktree: the folder. A stop after it: `resume` finds it in `git worktree list` and keeps it
   (`test_an_enqueue_the_lane_refused_is_enqueued_again_with_the_same_item`). A folder at that path that is not
@@ -142,12 +142,12 @@ def _read(connection, repo: str, number: int) -> dict:
     trees = _worktrees(path)
     worktree = trees.get(f"refs/heads/{branch}") or str(Path.home() / "worktrees" / f"{path.name}-pr-{number}")
     if tip and (os.path.realpath(worktree), tip) in merged_heads(connection):
-        raise ValueError(f"The lane already merged {tip[:12]} from {worktree}: remove {branch} (Health > Checkouts) "
+        raise ValueError(f"The lane already merged {tip[:12]} from {worktree}: remove {branch} (Machines > Checkouts) "
                          "before Merge copies it again. Nothing moved.")
     if tip and tip != head:
         raise ValueError(f"{branch} holds {tip[:12]}, but {repo}#{number}'s head is {head[:12]}: an earlier copy, or "
                          f"the lane's work on it. Once the lane holds no entry for it, remove {worktree} and {branch} "
-                         "(Health > Checkouts), then Merge again. Nothing moved.")
+                         "(Machines > Checkouts), then Merge again. Nothing moved.")
     listed_tree = f"refs/heads/{branch}" in trees
     if not listed_tree and (os.path.lexists(worktree)):
         raise ValueError(f"{worktree} exists and is not {branch}'s worktree. Move it aside, then Merge again. "

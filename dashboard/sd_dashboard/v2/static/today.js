@@ -1,5 +1,5 @@
 // Today v2 (sd:2110): the page script. It loads before shell.js, which reads what it declares.
-// pack sd:7084: the annunciator heads the page; the rail switches Needs you, Queue, Since yesterday and Timeline, each
+// pack sd:7084: the annunciator heads Needs you (sd:15983); the rail switches Needs you, Queue, Since yesterday and Timeline, each
 // a view-<id> panel, from /api/now (now_screen.document); Queue reads the lane and build documents too (pack sd:7234). A lamp that filters Needs you shows that view.
 // Needs you is the document's `needs`: every fact that asks for an act, ranked in the bands, a kind of many rows folded into
 // one group row. A group opens in place to its first rows, then "N more". A lamp or an intent shows only its rows; the
@@ -19,8 +19,8 @@
   else if (was === 'queues' || was === 'motion') history.replaceState(null, '', `/today${location.search}#view=queue`);
 }
 // moved:end
-// The bar's text filters Needs you on that view alone (sd:15855: not the folded Running now table above it).
-window.PAGE_FILTER = { needs: 'needs you' };
+// What the bar's text filters on the views with a table: on the Queue not the folded Running now table (sd:15855).
+window.PAGE_FILTER = { needs: 'needs you', queue: 'queue' };
 // pack sd:7218: what runs now comes second, after Needs you; pack sd:7234: the Queue view holds it, In motion folded in.
 window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue', label: 'Queue', key: 'q' },
   { id: 'digest', label: 'Since yesterday', key: 'y' }, { id: 'timeline', label: 'Timeline', key: 't' }];
@@ -31,9 +31,7 @@ window.TODAY_PINNED = [];
   const { html, put } = window.markup;
   const main = document.querySelector('main'), used = new Set(window.PAGE_VIEWS.map(v => v.key));
   const pins = Array.isArray(window.TODAY_PINS) ? window.TODAY_PINS : [];
-  // sd:15772: a pin of a document root named as a plugin page's route is that page's view (/ponytail), not Today's.
-  const claimed = p => (window.SHELL_PLUGINS || []).some(x => String(p?.href).startsWith(`/documents${x.route}/`));
-  pins.filter(p => !claimed(p)).forEach(p => {
+  pins.forEach(p => {
     if (!main || !p || !/^pin-[a-z0-9-]+$/.test(p.id) || typeof p.label !== 'string' || !p.label
       || typeof p.href !== 'string' || !p.href.startsWith('/documents/') || window.PAGE_VIEWS.some(v => v.id === p.id)) return;
     const key = [...p.label.toLowerCase()].find(c => /[a-z]/.test(c) && !used.has(c));
@@ -53,12 +51,12 @@ window.TODAY_PINNED = [];
   // now_screen bands → design.md state grammar.
   const STATE = { broken: 'warning', look: 'caution', queued: 'queued' };
   const GLYPH = { warning: '■', caution: '▲', queued: '◌', ok: '●', unknown: '▨' };
-  // Each source's label, icon, and the page that shows it in full, with that page's name (sd:3402); jobs are Health's (sd:11304).
+  // Each source's label, icon, and the page that shows it in full, with that page's name (sd:3402); jobs are Jobs' (sd:15977).
   // sd:15785: pull requests are the GitHub plugin's page, so the link is there only where that page is (SHELL_PAGES).
-  // sd:15865: Repos is a plugin's page too; Management has no Repos view.
+  // sd:15865: Repos is a plugin's page too.
   const GITHUB = window.SHELL_PAGES?.GitHub, REPOS = window.SHELL_PAGES?.Repos;
-  const SRC = { jobs: ['Jobs', 'activity', '/health#view=jobs', 'Health'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/management#view=sessions', 'Management'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
-    lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/reports', 'Reports'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
+  const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/machines#view=sessions', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
+    lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/jobs#view=reports', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
   const TYPE = { job: 'job', pr: 'pull request', ahead: 'repo', dirty: 'repo', pinned: 'repo', worktree: 'sessions', dark: 'collector', item: 'work item',
     report: 'report', mail: 'mail thread', lane: 'lane entry', flaky: 'flaky head', group: 'group', triage: 'decision queues' };
@@ -74,6 +72,14 @@ window.TODAY_PINNED = [];
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 
   let DOC = null, NEEDS = [], ALL = new Map(), OTHER = new Map(), SNOOZED = [], ACTIVE = null, srcFilter = null, intent = null, query = '', picked = [];
+  // sd:15983: Running now draws from RUN, the newest /api/now answer: the page's own read, or the one each Queue read starts
+  // beside its documents (readRun). RUN null: runWhy says why it was not read. runN numbers the reads and runOut is the
+  // newest that failed: an answer from before a failure brings nothing back. runBy is the read RUN came from: the server
+  // stamps to the second, so of two answers with one time the later asked wins.
+  let RUN = null, runWhy = '', runN = 0, runOut = 0, runBy = 0;
+  const runDoc = (doc, n) => {
+    if (doc.now && (!RUN || doc.now > RUN.now || (doc.now === RUN.now && n >= runBy))) { RUN = doc; runBy = n; }
+  };
   // pack sd:7271: the Queue view's suggested rows, keyed by item number as Tasks keys a task (?row=<id>): SUGG is each one
   // the read suggests, SROW its /api/tasks row once its Details were read, and TD the Tasks page's Details (task-details.js).
   // OPENI is All items' rows (#40961): each repo's other open tasks, in TD's task shape, from /api/tasks while it is on.
@@ -209,7 +215,7 @@ window.TODAY_PINNED = [];
     });
     runs.forEach(b => found.set(`run:${b.run}`, { obj: { type: 'build run', label: `Build run ${b.run}` }, draw: () => runDetails(b) }));
     (T.landed || []).forEach(m => found.set(`landed:${m.item}`, { obj: { type: 'delivered item', label: m.what, item: m.item }, draw: () => landedDetails(m) }));
-    [['jobs', 'Job', '/health#view=jobs', 'Jobs in Health'], ['briefs', 'Brief', '/briefs', 'Briefs']].forEach(([k, kind, href, where]) => (T[k] || [])
+    [['jobs', 'Job', '/jobs#view=jobs', 'Schedules'], ['briefs', 'Brief', '/briefs', 'Briefs']].forEach(([k, kind, href, where]) => (T[k] || [])
       .filter(m => !ALL.has(m.id)).forEach(m => found.set(m.id, { obj: { type: 'day mark', label: m.what }, draw: () => html`<p class="kind"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> ${kind} · not listed</p>
         <h2>${m.what}</h2><dl><dt>At</dt><dd>${whenAt(m.at)}</dd></dl>
         <p class="why">This mark's row is no longer on Needs you: it was snoozed, marked seen, or a later read cleared it.</p><p><a href="${href}">Open ${where}</a></p>` })));
@@ -297,14 +303,15 @@ window.TODAY_PINNED = [];
     tip(gate, 'gate', off);
     put(gate.querySelector('.val'), off ? html`<span class="ph">not read</span>`
       : html`<b>${gates.running}/${gates.cap}</b> ${gates.waiting} waiting${load != null ? html`<small>load5 ${load}</small>` : ''}`);
-    // sd:15969: Running now as a lamp, so every view of Today holds its summary, the Queue view too (operator 2026-12-26);
-    // the band under the strip keeps the track and shows with Needs you alone. The counts are runningRows', as the band's.
+    // sd:15969: Running now as a lamp, so Needs you holds its summary (operator 2026-12-26); the band with the track is
+    // the Queue view's (sd:15983). The counts are runningRows', as the band's.
     // A part that was not read leaves the lamp unknown with the counts of the parts that were, and draws no number itself.
-    const run = $('lamp-running'), RB = DOC.builders || {}, RQ = DOC.queues || {}, all = runningRows(DOC), runs = all.filter(r => !r.lane);
-    const lateOf = k => runs.filter(r => r.late === k).length, lateN = runs.filter(r => r.over).length, gap = landedGap(DOC);
+    const N = RUN || { builders: { error: runWhy }, queues: { error: runWhy } }, landed = (N.lane || {}).landed;
+    const run = $('lamp-running'), RB = N.builders || {}, RQ = N.queues || {}, all = runningRows(N), runs = all.filter(r => !r.lane);
+    const lateOf = k => runs.filter(r => r.late === k).length, lateN = runs.filter(r => r.over).length, gap = landedGap(N);
     const unreadRun = [RB.error && `The build runs were not read: ${RB.error}`, RQ.error && `The lane was not read: ${RQ.error}`, gap && `The count landed today was not read: ${gap}`].filter(Boolean);
     const counted = [!RB.error && [runs.length, runs.length === 1 ? 'builder' : 'builders'], !RQ.error && [all.length - runs.length, 'in lane'],
-      lateN && [lateN, 'late'], !gap && Number.isFinite(L.landed) && [L.landed, 'landed']].filter(Boolean);
+      lateN && [lateN, 'late'], !gap && Number.isFinite(landed) && [landed, 'landed']].filter(Boolean);
     run.dataset.state = unreadRun.length ? 'unknown' : lateN ? 'caution' : 'ok';
     tip(run, 'running', [...unreadRun, ...['over budget', 'past its usual time'].filter(lateOf).map(k => `${lateOf(k)} ${k}`)].join('\n'));
     put(run.querySelector('.val'), RB.error && RQ.error ? html`<span class="ph">not read</span>`
@@ -380,7 +387,7 @@ window.TODAY_PINNED = [];
     $('unread').textContent = unread.map(([k, why]) => `${k} could not be read: ${why}. Read again tries again.`).join(' ');
     runningBand();
     queueView();
-    if (QV.seen) loadQueue();
+    if (QV.seen) loadQueue(true);
     digest();
     dayTrack();
     if (AV.seen) { loadActivity(); dayDial(); }
@@ -400,7 +407,7 @@ window.TODAY_PINNED = [];
   // merge. A run's marker is a ring: the share of its time left to its ETA at the read (the page draws on a read, never
   // on a timer). Past the ETA it is a dashed ring with a triangle, first in its stage; with no ETA, a dotted ring. The lane
   // keeps one `since` per entry and no time per stage, so an entry shows its state, its place or its time since.
-  // A stage shows RUN_SHOWN markers, then "N more" to the Queue view. The table under the track holds every row and fact.
+  // A stage shows RUN_SHOWN markers, then "N more" opens the table under the track, which holds every row and fact.
   const RUN_STAGES = [['build', 'Build'], ['review', 'Review'], ['gate', 'Gate'], ['merge', 'Merge']], RUN_SHOWN = 2;
   const RUN_STOPPED = ['failed', 'skipped', 'handed_back'], RUN_HELD = ['held', 'tripped'];
   const mins = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
@@ -434,14 +441,16 @@ window.TODAY_PINNED = [];
   const runSaid = r => `sd:${r.item ?? '?'} ${r.title}${r.more > 0 ? ` and ${r.more} more` : ''}, ${r.repo || 'no repository'}: ${r.state}${r.due ? `, due ${clockAt(r.due)}` : ''}`;
   const runRing = r => html`<svg class="run-ring${r.over ? ' over' : r.due ? '' : ' noeta'}" viewBox="0 0 28 28" aria-hidden="true"><circle class="trk" cx="14" cy="14" r="11"/>${r.over
     ? html`<text x="14" y="18" text-anchor="middle">${GLYPH.caution}</text>` : r.due ? html`<circle class="arc" cx="14" cy="14" r="11" pathLength="100" stroke-dasharray="${`${r.left} 100`}" transform="rotate(-90 14 14)"/>` : ''}</svg>`;
-  const runMark = r => html`<li><a class="run-mk${r.over ? ' over' : r.stopped ? ' blocked' : ''}" href="${r.item == null ? '#view=queue' : shell.itemHref(r.item)}" title="${runSaid(r)}" aria-label="${runSaid(r)}">${r.lane
-    ? html`<span class="gl g-${r.s}" aria-hidden="true">${GLYPH[r.s]}</span>` : runRing(r)}<span class="id">${r.item == null ? 'run' : `sd:${r.item}`}${r.more > 0 ? `+${r.more}` : ''}</span><span class="repo">${r.repo}</span><span class="t">${r.t}</span></a></li>`;
+  const runMark = r => { const cls = `run-mk${r.over ? ' over' : r.stopped ? ' blocked' : ''}`, inner = html`${r.lane
+    ? html`<span class="gl g-${r.s}" aria-hidden="true">${GLYPH[r.s]}</span>` : runRing(r)}<span class="id">${r.item == null ? 'run' : `sd:${r.item}`}${r.more > 0 ? `+${r.more}` : ''}</span><span class="repo">${r.repo}</span><span class="t">${r.t}</span>`;
+    return r.item == null ? html`<li><span class="${cls}" title="${runSaid(r)}">${inner}</span></li>`
+      : html`<li><a class="${cls}" href="${shell.itemHref(r.item)}" title="${runSaid(r)}" aria-label="${runSaid(r)}">${inner}</a></li>`; };
   const runUnknown = (what, why, rest) => html`<p class="run-unknown"><span class="said"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> <b>${what}:</b> ${String(why).replace(/[.\s]*$/, '.')}${rest ? ` ${rest}` : ''}</span></p>`;
   function runningBand() {
     const el = $('running'); if (!el) return;
-    const head = sum => html`<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="<b>Each open builder run and each lane entry, at its stage:</b> Build, Review, Gate or Merge, then the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle, and with no due time it is dotted. A lane entry shows its state's glyph. A marker opens its item, and N more opens the Queue view. The table under the track lists the same rows by due time."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>${sum ? html`<p class="run-sum">${sum}</p>` : ''}</div>`;
-    if (!DOC) return put(el, html`${head('')}${runUnknown('Running now was not read', failed, '')}`);
-    const B = DOC.builders || {}, Q = DOC.queues || {}, rows = runningRows(DOC), gap = landedGap(DOC), n = gap ? null : (DOC.lane || {}).landed;
+    const head = sum => html`<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="<b>Each open builder run and each lane entry, at its stage:</b> Build, Review, Gate or Merge, then the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle, and with no due time it is dotted. A lane entry shows its state's glyph. A marker opens its item, and N more opens the table. The table under the track lists the same rows by due time."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>${sum ? html`<p class="run-sum">${sum}</p>` : ''}</div>`;
+    if (!RUN) return put(el, html`${head('')}${runUnknown('Running now was not read', runWhy, '')}`);
+    const B = RUN.builders || {}, Q = RUN.queues || {}, rows = runningRows(RUN), gap = landedGap(RUN), n = gap ? null : (RUN.lane || {}).landed;
     const landed = Number.isFinite(n) ? html`<a href="#view=timeline">${n} landed today.</a>` : '';
     // A part that was not read is said, and the part that was read still draws: never an empty track that reads as quiet.
     const unread = html`${B.error ? runUnknown('The build runs were not read', B.error, Q.error ? '' : 'The lane rows still show.') : ''}${Q.error
@@ -452,7 +461,7 @@ window.TODAY_PINNED = [];
     const sum = html`${[!B.error && plural(runs.length, 'builder'), !Q.error && `${plural(rows.length - runs.length, 'change')} in the lane`].filter(Boolean).join(', ')}${lateSaid('over budget')}${lateSaid('past its usual time')}`;
     const open = !!el.querySelector('details')?.open;
     put(el, html`${head(sum)}${unread}<div class="run-track">${RUN_STAGES.map(([id, name]) => { const here = rows.filter(r => r.stage === id), dark = id === 'build' || id === 'review' ? B.error : Q.error;
-      return html`<div class="run-stage"><h3>${name} <span class="num">${dark ? 'not read' : here.length}</span>${here.length > RUN_SHOWN ? html` <a class="run-more" href="#view=queue" aria-label="${`${here.length - RUN_SHOWN} more in ${name}: open the Queue view`}">${here.length - RUN_SHOWN} more</a>` : ''}</h3><ul>${here.slice(0, RUN_SHOWN).map(runMark)}</ul></div>`; })}
+      return html`<div class="run-stage"><h3>${name} <span class="num">${dark ? 'not read' : here.length}</span>${here.length > RUN_SHOWN ? html` <button class="linkbtn run-more" type="button" aria-label="${`${here.length - RUN_SHOWN} more in ${name}: open the table`}">${here.length - RUN_SHOWN} more</button>` : ''}</h3><ul>${here.slice(0, RUN_SHOWN).map(runMark)}</ul></div>`; })}
       ${Number.isFinite(n) ? html`<a class="run-landed" href="#view=timeline"><b>${n}</b><span>landed today</span></a>` : ''}</div>
       <details class="run-fold"${open ? html` open` : ''}><summary>Running now as a table</summary>
       <table class="ledger" data-tgrid="off" aria-labelledby="running-h"><thead><tr><th scope="col">Item</th><th scope="col">Repository</th><th scope="col">Kind</th><th scope="col">Stage</th><th scope="col">Since</th><th scope="col">Due</th><th scope="col">State</th></tr></thead>
@@ -494,11 +503,13 @@ window.TODAY_PINNED = [];
   // A repo row's boxes, left to right, as work moves (operator 2026-12-26, sd:15969): suggested, working, building, next,
   // review, merging; then blocked and the two lists, which are no step of it. today.html's Detail head names them in this
   // order (sd:9315), each label titled with its MEANS line, which help.md's Queue section lists too.
-  const BOXES = ['suggested', 'working', 'building', 'next', 'review', 'merging', 'blocked', 'advisory', 'parked'];
+  // Operator 2026-12-26 (sd:15983): Parked leads the boxes and the Flow columns; in the Show filter it follows All items.
+  // sd:9247 had put its box last.
+  const BOXES = ['parked', 'suggested', 'working', 'building', 'next', 'review', 'merging', 'blocked', 'advisory'];
   // The repo sort's own order, nearest to landing first (pack sd:7679): the boxes' order moved, the repos did not.
   const BUSY = ['merging', 'review', 'next', 'building', 'working', 'blocked', 'advisory', 'suggested', 'parked'];
   // The Flow and Stages views' columns, left to right, as work moves; blocked and the two lists come after ended.
-  const QFLOW = ['open', 'suggested', 'working', 'next', 'merging', 'ended', 'blocked', 'advisory', 'parked'];
+  const QFLOW = ['parked', 'open', 'suggested', 'working', 'next', 'merging', 'ended', 'blocked', 'advisory'];
   const MEANS = {
     merging: 'Merging: the lane runner claimed it and is merging it into main.',
     review: "Review: the lane's merge review and gate run on the pull request.",
@@ -518,6 +529,8 @@ window.TODAY_PINNED = [];
   // Operator 2026-12-24: the Queue as a table, one row per repo, or as Flow, one board of every repo's rows by state.
   const QVIEW = 'sd.queue.view';
   let qView = (() => { try { const kept = localStorage.getItem(QVIEW); return ['flow', 'stages'].includes(kept) ? kept : 'table'; } catch (_) { return 'table'; } })();
+  const qViewSet = v => { qView = v; try { localStorage.setItem(QVIEW, v); } catch (_) { /* blocked: the choice lasts this page */ } };
+  let qBar = ''; // the filter bar as drawn: a refresh that changes none of it leaves it, and a list open in it, as they stand
   let qTile = null; // pack sd:8138: the open repo's pressed box, { repo, box }; it holds only while that repo is open
   // sd:9258: a repo's row is keyed by the repo row's path, the database key every read names (a lane's `key`, an
   // item's repo); a path is shortened only for display: its folder name, or the key where two rows share that name.
@@ -972,7 +985,7 @@ window.TODAY_PINNED = [];
     const sugPip = s => !qOn('suggested') ? '' : pip('suggested', s, ' on');
     if (g.key && (!QV.lanes || QV.lanes.problems.some(p => repoKey(p.key) === g.key)))
       // sd:11370: a tasks read that failed too says so in both boxes, as it does beside a lane that was read.
-      return html`<td class="detail${unread || g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${(unread || g.n.advisory) && qOn('advisory') ? advPip() : ''}${(unread || g.n.parked) && qOn('parked') ? parkedPip() : ''}</td>`;
+      return html`<td class="detail${unread || g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${(unread || g.n.parked) && qOn('parked') ? parkedPip() : ''}${(unread || g.n.advisory) && qOn('advisory') ? advPip() : ''}</td>`;
     // sd:15969 (operator 2026-12-26): the boxes read as work moves, so suggested is the leftmost and review sits before merging.
     const { working: w, building: bd, merging: m, next: n, blocked: b, review: v, suggested: s, advisory: ad, parked: pk } = g.n, who = onWho(g.rows), you = who.you;
     // sd:12237: the review box's approved PRs, a green count beside its total; every one approved lights it green, unless
@@ -980,7 +993,7 @@ window.TODAY_PINNED = [];
     const ok = g.rows.filter(c => c.pr && c.approved).length, okSay = ok ? `, ${ok} approved` : '';
     const reviewPip = () => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="review" aria-pressed="${String(!!qTile && qTile.repo === g.key && qTile.box === 'review')}" aria-label="${`Only the ${v} review rows${okSay}`}"${v ? '' : html` disabled`}><span class="pip${!v ? '' : you ? ' caution' : ok === v ? ' ok' : ' on'}" title="${`${v} · ${MEANS.review} ${who.say(v - you - who.checks, okSay)}.`}">${String(v)}${ok ? html`<b class="ok">${String(ok)}</b>` : ''}</span></button>`;
     // Each box says its count and what it counts, in its title (pack sd:7383); the label above says all six at once.
-    return html`<td class="detail pipe" aria-label="${said('suggested', s)}, ${w} working, ${bd} building, ${n} next, ${v} review${ok ? ` (${ok} approved)` : ''}, ${m} merging, ${b} blocked, ${!qOn('advisory') ? 'advisory off' : unread ? 'advisory not read' : `${ad} advisory`}, ${!qOn('parked') ? 'parked off' : unread ? 'parked not read' : `${pk} parked`}">${sugPip(s)}${pip('working', w, ' on')}${pip('building', bd, ' on')}${pip('next', n, ' on')}${reviewPip()}${pip('merging', m, ' on')}${pip('blocked', b, ' warn')}${advPip()}${parkedPip()}</td>`;
+    return html`<td class="detail pipe" aria-label="${said('suggested', s)}, ${w} working, ${bd} building, ${n} next, ${v} review${ok ? ` (${ok} approved)` : ''}, ${m} merging, ${b} blocked, ${!qOn('advisory') ? 'advisory off' : unread ? 'advisory not read' : `${ad} advisory`}, ${!qOn('parked') ? 'parked off' : unread ? 'parked not read' : `${pk} parked`}">${parkedPip()}${sugPip(s)}${pip('working', w, ' on')}${pip('building', bd, ' on')}${pip('next', n, ' on')}${reviewPip()}${pip('merging', m, ' on')}${pip('blocked', b, ' warn')}${advPip()}</td>`;
   }
   function queueView() {
     const unread = [];
@@ -1031,22 +1044,22 @@ window.TODAY_PINNED = [];
     // sd:11499 (operator 2026-12-01): All items and Ended builds first, Suggested and Advisories last.
     const advSeg = adv && !adv.error ? [{ v: 'advisory', pressed: !advOff(), label: n('advisory') === null ? html`Advisories` : html`Advisories <span class="n">${String(n('advisory'))}</span>` }] : [];
     const seg = ([v, label]) => ({ v, pressed: qShow.has(v), label: n(v) === null ? html`${label}` : html`${label} <span class="n">${String(n(v))}</span>` });
-    const hostNames = hostList(), hostSeg = hostNames.length < 2 ? '' : shell.list.fseg('qhost', 'Lane host', [{ v: '', pressed: !pick, label: 'All', title: 'Every lane host' },
-      ...hostNames.map(h => ({ v: h, pressed: pick === h, label: h, title: `Only the repos whose lane runs on ${h}` }))]);
+    const hostNames = hostList(), hostPick = hostNames.length < 2 ? '' : shell.list.pick('qhost', 'Machine', hostNames.map(h => [h, h]), pick);
     // Auto-pickup (pack sd:6097): On or Off, bound to the value this read saw. On has no end (pack sd:8930).
     const pk = QV.built && QV.built.pickup;
     // sd:12628: who last turned it, and why; a row from before the two were kept says so.
     // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
     const lift = pk && (pk.lifted || [])[0];
     const pkBy = `${pk && pk.since ? ` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? ` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
-    // sd:15448 (operator 2026-12-22): one button after the host segment; its title keeps those facts.
+    // sd:15448 (operator 2026-12-22): one button, last in the bar; its title keeps those facts.
     const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
       : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup: ${pk.on ? 'on' : 'off'}</button>`;
-    // sd:15969 (operator 2026-12-26): Show reads as work moves, every open item, the suggested ones, the ended builds; then the
-    // lists that are no step of it. sd:12211: Parked comes after Advisories; sd:13784: External last. Auto-pickup closes the
-    // row, at its right end (today.css), after the view switch.
-    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}<div class="vseg" role="group" aria-label="Queue view">${[['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']].map(([v, label]) =>
-      html`<button type="button" data-qview="${v}" aria-pressed="${String(v === qView)}">${label}</button>`)}</div>${pkBtn}`);
+    // sd:15969 (operator 2026-12-26): Show opens with every open item, then Parked; then it reads as work moves: the suggested ones, the ended builds; then the
+    // lists that are no step of it. sd:13784: External last. Auto-pickup closes the
+    // row, at its right end (shell.css), after View.
+    const bar = html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['parked', 'Parked'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['external', 'External'])])}${hostPick}${
+      shell.list.pick('qview', 'View', [['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']], qView, { all: null })}`;
+    if (qBar !== (qBar = `${bar}${pkBtn}`)) put($('queue-filters'), html`${bar}${pkBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
     // ('–') adds nothing.
     const prs = prTally(groups.flatMap(g => g.rows));
@@ -1056,7 +1069,7 @@ window.TODAY_PINNED = [];
     // sd:11499, sd:15969: in the boxes' order, as work moves; the PR waits (the review box) before merging; building and
     // working apart, as the boxes split them (sd:14284). Advisory and suggested count on their filters.
     const word = t => box(t) ? html`<span>${String(box(t))} ${t}</span>` : '';
-    put($('queue-tally'), html`${['working', 'building', 'next'].map(word)}${prs ? html`<span>${prs}</span>` : ''}${['merging', 'blocked'].map(word)}${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}`);
+    put($('queue-tally'), html`${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}${['working', 'building', 'next'].map(word)}${prs ? html`<span>${prs}</span>` : ''}${['merging', 'blocked'].map(word)}`);
     const said = $('queue-said'); said.hidden = !qSaid; said.textContent = qSaid ? qSaid.text : ''; said.setAttribute('role', qSaid && !qSaid.ok ? 'alert' : 'status');
     // sd:11820: each repo's Pause or Resume of its builds, bound to the paused setting this read saw; a held row says why.
     const pausedKey = g => pk && !pk.error && g.key ? Object.keys(pk.paused || {}).find(k => repoKey(k) === g.key) : undefined;
@@ -1126,11 +1139,28 @@ window.TODAY_PINNED = [];
     QV.busy = false;
     await loadQueue();
   }
-  async function loadQueue() {
+  // The view's documents, and Running now beside them unless the page has just read /api/now itself (`fresh`). Nothing
+  // waits for /api/now, the slow one: the table and what a write says draw first, and the band when it answers (sd:15983).
+  // Of overlapping reads only the newest draws the table, and an older one ends with it, so a read from before a write
+  // never brings back what the write ended.
+  function loadQueue(fresh) {
+    QV.flight = readQueue(QV.n = (QV.n || 0) + 1);
+    if (DOC && !fresh) readRun();
+    return QV.flight;
+  }
+  function readRun() {
+    const n = ++runN;
+    return shell.getJSON('/api/now')
+      .then(doc => { if (!doc?.now) throw new Error('the answer could not be read'); return doc; }) // the shell reads a 200 that is not JSON as {}
+      .then(doc => { if (n > runOut) runDoc(doc, n); }, err => { if (n === runN) { RUN = null; runWhy = err.message; runOut = n; } })
+      .then(() => { runningBand(); if (DOC) lamps(); });
+  }
+  async function readQueue(mine) {
     QV.seen = true;
     const get = path => shell.getJSON(path).then(doc => [doc, ''], err => [null, err.message]);
     // The Tasks page's rows feed All items' rows and count (pack sd:8127), and Suggested's rows' tasks (pack sd:7334).
     const [[l, le], [b, be], [r, re], [t, te]] = await Promise.all(['/api/queue', '/api/queue/builds?show=all', '/api/queue/runner', '/api/tasks'].map(get));
+    if (mine !== QV.n) return QV.flight;
     Object.assign(QV, { lanes: l, lanesErr: le, built: b, builtErr: be, runner: r, runnerErr: re, tasks: t, tasksErr: te, tasksAt: (QV.tasksAt || 0) + 1 });
     qAdopt();
     QV.read = true; restore();
@@ -1219,7 +1249,7 @@ window.TODAY_PINNED = [];
       : 'The entry fails with the release as its reason. A merge it already started may still land, so read its pull request before you enqueue it again.';
     return shell.confirm({ title: `Release sd:${item}${r.title ? ` · ${r.title}` : ''} from ${host}?`,
       body: `${host} claimed it ${ago}, at ${r.step || 'a step not recorded'}. ${outcome} The holder's next queue write is refused. If the entry moved on since this read, nothing is released. sd-ship refuses the release when the holder runs alive on this machine.`,
-      cli: `sd-ship -C ${shell.shq(l.path)} lane cancel ${item} --expected-claim ${shell.shq(claim)}`, ok: 'Release entry', keep: 'Keep it running' });
+      cli: `sd-ship -C ${shell.shq(l.path)} lane cancel ${item} --expected-claim ${shell.shq(claim)}`, secret: true, ok: 'Release entry', keep: 'Keep it running' });
   }
   // Retry asks first only when no commit moved the head since the failure (pack sd:8584); it then names what the lane said.
   function anyway(l, item, head) {
@@ -1384,12 +1414,12 @@ window.TODAY_PINNED = [];
   // Activity reads 24 hours unless asked, so a 7d link carries the range, or an older event opens with no row; a 1h link
   // carries its range too, so Activity opens on the same hour (sd:11383).
   const eventHref = e => `/activity?kind=${e.k}&row=${encodeURIComponent(e.id)}${span === '24h' ? '' : `&range=${span}`}`;
-  function rangeTiles() {
-    put($('track-range'), html`${Object.keys(SPAN).map(v => html`<button type="button" data-range="${v}" aria-pressed="${String(span === v)}">${v}</button>`)}`);
+  const drawRange = () => put($('track-range'), shell.list.range('range', Object.keys(SPAN), span));
+  function trackHead() {
     $('track-h').textContent = `The ${SPAN_SAID[span].toLowerCase()}`;
   }
   function dayTrack() {
-    rangeTiles();
+    trackHead();
     const T = DOC.track || { error: 'the document carried no track' };
     if (T.error) {
       put($('track-plot'), html`<p class="why">The day track was not read: ${T.error}. Read again tries again.</p>`);
@@ -1503,7 +1533,7 @@ window.TODAY_PINNED = [];
   // the dial moves on a read, never on a timer. The rows beside the ring are the controls: each is a link, and the row
   // under focus or the pointer marks its arc. launchd keeps one result per job, so only a job's newest slot behind the
   // hand shows it. The list holds every fact the marks hold: the next DIAL_ROWS rows, then two folds, later and earlier.
-  // A job that runs more often than `jobs_day` draws (now_screen.DAY_SLOTS) is counted in the key and left to Health.
+  // A job that runs more often than `jobs_day` draws (now_screen.DAY_SLOTS) is counted in the key and left to Jobs.
   const AG = { doc: null, error: '', n: 0, busy: false }, DIAL = { sel: null, ring: null };
   const hasCalendar = () => (window.SHELL_PLUGINS || []).some(p => p && p.route === '/calendar');
   // Of overlapping reads only the newest draws; a failed one leaves no meeting from the last read.
@@ -1534,7 +1564,7 @@ window.TODAY_PINNED = [];
       slots.forEach(t => { const m = dayAt(t).min, said = t > now ? 'not run yet' : t === last ? result : '';
         marks.push({ band: 'job', arc: [Math.max(0, m - DIAL_SLOT), Math.min(1440, m + DIAL_SLOT)], cls: t === last && failed ? 'd-job failed' : 'd-job', at: t, past: t <= now,
           g: t > now || (t === last && j.state === 'running') ? 'queued' : t !== last ? '' : failed ? 'warning' : ok ? 'ok' : 'caution',
-          title: `${j.name}, ${clockAt(t)}${said ? `, ${said}` : ''}`, what: `${j.name}${said && t <= now ? `, ${said}` : ''}`, next: `${j.name} runs`, label: 'job', href: '/health#view=jobs' }); });
+          title: `${j.name}, ${clockAt(t)}${said ? `, ${said}` : ''}`, what: `${j.name}${said && t <= now ? `, ${said}` : ''}`, next: `${j.name} runs`, label: 'job', href: '/jobs#view=jobs' }); });
     });
     ((hasCalendar() && AG.doc || {}).rows || []).forEach(e => {
       const answer = { declined: 'declined', tentative: 'maybe', needsAction: 'not answered' }[e.response] || '', no = e.response === 'declined';
@@ -1587,7 +1617,7 @@ window.TODAY_PINNED = [];
     const often = ((DOC.jobs_day || {}).rows || []).filter(j => !j.slots.length).length, fold = (said, list) => list.length
       ? html`<details class="dial-fold"><summary>${said}</summary><ul class="dial-next" aria-label="${said}">${list.map(row)}</ul></details>` : '';
     const key = html`<ul class="dial-key" aria-label="Bands, outside in">${cal ? html`<li>${unread.meet ? dialSaid(ag && ag.state === 'partial' ? 'Meetings, in part' : 'Meetings were not read', unread.meet) : html`Meetings: Calendar, read <time datetime="${ag.read}">${clockAt(ag.read)}</time>`}</li>` : ''}
-      <li>${unread.job ? dialSaid('Job slots were not read', unread.job) : `Jobs: launchd slots and the last result${often ? `; ${plural(often, 'job')} that ${often === 1 ? 'runs' : 'run'} more often ${often === 1 ? 'is' : 'are'} in Health, not drawn` : ''}`}</li>
+      <li>${unread.job ? dialSaid('Job slots were not read', unread.job) : `Jobs: launchd slots and the last result${often ? `; ${plural(often, 'job')} that ${often === 1 ? 'runs' : 'run'} more often ${often === 1 ? 'is' : 'are'} on Jobs, not drawn` : ''}`}</li>
       <li>${unread.run ? dialSaid('Builder runs were not read', unread.run) : 'Builders: start to due'}</li></ul>`;
     const quiet = !marks.length && !unread.run && !unread.job && !unread.meet;
     put($('dial-side'), quiet ? html`<p class="dial-empty"><b>Nothing on the day yet.</b> No ${cal ? 'meeting, ' : ''}job slot or builder run.</p>${key}`
@@ -1601,7 +1631,7 @@ window.TODAY_PINNED = [];
   // runs no command, a selection whose row is gone moves to the first row the filter shows, and a failed read clears the page.
   let reading = null, failed = '';
   function adopt(doc) {
-    DOC = doc; NEEDS = doc.needs || []; SNOOZED = doc.snoozed; ACTIVE = doc.active || null;
+    DOC = doc; runDoc(doc, ++runN); NEEDS = doc.needs || []; SNOOZED = doc.snoozed; ACTIVE = doc.active || null;
     ALL = new Map(); NEEDS.forEach(r => { ALL.set(r.id, r); (r.members || []).forEach(m => ALL.set(m.id, m)); });
     OTHER = others(doc);
     ADV = advHidden(doc); SUGG = suggested(doc); OPENI = openItems(); PARKI = parkedItems(); ADVI = advItems();
@@ -1614,7 +1644,7 @@ window.TODAY_PINNED = [];
              state: doc.snooze_error ? window.snooze.unread(doc.snooze_error, '/api/now') : null,
              again: Object.values(doc.observed || {}).some(seen => seen?.refreshing) };
   }
-  function clear(err) { DOC = null; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SAT.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
+  function clear(err) { DOC = RUN = null; runWhy = err.message; runOut = runN; NEEDS = []; ALL = new Map(); OTHER = new Map(); SUGG = new Map(); OPENI = new Map(); PARKI = new Map(); ADVI = new Map(); ADV = new Set(); TASKS = new Map(); SROW.clear(); SAT.clear(); SNOOZED = []; ACTIVE = null; failed = err.message; delete document.body.dataset.observed; }
   function draw() {
     if (DOC) return render();
     // Nothing from the last read stays on screen: rows, counts, lamps, the observed time, the selection and the badge.
@@ -1836,7 +1866,7 @@ window.TODAY_PINNED = [];
         cli: () => 'sd today', run: go('/tasks?view=list&due=overdue&realm=all', 'Tasks opens on the past-due items') },
       { id: 'today.group.open', on: 'item group', label: 'Open', does: 'Opens the members on Tasks, Writing (posts to send) or Reports (pull requests).', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false,
         primary: o => o.group !== 'group:late', cli: () => 'sd today',
-        run: o => { location.href = { 'group:ready': '/sdw/writing', 'group:pr-attention': '/reports?job=pr-attention' }[o.group] || '/tasks?view=list&realm=all'; return 'Opens'; } },
+        run: o => { location.href = { 'group:ready': '/sdw/writing', 'group:pr-attention': '/jobs?job=pr-attention#view=reports' }[o.group] || '/tasks?view=list&realm=all'; return 'Opens'; } },
       { id: 'today.group.snooze', on: 'item group', label: 'Snooze all 1w', does: 'Hides every member for a week, one snooze each.', key: 'z', risk: 'safe',
         askFirst: o => o.members.length > BULK, consequence: o => `Writes ${o.members.length} snoozes, one per member; each member comes back on its own after a week or by Unsnooze.`,
         cli: () => 'no sd verb: the dashboard writes one snooze per member (POST /api/snooze)',
@@ -1939,13 +1969,13 @@ window.TODAY_PINNED = [];
       await loadQueue();
     }
     $('queue-flow').addEventListener('click', e => { const b = e.target.closest('[data-flow-open]'); if (!b) return;
-      qView = 'table'; qOpen = b.dataset.flowOpen; try { localStorage.setItem(QVIEW, qView); } catch (_) { /* blocked: the choice lasts this page */ } queueView(); });
+      qViewSet('table'); qOpen = b.dataset.flowOpen; queueView(); });
+    $('queue-filters').addEventListener('change', e => { const F = { qview: qView, qhost: qHost };
+      shell.list.pickChange(e, F, () => {
+        if (F.qview !== qView) qViewSet(F.qview); else { qHost = F.qhost; qUrl(); }
+        queueView(); }); });
     $('queue-filters').addEventListener('click', e => {
-      const pickView = e.target.closest('[data-qview]');
-      if (pickView) { qView = pickView.dataset.qview; try { localStorage.setItem(QVIEW, qView); } catch (_) { /* blocked: the choice lasts this page */ } queueView(); return; }
       const pb = e.target.closest('button[data-pickup]'); if (pb) { if (!pb.disabled) pickupAct(pb); return; }
-      const h = e.target.closest('button[data-f="qhost"]');
-      if (h) { qHost = h.dataset.v; qUrl(); queueView(); return; }
       const b = e.target.closest('button[data-f="qshow"]'); if (!b) return;
       const v = b.dataset.v;
       if (e.target.closest('.n')) {
@@ -1979,12 +2009,12 @@ window.TODAY_PINNED = [];
     [['focusin', true], ['pointerover', true], ['focusout', false], ['pointerout', false]].forEach(([type, on]) => $('dial-side').addEventListener(type, e => {
       const at = on && e.target.closest('[data-k]'), k = at ? at.dataset.k : null; if (k !== DIAL.sel) { DIAL.sel = k; if (DIAL.ring) DIAL.ring(); } }));
     document.addEventListener('shell:view', e => { const p = PINNED.find(x => x.id === e.detail.id); if (p && !FRAMED.has(p.id)) frame(p); });
-    $('track-range').addEventListener('click', e => {
-      const b = e.target.closest('[data-range]'); if (!b || b.dataset.range === span) return;
-      span = b.dataset.range;
+    drawRange();
+    $('track-range').addEventListener('change', e => { const P = { range: span }; shell.list.pickChange(e, P, () => {
+      span = P.range; drawRange();
       const u = new URL(location.href); if (span === '24h') u.searchParams.delete('range'); else u.searchParams.set('range', span); history.replaceState(null, '', u);
-      if (DOC) dayTrack(); else rangeTiles();
-    });
+      if (DOC) dayTrack(); else trackHead();
+    }); });
     if (typeof setInterval === 'function') setInterval(() => { if (QV.seen && !document.hidden && !QV.busy && shell.view.current() === 'queue') loadQueue(); }, 30000);
     // sd:6714: a plain click on a row of the Queue view or the day track selects it, as a Needs you row's
     // does, its link included; a modifier click leaves the link to the browser, so it opens a new tab.
@@ -2005,6 +2035,7 @@ window.TODAY_PINNED = [];
     });
     document.addEventListener('shell:open', e => { if (listed(e.detail)) select(e.detail, true); });
     document.addEventListener('shell:picked', e => { picked = e.detail; mark(row()); });
+    $('running').addEventListener('click', e => { if (e.target.closest('.run-more')) $('running').querySelector('details').open = true; });
     $('annunciator').addEventListener('click', e => {
       const c = e.target.closest('button.cell'); if (!c) return;
       srcFilter = srcFilter === c.dataset.src ? null : c.dataset.src;

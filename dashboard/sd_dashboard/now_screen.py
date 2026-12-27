@@ -337,7 +337,7 @@ def job_rows(jobs: list[dict], cron_root: Path | None) -> list[dict]:
         log = None if cron_root is None else cron_root / "logs" / f"{name}.log"
         if state in ("failed", "interrupted"):
             logged = _log_time(log)
-            retry = f"launchctl kickstart {service}" if service else "retry from Operations Jobs"
+            retry = f"launchctl kickstart {service}" if service else "retry on Jobs, under Schedules"
             row.update(detail=logged, retry=retry, job=name, exit=code, at=_log_at(log),
                        revision=job.get("revision"), capability=(job.get("capabilities") or {}).get("retry"))
         if state == "failed":
@@ -358,10 +358,10 @@ def job_rows(jobs: list[dict], cron_root: Path | None) -> list[dict]:
             row.update(id=f"job:{name}:unloaded", what=f"{name} is installed but not loaded",
                        detail="launchd will not run it until it is loaded", cli=f"local-cron-jobs/cron-jobs.sh install {name}")
         else:
-            # The inventory carries no observation reason; Operations Jobs shows it, and launchctl prints the record.
+            # The inventory carries no observation reason; Jobs shows it, and launchctl prints the record.
             check = f"launchctl print {service}" if service else "launchctl print <service>"
             row.update(id=f"job:{name}:unknown", what=f"{name}: launchd state unknown",
-                       detail="launchctl gave no state Operations recognises", cli=check)
+                       detail="launchctl gave no state the dashboard recognises", cli=check)
         out.append(row)
     return out
 

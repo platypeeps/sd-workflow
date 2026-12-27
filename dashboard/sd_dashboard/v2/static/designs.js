@@ -53,9 +53,9 @@ const shown = r => window.shell.aside.shows(F.hidden, r.hidden);
 const tbody = document.getElementById('rows'), details = document.getElementById('details');
 let selected = null, F = { f: '', q: '', state: '', product: '', age: '', hidden: 'open' };
 let pickedIds = new Set();
-// sd:7361: Changed Any | 7 d | 30 d in the filter bar, in days over the last commit, measured from the reading as the
+// sd:7361: Range in the filter bar (Any, 7 or 30 days) is over the last commit, measured from the reading as the
 // Changed 7 d lamp is. A row with no commit (a brief) has no age, so a set age leaves it out. F.age is '' for Any.
-const AGES = [['', 'Any'], ['7', '7 d'], ['30', '30 d']];
+const AGES = ['', '7', '30'];
 const aged = r => !F.age || (!!r.changed && READ - Date.parse(r.changed) < F.age * DAY);
 const match = r => shell.view.inArea({ area: areaOf(r) }) && fits(r);
 const areaOf = r => D?.products.find(p => p.name === r.product)?.area;
@@ -124,9 +124,9 @@ function renderFilters() {
   put(document.getElementById('filters'), list.fbar(html`${window.shell.aside.seg('hidden', 'Hidden', F.hidden, { open: ROWS.filter(r => !r.hidden).length, aside: ROWS.filter(r => r.hidden).length })}
     ${list.fseg('state', 'State', STATES.map(([s, w]) => ({ v: s, pressed: F.state === s, title: `${w}: ${n('state', s)}`,
     label: html`<span class="g-${s}" aria-hidden="true">${GLYPH[s]}</span><span class="n">${String(n('state', s))}</span><span class="sr"> ${w}</span>` })))}
-    ${list.fseg('age', 'Changed', AGES.map(([v, w]) => ({ v, pressed: F.age === v, title: v ? `Changed in the last ${v} days` : 'Changed at any time', label: w })))}
+    ${list.range('age', AGES, F.age)}
     ${list.pick('product', 'Product', PRODUCTS.map(p => [p, p, n('product', p)]), F.product, { all: 'All products' })}
-    ${F.f ? list.tok('f', F.f, FILTERS[F.f].lbl) : ''}${F.age ? list.tok('age', '', `Changed ${F.age} d`) : ''}${F.q ? list.tok('q', '', `“${F.q}”`) : ''}`, { clear: active() }));
+    ${F.f ? list.tok('f', F.f, FILTERS[F.f].lbl) : ''}${F.q ? list.tok('q', '', `“${F.q}”`) : ''}`, { clear: active() }));
 }
 function show(id) {
   const r = ROWS.find(x => x.id === id); if (!r) return;
@@ -200,7 +200,7 @@ function registerCommands() {
     { id: 'design.brief', on: 'brief', label: 'Read brief', does: 'Shows the product\'s design brief in Details.', key: 'b', icon: 'file-text', risk: 'safe', executes: false,
       when: o => !!o.brief || 'this product has no brief', cli: o => `less ${REPO()}/${o.brief}`, run: o => { select(o.id, true); return `Brief of ${o.product} shown in Details`; } },
     { id: 'design.open', on: 'page', label: 'Open as drawn', does: 'Opens the drawn page in a new tab.', key: 'o', icon: 'arrow-up-right', risk: 'safe',
-      cli: o => `open ${location.origin}${UP + o.path}`, run: o => { window.open(UP + o.path, '_blank', 'noopener'); return `Opened in a new tab · ${o.label}`; } },
+      secret: true, cli: o => `open ${location.origin}${UP + o.path}`, run: o => { window.open(UP + o.path, '_blank', 'noopener'); return `Opened in a new tab · ${o.label}`; } },
     ...hiding('page'), ...hiding('brief'),
   );
 }
@@ -225,7 +225,6 @@ bar.addEventListener('click', e => {
   if (b.dataset.fclear != null) Object.assign(F, { f: '', q: '', state: '', product: '', age: '', hidden: 'open' });
   else if (b.dataset.aside === 'hidden') F.hidden = b.dataset.v;
   else if (b.dataset.f === 'state') F.state = F.state === b.dataset.v ? '' : b.dataset.v;
-  else if (b.dataset.f === 'age') F.age = b.dataset.v; // Any and the token (v is '') clear it
   else F[b.dataset.f] = '';
   if (!F.q && qText) { qText = ''; shell.filter(''); }
   writeFilter(); update();
@@ -276,7 +275,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const p = new URLSearchParams(location.search);
   F.f = FILTERS[p.get('f')] ? p.get('f') : '';
   F.state = STATES.some(([s]) => s === p.get('state')) ? p.get('state') : '';
-  F.age = AGES.some(([a]) => a && a === p.get('age')) ? p.get('age') : '';
+  F.age = AGES.includes(p.get('age')) ? p.get('age') : '';
   F.product = p.get('product') || ''; // a product the read does not name stays a pick option, so it can be lifted
   F.hidden = window.shell.aside.mode('hidden');
   if (p.get('q')) { qText = p.get('q').trim(); F.q = qText.toLowerCase(); }

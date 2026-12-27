@@ -6,7 +6,6 @@
 (() => {
   const { html, put, plural } = window.markup;
   const $ = id => document.getElementById(id);
-  const WINDOWS = [1, 7, 30];
   let days = 7, chosen = new Set(), listed = [], asked = 0;
   const mins = s => s == null ? '—' : `${(s / 60).toFixed(1)} min`;
   const pct = v => v == null ? '—' : `${Math.round(v * 100)}%`;
@@ -36,7 +35,6 @@
   const localDay = at => { const d = new Date(at); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
   function draw(D) {
-    put($('lr-window'), html`${WINDOWS.map(n => html`<button type="button" data-lrdays="${String(n)}" aria-pressed="${String(n === days)}">${n === 1 ? '1 day' : `${n} days`}</button>`)}`);
     if (!D || D.error) {
       put($('lr-state'), unknown(D ? D.error : 'the lane report did not arrive'));
       put($('lr-plot'), html``); put($('lr-body'), html``);
@@ -62,11 +60,11 @@
     if (ask === asked) draw(D);
   }
 
+  const drawRange = () => put($('lr-window'), window.shell.list.range('lrdays', ['1', '7', '30'], String(days)));
   document.addEventListener('DOMContentLoaded', () => {
-    $('lr-window').addEventListener('click', e => {
-      const b = e.target.closest('[data-lrdays]');
-      if (b && +b.dataset.lrdays !== days) { days = +b.dataset.lrdays; load(); }
-    });
+    drawRange();
+    $('lr-window').addEventListener('change', e => { const P = { lrdays: '' };
+      window.shell.list.pickChange(e, P, () => { days = +P.lrdays; drawRange(); load(); }); });
     $('lr-repos').addEventListener('change', e => {
       const r = e.target.dataset && e.target.dataset.lrrepo;
       if (!r) return;

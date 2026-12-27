@@ -52,7 +52,7 @@ SOURCE = "workflow database"
 
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
-#: The topic stages, in the order the Topics view lists them.
+#: The topic stages, in the order the Topics page lists them.
 STAGES = ("active", "candidate", "parked", "retired")
 
 
@@ -157,7 +157,7 @@ def _section(body: str, name: str) -> list[str] | None:
 
 
 def topics(connection, reader=read_topics) -> dict:
-    """The Topics view's rows: each `sdw.topic` row's slug, stage, newest `Memory` line and section sizes."""
+    """The Topics page's rows: each `sdw.topic` row's slug, stage, newest `Memory` line and section sizes."""
     try:
         got = reader(connection)
         if not isinstance(got, list):

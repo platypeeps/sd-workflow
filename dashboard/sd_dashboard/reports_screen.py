@@ -6,7 +6,7 @@ for Today's Needs you (sd:8013).
 They were Operations > Resources until then.
 
 Since sd:2121 it also builds the documents behind the default UI's Reports
-page (`v2/reports.html`, at `/reports`); the page holds no rows:
+page (`v2/jobs.html`, at `/jobs`); the page holds no rows:
 
 - `/api/reports` is `document`: the open reports, at most 200, and the newest 200
   reports `reporting.reports` gives v1 (sd:10432), each with its provenance, its body's last `BODY_CHARS`

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from sd_dashboard import lane_runs, v2
 from support import NOW, ScreenCase  # type: ignore[import-not-found]
-from test_v2_tasks import STAND_IN  # type: ignore[import-not-found]
+from test_v2_tasks import SHELL, STAND_IN  # type: ignore[import-not-found]
 from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
 
@@ -163,8 +163,7 @@ class TheScript(ScreenCase):
     def run_page(self, body, answer="[200, DOC]"):
         script = (STAND_IN + MARKUP_JS + f"\nvar DOC = {json.dumps(DOC)};\n"
                   + f"ANSWER = path => {answer};\n"
-                  + "window.shell = { getJSON: p => fetch(p).then(r => r.json().then(o => { if (!r.ok) throw new Error(o.error); return o; })) };\n"
-                  + "const flush = async () => { for (let i = 0; i < 50; i++) await null; };\n"
+                  + SHELL + "window.shell.getJSON = p => fetch(p).then(r => r.json().then(o => { if (!r.ok) throw new Error(o.error); return o; }));\n"
                   # metrics.js, which loads first, sets the page's one Read again (sd:5638).
                   + "const AGAIN = window.PAGE_AGAIN = { title: 'Read the Metrics readings again', run() {} };\n"
                   + LANE_JS + "\nvar R = {};\n(async () => { try {\n"
@@ -192,18 +191,19 @@ class TheScript(ScreenCase):
         self.assertNotIn("<b>x</b>", R["plot"])
         self.assertIn("<td class=\"num\">75%</td><td class=\"num\">47.6 min</td>", R["body"])
         self.assertEqual(re.findall(r'data-lrrepo="([^"]+)"', R["repos"]), ["example/alpha", "other/beta"])
-        self.assertRegex(R["win"], r'data-lrdays="7" aria-pressed="true"')
+        self.assertIn('>Range</label><select id="f-lrdays" class="fsel" data-pick="lrdays"><option value="1">1 day</option>'
+                      '<option value="7" selected>7 days</option><option value="30">30 days</option></select>', R["win"])
 
     def test_the_plots_edges_name_local_days_as_its_medians_do(self):
-        out = self.run_page("Date.prototype.getDate = () => 28; ELS['lr-window'].listeners.click[0]("
-                            "{ target: { closest: () => ({ dataset: { lrdays: '30' } }) } }); await flush();"
+        out = self.run_page("Date.prototype.getDate = () => 28; ELS['lr-window'].listeners.change[0]("
+                            "{ target: { type: 'select-one', dataset: { pick: 'lrdays' }, value: '30' }, currentTarget: null }); await flush();"
                             "R.plot = ELS['lr-plot'].html;")
         self.assertEqual(re.findall(r'<text class="lr-tick"[^>]*>(\d{4}-[^<]+)<', out["R"]["plot"]),
                          ["2026-08-28", "2026-09-28"])
 
     def test_a_window_and_a_checked_repository_read_again_with_them(self):
         out = self.run_page(
-            "ELS['lr-window'].listeners.click[0]({ target: { closest: () => ({ dataset: { lrdays: '30' } }) } }); await flush();"
+            "ELS['lr-window'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'lrdays' }, value: '30' }, currentTarget: null }); await flush();"
             "ELS['lr-repos'].listeners.change[0]({ target: { dataset: { lrrepo: 'other/beta' }, checked: true } }); await flush();"
             "ELS['lr-repos'].listeners.change[0]({ target: { dataset: { lrrepo: 'example/alpha' }, checked: true } }); await flush();"
             "ELS['lr-repos'].listeners.change[0]({ target: { dataset: { lrrepo: 'other/beta' }, checked: false } }); await flush();")
@@ -217,7 +217,7 @@ class TheScript(ScreenCase):
         metrics.js for each caller of its reader), once per read, and leaves the page's Read again as it is."""
         out = self.run_page(
             "R.first = OUT.gets.length;"
-            "ELS['lr-window'].listeners.click[0]({ target: { closest: () => ({ dataset: { lrdays: '1' } }) } }); await flush();"
+            "ELS['lr-window'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'lrdays' }, value: '1' }, currentTarget: null }); await flush();"
             "ELS['lr-repos'].listeners.change[0]({ target: { dataset: { lrrepo: 'other/beta' }, checked: true } }); await flush();"
             # The stand-in answers its 7-day document whatever is asked; the redraw shows its new counts.
             "DOC = { ...DOC, summary: { ...DOC.summary, merged: 4, ended: 4, share: 1 } };"

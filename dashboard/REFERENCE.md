@@ -11,13 +11,13 @@ worktrees, and open pull requests waiting on you. The ranking is the pack
 dashboard's `dashboard/now.py`, carried across with its rank numbers, in
 `sd_dashboard/now_screen.py`; the band a row wears (`broken`, `look`,
 `queued`) is derived from the rank alone, never from the kind. The four
-sources are the ones Management, Health and GitHub show in full: repos and sessions
+sources are the ones Machines, Jobs and GitHub show in full: repos and sessions
 through the fleet child, pull requests through `sd_db.shadow` (`needs_you`
 rows only; the days a stale row shows count from the sync's first sighting,
 because the shadow table carries no `updated_at`), and Jobs through
 `sd_db.operations.inventory`. A failed job ranks 1, after a dark collector and
 before every other row; it names the exit code or signal, the time its log was
-last written, and its retry line, `launchctl kickstart <service>`, the one Management's Retry sends
+last written, and its retry line, `launchctl kickstart <service>`, the one Jobs' Run now sends
 (a hand-run of `cron-jobs.sh run` does not clear launchd's record).
 A failed job's detail ends with a triage class from fixed rules in `sd_dashboard/job_failures.py`:
 `transient`, `probably transient`, `unclear` or `needs a person`, and the rule that matched.
@@ -40,12 +40,13 @@ and the reason, never an empty list. Nothing is stored and nothing on Now
 writes; there is no dismiss.
 
 Today is one page with no tabs (sd:5921, the system checkout's `system/docs/work/2026-10-23-today-queue/design.md`):
-- The annunciator: Jobs, Lane, Reports, Pulls, Mail and Repos filter Needs you; Sessions and Gate open the Queue view.
+- The annunciator, on Needs you alone: Jobs, Lane, Reports, Pulls, Mail and Repos filter it; Running, Sessions and Gate
+  open the Queue view.
 - The day track: the last 24 hours as marks (landed, failed jobs, new briefs, sessions), with a key linked to Tasks.
 - **Needs you**: every row that asks for an act, ranked broken, look, queued. The work items and briefs fold into group
   rows ("114 items past due" with Triage and Snooze all 1w; "4 new briefs" with Mark all seen). The rail badge counts
   this list's broken rows, else its look rows.
-- **Queue**: one row per repo that opens to its working, merging, next and blocked rows, and with its
+- **Queue**: Running now first, the lane track and its table; then one row per repo that opens to its working, merging, next and blocked rows, and with its
   filters on, its suggested ready items and ended runs. It took Queue's Overview, Today's Queues and In motion.
 
 Decisions are on **Decide** and GitHub on **GitHub**; an old `#view=` address opens its new home with its query.
@@ -131,7 +132,7 @@ Task controls need no repository, planning document, branch, or GitHub issue.
 The shell's Capture, on every new page, files a Task or a Followup item, or a
 comment note on the selected row's item. A task or followup takes a
 priority, P3 unless changed or typed as `p1` to `p4`, and a repository: the
-page's (the Management row, the one repo Tasks filters on or the selected task's,
+page's (the Repos row, the one repo Tasks filters on or the selected task's,
 the Today row's) when the page names one, picked with Alt R from
 `GET /api/capture-repos`. The Item page's note form attaches a
 Comment, Action, Question, Decision or Proposal note. A **Followup** is an
@@ -142,6 +143,13 @@ it is added on; `sd note resolve` closes it. Migration 056 (sd:11276) renamed
 that note kind from `followup`, so the word names the item alone. Adding a
 note does not reopen or unpark its parent. sd:3402 retired the classic Today's
 capture panel, with its related-item picker.
+The rail's Feedback (sd:15969) files a Task with the page's label, address, window
+and scroll position in its first note. Its snapshot, at most 2 MB, is one file in
+`$XDG_STATE_HOME/system/feedback/` (default `~/.local/state`) on the host that
+served the page; `sd_dashboard/feedback.py` holds the rules. The copy holds what
+showed on the page, and never what an element marked `data-secret` draws: a page
+marks each credential it draws, and a command whose line holds one says
+`secret: true` (sd:15982).
 The CLI's note default is Comment, matching the item note form.
 Work items keep their delivery rules and their repository's status ownership;
 the generic status control cannot complete code delivery or override an active
@@ -226,8 +234,8 @@ Schedule, Adopt and Scan are copy only. The classic screen was retired in sd:340
 
 **Operations** is gone: each area moved to the page that holds its subject, and the
 rail's Fleet group no longer lists it; its addresses answer 404.
-Services and Sessions moved to Management in pack sd:7517: Deploys lists each service with its
-last request in Details, and Sessions lists each worktree, abandoned first, and the sd-* processes.
+Services and Sessions are on Machines (sd:15977): This machine lists each service, and Sessions lists
+the Claude sessions and the sd-* processes; the worktrees are the GitHub plugin's Checkouts page.
 Usage moved to Metrics' Spend view in pack sd:7524. The filter row's month picker reads any month
 (`/metrics?month=YYYY-MM`, `/api/metrics?month=`): Spend draws that month's dollars by bill, each capped
 bill's burn with its cap rule and the projection from the month's rate (the day it passes the cap), and
@@ -240,16 +248,16 @@ reservation or `sd db usage` binds it.
 `/api/usage/strip` serves the Usage dropdown beside Read again on every page (pack sd:9569; Today's
 Usage strip under the annunciator until then): `usage_screen.strip`, read on load and on each open.
 Resources' four views moved in pack sd:7527, each read through `/api/<page>/<view>` when shown:
-Toolbox is Management's Machine view, Research the Repos filter `?research=yes|no`, Vault a section
+Toolbox is on Machines' This machine view, Research the Repos page's filter `?research=yes|no`, Vault a section
 on Notes and Queues a folded section on Tasks.
 Trackers moved to GitHub's Tracked view in pack sd:7525 (`/github#view=tracked`, `/api/github/tracked`,
 `trackers_screen.document`): every open pull request and issue `sd shadow sync` keeps, of every tracker,
 watched rows and Jira's too, with each tracker's sync health under the table. A row's reference is the
 last path segment of its URL: `LOG-23818` for a Jira ticket, `owner/repo#4321` on GitHub. Read-only.
 sd:3402 retired the other six, and each one's controls live on a new page:
-Jobs on Management and Activity, a queued build's cancel on its Item page,
-Ports on Health, Progress's age buckets as Tasks' `age` filter
-and its observed activity on Metrics, Reports on Reports, Repos on Management,
+Jobs on Jobs' Schedules view and on Activity, a queued build's cancel on its Item page,
+Ports on Machines, Progress's age buckets as Tasks' `age` filter
+and its observed activity on Metrics, Reports on Jobs, Repos on the GitHub plugin's Repos page,
 and Commands on Activity.
 
 Every job or service control rechecks the observed state and revision. The last
@@ -279,11 +287,11 @@ listener observations. Observed-only ports are included, multiple visible
 owners and addresses are retained, and unavailable or incomplete inspection is
 reported. A listening socket does not prove application health or identify the
 intended service; inspection is limited to what this user can see and performs
-no network scan. A collector runs only when its page reads: Health runs the
-listener inspection, a machine or vault view runs its tile, and Management and Health
+no network scan. A collector runs only when its page reads: Machines runs the
+listener inspection, a machine or vault view runs its tile, and Machines, Repos and Checkouts
 run the fleet reader. Today's Now runs the fleet reader too, for both
 areas, reads the shadow table, and reads the launchd
-jobs' last-run state as Management does. None of them
+jobs' last-run state as Jobs does. None of them
 exposes prompts, environment variables, output logs or arbitrary commands.
 The server keeps the fleet reader's last answer for up to 45 seconds, refreshes it in the background,
 and shows when it was read; a failed refresh keeps it, marked stale with the reason (`snapshot.py`).
@@ -341,7 +349,7 @@ that order, with the filter applied before the paging.
 **The five legacy collectors** cover the vault, the launchd job table, research
 builds and the service port map. Their CLI commands remain available, and the
 workflow dashboard renders all five itself: Toolbox, Vault, Research and
-Queues through `sd_tile.py` on Management, Notes and Tasks, and Ports in-process on Health. The
+Queues through `sd_tile.py` on Machines, Repos, Notes and Tasks, and Ports in-process on Machines. The
 manifest no longer declares them as plugin tabs (sd:719 step 3). Retaining the
 collectors does not imply feature parity with the old dashboard.
 

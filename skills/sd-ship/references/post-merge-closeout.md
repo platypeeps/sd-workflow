@@ -104,7 +104,7 @@ A worktree is stale and safe to remove only when every condition holds:
 
 Run `sd builds prune` first, from the merged repository's checkout: it removes each of that repository's
 worktrees at a head the lane merged that meets these conditions, and names each one it keeps with the reason;
-Health's merged worktrees row shows the same list for every repository.
+The merged worktrees row on Checkouts shows the same list for every repository.
 For a worktree it does not list, record its path and HEAD in an `sd task note` first.
 Remove it with `git worktree remove <path>`, never forced; then remove its branch as above.
 Run `git worktree prune` for entries whose folder is already gone; it changes only Git's metadata.

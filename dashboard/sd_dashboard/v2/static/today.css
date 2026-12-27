@@ -322,14 +322,15 @@
 .stage-bar > [data-stage="merging"] { background: var(--color-ok-lamp); border-color: transparent; }
 .stage-bar > [data-stage="blocked"] { background: var(--color-warning-lamp); border-color: transparent; color: var(--color-warning-ink); }
 
-/* Running now (sd:15855, docs/work/2026-12-25-dashboard-visuals): the lane track between the lamps and the filter bar,
- * with Needs you only. Four stage columns and the count landed today; a run is a ring that holds the share of its time
+/* Running now (sd:15855, docs/work/2026-12-25-dashboard-visuals): the lane track, first in the Queue view
+ * (sd:15983). Four stage columns and the count landed today; a run is a ring that holds the share of its time
  * left, a lane entry its state glyph. Every mark a pointer reaches is --mark high: 28px, 32px on a coarse pointer.
  * Nothing moves: the track draws on the page's read. Under 640px the stages stack. */
 .running { --mark: 1.75rem; position: relative; margin: 0 0 var(--space-md); padding: var(--space-sm);
   border: var(--rule-hair) solid var(--color-rule-2); border-radius: var(--radius-md); }
 @media (pointer: coarse) { .running { --mark: 2rem; } }
-main:has(> #view-needs[hidden]) > .running { display: none; }
+/* sd:15983 (operator 2026-12-26): the strip and its heading show with Needs you alone, on a pinned view neither. */
+main:has(> #view-needs[hidden]) > :is(h2.sr, annunciator-strip) { display: none; }
 .run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2xs) var(--space-md); margin: 0 0 var(--space-xs); padding-right: 12rem; }
 .run-head:last-child { margin-bottom: 0; } /* nothing runs: the band is one line */
 .run-head h2 { margin: 0; font: 600 var(--text-base)/1.2 var(--font-ui); }
@@ -344,8 +345,8 @@ main:has(> #view-needs[hidden]) > .running { display: none; }
 .run-stage ul { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-2xs); }
 .run-mk { display: grid; grid-template-columns: var(--mark) auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2xs);
   min-height: var(--mark); border-radius: var(--radius-sm); color: inherit; text-decoration: none; font-size: var(--text-xs); }
-.run-mk:hover { background: var(--color-panel); }
-.run-mk:active { background: var(--color-well); }
+a.run-mk:hover { background: var(--color-panel); }
+a.run-mk:active { background: var(--color-well); }
 .run-mk:focus-visible, .run-more:focus-visible, .run-landed:focus-visible, .run-sum a:focus-visible, .run-fold > summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
 .run-mk .id, .run-mk .t { font-family: var(--font-data); font-variant-numeric: tabular-nums; }
 .run-mk .repo { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-muted); }

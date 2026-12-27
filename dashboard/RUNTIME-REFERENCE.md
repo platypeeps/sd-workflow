@@ -79,7 +79,7 @@ The IP origin uses HTTP, so its cookie omits the browser's Secure attribute.
 Network traffic still travels over the encrypted Tailscale connection.
 See [Tailscale server guidance](https://tailscale.com/docs/servers).
 
-Health reports `ip_origin` only while its listener thread is running.
+The health check reports `ip_origin` only while its listener thread is running.
 The installer requires that confirmation before accepting the replacement.
 Then open the literal IP URL from a connected Tailscale device.
 Listener health does not establish browser reachability through the host's network policy.
@@ -118,13 +118,13 @@ Configure saves provider enabled flags and both role orders together, after the
 complete proposal passes the author/reviewer guard. The machine and vault views reuse bounded
 read-only collectors; research configuration is parsed as data, never executed.
 The obsolete Obsidian Skill Proposals action is replaced by the Skills workflow.
-Sync from GitHub on Contributions and Health runs `sd_db.sync_shadow` for each tracker in a server thread (sd:2207, sd:2894, `shadow_run`).
+Sync from GitHub on Contributions, Machines and Checkouts runs `sd_db.sync_shadow` for each tracker in a server thread (sd:2207, sd:2894, `shadow_run`).
 A run has one 120-second deadline; a Jira request in flight may take 30 seconds more.
 A second start is refused while a run is live, or while another `sd shadow sync` holds the library's shadow-sync lock.
 A satellite refuses a start: the lock sits beside the hub's database file.
 The run calls `gh` with the LaunchAgent's environment; gh's keychain login under launchd is not yet verified.
 
-Fix on Tasks, Reports and Today (sd:3456, `fix_session.py`) runs
+Fix on Tasks, Jobs and Today (sd:3456, `fix_session.py`) runs
 `local-herdr/herdr.sh launch` from this checkout: a new workspace in the
 operator's herdr session, with claude given a builder prompt for a task or an
 debug prompt for a report. It never starts a process of its own:
@@ -145,10 +145,10 @@ Show log and Print need an installed job; Show biggest and Show use a configured
 Each run waits in the POST, bounded (30 s unless the action sets more), and answers 200 with its exit and the last 64 KiB of output, which Details shows.
 A refusal is a 4xx and ran nothing; a run past its bound is a 504 whose outcome is not known. The command journal keeps each run's own exit.
 Local writes use the same route: Capture idea makes the `sd store add` its line names in the server's process (`pack_call`), Write runs `repos.set_declaration` at the reading the page showed (409 when the row changed), and Post nudge runs `gh ... comment --body-file -` with the URL from the contribution row and the draft on stdin.
-Pull on Management runs `git pull --ff-only` in a registered checkout under the lane's runner lock; it checks again there that the checkout is not pinned or a linked worktree, is on its default branch and is clean.
+Pull on Repos runs `git pull --ff-only` in a registered checkout under the lane's runner lock; it checks again there that the checkout is not pinned or a linked worktree, is on its default branch and is clean.
 Run and Adopt on Skills start claude in a new herdr workspace through `fix_session._launch`; the session is the operator's.
 Watches: Refresh starts claude the same way, in the vault `OBSIDIAN_VAULT` names, on the market-watch routine's per-entity step for one active market row; Add watch makes `sd store add sdw.market` in process for a candidate row.
-Refresh all on Watches is Run now on the `market-watch` job, `/api/jobs/market-watch/retry`, as Management runs a job.
+Refresh all on Watches is Run now on the `market-watch` job, `/api/jobs/market-watch/retry`, as Jobs runs a job.
 Document Request and Research Run file through `/api/items`, as Capture does, and their Undo is `cancel-task`.
 Three stay copy only, each with its reason in the UI: Publish posts outside, Kickstart would end its own request, and Schedule needs a launchd agent sd does not add.
 
@@ -179,7 +179,7 @@ Its lock is `deep-<checkout hash>.lock` beside the codex one, so one deep review
 A `source` review runs codex on one research ledger row; its runner fetches the row's link first, one GET bounded at 20 s and 2 MB, so a source review reaches the network from the server's process, and a failed fetch is written into the input as not known.
 Jev ordering is off for these runs unless the server starts with `JEV_ADVERSARIAL_GATE` set: it would send finding text to a third party.
 
-Regenerate on Management > Deploys (sd:5405, `upload_link.py`) signs a new shared upload link with `local-shared-upload/shared_upload.py`.
+Regenerate on Machines > Fleet (sd:5405, `upload_link.py`) signs a new shared upload link with `local-shared-upload/shared_upload.py`.
 It reads `<config>/shared-upload/.env` and runs `aws configure export-credentials` for the signing profile, bounded at 30 seconds; `aws` must be on the LaunchAgent's PATH.
 The link is the workflow database setting row `dashboard.shared_upload_link`; the request answers its expiry, and no log line holds the link.
 

@@ -131,13 +131,12 @@ addEventListener('DOMContentLoaded', () => {
     const all = ideas().filter(t => !t.gone);
     window.decideCount('ideas', ROWS ? all.length : null);
     const kinds = [...new Set(all.map(subKind))].sort();
-    // A kind whose last idea left takes its chip with it, so it filters no more (class pass of sd:11216).
+    // A kind whose last idea left takes its option with it, so it filters no more (class pass of sd:11216).
     if (PICK && !kinds.includes(PICK)) PICK = '';
     const list = shown().filter(t => !t.gone), t = list[0];
     // A parked idea is Tasks' (tasks_screen.on_decide): the tally links it there, under All, where Unpark is.
     const aside = (ROWS || []).filter(x => IDEAS.has(x.kind) && x.status !== 'done' && x.parked).length;
-    put($('ideas-chips'), kinds.length > 1 ? html`<div class="chips" role="group" aria-label="Idea kinds">${['', ...kinds].map(k =>
-      html`<button type="button" class="chip" data-kind="${k}" aria-pressed="${String(PICK === k)}">${k || 'All'}</button>`)}</div>` : html``);
+    put($('ideas-kind'), kinds.length > 1 ? html`<div class="toolbar-2">${S.list.pick('ikind', 'Kind', kinds.map(k => [k, k]), PICK)}</div>` : html``);
     put($('ideas-tally'), ROWS ? html`<span>${plural(list.length, 'idea')} left</span>${aside
       ? html` · <a href="/tasks?parked=1">${aside} parked, on Tasks</a>` : ''}` : html``);
     if (!ROWS) { put($('idea-card'), html`<p class="why">${FAILED ? `The ideas were not read: ${FAILED}.` : 'Reading the ideas…'}</p>`); return; }
@@ -260,7 +259,7 @@ addEventListener('DOMContentLoaded', () => {
   // one sees; Scoring clears only its own question (review of sd:11216).
   document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'ideas') drawIdeas();
     else if (C.selected?.()?.type === 'idea') C.select(null); });
-  $('ideas-chips').addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-kind]'); if (!b) return; PICK = b.dataset.kind; CARD = null; drawIdeas(); });
+  $('ideas-kind').addEventListener('change', e => { const F = { ikind: PICK }; S.list.pickChange(e, F, () => { PICK = F.ikind; CARD = null; drawIdeas(); }); });
   window.decideQueue = { load };
   load();
 });

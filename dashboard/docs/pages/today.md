@@ -20,13 +20,13 @@ naming why, and keeps any row it cannot prove. It asks first; Details shows what
 The decision queues are one queued Needs you line (sd:8013, `now_screen.triage_rows`): how many store rows wait
 in Blog Ideas, Tips, Market Watch and Topics, each a link to the page that decides it. It is apart from Decisions.
 Retry on a failed or interrupted job posts `/api/jobs/<job>/retry` with the job's revision from the same read, as
-Management does (sd:3386); a job that changed since is refused and Now is read again.
+Jobs does (sd:3386); a job that changed since is refused and Now is read again.
 After exit 127, command not found, Retry asks first and names the exit (sd:3392).
 A blocked lane entry's Retry and Approve post `/api/queue/move` as Queue's do. A refused or unanswered one reads
 Today again, then a line above Needs you says why until the next press: for a 409, that the queue changed, when it
 was read again, and that a press now acts on that read (pack sd:7315). Nothing retries by itself.
 A job row also has Show log, which prints the job's log in Details, and Print, the `launchctl print` line to
-copy; Print is the row's act after exit 127. Both are the declarations Management and Activity use (sd:3449).
+copy; Print is the row's act after exit 127. Both are the declarations Jobs and Activity use (sd:3449).
 A flaky head is a look row on the Lane lamp (pack sd:7663; Metrics' Flaky tests until then): a head the
 gate failed at, then passed at, in the last 7 days (`metrics_screen.flaky`). Two or more fold into one group
 row that opens to them. A head's Details name its repo, head, failures and pass, with Open item and Snooze;
@@ -107,6 +107,9 @@ and on each Read again after. The 24h and 7d tiles pick the window the axis,
 the marks and the table draw; `?range=7d` keeps the longer one. A kind whose
 read failed draws a hatched lane with the reason, even in a window with no
 mark. A tick links to its event on Activity, at 7 days when the tile says 7d. The key's Landed counts the last 24 hours.
+
+A page that sits under Today keeps Today's views in the rail beside it, as
+links (`SHELL_VIEWS` in `/ui/sections.js`, sd:15969).
 
 Pinned views (sd:14637) come after Timeline, one per `pin|` line of
 `documents.conf` whose page is served now, which `/ui/sections.js` writes

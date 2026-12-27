@@ -1252,7 +1252,7 @@ R.det = ELS.details.html || ''; R.reg = REG.map(c => c.id); R.obj = (C.get('r{n}
             self.assertIn(f'<tr data-id="r{n}" aria-selected="false">', r["rows"], place)
             self.assertIn(f"Database report #{n} · ", r["det"], place)
             for part in ("<h3>Report source</h3>", "<h3>Last 7 days</h3>", "Since the previous report", f"<h3>Job · {job}</h3>",
-                         f'href="/reports?row=r{n}"'):
+                         f'href="/jobs?row=r{n}#view=reports"'):
                 self.assertIn(part, r["det"], place)
             self.assertEqual((r["obj"], r["job"]), ("report", "report-job"), place)
             for command in ("report.ack", "report.resolve", "report.show", "report.log", "report.task", "report.fix", "report-job.retry"):

@@ -47,6 +47,7 @@
       const r = await fetch(source, { headers: { Accept: 'application/json' } });
       const out = await r.json().catch(() => null);
       if (!r.ok) throw new Error((out && out.error) || `HTTP ${r.status}`);
+      if (!out) throw new Error(`the answer (HTTP ${r.status}) could not be read`);
       return out;
     }
     // The pick goes first: the shell refuses to toggle a pick on a type no bulk command is on.

@@ -661,7 +661,7 @@ class FailedJobs(ScreenCase):
         self.assertNotIn("retry", parked)
         odd = by_id["job:odd:unknown"]
         self.assertEqual(odd["what"], "odd: launchd state unknown")
-        self.assertEqual(odd["detail"], "launchctl gave no state Operations recognises")
+        self.assertEqual(odd["detail"], "launchctl gave no state the dashboard recognises")
         self.assertEqual(odd["cli"], "launchctl print fixture/odd")
         self.assertNotIn("retry", odd)
         self.assertEqual(now_screen.ATTENTION, 2)

@@ -81,9 +81,11 @@ def moved(script, *, path="/today", search="", hash="", pages=None):
 
 
 class TheRail(unittest.TestCase):
-    def test_now_is_today_decide_briefs_and_messages(self):
+    def test_now_is_today_decide_and_messages_with_briefs_under_today(self):
         # pack sd:7234: Queue left the rail; Today's Queue view holds it. sd:11382: Messages follows Briefs, g j.
-        self.assertEqual([name for name, _, _ in group("Now")], ["Today", "Decide", "Briefs", "Messages"])
+        # sd:15977 (operator 2026-12-26): Briefs is Today's sub-entry; it keeps g i.
+        self.assertEqual((under("Now"), under("Now", "Today")), (["Today", "Decide", "Messages"], ["Briefs"]))
+        self.assertIn(("Briefs", "inbox", "i"), group("Now"))
         self.assertIn(("Messages", "message-square", "j"), group("Now"))
         # Decide keeps Review's chord and icon: g l still opens the queue's page.
         self.assertIn(("Decide", "list-checks", "l"), group("Now"))
@@ -99,13 +101,14 @@ class TheRail(unittest.TestCase):
         self.assertNotIn("Designs", [name for name, _, _ in group("Fleet")])
         self.assertNotIn("Intake", [name for name, _, _ in group("Fleet")])
 
-    def test_reports_and_brief_cadence_sit_under_activity_in_fleet(self):
-        # sd:15772 (operator 2026-12-24): Reports and Brief Cadence are sub-entries of Activity; Settings and Help left
-        # Fleet for the group with no name, in that order.
-        # sd:15969 (operator 2026-12-26): Health and Management are the two sub-entries of Operations.
-        self.assertEqual(sorted(under("Fleet")), ["Activity", "Metrics", "Operations"])
-        self.assertEqual(under("Fleet", "Activity"), ["Reports", "Brief Cadence"])
-        self.assertEqual(sorted(under("Fleet", "Operations")), ["Health", "Management"])
+    def test_fleet_holds_activity_jobs_machines_and_metrics(self):
+        # sd:15772 (operator 2026-12-24): Settings and Help left Fleet for the group with no name, in that order.
+        # sd:15977 (operator 2026-12-26): Reports and Brief Cadence are views of Jobs, and nothing sits under Activity.
+        # Health and Management are views of Machines, and Operations is gone.
+        self.assertEqual(sorted(under("Fleet")), ["Activity", "Jobs", "Machines", "Metrics"])
+        self.assertEqual(under("Fleet", "Activity"), [])
+        self.assertIn(("Jobs", "clipboard-list", "p"), group("Fleet"))
+        self.assertIn(("Machines", "hard-drive", "g"), group("Fleet"))
         self.assertEqual(under(""), ["Settings", "Help"])
 
     def test_work_is_tasks_tickets_writing_and_research(self):

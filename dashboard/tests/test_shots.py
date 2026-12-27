@@ -180,16 +180,16 @@ class Main(Served):
         self.assertIn("/no-such-page answered 404", err)
         self.assertEqual(list(self.out.glob("*.png")), [])
 
-    def test_health_passes_the_probe_as_the_page_a_browser_sees(self) -> None:
+    def test_the_probe_asks_for_the_page_a_browser_sees(self) -> None:
         # /health answers a client that does not ask for text/html with its JSON check (sd:11304),
-        # which answers 503 on a copied store (sd:12291): the probe must ask for the page.
+        # which answers 503 on a copied store (sd:12291): the probe asks as a browser does, and no page is there (sd:15977).
         def unhealthy(handler):
             handler._json(503, {"ok": False})
 
         with mock.patch.object(shots.server.Dashboard, "_health", unhealthy):
             code, out, err = self.run_main("/health")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(len(out.splitlines()), 4)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("/health answered 404", err)
 
     def test_a_missing_database_fails_rather_than_drawing_empty_pages(self) -> None:
         self.database.unlink()
@@ -244,7 +244,7 @@ class Changed(Served):
         self.assertEqual(shots.pages_for(["tasks.html", "static/metrics.css", "static/today.js", "pages/today.py"]),
                          ["/metrics", "/tasks", "/today"])
         self.assertEqual(shots.pages_for(["static/tokens.css"]), ["/today"])
-        self.assertEqual(shots.pages_for(["health.html", "static/places.js"]), ["/health", "/places"])
+        self.assertEqual(shots.pages_for(["machines.html", "static/places.js"]), ["/machines", "/places"])
 
 
 class Launcher(unittest.TestCase):

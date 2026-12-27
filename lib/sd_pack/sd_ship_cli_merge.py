@@ -98,7 +98,7 @@ class MergeSteps(ShipState):
         elsewhere = lane_host_refusal(self.root, self.connection, self.database)
         if elsewhere:
             raise Refusal(elsewhere, code="lane_elsewhere", boundary="runtime", state="operator_decision",
-                          next_action="Run it on the lane host, or move the lane: dashboard, Management, Move lane.")
+                          next_action="Run it on the lane host, or move the lane: dashboard, GitHub, Repos, Move lane.")
 
     def still_gated(self, base: str, head: str, protection: dict) -> None:
         """The last read before the `PUT`: ownership and the gate as first observed.
