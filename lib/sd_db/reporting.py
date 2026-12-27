@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -706,7 +707,7 @@ def _grade(marks, starts, *, started, ended):
     return safe[:200].replace("\x00", "") if safe else AT_RISK
 
 
-def ingest_log(connection, *, job, run_id, started, ended, exit_code, log_path, offset=0, now=None):
+def ingest_log(connection, *, job, run_id, started, ended, exit_code, log_path, offset=0, end=None, now=None):
     """One cron run, recorded as an item only when something happened.
 
     A job that runs every fifteen minutes and succeeds every time used to file
@@ -736,6 +737,11 @@ def ingest_log(connection, *, job, run_id, started, ended, exit_code, log_path, 
     the decision in configuration a reader has to find, and it would still file
     a row for the tick where a quiet job broke.
 
+    `end` is where the run's own lines stop, a byte offset like `offset`; None
+    reads to the end of the log. A run filed after a later one started would
+    else file that run's lines and findings too (sd:15878). A log that ends
+    before `end` is refused, and no row is written.
+
     `now` is the clock a recorded `ended` is checked against (see `_beat`),
     an aware datetime; it defaults to the real one and exists for tests.
 
@@ -752,20 +758,27 @@ def ingest_log(connection, *, job, run_id, started, ended, exit_code, log_path, 
     path = Path(log_path)
     if type(offset) is not int or offset < 0 or not path.is_file() or path.is_symlink():
         raise workflow.WorkflowError("report log must be a regular file with a valid starting offset")
+    if end is not None and (type(end) is not int or end < offset):
+        raise workflow.WorkflowError("report log end offset must be a whole number, not before the starting offset")
     with path.open("rb") as stream:
         stream.seek(offset)
-        data = stream.read(MAX_REPORT + 1)
+        left = max(0, (os.fstat(stream.fileno()).st_size if end is None else end) - offset)
+        data = stream.read(min(left, MAX_REPORT + 1))
         # The body stops at `MAX_REPORT`, the findings do not (sd:4641): a
         # line past the cut was read as no finding, and a clean run with one
         # filed nothing, folded into an acknowledged report, or superseded
         # the report that still held it. Every decision below reads them all.
         stream.seek(offset)
         marks, starts = [], []
-        for line in stream:
+        while line := stream.readline(min(left, sys.maxsize)):  # b"" once no byte is left: a later run's lines are not read
+            left -= len(line)
             if line.startswith(MARK):
                 marks.append(line[len(MARK):].decode("utf-8", errors="replace").removesuffix("\n"))
             elif (opened := RUN_START.match(line)) and opened[1] == job.encode():
                 starts.append((len(marks), opened[2]))
+        # After the read, so a log cut short during it counts too. What is missing may hold a finding: unknown, not clean.
+        if end is not None and end > (held := os.fstat(stream.fileno()).st_size):
+            raise workflow.WorkflowError(f"report log ends at byte {held}, before the end offset {end}; nothing was recorded")
     truncated = len(data) > MAX_REPORT
     text = data[:MAX_REPORT].decode("utf-8", errors="replace")
     # A successful exit does not prove there were no findings. Jobs can emit
