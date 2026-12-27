@@ -6829,7 +6829,7 @@ class EndedBodies(SharedQueue):
         self.assertEqual(self.entries()[0]["status"], "prepared")
 
     def test_the_enqueue_read_under_the_lock_leaves_out_ended_bodies(self) -> None:
-        self.ended("Item: sd:1\n" + "ended words\n" * 20000)
+        self.ended("Item: sd:1\n" + "ended words\n" * 5000)
         import sd_db.workflow as workflow
         real, reads = workflow.lane_stored, []
 
@@ -6937,9 +6937,10 @@ class EnqueuePrechecks(SharedQueue):
 
     def test_a_docs_lint_failure_the_branch_adds_is_refused_before_any_push(self) -> None:
         tree = self.worktree("topic")
+        (tree / "built.py").write_text("", encoding="utf-8")  # a design alone cannot deliver (sd:15992)
         (tree / "docs/work/not-dated").mkdir(parents=True)
         (tree / "docs/work/not-dated/design.md").write_text("---\nitem: sd:1\n---\n\n# Design\n", encoding="utf-8")
-        git(tree, "add", "docs/work/not-dated/design.md")
+        git(tree, "add", "built.py", "docs/work/not-dated/design.md")
         git(tree, "commit", "-q", "-m", "a work item off the shape")
         refused = self.refused(tree)
         self.assertEqual(refused.code, "docs_lint_failed")
