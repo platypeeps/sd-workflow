@@ -51,6 +51,26 @@ class AReplayWritesNothing(unittest.TestCase):
     def dump(self):
         return tuple(self.db.iterdump())
 
+    def test_a_run_filed_late_ends_where_its_own_lines_do(self):
+        """sd:15878: a run that waited for the hub filed the later runs' lines and findings too."""
+        log = self.root / "probe.log"
+        first = "one\n"
+        log.write_text(first + "SD_REPORT_ATTENTION: later\n")
+
+        def ran(run_id, exit_code=0, **where):
+            return reporting.ingest_log(self.db, job="probe", run_id=run_id, started="2026-09-08T00:00:00Z", exit_code=exit_code,
+                                        ended="2026-09-08T00:01:00Z", log_path=log, now=NOW, **where)
+
+        for name, end in (("a", len(first)), ("b", len(first) + 3)):  # the second stops inside a line
+            self.assertEqual((ran(name, end=end)["recorded"], self.items()), ("heartbeat", []))
+        ran("c", 1, end=len(first))
+        self.assertIn('{"text": "one\\n"}', "\n".join(self.dump()))
+        ran("d", offset=len(first))
+        self.assertIn("SD_REPORT_ATTENTION: later", "\n".join(self.dump()))
+        for bad in (len(first) - 1, "9", True, -1):
+            with self.subTest(end=bad), self.assertRaisesRegex(workflow.WorkflowError, "end offset"):
+                ran("e", offset=len(first), end=bad)
+
     def test_replaying_a_recovery_writes_nothing(self):
         self.tick("a", 1, exit_code=1, text="boom\n")
         first = self.tick("b", 16)
