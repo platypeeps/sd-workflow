@@ -720,7 +720,7 @@ def _declares_at(top: str, commit: str, folder: Path) -> dict:
     pages = PurePosixPath(dashboard["pages"]).as_posix() if isinstance(dashboard.get("pages"), str) and dashboard["pages"] else ""
     # sd:15933: the folder may be a link inside the plugin, whose code runs as a plain folder's does; `ls-tree` lists the
     # link alone, so `cat-file` first follows it within the commit.
-    found = _git("cat-file", "--batch-check", "--follow-symlinks", cwd=top, stdin=f"{commit}:{at}{pages}\n").stdout.split() if pages else []
+    found = _git("cat-file", "--batch-check", "--follow-symlinks", "-z", cwd=top, stdin=f"{commit}:{at}{pages}\0").stdout.split() if pages else []
     listed = _git("ls-tree", "-r", "--name-only", "-z", found[0], cwd=top).stdout.split("\0") if found[1:2] == ["tree"] else []
     code = sorted((PurePosixPath(pages) / path).as_posix() for path in listed if path.endswith((".py", ".js")))
     return _runs(body, code)
@@ -1055,7 +1055,7 @@ def rows(connection) -> dict:
 
     def scalar(key, text, held, pattern=None):
         value = held.get(key)
-        return {"key": key, "value": value, "row": value, "source": "database" if value else "unset", "description": text,
+        return {"key": key, "value": value, "source": "database" if value else "unset", "description": text,
                 "choices": pattern.split("|") if pattern and CHOICES.fullmatch(pattern) else None}
 
     out = {}
@@ -1101,7 +1101,7 @@ def owner_rows(connection) -> list[dict]:
     keys = writes.setting_keys(connection, "policy.owner.")
 
     held = writes.read_settings(connection, [key for key in keys if OWNER_KEY.fullmatch(key)])
-    return [{"key": key, "value": value, "row": value, "source": "database", "choices": None, **_owner(key),
+    return [{"key": key, "value": value, "source": "database", "choices": None, **_owner(key),
              "description": OWNER_TEXT.format(owner=key.removeprefix("policy.owner."))}
             for key, value in held.items() if value is not None]
 

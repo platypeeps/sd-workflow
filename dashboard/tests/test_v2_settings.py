@@ -2100,7 +2100,7 @@ class TheFleetSection(unittest.TestCase):
 
     def test_a_sweep_change_posts_the_value_shown_and_a_409_reads_again(self):
         """sd:5109: the Sweeps rows draw from the same read; a set names the value shown, and a stale row reads again."""
-        doc = {**FLEET_DOC, "sweeps": [{"key": "sweep.work.mail_query", "value": "in:inbox", "row": "in:inbox", "source": "database",
+        doc = {**FLEET_DOC, "sweeps": [{"key": "sweep.work.mail_query", "value": "in:inbox", "source": "database",
                                         "description": "The Work sweep's Gmail search.", "choices": None}], "sweeps_reason": ""}
         change = ("fire('change', { dataset: { key: 'sweep.work.mail_query' }, value: 'is:unread' });"
                   " await flush(); R.out = ELS['f-sweep.work.mail_query-out'].textContent; R.sweeps = ELS.sweeps.html;")
