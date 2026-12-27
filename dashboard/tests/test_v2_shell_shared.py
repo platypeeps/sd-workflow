@@ -778,7 +778,7 @@ class AFilterBarsActionsSitAtItsRight(unittest.TestCase):
 
     BAR = re.compile(r'class="[^"]*\b(?:filters|toolbar-2)\b')
     #: What marks a bar's button as a filter, a pick, a segment, a view switch or help, by its class or its data key.
-    FILTER = re.compile(r'class="(?:chip|tok|pick|help|linkbtn|intent)\b|\bdata-(?:f|v|r|range|qhost|aside|fclear|facet|intent)\b')
+    FILTER = re.compile(r'class="(?:chip|tok|pick|help|linkbtn|intent)\b|\bdata-(?:f|v|r|range|aside|fclear|facet|intent)\b')
     TAG = re.compile(r"<(/?)(div|section|label|span|details|button|a)\b([^>]*)")
 
     def test_the_shared_rule_sends_the_first_action_right_and_the_others_after_it(self):

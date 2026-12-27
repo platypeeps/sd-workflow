@@ -1029,21 +1029,20 @@ window.TODAY_PINNED = [];
     // sd:11499 (operator 2026-12-01): All items and Ended builds first, Suggested and Advisories last.
     const advSeg = adv && !adv.error ? [{ v: 'advisory', pressed: !advOff(), label: n('advisory') === null ? html`Advisories` : html`Advisories <span class="n">${String(n('advisory'))}</span>` }] : [];
     const seg = ([v, label]) => ({ v, pressed: qShow.has(v), label: n(v) === null ? html`${label}` : html`${label} <span class="n">${String(n(v))}</span>` });
-    const hostNames = hostList(), hostSeg = hostNames.length < 2 ? '' : shell.list.fseg('qhost', 'Lane host', [{ v: '', pressed: !pick, label: 'All', title: 'Every lane host' },
-      ...hostNames.map(h => ({ v: h, pressed: pick === h, label: h, title: `Only the repos whose lane runs on ${h}` }))]);
+    const hostNames = hostList(), hostPick = hostNames.length < 2 ? '' : shell.list.pick('qhost', 'Machine', hostNames.map(h => [h, h]), pick);
     // Auto-pickup (pack sd:6097): On or Off, bound to the value this read saw. On has no end (pack sd:8930).
     const pk = QV.built && QV.built.pickup;
     // sd:12628: who last turned it, and why; a row from before the two were kept says so.
     // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
     const lift = pk && (pk.lifted || [])[0];
     const pkBy = `${pk && pk.since ? ` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? ` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
-    // sd:15448 (operator 2026-12-22): one button after the host segment; its title keeps those facts.
+    // sd:15448 (operator 2026-12-22): one button, last in the bar; its title keeps those facts.
     const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
       : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup: ${pk.on ? 'on' : 'off'}</button>`;
     // sd:15969 (operator 2026-12-26): Show reads as work moves, every open item, the suggested ones, the ended builds; then the
     // lists that are no step of it. sd:12211: Parked comes after Advisories; sd:13784: External last. Auto-pickup closes the
     // row, at its right end (shell.css), after View.
-    const bar = html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}${
+    const bar = html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostPick}${
       shell.list.pick('qview', 'View', [['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']], qView, { all: null })}`;
     if (qBar !== (qBar = `${bar}${pkBtn}`)) put($('queue-filters'), html`${bar}${pkBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
@@ -1939,12 +1938,12 @@ window.TODAY_PINNED = [];
     }
     $('queue-flow').addEventListener('click', e => { const b = e.target.closest('[data-flow-open]'); if (!b) return;
       qViewSet('table'); qOpen = b.dataset.flowOpen; queueView(); });
-    $('queue-filters').addEventListener('change', e => { const F = { qview: qView };
-      shell.list.pickChange(e, F, () => { qViewSet(F.qview); queueView(); }); });
+    $('queue-filters').addEventListener('change', e => { const F = { qview: qView, qhost: qHost };
+      shell.list.pickChange(e, F, () => {
+        if (F.qview !== qView) qViewSet(F.qview); else { qHost = F.qhost; qUrl(); }
+        queueView(); }); });
     $('queue-filters').addEventListener('click', e => {
       const pb = e.target.closest('button[data-pickup]'); if (pb) { if (!pb.disabled) pickupAct(pb); return; }
-      const h = e.target.closest('button[data-f="qhost"]');
-      if (h) { qHost = h.dataset.v; qUrl(); queueView(); return; }
       const b = e.target.closest('button[data-f="qshow"]'); if (!b) return;
       const v = b.dataset.v;
       if (e.target.closest('.n')) {

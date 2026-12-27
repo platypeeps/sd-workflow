@@ -2608,7 +2608,12 @@ class TheView(QueueView):
             self.assertIn("lane not read", self.repo_detail(unread, key)[2], key)
 
     # pack sd:11958: the system lane runs on a satellite, alpha's on the hub; sd has no lane, so no host.
-    HOST = "const pressHost = v => ELS['queue-filters'].listeners.click[0]({ target: { closest: s => s === 'button[data-f=\"qhost\"]' ? { dataset: { v } } : null } });\n"
+    HOST = "const pickHost = v => choose('qhost', v);\n"
+
+    def hosts(self, bar):
+        """The Machine select's options and the picked one: ([values], picked); no select is None."""
+        select = re.search(r'<label class="label" for="f-qhost">Machine</label><select id="f-qhost" class="fsel" data-pick="qhost">(.*?)</select>', bar)
+        return select and (re.findall(r'<option value="([^"]*)"', select[1]), re.search(r'value="([^"]*)" selected', select[1])[1])
 
     def host_answers(self, satellite="build-2", extra=()):
         doc = queue_screen.document(self.connection, now=NOW)
@@ -2622,15 +2627,15 @@ class TheView(QueueView):
         """pack sd:11958 (operator 2026-12-02): one control beside the Show filters keeps only the repos whose lane
         runs on one host; a repo with no lane (sd) has no known host and shows under every host (review)."""
         out = self.run_view(self.HOST + "R.filters = ELS['queue-filters'].html; R.all = repos();"
-                            " R.tallyAll = ELS['queue-tally'].html; pressHost('build-2'); R.sat = repos();"
+                            " R.tallyAll = ELS['queue-tally'].html; pickHost('build-2'); OUT.kept = OUT.focus; R.sat = repos();"
                             " R.tally = ELS['queue-tally'].html; R.pressed = ELS['queue-filters'].html; press('ended');"
-                            " pressHost(''); R.back = repos();", answers=self.host_answers())
-        hosts = re.findall(r'data-f="qhost" data-v="([^"]*)" aria-pressed="(true|false)"', out["R"]["filters"])
-        self.assertEqual(hosts, [("", "true"), ("hub", "false"), ("build-2", "false")])
-        self.assertIn('aria-label="Lane host"', out["R"]["filters"])
+                            " pickHost(''); R.back = repos();", answers=self.host_answers())
+        self.assertEqual(self.hosts(out["R"]["filters"]), (["", "hub", "build-2"], ""))
+        self.assertIn('<option value="" selected>All</option>', out["R"]["filters"])
         self.assertEqual(out["R"]["all"], ["system:false", "alpha:false", "sd:false"])
         self.assertEqual(out["R"]["sat"], ["system:false", "sd:false"])
-        self.assertIn('data-f="qhost" data-v="build-2" aria-pressed="true"', out["R"]["pressed"])
+        self.assertEqual(self.hosts(out["R"]["pressed"])[1], "build-2")
+        self.assertEqual(out["kept"], "qhost", "the redraw replaced the select, so the pick lost the keyboard")
         self.assertNotEqual(out["R"]["tally"], out["R"]["tallyAll"], "the tally follows the host filter")
         self.assertIn("1 merging", out["R"]["tally"])
         # All again: every repo, gamma's ended build too now that Ended builds is on.
@@ -2640,13 +2645,13 @@ class TheView(QueueView):
                                        {"show": "ended"}])
 
     def test_auto_pickup_closes_the_filter_row_at_its_right_end(self):
-        """Operator 2026-12-26: "move the auto pickup button to the right". The filter row reads Show, then Lane host, then
+        """Operator 2026-12-26: "move the auto pickup button to the right". The filter row reads Show, then Machine, then
         View, then the Auto-pickup button, a .btn straight in the row, which shell.css sends to its right end."""
         answers = {**self.host_answers(), "/api/queue/builds?show=all": [200, {**self.BUILDS, "pickup": {
             "on": True, "value": "on", "error": ""}}]}
         bar = self.run_view("R.filters = ELS['queue-filters'].html;", answers=answers)["R"]["filters"]
-        self.assertLess(bar.index('data-f="qshow"'), bar.index('data-f="qhost"'))
-        self.assertLess(bar.index('data-f="qhost"'), bar.index('data-pick="qview"'))
+        self.assertLess(bar.index('data-f="qshow"'), bar.index('data-pick="qhost"'))
+        self.assertLess(bar.index('data-pick="qhost"'), bar.index('data-pick="qview"'))
         self.assertRegex(bar, r'>Stages</option></select></div><button class="btn quiet sm" type="button" data-pickup="off" aria-pressed="true"[^>]*>'
                               r'Auto-pickup: on</button>$')
         css = {name: (v2.HERE / "static" / name).read_text(encoding="utf-8") for name in ("shell.css", "today.css")}
@@ -2657,11 +2662,11 @@ class TheView(QueueView):
         out = self.run_view("R.repos = repos(); R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
                             answers=self.host_answers())
         self.assertEqual(out["R"]["repos"], ["alpha:false", "sd:false"])
-        self.assertIn('data-f="qhost" data-v="hub" aria-pressed="true"', out["R"]["filters"])
+        self.assertEqual(self.hosts(out["R"]["filters"])[1], "hub")
         gone = self.run_view("R.repos = repos(); R.filters = ELS['queue-filters'].html;", search="?show=&host=retired",
                              answers=self.host_answers())
         self.assertEqual(gone["R"]["repos"], ["system:false", "alpha:false", "sd:false"])
-        self.assertIn('data-f="qhost" data-v="" aria-pressed="true"', gone["R"]["filters"])
+        self.assertEqual(self.hosts(gone["R"]["filters"])[1], "")
 
     def test_open_in_queue_on_a_repo_another_host_runs_shows_all_hosts_and_opens_it(self):
         """pack sd:11958 review: with the hub chosen, Open in Queue on the system lane (build-2) set the open repo,
@@ -2674,7 +2679,7 @@ class TheView(QueueView):
                             search="?show=&host=hub", answers=self.host_answers())
         self.assertEqual(out["R"]["said"], "Queue opens")
         self.assertEqual(out["R"]["repos"], ["system:true", "alpha:false", "sd:false"])
-        self.assertIn('data-f="qhost" data-v="" aria-pressed="true"', out["R"]["filters"])
+        self.assertEqual(self.hosts(out["R"]["filters"])[1], "")
         self.assertEqual(out["urls"], [{"show": ""}], "the filter's reset is written to the URL once")
         # A repo the filter keeps opens with the filter left alone: All stays All, and no second write.
         self.assertEqual(out["R"]["after"], ["system:false", "alpha:true", "sd:false"])
@@ -2685,12 +2690,13 @@ class TheView(QueueView):
                             " R.filters = ELS['queue-filters'].html;", search="?show=&host=hub",
                             answers=self.host_answers())
         self.assertEqual(out["R"]["repos"], ["alpha:true", "sd:false"])
-        self.assertIn('data-f="qhost" data-v="hub" aria-pressed="true"', out["R"]["filters"])
+        self.assertEqual(self.hosts(out["R"]["filters"])[1], "hub")
         self.assertEqual(out["urls"], [])
 
     def test_one_lane_host_draws_no_host_control(self):
         out = self.run_view("R.filters = ELS['queue-filters'].html; R.repos = repos();", search="?show=&host=hub")
-        self.assertNotIn('data-f="qhost"', out["R"]["filters"])
+        self.assertIsNone(self.hosts(out["R"]["filters"]))
+        self.assertIn('data-pick="qview"', out["R"]["filters"])
         self.assertEqual(out["R"]["repos"], ["system:false", "alpha:false", "sd:false"])
 
     def test_a_host_with_no_row_says_so_by_name(self):
