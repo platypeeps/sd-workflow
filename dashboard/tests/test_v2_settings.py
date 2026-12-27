@@ -738,7 +738,7 @@ class TheInstallGateRead(unittest.TestCase):
     def test_a_checkout_with_no_upstream_and_no_pick_has_nothing_to_update_to(self):
         git(self.clone, "checkout", "-q", "--detach")
         git(self.clone, "remote", "remove", "origin")
-        self.assertEqual(self.preview("update")["why"], "Its checkout follows no upstream branch, so there is no Latest to move to.")
+        self.assertEqual(self.preview("update")["why"], "Its checkout names no default branch on origin, so there is no Latest to move to.")
 
     def test_git_that_does_not_answer_is_a_reason_not_an_empty_preview(self):
         real = settings_screen._git
@@ -981,6 +981,27 @@ class TheInstallGateRun(unittest.TestCase):
                                                   f"Merge or reset it by hand, or pick a version.{back}")
             self.assertEqual((git(folder, "rev-parse", "main"), self.where(folder)), (mine[folder], (self.first, "")), verb)
         self.assertEqual([e["prefix"] for e in settings_screen._entries()], ["aa"])
+
+    def asked(self, verb, root):
+        """What the page reads before it asks."""
+        return settings_screen.preview({"verb": [verb], "name": [str(root)]})
+
+    def test_latest_is_the_default_branch_s_head_for_a_clone_that_sits_on_another_branch(self):
+        """sd:15917: Latest was the upstream of the branch the clone sat on, and the default branch then moved to that
+        branch's commit. Latest is origin's default branch, whatever the clone is on."""
+        git(self.upstream, "checkout", "-q", "-b", "feature")
+        feature = self.commit("Feature", **{"alpha/README.md": "Feature.\n"})
+        git(self.upstream, "checkout", "-q", "main")
+        second = self.commit("Second", **{"beta/README.md": "Two.\n"})
+        clone, fresh = self.clone(managed=True), self.fresh(settings_screen.clones_folder() / "example-fresh")
+        for folder, verb, plugin in ((clone, "update", "alpha"), (fresh, "add", "beta")):
+            with self.subTest(verb=verb):
+                git(folder, "checkout", "-q", "feature")
+                self.assertEqual((self.where(folder), git(folder, "rev-parse", "--abbrev-ref", "@{upstream}")), ((feature, "feature"), "origin/feature"))
+                found = self.asked(verb, folder / plugin)
+                self.assertEqual((found["to"], found["versions"]), (second, [{"label": "Latest", "commit": second, "follow": True}]))
+                plugin_verb({"verb": verb, "name": str(folder / plugin), "commit": found["to"], "follow": True})
+                self.assertEqual((self.where(folder), git(folder, "rev-parse", "feature")), ((second, "main"), feature))
 
     def test_an_update_that_cannot_follow_latest_goes_back_and_says_not_updated(self):
         """The update moved the checkout, then git refused to put it on the branch: the page says the update failed."""

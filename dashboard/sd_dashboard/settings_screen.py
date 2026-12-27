@@ -533,7 +533,7 @@ def _head(folder: str) -> tuple[str | None, str | None]:
 
 
 def _versions(top: str, latest: str | None) -> list[dict]:
-    """The versions a checkout offers: Latest, its upstream's head, then its newest tags, each with its commit."""
+    """The versions a checkout offers: Latest, the head of origin's default branch, then its newest tags, each with its commit."""
     found = [{"label": "Latest", "commit": latest, "follow": True}] if latest else []
     listed = _git("for-each-ref", "--sort=-version:refname", f"--count={PREVIEW_VERSIONS}",
                   "--format=%(refname:short)%09%(objectname)%09%(*objectname)", "refs/tags", cwd=top)
@@ -621,16 +621,15 @@ def preview(parameters: dict) -> object:
         if moves:
             if _git("fetch", "--quiet", "--tags", cwd=top, seconds=30).returncode:
                 out["note"] = "git fetch failed, so this compares with what was fetched before."
-            for spec in ("@{upstream}^{commit}", "origin/HEAD^{commit}"):
-                found = _git("rev-parse", "--verify", "--quiet", spec, cwd=top)
-                if found.returncode == 0 and COMMIT.fullmatch(found.stdout.strip()):
-                    latest = found.stdout.strip()
-                    break
+            # origin's default branch, which `_attach` puts the clone on, never the upstream of the branch it sits on (sd:15917).
+            branch = _default(top)
+            if branch:
+                latest = _git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}", cwd=top).stdout.strip()
             out["versions"] = _versions(top, latest)
         to = want or (latest if moves else None) or head
         siblings: list[dict] = []
         if verb == "update" and not (want or latest):
-            return {**out, "why": "Its checkout follows no upstream branch, so there is no Latest to move to."}
+            return {**out, "why": "Its checkout names no default branch on origin, so there is no Latest to move to."}
         if to != head:
             if not moves:
                 return {**out, "why": "This folder is your own checkout, so it installs as it stands: move it yourself to install another version."}
