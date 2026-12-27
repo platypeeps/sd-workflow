@@ -246,6 +246,10 @@ Or open Settings, then Plugins, in the dashboard:
 - **Plugin repositories** takes a git address. It clones the repository and lists its plugins under Available.
   Nothing in it runs until you install a plugin.
 
+Install and Update ask first, and name every command the plugin may run.
+Latest is the newest commit of the repository's default branch.
+When Latest does not read, the question says why and offers the tagged versions.
+
 Restart the dashboard after an install, an update or a remove.
 With `dashboard.sh serve` in a terminal, stop it and start it again.
 The Restart control in Settings works only for the installed dashboard service.

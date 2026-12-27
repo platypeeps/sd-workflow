@@ -110,7 +110,7 @@ class TheUnsetHint(unittest.TestCase):
     def test_an_empty_value_names_the_shared_unset_and_the_local_unset(self):
         for ask, key in ((settings_screen.request, "sd.copilot_review"), (settings_screen.request_plugin, "pp.folder")):
             with self.assertRaises(ValueError) as said:
-                ask({"key": key.removeprefix("sd."), "value": " "} if key.startswith("sd.") else {"key": key, "value": ""})
+                ask({"key": key.removeprefix("sd."), "value": " ", "before": None} if key.startswith("sd.") else {"key": key, "value": ""})
             self.assertIn(f"sd config unset --shared {key}", str(said.exception))
             self.assertIn(f"sd config unset --local {key} removes this machine's line", str(said.exception))
             self.assertNotIn(f"sd config unset {key}", str(said.exception))
