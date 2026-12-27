@@ -1093,6 +1093,8 @@ window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""",
         self.assertIn('<a href="/briefs">Back to Briefs</a>', page)
         self.assertIn('data-cmd="topic.add" data-obj="topics">Add topic', page)
         self.assertRegex(page, r'<section id="view-topics" aria-labelledby="top-h">')
+        self.assertIn(".ledger tbody tr[data-topic] { display: flex; flex-wrap: wrap; }", (V2 / "static" / "briefs.css").read_text(encoding="utf-8"),
+                      "on a phone a brief's row grid drew a topic's cells over each other")
         _, doc = self.topics_page({"2026-08-20 - Intel Brief": ["agents"]})
         out = self.run_topics("""R.views = window.PAGE_VIEWS || null; R.range = ELS.range.html;
 ELS.range.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '7d' }, currentTarget: { querySelectorAll: () => [] } });

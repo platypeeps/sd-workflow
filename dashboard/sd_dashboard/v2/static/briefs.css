@@ -50,6 +50,10 @@
   .ledger .what small { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .ledger, .ledger tbody { display: block; }
   .ledger tbody tr { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; grid-template-areas: "g what what" ". src src" ". at act"; align-items: center; border-bottom: var(--rule-hair) solid var(--color-rule-2); padding: var(--space-xs) 0; }
+  /* sd:15977: a topic's row has none of a brief's named cells, so the grid drew them over each other: title first, then the rest in turn. */
+  .ledger tbody tr[data-topic] { display: flex; flex-wrap: wrap; }
+  .ledger tr[data-topic] .what { flex: 1 0 100%; }
+  .ledger tr[data-topic] .act { margin-left: auto; }
   .ledger tbody tr.day { display: block; padding: 0; }
   .ledger tbody tr.day td { display: block; }
   .ledger td { height: auto; border: 0; padding: 0 var(--space-xs); }
