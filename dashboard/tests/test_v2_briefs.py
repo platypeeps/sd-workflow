@@ -896,19 +896,19 @@ R.det = ELS.details.html;""", answer=f"() => [200, {json.dumps(cut)}]")
         self.assertNotIn("at least", full)
 
     def test_the_list_and_the_cadence_are_the_shells_views_with_the_range_in_each_filter_row(self):
-        """sd:5080: Briefs and Topics are PAGE_VIEWS, in that order; the Range chips lead each filter row (pack sd:7084).
+        """sd:5080: Briefs and Topics are PAGE_VIEWS, in that order; the Range dropdown leads each filter row (pack sd:7084).
         Operator 2026-12-24: the cadence strip is the rail's Brief Cadence, so /briefs lists no Cadence view."""
         page = (V2 / "briefs.html").read_text(encoding="utf-8")
         self.assertLess(page.index('id="view-list"'), page.index('id="view-topics"'))
         self.assertLess(page.index('id="view-topics"'), page.index('id="view-cadence"'))
         out = self.run_page("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]);
-R.list = ELS.range.html; R.cad = ELS['range-cad'].html;
-ELS['range-cad'].listeners.click[0]({ target: { closest: () => ({ dataset: { r: '30d' } }) } }); await flush();
-R.after = [ELS.range.html, ELS['range-cad'].html]; R.urls = OUT.urls.slice(-1);""")
+R.list = ELS.range.html; ELS.range.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '30d' }, currentTarget: { querySelectorAll: () => [...ELS.range.html.matchAll(/<select [^>]*data-pick="(\\w+)"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } }); await flush();
+R.after = ELS.range.html; R.urls = OUT.urls.slice(-1);""")
         self.assertEqual(out["R"]["views"], [["list", "Briefs", "b"], ["topics", "Topics", None]])
-        self.assertIn('data-r="7d" aria-pressed="true"', out["R"]["list"])
-        self.assertEqual(out["R"]["list"], out["R"]["cad"])
-        self.assertTrue(all('data-r="30d" aria-pressed="true"' in h for h in out["R"]["after"]), out["R"]["after"])
+        select = '<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range">'
+        self.assertIn(select + '<option value="24h">1 day</option><option value="7d" selected>7 days</option><option value="30d">30 days</option></select>', out["R"]["list"])
+        self.assertIn('<option value="30d" selected>30 days</option>', out["R"]["after"])
+        self.assertEqual(out["R"]["focus"], "range", "the redraw replaced the select, so the pick lost the keyboard")
 
     #: The page as the rail's Brief Cadence opens it: the address, and the title and heading briefs.js renames.
     CADENCE = ("location.pathname = '/briefs/cadence'; document.title = 'Briefs · system';\n"

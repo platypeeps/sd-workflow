@@ -46,8 +46,8 @@
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
         <p class="tally" id="tally"></p>
       </div>
-      <!-- pack sd:7084: the Range chips lead the filter row, then the list's filters. -->
-      <div class="filters toolbar-2" aria-label="Filters"><div class="chips" role="group" aria-label="Range" id="range"></div><div class="fhost" id="filters"></div></div>
+      <!-- pack sd:7084: the Range dropdown leads the filter row, then the list's filters. -->
+      <div class="filters toolbar-2" aria-label="Filters"><div class="fhost" id="range"></div><div class="fhost" id="filters"></div></div>
       <table class="ledger" aria-labelledby="list-h" data-tfilter="page" data-toolbar="toolbar">
         <thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Brief</th><th scope="col">Source</th><th scope="col" class="r">Written (UTC)</th><th scope="col" class="act"><span class="sr">Actions</span></th></tr></thead>
         <tbody id="rows"></tbody>
@@ -74,7 +74,7 @@
         <h2 id="cad-h">Cadence <button class="help" type="button" aria-label="Help: Cadence" data-help="<b>One lane per source.</b> A source is the brief's series; series that share the text before their first comma are one source. Each tick is one brief at the time it was first filed. A blank day is a quiet day, not a fault. Tap a lane to filter the list; tap a tick to open that brief.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
       </div>
-      <div class="filters toolbar-2" aria-label="Filters"><div class="chips" role="group" aria-label="Range" id="range-cad"></div></div>
+      <div class="filters toolbar-2" aria-label="Filters"><div class="fhost" id="range-cad"></div></div>
       <div class="lanes" id="lanes"></div>
       <p class="legend"><span><span class="sw t"></span>brief written</span><span><span class="sw h"></span>watchdog not read (unknown)</span><span>times UTC</span></p>
       <details class="fallback"><summary>Cadence as a table</summary><div class="tbl-wrap" id="cad-table"></div></details>

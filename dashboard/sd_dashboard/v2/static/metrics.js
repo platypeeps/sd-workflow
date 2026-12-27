@@ -39,9 +39,8 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   const unknownBlock = why => html`<p class="state-unknown"><b>▨ Not read.</b> ${why}</p>`;
   const track = (pct, cls = '') => html`<svg class="track${pct == null ? ' hatch' : ''}" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true">${pct == null ? '' : html`<rect class="fill ${cls}" width="${Math.max(0, Math.min(100, pct)).toFixed(1)}" height="1"/>`}</svg>`;
   let DOC = null, EV = {}, CELLS = [], selected = null, FIRST = null, SAID = null;
-  // The range segment: 7d and 6mo are live; the others say why not (pack sd:7084, sd:7208).
-  const RANGES = [{ id: '24h', off: 'Most sources here are daily or weekly; 24h would be one reading' }, { id: '7d' },
-    { id: '30d', off: '30d switches on once the cost ledger holds 30 days of rows' }, { id: '6mo' }];
+  // The range: 7d and 6mo are live; the others say why not (pack sd:7084, sd:7208).
+  const RANGE_OFF = { '24h': 'Most sources here are daily or weekly; 1 day would be one reading', '30d': '30 days switches on once the cost ledger holds 30 days of rows' };
   const asked = new URLSearchParams(location.search);
   let range = asked.get('range') === '6mo' ? '6mo' : '7d';
   // The month the picker names, YYYY-MM, or '' for this one (pack sd:7524).
@@ -421,7 +420,6 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   const PH = [{ id: 'queue', label: 'Queue wait' }, { id: 'build', label: 'Build' }, { id: 'gated', label: 'Review and fix: full-gate lane rounds' },
     { id: 'review', label: 'Review and fix: review-only rounds' }, { id: 'wait', label: 'Lane wait' }, { id: 'tripped', label: 'Lane breaker hold' }, { id: 'prepare', label: 'Lane prepare' },
     { id: 'post', label: 'Post-merge' }];
-  const PH_WINDOWS = [{ id: 'today', label: 'Today' }, { id: '7d', label: '7d' }, { id: '30d', label: '30d' }];
   const phm = s => s == null ? '-' : s < 5940 ? `${(s / 60).toFixed(s < 600 ? 1 : 0)} min` : `${(s / 3600).toFixed(1)} h`;
   // The segments of one bar, in phase order: each phase on record; review and fix as its gate part, then the rest.
   const segs = (p, gated) => PH.map(x => {
@@ -432,7 +430,6 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   const roundsText = r => `${plural(r.runs, 'build run')}, ${r.blocking} blocking, ${r.clean} clean, ${r.lane} lane`;
   function phases() {
     const P = DOC?.phases;
-    put($('ph-window'), html`${PH_WINDOWS.map(w => html`<button type="button" data-phwin="${w.id}" aria-pressed="${String(w.id === phWindow)}">${w.label}</button>`)}`);
     $('ph-say').textContent = '';
     if (!P || P.error) { const why = unknownBlock(P ? P.error : 'the Metrics document did not arrive');
       put($('ph-summary'), why); put($('ph-chart'), html``); put($('ph-body'), html``); $('ph-note').textContent = ''; return; }
@@ -613,7 +610,8 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   }
 
   function ranges() {
-    put($('range'), html`${RANGES.map(r => html`<button type="button" data-range="${r.id}" aria-pressed="${String(r.id === range)}"${r.off ? html` aria-disabled="true" title="${r.off}"` : ''}>${r.id}</button>`)}`);
+    put($('range'), window.shell.list.range('range', ['24h', '7d', '30d', '6mo'], range, RANGE_OFF));
+    put($('ph-window'), window.shell.list.range('window', ['today', '7d', '30d'], phWindow));
   }
 
   // ---------- Reader (read.js) ----------
@@ -693,19 +691,13 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     });
     // Phases (sd:11155): a window reads the page again; a segment or bar under the pointer or focus says itself.
     $('snapshot-save').addEventListener('click', saveSnapshot);
-    $('ph-window').addEventListener('click', e => {
-      const c = e.target.closest('button[data-phwin]'); if (!c || c.dataset.phwin === phWindow) return;
-      phWindow = c.dataset.phwin; S.url(query()); load();
-    });
+    $('ph-window').addEventListener('change', e => { const P = { window: phWindow };
+      S.list.pickChange(e, P, () => { phWindow = P.window; S.url(query()); ranges(); load(); }); });
     const phSay = e => { const el = e.target.closest?.('[data-say]'); if (el) $('ph-say').textContent = el.dataset.say; };
     $('ph-chart').addEventListener('mouseover', phSay);
     $('ph-chart').addEventListener('focusin', phSay);
-    $('range').addEventListener('click', e => {
-      const c = e.target.closest('button[data-range]'); if (!c) return;
-      if (c.getAttribute('aria-disabled') === 'true') { S.toast(c.title); return; }
-      if (c.dataset.range === range) return;
-      range = c.dataset.range; S.url(query()); ranges(); load();
-    });
+    $('range').addEventListener('change', e => { const P = { range };
+      S.list.pickChange(e, P, () => { range = P.range; S.url(query()); ranges(); load(); }); });
     // The month picker (pack sd:7524): a month reads that month; a cleared one reads this one again.
     $('month').addEventListener('change', e => {
       const v = /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(e.target.value) ? e.target.value : '';

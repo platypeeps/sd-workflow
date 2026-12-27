@@ -6,8 +6,7 @@
 
 /* Annunciator (Today grammar) */
 
-/* pack sd:7084: the Range chips sit in the filter row; the list's filter bar flows beside them. */
-.filters .chips { margin: 0; }
+/* pack sd:7084: the Range dropdown leads the filter row; the list's filter bar flows beside it. */
 .filters > .fhost { display: contents; }
 
 /* Cadence strip: one lane per source over the range. Ticks = messages; ■ = watchdog failure; hatch = no mail source. */

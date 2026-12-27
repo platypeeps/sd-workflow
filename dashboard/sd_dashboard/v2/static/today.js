@@ -1382,12 +1382,12 @@ window.TODAY_PINNED = [];
   // Activity reads 24 hours unless asked, so a 7d link carries the range, or an older event opens with no row; a 1h link
   // carries its range too, so Activity opens on the same hour (sd:11383).
   const eventHref = e => `/activity?kind=${e.k}&row=${encodeURIComponent(e.id)}${span === '24h' ? '' : `&range=${span}`}`;
-  function rangeTiles() {
-    put($('track-range'), html`${Object.keys(SPAN).map(v => html`<button type="button" data-range="${v}" aria-pressed="${String(span === v)}">${v}</button>`)}`);
+  const drawRange = () => put($('track-range'), shell.list.range('range', Object.keys(SPAN), span));
+  function trackHead() {
     $('track-h').textContent = `The ${SPAN_SAID[span].toLowerCase()}`;
   }
   function dayTrack() {
-    rangeTiles();
+    trackHead();
     const T = DOC.track || { error: 'the document carried no track' };
     if (T.error) {
       put($('track-plot'), html`<p class="why">The day track was not read: ${T.error}. Read again tries again.</p>`);
@@ -1977,12 +1977,12 @@ window.TODAY_PINNED = [];
     [['focusin', true], ['pointerover', true], ['focusout', false], ['pointerout', false]].forEach(([type, on]) => $('dial-side').addEventListener(type, e => {
       const at = on && e.target.closest('[data-k]'), k = at ? at.dataset.k : null; if (k !== DIAL.sel) { DIAL.sel = k; if (DIAL.ring) DIAL.ring(); } }));
     document.addEventListener('shell:view', e => { const p = PINNED.find(x => x.id === e.detail.id); if (p && !FRAMED.has(p.id)) frame(p); });
-    $('track-range').addEventListener('click', e => {
-      const b = e.target.closest('[data-range]'); if (!b || b.dataset.range === span) return;
-      span = b.dataset.range;
+    drawRange();
+    $('track-range').addEventListener('change', e => { const P = { range: span }; shell.list.pickChange(e, P, () => {
+      span = P.range; drawRange();
       const u = new URL(location.href); if (span === '24h') u.searchParams.delete('range'); else u.searchParams.set('range', span); history.replaceState(null, '', u);
-      if (DOC) dayTrack(); else rangeTiles();
-    });
+      if (DOC) dayTrack(); else trackHead();
+    }); });
     if (typeof setInterval === 'function') setInterval(() => { if (QV.seen && !document.hidden && !QV.busy && shell.view.current() === 'queue') loadQueue(); }, 30000);
     // sd:6714: a plain click on a row of the Queue view or the day track selects it, as a Needs you row's
     // does, its link included; a modifier click leaves the link to the browser, so it opens a new tab.

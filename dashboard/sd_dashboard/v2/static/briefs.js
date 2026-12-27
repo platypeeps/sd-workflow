@@ -7,8 +7,8 @@ const { html, put, plural, cells } = window.markup;
 // sd:11229: the rail counts the new briefs (the document's attention); unknown until the first read.
 window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'briefs not read' };
 window.PAGE_COMMANDS = [];
-// sd:5080: the list and the cadence strip are the shell's views (shell.js, view:start). The Range chips sit in each view's
-// head and set one range for both; a tick or a lane shows the list with that brief or that source.
+// sd:5080: the list and the cadence strip are the shell's views (shell.js, view:start). The Range dropdown leads each page's
+// filter row; a tick or a lane shows the list with that brief or that source.
 // system sd:5778: Topics is the second view, one row per research topic (briefs_screen.topics).
 window.PAGE_AREAS = 'list';
 // Operator 2026-12-24: the cadence strip is the rail's Brief Cadence, under Activity, at /briefs/cadence (pages/cadence.py).
@@ -94,15 +94,12 @@ addEventListener('DOMContentLoaded', () => {
   // build: a tick sits at its time; a brief with no known time sits at noon of its day.
   const x = b => { const t0 = Date.parse(DAYS[0] + 'T00:00:00Z'), span = DAYS.length * DAY_MS;
     return ((Date.parse(b.at || b.day + 'T12:00:00Z') - t0) / span) * W; };
-  const RANGE_HOSTS = () => ['range', 'range-cad'].map(id => document.getElementById(id));
-  function renderRange() {
-    RANGE_HOSTS().forEach(el => put(el, html`${Object.keys(RANGES).map(r => html`<button class="chip" type="button" data-r="${r}" aria-pressed="${String(r === range)}">${r}</button>`)}`));
-  }
+  const RANGE = document.getElementById(BRIEF_CADENCE ? 'range-cad' : 'range');
+  const renderRange = () => put(RANGE, shell.list.range('range', Object.keys(RANGES), range));
   // 7d, not 24h, is this view's default: most sources write once a day, so 24h shows one tick per lane and no cadence.
-  RANGE_HOSTS().forEach(el => el.addEventListener('click', e => {
-    const c = e.target.closest('.chip'); if (!c || !RANGES[c.dataset.r]) return;
-    range = c.dataset.r; DAYS = days(); if (F.day && !DAYS.includes(F.day)) F.day = ''; page = 1; renderRange(); update();
-  }));
+  RANGE.addEventListener('change', e => { const P = { range }; shell.list.pickChange(e, P, () => {
+    range = P.range; DAYS = days(); if (F.day && !DAYS.includes(F.day)) F.day = ''; page = 1; renderRange(); update();
+  }); });
   function renderLanes() {
     const step = W / DAYS.length, label = DAYS.length <= 7 ? 1 : 5;
     const grid = html`${DAYS.map((d, i) => html`<line x1="${(i * step).toFixed(1)}" x2="${(i * step).toFixed(1)}" y1="0" y2="${H}"/>`)}<line x1="${W}" x2="${W}" y1="0" y2="${H}"/>`;

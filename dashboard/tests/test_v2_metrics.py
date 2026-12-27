@@ -3818,8 +3818,7 @@ R.lamps = ELS.annunciator.html; R.bills = ELS.bills.html;""")
     SIX = """var SIX = %s;
 ANSWER = path => path === '/api/metrics?range=6mo' ? [200, SIX] : path === '/api/metrics' ? [STATUS, DOC] : [404, { error: 'no answer' }];
 OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
-const press = (range, off) => ELS.range.listeners.click[0]({ target: { closest: s => s === 'button[data-range]'
-  ? { dataset: { range }, title: off || '', getAttribute: k => k === 'aria-disabled' && off ? 'true' : null } : null } });
+const press = range => ELS.range.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: range }, currentTarget: { querySelectorAll: () => [...ELS.range.html.matchAll(/<select [^>]*data-pick="(\\w+)"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } });
 """
 
     def test_6mo_is_live_reads_the_six_months_and_keeps_the_choice_in_the_address(self):
@@ -3829,11 +3828,13 @@ press('6mo'); await flush();
 R.after = ELS.range.html; R.shown = ELS['months-block'].hidden; R.head = ELS['months-head'].html; R.months = ELS['months-body'].html;
 R.note = ELS['months-note'].textContent; R.sc = ELS['sc-span'].textContent; R.ci = ELS['ci-body'].html; R.lamps = ELS.annunciator.html;
 open('mo:2026-04'); R.empty = ELS.details.html; open('mo:2026-07'); R.july = ELS.details.html;
-press('30d', 'off'); press('7d'); await flush(); R.back = ELS['months-block'].hidden;""")
+press('7d'); await flush(); R.back = ELS['months-block'].hidden;""")
         r = out["R"]
-        self.assertRegex(r["before"], r'data-range="7d" aria-pressed="true">7d</button><button type="button" data-range="30d" aria-pressed="false" aria-disabled="true"')
-        self.assertIn('<button type="button" data-range="6mo" aria-pressed="false">6mo</button>', r["before"])
-        self.assertIn('<button type="button" data-range="6mo" aria-pressed="true">6mo</button>', r["after"])
+        self.assertIn('<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range">', r["before"])
+        self.assertEqual(re.findall(r'<option value="(\w+)"( selected)?(?: (disabled) title="[^"]+")?>([^<]+)<', r["before"]),
+                         [("24h", "", "disabled", "1 day"), ("7d", " selected", "", "7 days"), ("30d", "", "disabled", "30 days"), ("6mo", "", "", "6 months")])
+        self.assertIn('<option value="6mo" selected>6 months</option>', r["after"])
+        self.assertEqual(r["focus"], "range", "the redraw replaced the select, so the pick lost the keyboard")
         self.assertEqual(out["gets"], ["/api/metrics", "/api/metrics?range=6mo", "/api/metrics"])
         self.assertEqual(out["urls"], [[["range", "6mo"]], []])
         self.assertEqual((r["hidden"], r["shown"], r["back"]), (True, False, True))
@@ -3853,7 +3854,6 @@ press('30d', 'off'); press('7d'); await flush(); R.back = ELS['months-block'].hi
         self.assertIn("<h2>2026-04 · no rows</h2>", r["empty"])
         self.assertIn("<code>sd db usage --month 2026-07</code>", r["july"])
         self.assertIn("<dt>plan</dt><dd>window, not dollars</dd><dt>No bill</dt><dd>$2.00</dd>", r["july"])
-        self.assertEqual(out["toasts"], [["off", False]], "a range that is off says why and reads nothing")
 
     def test_spend_draws_each_capped_bills_burn_its_cap_and_the_projection(self):
         """pack sd:7524: Operations Usage's burn line, ported. 80 by day 6 is 13.33 a day: 400 by day 30, and the
@@ -3946,7 +3946,7 @@ HELD.forEach(f => f()); await flush(); R.after = OUT.slots; R.read = ELS.month.v
     def test_the_address_opens_the_page_at_6mo(self):
         out = self.run_page("R.range = ELS.range.html;", before="location.search = '?range=6mo';\n")
         self.assertEqual(out["gets"], ["/api/metrics?range=6mo"])
-        self.assertIn('data-range="6mo" aria-pressed="true"', out["R"]["range"])
+        self.assertIn('<option value="6mo" selected>', out["R"]["range"])
 
     def test_a_selected_reading_shows_its_facts_and_cli_line(self):
         out = self.run_page("open('sc:kimi'); R.det = ELS.details.html;")
@@ -4019,8 +4019,8 @@ await step(() => window.PAGE_COMMANDS[0].run());
 await step(() => { open('bill:capped'); FIELD_VALUES = { cap: '50' }; C.run(cmd('bill.cap'), OBJ.get('bill:capped')); });
 await step(() => lastUndo().undo());
 await step(() => { POSTED = () => [400, { error: 'a cap must be a finite number' }]; C.run(cmd('bill.cap'), OBJ.get('bill:capped')); });
-await step(() => ELS['ph-window'].listeners.click[0]({ target: { closest: () => ({ dataset: { phwin: '7d' } }) } }));
-await step(() => ELS.range.listeners.click[0]({ target: { closest: () => ({ dataset: { range: '6mo' }, getAttribute: () => null }) } }));
+await step(() => ELS['ph-window'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'window' }, value: '7d' }, currentTarget: { querySelectorAll: () => [...ELS['ph-window'].html.matchAll(/<select [^>]*data-pick="(\\w+)"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } }));
+await step(() => ELS.range.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '6mo' }, currentTarget: { querySelectorAll: () => [...ELS.range.html.matchAll(/<select [^>]*data-pick="(\\w+)"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } }));
 await step(() => ELS.month.listeners.change[0]({ target: { value: '2026-08' } }));""",
                             before="var READS = 0; document.addEventListener('metrics:read', () => { READS++; });\n")
         self.assertEqual(out["R"]["n"], [1, 2, 3, 4, 5, 6, 7, 8, 9])
