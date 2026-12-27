@@ -33,11 +33,6 @@ def guard_on(connection: sqlite3.Connection) -> bool:
     return read_settings(connection, [GUARD]).get(GUARD) == "on"
 
 
-def plain(text: str) -> str:
-    """A tracker's text as one line a note can hold: whitespace runs one space, no lone surrogate, 200 at most."""
-    return " ".join(text.encode("utf-8", "replace").decode().split())[:200]
-
-
 def note_once(connection: sqlite3.Connection, item: int, body: str, *, who: str) -> None:
     """Write `body` as a comment on `item` unless it holds that very note, so a run repeated after a stop adds none."""
     from .database import transaction  # noqa: PLC0415 -- as above

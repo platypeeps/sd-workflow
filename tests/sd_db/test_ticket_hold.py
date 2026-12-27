@@ -574,7 +574,7 @@ class TheJiraJob(JobCase):
         self.assertEqual(self.said(item), [])
 
     def test_a_name_with_newlines_is_one_line_and_a_missing_one_is_another_person(self):
-        for name, shown in ((" Robin\n\n## Fixture\ud800 ", "Robin ## Fixture?"), (None, "another person"), (7, "another person")):
+        for name, shown in ((" Robin\n\n## Fixture\ud800 ", "Robin ## Fixture"), (None, "another person"), (7, "another person")):
             with self.subTest(name):
                 fields = {"assignee": {"accountId": "acct-person", "displayName": name}}
                 self.assertEqual(jira_moves._holder(shadow_jira.settings(JIRA_ENV), fields, self.tracker), shown)

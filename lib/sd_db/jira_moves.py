@@ -97,6 +97,7 @@ import sqlite3
 import urllib.parse
 
 from . import shadow_jira
+from .build_run_heart import one_line
 from .shadow_sync import REVISIT_LIMIT, store
 from .tickets import (
     HELD,
@@ -105,7 +106,6 @@ from .tickets import (
     guard_on,
     issue_rows,
     note_once,
-    plain,
     ref_of,
     unread,
 )
@@ -356,7 +356,7 @@ def _holder(config: dict, fields: dict, transport=None) -> str:
         raise _Retry(f"the account check failed: {error}")
     who = fields["assignee"]
     name = who.get("displayName")
-    return "" if who["accountId"] == me else plain(name if isinstance(name, str) else "") or "another person"
+    return "" if who["accountId"] == me else one_line(name if isinstance(name, str) else "", 200) or "another person"
 
 
 def _assign(config: dict, key: str, transport=None) -> str:
@@ -443,7 +443,7 @@ def _read_tickets(connection: sqlite3.Connection, config: dict, transport=None) 
             lines.append(f"jira tickets: {key}: not read, the reads stop until the next run: {failed}")
             break
         except ValueError as refused:
-            note = f"{UNREAD} jira:{key}: {plain(str(refused))}; a take of this item no longer waits for the ticket"
+            note = f"{UNREAD} jira:{key}: {one_line(str(refused), 200)}; a take of this item no longer waits for the ticket"
             add_note(connection, item, "comment", note, session=WHO)
             lines.append(f"jira tickets: item {item}: {note}")
     waiting = len(wanted) - REVISIT_LIMIT
