@@ -764,7 +764,10 @@ def _files_at(top: str, commit: str, plugin: PurePosixPath, pages: PurePosixPath
         mode, _, held = tree.get("/".join([*at, part]), ("", "", ""))
         if mode == "120000" and links < 40:
             links += 1
-            target = PurePosixPath(_git("cat-file", "blob", held, cwd=top).stdout)
+            blob = _git("cat-file", "blob", held, cwd=top)
+            if blob.returncode or not blob.stdout:
+                raise PagesUnread(f"git did not read the link {'/'.join([*at, part])!r}")
+            target = PurePosixPath(blob.stdout)
             if not target.is_absolute():
                 todo += reversed(target.parts)
                 continue

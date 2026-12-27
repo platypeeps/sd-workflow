@@ -84,7 +84,7 @@ class AReplayWritesNothing(unittest.TestCase):
 
         log.write_text(text[:4])
         before = self.dump()
-        for where in ({}, {"offset": 4}, {"offset": whole}, {"end": 5}):  # the third starts and ends past the log
+        for where in ({}, {"offset": 4}, {"offset": whole}, {"end": 5}, {"end": 2**63}):  # the third starts and ends past the log
             with self.subTest(**where):
                 with self.assertRaisesRegex(workflow.WorkflowError, "ends at byte 4, before the end offset"):
                     late(**where)

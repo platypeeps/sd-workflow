@@ -1039,6 +1039,8 @@ esac
         self.assertEqual(document["results"][0]["state"], "held")
         self.assertIn("held, not sent: lab.plan.notion.json: holds a home-folder path", document["reason"])
         self.assertNotIn("the next drain picks them up", document["reason"])
+        self.request(hold=None)
+        self.assertIn("lab.plan.notion.json: its hold gives no reason;", publish_drain.outcome(document)[1])
         said = "with a `hold` field is not drained"
         self.assertIn(said, " ".join((self.base / "prompt").read_text(encoding="utf-8").split()))
         contract = (Path(__file__).resolve().parents[2] / "skills/_shared/references/publication-contract.md").read_text(encoding="utf-8")

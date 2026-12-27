@@ -663,6 +663,15 @@ class TheInstallGateRead(unittest.TestCase):
         git(self.clone, "merge", "-q", "--ff-only", "origin/main")
         self.assertEqual(self.preview("add")["declares"]["code"], code)
 
+    def test_a_link_git_does_not_read_stops_the_question(self):
+        """Review of the batch 3 branch (sd:15933): a link whose target git did not give was passed over, and the list
+        named the files of the folder above it."""
+        os.symlink("pages", self.upstream / "shown")
+        real = settings_screen._git
+        with mock.patch.object(settings_screen, "_git", lambda *a, **k: subprocess.CompletedProcess(a, 128, "", "") if a[:2] == ("cat-file", "blob") else real(*a, **k)):
+            moved, _ = self.at_a_commit_and_on_disk("shown")
+        self.assertEqual((moved["declares"], "git did not read the link 'shown'" in moved["why"]), ({}, True), moved["why"])
+
     def at_a_commit_and_on_disk(self, pages, plugin="", **dashboard):
         """The question on a plugin whose manifest names `pages`: read from the commit an Update moves to, then in its folder."""
         folder = self.upstream / plugin

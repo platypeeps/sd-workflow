@@ -354,6 +354,8 @@ def _record(path: Path) -> dict:
 
 def outcome(document: dict) -> tuple[list[dict], str | None]:
     """Each request's result from the queue and its receipt, and the run's failure reason (None when all delivered)."""
+    from . import publishing
+
     results, left, held = [], [], [(r["name"], r["hold"]) for r in document.get("held", [])]
     for asked in document["requests"]:
         receipt = _record(Path(document["receipts"]) / asked["name"])
@@ -367,7 +369,7 @@ def outcome(document: dict) -> tuple[list[dict], str | None]:
             results.append({"name": asked["name"], "state": "delivered", "url": receipt.get("url"),
                             "newer": "a render queued newer content; the next drain writes it" if newer else None})
         elif "hold" in pending:  # marked while the drain ran
-            held.append((asked["name"], pending["hold"]))
+            held.append((asked["name"], publishing.held(pending)))
         else:
             results.append({"name": asked["name"], "state": "left", "url": None, "newer": None})
             left.append(asked["name"])

@@ -1515,6 +1515,23 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
         self.assertEqual(linked["gets"][:2], ["/api/tasks", "/api/tasks?done=1"])
         self.assertIn("Done yesterday", linked["R"]["list"])
 
+    def test_a_linked_done_task_stays_selected_when_the_done_rows_arrive(self):
+        """Review of the batch 3 branch (sd:15881): the read of the done rows ended the pin of ?row=, and the first
+        card took the selection, so an action went to another task."""
+        import copy
+        doc = copy.deepcopy(self.doc)
+        done = doc["rows"][-1]
+        done.update(status="done", title="Done yesterday", status_since=doc["read"])
+        saved, self.doc = self.doc, doc
+        try:
+            out = self.run_page("""await flush(); const kept = [];
+window.shell.reconcile = a => { kept.push(a.current, !!a.keep(a.current)); };
+document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await flush(); R.kept = kept;""", search=f"?view=list&active=1&row={done['id']}")
+        finally:
+            self.doc = saved
+        self.assertIn("/api/tasks?done=1", out["gets"])
+        self.assertEqual(out["R"]["kept"][-2:], [str(done["id"]), True])
+
     def test_the_kind_filter_narrows_the_rows(self):
         # Followups left the board on main and the seed's `work` row is a task since sd:11977: `task` is the
         # one kind left, and picking it keeps both task rows.
