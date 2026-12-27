@@ -478,6 +478,31 @@ class Ownership(Case):
         self.landed(item)
         self.assertEqual(self.release(), [item], "its branch merged: what is left is any builder's")
 
+    def test_auto_pickup_skips_an_item_built_on_a_branch_that_has_not_landed(self):
+        """sd:15975: a ready item whose teammate run ended is built already; a build from main repeats it."""
+        item, free = self.ended(), self.item(status="ready")
+        self.assertEqual([row["id"] for row in build.eligible(self.db)], [free])
+        transition(self.db, item, "in_progress", who="build")
+        transition(self.db, item, "ready", who=build.PICKUP)
+        self.assertEqual([row["id"] for row in build.eligible(self.db)], [free], "a machine's move offers nothing")
+        self.assertEqual(build.queue(self.db, [item], who="operator")[0]["item"], item, "Build takes it by hand")
+
+    def test_a_persons_move_to_ready_after_the_run_offers_the_item_again(self):
+        item = self.ended()
+        transition(self.db, item, "in_progress", who="lead")
+        self.assertEqual(build.eligible(self.db), [])
+        transition(self.db, item, "ready", who="lead")
+        self.assertEqual([row["id"] for row in build.eligible(self.db)], [item])
+
+    def test_a_run_whose_end_does_not_read_keeps_the_item(self):
+        """An unread time is unknown, not landed: nothing dated against it settles the branch."""
+        item = self.ended(status="in_progress")
+        transition(self.db, item, "ready", who="lead")
+        self.landed(item)
+        self.db.execute("UPDATE runner_run SET released_at = 'soon'")
+        self.db.commit()
+        self.assertEqual(build.eligible(self.db), [])
+
     def test_a_side_branch_lands_with_its_bundle(self):
         item = self.claimed(into="feat/bundle")
         self.assertEqual(self.release(), [])

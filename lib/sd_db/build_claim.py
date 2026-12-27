@@ -186,6 +186,7 @@ def eligible(connection, *, now: str | None = None) -> list[dict]:
     A recurring row is a chore, not code: a weekly one was picked up and
     skipped (pack sd:8861); a press still takes one by hand.
     """
+    from . import teammate  # noqa: PLC0415 -- it imports `build`
     hosts, found = lane_hosts(connection), []
     # An item whose own build the hub blocked on a quiet dispatcher waits for that build to queue again
     # (`_requeue_beat_blocked`): a fresh one from main drops its branch's work (sd:9774).
@@ -203,11 +204,11 @@ def eligible(connection, *, now: str | None = None) -> list[dict]:
             continue
         if lane_of(connection, taken["lane_host"]) not in hosts:  # first: another host's items cost no reads
             continue
-        # Its work already waits in the lane or on its pull request: a fresh build from main is empty and
-        # blocks the item (sd:11980). The lane is read once per call, not once per item (sd:12336).
+        # Its work already waits in the lane, on its pull request or on a teammate's branch (sd:15975): a fresh build from
+        # main is empty and blocks the item (sd:11980). The lane is read once per call, not once per item (sd:12336).
         if lanes is None:
             lanes = reads.lane_entries_by_item(connection)
-        if lane_waits(connection, row["id"], lanes) or _pull_waits(connection, row["id"]):
+        if lane_waits(connection, row["id"], lanes) or _pull_waits(connection, row["id"]) or teammate.unlanded(connection, row["id"], lanes):
             continue
         if work_kind(connection, row["id"]) == DESIGN_KIND and connection.execute(
                 "SELECT 1 FROM build WHERE id = (SELECT MAX(id) FROM build WHERE item = ? AND scope = ?) "
