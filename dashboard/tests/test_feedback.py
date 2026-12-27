@@ -25,6 +25,8 @@ from test_v2_tasks import SHELL_JS, TASK_DETAILS_JS
 from test_workflow_actions import BrowserSession
 
 CORE = str(Path(v2.__file__).resolve().parents[3])
+SERVER = Path(feedback.__file__).resolve().parent
+STATIC = SERVER / "v2" / "static"
 PAGE = "<!doctype html><html><head><style>b { color: red }</style></head><body><b>Zoë’s row</b></body></html>"
 SENT = {"page": "Tasks", "text": "The filter forgets its area.\nI expected it to stay.", "address": "/tasks?area=home#view=list",
         "window": "1440 × 900", "scroll": "0, 320", "agent": "Example/1.0"}
@@ -43,7 +45,7 @@ class Tag {
   constructor(tag) { Object.assign(this, { nodeType: 1, tag, attrs: {}, childNodes: [], on: {}, parent: null }); if (tag === 'input') Object.assign(this, { value: '', checked: false }); }
   get type() { return this.attrs.type || ''; } get id() { return this.attrs.id; } get open() { return 'open' in this.attrs; } set className(v) { this.attrs.class = v; }
   get multiple() { return 'multiple' in this.attrs; } get size() { return +(this.attrs.size || 0); } get selectedOptions() { return this.querySelectorAll('option').filter(o => o.selected); }
-  get children() { return this.childNodes.filter(k => k.tag); } get attributes() { return Object.keys(this.attrs).map(name => ({ name })); }
+  get children() { return this.childNodes.filter(k => k.tag); } get attributes() { return Object.entries(this.attrs).map(([name, value]) => ({ name, value })); }
   get textContent() { return this.childNodes.filter(k => k.nodeType !== 8).map(k => k.textContent).join(''); } set textContent(v) { this.childNodes = []; if (v) this.append(new Leaf(3, v)); }
   setAttribute(k, v) { this.attrs[k] = String(v); } removeAttribute(k) { delete this.attrs[k]; }
   toggleAttribute(k, on) { on ? this.attrs[k] = '' : delete this.attrs[k]; }
@@ -51,6 +53,8 @@ class Tag {
   append(...n) { for (const k of n) for (const one of k.tag === '#' ? k.childNodes : [k]) { one.parent = this; this.childNodes.push(one); } }
   replaceChildren(...n) { this.childNodes = []; this.append(...n); } remove() { this.parent.childNodes = this.parent.childNodes.filter(k => k !== this); }
   set innerHTML(v) { this.content = parse(v); }
+  // A box starts at 0, 0 and is as large as its style says, else the page.
+  getBoundingClientRect() { const n = k => +((this.attrs.style || '').match(`${k}: (\\d+)px`) || [0, 5000])[1]; return { left: 0, top: 0, right: n('width'), bottom: n('height') }; }
   cloneNode(deep) { const c = new Tag(this.tag); c.attrs = { ...this.attrs }; if (deep) c.append(...this.childNodes.map(k => k.cloneNode(true))); return c; }
   matches(sel) { return sel.split(/,\s*/).some(one => { const [, tag, id] = one.match(/^([a-z][a-z0-9]*)?(?:#([\w-]+))?/);
     return (!tag || tag === this.tag) && (!id || id === this.attrs.id) && [...one.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].every(([, k, v]) => k in this.attrs && (v === undefined || this.attrs[k] === v)); }); }
@@ -61,7 +65,12 @@ class Tag {
 class XMLSerializer { serializeToString(e) { return e.print(); } }
 // A browser's own answers: `display` is the element's own, so a shown child of a closed dialog says block; `visibility` is inherited.
 const getComputedStyle = e => ({ display: /^(script|style|link|template)$/.test(e.tag) || (e.tag === 'dialog' && !e.open) || 'hidden' in e.attrs || e.attrs.class === 'gone' ? 'none' : 'block',
+  position: e.attrs.class === 'fixed' ? 'fixed' : 'static', opacity: e.attrs.class === 'clear' ? '0' : '1',
+  overflowX: { clip: 'hidden', roll: 'auto' }[e.attrs.class] || 'visible', overflowY: { clip: 'hidden', roll: 'auto' }[e.attrs.class] || 'visible',
   visibility: e.attrs.class === 'blind' ? 'hidden' : e.attrs.class === 'lit' || !e.parent ? 'visible' : getComputedStyle(e.parent).visibility });
+// Text is set in 10px squares from 0, 0, a line for each line of it.
+const createRange = () => ({ setStart(n) { this.n = n; }, setEnd(n, end) { this.end = end; },
+  getClientRects() { return this.n.parent.tag === 'title' ? [] : this.n.textContent.slice(0, this.end).split('\n').map((l, i) => ({ left: 0, right: 10 * l.length, top: 10 * i, bottom: 10 * i + 10 })); } });
 function parse(text) {
   const top = new Tag('#'), open = [top];
   for (const [, said, end, tag, attrs, words] of text.matchAll(/<!--(.*?)-->|<(\/?)([a-z][\w-]*)((?:\s+[\w-]+(?:="[^"]*")?)*)\s*\/?>|([^<]+)/g)) {
@@ -84,8 +93,8 @@ body.dataset = { page: 'Tasks' };
 root.querySelector('#q').value = 'late & "due"'; at('secret').value = 'hunter2'; at('all').checked = true; at('note').value = 'half typed';
 root.querySelectorAll('option').forEach((o, i) => { o.selected = i % 2 === 1; });
 root.querySelector('meta[name="sd-csrf"]').content = 'c'.repeat(64);
-document = { title: 'Tasks · system', documentElement: root, body, createElement: tag => new Tag(tag), querySelector: sel => root.querySelector(sel),
-  styleSheets: [{ cssRules: [{ cssText: 'b { color: red; }' }], media: { mediaText: '' } }, { cssRules: [{ cssText: 'i { color: blue; }' }], media: { mediaText: 'print' } },
+document = { title: 'Tasks · system', documentElement: root, body, createElement: tag => new Tag(tag), createRange, querySelector: sel => root.querySelector(sel),
+  styleSheets: [{ cssRules: [{ cssText: '[data-theme="dark"] b { color: red; }' }], media: { mediaText: '' } }, { cssRules: [{ cssText: 'i { color: blue; }' }], media: { mediaText: 'print' } },
     { get cssRules() { throw new Error('SecurityError'); } }] };
 var scrollX = 0, scrollY = 320.4, innerHeight = 900, navigator = { userAgent: 'Example/1.0' }, console = { error() {} };
 Object.assign(location, { pathname: '/tasks', search: '?area=home', hash: '#view=list' });
@@ -129,11 +138,11 @@ class TheDialog(unittest.TestCase):
         self.assertIn("Zoë’s row", copy)
         for gone in ("<script", "<template", "<dialog", "fb-in", "<link", "sd-csrf", "c" * 64, "hush", "hunter2"):
             self.assertNotIn(gone, copy)
-        self.assertIn("<style>b { color: red; }\n@media print {\ni { color: blue; }\n}\n</style><title>Tasks · system</title></head>", copy)
+        self.assertIn("<style>[data-theme=\"dark\"] b { color: red; }\n@media print {\ni { color: blue; }\n}\n</style><title>Tasks · system</title></head>", copy)
         self.assertIn('value="late &amp; &quot;due&quot;"', copy, "a typed value is not in the copy")
-        self.assertIn('id="all" type="checkbox" checked=""', copy)
+        self.assertIn('<input type="checkbox" checked="">', copy)
         self.assertIn("half typed</textarea>", copy)
-        self.assertIn('<select id="pick"><option>Two</option></select>', copy, "a dropdown shows its pick alone")
+        self.assertIn('<select><option>Two</option></select>', copy, "a dropdown shows its pick alone")
         self.assertIn('<option>Red</option><option selected="">Blue</option>', copy)
 
     def copy_of(self, markup, typed="", then=""):
@@ -156,9 +165,9 @@ class TheDialog(unittest.TestCase):
                             "['quiet', 'gone', 'drawer', 'folded', 'token'].forEach(id => { at(id).value = `typed-${id}`; }); at('filter').value = 'home area';")
         for gone in ("Quiet panel", "Drawer", "drawer hint", "loose words", "typed-", "a remark", "carried value"):
             self.assertNotIn(gone, copy)
-        self.assertIn('<input id="filter" value="home area">', copy)
+        self.assertIn('<input value="home area">', copy)
         self.assertIn("<summary>More</summary>", copy)
-        self.assertIn('<input id="token" type="password">', copy, "the field shows; its value does not")
+        self.assertIn('<input type="password">', copy, "the field shows; its value does not")
 
     def test_no_text_or_value_of_a_hidden_node_is_in_the_copy(self):
         """Every nesting of three, from a table of wrappers: `shows` is None where the wrapper changes nothing."""
@@ -200,6 +209,21 @@ class TheDialog(unittest.TestCase):
   R.sent = OUT.posts.map(p => [p[1].text, p[1].snapshot.length]);""")
         self.assertEqual(out["sent"], [["One", 0], ["Two", feedback.SNAPSHOT_BYTES + 1]])
 
+    def test_a_copy_cut_inside_a_pair_is_refused_as_too_large(self):
+        """The cap's cut can fall between the two halves of an emoji; the half was refused as "not UTF-8 text"."""
+        out = self.run_block("""at('note').value = 'MARK'; const before = pageSnapshot().indexOf('MARK');
+  at('note').value = 'x'.repeat(FB_CAP - before) + '😀'.repeat(3); const cut = pageSnapshot(); R.end = [cut.length, cut.charCodeAt(cut.length - 1)];""")
+        length, last = out["end"]
+        self.assertEqual(length, feedback.SNAPSHOT_BYTES + 1)
+        with self.assertRaisesRegex(ValueError, "^it is over the 2 MB limit$"):
+            feedback.checked("x" * (length - 1) + chr(last))
+
+    def test_a_font_the_copy_cannot_load_is_not_in_it(self):
+        out = self.run_block("""document.styleSheets.push({ cssRules: [{ cssText: '@font-face { font-family: "Far"; src: url("fonts/far.woff2"); }' },
+    { cssText: '@font-face { font-family: "Near"; src: url("data:font/woff2;base64,AA=="); }' }] }); R.copy = pageSnapshot();""")
+        self.assertNotIn("fonts/far.woff2", out["copy"])
+        self.assertIn("data:font/woff2", out["copy"])
+
     def test_a_refusal_opens_again_with_the_text_the_pick_and_the_page_as_it_was(self):
         out = self.run_block("""ANSWER = () => [403, { error: 'Open the dashboard again.' }];
   openFeedback(); dlg().querySelector('#fb-snap').checked = false; await press('yes', 'It broke\\nbadly'); body.dataset.page = 'Health';
@@ -215,6 +239,123 @@ class TheDialog(unittest.TestCase):
         self.assertIn(f'maxlength="{feedback.TEXT_CHARS}"', SHELL_JS)
 
 
+#: What makes, reads or names a credential in a server module.
+CREDENTIAL = re.compile(r"\bsecrets\.\w|\bpresigned\b|\bdevice[_ ](?:url|code)\b|\bone-time\b|\b(?:secret|token|password)s?\b", re.I)
+#: Each server module that does, and the page scripts that draw one it sends: (script, the expression that holds it). A module
+#: with none says why.
+DRAWN: dict[str, list[tuple[str, str]] | str] = {
+    "upload_link.py": [("management.js", r"\b[lu]\.(?:link\.)?(?:curl|url|fields)\b")],
+    "run_actions.py": [("commands.js", r"\br\.(?:url|code|output)\b")],
+    "designs.py": [("designs.js", r"\bUP\b")],
+    "queue_screen.py": [("today.js", r"\bshell\.shq\(claim\)")],
+    "issue_filing.py": "its filing token is published in the issue it marks and grants nothing",
+    "place_tiles.py": "makes a request's id, which grants nothing",
+    "job_failures.py": "makes a run's name and reads expired logins out of logs",
+    "server.py": "the session cookie and its CSRF token go to the browser in a header and in the page's head, which no copy holds",
+    "secret_retry.py": "sends the names of variables, never a value",
+    "health_screen.py": "sends whether a credential is there and valid, never the credential",
+    "chat.py": "reads a token for a run's environment and sends it nowhere",
+    "claude_env.py": "reads a token for a run's environment and sends it nowhere",
+    "publish_drain.py": "reads a token for a run's environment and sends it nowhere",
+    "realm_sweep.py": "reads a token for a run's environment and sends it nowhere",
+    "research_slides.py": "holds no token",
+    "auth.py": "refuses an address with a password in it",
+    "contribution_screen.py": "leaves out an address with a password in it",
+    "v2/github_routes.py": "counts secret-scanning alerts",
+    **dict.fromkeys(("caching.py", "help_screen.py", "metrics_screen.py", "notes_screen.py", "shots.py", "v2/__init__.py"), "a token there is a word of a text, or a model's"),
+}
+
+
+class TheCopy(unittest.TestCase):
+    """What a snapshot holds (sd:15982): what the operator could see, and never a credential, seen or not."""
+
+    def test_an_attribute_carries_none_of_the_pages_text(self):
+        said = ("title", "aria-label", "data-copy", "data-help", "data-id", "alt", "onclick", "placeholder", "value", "class", "id")
+        markup = "<button " + " ".join(f'{name}="page-text of {name}, as long as a line"' for name in said) + ' style="width: 40px; --x: url(/page-text-style)">Go</button>'
+        markup += '<a href="/page-text-href">Away</a><img src="/page-text-src" width="40"><img src="data:image/png;base64,AA=="><svg><title>page-text-svg</title><path d="M0 0L9 9"></path></svg>'
+        for css in ("b { color: red; }", "[title], [data-id], [data-copy=\"\"], [aria-label^=\"page\"], [value=\"page\"] { color: red; } i::after { content: attr(data-help); }"):
+            with self.subTest(css=css):
+                copy = TheDialog().copy_of(markup, f"document.styleSheets.push({{ cssRules: [{{ cssText: {json.dumps(css)} }}] }});").split("</head>")[1]
+                self.assertNotIn("page-text", copy.replace('aria-label="page"', ""))
+                for kept in ("Go</button>", 'style="width: 40px"', '<a href="#">Away</a>', '<img width="40">', '<img src="data:image/png;base64,AA==">', '<path d="M0 0L9 9">'):
+                    self.assertIn(kept, copy)
+
+    def test_every_selector_of_the_dashboards_styles_matches_the_copy_as_it_matched_the_page(self):
+        css = "\n".join(re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S) for path in sorted(STATIC.glob("*.css")))
+        css = re.sub(r"@font-face\s*\{[^}]*\}", "", css)
+        selectors = " ".join(re.findall(r"[^{}]*(?=\{)", css))
+        named = sorted({(name, how if equals else "any", text)
+                        for name, how, equals, text in re.findall(r"""\[([\w-]+)(?:([~|^$*]?)(=)["']?([^"'\]]*)["']?)?\]""", selectors)})
+        words = sorted(set(re.findall(r"\.([a-zA-Z][\w-]*)", selectors)))
+        self.assertGreater(min(len(named), len(words)), 80)
+        out = TheDialog().run_block(f"const keep = keeper({json.dumps(css)}), NAMED = {json.dumps(named)}, WORDS = {json.dumps(words)};" + """
+  const on = (how, v, t) => v !== undefined && (how === 'any' || FB_MATCH[how](v, t));
+  const through = (tag, name, v) => { const e = new Tag(tag), c = new Tag(tag); e.attrs[name] = c.attrs[name] = v; keep(e, c); return c.attrs[name]; };
+  R.moved = []; R.seen = 0;
+  for (const name of new Set(NAMED.map(n => n[0]))) {
+    const rules = NAMED.filter(n => n[0] === name).map(n => n.slice(1));
+    const values = ['', 'other', 'Some words of the page', ...rules.flatMap(([, t]) => [t, `${t} and more`, `more ${t}`])];
+    for (const tag of name === 'value' ? ['option', 'button'] : ['div', 'input', 'a']) for (const v of values) {
+      const after = through(tag, name, v); R.seen++;
+      for (const [how, t] of rules) if (on(how, v, t) !== on(how, after, t)) R.moved.push([tag, name, v, after, how, t]);
+    }
+  }
+  R.lost = WORDS.filter(w => through('div', 'class', `${w} page-text`) !== w);""")
+        self.assertGreater(out["seen"], 500)
+        self.assertEqual((out["moved"], out["lost"]), ([], []))
+
+    def test_text_a_box_clips_is_cut_to_what_fits(self):
+        copy = TheDialog().copy_of('<div class="clip" style="width: 100px; height: 20px"><p>twenty-characters-on</p><p>nine-char</p><p>one\ntwo\nthree-under</p>'
+                            '<input id="wide"></div><div class="clip" style="width: 1px; height: 1px">read aloud</div><p class="clear">see-through</p>'
+                            '<div class="roll" style="width: 100px; height: 20px"><p>scrolled-out-of-the-box</p></div>'
+                            '<div class="clip" style="width: 30px"><p class="fixed">over-the-top-of-it</p></div>',
+                            "at('wide').value = 'a typed value';")
+        self.assertIn("<p>twenty-…</p><p>nine-char</p>", copy)
+        self.assertRegex(copy, "<p>one\n?…</p>")
+        for unseen in ("characters", "under", "read aloud", "see-through", "a typed value"):
+            self.assertNotIn(unseen, copy)
+        for kept in ("scrolled-out-of-the-box", "over-the-top-of-it"):
+            self.assertIn(kept, copy)
+
+    def test_a_marked_credential_is_not_copied_though_it_is_in_plain_sight(self):
+        copy = TheDialog().copy_of('<p>Before</p><p class="why" data-secret="" title="hunter-3">Open <a href="https://example.test/#hunter-3">hunter-3</a><input value="hunter-3"></p><p>After</p>'
+                            '<div class="blind"><p data-secret="">hunter-3</p></div>')
+        self.assertNotIn("hunter-3", copy)
+        self.assertEqual(copy.count("<p>[credential, not copied]</p>"), 1)
+        self.assertIn("<p>Before</p><p>[credential, not copied]</p><p>After</p>", copy)
+
+    def test_each_place_that_draws_a_credential_marks_it(self):
+        """A new source has to be listed here, with its draw inside a marked element or the reason it needs none."""
+        found = {str(path.relative_to(SERVER)) for path in SERVER.rglob("*.py") if CREDENTIAL.search(path.read_text(encoding="utf-8"))}
+        self.assertEqual(sorted(found ^ set(DRAWN)), [], "a server module names a credential that this table does not, or the reverse")
+        for module, draws in DRAWN.items():
+            for script, holds in draws if isinstance(draws, list) else []:
+                with self.subTest(module, script=script):
+                    js = (STATIC / script).read_text(encoding="utf-8")
+                    self.assertRegex(js, holds)
+                    self.assertEqual(re.findall(rf'(?<!=")\$\{{[^{{}}]*?(?:{holds}).*', unmarked(js)), [])
+
+    def test_a_command_line_that_holds_a_credential_is_marked_wherever_the_shell_draws_it(self):
+        drawn = [line for line in SHELL_JS.splitlines() if re.search(r"<code.*?>\$\{(?:shownCli|cliOf|line)\(", line)]
+        self.assertGreaterEqual(len(drawn), 4)
+        self.assertEqual(re.findall(r'(?<!=")\$\{(?:shownCli|cliOf|line)\((?:c, o|\{\})\)\}', unmarked("\n".join(drawn))), [])
+
+
+def unmarked(js: str) -> str:
+    """A page script without the elements it marks `data-secret` and the commands that say `secret: true`."""
+    marked = re.compile(r"<(\w+)\b(?=[^>]*data-secret)")
+    while found := marked.search(js):
+        depth, at = 0, found.start()
+        for tag in re.finditer(rf"<(/?){found[1]}\b[^>]*>", js[at:]):
+            depth += -1 if tag[1] else 1
+            if not depth:
+                js = js[:at] + js[at + tag.end():]
+                break
+        else:
+            raise AssertionError(f"a marked <{found[1]}> does not end: {js[at:at + 80]}")
+    return "\n".join(line for line in js.splitlines() if "secret: true" not in line)
+
+
 class TheSnapshotSection(unittest.TestCase):
     def section(self, held):
         block = re.search(r"^    function snapshot\(s\) \{\n.*?^    \}$", TASK_DETAILS_JS, re.S | re.M)
@@ -223,8 +364,25 @@ class TheSnapshotSection(unittest.TestCase):
 
     def test_a_kept_snapshot_shows_in_a_frame_that_runs_nothing(self):
         out = self.section({"href": "/api/feedback/7", "host": "spare", "here": True})
-        self.assertRegex(out, r'<iframe class="snapshot" src="/api/feedback/7" sandbox title="Snapshot of the page"')
+        self.assertIn('<div class="snapshot"><iframe src="/api/feedback/7" sandbox title="Snapshot of the page"', out)
         self.assertIn('<a class="ext" href="/api/feedback/7" target="_blank" rel="noopener noreferrer">Open the snapshot</a>', out)
+
+    def test_the_frame_is_as_wide_as_the_window_was_so_a_docked_pane_stays_docked(self):
+        """Review of sd:15982: drawn at the pane's width, a page filed at 1440 px fell under the shell's 1240 px breakpoint, which
+        hides the docked pane or lays it over the page."""
+        out = self.section({"href": "/api/feedback/7", "host": "spare", "here": True, "size": [1440, 900]})
+        self.assertIn('<div class="snapshot" data-w="1440" data-h="900"><iframe ', out)
+        sized = re.search(r"^    const sized = .*$", TASK_DETAILS_JS, re.M)
+        assert sized, "nothing gives the frame its size"
+        set_ = run_js(sized.group(0) + """
+  const set = [], b = { dataset: { w: '1440', h: '900' }, style: { setProperty: (k, v) => set.push([k, v]) } };
+  sized({ querySelectorAll: s => s === '.snapshot[data-w]' ? [b] : [] }); sized({}); R.set = set;""")["set"]
+        self.assertEqual(set_, [["--w", "1440"], ["--h", "900"]])
+        self.assertRegex(TASK_DETAILS_JS, r"</p>`\);\n      sized\(el\);")
+        frame = re.search(r"^\.details \.snapshot\[data-w\] iframe \{(.*)\}$", (STATIC / "task-details.css").read_text(encoding="utf-8"), re.M)
+        assert frame, "the frame has no size of its own"
+        for rule in ("width: calc(var(--w) * 1px)", "height: calc(var(--h) * 1px)", "transform: scale("):
+            self.assertIn(rule, frame[1])
 
     def test_another_host_and_a_lost_file_each_say_so_and_none_shows_nothing(self):
         away = self.section({"href": None, "host": "spare", "here": False})
@@ -273,6 +431,31 @@ class TheFeedback(BrowserSession):
         self.assertEqual((stat.S_IMODE(kept.stat().st_mode), stat.S_IMODE(kept.parent.stat().st_mode)), (0o600, 0o700))
         self.assertTrue(kept.is_relative_to(os.environ["XDG_STATE_HOME"]), "a snapshot shows private rows: never in a checkout")
         self.assertFalse(kept.is_relative_to(CORE))
+
+    def test_the_stored_file_holds_no_upload_command_and_no_sign_in_code(self):
+        """Review of sd:15982, end to end: the pages' own templates draw the credential, the shell copies the page, the server
+        stores it. Both were in the file, the command also in `data-copy`, though the page clipped it."""
+        lines = re.findall(r'<div class="cli fold"[^>]*><button[^`]*\$\{l\.curl\}.*?</div>', (STATIC / "management.js").read_text(encoding="utf-8"))
+        ran = re.search(r"^  function drawRan\(id\) \{\n.*?^  \}\n.*?^  function runAction\(.*?^  \}$", (STATIC / "commands.js").read_text(encoding="utf-8"), re.S | re.M)
+        assert ran and len(lines) == 2, "a page draws its credential in another place"
+        curl = "curl --form-string policy=SIGNED-POLICY https://upload.example.test"
+        copy = TheDialog().run_block(ran[0] + f"""
+  const I = () => '', l = {{ curl: {json.dumps(curl)} }}, RAN = new Map(); let watched = null;
+  for (const line of [html`{lines[0]}`, html`{lines[1]}`]) put(body, line, 'append');
+  const pane = parse('<div id="details"></div>').childNodes[0]; body.append(pane); pane.querySelector = () => null; document.getElementById = id => id === 'details' ? pane : null;
+  window.shell = {{ openPane() {{}}, post: async () => SAID }}; let SAID;
+  for (SAID of [{{ label: 'Sign in', exit: 0, line: 'aws sso login', output: 'waits', account: 'work', url: 'https://device.example.test/#CODE-LINK', code: 'ABCD-EFGH' }},
+    {{ label: 'Sign in', exit: 1, line: 'aws sso login', output: 'Open https://device.example.test/#CODE-LINK and type ABCD-EFGH' }}])
+    await runAction({{ id: 'cred:aws' }}, 'credentials.signin', {{ probe: 'aws' }});
+  R.copy = pageSnapshot();""")["copy"]
+        item = self.file(snapshot=copy)[1]["item"]["id"]
+        (kept,) = self.stored()
+        text = kept.read_text(encoding="utf-8")
+        for secret in ("SIGNED-POLICY", "upload.example.test", "ABCD-EFGH", "CODE-LINK"):
+            self.assertNotIn(secret, text)
+        self.assertEqual(text.count("[credential, not copied]"), 5, text[-2000:])
+        self.assertIn("Exit 1 · ", text)
+        self.assertEqual(self.view(item)[0], 200)
 
     def test_a_feedback_without_a_snapshot_stores_none_and_says_so(self):
         status, answer = self.file()
@@ -403,8 +586,7 @@ class TheFeedback(BrowserSession):
         item = self.file(snapshot=PAGE + "<script>alert(1)</script>")[1]["item"]["id"]
         status, headers, body = self.view(item)
         self.assertEqual((status, "Zoë’s row" in body), (200, True))
-        self.assertEqual(headers["Content-Security-Policy"], "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
-                                                             "font-src 'self' data:")
+        self.assertEqual(headers["Content-Security-Policy"], "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:")
         self.assertEqual((headers["X-Content-Type-Options"], headers["X-Frame-Options"], headers["Content-Type"], headers["Cache-Control"]),
                          ("nosniff", "SAMEORIGIN", "text/html; charset=utf-8", "no-store"))
         self.assertEqual(self.request("/tasks")[1]["X-Frame-Options"], "DENY", "another page can be framed")
@@ -415,7 +597,10 @@ class TheFeedback(BrowserSession):
     def test_the_items_details_name_the_snapshot_and_where_it_is(self):
         self.assertIsNone(self.details(self.file()[1]["item"]["id"]))
         item = self.file(snapshot=PAGE)[1]["item"]["id"]
-        self.assertEqual(self.details(item), {"href": f"/api/feedback/{item}", "host": feedback.this_host(), "here": True})
+        self.assertEqual(self.details(item), {"href": f"/api/feedback/{item}", "host": feedback.this_host(), "here": True, "size": [1440, 900]})
+        for said in ("", "1440 x 900", "0 × 900", "1440 × 900; x", None):
+            with self.subTest(window=said):
+                self.assertIsNone(self.details(self.file(snapshot=PAGE, window=said)[1]["item"]["id"])["size"])
         with patch.object(feedback, "this_host", return_value="spare"):
             self.assertEqual((self.details(item)["href"], self.details(item)["here"], self.view(item)[0]), (None, False, 404))
         self.stored()[0].unlink()

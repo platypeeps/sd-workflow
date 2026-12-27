@@ -994,6 +994,8 @@
   // A cli string that starts with "no CLI:" or "no sd verb:" is a reason, not a command.
   const noCli = s => !s || /^no (CLI|sd verb)\b/.test(s);
   const shownCli = (c, o) => { const s = cliOf(c, o); return noCli(s) ? '' : s; };
+  // sd:15982: `secret: true` says a command's line holds a credential; each place that draws it is marked `data-secret`, which a
+  // feedback snapshot leaves out.
   // executes: true when the dashboard runs the CLI line itself; false when the line is shown for Copy only. A declaration may
   // say so; otherwise an `sd` verb runs and anything else (git, rm, uv, gh, sd-review, a pipe) is copy-only (commands.md).
   const executes = (c, o) => typeof c.executes === 'boolean' ? c.executes : /^sd\s/.test(shownCli(c, o));
@@ -1072,7 +1074,7 @@
     : f.options
     ? html`<select class="cap-in" id="cf-${f.name}" name="${f.name}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>${f.options.map(x => html`<option value="${x.value}"${x.value === f.value ? html` selected` : ''}>${x.label}</option>`)}</select>`
     : html`<input class="cap-in" id="cf-${f.name}" name="${f.name}" autocomplete="off" spellcheck="false"${f.required ? html` required aria-required="true"` : ''} value="${f.value || ''}" placeholder="${f.placeholder || ''}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>`}${f.help ? html`<p id="cf-${f.name}-help">${f.help}</p>` : ''}`;
-  function confirmAction({ title, body: text = '', cli = '', ok = 'Confirm', keep = 'Keep it', danger = true, fields = [] }) {
+  function confirmAction({ title, body: text = '', cli = '', ok = 'Confirm', keep = 'Keep it', danger = true, fields = [], secret = false }) {
     let from = null;
     const line = v => typeof cli === 'function' ? cli(v) : cli;
     // sd:8014: a body may follow the fields, as the CLI line does: the bulk Decline names the rows the typed values move.
@@ -1081,7 +1083,7 @@
       put(confirmDlg, html`<form method="dialog" class="confirm-body">
         <h2 id="confirm-h">${title}</h2>${CLOSE_X}${say({}) ? html`<p id="confirm-said">${say({})}</p>` : ''}
         ${fields.map(fieldOf)}${fields.some(x => x.check) ? html`<p class="why" id="confirm-check" aria-live="polite"></p>` : ''}
-        ${line({}) ? html`<div class="cli"><code id="confirm-cli">${line({})}</code></div>` : ''}
+        ${line({}) ? html`<div class="cli"${secret ? html` data-secret` : ''}><code id="confirm-cli">${line({})}</code></div>` : ''}
         <div class="actions"><button class="btn quiet" value="no" formnovalidate data-cancel>${keep}</button><button class="btn${danger ? ' danger' : ''}" value="yes">${ok}</button></div></form>`);
       const f = confirmDlg.querySelector('form'), yes = f.querySelector('[value="yes"]');
       // A verbatim field keeps what was typed (sd:11887): a routine's prompt is Markdown, where an indent is a code block.
@@ -1127,7 +1129,7 @@
     const fields = c.fields ? c.fields(o) : [];
     if (c.previews || (c.risk !== 'confirm' && !asksFirst(c, o) && !fields.length)) return go();
     const act = actOf(c, o);
-    confirmAction({ title: `${act}: ${o.label}?`, body: c.consequence ? v => c.consequence(o, v) : '', cli: v => { const s = cliOf(c, o, v); return noCli(s) ? '' : s; }, ok: act, keep: /^cancel\b/i.test(act) ? 'Keep it' : 'Cancel', danger: c.danger ? !!c.danger(o) : c.risk === 'confirm', fields })
+    confirmAction({ title: `${act}: ${o.label}?`, body: c.consequence ? v => c.consequence(o, v) : '', cli: v => { const s = cliOf(c, o, v); return noCli(s) ? '' : s; }, secret: c.secret, ok: act, keep: /^cancel\b/i.test(act) ? 'Keep it' : 'Cancel', danger: c.danger ? !!c.danger(o) : c.risk === 'confirm', fields })
       .then(({ yes, from, values }) => { if (!yes) return; go(values); const a = document.activeElement; if (!a || a === body) refocus(from); });
   }
 
@@ -1184,7 +1186,7 @@
       ? html`<button class="btn quiet" type="button" data-cmd="${c.id}" data-obj="${id}" data-tip="${offWhy(c, o)}" disabled aria-busy="true">${ICON('rotate-ccw')}Running</button>`
       : html`<button class="btn${c === first ? '' : ' quiet'}${c.risk === 'confirm' ? ' risky' : ''}" type="button" data-cmd="${c.id}" data-obj="${id}" data-tip="${tipOf(c, o)}" aria-keyshortcuts="${c.key ? '. ' + c.key : ''}">${c.label}${c.key ? html`<kbd>${c.key}</kbd>` : ''}</button>`;
     return html`<div class="actions">${on.map(button)}</div>
-      <details class="cli-all"><summary>Same thing from the CLI</summary>${off.map(c => html`<p class="why off"><b>${c.label}</b> is off: ${offWhy(c, o)}</p>`)}${on.filter(c => noCli(cliOf(c, o))).map(c => html`<p class="why"><b>${c.label}</b> has no CLI${cliOf(c, o) ? `: ${cliOf(c, o).replace(/^no (CLI|sd verb):?\s*/, '')}` : '; it is dashboard only'}.</p>`)}${on.filter(c => !noCli(cliOf(c, o))).map(c => html`<div class="cli fold"><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${cliOf(c, o)}</code></button><button class="icon-btn" type="button" data-copy="${cliOf(c, o)}" aria-label="Copy: ${cliOf(c, o)}">${ICON('copy')}</button></div>${executes(c, o) ? (c.sends ? html`<p class="why"><b>${c.label}</b> runs here and sends <code>${c.sends(o)}</code>.</p>` : '') : html`<p class="why"><b>${c.label}</b> is copy only: the dashboard does not run this line.</p>`}`)}</details>`;
+      <details class="cli-all"><summary>Same thing from the CLI</summary>${off.map(c => html`<p class="why off"><b>${c.label}</b> is off: ${offWhy(c, o)}</p>`)}${on.filter(c => noCli(cliOf(c, o))).map(c => html`<p class="why"><b>${c.label}</b> has no CLI${cliOf(c, o) ? `: ${cliOf(c, o).replace(/^no (CLI|sd verb):?\s*/, '')}` : '; it is dashboard only'}.</p>`)}${on.filter(c => !noCli(cliOf(c, o))).map(c => html`<div class="cli fold"${c.secret ? html` data-secret` : ''}><button class="cli-line" type="button" aria-expanded="false" title="Show the full command"><code>${cliOf(c, o)}</code></button><button class="icon-btn" type="button" data-copy="${cliOf(c, o)}" aria-label="Copy: ${cliOf(c, o)}">${ICON('copy')}</button></div>${executes(c, o) ? (c.sends ? html`<p class="why"><b>${c.label}</b> runs here and sends <code>${c.sends(o)}</code>.</p>` : '') : html`<p class="why"><b>${c.label}</b> is copy only: the dashboard does not run this line.</p>`}`)}</details>`;
   }
   // menu:start
   // Action menu: opens from ⋯ or the "." key; letters run commands.
@@ -1202,7 +1204,7 @@
     // alone or every icon command, by the row's mode. With no row to read (the "." key off the list), the menu keeps all.
     const shown = new Set([...(anchor?.closest?.('.rowact')?.querySelectorAll('[data-cmd]') || [])].filter(b => b.dataset.obj === id).map(b => b.dataset.cmd));
     const on = live(o).filter(c => c.menu !== false && !shown.has(c.id));
-    put(menuEl, html`<p class="label">${o.label}</p>${on.map(c => html`<button role="menuitem" type="button" data-cmd="${c.id}" data-obj="${id}"><span>${c.label}${c.risk === 'confirm' || c.fields ? '…' : ''}</span><small>${doesOf(c, o)}</small><code>${shownCli(c, o)}</code>${c.key ? html`<kbd>${c.key}</kbd>` : ''}</button>`)}
+    put(menuEl, html`<p class="label">${o.label}</p>${on.map(c => html`<button role="menuitem" type="button" data-cmd="${c.id}" data-obj="${id}"><span>${c.label}${c.risk === 'confirm' || c.fields ? '…' : ''}</span><small>${doesOf(c, o)}</small><code${c.secret ? html` data-secret` : ''}>${shownCli(c, o)}</code>${c.key ? html`<kbd>${c.key}</kbd>` : ''}</button>`)}
       <button role="menuitem" type="button" data-menu-open="${id}"><span>Open details</span><code></code><kbd>↵</kbd></button>
       <button role="menuitem" type="button" data-menu-ask="${id}"><span>Ask in chat</span><code></code><kbd>c</kbd></button>`);
     menuEl.hidden = false;
@@ -1398,45 +1400,101 @@
   // sd:15969: Feedback files a private item with a copy of the page (feedback.py), taken when the button is pressed, so it
   // shows what the operator saw. A public issue is the link beside it, and carries no snapshot.
   const FB_CAP = 2 * 1024 * 1024; // feedback.SNAPSHOT_BYTES
-  // Every rule the page may read, an @media sheet's under its condition; a sheet of another origin is left out.
+  // Every rule the page may read, an @media sheet's under its condition; a sheet of another origin is left out, and so is a
+  // font the copy cannot load.
   const cssOf = sheet => { try {
-    const rules = [...sheet.cssRules].map(r => r.cssText).join('\n'), media = sheet.media && sheet.media.mediaText;
+    const rules = [...sheet.cssRules].map(r => r.cssText).filter(t => !/^@font-face/i.test(t) || /url\(["']?data:/i.test(t)).join('\n'), media = sheet.media && sheet.media.mediaText;
     return sheet.disabled ? '' : media ? `@media ${media} {\n${rules}\n}` : rules;
   } catch { return ''; } };
-  // The copy's one rule: it holds what the operator could see at the press, and nothing else. An element the page does not draw
-  // leaves with its content: a closed dialog, [hidden], display: none by computed style, a closed details' body, a dropdown's
-  // other options. One that is drawn but not visible leaves too, or stays as an empty box around a child that is. A field's
-  // typed value is copied where the field shows; a password's never is. What is scrolled out of view was drawn, so it stays.
+  // The copy's one rule: it holds what the operator could see at the press, and never a credential, seen or not. An element the
+  // page does not draw leaves with its content: a closed dialog, [hidden], display: none by computed style, a closed details'
+  // body, a dropdown's other options. One that is drawn but not visible leaves too, or stays as an empty box around a child that
+  // is. Text a box clips is cut to what fits, and text at opacity 0 leaves. A field's typed value is copied where the whole of
+  // it shows; a password's never is. What a scrolling box holds out of view stays: it is one scroll away.
+  // A page marks an element that draws a credential with `data-secret`: a signed link, a token, a one-time code. The copy holds
+  // these words in its place. tests/test_feedback.py lists every source of one.
+  const FB_SECRET = '[credential, not copied]';
+  // An attribute carries none of the page's text. A class or id stays when the copied styles name it. An attribute a selector
+  // names keeps the selector's own word when it matches, else '-', so each selector matches as it did. The rest is what draws:
+  // numbers and keywords, a drawing's path, an inline style's plain values and an image the copy itself holds.
+  const FB_DRAWS = new Set(('type colspan rowspan span size rows cols start multiple open checked selected disabled dir min max low high optimum width height viewBox '
+    + 'preserveAspectRatio x y r rx ry cx cy fill stroke-width stroke-dasharray pathLength text-anchor transform').split(' '));
+  const FB_MATCH = { '': (v, t) => v === t, '^': (v, t) => v.startsWith(t), '$': (v, t) => v.endsWith(t), '*': (v, t) => v.includes(t),
+    '~': (v, t) => v.split(/\s+/).includes(t), '|': (v, t) => v === t || v.startsWith(`${t}-`) };
+  function keeper(css) {
+    const words = new Set(css.match(/[.#][\w-]+/g)), written = new Set([...css.matchAll(/attr\(([\w-]+)/g)].map(m => m[1])), named = new Map();
+    for (const [, name, how, text] of css.matchAll(/\[([\w-]+)(?:([~|^$*]?)=["']?([^"'\]]*)[^\]]*)?\]/g)) named.set(name, [...(named.get(name) || []), [how, text]]);
+    const asNamed = (name, v) => named.get(name).filter(([how, text]) => text && FB_MATCH[how](v, text)).reduce((a, [, text]) => text.length > a.length ? text : a, '') || (v && '-');
+    const kept = (e, name, v) => {
+      if (name === 'class') return v.split(/\s+/).filter(w => words.has(`.${w}`)).join(' ');
+      if (name === 'id' && words.has(`#${v}`)) return v;
+      if (name === 'href') return e.matches('use') ? (/^#[\w-]{1,40}$/.test(v) ? v : null) : '#';
+      if (name === 'src') return /^data:image\//.test(v) ? v : null;
+      if (name === 'placeholder') return ' '; // :placeholder-shown
+      if (name === 'style') return v.split(';').filter(d => /^\s*[\w-]+\s*:[a-z\d\s.,()%#+*/-]{1,60}$/.test(d) && !d.includes('url(')).join(';');
+      if (/^(d|points)$/.test(name)) return /^[MLHVCSQTAZ\d\s.,e+-]*$/i.test(v) ? v : null;
+      if ((FB_DRAWS.has(name) || (name === 'value' && e.matches('progress, meter, li'))) && /^[\w\s.,()%#+-]{0,60}$/.test(v)) return v;
+      if (written.has(name)) return /^\S{0,24}$/.test(v) ? v : '';
+      return named.has(name) && !(name === 'value' && e.matches('input')) ? asNamed(name, v) : null;
+    };
+    return (e, c) => [...e.attributes].forEach(({ name, value }) => { const v = kept(e, name, value); if (v === null) c.removeAttribute(name); else c.setAttribute(name, v); });
+  }
+  // The box text shows in, as [left, top, right, bottom]: an ancestor that clips narrows it, and one that scrolls opens it on
+  // that axis unless it is itself clipped away. A pixel of slack, as a browser rounds boxes.
+  const ALL = [-Infinity, -Infinity, Infinity, Infinity];
+  const inside = (boxes, [l, t, r, b]) => boxes.every(x => { const mid = (x.top + x.bottom) / 2; return x.left >= l - 1 && x.right <= r + 1 && mid >= t && mid <= b; });
+  function clipOf(e, style, clip) {
+    if (+style.opacity === 0) return [0, 0, -9, -9];
+    if (style.position === 'fixed') clip = ALL;
+    const how = [style.overflowX, style.overflowY];
+    if (style.display === 'contents' || how.every(o => o === 'visible')) return clip;
+    const x = e.getBoundingClientRect(), cut = [Math.max(clip[0], x.left), Math.max(clip[1], x.top), Math.min(clip[2], x.right), Math.min(clip[3], x.bottom)];
+    if (cut[0] >= cut[2] || cut[1] >= cut[3]) return [0, 0, -9, -9];
+    return cut.map((edge, i) => /hidden|clip/.test(how[i % 2]) ? edge : how[i % 2] === 'visible' ? clip[i] : ALL[i]);
+  }
+  // The part of a text that shows: all of it, the longest start that fits with room for its ellipsis, or none.
+  function shownText(n, clip) {
+    const text = n.textContent, range = document.createRange();
+    const boxes = end => { range.setStart(n, 0); range.setEnd(n, end); return [...range.getClientRects()]; };
+    const whole = text.trim() ? boxes(text.length) : [];
+    if (!text.trim() || (whole.length && inside(whole, clip))) return text;
+    let fits = 0, over = whole.length ? text.length : 0; // a text with no box, as a drawing's title, is not drawn
+    while (over - fits > 1) { const mid = (fits + over) >> 1; if (inside(boxes(mid), clip)) fits = mid; else over = mid; }
+    return fits > 3 ? `${text.slice(0, fits - 3).trimEnd()}…` : '';
+  }
   // trimmed() cuts `c`, the copy of the page's `e`, to that rule, and says whether `c` itself stays.
-  function trimmed(e, c) {
+  function trimmed(e, c, keep, clip) {
     if (e.matches('#i-sprite, defs')) return true; // the icons and patterns the drawn marks refer to
     const style = getComputedStyle(e), shut = e.matches('dialog, details') && !e.open, blind = style.visibility !== 'visible';
     if (style.display === 'none' || (shut && e.matches('dialog')) || e.matches('script, style, link, template, [hidden]')) return false;
-    const summary = shut && [...e.children].find(k => k.matches('summary'));
+    if (e.matches('[data-secret]')) { [...c.attributes].forEach(a => c.removeAttribute(a.name)); c.textContent = FB_SECRET; return !blind; }
+    keep(e, c); clip = clipOf(e, style, clip);
+    const summary = shut && [...e.children].find(k => k.matches('summary')), field = e.matches('option, textarea');
     [...e.childNodes].map((n, i) => [n, c.childNodes[i]]).forEach(([n, k]) => {
-      const stays = n.nodeType === 1 ? (!shut || n === summary) && trimmed(n, k) : n.nodeType === 3 && !shut && !blind;
-      if (!stays) k.remove();
+      const stays = n.nodeType === 1 ? (!shut || n === summary) && trimmed(n, k, keep, clip) : n.nodeType === 3 && !shut && !blind;
+      if (!stays) k.remove(); else if (n.nodeType === 3 && !field) k.textContent = shownText(n, clip);
     });
     if (blind) { [...c.attributes].forEach(a => { if (a.name !== 'class') c.removeAttribute(a.name); }); return c.children.length > 0; }
-    const type = String(e.type || '').toLowerCase();
-    if (e.matches('select') && !e.multiple && e.size < 2) c.replaceChildren(...[...e.selectedOptions].map(o => o.cloneNode(true)));
-    else if (e.matches('option')) c.toggleAttribute('selected', e.selected);
-    else if (e.matches('textarea')) c.textContent = e.value;
+    const type = String(e.type || '').toLowerCase(), whole = () => inside([e.getBoundingClientRect()], clip) && !(e.matches('input') && e.scrollWidth > e.clientWidth + 1);
+    if (e.matches('option')) c.toggleAttribute('selected', e.selected);
     else if (type === 'checkbox' || type === 'radio') c.toggleAttribute('checked', e.checked);
-    else if (type === 'password') c.removeAttribute('value');
-    else if (e.matches('input') && type !== 'file') c.setAttribute('value', e.value);
+    else if (type === 'password' || type === 'file' || !e.matches('input, textarea, select')) return true;
+    else if (!whole()) c.replaceChildren();
+    else if (e.matches('textarea')) c.textContent = e.value;
+    else if (e.matches('input')) c.setAttribute('value', e.value);
+    else if (!e.multiple && e.size < 2) c.replaceChildren(...[...e.selectedOptions].map(o => { const k = o.cloneNode(true); keep(o, k); return k; }));
     return true;
   }
   // The head is made here, so the session's CSRF token in the page's own is never in the copy.
   function pageSnapshot() {
     const copy = document.documentElement.cloneNode(false), head = document.createElement('head'), title = document.createElement('title');
-    const shown = body.cloneNode(true);
-    trimmed(body, shown); title.textContent = document.title; head.append(title); copy.append(head, shown);
-    const css = [...document.styleSheets].map(cssOf).join('\n');
+    const css = [...document.styleSheets].map(cssOf).join('\n'), keep = keeper(css), shown = body.cloneNode(true);
+    keep(document.documentElement, copy); trimmed(body, shown, keep, ALL); title.textContent = document.title; head.append(title); copy.append(head, shown);
     const text = `<!DOCTYPE HTML>\n${new XMLSerializer().serializeToString(copy).replace('<title>',
       () => `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><title>`)}`;
-    // An emoji a page cut in half is no UTF-8. One character over the cap is enough for the server to say it is too large.
-    return (text.toWellFormed ? text.toWellFormed() : text).slice(0, FB_CAP + 1);
+    // One character over the cap is enough for the server to say it is too large. An emoji cut in half, here or by the page,
+    // is no UTF-8.
+    return text.slice(0, FB_CAP + 1).replace(/[\ud800-\udfff]/gu, '\ufffd');
   }
   const pageNow = () => {
     let snapshot = ''; try { snapshot = pageSnapshot(); } catch (e) { console.error('The page was not copied for feedback', e); } // sent empty, which the server refuses with a reason
@@ -1508,7 +1566,7 @@
   function buildPal() {
     const o = OBJ.get(selId);
     const grp = t => html`<li role="presentation" class="grp">${t}</li>`;
-    put(palList, html`${o && live(o).length ? [grp(`Selected · ${o.label}`), live(o).map(c => html`<li role="option" data-run="${c.id}">${ICON(c.icon || 'play')}<span>${c.label}</span><code>${shownCli(c, o)}</code>${c.key ? html`<kbd>. ${c.key}</kbd>` : ''}</li>`)] : ''
+    put(palList, html`${o && live(o).length ? [grp(`Selected · ${o.label}`), live(o).map(c => html`<li role="option" data-run="${c.id}">${ICON(c.icon || 'play')}<span>${c.label}</span><code${c.secret ? html` data-secret` : ''}>${shownCli(c, o)}</code>${c.key ? html`<kbd>. ${c.key}</kbd>` : ''}</li>`)] : ''
       }${extra.length ? [grp('This page'), extra.map((c, i) => html`<li role="option" data-cmd="${i}">${ICON(c.icon || 'play')}<span>${c.label}</span>${c.key ? html`<kbd>${c.key}</kbd>` : ''}</li>`)] : ''
       }${VIEW_LIST.length > 1 ? [grp('Views'), VIEW_LIST.map(v => html`<li role="option" data-pview="${v.id}">${ICON('layout-dashboard')}<span>View: ${v.label}</span><kbd>v ${viewKey(v)}</kbd></li>`)] : ''
       }${grp('Anywhere')}<li role="option" data-capture>${ICON('plus')}<span>Capture a task, followup or note</span><kbd>n</kbd></li><li role="option" data-chat>${ICON('message-square')}<span>Ask in chat</span><kbd>c</kbd></li>${

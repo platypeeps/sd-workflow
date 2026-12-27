@@ -1197,7 +1197,7 @@ window.TODAY_PINNED = [];
       : 'The entry fails with the release as its reason. A merge it already started may still land, so read its pull request before you enqueue it again.';
     return shell.confirm({ title: `Release sd:${item}${r.title ? ` · ${r.title}` : ''} from ${host}?`,
       body: `${host} claimed it ${ago}, at ${r.step || 'a step not recorded'}. ${outcome} The holder's next queue write is refused. If the entry moved on since this read, nothing is released. sd-ship refuses the release when the holder runs alive on this machine.`,
-      cli: `sd-ship -C ${shell.shq(l.path)} lane cancel ${item} --expected-claim ${shell.shq(claim)}`, ok: 'Release entry', keep: 'Keep it running' });
+      cli: `sd-ship -C ${shell.shq(l.path)} lane cancel ${item} --expected-claim ${shell.shq(claim)}`, secret: true, ok: 'Release entry', keep: 'Keep it running' });
   }
   // Retry asks first only when no commit moved the head since the failure (pack sd:8584); it then names what the lane said.
   function anyway(l, item, head) {

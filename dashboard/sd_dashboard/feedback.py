@@ -31,10 +31,13 @@ TEXT_CHARS = 20000
 #: The largest request the page sends: it cuts a larger copy to one character over the cap, so `checked` refuses it and the
 #: text still arrives. JSON writes a character as at most six bytes; the rest is the text and the page's facts.
 BODY_BYTES = 6 * (SNAPSHOT_BYTES + 1 + TEXT_CHARS) + 65536
-#: The snapshot is a page's own markup, so it runs nothing and reaches nothing.
-POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:"
+#: The snapshot is a page's own markup, so it runs nothing and reaches nothing. The sandbox gives it an origin of its own,
+#: which `'self'` never matches, so only what the copy holds as `data:` can load.
+POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"
 #: The first note's facts: each label and the key the page sends it under.
 FACTS = (("Page", "page"), ("Address", "address"), ("Window", "window"), ("Scroll", "scroll"), ("Browser", "agent"))
+#: The window's size, in the first note: the preview draws the page at it.
+SIZE = re.compile(r"^Window: ([1-9]\d{1,4}) × ([1-9]\d{1,4})$", re.M)
 KEPT = re.compile(r"Snapshot of the page: (([1-9]\d*)-[0-9a-f]{12}\.html) on host (\S+), .*")
 
 
@@ -130,14 +133,16 @@ def _keep(connection, item: int, data: bytes) -> None:
 
 
 def held(item: int, notes) -> dict | None:
-    """The snapshot an item's notes name, for its Details: `{href, host, here}`, `href` None when this host has no file.
-    None for an item with no snapshot."""
+    """The snapshot an item's notes name, for its Details: `{href, host, here, size}`, `href` None when this host has no
+    file and `size` the window's `[width, height]`, None when no note says it. None for an item with no snapshot."""
     found = _named(item, notes)
     if found is None:
         return None
     path, host = found
     here = host == this_host()
-    return {"href": f"/api/feedback/{item}" if here and path.is_file() else None, "host": host, "here": here}
+    size = next((said for note in notes if note["kind"] == "comment" and (said := SIZE.search(note["body"] or ""))), None)
+    return {"href": f"/api/feedback/{item}" if here and path.is_file() else None, "host": host, "here": here,
+            "size": [int(size[1]), int(size[2])] if size else None}
 
 
 def _named(item: int, notes) -> tuple[Path, str] | None:

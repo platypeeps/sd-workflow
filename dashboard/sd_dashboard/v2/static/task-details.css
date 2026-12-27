@@ -8,8 +8,12 @@
 .tag.real { border-style: solid; color: var(--color-ink-2); }
 /* The heading clamps to three lines (sd:9317): a long title pushed the fields below the fold; the Title field holds it whole. */
 .details h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
-/* The page a feedback item was filed from (sd:15969). */
-.details iframe.snapshot { display: block; width: 100%; height: 28rem; border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-paper); }
+/* The page a feedback item was filed from (sd:15969): the frame is --w by --h pixels, the window it was filed from, and shrinks
+ * to the pane. With no size known it fills the pane. */
+.details .snapshot { container-type: inline-size; overflow: hidden; height: 28rem; border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-paper); }
+.details .snapshot iframe { display: block; width: 100%; height: 100%; border: 0; }
+.details .snapshot[data-w] { box-sizing: content-box; height: auto; max-width: calc(var(--w) * 1px); aspect-ratio: var(--w) / var(--h); }
+.details .snapshot[data-w] iframe { width: calc(var(--w) * 1px); height: calc(var(--h) * 1px); transform-origin: 0 0; transform: scale(tan(atan2(100cqw, calc(var(--w) * 1px)))); }
 /* A base row's body (sd:3977): its Markdown as stored, wrapped, in the page's reading face. */
 .details pre.body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-ui); font-size: var(--text-sm); color: var(--color-ink); max-width: 72ch; }
 .details .foot { margin-top: var(--space-lg); padding-top: var(--space-sm); border-top: var(--rule-hair) solid var(--color-rule-2); font-size: var(--text-xs); color: var(--color-muted); }

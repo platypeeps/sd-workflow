@@ -778,6 +778,7 @@
         ${issuePane(t)}
         ${more(t, dis)}${host.more?.(t) || ''}
         <p class="foot">${host.foot?.() || ''}</p>`);
+      sized(el);
       if (mine) {
         const fresh = document.getElementById(focused), keep = fresh && !fresh.disabled && (a.value !== fresh.value || a.validity?.badInput);
         const f = keep ? a : fresh;
@@ -941,10 +942,13 @@
         <ol class="rec">${list.map(x => html`<li><span><b>sd:${String(x.id)}</b> ${x.title ? html`${x.title} ` : ''}<small>${x.status ? `${x.status}${x.repo ? ` · ${String(x.repo).split('/').pop()}` : ''}` : 'no such item'}</small></span></li>`)}</ol>`;
     }
     // sd:15969: the page a feedback item was filed from. The frame's sandbox and the address's own policy both refuse script.
+    // It is drawn at the window's size when it was filed, scaled down to the pane (task-details.css), so a docked pane stays
+    // docked. The page's policy refuses a style attribute, so sized() sets the two numbers.
+    const sized = el => el.querySelectorAll?.('.snapshot[data-w]').forEach(b => { b.style.setProperty('--w', b.dataset.w); b.style.setProperty('--h', b.dataset.h); });
     function snapshot(s) {
       if (!s) return '';
       return html`<h3>Snapshot ${src('Snapshot', 'The page as it was when the feedback was filed. It is a copy, and nothing in it runs.')}</h3>
-        ${s.href ? html`<iframe class="snapshot" src="${s.href}" sandbox title="Snapshot of the page" referrerpolicy="no-referrer" loading="lazy"></iframe>
+        ${s.href ? html`<div class="snapshot"${s.size ? html` data-w="${s.size[0]}" data-h="${s.size[1]}"` : ''}><iframe src="${s.href}" sandbox title="Snapshot of the page" referrerpolicy="no-referrer" loading="lazy"></iframe></div>
           <p class="why"><a class="ext" href="${s.href}" target="_blank" rel="noopener noreferrer">Open the snapshot</a></p>`
           : html`<p class="why">${s.here ? 'The snapshot file is no longer on this machine.' : `The snapshot is on ${s.host}: open this item on that machine's dashboard.`}</p>`}`;
     }

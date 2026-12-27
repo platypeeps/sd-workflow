@@ -49,7 +49,7 @@
 - Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail where each page's `Area` says (the Areas group, another group, or under an entry), else in the Plugins group, and in the command palette. Health lists one it skipped, with why. A static `.html` it ships, such as a diagram, opens at `/ui/<prefix>/<name>.html` and runs only the pinned diagram scripts. `sd plugin api /api/<prefix>/...` prints a page's read as JSON on the hub, with no browser.
 - [Help](/help): this page.
 - Feedback, at the foot of the sidebar on every page, files what you type as a private task in the repository of that page's code.
-  It adds a snapshot unless you clear the box: what you could see on the page at the press, and nothing hidden, no closed dialog and no password. The task's Details show it, on the machine that filed it. Nothing deletes a snapshot.
+  It adds a snapshot unless you clear the box: what you could see on the page at the press, and nothing hidden, no closed dialog and no password. An upload link, a sign-in address or code and a command that holds a token show as "[credential, not copied]"; one inside a note or a log you had on screen is copied as you saw it. The task's Details show it at the window's size, scaled to fit, on the machine that filed it. Nothing deletes a snapshot.
   Open a public issue instead opens the repository's new-issue page; it carries no snapshot.
 
 ## Item kinds
