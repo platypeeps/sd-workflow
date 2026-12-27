@@ -217,7 +217,7 @@ class TheAssets(BrowserSession):
     def test_the_queue_view_has_one_table_no_caption_and_no_pickup_line(self):
         """pack sd:7234: the Queue view has one table. sd:15448 (operator 2026-12-22): it keeps aria-labelledby, its
         caption and the #queue-pickup line are gone; Auto-pickup is a button in the filter row."""
-        section = re.search(r'<section id="view-queue" aria-labelledby="queue-h" hidden>(.*?)</section>',
+        section = re.search(r'<section id="view-queue" aria-labelledby="queue-h" hidden>(.*?)\n    </section>',
                             (V2 / "today.html").read_text(encoding="utf-8"), re.S).group(1)
         tables = re.findall(r"<table\b.*?</table>", section, re.S)
         self.assertEqual(len(tables), 1)

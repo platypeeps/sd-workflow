@@ -57,14 +57,14 @@ class OneDeclaration(unittest.TestCase):
     def test_a_page_that_registers_a_shared_command_loads_the_module_before_its_script(self):
         users = sorted(name for name, body in SCRIPTS.items() if re.search(r"window\.commands\b", body) and name != SHARED)
         self.assertEqual(users, ["activity.js", "brief-details.js", "briefs.js", "contributions.js", "decide-queue.js", "dependabot.js", "documents.js", "github.js", "health.js", "intake.js", "issues.js", "learning.js", "management.js", "notes.js", "report-details.js",
-                                 "task-details.js", "tasks.js", "today-github.js", "today.js"])
+                                 "task-details.js", "tasks.js", "today-github.js", "today.js", "topics.js"])
         # brief-details.js (sd:5620), report-details.js (sd:5636) and task-details.js (sd:5635, on HOA sd:5671) are modules, not pages: every
         # page that loads one loads the shared module first. learning.js is Documents' Learning list (pack sd:7081), loaded by documents.html.
         # sd:15772: the GitHub page and Contributions are the GitHub plugin's documents now. The pack still serves their
         # scripts (contributions.js, dependabot.js, today-github.js) at /ui/, and no document of the pack loads them: the
         # plugin's own documents do, and the plugin's tests hold their order.
-        modules = {"brief-details.js": ["briefs.html", "place.html"], "report-details.js": ["health.html", "reports.html"],
-                   # sd:11304: Health > Jobs draws its last-7-days strip with report-details.js.
+        modules = {"brief-details.js": ["briefs.html", "place.html"], "report-details.js": ["jobs.html", "machines.html"], "health.js": ["jobs.html", "machines.html"], "management.js": ["machines.html"],
+                   # sd:11304: Jobs draws Schedules' last-7-days strip with report-details.js.
                    "task-details.js": ["item.html", "place.html", "tasks.html", "today.html"],
                    "contributions.js": [], "today-github.js": [], "learning.js": ["documents.html"], "dependabot.js": [],
                    # pack sd:7682: the Tickets page loads github.js for its read and Sync from GitHub.

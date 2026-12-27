@@ -187,7 +187,7 @@ NULL, shown as `hub`, means the hub; every row starts there.
     bin/sd db repo lane-host PATH build-2   # move the lane; prints before and after
     bin/sd db repo lane-host PATH hub       # NULL again; refused while another machine hosts it
 
-The dashboard does the same: Management, the repository's page, `lane_host`, Move lane.
+The dashboard does the same: GitHub, Repos, the repository's page, `lane_host`, Move lane.
 Both refuse an unregistered path and a name outside `[a-z0-9-]+`.
 A move sets every clone row of the remote, so clones never disagree.
 The queue lives in the hub database, so pending entries follow a move and nothing is copied.

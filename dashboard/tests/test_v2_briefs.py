@@ -29,7 +29,6 @@ from unittest import mock
 
 from sd_dashboard import briefs_screen, places, review_screen, server, v2
 from sd_dashboard.v2.pages import briefs as briefs_page
-from sd_dashboard.v2.pages import cadence as cadence_page
 from sd_db import create_item, review, routine_briefs, workflow
 from sd_db.writes import set_setting
 from support import NOW, ScreenCase
@@ -58,6 +57,8 @@ TOPIC = plugin("topic", {"active": "ready", "candidate": "planning", "parked": "
 
 V2 = Path(v2.__file__).resolve().parent
 BRIEFS_JS = (V2 / "static" / "briefs.js").read_text(encoding="utf-8")
+CADENCE_JS = (V2 / "static" / "cadence.js").read_text(encoding="utf-8")
+TOPICS_JS = (V2 / "static" / "topics.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
 BRIEF_DETAILS_JS = (V2 / "static" / "brief-details.js").read_text(encoding="utf-8")
@@ -78,7 +79,9 @@ COMMANDS = [
     # A designated destination with no copy: queue it again.
     ["brief.queue-copy", "brief", "Queue copy", None, "safe"],
     ["brief.publish-now", "brief", "Publish now", None, "safe"],
-    # sd:6703: the Topics view's Add, and each topic row's Remove (retire) and Delete.
+]
+#: Topics' commands (sd:6703): the page's Add, and each topic row's Remove (retire), Delete and Restore.
+TOPIC_COMMANDS = [
     ["topic.add", "topic list", "Add topic", "a", "safe"],
     ["topic.remove", "topic", "Remove", "m", "confirm"],
     ["topic.delete", "topic", "Delete", "x", "confirm"],
@@ -232,7 +235,7 @@ def record_topics(connection, found):
 
 
 class TheTopics(BriefCase):
-    """system sd:5778: the Topics view's rows, read from the `sdw.topic` rows, and each brief's signal topics."""
+    """system sd:5778: the Topics page's rows, read from the `sdw.topic` rows, and each brief's signal topics."""
 
     def setUp(self):
         super().setUp()
@@ -384,6 +387,17 @@ class ThePage(BrowserSession):
             self.assertEqual(self.request(path)[0], 200, path)
         self.assertNotIn("resource=briefs", body)
 
+    def test_topics_answers_at_its_own_address_under_briefs(self):
+        status, _, body = self.request("/briefs/topics")
+        self.assertEqual(status, 200)
+        self.assertIn("<title>Topics · system</title>", body)
+        self.assertEqual(Refused(body).found, [])
+        self.assertEqual(re.findall(r'<script src="/ui/([^"?]+)', body),
+                         ["theme.js", "markup.js", "icons.js", "sections.js", "read.js", "commands.js", "topics.js", "shell.js"])
+        for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
+            self.assertEqual(self.request(path)[0], 200, path)
+        self.assertNotIn("/briefs/topics", v2.SECTIONS.values(), "the rail lists no Topics entry")
+
     def test_the_rail_opens_the_new_page_and_the_resources_view_is_gone(self):
         from sd_dashboard import reports_screen
 
@@ -432,10 +446,10 @@ class TheScript(BriefCase):
         super().setUp()
         self.page_doc = self.doc()
 
-    def run_page(self, body, answer=None, search="", row=None, pre=""):
+    def run_page(self, body, answer=None, search="", row=None, pre="", js=BRIEFS_JS):
         answer = answer or f"(p) => p === '/api/items' ? [201, {{ item: {{ id: 77, title: 'Read it' }} }}] : [200, {json.dumps(self.page_doc)}]"
         script = (STAND_IN + f"location.search = {json.dumps(search)}; var ROW = {json.dumps(row)};\n" + MARKUP_JS
-                  + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + pre + READ_SHELL + f"\nANSWER = {answer};\n" + COMMANDS_JS + BRIEF_DETAILS_JS + BRIEFS_JS
+                  + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + pre + READ_SHELL + f"\nANSWER = {answer};\n" + COMMANDS_JS + BRIEF_DETAILS_JS + js
                   + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.attention = window.PAGE_ATTENTION;"
@@ -447,14 +461,25 @@ class TheScript(BriefCase):
         self.assertIsNone(out["error"])
         return out
 
+    def run_cadence(self, body, **page):
+        """Jobs' Cadence view (sd:15977): cadence.js on the same document, shown as shell.js shows it."""
+        shown = "window.shell.view.current = () => 'cadence';\n"
+        return self.run_page("document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'cadence', first: true } })); await flush();\n" + body,
+                             js=CADENCE_JS, pre=shown + page.pop("pre", ""), **page)
+
+    def run_topics(self, body, **page):
+        """The Topics page (sd:15977): topics.js on the same document."""
+        return self.run_page(body, js=TOPICS_JS, **page)
+
     def test_the_commands_are_registered_with_their_ids_labels_keys_and_risks(self):
         out = self.run_page("""R.reg = REG.map(c => [c.id, c.on, c.label, c.key, c.risk]);
 R.primary = REG.filter(c => c.primary && c.primary({})).map(c => c.id); R.gated = REG.filter(c => c.when).map(c => c.id);""")
         self.assertEqual(out["R"]["reg"], COMMANDS)
         # Read is every row's primary action and is never off, so a row without a vault copy offers it too (the shell draws
         # the primary in each row: the browser check on the pull request).
-        self.assertEqual((out["R"]["primary"], out["R"]["gated"]), (["brief.read"], ["brief.mark-read", "brief.adversarial-review", "brief.publish", "brief.unpublish", "brief.queue-copy", "brief.publish-now",
-                                                                         "topic.remove", "topic.restore"]))
+        self.assertEqual((out["R"]["primary"], out["R"]["gated"]), (["brief.read"], ["brief.mark-read", "brief.adversarial-review", "brief.publish", "brief.unpublish", "brief.queue-copy", "brief.publish-now"]))
+        out = self.run_topics("R.reg = REG.map(c => [c.id, c.on, c.label, c.key, c.risk]); R.gated = REG.filter(c => c.when).map(c => c.id);")
+        self.assertEqual((out["R"]["reg"], out["R"]["gated"]), (TOPIC_COMMANDS, ["topic.remove", "topic.restore"]))
 
     def test_adversarial_review_on_a_brief_posts_its_item(self):
         """sd:5064: a brief row asks for {kind: brief, target: <its item>}; the run starts in the background."""
@@ -596,8 +621,8 @@ fire('click', act('reject')); await flush(); await flush();""", hold_a=False, ho
             routine_briefs.add(self.connection, f"2026-09-05 - {name}", "---\nseries: x\n---\n\nBody.\n", repo=REPO, who="test",
                                at="2026-09-05T07:00:00+00:00")
         page = {"answer": f"() => [200, {json.dumps(self.doc())}]"}
-        out = self.run_page("R.lanes = ELS.lanes.html; R.filters = ELS.filters.html; R.rows = ELS.rows.html;", search="?src=Garden%20Notes", **page)
-        lanes = re.findall(r'class="lane-btn" type="button" data-src="([^"]+)"', out["R"]["lanes"])
+        out = self.run_page("R.filters = ELS.filters.html; R.rows = ELS.rows.html;", search="?src=Garden%20Notes", **page)
+        lanes = re.findall(r'class="lane-btn" type="button" data-src="([^"]+)"', self.run_cadence("R.lanes = ELS.lanes.html;", **page)["R"]["lanes"])
         self.assertEqual(sorted(lanes), ["Adversarial review", "Fun Events", "Garden Notes", "Intel Brief", "Weekly Digest"])
         self.assertEqual(sorted(re.findall(r'<input type="checkbox" data-pick="src" value="([^"]+)"', out["R"]["filters"])), sorted(lanes))
         self.assertEqual(sorted(re.findall(r'<tr data-id="([^"]+)"', out["R"]["rows"])),
@@ -607,7 +632,7 @@ fire('click', act('reject')); await flush(); await flush();""", hold_a=False, ho
         self.assertNotIn("Create tasks", out["R"]["det"])
 
     def test_the_rows_in_range_are_drawn_each_with_read_and_nothing_claims_a_failure(self):
-        out = self.run_page("R.rows = ELS.rows.html; R.ann = ELS.annunciator.html; R.lanes = ELS.lanes.html; R.sub = ELS.sub.textContent;")
+        out = self.run_page("R.rows = ELS.rows.html; R.ann = ELS.annunciator.html; R.sub = ELS.sub.textContent;")
         rows = out["R"]["rows"]
         self.assertEqual(re.findall(r'<tr data-id="([^"]+)"', rows),
                          ["2026-09-06 - Fun Events", "2026-09-06 - Intel Brief", "2026-09-04 - Intel Brief", "2026-09-03 - Weekly Digest"])
@@ -616,12 +641,13 @@ fire('click', act('reject')); await flush(); await flush();""", hold_a=False, ho
         self.assertIn("09-03 –", rows)
         self.assertNotRegex(rows, r'class="unread"|class="dot"|▲|■')
         ann = out["R"]["ann"]
-        self.assertNotRegex(ann + out["R"]["lanes"], r'data-state="(caution|warning)"|class="fail"')
+        lanes = self.run_cadence("R.lanes = ELS.lanes.html;")["R"]["lanes"]
+        self.assertNotRegex(ann + lanes, r'data-state="(caution|warning)"|class="fail"')
         self.assertRegex(ann, r'title="' + re.escape(briefs_screen.WATCHDOG_REASON) + '" data-state="unknown"')
         self.assertIn("<b>4</b> in 7 days", ann)
         self.assertEqual(cell_grammar(self, ann), [("div", "ok"), ("div", "unknown")])
         self.assertNotIn("Vault copies", ann)
-        self.assertEqual(len(re.findall(r'class="lane-btn"', out["R"]["lanes"])), 3)
+        self.assertEqual(len(re.findall(r'class="lane-btn"', lanes)), 3)
         self.assertEqual(out["R"]["sub"], "All read")
         self.assertEqual(out["states"][0]["kind"], "loading")
         self.assertIsNone(out["states"][-1])
@@ -810,13 +836,12 @@ const readAll = () => ELS.tally.listeners.click[0]({ target: { closest: s => /re
         beds = ["2026-09-05 - Garden Notes, bed 1", "2026-09-05 - Garden Notes, bed 2"]
         out = self.refresh(self.PICK + """box('Garden Notes, bed 1', true); await flush(); R.one = ELS.rows.html;
 click(); await flush(); HELD[0](); await flush();
-R.two = ELS.rows.html; R.bar = ELS.filters.html; R.lanes = ELS.lanes.html; R.url = OUT.urls[OUT.urls.length - 1];
+R.two = ELS.rows.html; R.bar = ELS.filters.html; R.url = OUT.urls[OUT.urls.length - 1];
 readAll(); await flush();""", [folded])
         R = out["R"]
         self.assertEqual(self.shown_rows(R["one"]), beds[:1])
         self.assertEqual(self.shown_rows(R["two"]), beds, "the pick became no filter")
         self.assertEqual(re.findall(r'class="tok" data-f="src" data-v="([^"]+)"', R["bar"]), ["Garden Notes"])
-        self.assertIn('data-src="Garden Notes" aria-pressed="true"', R["lanes"])
         self.assertEqual(R["url"], [["src", "Garden Notes"]])
         items = {b["id"]: b["item"] for b in folded["briefs"]}
         self.assertEqual([p[0] for p in out["posts"]], ["/api/briefs/read"])
@@ -849,6 +874,31 @@ ELS.filters.listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ?
         self.assertNotIn("read-all", R["tally"])
         self.assertEqual(R["posts"], 0)
         self.assertEqual(len(self.shown_rows(R["all"])), 4)
+
+    def test_a_filter_that_matches_nothing_selects_nothing_until_it_is_cleared(self):
+        """Review of the batch's pick fix: with a link's source that no brief has, an unrelated brief opened beside the empty
+        list, its commands armed. Clearing the pick brings the first brief back; so does a filter picked on the page."""
+        clear = "ELS.filters.listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ? {} : null } }); await flush();\n"
+        seen = "R.%s = [window.PAGE_LIST.current(), /Select a brief to see it/.test(ELS.details.html), OUT.selects[OUT.selects.length - 1]];\n"
+        out = self.run_page(seen % "linked" + clear + seen % "cleared"
+                            + "document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'no such words' } })); await flush();\n" + seen % "typed"
+                            + "document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: '' } })); await flush();\n" + seen % "again",
+                            search="?src=No%20Such%20Source", pre="OUT.selects = []; C.select = id => OUT.selects.push(id);\n")
+        first = "2026-09-06 - Fun Events"
+        self.assertEqual(out["R"], {"linked": [None, True, None], "cleared": [first, False, first], "typed": [None, True, None], "again": [first, False, first]})
+
+    def test_a_pick_matches_a_series_up_to_its_first_comma_alone(self):
+        """Review of the batch's pick fix: the read folds at a series' first comma, so a pick that holds one names no series
+        that merely starts with it, and Mark all read must not reach that series' brief."""
+        routine_briefs.add(self.connection, "2026-09-05 - Garden Notes, bed 1, north", "---\nseries: x\n---\n\nBody.\n", repo=REPO, who="test", at="2026-09-05T07:00:00+00:00")
+        answer, pick = f"() => [200, {json.dumps(self.doc())}]", "?src=Garden%20Notes%2C%20bed%201"
+        out = self.run_page(self.PICK + "R.rows = ELS.rows.html; readAll(); await flush();", answer=answer, search=pick)
+        self.assertEqual((self.shown_rows(out["R"]["rows"]), out["posts"]), ([], []))
+        lanes = self.run_cadence("R.lanes = ELS.lanes.html;", answer=answer, search=pick)["R"]["lanes"]
+        self.assertNotIn('aria-pressed="true"', lanes)
+        for named in ("Garden%20Notes", "Garden%20Notes%2C%20bed%201%2C%20north"):
+            rows = self.run_page("R.rows = ELS.rows.html;", answer=answer, search=f"?src={named}")["R"]["rows"]
+            self.assertEqual(self.shown_rows(rows), ["2026-09-05 - Garden Notes, bed 1, north"], named)
 
     def test_a_failed_read_keeps_the_pick_for_the_next_one(self):
         for failed in (self.refused(), [500, {"error": "boom"}]):
@@ -956,61 +1006,83 @@ R.hook = typeof window.SHELL_CAPTURE;""")
             self.assertIn("<b>not read</b>", ann)
         cut = self.subset({b["id"] for b in self.page_doc["briefs"][:4]})
         cut["reader"] = {**cut["reader"], "capped": True, "total": None}
-        out = self.run_page("""R.ann = ELS.annunciator.html;
-ELS.lanes.listeners.click[0]({ target: { closest: s => s === '.lane-btn' ? { dataset: { src: 'Intel Brief' } } : null } });
-R.det = ELS.details.html;""", answer=f"() => [200, {json.dumps(cut)}]")
+        out = self.run_page("R.ann = ELS.annunciator.html;", answer=f"() => [200, {json.dumps(cut)}]")
         self.assertIn("at least <b>4</b> in 7 days", out["R"]["ann"])
         self.assertIn("Counts before 09-03 are not read.", out["states"][-1]["text"])
-        self.assertIn("<dd>2 of the newest 4</dd>", out["R"]["det"])
+        lanes = self.run_cadence("R.ann = ELS['annunciator-cadence'].html;", answer=f"() => [200, {json.dumps(cut)}]")
+        self.assertIn("at least <b>4</b> in 7 days", lanes["R"]["ann"])
         full = self.run_page("R.ann = ELS.annunciator.html;")["R"]["ann"]
         self.assertNotIn("at least", full)
 
-    def test_the_list_and_the_cadence_are_the_shells_views_with_the_range_in_each_filter_row(self):
-        """sd:5080: Briefs and Topics are PAGE_VIEWS, in that order; the Range chips lead each filter row (pack sd:7084).
-        Operator 2026-12-24: the cadence strip is the rail's Brief Cadence, so /briefs lists no Cadence view."""
+    def test_the_list_is_the_one_view_with_the_range_and_the_topics_button_in_its_filter_row(self):
+        """sd:15977: Topics left Briefs for a page of its own, which the bar's last control opens; the Range dropdown leads the
+        row (pack sd:7084). `#view=topics` names no view now, so the shell shows the list, as for any view it does not know."""
         page = (V2 / "briefs.html").read_text(encoding="utf-8")
-        self.assertLess(page.index('id="view-list"'), page.index('id="view-topics"'))
-        self.assertLess(page.index('id="view-topics"'), page.index('id="view-cadence"'))
+        self.assertNotIn("view-topics", page)
+        self.assertRegex(page, r'<div class="filters toolbar-2"[^\n]*id="filters"></div><a class="btn quiet sm" href="/briefs/topics">Topics</a></div>')
+        self.assertNotIn("view-cadence", page)
         out = self.run_page("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]);
-R.list = ELS.range.html; R.cad = ELS['range-cad'].html;
-ELS['range-cad'].listeners.click[0]({ target: { closest: () => ({ dataset: { r: '30d' } }) } }); await flush();
-R.after = [ELS.range.html, ELS['range-cad'].html]; R.urls = OUT.urls.slice(-1);""")
-        self.assertEqual(out["R"]["views"], [["list", "Briefs", "b"], ["topics", "Topics", None]])
-        self.assertIn('data-r="7d" aria-pressed="true"', out["R"]["list"])
-        self.assertEqual(out["R"]["list"], out["R"]["cad"])
-        self.assertTrue(all('data-r="30d" aria-pressed="true"' in h for h in out["R"]["after"]), out["R"]["after"])
+R.list = ELS.range.html; ELS.range.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '30d' }, currentTarget: { querySelectorAll: () => [...ELS.range.html.matchAll(/<select [^>]*data-pick="(\\w+)"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } }); await flush();
+R.after = ELS.range.html; R.urls = OUT.urls.slice(-1);""")
+        self.assertEqual(out["R"]["views"], [["list", "Briefs", "b"]])
+        select = '<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range">'
+        self.assertIn(select + '<option value="24h">1 day</option><option value="7d" selected>7 days</option><option value="30d">30 days</option></select>', out["R"]["list"])
+        self.assertIn('<option value="30d" selected>30 days</option>', out["R"]["after"])
+        self.assertEqual(out["R"]["focus"], "range", "the redraw replaced the select, so the pick lost the keyboard")
 
-    #: The page as the rail's Brief Cadence opens it: the address, and the title and heading briefs.js renames.
-    CADENCE = ("location.pathname = '/briefs/cadence'; document.title = 'Briefs · system';\n"
-               "{ const q = document.querySelector, h1 = El('h1'); ELS.h1 = h1; document.querySelector = sel => sel === 'main h1' ? h1 : q(sel); }\n")
-
-    def test_brief_cadence_is_the_page_with_the_cadence_view_alone(self):
-        """Operator 2026-12-24, sd:15772: Brief Cadence is a rail entry under Activity, the Briefs page at /briefs/cadence."""
-        out = self.run_page("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label]); R.areas = window.PAGE_AREAS;
-R.named = [document.body.dataset.page, document.title, ELS.h1.textContent]; R.hidden = [ELS['view-list'].hidden, ELS['view-topics'].hidden];
-R.lanes = ELS.lanes.html;""", pre=self.CADENCE)
+    def test_cadence_is_a_view_of_jobs_that_reads_the_briefs_when_it_shows(self):
+        """sd:15977: the Brief Cadence page is Jobs' third view: its own lamps, range and lanes, read on its first show."""
+        out = self.run_cadence("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label]); R.lanes = ELS.lanes.html; R.table = ELS['cad-table'].html;
+R.ann = ELS['annunciator-cadence'].html; R.first = ELS['range-cad'].html;
+ELS['range-cad'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '30d' }, currentTarget: { querySelectorAll: () => [] } }); R.after = ELS['range-cad'].html; R.url = OUT.urls.slice(-1);
+document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'reports' } })); document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'cadence' } })); await flush();
+R.gets = OUT.gets.slice(); window.PAGE_AGAIN.run(); await flush();""", pre="window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }];\n")
         r = out["R"]
-        self.assertEqual(r["views"], [["cadence", "Cadence"]])
-        self.assertEqual(r["named"], ["Brief Cadence", "Brief Cadence · system", "Brief Cadence"])
-        self.assertEqual(r["hidden"], [True, True], "the list and the topics are not this page's")
-        self.assertIn("Intel Brief", r["lanes"], "the strip draws from the same read as Briefs")
-        self.assertEqual(out["gets"], ["/api/briefs"])
-        self.assertEqual((cadence_page.PAGE.section, cadence_page.PAGE.routes, cadence_page.PAGE.html), ("Brief Cadence", ("/briefs/cadence",), "briefs.html"))
-        self.assertEqual(v2.SECTIONS.get("Brief Cadence"), "/briefs/cadence")
+        self.assertEqual(r["views"], [["reports", "Reports"], ["cadence", "Cadence"]], "it adds its view to the page's")
+        self.assertIn("Intel Brief", r["lanes"])
+        self.assertIn("<caption class=\"sr\">Briefs per source and day</caption>", r["table"])
+        self.assertIn("no watchdog reader", r["ann"])
+        self.assertIn('<option value="7d" selected>7 days</option>', r["first"])
+        self.assertIn('<option value="30d" selected>30 days</option>', r["after"])
+        self.assertEqual(r["url"], [[["range", "30d"]]])
+        self.assertEqual((r["gets"], out["gets"]), (["/api/briefs"], ["/api/briefs", "/api/briefs"]), "a second show reads nothing; Read again does")
+        idle = self.run_page("", js=CADENCE_JS, pre="window.shell.view.current = () => 'reports';\n")
+        self.assertEqual(idle["gets"], [], "the view reads only once it shows")
 
-    def test_a_tick_or_a_source_on_brief_cadence_opens_the_list_on_briefs(self):
+    def test_cadence_writes_its_own_address_back_when_it_shows_again(self):
+        """Batch review of sd:15969: Reports wrote its filter into the address, and a bookmark of Cadence lost its range."""
+        out = self.run_cadence("const n = OUT.urls.length; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'reports' } }));"
+                               " document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'cadence' } })); R.url = OUT.urls.slice(n);",
+                               search="?range=30d&src=drive")
+        self.assertEqual(out["R"]["url"], [[["src", "drive"], ["range", "30d"]]])
+
+    def test_the_first_switch_to_cadence_drops_the_other_views_query(self):
+        """Batch review of sd:15969: ?job= of Reports stayed in the address, so a bookmark of Cadence opened with it."""
+        out = self.run_cadence("R.url = OUT.urls.slice();", search="?job=nightly-sync")
+        self.assertEqual(out["R"]["url"], [[]])
+
+    def test_a_cadence_with_no_read_is_unknown_and_says_why(self):
+        out = self.run_cadence("R.ann = ELS['annunciator-cadence'].html;", answer=f"() => [200, {json.dumps(self.refused())}]")
+        self.assertEqual(out["states"][-1]["kind"], "error")
+        self.assertIn("database is locked", out["states"][-1]["text"])
+        self.assertIn("<b>not read</b>", out["R"]["ann"])
+
+    def test_a_cadence_link_names_a_source_before_or_after_its_fold(self):
+        """The Cadence half of the batch's fix of sd:15969: the lane of the source the fold made is the pressed one."""
+        two = [self.garden("bed 1"), self.garden("bed 2")][1]
+        chip = "ELS['range-cad'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '30d' }, currentTarget: { querySelectorAll: () => [] } });"
+        out = self.run_cadence(f"R.lanes = ELS.lanes.html; {chip} R.url = OUT.urls[OUT.urls.length - 1];", answer=f"() => [200, {json.dumps(two)}]",
+                               search="?src=Garden%20Notes%2C%20bed%201&src=Garden%20Notes%2C%20bed%202&src=No%20Such%20Source")["R"]
+        self.assertEqual(re.findall(r'data-src="([^"]+)" aria-pressed="true"', out["lanes"]), ["Garden Notes"])
+        self.assertEqual(out["url"], [["src", "Garden Notes"], ["src", "No Such Source"], ["range", "30d"]])
+
+    def test_a_tick_or_a_source_on_cadence_opens_the_list_on_briefs(self):
         tick = "ELS.lanes.listeners.click[0]({ target: { closest: s => s === 'rect.tick' ? { dataset: { id: '2026-09-04 - Intel Brief' } } : null } });"
         lane = "ELS.lanes.listeners.click[0]({ target: { closest: s => s === '.lane-btn' ? { dataset: { src: 'Fun Events' } } : null } });"
-        out = self.run_page(f"{tick} R.tick = location.href; {lane} R.lane = location.href; R.shown = OUT.shown.slice();", pre=self.CADENCE)
+        out = self.run_cadence(f"{tick} R.tick = location.href; {lane} R.lane = location.href; R.shown = OUT.shown.slice();")
         self.assertEqual(out["R"]["tick"], "/briefs?row=2026-09-04%20-%20Intel%20Brief")
         self.assertEqual(out["R"]["lane"], "/briefs?src=Fun%20Events")
         self.assertEqual(out["R"]["shown"], [], "there is no list view here to switch to")
-
-    def test_an_old_cadence_link_opens_brief_cadence(self):
-        out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id);", pre="location.pathname = '/briefs'; location.hash = '#view=cadence';\n")
-        self.assertEqual(out["replaced"], "/briefs/cadence")
-        plain = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id);", pre="location.pathname = '/briefs'; location.hash = '#view=topics';\n")
-        self.assertNotIn("replaced", plain)
 
     def test_the_area_pick_narrows_the_briefs_and_counts_each_area(self):
         """sd:15772: each brief carries its area; the Area pick keeps one area's briefs and goes back to the first page."""
@@ -1027,14 +1099,23 @@ window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""",
         self.assertEqual((ids(r["mail"]), r["mailCount"]), (["2026-09-06 - Fun Events"], 1))
         self.assertEqual(ids(r["back"]), ids(r["all"]))
 
-    def test_a_tick_or_a_lane_in_the_cadence_shows_the_list(self):
-        out = self.run_page("""ELS.lanes.listeners.click[0]({ target: { closest: s => s === 'rect.tick' ? { dataset: { id: '2026-09-04 - Intel Brief' } } : null } });
-await flush(); R.tick = OUT.shown.slice();
-ELS.lanes.listeners.click[0]({ target: { closest: s => s === '.lane-btn' ? { dataset: { src: 'Fun Events' } } : null } });
-await flush(); R.lane = OUT.shown.slice(); R.rows = ELS.rows.html;""")
-        self.assertEqual(out["R"]["tick"], ["list"])
-        self.assertEqual(out["R"]["lane"], ["list", "list"])
-        self.assertEqual(re.findall(r'<tr data-id="([^"]+)"', out["R"]["rows"]), ["2026-09-06 - Fun Events"])
+    def test_the_topics_page_keeps_its_range_in_the_address_and_leads_back_to_briefs(self):
+        page = (V2 / "topics.html").read_text(encoding="utf-8")
+        self.assertIn('<body data-page="Briefs"', page, "the rail marks Briefs: Topics has no entry of its own")
+        self.assertIn('<a href="/briefs">Back to Briefs</a>', page)
+        self.assertIn('data-cmd="topic.add" data-obj="topics">Add topic', page)
+        self.assertRegex(page, r'<section id="view-topics" aria-labelledby="top-h">')
+        self.assertIn(".ledger tbody tr[data-topic] { display: flex; flex-wrap: wrap; }", (V2 / "static" / "briefs.css").read_text(encoding="utf-8"),
+                      "on a phone a brief's row grid drew a topic's cells over each other")
+        _, doc = self.topics_page({"2026-08-20 - Intel Brief": ["agents"]})
+        out = self.run_topics("""R.views = window.PAGE_VIEWS || null; R.range = ELS.range.html;
+ELS.range.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '7d' }, currentTarget: { querySelectorAll: () => [] } });
+R.after = ELS.range.html; R.url = OUT.urls.slice(-1); R.gets = OUT.gets.slice();""", answer=f"() => [200, {json.dumps(doc)}]", search="?range=30d")
+        self.assertIsNone(out["R"]["views"])
+        self.assertIn('<option value="30d" selected>30 days</option>', out["R"]["range"])
+        self.assertIn('<option value="7d" selected>7 days</option>', out["R"]["after"])
+        self.assertEqual((out["R"]["url"], out["R"]["gets"]), ([[]], ["/api/briefs"]))
+        self.assertEqual(out["attention"], doc["attention"], "the rail's Briefs count stays true on this page")
 
     def topics_page(self, found=None, **more):
         """The page's document with `TOPICS` seeded and `found` recorded as signal topics (pack sd:5798)."""
@@ -1043,20 +1124,20 @@ await flush(); R.lane = OUT.shown.slice(); R.rows = ELS.rows.html;""")
             record_topics(self.connection, found)
         return seeded, self.doc(**more)
 
-    def test_the_topics_tab_counts_open_topics_only(self):
-        """sd:8018: a retired topic stays listed but leaves the tab's count."""
+    def test_the_topics_tally_counts_open_topics_only(self):
+        """sd:8018: a retired topic stays listed but leaves the count."""
         _, doc = self.topics_page()
         doc["topics"]["rows"][-1]["stage"] = "retired"
-        out = self.run_page("R.rows = ELS['topic-rows'].html; R.counts = OUT.counts;",
+        out = self.run_topics("R.rows = ELS['topic-rows'].html; R.tally = ELS['topic-tally'].html;",
                             answer=f"() => [200, {json.dumps(doc)}]")
         self.assertEqual(len(re.findall(r'<tr data-topic=', out["R"]["rows"])), 3)
-        self.assertEqual(out["R"]["counts"]["topics"], 2, "sd:8018: the tab counted a retired topic")
+        self.assertEqual(out["R"]["tally"], "2 open", "sd:8018: the tally counted a retired topic")
 
-    def test_the_topics_view_shows_each_topic_its_last_signal_newest_memory_and_sources(self):
+    def test_the_topics_page_shows_each_topic_its_last_signal_newest_memory_and_sources(self):
         """system sd:5778: one row per topic row; a topic opens its Details on Tasks, where it is edited."""
         seeded, doc = self.topics_page({"2026-09-06 - Intel Brief": ["graphs"], "2026-09-04 - Intel Brief": ["graphs", "agents"],
                                         "2026-08-20 - Intel Brief": ["agents"], "2026-09-06 - Fun Events": []})
-        out = self.run_page("R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html; R.counts = OUT.counts || {};",
+        out = self.run_topics("R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html; R.tally = ELS['topic-tally'].html;",
                             answer=f"() => [200, {json.dumps(doc)}]")
         rows = out["R"]["rows"]
         self.assertEqual(re.findall(r'<tr data-topic="([^"]+)"', rows), ["Graphs", "Agents", "Climate"])
@@ -1080,7 +1161,7 @@ await flush(); R.lane = OUT.shown.slice(); R.rows = ELS.rows.html;""")
         self.assertIn("1 brief in range records no signal topics", out["R"]["note"])
         # Once every brief in range records its topics, a topic none names is none in the range.
         record_topics(self.connection, {"2026-09-03 - Weekly Digest": []})
-        out = self.run_page("R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html;",
+        out = self.run_topics("R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html;",
                             answer=f"() => [200, {json.dumps(self.doc())}]")
         self.assertIn("none in 7 days", re.split(r'(?=<tr data-topic=)', out["R"]["rows"])[3])
         self.assertEqual(out["R"]["note"], "")
@@ -1090,7 +1171,7 @@ await flush(); R.lane = OUT.shown.slice(); R.rows = ELS.rows.html;""")
         seeded, doc = self.topics_page()
         next(t for t in doc["topics"]["rows"] if t["title"] == "Climate")["stage"] = "retired"
         graphs, climate = seeded["Graphs"], seeded["Climate"]
-        out = self.run_page(f"""const g = OBJ.get('topic:{graphs}'), c = OBJ.get('topic:{climate}');
+        out = self.run_topics(f"""const g = OBJ.get('topic:{graphs}'), c = OBJ.get('topic:{climate}');
 R.retired = cmd('topic.remove').when(c); R.consequence = cmd('topic.delete').consequence(g); R.head = ELS['topic-rows'].html;
 C.run(cmd('topic.remove'), c); await flush(); C.run(cmd('topic.remove'), g); await flush(); C.run(cmd('topic.delete'), c); await flush();
 FIELD_VALUES = {{ title: 'Edge AI' }}; C.run(cmd('topic.add'), OBJ.get('topics')); await flush();""",
@@ -1109,7 +1190,7 @@ FIELD_VALUES = {{ title: 'Edge AI' }}; C.run(cmd('topic.add'), OBJ.get('topics')
         seeded, doc = self.topics_page()
         next(t for t in doc["topics"]["rows"] if t["title"] == "Climate")["stage"] = "retired"
         graphs, climate = seeded["Graphs"], seeded["Climate"]
-        out = self.run_page(f"""const g = OBJ.get('topic:{graphs}'), c = OBJ.get('topic:{climate}');
+        out = self.run_topics(f"""const g = OBJ.get('topic:{graphs}'), c = OBJ.get('topic:{climate}');
 R.off = cmd('topic.restore').when(g); R.on = cmd('topic.restore').when(c);
 C.run(cmd('topic.restore'), g); await flush(); C.run(cmd('topic.restore'), c); await flush();""",
                             answer=f"(p) => p === '/api/actions/run' ? [200, {{ action: 'x', label: 'Ran', line: 'l', exit: 0, output: 'ok', cut: false }}] : [200, {json.dumps(doc)}]")
@@ -1120,7 +1201,7 @@ C.run(cmd('topic.restore'), g); await flush(); C.run(cmd('topic.restore'), c); a
 
     def test_with_no_brief_recording_its_topics_signal_is_not_recorded_never_quiet(self):
         _seeded, doc = self.topics_page()
-        out = self.run_page("R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html;",
+        out = self.run_topics("R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html;",
                             answer=f"() => [200, {json.dumps(doc)}]")
         self.assertEqual(len(re.findall(r'<tr data-topic=', out["R"]["rows"])), 3)
         self.assertNotRegex(out["R"]["rows"], r"none in|\d day")
@@ -1130,18 +1211,33 @@ C.run(cmd('topic.restore'), g); await flush(); C.run(cmd('topic.restore'), c); a
     def test_a_range_whose_briefs_record_no_topics_says_not_recorded_though_an_older_brief_does(self):
         """Review: one recorded brief outside the range is no evidence that the range was quiet."""
         _seeded, doc = self.topics_page({"2026-08-20 - Intel Brief": ["agents"]})
-        out = self.run_page("R.rows = ELS['topic-rows'].html;", answer=f"() => [200, {json.dumps(doc)}]")
+        out = self.run_topics("R.rows = ELS['topic-rows'].html;", answer=f"() => [200, {json.dumps(doc)}]")
         self.assertNotIn("none in", out["R"]["rows"])
         agents = re.split(r'(?=<tr data-topic=)', out["R"]["rows"])[2]
         self.assertIn(">08-20</", agents)
         self.assertIn("not recorded", agents)
+
+    def test_a_capped_read_that_starts_inside_the_range_never_calls_a_topic_quiet(self):
+        """Batch review of sd:15969: with more briefs than one read holds, a topic whose only signal was in a cut brief
+        said 'none in 30 days', and nothing said the read was cut."""
+        _seeded, doc = self.topics_page({"2026-09-06 - Intel Brief": ["graphs"]})
+        doc["briefs"] = [dict(b, topics=b["topics"] or []) for b in doc["briefs"] if b["day"] >= "2026-09-01"]
+        read = "R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html;"
+        whole = self.run_topics(read, answer=f"() => [200, {json.dumps(doc)}]", search="?range=30d")["R"]
+        self.assertIn("none in 30 days", whole["rows"])
+        self.assertNotIn("newest", whole["note"])
+        doc["reader"]["capped"] = True
+        cut = self.run_topics(read, answer=f"() => [200, {json.dumps(doc)}]", search="?range=30d")["R"]
+        self.assertNotIn("none in", cut["rows"])
+        self.assertIn("at least 1 day", cut["rows"])
+        self.assertIn(f"Only the newest {doc['reader']['shown']} briefs are read", cut["note"])
 
     def test_a_failed_brief_read_says_signal_was_not_read_not_that_no_brief_records_it(self):
         """Review: a failed brief read is no evidence about the briefs' records."""
         def refuse(_):
             raise sqlite3.OperationalError("database is locked")
         _seeded, doc = self.topics_page(reader=refuse)
-        out = self.run_page("R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html;",
+        out = self.run_topics("R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html;",
                             answer=f"() => [200, {json.dumps(doc)}]")
         self.assertNotIn("records its signal topics", out["R"]["note"])
         self.assertIn("Signal was not read: the briefs were not read", out["R"]["note"])
@@ -1152,7 +1248,7 @@ C.run(cmd('topic.restore'), g); await flush(); C.run(cmd('topic.restore'), c); a
         def refuse(_):
             raise sqlite3.OperationalError("database is locked")
         _seeded, doc = self.topics_page(topic_reader=refuse)
-        out = self.run_page("R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html;",
+        out = self.run_topics("R.rows = ELS['topic-rows'].html; R.note = ELS['topic-note'].html;",
                             answer=f"() => [200, {json.dumps(doc)}]")
         self.assertEqual(out["R"]["rows"], "")
         self.assertIn("The topics were not read: database is locked", out["R"]["note"])

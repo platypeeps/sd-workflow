@@ -251,7 +251,7 @@ def _read(connection, key: str, spec: str | None) -> dict:
 
         if (os.path.realpath(facts["worktree"]), shipped) in merged_heads(connection):
             raise ValueError(f"The lane already merged {shipped[:12]} from {facts['worktree']}: remove "
-                             f"{facts['land_branch']} (Health > Checkouts) before Land runs for it again. Nothing was landed.")
+                             f"{facts['land_branch']} (Machines > Checkouts) before Land runs for it again. Nothing was landed.")
     assigned, left = _assign(groups, changed if not resume else [])
     # An item with no path and no commit naming it would be closed by the lane with nothing landed.
     named = {int(n) for n in COMMIT_REF.findall(_out(path, "log", "--format=%B", f"{origin}..{tip or head}"))}

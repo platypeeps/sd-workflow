@@ -1,4 +1,4 @@
-"""Shared upload (sd:5405): the shared bucket's console link, the current upload link and Regenerate, on Management.
+"""Shared upload (sd:5405): the shared bucket's console link, the current upload link and Regenerate, on Machines.
 
 local-shared-upload (sd:5346) owns the bucket and the signer; this module loads its `shared_upload.py` by path
 (`_tool`) and signs nothing itself.

@@ -290,7 +290,7 @@
     };
     // HOA's source rows are 'job' objects with HOA's own Run now (hoa.js), so a report's job is a 'report-job' here.
     const d = R.attach({ details: details(), model: () => M, write, load: again, job: 'report-job',
-      more: r => html`<p class="why"><a href="/reports?row=${encodeURIComponent(r.id)}">Open on Reports</a>: the run cadence, the family lamps and every report.</p>` });
+      more: r => html`<p class="why"><a href="/jobs?row=${encodeURIComponent(r.id)}#view=reports">Open on Jobs</a>: the run cadence, the family lamps and every report.</p>` });
     return { rows: doc => (M = R.model(doc.details || {})).rows, objects: () => d.objects(), show: d.show, forget: () => {} };
   }
   // The Tasks page's Details (task-details.js), from the view's rows, which are /api/tasks rows (places.tasks). A write

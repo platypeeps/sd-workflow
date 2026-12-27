@@ -650,7 +650,7 @@ def designate_brief(connection, item: int, channel: str, *, enqueue=None) -> dic
     if unread:
         raise Refused(f"{unread}; nothing was designated")
     if setting is not None and channel not in setting:
-        raise Refused(f"{channel} is not a channel of {checkout.name}: turn it on under Management > Publishing")
+        raise Refused(f"{channel} is not a channel of {checkout.name}: turn it on under GitHub > Repos > Publishing")
     queue = enqueue or getattr(kit(), "enqueue_briefs", None)
     publish = fields.get("publish") if isinstance(fields.get("publish"), dict) else {}
     already = isinstance(publish.get(channel), dict)

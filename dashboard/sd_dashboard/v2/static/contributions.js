@@ -13,9 +13,9 @@ const { html, put, plural, cells } = window.markup;
 // The shell's view switch (shell.js, view block, sd:5064): Open, the rows acted on, first; Settled, the record, second.
 // The rows the operator hid (sd:5486) are a
 // filter on Open, Hidden in Open | Hidden, kept as ?hidden=1 (sd:5753, sd:6701); an older #view=hidden link, from when they were a view, lands on it.
-// sd:15772: Contributions is a view of the GitHub page (github.js declares it; Settled is Reports' GitHub Settled, settled.js). This script shows its head and owns the
+// sd:15772: Contributions is a view of the GitHub page (github.js declares it; Settled is a view of Metrics, settled.js). This script shows its head and owns the
 // selection, the list keys and the address only while one of them shows.
-if (location.hash === '#view=settled') location.replace(`/reports${location.search}#view=settled`); // GitHub Settled is a view of Reports now
+if (location.hash === '#view=settled') location.replace(`/metrics${location.search}#view=settled`); // Settled is a view of Metrics
 if (location.hash === '#view=hidden') {
   const p = new URLSearchParams(location.search); p.set('hidden', '1');
   try { history.replaceState(history.state, '', `${location.pathname}?${p}#view=open`); } catch (_) {}

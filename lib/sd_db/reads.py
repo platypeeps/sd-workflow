@@ -1319,7 +1319,7 @@ def build_ledger(
     """Builds with their item's title and repository, newest first.
 
     `live` keeps queued, running and ending rows and lists them oldest first,
-    the order the lane takes them. The Management page reads it (sd:2118).
+    the order the lane takes them. `/api/management` reads it (sd:2118).
     """
     clauses, params = [], []
     if role is not None:

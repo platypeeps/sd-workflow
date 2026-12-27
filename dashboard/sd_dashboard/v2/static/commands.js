@@ -21,17 +21,17 @@
   // pack sd:7783: `again(o)` reads the page again after a launch that may have noted its cause on the item (`noted`), so
   // the page's next press carries the moved revision; Fix, Grill, Apply answers and Apply review each take it.
   // sd:6964: `login(o)` is a report's expired login (job_failures.login): no session can sign in for the operator, so Fix
-  // then opens that login's row on Health > Credentials, where Sign in is, and asks nothing first.
+  // then opens that login's row on Jobs > Schedules, where Sign in is, and asks nothing first.
   // sd:11306: sections.js sets SHELL_HERDR to why herdr cannot start a session here, or ''; each herdr command is then off.
   const noHerdr = () => window.SHELL_HERDR || '';
   function fix(on, { item, report, login = () => null, when = () => true, post, again = () => {} }) {
-    return { id: `${on}.fix`, on, label: 'Fix', does: o => login(o) ? 'Opens the expired login\'s row on Health, where Sign in is.' : report(o) ? 'Asks first, then opens a Claude session (herdr) to fix this report.' : 'Asks first, then opens a Claude session (herdr) to build this item.', key: 'f', risk: 'safe', askFirst: o => !login(o), executes: true, icon: 'bot', when: o => (!login(o) && noHerdr()) || when(o),
+    return { id: `${on}.fix`, on, label: 'Fix', does: o => login(o) ? 'Opens the expired login\'s row on Jobs, where Sign in is.' : report(o) ? 'Asks first, then opens a Claude session (herdr) to fix this report.' : 'Asks first, then opens a Claude session (herdr) to build this item.', key: 'f', risk: 'safe', askFirst: o => !login(o), executes: true, icon: 'bot', when: o => (!login(o) && noHerdr()) || when(o),
       cli: o => login(o) ? `no CLI: opens ${login(o).href}` : 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
       sends: o => login(o) ? `GET ${login(o).href}` : `POST /api/items/${item(o)}/fix {revision}`,
       consequence: o => report(o)
         ? `Opens a Claude session on report #${item(o)} in herdr. It finds the cause, fixes it, and acknowledges the report after a clean run.`
         : `Opens a Claude session on #${item(o)} in herdr, in the item's repo. It builds the change in its own folder and sends it to the merge queue.`,
-      run: o => login(o) ? (location.href = login(o).href, `Health opens on ${login(o).row ? login(o).row.replace(/^cred:/, '') : 'Credentials'}`) : Promise.resolve().then(() => post(o, `/api/items/${item(o)}/fix`)).then(
+      run: o => login(o) ? (location.href = login(o).href, `Jobs opens on ${login(o).row ? login(o).row.replace(/^cred:/, '') : 'Credentials'}`) : Promise.resolve().then(() => post(o, `/api/items/${item(o)}/fix`)).then(
         out => `Fix started · #${item(o)} · ${out.fix.session} session in herdr pane ${out.fix.pane}`,
         err => { if (noted(err)) again(o); throw err.status ? err : new Error(`no answer (${err.message}), so whether a session started is not known; look in herdr before you press Fix again`); }) };
   }
@@ -142,9 +142,10 @@
     had?.remove();
     const r = id && RAN.get(id); if (!r) return;
     const { html, put } = window.markup;
+    // sd:15982: `data-secret` keeps both, and the output a sign-in printed them in, out of a feedback snapshot.
     // sd:6957: a login's URL (and device code) shows here to copy into the right browser profile; the page opens none.
-    const link = r.url ? html`<p class="why">Open on this machine, in the browser profile for ${r.account}: <a href="${r.url}" rel="noopener noreferrer">${r.url}</a> <button class="icon-btn" type="button" data-copy="${r.url}" aria-label="Copy the URL">Copy</button>${r.code ? html` · code <code>${r.code}</code> <button class="icon-btn" type="button" data-copy="${r.code}" aria-label="Copy the code">Copy</button>` : ''}. After consent, Probe again reads this login.</p>` : '';
-    put(details, html`<section class="ran" data-obj="${id}" aria-live="polite"><h3>${r.label}</h3><p class="why">Exit ${r.exit} · <code>${r.line}</code>${r.cut ? ' · the last part shown' : ''}</p>${link}<pre class="code">${r.output || '(no output)'}</pre></section>`, 'append');
+    const link = r.url ? html`<p class="why" data-secret>Open on this machine, in the browser profile for ${r.account}: <a href="${r.url}" rel="noopener noreferrer">${r.url}</a> <button class="icon-btn" type="button" data-copy="${r.url}" aria-label="Copy the URL">Copy</button>${r.code ? html` · code <code>${r.code}</code> <button class="icon-btn" type="button" data-copy="${r.code}" aria-label="Copy the code">Copy</button>` : ''}. After consent, Probe again reads this login.</p>` : '';
+    put(details, html`<section class="ran" data-obj="${id}" aria-live="polite"><h3>${r.label}</h3><p class="why">Exit ${r.exit} · <code>${r.line}</code>${r.cut ? ' · the last part shown' : ''}</p>${link}<pre class="code"${r.secret ? html` data-secret` : ''}>${r.output || '(no output)'}</pre></section>`, 'append');
   }
   // The output shows at once, for a row or for an object no row selects (Scan's use surfaces); a later Details for the
   // selected row draws that row's output again, or none.
@@ -154,7 +155,7 @@
     const own = recs => recs.every(x => [...x.addedNodes, ...x.removedNodes].every(n => n.classList?.contains('ran')));
     if (details && watched !== details && typeof MutationObserver === 'function') { watched = details; new MutationObserver(recs => own(recs) || drawRan()).observe(details, { childList: true }); }
     return window.shell.post('/api/actions/run', { action, ...ids }).then(r => {
-      RAN.set(o.id, r); details?.querySelector('.ran')?.remove(); drawRan(o.id); window.shell.openPane('tab-details');
+      RAN.set(o.id, { ...r, secret: action === 'credentials.signin' }); details?.querySelector('.ran')?.remove(); drawRan(o.id); window.shell.openPane('tab-details');
       return `${r.label} · exit ${r.exit} · the output is in Details`;
     }, err => { throw err.status === 504 ? new Error(`${err.message} Whether it finished is not known.`) : err; });
   }

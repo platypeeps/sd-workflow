@@ -1,6 +1,7 @@
-"""Management: the document behind the default UI's Management page (sd:2118).
+"""Management: the document behind Machines' Fleet and Sessions and the GitHub
+plugin's Repos page (sd:2118).
 
-The page is `v2/management.html`; it holds no rows. It reads one JSON
+`v2/static/management.js` draws it; it holds no rows. It reads one JSON
 document, `/api/management`, built here from reads v1 already makes, each
 source guarded on its own so one that fails is a reason and not an empty list
 (`sources` holds the empty string for a source that was read):

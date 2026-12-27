@@ -20,8 +20,8 @@ hashes it: the row holds presence, what a status code means, an expiry date,
 MCP server names and states, and reasons written here -- never a response
 body, a tool's output, or an error's own words.
 
-The same run reads the operator's running AWS resources for Health >
-Machine (sd:6713): `SD_AWS_READ`, `profile:region,region ...` in env.sh,
+The same run reads the operator's running AWS resources for
+Machines > This machine (sd:6713): `SD_AWS_READ`, `profile:region,region ...` in env.sh,
 names what to read, so no account id is in the repo. Each read is one
 bounded `aws` call; a read that fails is named in `errors`, never an empty
 list. Unset, the body has no `aws` key.

@@ -62,9 +62,10 @@ A route refuses a query string unless `query` is true.
 `lines` true makes the row a list, saved whole; `pattern` is a value's full-match regex; `problems(text)` names what else is wrong with a text.
 `place_views(area)` adds an area page's Tasks, Briefs and Reports reads.
 Files in `pages/static/` serve at `/ui/<prefix>/<name>`.
+Mark each element that draws a credential (a signed link, a token, a sign-in code) with `data-secret`, and give a command whose line holds one `secret: true`: a feedback snapshot leaves both out.
 
 The dashboard reads plugins once, at its start.
-A plugin that breaks a rule above is skipped whole, and Health names why. The other pages keep serving.
+A plugin that breaks a rule above is skipped whole, and Machines names why, under This machine. The other pages keep serving.
 
 ## Read state
 
@@ -86,7 +87,7 @@ With no `area`, the page sits in a Plugins group, before Fleet.
 | none | The page is a dashboard of the Areas group, by name. |
 | `group` | The page joins that group: Now, Work, Knowledge or Fleet. |
 | `after`, `before` | The entry the page follows or leads. With no `group`, the page joins that entry's group. |
-| `under` | The page becomes a sub-entry of that sidebar entry, such as Files. Name a sub-entry, such as Reports, and the page sits beside it. |
+| `under` | The page becomes a sub-entry of that sidebar entry, such as Files. Name a sub-entry, such as Documents, and the page sits beside it. |
 | `key` | One letter for the page's `g` shortcut. |
 | `realm` | The id of the area the page stands for. The Area dropdown on each dashboard then lists it. |
 

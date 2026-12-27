@@ -425,7 +425,8 @@
   }
 
   // n: the shell's capture. A note on a question is a comment on its batch, "On note #N: ...", under the batch revision.
-  window.SHELL_CAPTURE = async ({ kind, title, item, priority, repo, about }) => {
+  window.SHELL_CAPTURE = async o => {
+    const { kind, title, item, about } = o;
     if (kind === 'note') {
       const note = noteOf(about && about.id), b = B.get(item);
       if (!note || !b) throw new Error('Not filed: select a question first.');
@@ -435,7 +436,7 @@
       return `Comment on note #${note} added to sd:${item}`;
     }
     // A task or a followup files as on every page, with the box's priority and repo (shell.js fileCapture, sd:3521).
-    return window.shell.fileCapture({ kind, title, item, priority, repo });
+    return window.shell.fileCapture(o);
   };
 
   // The batch's labels as the JSONL sd db review export writes, saved by the browser; the key never leaves its file.

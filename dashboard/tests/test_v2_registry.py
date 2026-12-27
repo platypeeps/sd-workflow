@@ -51,8 +51,10 @@ def api_paths(page):
 def rail_map() -> dict:
     """What `/ui/sections.js` declares on a machine with no plugin, no realm and no order of its own (sd:15772)."""
     from sd_dashboard import forge
+    from sd_dashboard.v2 import plugins
 
     return {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr(), "SHELL_PLUGINS": [],
+            "SHELL_VIEWS": {page.section: found for page in v2.CORE if (found := plugins.page_views(v2.HERE / page.html))},
             "SHELL_INSTALLED": [], "SHELL_AREAS": [{"id": "personal", "label": "Personal"}], "SHELL_ORDER": {}, "SHELL_FIRST_RUN": False,
             # The feedback link: the new-issue page of this checkout's origin, or none where it has none.
             "SHELL_FEEDBACK": {"core": forge.feedback_url(str(HERE.parent)), "pages": {}}}
@@ -78,7 +80,7 @@ class TheRegistry(unittest.TestCase):
         self.assertEqual(len(ENTRIES), len(re.findall(r"\['[A-Za-z ]+', '[a-z0-9-]+', '", GROUP_BLOCK)))
         self.assertEqual(len(ENTRIES), len(set(ENTRIES)))
         self.assertLess(set(GROUPS), set(ENTRIES))
-        for name in ("Files", "Learning", "Brief Cadence", "Reports"):
+        for name in ("Files", "Learning", "Jobs", "Machines"):
             self.assertIn(name, ENTRIES)
 
     def test_each_page_module_registers_one_page(self):
@@ -193,6 +195,34 @@ class TheRegistry(unittest.TestCase):
             {"label": "Board", "route": "/bd", "views": [], "area": {"icon": "package", "key": "", "realm": "", "group": "Work", "under": "", "after": "", "before": ""}},
             {"label": "Plain", "route": "/pl", "views": []}])
 
+    def test_sections_js_names_the_views_of_every_page_a_core_one_too(self):
+        """sd:15969: the rail lists an entry's own views on the pages under it, where the entry's script does not run. They are
+        read from the document and the scripts it loads; a view whose panel is on another page is that page's."""
+        declared = {key: json.loads(value) for key, value in re.findall(r"^window\.(SHELL_\w+) = (.*);$", v2.sections().decode(), re.M)}
+        named = {section: {v["id"]: v["label"] for v in found} for section, found in declared["SHELL_VIEWS"].items()}
+        self.assertEqual(named["Today"], {"needs": "Needs you", "queue": "Queue", "digest": "Since yesterday", "timeline": "Timeline"})
+        self.assertEqual(named["Tickets"], {"issues": "Your tickets", "intake": "Ticket Intake"}, "github.js's own views have no panel on this page")
+        for page in registry().PAGES:
+            html = (V2 / page.html).read_text(encoding="utf-8")
+            for id_ in named.get(page.section, {}):
+                with self.subTest(page=page.section, view=id_):
+                    self.assertIn(f'id="view-{id_}"', html)
+
+    def test_a_pin_is_todays_view_unless_its_folder_is_a_plugin_pages(self):
+        """sd:15772: a pin of a document root named as a plugin page's route is that page's view, not Today's. sd:15969:
+        the server says so once, for Today and for the rail of the pages under it."""
+        from types import SimpleNamespace
+        from unittest import mock
+
+        pins = [{"id": "pin-board", "label": "Board", "href": "/documents/bd/board.html"}, {"id": "pin-mine", "label": "Mine", "href": "/documents/mine/a.html"}]
+        page = SimpleNamespace(section="Boards", routes=("/bd",), html="/nonexistent/page.html", area=None)
+        with mock.patch.object(v2.registry, "PAGES", [*v2.CORE, page]):
+            body = v2.sections(pins=pins).decode()
+        declared = {key: json.loads(value) for key, value in re.findall(r"^window\.(\w+) = (.*);$", body, re.M)}
+        self.assertEqual(declared["TODAY_PINS"], pins[1:])
+        self.assertEqual([v["label"] for v in declared["SHELL_VIEWS"]["Today"]][-1], "Mine")
+        self.assertNotIn("Board", [v["label"] for v in declared["SHELL_VIEWS"]["Today"]])
+
     def test_sections_js_says_when_herdr_is_missing(self):
         """sd:11306: a checkout with no local-herdr/herdr.sh turns the herdr commands off with that reason."""
         from unittest import mock
@@ -281,10 +311,49 @@ class TheRoutes(BrowserSession):
     def test_every_page_route_serves_its_page(self):
         for page in registry().PAGES:
             for route in page.routes:
-                # A browser's navigation asks for HTML first: /health answers any other client with its JSON check (sd:11304).
+                # A browser's navigation asks for HTML first: the server answers any other client's /health with its JSON check (sd:11304).
                 status, _, body = self.request(route, headers={"Accept": "text/html,*/*;q=0.8"})
                 self.assertEqual(status, 200, route)
                 self.assertIn(" · system</title>", body, route)
+
+    #: sd:15977 (operator 2026-12-26): no redirect. The pages behind these are views of Jobs, Machines and Metrics.
+    GONE = ("/health", "/management", "/reports", "/briefs/cadence")
+
+    def test_a_removed_address_answers_404_to_a_browser(self):
+        for route in self.GONE:
+            self.assertEqual(self.request(route, headers={"Accept": "text/html,*/*;q=0.8"})[0], 404, route)
+
+    def test_no_file_of_the_pack_links_to_a_removed_address(self):
+        """An address in quotes, in a Markdown link or behind a host, with or without a query or a view. /health alone stays the
+        service's own JSON check, which the runtime and the scripts read; no file opens it as a page."""
+        gone = "|".join(route[1:] for route in self.GONE)
+        link = re.compile(rf"""(?:["'`(=]|:\d{{2,5}}|example\.test)/({gone})(?=[?#"'`)\s])""")
+        found = []
+        for name in subprocess.run(["git", "-C", str(HERE.parent), "ls-files", "-z", "--deduplicate"], capture_output=True, text=True, check=True).stdout.split("\0"):
+            path = HERE.parent / name
+            if not name or name.startswith("docs/work/") or "/tests/" in f"/{name}" or path.suffix not in {".py", ".js", ".html", ".md", ".sh", ".json", ""} or not path.is_file():
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                found += [f"{name}:{number}: {line.strip()[:160]}" for match in link.finditer(line)
+                          if match[1] != "health" or line[match.end():match.end() + 1] in "?#"]
+                # sd:15977: Topics left Briefs for /briefs/topics.
+                found += [f"{name}:{number}: {line.strip()[:160]}"] if "#view=topics" in line else []
+        self.assertEqual(found, [])
+
+
+
+class ScriptViews(unittest.TestCase):
+    def test_a_list_over_several_lines_is_read_and_ends_at_its_own_bracket(self):
+        """A plugin may write one entry per line, with a comma after the last. No later list of the script joins it."""
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / "page.js"
+            script.write_text('window.PAGE_VIEWS = [\n  { id: "list", label: "List" },\n  { id: "map", label: "Map" }, // last\n];\n'
+                              "const OTHER = [{ id: 'other', label: 'Other' }];\n", encoding="utf-8")
+            self.assertEqual(v2.plugins._script_views(*v2.plugins._stamp(script)), (("list", "List"), ("map", "Map")))
+
+    def test_a_list_that_ends_with_computed_entries_keeps_its_literal_ones(self):
+        """Settings ends its list with one view per plugin; the literal ones before them still name the page's views."""
+        self.assertEqual([view["label"] for view in v2.plugins.page_views(V2 / "settings.html")], ["General", "Plugins", "Sidebar"])
 
 
 if __name__ == "__main__":

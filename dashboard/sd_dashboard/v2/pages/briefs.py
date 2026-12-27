@@ -1,7 +1,8 @@
 """Briefs (sd:2112): the routine briefs the workflow database holds (sd:3459), each read on its item page. An adversarial
 review's brief lists its recommendations from `/api/briefs/<item>/recommendations` (sd:5064, `review_screen`). Publish to
 posts /api/briefs/publish, its untick /api/briefs/unpublish (sd:5489), and Publish now /api/briefs/publish-now, whose run is read at /api/briefs/publish-now/<id> (sd:5102). Mark read posts
-/api/briefs/read, and the rail badge counts the new briefs (sd:11229)."""
+/api/briefs/read, and the rail badge counts the new briefs (sd:11229). Topics is this page's second document, at /briefs/topics
+(sd:15977): Briefs opens it, and the rail lists no entry for it."""
 
 from __future__ import annotations
 
@@ -67,6 +68,7 @@ PAGE = Page(
     html="briefs.html",
     item="sd:2112",
     count="/api/briefs",
+    more=((r"/briefs/topics", "topics.html"),),
     api=(Api("/api/briefs", _read),
          Api(pattern=RECOMMENDATIONS, example="/api/briefs/7/recommendations", read=_recommendations),
          Api("/api/briefs/publish", write=_publish), Api("/api/briefs/unpublish", write=_unpublish),

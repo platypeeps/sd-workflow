@@ -561,7 +561,7 @@ class TodayDraws(ScreenCase):
         self.assertIn("#21 Ready 21", r["alpha"])
         self.assertNotIn("#51 Ready 51", r["alpha"], "a build-queue row is no suggested item")
 
-    #: sd:15448 (operator 2026-12-22): Auto-pickup is one button in the filter row, after the host segment.
+    #: sd:15448 (operator 2026-12-22): Auto-pickup is one button in the filter row, last in it.
     PICKUP = ("R.line = (ELS['queue-filters'].html.match(/<button[^>]*(?:data-pickup|>Auto-pickup \\?)[\\s\\S]*?<\\/button>/)"
               " || [''])[0]; R.bar = ELS['queue-filters'].html;")
 
