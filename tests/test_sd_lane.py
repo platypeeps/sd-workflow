@@ -10699,6 +10699,20 @@ class LineLimits(SharedQueue):
                       f"commit {first[:12]} line 1 is 73 characters (limit 72); "
                       f"commit {first[:12]} line 4 is 80 characters (limit 72); nothing was queued", str(refused))
 
+    def test_a_body_github_would_refuse_is_named_before_any_push(self) -> None:
+        """sd:15936: GitHub takes 65,536 characters, and answered 422 to a longer body after a whole gate run. The
+        count holds the `Work:` line prepare appends, so a body that fits alone can be too long."""
+        tree, _ = self.committed("topic", "fix: x")
+        line = "b" * 71 + "\n"
+        work = len("\n\nWork: sd:1\n")
+        fits = (line * 911)[:65_536 - work]
+        self.body.write_text(fits + "b", encoding="utf-8")
+        refused = self.refused(tree, "fix: x")
+        self.assertEqual(refused.code, "body_too_long")
+        self.assertIn("the pull request body is 65,537 characters with the lines sd-ship adds; GitHub takes 65,536", str(refused))
+        self.body.write_text(fits, encoding="utf-8")
+        self.assertEqual(sd_lane.enqueue_entry(tree, 1, "fix: x", self.body, self.environ, claim="deliver")["status"], "pending")
+
     def test_a_delivery_of_design_records_alone_is_refused_before_any_push(self) -> None:
         """sd:15992: prepare refused it minutes later, once the entry reached the head of the queue."""
         tree, _ = self.committed("topic", "docs: x")

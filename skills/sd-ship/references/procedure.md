@@ -116,6 +116,7 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    A delivering enqueue refuses a title or `## Summary` heading `<repo> sd:N` naming an open item of this repository missing from `--item`.
    Enqueue refuses `line_too_long` for a title over 63 characters, or a body or branch commit line over 72, outside a code fence or a bare URL.
    Enqueue refuses `design_only_delivery` for `--deliver` on a branch that changes only design records and instruction files, as prepare does.
+   Enqueue refuses `body_too_long` for a body over GitHub's 65,536 characters, counted with the lines `sd-ship` adds.
    Another repository's history imported whole (`git subtree add`, `git merge --allow-unrelated-histories`) is not the branch's: its commits skip the line, convention and attribution checks and close nothing; the import's merge commit is checked.
    A merge subject, git's default or `--catch-up`'s, names the branch and is exempt from the 72 limit, as commit lints skip it; its other lines are not.
    Under a `rebase` policy, rebase onto main instead; a policy that names no merge method first declares the one GitHub lands on the base (settings and rulesets, squash first); prepare refuses `merge_method_not_allowed` before it publishes when GitHub disables the policy's merge method, and `empty_commit` for a commit that changes no file, which GitHub's rebase merge drops.

@@ -1136,6 +1136,19 @@ def refuse_long_lines(title: str, body: str, commits) -> None:
                                   f"body and commit lines at {LINE_LIMIT}, then enqueue again.")
 
 
+#: The most characters GitHub takes as a pull-request body; past it the create answers 422, after the gate (sd:15936).
+BODY_LIMIT = 65_536
+
+
+def refuse_long_body(body: str, item: int) -> None:
+    """Refuse a body over `BODY_LIMIT` as `sd-ship` would publish it, its `Work:` line counted."""
+    count = len(published(normalize(body, item)[0], item))
+    if count > BODY_LIMIT:
+        raise Refusal(f"the pull request body is {count:,} characters with the lines sd-ship adds; GitHub takes "
+                      f"{BODY_LIMIT:,}", code="body_too_long", boundary="input", state="operator_decision",
+                      next_action="Shorten the body, then enqueue again.")
+
+
 def refuse_unconventional_title(title: str) -> None:
     """Refuse a title that is not a Conventional Commits header (`sd_lib.conventional_title`, sd:6059).
 

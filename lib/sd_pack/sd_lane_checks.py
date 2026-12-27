@@ -154,6 +154,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
                         heading="Left open")
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
+        as_prepare(sd_ship_body.refuse_long_body, entry["body"], item)  # with the sections added above (sd:15936)
         refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
         on_hub(queue, lambda connection: refuse_delivered(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
