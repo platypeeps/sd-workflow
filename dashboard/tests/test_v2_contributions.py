@@ -31,6 +31,7 @@ from sd_dashboard import contribution_screen, forge, v2
 from sd_dashboard.v2 import github_routes
 from sd_dashboard.v2 import pages as registry
 from sd_db import contributions, upsert_repo, writes
+from sd_db import forge as providers
 from support import NOW, ScreenCase
 from test_contribution_screen import contribution, seed_registered
 from test_v2_read import READ_SHELL
@@ -1465,7 +1466,7 @@ class TheGitHubRoutes(ScreenCase):
 
 class TheForge(unittest.TestCase):
     """sd:15772: `forge.feedback_url`, where feedback about a checkout's code goes: its origin's new-issue page, with the
-    dashboard page prefilled. GitHub is the one provider with a row."""
+    dashboard page prefilled. The provider's class in `sd_db.forge.PROVIDERS` holds the address (sd:15845)."""
 
     CHECKOUT = "/checkouts/widgets"
     NEW = ("https://github.com/example/widgets/issues/new?body=Dashboard%20page%3A%20__PAGE__%0A%0AWhat%20happened%3A"
@@ -1490,6 +1491,12 @@ class TheForge(unittest.TestCase):
             with self.subTest(origin=origin):
                 self.assertEqual(self.url(origin), (self.NEW, self.NEW))
                 self.assertEqual(self.asked, [["git", "-C", self.CHECKOUT, "config", "--get", "remote.origin.url"]])
+
+    def test_the_address_is_the_one_the_origins_provider_gives(self):
+        provider = mock.Mock(**{"return_value.new_issue_url.return_value": "https://forge.example.test/new"})
+        with mock.patch.dict(providers.PROVIDERS, {"github": provider}):
+            self.assertEqual(self.url("https://github.com/example/widgets.git\n")[0], "https://forge.example.test/new")
+        provider.return_value.new_issue_url.assert_called_once_with("example/widgets", forge.BODY)
 
     def test_no_origin_another_provider_or_a_git_that_did_not_answer_is_no_link(self):
         for origin in ("", "\n", "https://gitlab.example.test/example/widgets.git\n", "not a remote\n"):

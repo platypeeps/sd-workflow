@@ -16256,11 +16256,13 @@ class EnqueueFromBuild(SharedQueue):
     TABLE = ("\n## Failure table\n\n| Step | State moved | Failure | Recovery | Test |\n| --- | --- | --- | --- | --- |\n"
              "| enqueue | queue entry | no table | refuse | test_it |\n")
 
-    def mark(self, item: int, fields: str = '{"risk": "mechanism"}') -> None:
+    def names_design(self, item: int) -> None:
+        """Make `item` a mechanism item: its body names a design the tree does not hold (sd:15879)."""
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
-            connection.execute("UPDATE item SET fields = ? WHERE id = ?", (fields, item))
+            connection.execute("UPDATE item SET body = ? WHERE id = ?",
+                               ('{"Design": "docs/work/2026-12-01-parent/design.md"}', item))
             connection.commit()
         finally:
             connection.close()
@@ -16271,9 +16273,9 @@ class EnqueueFromBuild(SharedQueue):
                             str(self.body_path), "--deliver", cwd=self.tree)
 
     def test_enqueue_build_refuses_a_mechanism_member_with_no_failure_table(self) -> None:
-        """sd:15858. Only the build supervisor refused a `risk=mechanism` member with no failure table; a lead's own
+        """sd:15858. Only the build supervisor refused a mechanism member with no failure table; a lead's own
         enqueue queued one. Both forms refuse now, before the push, for the whole set: the member is a cited close."""
-        self.mark(self.member)
+        self.names_design(self.member)
         for name, form in (("long", self.long_form), ("--build", lambda: self.enqueue("--build", str(self.build)))):
             with self.subTest(form=name):
                 answer = form()
@@ -16284,18 +16286,16 @@ class EnqueueFromBuild(SharedQueue):
 
     def test_a_mechanism_member_with_a_failure_table_in_the_body_enqueues(self) -> None:
         """sd:15858: the table is the rule; with it the long form queues the entry, the member among its closes."""
-        self.mark(self.member)
+        self.names_design(self.member)
         self.body_path.write_text(self.body_text + self.TABLE, encoding="utf-8")
         answer = self.long_form()
         self.assertTrue(answer["ok"], answer)
         self.assertEqual([(entry["item"], entry["closes"]) for entry in self.entries()], [(self.lead, [self.member])])
 
     def test_an_enqueue_with_no_mechanism_member_reads_no_tree(self) -> None:
-        """sd:15858: no member is marked, so the check reads the items' fields in the hub read it shares and runs
-        no git command. An item whose `fields` does not parse reads as not marked, as the supervisor reads it
-        (`build.mechanism`): cost, a mechanism item with corrupt fields queues with no table."""
+        """sd:15858: no member names a design, so the check reads the items in the hub read it shares and runs no
+        git command."""
         from sd_db import build_run_lane
-        self.mark(self.member, "{not json")
         with mock.patch.object(build_run_lane, "_read", wraps=build_run_lane._read) as read:
             answer = self.long_form()
         self.assertTrue(answer["ok"], answer)
@@ -16309,6 +16309,16 @@ class EnqueueFromBuild(SharedQueue):
         with mock.patch.object(build_run_lane, "unplanned", side_effect=sqlite3.OperationalError("unable to open")):
             answer = self.long_form()
         self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HUB_UNAVAILABLE), answer)
+        self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
+
+    def test_a_branch_git_does_not_read_queues_nothing(self) -> None:
+        """sd:15879: the check fires from a named design now, so a git that gives no answer refuses, before the push."""
+        from sd_db import build_run_lane
+        self.names_design(self.member)
+        with mock.patch.object(build_run_lane, "_read", side_effect=build_run_lane.Unread("git gave no answer")):
+            answer = self.long_form()
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn("did not read the branch: git gave no answer", answer["error"])
         self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
 
     def test_an_open_run_whose_entry_the_lane_skipped_enqueues(self) -> None:

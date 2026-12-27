@@ -29,9 +29,9 @@ def refuse_teammate(connection: Any, entry: dict[str, Any]) -> None:
 
 
 def refuse_unplanned(connection: Any, entry: dict[str, Any]) -> None:
-    """Refuse an entry delivering a `risk=mechanism` item with no failure table (sd:15858): the supervisor's rule
-    (`build_run_lane.unplanned`), which a lead's own enqueue skipped. `refuse_teammate`'s set, read at the entry's
-    head in its worktree; a branch that does not read refuses too."""
+    """Refuse an entry delivering an item that names a docs/work design with no failure table (sd:15858, sd:15879):
+    the supervisor's rule (`build_run_lane.unplanned`), which a lead's own enqueue skipped. `refuse_teammate`'s set,
+    read at the entry's head in its worktree; a branch that does not read refuses too."""
     sd_lib.import_sd_db()
     from sd_db import build_run_lane  # noqa: PLC0415
     from sd_db.build_run_judge import Unread  # noqa: PLC0415
