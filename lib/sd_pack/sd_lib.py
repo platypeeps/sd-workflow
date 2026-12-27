@@ -123,12 +123,17 @@ def lead_record(root: pathlib.Path, database: pathlib.Path | None, home: str | N
     branch, repository = git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root) or "", f"{owner}/{name}"
     library = import_sd_db().module
     with contextlib.closing(library.connect(database or library.default_path(home), write=False)) as connection:
-        row = connection.execute("SELECT id, body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
-                                 "AND key = ?)", (lead_review_key(repository, branch),)).fetchone()
-        record = json.loads(row["body"]) if row else None
-        if not (isinstance(record, dict) and (record.get("repository"), record.get("branch")) == (repository, branch) and head):
-            return None, head, ""
-        return record, head, lane_since(connection, root, repository, branch, row["id"], record)
+        return (stored := stored_lead(connection, root, repository, branch))[0], head, stored[1]
+
+
+def stored_lead(connection: Any, root: pathlib.Path, repository: str, branch: str) -> tuple[dict | None, str]:
+    """`lead_record`'s record and `lane_since` answer, over a connection the lane already holds (sd:15846)."""
+    row = connection.execute("SELECT id, body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+                             "AND key = ?)", (lead_review_key(repository, branch),)).fetchone()
+    record = json.loads(row["body"]) if row else None
+    if not isinstance(record, dict) or (record.get("repository"), record.get("branch")) != (repository, branch):
+        return None, ""
+    return record, lane_since(connection, root, repository, branch, row["id"], record)
 
 
 def lane_since(connection: Any, root: pathlib.Path, repository: str, branch: str, lead: int, record: dict) -> str:

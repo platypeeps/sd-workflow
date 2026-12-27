@@ -4095,11 +4095,14 @@ class Supervise(Case):
             loader.exec_module(review)
         finally:
             sys.path.remove(bin_dir)
-        recorded = review.rebuttals(bodies, lambda head: True, lambda head, path: True)
+        still_open = frozenset(row["id"] for row in self.db.execute("SELECT id FROM item WHERE status != 'done'"))
         far = {"path": "far.txt", "line": 1, "severity": "high", "instances": ["far.txt:1"],
                "summary": "an old defect", "family": "correctness"}
-        self.assertEqual([row["disposition"] for row in review.dispose([far], "high", recorded)], ["advisory"],
-                         "the lane would block on the finding the build filed")
+        # The filing holds while its follow-up is open, and no longer once it is done (sd:15846).
+        for open_items, expected in ((still_open, "advisory"), (frozenset(), "blocking")):
+            recorded = review.rebuttals(bodies, lambda head: True, lambda head, path: True, None, open_items)
+            self.assertEqual([row["disposition"] for row in review.dispose([far], "high", recorded)], [expected],
+                             "the lane would block on the finding the build filed")
 
     def test_a_round_that_still_blocks_records_no_rebuttal(self):
         """Review of sd:9769: a fix round follows a round that holds a blocker; a rebuttal written there would

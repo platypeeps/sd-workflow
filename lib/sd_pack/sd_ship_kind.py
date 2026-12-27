@@ -6,11 +6,12 @@ Gate code: prepare, the reuse of a recorded pass and the merge's read call it li
 from __future__ import annotations
 
 import pathlib
+import sys
 from typing import Any
 
 import sd_lib
 import sd_review_lenses
-from sd_ship_history import verified_index
+from sd_ship_history import ItemHistory, digest, verified_index
 
 #: `branch_lens`'s answer: (known, lens, why).
 Kind = tuple[bool, str | None, str]
@@ -98,3 +99,40 @@ def evidence_lens(passes: list[dict], additional: bool) -> tuple[bool, str | Non
         if isinstance(switch, dict):
             return True, switch.get("to")
     return False, None
+
+
+def pass_link(lead: dict) -> dict:
+    """The stored pass's `lead_pass`: the lead's reviewed head and the digest of the report verified, {} with none.
+    `sd_ship_history.lead_link` checks a receipt by it (sd:15846)."""
+    return {"lead_pass": {"head": lead["subject"]["head"], "report_digest": digest(lead)}} if lead else {}
+
+
+def lead_prior(operation: Any, head: str, lens: str | None, underway: tuple[Any, ...]) -> dict:
+    """The lead's pass as the report the lane's first pass verifies `head` from, or {}: the full review (sd:15846).
+
+    It stands when every commit since it changes only design records, docs pages and READMEs
+    (`sd_review_lenses.lead_fix_scope`, `pages`). Its open blockers go with it. An item's plain review only:
+    a no-item history, a lens, and a `--restart-review`, which asks for a fresh review, are read whole. So is a
+    record already `underway`: a pass stored, a binding moved, a retry or an additional request.
+    A record or a repository that does not read is unknown, so it is read whole too, and stderr says why."""
+    state = operation.state
+    if lens is not None or any(underway) or not isinstance(operation.history, ItemHistory) or any(
+            "lead_review_head" not in row for row in state.get("superseded_reviews") or []):
+        return {}
+    try:
+        record, since = sd_lib.stored_lead(operation.connection, operation.root, operation.repository, operation.branch)
+        if record is None:
+            return {}  # `lead_reviewed` said so
+        _lens, policy, _route, unread = declared_lens(operation.root)
+        if policy is None or not isinstance(record.get("copilot_automatic"), bool):
+            scope: list[str] | str = unread or "the lead pass does not say whether it asks for a Copilot review"
+        else:
+            scope = sd_review_lenses.lead_fix_scope(operation.root, record, head, since,
+                                                    f"refs/remotes/origin/{state['base']}", policy, pages=True)
+    except Exception as error:  # noqa: BLE001 - unknown, so the full review runs
+        record, scope = {}, f"the lead record did not read ({type(error).__name__}: {error})"
+    if isinstance(scope, str):
+        print(f"sd-ship: full branch review: {scope}", file=sys.stderr)
+        return {}
+    print(f"sd-ship: verifying the prose since the lead pass of {record['head'][:12]}: {', '.join(scope)}", file=sys.stderr)
+    return sd_review_lenses.lead_fix_report(record)
