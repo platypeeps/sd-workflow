@@ -11,6 +11,7 @@ import sys
 import sd_lib
 from sd_main_base import (
     CORE_SETTINGS,
+    FIELD_PATTERN,
     PREFIX_PATTERN,
     RESERVED_PREFIXES,
     Refusal,
@@ -177,11 +178,17 @@ def replace_setting(dotted: str, value: str) -> tuple[object, bool]:
     return was, False
 
 
+def declarable(prefix: str, key: str) -> bool:
+    """Whether a plugin's manifest could declare `prefix.key`, so no core row reads as a removed plugin's (sd:15986):
+    a key holds no dot, which leaves out `policy.owner.<owner>` and `google.accounts.<realm>.email`."""
+    return (PREFIX_PATTERN.fullmatch(prefix) is not None and FIELD_PATTERN.fullmatch(key) is not None
+            and prefix not in RESERVED_PREFIXES and f"{prefix}.{key}" not in CORE_SETTINGS)
+
+
 @config_lock()
 def config_unset(args: argparse.Namespace) -> int:
     prefix, key = split_setting(args.key)
-    # `remove` keeps the shared rows, so their prefix may have no plugin left (sd:15986). The core's own rows still refuse.
-    if not args.shared or not PREFIX_PATTERN.fullmatch(prefix) or prefix in RESERVED_PREFIXES or args.key in CORE_SETTINGS:
+    if not args.shared or not declarable(prefix, key):  # `remove` keeps the shared rows, so no plugin may be left (sd:15986)
         declared_config(prefix)
     if args.shared:
         return unset_row(args.key, prefix, key)

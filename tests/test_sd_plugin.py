@@ -2479,6 +2479,26 @@ class LifecycleTests(PluginFixture):
         self.assertIn("kept 1 shared settings for aa", removed.stdout)
         self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
 
+    def test_a_shared_unset_with_no_plugin_takes_no_key_a_manifest_could_not_declare(self) -> None:
+        """sd:15986, lead review: the core's rows whose key holds a dot of its own were cleared as a removed plugin's."""
+        self.with_rows()
+        core = ("policy.owner.example", "google.accounts.home.email")
+        connection = sd_db.connect(home=self.tmp / "home")
+        try:
+            for key in core:
+                sd_writes.set_setting(connection, key, "kept")
+        finally:
+            connection.close()
+        for prefix in ("aa", "bb"):
+            self.assertEqual(self.run_in("plugin", "remove", prefix, stdin="n\n").returncode, 0)
+        for key in core:
+            with self.subTest(key=key):
+                refused = self.run_sd("config", "unset", "--shared", key)
+                self.assertEqual((refused.returncode, self.settings_row(key)), (1, "kept"), refused.stdout)
+                self.assertIn("no plugin registered", refused.stderr)
+        done = self.run_sd("config", "unset", "--shared", "aa.google_account")
+        self.assertEqual((done.returncode, self.settings_row("aa.google_account")), (0, None), done.stderr)
+
     def test_the_named_unset_deletes_a_shared_row_after_the_last_registration_went(self) -> None:
         """sd:15986: only the row writer, called by hand, cleared the rows a removed plugin left."""
         self.with_rows()
