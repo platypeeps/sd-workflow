@@ -5041,6 +5041,27 @@ await flush();""" % plan)
         self.assertEqual(out["R"]["said"], "Note added")
         self.assertEqual(out["gets"], [f"/api/tasks/{plan}", f"/api/tasks/{plan}"])
 
+    def test_a_capture_on_an_open_brief_never_marks_text_added_since_as_read(self):
+        """sd:15979: the read after a capture posted the digest it had just read, so findings added while the page was open
+        were marked read unseen. The page shows the new text and the brief stays new."""
+        from sd_db import routine_briefs
+
+        item = self.brief()
+        before = self.details[str(item)]
+        routine_briefs.add(self.connection, "2026-09-06 - Slack Digest", "---\nseries: x\n---\n\nText.\nA late finding.\n",
+                           repo="/repos/briefs", who="test", mode="extend")
+        self.connection.commit()
+        after = tasks_screen.details(self.connection, item, now=NOW)
+        self.assertNotEqual(before["brief"]["sha256"], after["brief"]["sha256"])
+        opened = {**before, "brief": {**before["brief"], "new": False}}
+        out = self.run_item(f"/items/{item}", """window.shell.fileCapture = async o => { GREW = true; return 'Filed sd:7'; };
+R.said = await window.SHELL_CAPTURE({ kind: 'task', title: 'x', item: %d }); await flush();
+R.item = ELS.item.html; R.off = C.offWhy(cmd('item.brief.read'), C.get('brief-page:%d'));""" % (item, item),
+                            detail=f"(GREW = false, id => [200, GREW ? {json.dumps(after)} : {json.dumps(opened)}])")
+        self.assertIn("A late finding.", out["R"]["item"])
+        self.assertEqual([p[0] for p in out["posts"]], [])
+        self.assertEqual(out["R"]["off"], "", "it is new, so Mark read is on")
+
     def brief(self):
         """An unread brief the page can open."""
         from sd_db import routine_briefs
