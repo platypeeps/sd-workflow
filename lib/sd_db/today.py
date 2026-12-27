@@ -524,8 +524,8 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     unread = 0
     for stored in lane_rows(connection):
         entry = stored.entry
-        # One bad checkpoint is counted, never the end of every other stored (pack sd:8822).
-        # An item that is no item id, or a `closes` member that is none, names no stored (pack sd:9694 class pass).
+        # One bad checkpoint is counted, never the end of every other row (pack sd:8822).
+        # An item that is no item id, or a `closes` member that is none, names no row (pack sd:9694 class pass).
         if entry is None or not is_item_id(entry.get("item")):
             unread += 1
             continue
