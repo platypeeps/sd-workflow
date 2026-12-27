@@ -89,7 +89,7 @@ def setUpModule():
 
 def stamp(backend, name, text):
     """The cron-jobs wrapper's `logs/.<job>.stamp` for `name` (sd:2210)."""
-    (backend.cron_root / "logs" / f".{name}.stamp").write_text(text)
+    (backend.logs_dir / f".{name}.stamp").write_text(text)
 
 
 class NoServices:
@@ -226,7 +226,7 @@ class TheDocument(ScreenCase):
     def test_a_job_carries_the_end_of_its_log_from_a_whole_line(self):
         """sd:3388: the page reads a job's log as v1's Jobs card could not: the end of logs/<job>.log, whole lines only."""
         lines = [f"[nightly-sync] line {n:04d} of the run" for n in range(400)]
-        (self.jobs.cron_root / "logs" / "nightly-sync.log").write_text("\n".join(lines) + "\n")
+        (self.jobs.logs_dir / "nightly-sync.log").write_text("\n".join(lines) + "\n")
         jobs = {job["name"]: job["log"] for job in self.document()["jobs"]}
         log = jobs["nightly-sync"]
         self.assertEqual((log["state"], log["cut"], log["reason"]), ("read", True, ""))
@@ -240,13 +240,13 @@ class TheDocument(ScreenCase):
         import os
         import threading
 
-        (self.jobs.cron_root / "logs" / "nightly-sync.log").write_text("one run\nFAILED rc=7\n")
+        (self.jobs.logs_dir / "nightly-sync.log").write_text("one run\nFAILED rc=7\n")
         at = datetime.datetime(2026, 9, 6, 2, 16, 30, tzinfo=datetime.timezone.utc).timestamp()
-        os.utime(self.jobs.cron_root / "logs" / "nightly-sync.log", (at, at))
-        os.mkfifo(self.jobs.cron_root / "logs" / "quiet.log")
+        os.utime(self.jobs.logs_dir / "nightly-sync.log", (at, at))
+        os.mkfifo(self.jobs.logs_dir / "quiet.log")
         alone = {}
         # The connection belongs to this thread, so the bounded read is tried alone in another first.
-        reader = threading.Thread(target=lambda: alone.update(management_screen.job_log(self.jobs.cron_root, "quiet")), daemon=True)
+        reader = threading.Thread(target=lambda: alone.update(management_screen.job_log(self.jobs.logs_dir, "quiet")), daemon=True)
         reader.start()
         reader.join(5)
         self.assertFalse(reader.is_alive(), "reading a FIFO log blocked the document")

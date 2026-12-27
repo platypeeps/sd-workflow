@@ -3569,9 +3569,9 @@ class TheSchedules(Collectors, ScreenCase):
     def schedules(self, rows, stamps=(), logs=()):
         jobs = JobsBackend(self.tmp.name, jobs=rows)
         for name, text in stamps:
-            (jobs.cron_root / "logs" / f".{name}.stamp").write_text(text)
+            (jobs.logs_dir / f".{name}.stamp").write_text(text)
         for name, text in logs:
-            (jobs.cron_root / "logs" / f"{name}.log").write_text(text)
+            (jobs.logs_dir / f"{name}.log").write_text(text)
         return health_page.schedules(self.connection, jobs, NOW)
 
     def failed_doc(self, **change):
@@ -3607,7 +3607,7 @@ R.cli = cmd('jobs.retry').cli(o); shellRun(cmd('jobs.retry'), o); await flush();
         # The stamped last run, or why there is none (sd:2210).
         self.assertIn('<time class="rel" datetime="2026-09-06T02:16:30Z"></time> · exit 7', body)
         self.assertIn('<span class="g-unknown" aria-hidden="true">▨</span> not stamped', body)
-        self.assertIn("logs/.nightly-sync.stamp", out["R"]["details"])
+        self.assertIn("/cron-logs/.nightly-sync.stamp", out["R"]["details"])
         self.assertIn('aria-label="nightly-sync log">line one', out["R"]["details"])
         self.assertEqual(out["R"]["cli"], "sd jobs retry nightly-sync")
         # An idle job may run now (sd:4982), so Run now is on for both.
@@ -3684,8 +3684,10 @@ shellRun(c, o); await flush();""", self.failed_doc(**{"nightly-sync": {"last_exi
 pick('cron:busy'); await flush(); R.busy = ELS.details.html; pick('cron:quiet'); await flush(); R.quiet = ELS.details.html;
 R.shown = cmd('jobs.log').run(C.get('cron:busy')); R.after = ELS.details.html;""", doc, view="jobs")
         self.assertIn('<pre class="code" tabindex="0" aria-label="busy log">[busy] started\nstep 2 &lt;of&gt; 3\n</pre>', out["R"]["busy"])
-        self.assertIn('<span class="mono">local-cron-jobs/logs/busy.log</span>, last written <time class="rel" datetime="2026-09-06T02:21:00Z" data-long></time>.</p>',
+        # sd:16072: the file the log was read from, not the checkout folder it left.
+        self.assertIn(f'<span class="mono">{jobs["busy"]["logs"]}/busy.log</span>, last written <time class="rel" datetime="2026-09-06T02:21:00Z" data-long></time>.</p>',
                       out["R"]["busy"])
+        self.assertIn(f'<dt>Run stamp</dt><dd class="mono">{jobs["busy"]["logs"]}/.busy.stamp</dd>', out["R"]["busy"])
         self.assertNotIn("last written", out["R"]["quiet"])
         self.assertIn("<dt>Last request</dt><dd>cancel · accepted · dashboard · 2026-09-06T02:20:00Z · launchctl accepted the request</dd>",
                       out["R"]["busy"])
@@ -3723,11 +3725,11 @@ R.shown = cmd('jobs.log').run(C.get('cron:busy')); R.after = ELS.details.html;""
 
     def test_a_cadence_read_that_failed_says_why_and_keeps_the_jobs(self):
         jobs = JobsBackend(self.tmp.name, jobs=[("quiet", "idle", 0, None)])
-        jobs.cron_root = None
+        jobs.logs_dir = None
         out = health_page.schedules(self.connection, jobs, NOW)
         self.assertEqual([j["name"] for j in out["jobs"]], ["quiet"])
         self.assertIsNone(out["cadence"])
-        self.assertIn("no cron-jobs root", out["cadence_error"])
+        self.assertIn("no logs folder", out["cadence_error"])
 
     def test_each_row_shows_its_last_seven_days_and_its_details_link_its_reports(self):
         doc = {**self.run_doc(), "schedules": self.schedules([("nightly-sync", "failed", 7, None), ("quiet", "idle", 0, None)],

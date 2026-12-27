@@ -228,7 +228,7 @@ function human(schedule) {
   const requestDetail = r => r ? `${r.action} · ${r.status}${r.who ? ` · ${r.who}` : ''}${r.at ? ` · ${r.at}` : ''}${r.message ? ` · ${r.message}` : ''}` : 'none recorded';
   // The job's log (sd:3388): one that was not read is unknown with its reason, never an empty log.
   function logDetail(c) {
-    const g = c.log, file = `local-cron-jobs/logs/${c.name}.log`;
+    const g = c.log, file = `${c.logs}/${c.name}.log`;
     if (!g || g.state === 'unread') return html`<h3>Log</h3><p class="unread"><b>Not read:</b> ${g ? g.reason : 'this reading carries no log'} · <span class="mono">${file}</span></p>`;
     if (g.state === 'none') return html`<h3>Log</h3><p class="why">${g.reason}.</p>`;
     return html`<h3>Log</h3><p class="why">${g.cut ? `The last ${plural(g.text.split('\n').filter(Boolean).length, 'line')} of ` : ''}<span class="mono">${file}</span>${g.written ? html`, last written <time class="rel" datetime="${g.written}" data-long></time>` : ''}.</p>
@@ -280,7 +280,7 @@ function human(schedule) {
     put($('details'), html`<p class="kind"><span class="g-${c.rank}" aria-hidden="true">${GLYPH[c.rank]}</span> Schedule · ${c.state}</p><h2>${c.name}</h2>${c.about ? html`<p class="why">${c.about}</p>` : ''}
       <dl><dt>Service</dt><dd>${c.service || '—'}</dd><dt>Schedule</dt><dd>${human(c.schedule)}</dd><dt>Next run</dt><dd><time class="rel" datetime="${c.next}" data-future data-long data-empty="never"></time></dd>
       <dt>Last exit</dt><dd>${c.last_signal != null ? `signal ${c.last_signal}` : c.last_exit ?? 'not run since load'}${c.last_exit === 127 ? ' · command not found' : ''}</dd>
-      <dt>Last run</dt><dd>${lastDetail(c)}</dd><dt>Run stamp</dt><dd class="mono">local-cron-jobs/logs/.${c.name}.stamp</dd><dt>Last request</dt><dd>${requestDetail(c.last_request)}</dd></dl>
+      <dt>Last run</dt><dd>${lastDetail(c)}</dd><dt>Run stamp</dt><dd class="mono">${c.logs}/.${c.name}.stamp</dd><dt>Last request</dt><dd>${requestDetail(c.last_request)}</dd></dl>
       <h3>Last 7 days</h3><p class="tally">${days(c).map(x => html`<span title="${x.d}: ${x.t}"><span class="${RD.glyphClass(x.st)}" aria-hidden="true">${x.g}</span> ${RD.dayName(x.d)}<span class="sr"> ${x.t}</span></span>`)}</p>
       <p><a href="/jobs?job=${encodeURIComponent(c.name)}#view=reports">Reports from ${c.name}</a></p>
       ${c.last_exit === 127 ? html`<p class="why">Exit 127: the shell could not find the command. A retry fails the same way until the path is fixed.</p>` : ''}

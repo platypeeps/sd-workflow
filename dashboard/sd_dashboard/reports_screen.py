@@ -283,7 +283,7 @@ def cadence(jobs: list[dict] | None, logs: Path | None, days: list[str]) -> dict
     if jobs is None:
         raise ValueError("the job list was not read, so no job log was")
     if logs is None:
-        raise ValueError("this jobs backend names no cron-jobs root, so no job log was read")
+        raise ValueError("this jobs backend names no logs folder, so no job log was read")
     out = {}
     for job in jobs:
         name, schedule = job["name"], job.get("schedule") or []
@@ -378,15 +378,14 @@ def _html_folders() -> int:
 def document(connection, *, now: str, jobs=None, tz=None, only=None) -> dict:
     """Every source the page reads, and the reason for each one that could not be read.
 
-    `jobs` is the operations backend, the launchd one by default; its `cron_root` places the job logs. `tz` is the
+    `jobs` is the operations backend, the launchd one by default; its `logs_dir` holds the job logs. `tz` is the
     zone the local days are in, the machine's by default. `only` names the jobs a place's Reports view reads (sd:5636):
     the reports, jobs and cadence are those jobs' alone, and the HTML folders are not counted.
     """
     backend = jobs or operations.LaunchdBackend()
     days = local_days(now, tz=tz)
     out: dict = {"read": now, "limit": 200, "days": days, "sources": {}, "families": families(connection)}
-    root = getattr(backend, "cron_root", None)
-    logs = None if root is None else Path(root) / "logs"
+    logs = getattr(backend, "logs_dir", None)
     keep = (lambda rows, key: rows) if only is None else (lambda rows, key: [row for row in rows if row[key] in only])
     # sd:10438: each report's local day, in the zone the cadence's days are in, so both group a run alike.
     dated = lambda rows: [{**row, "day": local_day(row["at"], tz=tz)} for row in rows]  # noqa: E731

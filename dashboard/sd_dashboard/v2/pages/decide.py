@@ -63,7 +63,7 @@ def _read(read):
     from ... import review_suggest
 
     return {**review_screen.document(read.connection),
-            "sweeps": review_screen.sweeps(read.connection, getattr(jobs, "cron_root", None)),
+            "sweeps": review_screen.sweeps(read.connection, getattr(jobs, "logs_dir", None)),
             "suggest": review_suggest.available(read.connection)}
 
 

@@ -18,7 +18,7 @@ because the shadow table carries no `updated_at`), and Jobs through
 `sd_db.operations.inventory`. A failed job ranks 1, after a dark collector and
 before every other row; it names the exit code or signal, the time its log was
 last written, and its retry line, `launchctl kickstart <service>`, the one Jobs' Run now sends
-(a hand-run of `cron-jobs.sh run` does not clear launchd's record).
+(a pass that a hand-run of `cron-jobs.sh run` records clears it too, as in `cron-jobs.sh status`).
 A failed job's detail ends with a triage class from fixed rules in `sd_dashboard/job_failures.py`:
 `transient`, `probably transient`, `unclear` or `needs a person`, and the rule that matched.
 The rules read launchd's signal or exit code, then the last run's section of the job's log.

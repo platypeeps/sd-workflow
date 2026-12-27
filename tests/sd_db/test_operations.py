@@ -1,6 +1,7 @@
 """Job actions use only a fixture runner; never invoke the live launch agent."""
 
 import json
+import os
 import plistlib
 import subprocess
 import tempfile
@@ -51,7 +52,7 @@ class Operations(unittest.TestCase):
         self.write_config()
         (self.cron / "jobs" / (self.job + ".job")).write_text('JOB_PROMPT="SECRET"\n')
         self.state, self.pid, self.runs = "not running", None, 3
-        self.last_exit: int | None = 1
+        self.last_exit: int | str | None = 1
         # launchd prints `last terminating signal = Terminated: 15` and no exit-code
         # line after a run that a signal ended: None on last_exit omits the line,
         # and last_signal is launchd's own string, copied from `launchctl print`.
@@ -65,7 +66,9 @@ class Operations(unittest.TestCase):
         self.calls = []
         self.action_error = None
         self.inspect_hook = None
-        self.backend = LaunchdBackend(launch_agents=self.agents, cron_root=self.cron,
+        self.logs = self.root / "logs"
+        self.logs.mkdir()
+        self.backend = LaunchdBackend(launch_agents=self.agents, cron_root=self.cron, logs_dir=self.logs,
                                      jobs_dirs=[self.cron / "jobs"], uid=501, runner=self.run_launchctl)
         self.backend.boot = lambda: self.boot
         initialise(self.root / "sd.db")
@@ -581,6 +584,83 @@ class Operations(unittest.TestCase):
                 self.assertEqual(self.snapshot()["state"], "interrupted")
         self.assertEqual(self.actions(), [["/bin/launchctl", "kill", "SIGTERM", self.service]] * 3)
 
+    def record(self, code, **identity):
+        """The `.<job>.runs` file cron-jobs.sh writes after a run; its launchd identity is the run launchd holds unless
+        `identity` names another, and a None there leaves the field out."""
+        fields = {"exit": code, "runs": self.runs, "lifetime": self.lifetime, "boot": self.boot, **identity}
+        (self.logs / f".{self.job}.runs").write_text(
+            "".join(f"{key}={value}\n" for key, value in fields.items() if value is not None))
+
+    def outcome(self):
+        state = self.snapshot()
+        return state["state"], state["last_exit"], state["last_signal"]
+
+    def test_a_recorded_pass_of_the_run_launchd_holds_retires_its_failure(self):
+        """sd:16072: the rule of `cron-jobs.sh status` (system sd:1201). A rerun by hand never reaches launchd, so its
+        exit code stays 1; the run's own record says it passed."""
+        before = self.snapshot()
+        self.assertEqual(before["state"], "failed")
+        self.record(0)
+        after = self.snapshot()
+        self.assertEqual((after["state"], after["last_exit"], after["last_signal"]), ("idle", 0, None))
+        self.assertEqual(after["capabilities"]["retry"]["label"], "Run now")
+        self.assertNotEqual(after["revision"], before["revision"], "a Retry drawn on the failure must refuse")
+        for signal in ("Segmentation fault: 11", "Terminated: 15"):
+            with self.subTest(signal=signal):
+                self.last_exit, self.last_signal = None, signal
+                self.assertEqual(self.outcome(), ("idle", 0, None))
+        self.state, self.pid = "running", 333
+        self.assertEqual(self.snapshot()["state"], "running")
+
+    def test_a_pass_of_another_run_lifetime_or_boot_hides_no_failure(self):
+        for other in ({"runs": 2}, {"runs": 4}, {"lifetime": 85946}, {"boot": 1789568181},
+                      {"runs": None, "lifetime": None, "boot": None}):
+            with self.subTest(other=other):
+                self.record(0, **other)
+                self.assertEqual(self.outcome(), ("failed", 1, None))
+        # An identity launchd cannot supply proves nothing, even where the record holds the same word.
+        for missing in ("lifetime", "boot"):
+            with self.subTest(missing=missing):
+                kept = getattr(self, missing)
+                setattr(self, missing, None)
+                self.record(0, **{missing: "None"})
+                self.assertEqual(self.outcome(), ("failed", 1, None))
+                setattr(self, missing, kept)
+
+    def test_a_later_run_that_recorded_nothing_withdraws_the_pass(self):
+        self.record(0)
+        attempt = self.logs / f".{self.job}.attempt"
+        attempt.write_text(f"{self.boot}\n")
+        self.assertEqual(self.outcome(), ("failed", 1, None))
+        attempt.write_text(f"{self.boot - 1}\n")  # debris of an earlier boot
+        self.assertEqual(self.outcome(), ("idle", 0, None))
+
+    def test_a_recorded_failure_stands_where_launchd_holds_a_pass_or_no_verdict(self):
+        """The other half of the same rule: a failure needs no identity, as a later completed run replaces the record."""
+        for launchd in (0, "(never exited)"):
+            with self.subTest(launchd=launchd):
+                self.last_exit = launchd
+                self.record(7, runs=None, lifetime=None, boot=None)
+                self.assertEqual(self.outcome(), ("failed", 7, None))
+                self.assertEqual(self.snapshot()["capabilities"]["retry"]["label"], "Retry")
+        # A stop keeps its own word: `interrupted` is what a cancel is matched on (sd:1344).
+        self.last_exit, self.last_signal = None, "Terminated: 15"
+        self.record(143)
+        self.assertEqual(self.outcome(), ("interrupted", None, 15))
+
+    def test_a_record_that_cannot_be_read_leaves_launchds_verdict(self):
+        path = self.logs / f".{self.job}.runs"
+        for text in ("", "3\n", "exit=\n", "exit=ok\n", "exit=\u0660\n", "exit=-0\n", "\x00\xff"):
+            with self.subTest(text=text):
+                path.write_text(text)
+                self.assertEqual(self.outcome(), ("failed", 1, None))
+        path.unlink()
+        path.mkdir()
+        self.assertEqual(self.outcome(), ("failed", 1, None))
+        path.rmdir()
+        os.mkfifo(path)  # a blocking open would hang every page that lists the jobs
+        self.assertEqual(self.outcome(), ("failed", 1, None))
+
     def test_lane_state_is_the_newest_entry_that_delivers_the_item(self):
         """pack sd:8798: what `get --wait --until merged` waits on; a member is delivered by its lead's entry. The
         current attempt's cancel is its end: an older merge never stands in for it (review round 1)."""
@@ -851,6 +931,21 @@ class Operations(unittest.TestCase):
         with self.assertRaisesRegex(SdDbError, "not queued"):
             update_build(self.db, aid, status="running")
         self.assertEqual(build_state(self.db, aid), claimed)
+
+
+class JobLogs(unittest.TestCase):
+    """sd:16072: one folder for every reader of a job's log and run record, where cron-jobs.sh writes them."""
+
+    def test_the_logs_are_under_home_and_in_the_checkout_only_before_the_move(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home, checkout = Path(directory) / "home", Path(directory) / "system"
+            with patch.dict(os.environ, {"HOME": str(home), "SYSTEM_TOOLS_ROOT": str(checkout)}):
+                backend = LaunchdBackend()
+                self.assertEqual(backend.cron_root, checkout / "local-cron-jobs")
+                self.assertEqual(backend.logs_dir, checkout / "local-cron-jobs/logs")
+                moved = home / ".local/state/system/cron-jobs/logs"
+                moved.mkdir(parents=True)
+                self.assertEqual(backend.logs_dir, moved, "a server that outlives the move reads the new folder")
 
 
 class JobDirectories(unittest.TestCase):

@@ -934,8 +934,8 @@ class TheAdvisorySweep(ScreenCase):
 
     def setUp(self):
         super().setUp()
-        self.cron = Path(self.tmp.name) / "cron"
-        (self.cron / "logs").mkdir(parents=True)
+        self.logs = Path(self.tmp.name) / "logs"
+        self.logs.mkdir(parents=True)
 
     def file(self, ref, status="planning", title="Open review advisories"):
         # The sweep files one item per repository, its ref `advisory:<date>:<repo>` (sd:11812).
@@ -945,7 +945,7 @@ class TheAdvisorySweep(ScreenCase):
         self.connection.execute("UPDATE item SET status = ? WHERE id = ?", (status, found))
 
     def test_each_week_carries_its_result_cap_shortfall_and_filed_items(self):
-        (self.cron / "logs" / f"{review_screen.SWEEP_JOB}.log").write_text(SWEEP_LOG, encoding="utf-8")
+        (self.logs / f"{review_screen.SWEEP_JOB}.log").write_text(SWEEP_LOG, encoding="utf-8")
         self.file("advisory:2026-11-18:alpha", "done")
         self.file("advisory:2026-11-18:beta")
         self.file("advisory:2026-11-18:gamma", "in_progress")
@@ -959,7 +959,7 @@ class TheAdvisorySweep(ScreenCase):
         # A repository moved since the sweep filed its item keeps the title, so it counts too.
         self.item("Open review advisories", source="task-ref", external_id="advisory:2026-11-18:old-name",
                   repo=self.repo("/repos/example/new-name"))
-        found = review_screen.sweeps(self.connection, self.cron)
+        found = review_screen.sweeps(self.connection, self.logs)
         self.assertEqual(found["state"], "read")
         self.assertEqual(found["weeks"], [
             {"week": "2026-12-06", "runs": 0, "packets": None, "open": None, "filed": None, "skipped": None,
@@ -975,14 +975,14 @@ class TheAdvisorySweep(ScreenCase):
         log = SWEEP_LOG.split("[advisory-sweep-weekly] 2026-11-29")[0] + (
             "[advisory-sweep-weekly] 2026-11-23T09:00:00-0700 starting (cwd: /home/operator)\n"
             "RESULT: 5 packets, 1 open, 1 filed\n")
-        (self.cron / "logs" / f"{review_screen.SWEEP_JOB}.log").write_text(log, encoding="utf-8")
+        (self.logs / f"{review_screen.SWEEP_JOB}.log").write_text(log, encoding="utf-8")
         self.file("advisory:2026-11-17:alpha", "done")
         self.file("advisory:2026-11-22:beta")
         self.file("advisory:2026-11-23:gamma")
         # Not calendar dates: each is left out, and the page still reads.
         self.file("advisory:2026-13-45:delta")
         self.file("advisory:20261124:epsilon")
-        found = review_screen.sweeps(self.connection, self.cron)["weeks"]
+        found = review_screen.sweeps(self.connection, self.logs)["weeks"]
         self.assertEqual([(w["week"], w["runs"], w["packets"], w["filed"], w["skipped"], w["fixed"], w["unfixed"])
                           for w in found],
                          [("2026-11-29", 1, 5, 1, None, 0, 1), ("2026-11-22", 2, 100, 10, 92, 1, 1)])
@@ -992,19 +992,19 @@ class TheAdvisorySweep(ScreenCase):
         # between them raised FileNotFoundError through the whole Scoring read. One read: whatever it finds stands.
         from sd_dashboard import management_screen
 
-        (self.cron / "logs" / f"{review_screen.SWEEP_JOB}.log").write_text(SWEEP_LOG, encoding="utf-8")
+        (self.logs / f"{review_screen.SWEEP_JOB}.log").write_text(SWEEP_LOG, encoding="utf-8")
         self.file("advisory:2026-11-18:alpha", "done")
         real = management_screen.log_tail
         with mock.patch.object(management_screen, "log_tail",
-                               side_effect=[real(self.cron / "logs" / f"{review_screen.SWEEP_JOB}.log", 1 << 20),
+                               side_effect=[real(self.logs / f"{review_screen.SWEEP_JOB}.log", 1 << 20),
                                             FileNotFoundError(2, "rotated")]):
-            found = review_screen.sweeps(self.connection, self.cron)
+            found = review_screen.sweeps(self.connection, self.logs)
         self.assertEqual(found["state"], "read")
         self.assertEqual([(w["week"], w["packets"], w["fixed"]) for w in found["weeks"]][-1], ("2026-11-22", 100, 1))
 
     def test_no_log_still_lists_the_filed_items_and_says_why(self):
         self.file("advisory:2026-11-18:alpha", "done")
-        found = review_screen.sweeps(self.connection, self.cron)
+        found = review_screen.sweeps(self.connection, self.logs)
         self.assertEqual(found["state"], "none")
         self.assertIn("no log", found["reason"])
         self.assertEqual([(w["week"], w["fixed"], w["packets"]) for w in found["weeks"]], [("2026-11-22", 1, None)])
@@ -1012,7 +1012,7 @@ class TheAdvisorySweep(ScreenCase):
     def test_the_review_api_sends_the_sweep_beside_the_queue(self):
         from sd_dashboard.v2.pages import decide
 
-        read = mock.Mock(connection=self.connection, jobs=mock.Mock(cron_root=self.cron))
+        read = mock.Mock(connection=self.connection, jobs=mock.Mock(logs_dir=self.logs))
         found = decide._read(read)
         self.assertIn("batches", found)
         self.assertEqual(found["sweeps"]["state"], "none")
@@ -1023,9 +1023,9 @@ class TheAdvisorySweep(ScreenCase):
         from sd_dashboard.v2.pages import decide
         from sd_db import operations
 
-        (self.cron / "logs" / f"{review_screen.SWEEP_JOB}.log").write_text(SWEEP_LOG, encoding="utf-8")
+        (self.logs / f"{review_screen.SWEEP_JOB}.log").write_text(SWEEP_LOG, encoding="utf-8")
         read = mock.Mock(connection=self.connection, jobs=None)
-        with mock.patch.object(operations, "LaunchdBackend", return_value=mock.Mock(cron_root=self.cron)):
+        with mock.patch.object(operations, "LaunchdBackend", return_value=mock.Mock(logs_dir=self.logs)):
             found = decide._read(read)
         self.assertEqual(found["sweeps"]["state"], "read")
 
