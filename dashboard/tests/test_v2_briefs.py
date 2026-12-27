@@ -856,6 +856,31 @@ ELS.filters.listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ?
         self.assertEqual(R["posts"], 0)
         self.assertEqual(len(self.shown_rows(R["all"])), 4)
 
+    def test_a_filter_that_matches_nothing_selects_nothing_until_it_is_cleared(self):
+        """Review of the batch's pick fix: with a link's source that no brief has, an unrelated brief opened beside the empty
+        list, its commands armed. Clearing the pick brings the first brief back; so does a filter picked on the page."""
+        clear = "ELS.filters.listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ? {} : null } }); await flush();\n"
+        seen = "R.%s = [window.PAGE_LIST.current(), /Select a brief to see it/.test(ELS.details.html), OUT.selects[OUT.selects.length - 1]];\n"
+        out = self.run_page(seen % "linked" + clear + seen % "cleared"
+                            + "document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'no such words' } })); await flush();\n" + seen % "typed"
+                            + "document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: '' } })); await flush();\n" + seen % "again",
+                            search="?src=No%20Such%20Source", pre="OUT.selects = []; C.select = id => OUT.selects.push(id);\n")
+        first = "2026-09-06 - Fun Events"
+        self.assertEqual(out["R"], {"linked": [None, True, None], "cleared": [first, False, first], "typed": [None, True, None], "again": [first, False, first]})
+
+    def test_a_pick_matches_a_series_up_to_its_first_comma_alone(self):
+        """Review of the batch's pick fix: the read folds at a series' first comma, so a pick that holds one names no series
+        that merely starts with it, and Mark all read must not reach that series' brief."""
+        routine_briefs.add(self.connection, "2026-09-05 - Garden Notes, bed 1, north", "---\nseries: x\n---\n\nBody.\n", repo=REPO, who="test", at="2026-09-05T07:00:00+00:00")
+        answer, pick = f"() => [200, {json.dumps(self.doc())}]", "?src=Garden%20Notes%2C%20bed%201"
+        out = self.run_page(self.PICK + "R.rows = ELS.rows.html; readAll(); await flush();", answer=answer, search=pick)
+        self.assertEqual((self.shown_rows(out["R"]["rows"]), out["posts"]), ([], []))
+        lanes = self.run_cadence("R.lanes = ELS.lanes.html;", answer=answer, search=pick)["R"]["lanes"]
+        self.assertNotIn('aria-pressed="true"', lanes)
+        for named in ("Garden%20Notes", "Garden%20Notes%2C%20bed%201%2C%20north"):
+            rows = self.run_page("R.rows = ELS.rows.html;", answer=answer, search=f"?src={named}")["R"]["rows"]
+            self.assertEqual(self.shown_rows(rows), ["2026-09-05 - Garden Notes, bed 1, north"], named)
+
     def test_a_failed_read_keeps_the_pick_for_the_next_one(self):
         for failed in (self.refused(), [500, {"error": "boom"}]):
             out = self.refresh(self.PICK + """box('Fun Events', true); await flush();

@@ -197,7 +197,13 @@ addEventListener('DOMContentLoaded', () => {
   });
   tbody.addEventListener('click', e => { if (e.target.closest('.rowact')) return; const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true); });
 
-  function update() { renderAnnunciator(); renderTopics(); renderFilters(); renderRows(); writeURL(); }
+  function draw() { renderAnnunciator(); renderTopics(); renderFilters(); renderRows(); writeURL(); }
+  // A filter that matches nothing leaves no brief in Details and no command armed; the first match comes back with it.
+  function update() {
+    draw(); if (!LOADED) return;
+    const hit = BRIEFS.find(match);
+    if (!hit) { C.select(null); unselect(); } else if (!selected) select(hit.id, false);
+  }
 
   // ---------- Details ----------
   const details = document.getElementById('details');
@@ -209,6 +215,7 @@ addEventListener('DOMContentLoaded', () => {
     brief.show(b);
     return true;
   }
+  function unselect() { selected = null; brief.forget(); put(details, html`<p class="why">Select a brief to see it.</p>`); }
   function select(id, open) { if (!show(id)) return; selected = id; if (open) shell.openPane('tab-details'); }
 
   document.addEventListener('publish:run', e => { if (selected === e.detail.key) show(selected); });
@@ -258,7 +265,7 @@ addEventListener('DOMContentLoaded', () => {
       // sd:15969: a pick or a link may name a source as it was before or after the read folded it (briefs_screen._fold), so it
       // resolves through the filed series. One this read does not hold stays picked and matches nothing: dropped, it was no
       // filter, and Mark all read reached every new brief.
-      F.src = new Set([...F.src].map(s => SOURCES.includes(s) ? s : BRIEFS.find(b => b.series === s || b.series?.startsWith(`${s}, `))?.src ?? s));
+      F.src = new Set([...F.src].map(s => SOURCES.includes(s) ? s : BRIEFS.find(b => b.series === s || b.series?.split(', ', 1)[0] === s)?.src ?? s));
       DAYS = days(); LOADED = true;
       const source = READER.source || '/api/briefs';
       const state = READER.state === 'error' ? { kind: 'error', text: `The briefs were not read: ${READER.reason}. Reload retries it.`, source }
@@ -271,12 +278,12 @@ addEventListener('DOMContentLoaded', () => {
     // Nothing from the last read stays on screen: rows and the observed time.
     clear: err => { READ = null; READER = { state: 'error', reason: err.message, total: 0, shown: 0 }; BRIEFS = [];
       TOPICS = { state: 'error', reason: err.message, rows: [] }; SOURCES = []; LOADED = true; },
-    draw: () => { renderRange(); update(); },
+    draw: () => { renderRange(); draw(); },
     current: () => selected,
-    first: () => (BRIEFS.filter(match)[0] || BRIEFS[0])?.id,
+    first: () => BRIEFS.find(match)?.id,
     select,
     // No current brief: nothing from an earlier read stays selected, and Details offers no command on it.
-    unselect: () => { selected = null; put(details, html`<p class="why">Select a brief to see it.</p>`); },
+    unselect,
   });
   readURL();
   briefs.load();

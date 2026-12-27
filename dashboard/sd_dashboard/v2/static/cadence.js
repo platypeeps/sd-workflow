@@ -55,7 +55,7 @@
     M = { read: doc.read, reader: read, briefs, watch: doc.watchdog?.available ? 'read' : doc.watchdog?.reason || 'no watchdog reader',
       sources: [...new Set(briefs.map(b => b.src))].sort((a, b) => a.localeCompare(b)) };
     // A link may name a source as it was before or after the read folded it, as briefs.js resolves a pick (sd:15969).
-    src = [...new Set(src.map(s => M.sources.includes(s) ? s : briefs.find(b => b.series === s || b.series?.startsWith(`${s}, `))?.src ?? s))];
+    src = [...new Set(src.map(s => M.sources.includes(s) ? s : briefs.find(b => b.series === s || b.series?.split(', ', 1)[0] === s)?.src ?? s))];
     return { objects: [], state: failed ? { kind: 'error', text: `The briefs were not read: ${read.reason}. Reload retries it.`, source }
       : !briefs.length ? { kind: 'empty', title: 'No briefs', text: 'The workflow database holds no routine brief.', source }
       : read.skipped || read.capped ? { kind: 'partial', text: `${read.skipped ? `${plural(read.skipped, 'row')} skipped: not a brief. ` : ''}${read.capped ? `Only the newest ${read.shown} briefs are read; an older day can look quiet.` : ''}`.trim(), source } : null };
