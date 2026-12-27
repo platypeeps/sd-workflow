@@ -139,8 +139,9 @@ class GitHub:
 
     `kind` is the remote kind it serves and `tracker` the collector's name for it, which is the ref's prefix too.
     Every method raises `ForgeError` for a call that failed or an answer that does not read. `viewer` and `issue`
-    raise `OverBudget` past `budget`, the pass's one `_SearchBudget`. The other calls finish an issue whose read it
-    allowed, at most three more: refused, a small budget would stop each retry at the same call (sd:15827).
+    raise `OverBudget` past `budget`, the pass's one `_SearchBudget`, but never before the first issue is read: one
+    provider is one pass, and each pass gets one issue whole. The other calls finish an issue whose read it allowed.
+    Refused, any of these would stop each retry of a small budget at the same call (sd:15827).
     """
 
     kind = "github"
@@ -149,6 +150,7 @@ class GitHub:
 
     def __init__(self, runner=None, *, budget: _SearchBudget | None = None):
         self.runner, self.budget = runner, budget or _SearchBudget(MAX_REQUESTS, time.monotonic() + MAX_SECONDS)
+        self.begun = False  # whether this pass read an issue
 
     def _api(self, path: str, *, method: str = "GET", body: dict | None = None, started: bool = False):
         argv = ["gh", "api", path] if method == "GET" else ["gh", "api", "--method", method, path, "--input", "-"]
@@ -166,7 +168,7 @@ class GitHub:
 
     def viewer(self) -> str:
         """The login the calls are signed in as: the operator's, whose own issues intake leaves alone."""
-        found = self._api("user")
+        found = self._api("user", started=not self.begun)
         if not isinstance(found, dict) or not isinstance(found.get("login"), str) or not found["login"]:
             raise ForgeError("the read of the signed-in user names no login")
         return found["login"]
@@ -180,7 +182,8 @@ class GitHub:
         nothing of that answer is returned. A url that is no such url, or this repository's with another number,
         is unknown, as every other answer that does not read.
         """
-        found = self._api(f"repos/{slug}/issues/{number}")
+        first, self.begun = not self.begun, True
+        found = self._api(f"repos/{slug}/issues/{number}", started=first)
         place = _PLACE.fullmatch(found["html_url"]) if isinstance(found, dict) and isinstance(found.get("html_url"), str) else None
         if place is None:
             raise ForgeError("the issue read does not say where the issue lives")
@@ -297,6 +300,13 @@ def _a(kind: str) -> str:
     return f"an {kind}" if kind[:1] in "aeiou" else f"a {kind}"
 
 
+def _drawn(work: list) -> list:
+    """`work` from a random entry on, round to the one before it. A pass its budget cuts short, or `INTAKE_LIMIT`,
+    reads the first entries only, and one that fails each time would else keep the rest waiting for ever (sd:15827)."""
+    at = secrets.randbelow(len(work)) if work else 0
+    return work[at:] + work[:at]
+
+
 def _on(connection: sqlite3.Connection, path: str) -> bool:
     """Whether `path` is set to `file` now. Read before each issue's writes: a run is long, and the switch is live."""
     try:
@@ -342,7 +352,7 @@ def _intake(connection: sqlite3.Connection, served: dict, result: Looped, limit:
            for row in rows if row["url"] not in own]
     result.waiting = max(0, len(new) - limit)
     viewers: dict = {}
-    for path, row in new[:limit]:
+    for path, row in _drawn(new)[:limit]:
         provider, slug, number = paths[path], row["repo"], row["number"]
         if provider not in viewers:
             try:
@@ -542,6 +552,7 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
 
 def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, check) -> None:
     """Comment on and close the issue of each done item intake filed, resuming a close a run left part-way."""
+    due = []
     for row in connection.execute("SELECT * FROM item WHERE source = ? AND status = 'done' AND external_id IS NOT NULL "
                                   "AND fields LIKE '%\"forge\"%' ORDER BY id", (REF_SOURCE,)).fetchall():
         forge = _fields(row).get("forge")
@@ -553,6 +564,8 @@ def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, ch
         path, provider = served.get(ref[1].lower(), (None, None))
         if state.get("state") in ("closed", "moved", "pull") or provider is None or provider.tracker != ref[0]:
             continue  # settled, or no checkout of its repository is `file`
+        due.append((row, ref, state, path, provider))
+    for row, ref, state, path, provider in _drawn(due):
         name = f"{row['external_id']} (sd:{row['id']})"
         try:
             path = _step("the read of the item's checkout", _governing, connection, row, ref[1], provider, path)
@@ -583,15 +596,15 @@ def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: d
     `check(slug, text)` is the public-safety check of each comment (`comment_text`); the pack's verb passes the
     dashboard's `issue_filing` rules and the leak guard's scan. `runner` is the test seam of the default providers,
     `providers` replaces them. `max_requests` and `max_seconds` bound the pass's own forge calls, as they bound each
-    tracker's sync (sd:15827); a pass that spends them finishes the issue it is on and reads no other.
+    tracker's sync (sd:15827); a pass that spends them finishes the issue it is on, the first one at least, and reads no other.
     """
     budget = _SearchBudget(max_requests, time.monotonic() + max_seconds)
     made = {kind: each(runner, budget=budget) for kind, each in PROVIDERS.items()} if providers is None else providers
     result = Looped()
     with sync_lock(connection):
         served = file_repos(connection, made, result.skipped)
-        for step, work in (("intake", lambda: _intake(connection, served, result, limit)),
-                           ("close-back", lambda: _close_back(connection, served, result, check))) if served else ():
+        for step, work in _drawn([("intake", lambda: _intake(connection, served, result, limit)),
+                                  ("close-back", lambda: _close_back(connection, served, result, check))]) if served else ():
             try:
                 work()
             except (SdDbError, sqlite3.Error, OSError, ValueError, OverBudget) as error:

@@ -4,6 +4,7 @@ No test here reaches a forge: `Forge` is a provider that records each call, and 
 """
 
 import json
+import random
 import sqlite3
 import tempfile
 import unittest
@@ -26,6 +27,13 @@ SLUG = "example-org/benchmark"
 PATH = "/srv/example/benchmark"
 OTHER = "/srv/example/benchmark-other"
 SHA = "a" * 40
+
+
+def setUpModule():
+    """Each pass starts at the first entry, so a test names its calls in order; one test draws for real."""
+    drawn = patch.object(forge.secrets, "randbelow", return_value=0)
+    drawn.start()
+    unittest.addModuleCleanup(drawn.stop)
 
 
 class Forge:
@@ -1174,6 +1182,77 @@ class TheGitHubProvider(unittest.TestCase):
                 self.assertEqual((calls, len(second.closed), second.problems),
                                  (["read", "POST", "read", "search", "POST", "PATCH"], 1, []))
 
+    def outside(self, connection, *numbers):
+        for number in numbers:
+            upsert_shadow(connection, tracker="github", repo=SLUG, number=number, kind="issue", state="open",
+                          author="stranger", url=f"https://github.com/{SLUG}/issues/{number}")
+
+    LIMITS = ({"max_requests": 1}, {"max_requests": 2}, {"max_requests": 3}, {"max_seconds": 1e-9}, {"max_seconds": 1.5})
+
+    def drain(self, limits, connection, broken=(), passes=1):
+        """The non-read calls and the most calls in one pass, over `passes` passes in which a read of `broken` fails."""
+        calls, clock, most = [], [0.0], 0
+
+        def runner(argv, _stdin):
+            clock[0] += 1
+            calls.append((argv[argv.index("--method") + 1], argv[-3]) if "--method" in argv else ("GET", argv[2]))
+            method, path = calls[-1]
+            if path == "user":
+                return said({"login": "operator"})
+            number = int(path.split("/")[4])
+            if number in broken:
+                return 1, "", "HTTP 502: Bad Gateway"
+            return said({"number": number, "title": f"issue {number}", "body": "b", "html_url": at(number, SLUG),
+                         "state": "closed" if method == "PATCH" else "open"})
+
+        with patch.object(forge.time, "monotonic", lambda: clock[0]):
+            for _ in range(passes):
+                before = len(calls)
+                self.last = forge.run(connection, runner=runner, **limits)
+                most = max(most, len(calls) - before)
+        return [call for call in calls if call[0] != "GET"], most
+
+    def filed(self, connection):
+        return [row["external_id"] for row in connection.execute(
+            "SELECT external_id FROM item WHERE status = 'planning' ORDER BY id")]
+
+    def test_the_smallest_budget_files_one_issue_and_closes_one_in_a_pass(self):
+        """sd:15827 review: `--max-requests 1` spent its one request on who is signed in, in each pass."""
+        for limits in self.LIMITS:
+            with self.subTest(limits, phase="intake"):
+                connection = self.store()
+                self.outside(connection, 3)
+                self.drain(limits, connection)
+                self.assertEqual((self.filed(connection), self.last.problems), ([f"github:{SLUG}#3"], []))
+            with self.subTest(limits, phase="close-back"):
+                connection = self.store()
+                self.done_item(connection, 12)
+                self.drain(limits, connection)
+                self.assertEqual((len(self.last.closed), self.last.problems), (1, []))
+
+    def test_no_row_that_fails_each_time_keeps_the_rest_waiting_for_ever(self):
+        """sd:15827 review: each pass began at the same row. Ahead of the issue to file, a newer one whose read fails
+        and one that makes no ref; ahead of the one to close, a failed read and a close that waits for its pull request."""
+        for limits in self.LIMITS:
+            with self.subTest(limits), patch.object(forge.secrets, "randbelow", random.Random(15827).randrange):
+                connection = self.store()
+                self.outside(connection, 3, 4, 0)
+                for number in (10, 11, 12):
+                    self.done_item(connection, number)
+                add_note(connection, connection.execute("SELECT MIN(id) FROM item").fetchone()[0], "comment",
+                         f"Code delivery https://github.com/{SLUG}/pull/40 at {SHA}")
+                writes, most = self.drain(limits, connection, broken=(4, 11), passes=60)
+                self.assertEqual(self.filed(connection), [f"github:{SLUG}#3"])
+                self.assertEqual(writes, [("POST", f"repos/{SLUG}/issues/12/comments"), ("PATCH", f"repos/{SLUG}/issues/12")])
+                self.assertLessEqual(most, limits.get("max_requests", 2) + 3)
+
+    def test_twenty_rows_that_fail_each_time_do_not_starve_the_next(self):
+        connection = self.store()
+        self.outside(connection, *range(1, 23))
+        with patch.object(forge.secrets, "randbelow", random.Random(15827).randrange):
+            self.drain({}, connection, broken=range(2, 23), passes=20)
+        self.assertEqual(self.filed(connection), [f"github:{SLUG}#1"])
+
     def test_a_pass_that_spends_its_budget_stops_and_the_next_goes_on(self):
         """sd:15827: the pass made every call it had, whatever `--max-requests` and `--max-seconds` said."""
         connection = self.store()
@@ -1187,14 +1266,15 @@ class TheGitHubProvider(unittest.TestCase):
             return said({"number": number, "title": "t", "body": "b", "html_url": at(number, SLUG),
                          "state": "closed" if calls[-1][0] == "PATCH" else "open"})
 
-        spent = forge.run(connection, runner=runner, max_seconds=1e-9)
-        self.assertEqual((calls, spent.problems), ([], ["close-back stopped: collection time limit exhausted"]))
-        for limit, stopped in ((2, ["close-back stopped: collection request limit exhausted"]), (1, [])):
+        self.done_item(connection, 14)
+        for limit, stopped in (({"max_seconds": 1e-9}, ["close-back stopped: collection time limit exhausted"]),
+                               ({"max_requests": 2}, ["close-back stopped: collection request limit exhausted"]),
+                               ({"max_requests": 1}, [])):
             before = len(calls)
-            result = forge.run(connection, runner=runner, max_requests=limit)  # it finishes one issue, and reads no other
+            result = forge.run(connection, runner=runner, **limit)  # it finishes one issue, and reads no other
             self.assertEqual((len(calls) - before, len(result.closed), result.problems), (3, 1, stopped))
         self.assertEqual([call for call in calls if call[0] != "GET"], [
-            (method, f"repos/{SLUG}/issues/{number}{tail}") for number in (12, 13)
+            (method, f"repos/{SLUG}/issues/{number}{tail}") for number in (12, 13, 14)
             for method, tail in (("POST", "/comments"), ("PATCH", ""))])
         self.assertTrue(result.ok, result.report())
 
