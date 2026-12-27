@@ -795,7 +795,7 @@
       typed.forEach(([f, name]) => {
         const fresh = document.getElementById(f.id);
         if (gone && fresh) { f.dataset.held ||= f.validity?.badInput ? 'half' : 'text'; f.disabled = true; f.setAttribute('aria-describedby', 'det-off'); fresh.replaceWith(f); }
-        else if (!fresh || f.dataset.held === 'half' || f.value.trim() !== fresh.value.trim()) unsaved.list.push([name, f.value]);
+        else if (!fresh || f.dataset.held === 'half' || f.value !== fresh.value) unsaved.list.push([name, f.value]);
       });
       put(document.getElementById('det-unsaved'), html`${unsaved.list.map(([name, text]) => html`<pre class="body">Not saved: ${name}${text ? `: ${text}` : ''}</pre>`)}`);
       if (mine) {

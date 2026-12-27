@@ -1642,6 +1642,15 @@ await READ_AGAIN(false); R.again = unsaved(); await READ_AGAIN(true); R.failed =
                 self.assertEqual(out["R"]["gone"], "")
                 self.assertEqual(len(out["posts"]), posts)
 
+    def test_text_that_differs_from_the_saved_one_only_in_whitespace_is_shown_as_not_saved(self):
+        # The description is saved as typed, so its spaces and line ends are an edit; a <pre> shows them.
+        for text, stored in (("\nOld words", "Old words"), ("Old words  ", "Old words"), ("Old words", "Old words\n")):
+            with self.subTest(text=text, stored=stored):
+                out = self.left_out(self.TYPED + f"""typed[2].value = {json.dumps(text)}; ELS['det-body'].value = {json.dumps(stored)};
+await READ_AGAIN(true); await READ_AGAIN(false); R.said = unsaved();""")
+                self.assertIn(f'<pre class="body">Not saved: Description: {text}</pre>', out["R"]["said"])
+                self.assertEqual(out["posts"], [])
+
     def test_typed_text_that_was_saved_meanwhile_is_not_called_unsaved(self):
         out = self.left_out(self.TYPED + """await READ_AGAIN(true); ELS['det-title'].value = 'Half a title'; await READ_AGAIN(false); R.said = unsaved();""")
         self.assertNotIn("Title", out["R"]["said"])
