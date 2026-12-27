@@ -78,7 +78,7 @@ window.TODAY_PINNED = [];
   // stamps to the second, so of two answers with one time the later asked wins.
   let RUN = null, runWhy = '', runN = 0, runOut = 0, runBy = 0;
   const runDoc = (doc, n) => {
-    if (doc.now && (!RUN || doc.now > RUN.now || (doc.now === RUN.now && n >= runBy))) { RUN = doc; runBy = n; }
+    if (Date.parse(doc.now) && (!RUN || doc.now > RUN.now || (doc.now === RUN.now && n >= runBy))) { RUN = doc; runBy = n; }
   };
   // pack sd:7271: the Queue view's suggested rows, keyed by item number as Tasks keys a task (?row=<id>): SUGG is each one
   // the read suggests, SROW its /api/tasks row once its Details were read, and TD the Tasks page's Details (task-details.js).
@@ -1152,7 +1152,7 @@ window.TODAY_PINNED = [];
   function readRun() {
     const n = ++runN;
     return shell.getJSON('/api/now')
-      .then(doc => { if (!doc?.now) throw new Error('the answer could not be read'); return doc; }) // the shell reads a 200 that is not JSON as {}
+      .then(doc => { if (!Date.parse(doc?.now)) throw new Error('the answer could not be read'); return doc; }) // the shell reads a 200 that is not JSON as {}
       .then(doc => { if (n > runOut) runDoc(doc, n); }, err => { if (n === runN) { RUN = null; runWhy = err.message; runOut = n; } })
       .then(() => { runningBand(); if (DOC) lamps(); });
   }
