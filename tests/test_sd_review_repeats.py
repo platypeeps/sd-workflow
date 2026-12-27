@@ -1227,6 +1227,10 @@ class PriorVerdictTests(unittest.TestCase):
                 ("closed item, reopened with the judged evidence", closed, answer(verdict("open")), 1),
                 ("closed item, reopened with no evidence", closed, answer(verdict("open", "")), 1),
                 ("closed item, no word on it", closed, answer(), 0),
+                # sd:16062: a pass no reader completed judged nothing, so its report keeps the blocker for the resume
+                ("closed item, every reader failed", closed, [answer()[0]._replace(status=sd_review.UNAVAILABLE)], 1),
+                ("closed item, no reader ran", closed, [], 1),
+                ("open item, every reader failed", still_open, [answer()[0]._replace(status=sd_review.UNAVAILABLE)], 0),
                 ("closed item, its line changed, no word on it", moved, answer(), 1)):
             with self.subTest(label):
                 self.assertEqual(len(sd_review.carried(PRIOR, outcomes, rebutted)), kept)
