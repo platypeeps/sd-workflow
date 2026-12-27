@@ -33,6 +33,29 @@ the priority sweep's closure. Neither is finished work, so each leaves the
 ticket as it is, and the sync says so. A done item whose stored fields
 cannot be read is unknown, so it fails rather than moves.
 
+With the setting row `sd.ticket_guard` on (pack sd:15875, slice 2 of
+docs/work/2026-12-25-team-hub/design.md) the tracker says who works on a
+ticket, and three things change. A ticket another account holds is not
+moved and gets no write at all: the item gets one note, `ticket-taken:`
+when the entry's window took the item into in_progress, else
+`ticket-held:` (operator ruling, note #157913). An unassigned ticket's
+assign is read back, and a read that names another account is a lost take
+too: `ticket-taken:`, no transition. And before the moves the run reads
+each item's ticket that no shadow row names, and each whose row
+refuses a take, since the collect does not return a ticket that stopped
+involving the operator (`_read_tickets`). A permanent failure of that read
+is one `ticket-unread:` note, after which the guard passes the ticket.
+With the key off none of this runs.
+
+    step            state moved            a failure there           next run
+    read a ticket   nothing                transient: reads stop,    reads it again
+                                           the moves still run
+    store its row   the shadow row         nothing is stored         reads it again
+    note unread     the item's note        no note                   reads it again, then notes
+    leave a ticket  the item's note        the cursor is held        leaves it; the note is there once
+    assign          the ticket's assignee  unknown: assigned or not  reads who holds it first
+    read it back    nothing                the cursor is held        finds its own assign, moves it
+
 A 404 (`shadow_jira.NotFound`) asks the account check, `/myself`, with
 the same config and transport (ruling #49587). When it passes, Jira and
 the token work, so the 404 is that ticket's: a deleted one, or one the
@@ -74,11 +97,31 @@ import sqlite3
 import urllib.parse
 
 from . import shadow_jira
-from .writes import park_record, record_state, resolve_state
+from .build_run_heart import one_line
+from .shadow_sync import REVISIT_LIMIT, store
+from .tickets import (
+    HELD,
+    TAKEN,
+    UNREAD,
+    guard_on,
+    issue_rows,
+    note_once,
+    ref_of,
+    unread,
+)
+from .writes import add_note, park_record, record_state, resolve_state
 
 
 class _Retry(Exception):
     """A transient failure of one request: not a `ValueError`, so no per-item handler takes it."""
+
+
+class _Left(Exception):
+    """Another person holds the ticket, so it stays: who, and whether the operator's own assign was lost to them."""
+
+    def __init__(self, holder: str, taken: bool):
+        super().__init__(holder)
+        self.holder, self.taken = holder, taken
 
 
 #: The `checkpoint` key the cursor lives under: `{"note": <last note id read>}`.
@@ -126,6 +169,7 @@ def _linked(connection: sqlite3.Connection, after: int) -> tuple[list[dict], int
         " AND note.id > ? ORDER BY note.id", (after,)).fetchall()
     newest = max([after] + [row["note"] for row in rows])
     items: dict[int, dict] = {}
+    taken = {row["item"] for row in rows if _TAKE.match(row["body"])}
     # Only a window that parks or unparks an item can leave its work where it was; any other change counts as base.
     parks = {row["item"] for row in rows if "-> parked by " in row["body"] or row["body"].startswith("parked -> ")}
     for row in rows:
@@ -133,10 +177,13 @@ def _linked(connection: sqlite3.Connection, after: int) -> tuple[list[dict], int
         if found and not (row["item"] in parks and _park_only(connection, row, after)):
             # The newest note in the window wins: it is the one that set the item's status.
             items[row["item"]] = {"item": row["item"], "status": _worked(row), "key": found[1],
-                                  "body": row["body"], "fields": row["fields"], "note": row["note"]}
+                                  "body": row["body"], "fields": row["fields"], "note": row["note"],
+                                  "taken": row["item"] in taken}
     return sorted(items.values(), key=lambda entry: entry["note"]), newest
 
 
+#: A status note that takes the item: not an Unpark, whose take was the one before the park.
+_TAKE = re.compile(r"(?!parked )[a-z_]+ -> in_progress by ")
 _AFTER = re.compile(r"(?:opened as ([a-z_]+)|[a-z_]+ -> ([a-z_]+) by )")
 
 
@@ -241,11 +288,14 @@ def _nobody_did(entry: dict) -> str:
     return "cancelled" if isinstance(completion, dict) and completion.get("outcome") == "cancelled" else ""
 
 
-def move(config: dict, key: str, status: str, transport=None) -> str:
+def move(config: dict, key: str, status: str, transport=None, *, guarded: bool = False, taken: bool = False) -> str:
     """Bring ticket `key` to the category of sd `status`: what was done, as a sentence.
 
     Raises `ValueError` for a permanent failure and `_Retry` for a transient one. A retry after a transition that
     timed out but landed reads the ticket as already there and posts nothing.
+
+    `guarded` (`sd.ticket_guard`) raises `_Left` for a ticket another account holds, before any write. `taken` says
+    this window took the item: then a ticket another holds is a lost take, though its status needs no move.
     """
     if status not in TARGET:
         return f"{key}: {status} moves nothing"
@@ -254,10 +304,15 @@ def move(config: dict, key: str, status: str, transport=None) -> str:
     _stop(error, config, transport)
     fields = _object(_object(payload, "issue").get("fields"), "fields")
     current, current_category = _state(fields.get("status"))
+    holder = _holder(config, fields, transport) if guarded else ""
+    if holder and taken:
+        raise _Left(holder, True)
     if current_category == category:
         return f"{key}: already {current}, left as it is"
     if category == "done" and _folded(current) in RELEASE:
         return f"{key}: in {current}, a release status, left as it is"
+    if holder:
+        raise _Left(holder, False)
     payload, error = shadow_jira._request(_issue(config, key) + "/transitions", config, None, transport)
     _stop(error, config, transport)
     offered = [offer for offer in _transitions(payload) if offer[2] == category]
@@ -270,6 +325,13 @@ def move(config: dict, key: str, status: str, transport=None) -> str:
         raise ValueError(f"no transition named {name} is offered from {current}, and the "
                          f"{name.lower()} offers are {', '.join(offer[1] for offer in offered)}")
     assigned = "" if _assigned(fields) else _assign(config, key, transport)
+    if assigned and guarded:
+        # The tracker's assign is last writer wins: whoever it names now has the ticket.
+        payload, error = shadow_jira._request(_issue(config, key) + "?fields=status,assignee", config, None, transport)
+        _stop(error, config, transport)
+        holder = _holder(config, _object(_object(payload, "issue").get("fields"), "fields"), transport)
+        if holder:
+            raise _Left(holder, True)
     _, error = shadow_jira._request(_issue(config, key) + "/transitions", config,
                                     {"transition": {"id": chosen[0]}}, transport)
     _stop(error, config, transport)
@@ -283,6 +345,18 @@ def _assigned(fields: dict) -> bool:
         return False
     _text(_object(who, "assignee").get("accountId"), "assignee account id")
     return True
+
+
+def _holder(config: dict, fields: dict, transport=None) -> str:
+    """The name of the other person the ticket is assigned to, or "" when nobody or the sync's own account holds it."""
+    if not _assigned(fields):
+        return ""
+    me, error = shadow_jira.account_id(config, transport)
+    if error:
+        raise _Retry(f"the account check failed: {error}")
+    who = fields["assignee"]
+    name = who.get("displayName")
+    return "" if who["accountId"] == me else one_line(name if isinstance(name, str) else "", 200) or "another person"
 
 
 def _assign(config: dict, key: str, transport=None) -> str:
@@ -307,13 +381,90 @@ def _assign(config: dict, key: str, transport=None) -> str:
     return "assigned to the sync's account, "
 
 
+def _row(config: dict, payload: object, key: str, me: str) -> dict:
+    """Jira's answer to a read of ticket `key`, as a shadow row; `ValueError` for one that does not read."""
+    raw = _object(payload, "issue")
+    if raw.get("key") != key:
+        # A moved ticket answers under its new key: no row would ever name this one.
+        raise ValueError(f"Jira answers it as {raw.get('key')}; name that key in the item's ref")
+    fields = _object(raw.get("fields"), "fields")
+    _state(fields.get("status"))
+    _assigned(fields)
+    try:
+        row = shadow_jira.normalize(raw, config, me)
+    except (AttributeError, TypeError):
+        row = None
+    if row is None or not all(isinstance(value, (str, bool, type(None))) for name, value in row.items() if name != "why"):
+        raise ValueError("Jira's answer has a field that does not read")
+    return row
+
+
+def _unread_tickets(connection: sqlite3.Connection) -> list[tuple[str, int, str]]:
+    """`(last seen, item, key)` of each item's Jira ticket to read: those with no row, a done item's after the others,
+    then the oldest row. A done item's counts, since a reopen into in_progress asks the guard before any status change.
+
+    A row that refuses a take is read again: the collect returns only tickets that involve the operator, so without
+    this read a colleague's ticket would refuse for ever after they let it go."""
+    rows = issue_rows(connection)
+    wanted = []
+    for item in connection.execute("SELECT id, status, source, external_id FROM item WHERE "
+                                   "source = 'task-ref' AND external_id LIKE 'jira:%'").fetchall():
+        ref = ref_of(item)
+        if ref is None:
+            continue
+        row, seen = rows.get(ref), ""
+        if ref in rows:
+            if row is None or row["state"] != "open" or row["reason"] == "assigned" or not (row["assignee"] or "").strip():
+                continue
+            seen = row["last_seen"]
+        if not unread(connection, item["id"], ref[1], since=seen):
+            wanted.append((seen, item["status"] == "done", item["id"], ref[1]))
+    return [(seen, item, key) for seen, _done, item, key in sorted(wanted)]
+
+
+def _read_tickets(connection: sqlite3.Connection, config: dict, transport=None) -> list[str]:
+    """Read and store `_unread_tickets`, `REVISIT_LIMIT` a run at most, and say what was read. Writes nothing to Jira.
+
+    A transient failure stops the reads, as it stops the moves; what is stored stays, and the next run goes on."""
+    wanted = _unread_tickets(connection)
+    if not wanted:
+        return []
+    me, error = shadow_jira.account_id(config, transport)
+    if error:
+        return [f"jira tickets: account check failed, none read: {error}"]
+    lines, read = [], 0
+    for _seen, item, key in wanted[:REVISIT_LIMIT]:
+        payload, error = shadow_jira._request(
+            f"{_issue(config, key)}?fields={','.join(shadow_jira.FIELDS)}", config, None, transport)
+        try:
+            _stop(error, config, transport)
+            store(connection, [_row(config, payload, key, me)])
+            read += 1
+        except _Retry as failed:
+            lines.append(f"jira tickets: {key}: not read, the reads stop until the next run: {failed}")
+            break
+        except ValueError as refused:
+            note = f"{UNREAD} jira:{key}: {one_line(str(refused), 200)}; a take of this item no longer waits for the ticket"
+            add_note(connection, item, "comment", note, session=WHO)
+            lines.append(f"jira tickets: item {item}: {note}")
+    waiting = len(wanted) - REVISIT_LIMIT
+    return [f"jira tickets: {read} read" + (f", {waiting} wait for the next run" if waiting > 0 else ""), *lines]
+
+
 def run(connection: sqlite3.Connection, transport=None, environ=None) -> list[str]:
     """One pass: the lines `sd shadow sync` prints. Never raises for Jira's answers."""
-    from . import workflow
-
     config = shadow_jira.settings(environ)
     if shadow_jira.missing(config):
         return []
+    guarded = guard_on(connection)
+    # First, and apart from the cursor: a move that is held for hours must not hold the guard's answer too.
+    return (_read_tickets(connection, config, transport) if guarded else []) + _moves(
+        connection, config, transport, guarded)
+
+
+def _moves(connection: sqlite3.Connection, config: dict, transport, guarded: bool) -> list[str]:
+    from . import workflow
+
     cursor = read_cursor(connection)
     if cursor is None:
         newest = connection.execute("SELECT COALESCE(MAX(id), 0) FROM note").fetchone()[0]
@@ -330,11 +481,15 @@ def run(connection: sqlite3.Connection, transport=None, environ=None) -> list[st
         try:
             why = _nobody_did(entry)
             said = f"{entry['key']}: {why}; ticket left as it is" if why else move(
-                config, entry["key"], entry["status"], transport)
+                config, entry["key"], entry["status"], transport, guarded=guarded, taken=entry["taken"])
             lines.append("jira moves: " + said)
         except _Retry as error:
             lines.append(f"jira moves: {entry['key']}: not moved, cursor held for the next run: {error}")
             return lines
+        except _Left as left:
+            text = f"{TAKEN if left.taken else HELD} jira:{entry['key']} is assigned to {left.holder}; the sync leaves it"
+            note_once(connection, entry["item"], text, who=WHO)
+            lines.append(f"jira moves: item {entry['item']}: {text}")
         except ValueError as error:
             text = f"Jira ticket {entry['key']} was not moved to match {entry['status']}: {error}"
             workflow.add_item_note(connection, entry["item"], kind="comment", body=text, who=WHO)

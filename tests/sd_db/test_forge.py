@@ -11,7 +11,14 @@ from unittest.mock import patch
 
 from sd_db import connect, forge, progress, repos, untrusted, workflow
 from sd_db.migrate import initialise
-from sd_db.writes import add_note, create_item, transition, upsert_repo, upsert_shadow
+from sd_db.writes import (
+    add_note,
+    create_item,
+    set_setting,
+    transition,
+    upsert_repo,
+    upsert_shadow,
+)
 
 SLUG = "example-org/benchmark"
 PATH = "/srv/example/benchmark"
@@ -30,6 +37,9 @@ class Forge:
         self.issues: dict[int, dict] = {}
         self.comments: dict[int, list[str]] = {}
         self.closed: dict[int, str] = {}
+        #: Who holds each issue, None for one that is no open issue here; and who takes one just before an assign.
+        self.holders: dict[int, list[str] | None] = {}
+        self.meanwhile: list[str] = []
         self.calls: list[tuple] = []
         self.fail: list[str] = []
         #: Calls that take effect and then lose their answer: the forge changed, the caller cannot know.
@@ -49,6 +59,18 @@ class Forge:
         self._call("issue", slug, number)
         return {"title": f"issue {number}", "body": "", "state": "open", "pull": False, "author": "stranger",
                 **self.issues.get(number, {})}
+
+    def assignees(self, slug, number):
+        self._call("assignees", slug, number)
+        return self.holders.get(number, [])
+
+    def assign(self, slug, number, login):
+        self._call("assign", slug, number, login)
+        self.holders[number] = [*(self.holders.get(number) or []), *self.meanwhile, login]
+        if "assign" in self.lose:
+            self.lose.remove("assign")
+            raise forge.ForgeError("the answer was lost")
+        return self.holders[number]
 
     def comment(self, slug, number, body):
         self._call("comment", slug, number, body)
@@ -331,6 +353,89 @@ class TheIntake(LoopCase):
         result = forge.run(self.connection, providers={}, check=safe)
         self.assertEqual((result.filed, self.items()), ([], []))
         self.assertEqual(result.skipped, [f"{PATH}: no forge provider for a github remote"])
+
+
+class TheAssign(LoopCase):
+    """`sd.ticket_guard` on: the issue of an item in progress is the signed-in user's, or a colleague's (sd:15875)."""
+
+    TAKEN = f"ticket-taken: github:{SLUG}#12 is assigned to robin while this item is in progress"
+
+    def setUp(self):
+        super().setUp()
+        set_setting(self.connection, "sd.ticket_guard", "on")
+        self.item = create_item(self.connection, kind="task", title="mine", repo=PATH, status="in_progress",
+                                source="task-ref", external_id=f"github:{SLUG}#12")
+        self.held("")
+
+    def held(self, assignee, **row):
+        """Issue 12 as the last sync stored it: who holds it."""
+        upsert_shadow(self.connection, **{
+            "tracker": "github", "repo": SLUG, "number": 12, "kind": "issue", "title": "a title", "state": "open",
+            "author": "stranger", "assignee": assignee, "url": f"https://github.com/{SLUG}/issues/12", **row})
+
+    def test_an_unassigned_issue_of_an_item_in_progress_is_assigned_once(self):
+        result = self.run_loop()
+        self.assertEqual(self.forge.named("assign"), [("assign", SLUG, 12, "Operator")])
+        self.assertIn(f"assigned: github:{SLUG}#12 (sd:{self.item})", result.report())
+        self.assertEqual(self.notes(self.item), [])
+        self.held("operator")
+        self.run_loop()
+        self.assertEqual(len(self.forge.named("assign")), 1)
+
+    def test_an_issue_another_person_holds_is_left_with_one_note(self):
+        """Whether the sync's row says so, or only the read just before the assign does."""
+        for case in ("the row", "the live read"):
+            with self.subTest(case):
+                self.connection.execute("DELETE FROM note WHERE kind = 'comment'")
+                self.held("robin" if case == "the row" else "")
+                self.forge.holders[12] = ["robin"]
+                self.assertEqual(self.run_loop().taken, [f"github:{SLUG}#12 (sd:{self.item}): robin"])
+                self.run_loop()
+                self.assertEqual((self.notes(self.item), self.forge.named("assign")), ([self.TAKEN], []))
+
+    def test_an_issue_taken_between_the_read_and_the_assign_gets_the_note(self):
+        """GitHub adds an assignee and replaces none, so the assign's own answer names both."""
+        self.forge.meanwhile = ["robin"]
+        self.run_loop()
+        self.assertEqual(self.notes(self.item), [self.TAKEN])
+
+    def test_an_issue_the_user_shares_with_others_is_theirs_too(self):
+        self.held("robin, OPERATOR")
+        self.assertEqual((self.run_loop().taken, self.notes(self.item), self.forge.named("assign")), ([], [], []))
+
+    def test_a_failed_assign_is_named_and_retried_and_a_lost_answer_assigns_once(self):
+        self.forge.lose = ["assign"]
+        result = self.run_loop()
+        self.assertEqual(result.problems, [f"github:{SLUG}#12 (sd:{self.item}): not assigned: the answer was lost"])
+        self.assertTrue(self.run_loop().ok)  # the row is as old as the sync, and the live read names the user
+        self.assertEqual((len(self.forge.named("assign")), self.notes(self.item)), (1, []))
+
+    def test_a_failure_here_stops_no_close(self):
+        done = create_item(self.connection, kind="task", title="filed", repo=PATH, status="planning", source="task-ref",
+                           external_id=f"github:{SLUG}#13", fields={"forge": {"intake": "2026-12-01"}})
+        transition(self.connection, done, "done", who="operator")
+        self.forge.fail = ["viewer"]
+        self.assertEqual(self.run_loop().problems, [f"github:{SLUG}#12 (sd:{self.item}): not assigned: viewer failed"])
+        self.assertEqual(self.forge.closed, {13: "completed"})
+
+    def test_what_is_not_the_takes_open_issue_is_not_assigned(self):
+        cases = {"the key is unset": lambda: self.connection.execute(
+                     "DELETE FROM state WHERE kind = 'setting' AND key = 'sd.ticket_guard'"),
+                 "the item is not in progress": lambda: self.connection.execute("UPDATE item SET status = 'ready'"),
+                 "the repository is not file": lambda: self.policy("read"),
+                 "the row is closed": lambda: self.held("", state="closed"),
+                 "a pull request": lambda: self.held("", kind="pull"),
+                 "the forge says it is no open issue here": lambda: self.forge.holders.update({12: None})}
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.connection.execute("SAVEPOINT one")
+                change()
+                result = forge.Looped()
+                forge._assign_taken(self.connection, forge.file_repos(self.connection, {"github": self.forge}, []), result)
+                self.assertEqual((self.forge.named("assign"), result.taken, self.notes(self.item)), ([], [], []))
+                self.connection.execute("ROLLBACK TO one")
+                self.connection.execute("RELEASE one")
+                self.forge.holders.clear()
 
 
 class CloseCase(LoopCase):
@@ -983,6 +1088,33 @@ class TheGitHubProvider(unittest.TestCase):
         for answer in (said({}), said({"login": ""}), said({"login": None}), said([]), (1, "", "HTTP 401"), (0, "", "")):
             with self.subTest(answer=answer), self.assertRaises(forge.ForgeError):
                 forge.GitHub(Runner(answer)).viewer()
+
+    def test_the_assignees_of_an_issue_are_one_get_and_an_answer_that_does_not_read_is_unknown(self):
+        good = {"number": 12, "state": "open", "html_url": at(12), "assignees": [{"login": "robin"}]}
+        for name, answer, held in (("held", good, ["robin"]), ("free", {**good, "assignees": []}, []),
+                                   ("closed", {**good, "state": "closed"}, None), ("a pull", {**good, "pull_request": {}}, None),
+                                   ("moved", {**good, "html_url": at(12, "o/elsewhere")}, None)):
+            with self.subTest(name):
+                runner = Runner(said(answer))
+                self.assertEqual(forge.GitHub(runner).assignees("o/r", 12), held)
+                self.assertEqual(runner.calls, [(["gh", "api", "repos/o/r/issues/12"], None)])
+        bad: object
+        for bad in (None, [], {}, {**good, "assignees": None}, {**good, "assignees": [{"login": ""}]}, {**good, "assignees": ["robin"]},
+                    {**good, "html_url": at(13)}, {**good, "state": "OPEN"}):
+            with self.subTest(bad), self.assertRaises(forge.ForgeError):
+                forge.GitHub(Runner(said(bad))).assignees("o/r", 12)
+
+    def test_an_assign_is_one_post_and_an_answer_without_the_login_is_a_failure(self):
+        """GitHub leaves out, with no error, a login that may not hold the issue."""
+        runner = Runner(said({"assignees": [{"login": "robin"}, {"login": "Operator"}]}))
+        self.assertEqual(forge.GitHub(runner).assign("o/r", 12, "operator"), ["robin", "Operator"])
+        argv, stdin = runner.calls[0]
+        self.assertEqual((argv, json.loads(stdin)), (["gh", "api", "--method", "POST", "repos/o/r/issues/12/assignees",
+                                                      "--input", "-"], {"assignees": ["operator"]}))
+        answer: object
+        for answer in ({"assignees": []}, {"assignees": [{"login": "robin"}]}, {}, None):
+            with self.subTest(answer), self.assertRaisesRegex(forge.ForgeError, "does not name operator"):
+                forge.GitHub(Runner(said(answer))).assign("o/r", 12, "operator")
 
     def test_a_comment_is_one_post_with_its_body_on_stdin(self):
         runner = Runner(said({"id": 1}))

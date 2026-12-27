@@ -288,7 +288,7 @@ Migration 45 moved the `repo.github_issues` column into it: a row that was on re
 No key reads `off`: agents use no GitHub issues there and file work as sd items.
 `read`: an agent maps each open issue to one sd item and writes nothing on GitHub.
 `ask`: also, it comments for the reporter and closes the issue when the item is done, each write approved by the operator in the harness prompt (`sd-issue-guard` asks); an unattended run drafts it as a `--kind question` note instead.
-`file`: also, `sd shadow sync` files each open third-party issue as one `planning` item and, when that item is done, comments on the issue and closes it, with no approval (pack sd:15778, the operator's request of 2026-12-24; `sd_db.forge`).
+`file`: also, `sd shadow sync` files each open third-party issue as one `planning` item and, when that item is done, comments on the issue and closes it, with no approval (pack sd:15778, the operator's request of 2026-12-24; `sd_db.forge`). With `sd.ticket_guard` on it also assigns issues (§ Ticket guard).
 There is no `auto` (note #34749).
 
     bin/sd db repo github-issues PATH ask       # or read, file, off; prints before -> after
@@ -347,7 +347,9 @@ Every other case passes, and the guard says nothing:
 
 - an item whose ref names no ticket, and a ref to a pull request;
 - a closed row, an unassigned one, and one the operator holds;
-- no row, two rows for one ref, and an assignee that did not read;
+- a `github:` ref with no row, two rows for one ref, and an assignee that did not read;
+- a `jira:` ref with no row, on a hub whose Jira sync never succeeded, or once the item holds a `ticket-unread:` note for it.
+  Any other `jira:` ref with no row refuses until the next sync read the ticket (`sd shadow sync` on the hub);
 - a `github:` ref to a repository outside intake, whatever its row says. `repo github-issues PATH read` puts a repository in reach;
 - an item an open build owns. The press, the pickup or the teammate start was the take; the claim is no new one.
   So a ticket that changes hands after the press stops no build, and a build queued before the key went on is not checked.
@@ -356,6 +358,17 @@ Every other case passes, and the guard says nothing:
 That login is the author of the `filed` rows; while no row names one, every GitHub ref passes.
 The guard reads the shadow alone and calls no tracker, so it is as old as the last sync.
 Unset, it reads its setting row and returns.
+
+The key changes two jobs of `sd shadow sync` too. Each writes a note once, on the item alone, never on the ticket:
+
+- **Jira** (`jira_moves`). It moves no ticket that another account holds. The note starts `ticket-taken:` when the item was
+  taken since the last sync, or when the job's own assign, read back, names someone else. It starts `ticket-held:` otherwise.
+  It also reads the ticket of each item that has no `shadow` row, and of each whose row refuses a take, 20 a run.
+  A done item's ticket counts, so the refusal of a reopen straight into progress ends too.
+  One that Jira will not give gets a `ticket-unread:` note.
+- **GitHub** (`forge`), in a repository whose `policy.issues` is `file`. It assigns the unassigned issue of an item in progress
+  to the signed-in user. An issue that another person holds gets no assign, and the item a `ticket-taken:` note.
+  The close of a done item's issue does not ask who holds it.
 
 ## Declarations
 
