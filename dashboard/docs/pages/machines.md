@@ -6,7 +6,7 @@ state and last refresh; Sessions lists this machine's Claude sessions. This
 machine holds the machine's areas; Services holds the outside services you
 depend on. The badge is the health summary's. `/health` answers the service's
 own JSON check to a client that is not a browser's navigation; a browser gets a
-404 there, as at `/management`.
+404 there.
 
 A script draws the views whose panel the document holds and acts only while one
 of them shows, so one script serves this page, Jobs and the GitHub plugin's
