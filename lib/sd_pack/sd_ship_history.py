@@ -183,11 +183,10 @@ def verification_link(previous: dict, report: dict) -> bool:
 
 def lead_link(entry: dict, report: dict) -> bool:
     """A first pass that read a delta names the lead's pass its report verifies (`lead_pass`, sd:15846). One that
-    read the whole branch has no base, and its report verifies nothing."""
-    base, verified = entry.get("base"), report.get("verification_report_digest")
+    read the whole branch has no base, and its report verifies nothing; it resumes the pass it names (sd:16068)."""
+    base, verified, lead = entry.get("base"), report.get("verification_report_digest"), entry.get("lead_pass")
     if base is None and verified is None:
-        return True
-    lead = entry.get("lead_pass")
+        return lead is None or isinstance(lead, dict) and lead.get("report_digest") == report.get("resume_report_digest")
     return (isinstance(lead, dict) and isinstance(base, str) and isinstance(verified, str)
             and lead.get("head") == base == report.get("subject", {}).get("base") and lead.get("report_digest") == verified)
 
