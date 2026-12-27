@@ -1601,23 +1601,51 @@ DETAILS[KEY].row.title = 'Renamed elsewhere'; R.good = await READ_AGAIN(false);"
         self.assertEqual(good["type"], "item")
         self.assertEqual(out["posts"], [])
 
-    def test_text_typed_before_a_failed_read_stays_in_its_field_and_is_not_sent(self):
-        # The browser reports the focused field's text as a change when the redraw takes the field out; nothing is sent.
-        out = self.left_out("""const field = (id, value, more) => Object.assign(El(id), { value, defaultValue: 'saved', ...more });
-const typed = [field('det-title', 'Half a title'), field('det-due', '', { defaultValue: '', validity: { badInput: true } })], same = field('det-body', 'saved');
+    # The Details' fields as typed in: a title, a half-typed due date, a two-line description, and a row the saved one equals.
+    # A disabled field reports no bad input, as in the browser, and a good read's draw takes the fields that were off out.
+    TYPED = """const field = (id, name, value, more) => Object.assign(El(id), { value, defaultValue: 'saved', labels: [{ textContent: name }], ...more });
+const due = field('det-due', 'Due', '', { defaultValue: '' }); due.validity = { get badInput() { return !due.disabled; } };
+const typed = [field('det-title', 'Title', 'Half a title'), due, field('det-body', 'Description', 'one <b>\\ntwo')], same = field('det-exp-row', 'Row', 'saved');
 let shown = [...typed, same]; ELS.details.querySelectorAll = s => /input\\.fld/.test(s) ? shown : [];
 const swaps = [];
-['det-title', 'det-due', 'det-body'].forEach(id => { ELS[id] = Object.assign(El(id), { replaceWith: n => swaps.push([id, n.value, n.disabled, typed.includes(n)]) }); });
-const rc = ELS.details.replaceChildren; let fire = true;
-ELS.details.replaceChildren = f => { if (fire && C.get(KEY).type === 'not listed') { fire = false; ELS.details.listeners.change.forEach(g => g({ target: typed[0] })); } swaps.length = 0; rc(f); };
-await READ_AGAIN(true); R.first = [...swaps]; await READ_AGAIN(true); R.second = [...swaps];
-await READ_AGAIN(false); R.good = [...swaps]; R.fired = !fire;""")
-        kept = [["det-title", "Half a title", True, True], ["det-due", "", True, True]]
+['det-title', 'det-due', 'det-body', 'det-exp-row'].forEach(id => { ELS[id] = Object.assign(El(id), { replaceWith: n => swaps.push([id, n.value, n.disabled, typed.includes(n)]) }); });
+const rc = ELS.details.replaceChildren, unsaved = () => ELS['det-unsaved']?.html || ''; let fire = true;
+ELS.details.replaceChildren = f => { if (fire && C.get(KEY).type === 'not listed') { fire = false; ELS.details.listeners.change.forEach(g => g({ target: typed[0] })); }
+  if (C.get(KEY).type === 'item') shown = shown.filter(f => !f.disabled); swaps.length = 0; rc(f); };
+"""
+
+    def test_text_typed_before_a_failed_read_stays_in_its_field_and_a_good_read_shows_it_as_not_saved(self):
+        # The browser reports the focused field's text as a change when the redraw takes the field out; nothing is sent.
+        out = self.left_out(self.TYPED + """await READ_AGAIN(true); R.first = [...swaps]; await READ_AGAIN(true); R.second = [...swaps]; R.off = unsaved();
+await READ_AGAIN(false); R.good = [...swaps]; R.said = unsaved(); R.fired = !fire;
+await READ_AGAIN(false); R.again = unsaved(); await READ_AGAIN(true); R.failed = unsaved();""")
+        kept = [["det-title", "Half a title", True, True], ["det-due", "", True, True], ["det-body", "one <b>\ntwo", True, True]]
         self.assertTrue(out["R"]["fired"])
         self.assertEqual(out["R"]["first"], kept)
         self.assertEqual(out["R"]["second"], kept)
         self.assertEqual(out["R"]["good"], [], "a good read draws the fields as they are saved")
+        self.assertEqual(out["R"]["off"], "", "the text is still in its fields")
+        self.assertEqual(re.findall(r"<pre[^>]*>([^<]*)</pre>", out["R"]["said"]),
+                         ["Not saved: Title: Half a title", "Not saved: Due", "Not saved: Description: one &lt;b&gt;\ntwo"])
+        self.assertEqual((out["R"]["again"], out["R"]["failed"]), (out["R"]["said"], out["R"]["said"]), "a later read keeps it")
         self.assertEqual(out["posts"], [])
+
+    def test_the_unsaved_text_goes_when_a_field_is_saved_or_another_task_is_selected(self):
+        other = f"ELS['view-list'].listeners.click.forEach(f => f({{ target: {{ closest: q => q === '[data-open]' ? {{ dataset: {{ open: '{self.ids['plan']}' }} }} : null }} }}));"
+        saved = "() => [200, " + json.dumps(state_answer(self.row("port"), priority=1)) + "]"
+        for name, step, posts in (("saved", "ELS.details.listeners.change.forEach(f => f({ target: { id: 'det-p', value: '1' } }));", 1),
+                                  ("selected", other, 0)):
+            with self.subTest(step=name):
+                out = self.left_out(self.TYPED + f"""await READ_AGAIN(true); await READ_AGAIN(false); R.said = unsaved();
+{step} await flush(); R.gone = unsaved();""", answer=saved)
+                self.assertIn("Not saved: Title: Half a title", out["R"]["said"])
+                self.assertEqual(out["R"]["gone"], "")
+                self.assertEqual(len(out["posts"]), posts)
+
+    def test_typed_text_that_was_saved_meanwhile_is_not_called_unsaved(self):
+        out = self.left_out(self.TYPED + """await READ_AGAIN(true); ELS['det-title'].value = 'Half a title'; await READ_AGAIN(false); R.said = unsaved();""")
+        self.assertNotIn("Title", out["R"]["said"])
+        self.assertIn("Not saved: Due", out["R"]["said"])
 
     def test_the_newest_read_of_a_linked_task_decides_whether_it_is_off(self):
         # The first of two overlapping reads answers last: neither its answer nor its failure counts.

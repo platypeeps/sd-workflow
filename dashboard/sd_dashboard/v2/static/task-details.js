@@ -191,7 +191,7 @@
         if (rev === undefined && t.unread) throw new Error(lost(t)); // a dialog or a pick from before the failed read (sd:16020)
         const on = check ? check(t) : true; if (on !== true) throw new Error(on);
         sent?.(t); return window.shell.post(path(t), { ...body, revision: t.revision }, undefined, bound(seconds)).catch(e => { throw e && e.status ? e : unknown(e); }); })
-        .then(out => { absorb(key, out); const t = byKey(key); if (t) wrote.set(key, t); host.render(); const again = host.reread(); return wait ? again.then(() => out) : out; });
+        .then(out => { if (unsaved.key === key) unsaved.list = []; absorb(key, out); const t = byKey(key); if (t) wrote.set(key, t); host.render(); const again = host.reread(); return wait ? again.then(() => out) : out; });
       pending.set(key, p.catch(() => {}));
       return p;
     }
@@ -741,6 +741,9 @@
     }
 
     let detKey = null; // the task whose Details are on screen, so a redraw of another one carries nothing over
+    // sd:16020: text a good read's draw replaced, as [field name, text], shown to copy and never put back in a field, where it
+    // could overwrite a newer edit. Another task's Details or a landed write on this one ends it.
+    let unsaved = { key: null, list: [] };
     function renderDetails() {
       const t = byKey(selected()), el = host.details;
       if (!t) { detKey = null; put(el, html`<p class="note">${host.empty?.() || 'Select a task to see its fields and moves.'}</p>`); return; }
@@ -754,9 +757,12 @@
       // Review 2026-10-12 (high): the title and description were redrawn from saved data mid-edit.
       const a = document.activeElement, focused = a?.id, mine = detKey === t.key && focused?.startsWith('det-') && a.isConnected && a.closest?.('#details');
       const caret = mine ? (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return [null, null]; } })() : null;
-      // sd:16020: while the row is not read again its fields are off; text typed in one stays there, off too, until a read answers.
-      const typed = gone && detKey === t.key ? [...el.querySelectorAll('input.fld, textarea.fld')].filter(f => f.value !== f.defaultValue || f.validity?.badInput) : [];
+      // sd:16020: while the row is not read again its fields are off; text typed in one stays there, off too (`held`), until a
+      // read answers. A field that is off may report no bad input, so `held` remembers a half-typed date.
+      const typed = detKey === t.key ? [...el.querySelectorAll('input.fld, textarea.fld')].filter(f => f.dataset.held || (gone && (f.value !== f.defaultValue || f.validity?.badInput)))
+        .map(f => [f, f.labels?.[0]?.textContent || f.id]) : [];
       detKey = t.key;
+      if (unsaved.key !== t.key) unsaved = { key: t.key, list: [] };
       put(el, html`<div class="kind"><span class="label">${t.kind}</span><span class="tag real">observed</span></div>
         <h2>${t.title}</h2>
         ${host.note?.(t, detOf(t)) || ''}
@@ -779,13 +785,19 @@
           ${t.build ? html`<dt>Build${hint('Build', 'Whether an agent is working on this task now.')}</dt><dd>${t.build}</dd>` : ''}
         </dl>
         ${off ? html`<p class="why" id="det-off">The fields are off: ${off}.</p>` : ''}
+        <div id="det-unsaved"></div>
         <h3>Act</h3>${gone ? html`<p class="why">No command runs on this task until it is read again. Reload reads it.</p>` : act}
         ${window.commands.reviewPane('task', t.id)}
         ${issuePane(t)}
         ${more(t, dis)}${host.more?.(t) || ''}
         <p class="foot">${host.foot?.() || ''}</p>`);
       sized(el);
-      typed.forEach(f => { f.disabled = true; f.setAttribute('aria-describedby', 'det-off'); document.getElementById(f.id)?.replaceWith(f); });
+      typed.forEach(([f, name]) => {
+        const fresh = document.getElementById(f.id);
+        if (gone && fresh) { f.dataset.held ||= f.validity?.badInput ? 'half' : 'text'; f.disabled = true; f.setAttribute('aria-describedby', 'det-off'); fresh.replaceWith(f); }
+        else if (!fresh || f.dataset.held === 'half' || f.value.trim() !== fresh.value.trim()) unsaved.list.push([name, f.value]);
+      });
+      put(document.getElementById('det-unsaved'), html`${unsaved.list.map(([name, text]) => html`<pre class="body">Not saved: ${name}${text ? `: ${text}` : ''}</pre>`)}`);
       if (mine) {
         const fresh = document.getElementById(focused), keep = fresh && !fresh.disabled && (a.value !== fresh.value || a.validity?.badInput);
         const f = keep ? a : fresh;
