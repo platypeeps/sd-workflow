@@ -10,6 +10,9 @@ failure to open the path names the system error it was, never the file's
 owner.
 """
 
+# A library change breaks this census and names no path of it: about 1 s or less, so the precheck runs it (sd:15960).
+# select-tests: always-run
+
 import ast
 import errno
 import io

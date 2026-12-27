@@ -72,9 +72,13 @@ ALWAYS_RUN_NAMES = (
 
 #: This checkout's repository-shape modules, always run too: 16 of 20 lane gate
 #: failures in a week included one, which no builder had run (sd:15149).
+#: The five censuses of about 1 s or less that a change under `lib/` can break
+#: joined with sd:15960: the precheck passed, and the lane's full gate failed.
 SHAPE_NAMES = (
-    "sd_db.test_hub_only", "test_bin_help", "test_code_health",
-    "test_skill_shape", "test_suite_shape", "test_vocabulary",
+    "sd_db.test_home_relative", "sd_db.test_hub_only", "sd_db.test_note_kind",
+    "sd_db.test_runner_journal_lock", "test_bin_help", "test_code_health",
+    "test_entrypoint_imports", "test_pack_bin_by_name", "test_skill_shape",
+    "test_suite_shape", "test_vocabulary",
 )
 
 # Each optional module names what it tests the way real ones do: a path, a

@@ -8,6 +8,9 @@ decision someone files on purpose (`workflow.add_item_note`, a session's own
 notes, the dashboard's ruling) keeps its kind.
 """
 
+# A library change breaks this census and names no path of it: about 1 s or less, so the precheck runs it (sd:15960).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import ast

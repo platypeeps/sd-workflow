@@ -6,6 +6,9 @@ count and the two-home test. Each enumerates from the schema or drives a real
 path, not a list typed from the design.
 """
 
+# A library change breaks this census and names no path of it: about 1 s or less, so the precheck runs it (sd:15960).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import contextlib
