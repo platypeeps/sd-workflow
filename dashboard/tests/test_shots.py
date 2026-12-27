@@ -25,6 +25,7 @@ PNG = b"\x89PNG\r\n\x1a\nfake"
 FAKE = textwrap.dedent('''\
     import base64, json, os, select, sys, time
     log = open(os.environ["FAKE_LOG"], "a")
+    open(os.environ["FAKE_LOG"] + ".argv", "w").write(json.dumps(sys.argv[1:]))
     mode = os.environ.get("FAKE_MODE", "ok")
     outbox = os.fdopen(4, "wb")
     buffer, loads = b"", 0
@@ -90,6 +91,14 @@ class FakeChrome(unittest.TestCase):
 
 
 class Capture(FakeChrome):
+    def test_chrome_starts_on_a_mock_keychain_and_a_profile_of_its_own(self) -> None:
+        # sd:15969: without the switch a fresh profile asks macOS for a keychain; a caller that can reach none (a
+        # sandboxed builder) then gets a system dialog on the operator's screen and a run that hangs.
+        shots.capture(str(self.chrome), "http://127.0.0.1:9", ["/tasks"], self.out)
+        argv = json.loads(Path(str(self.log) + ".argv").read_text())
+        self.assertIn("--use-mock-keychain", argv)
+        self.assertEqual(len([a for a in argv if a.startswith("--user-data-dir=")]), 1)
+
     def test_each_page_is_drawn_dark_and_light_at_desktop_and_phone_width(self) -> None:
         files = shots.capture(str(self.chrome), "http://127.0.0.1:9", ["/tasks", "/"], self.out)
         self.assertEqual([f.name for f in files], [

@@ -13,6 +13,7 @@ Two sources, both read on each request, so nothing here goes stale:
 The figures are archify drawings: the specs sit in `v2/help-diagrams/`. To redraw one, run archify's `deliver` on
 its spec, pass the page through `design_docs.lift`, and keep the result as a standalone `<svg>` (its `<style>`, then
 the drawing in `<g class="diagram">`). An `<img>` parses the file as XML, so give every bare attribute a value.
+The lane figure is the docs site's, `docs/images/lane-gates.svg`.
 
 The document writes nothing.
 """

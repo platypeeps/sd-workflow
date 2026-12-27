@@ -57,8 +57,8 @@ ROWS_EL.querySelectorAll = () => {
       e.setAttribute = (k, v) => { attrs[k] = String(v); }; e.getAttribute = k => k in attrs ? attrs[k] : null; return e; }); }
   return ROW_CACHE.els; };
 ROWS_EL.querySelector = () => ROWS_EL.querySelectorAll()[0] || null;
-// The Sessions and Gate lamps are links today.js fills in place: each holds a value.
-['lamp-sessions', 'lamp-gate'].forEach(id => { const c = document.getElementById(id), v = El(id + '-val'); c.querySelector = () => v; c.val = v; });
+// The Running, Sessions and Gate lamps are links today.js fills in place: each holds a value.
+['lamp-running', 'lamp-sessions', 'lamp-gate'].forEach(id => { const c = document.getElementById(id), v = El(id + '-val'); c.querySelector = () => v; c.val = v; });
 // today.html holds <tbody id="queue"> inside the Queue's table, which the Flow and Stages views hide whole (operator 2026-12-24).
 { const table = document.getElementById('queue-table'); document.getElementById('queue').closest = sel => sel === 'table' ? table : null; }
 """
@@ -214,6 +214,7 @@ class TheList(ReaderCase):
                                  ("timeline", "Timeline", "t")])
         for view, _, _ in views:
             self.assertIn(f'id="view-{view}"', page)
+        self.assertIn('href="#view=queue" id="lamp-running"', page)
         self.assertIn('href="#view=queue" id="lamp-sessions"', page)
         self.assertIn('href="#view=queue" id="lamp-gate"', page)
         self.assertIn("if (srcFilter) window.shell.view.show('needs');", TODAY_JS)
@@ -716,7 +717,7 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
 
     def test_the_track_draws_each_run_and_lane_entry_at_its_stage_with_the_landed_count(self):
         band = self.band()
-        self.assertIn('<h2 id="running-h">Running now</h2><p class="run-sum">3 builders, 4 changes in the lane, '
+        self.assertIn('</button></h2><p class="run-sum">3 builders, 4 changes in the lane, '
                       '<span class="g-caution" aria-hidden="true">▲</span> 1 over budget</p>', band)
         # Build and Review hold the open runs; the run at a lane step is its lane entry's marker, and a ready item is none.
         self.assertEqual(self.stage(band, "Build"), ("2", [("sd:428", "gadgets", "+27m"), ("sd:431", "widgets", "38m")]))
@@ -751,14 +752,24 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
             "▲ over budget by 27m", "◌ running, 38m left", "◌ running, no ETA yet: 2 done runs so far; an ETA needs 3",
             "■ failed at prepare", "▲ held at prepare", "◌ running at merge", "◌ pending, place 1"])
 
+    def test_the_tables_control_keeps_its_place_when_pressed(self):
+        """Operator 2026-12-26: "the running now as a table expansion button moves around when I click it". Its summary
+        went from the band's corner to under the track once open. No rule places it, or its details, by [open]."""
+        css = (V2 / "static" / "today.css").read_text(encoding="utf-8")
+        self.assertIn(".run-fold > summary { position: absolute; top: var(--space-2xs); right: var(--space-sm);", css)
+        self.assertNotIn(".run-fold[open]", css)
+        self.assertRegex(css, r"\.run-fold table \{[^}]*margin-top: var\(--space-xs\);", "the table keeps its distance itself")
+
     def test_the_track_says_which_part_was_not_read(self):
         band = self.band("DOC0.builders = { rows: [], error: 'no such table: runner_run' };")
         self.assertIn('<p class="run-unknown"><span class="said"><span class="g-unknown" aria-hidden="true">▨</span> '
                       '<b>The build runs were not read:</b> no such table: runner_run. The lane rows still show.</span></p>', band)
-        self.assertEqual((self.stage(band, "Build"), self.stage(band, "Merge")), (("0", []), ("1", [("sd:411", "widgets", "6m")])))
+        self.assertEqual((self.stage(band, "Build"), self.stage(band, "Merge")), (("not read", []), ("1", [("sd:411", "widgets", "6m")])))
+        self.assertIn('<p class="run-sum">4 changes in the lane</p>', band)
         band = self.band("DOC0.queues = { rows: [], suggested: [], error: 'database is locked' };")
         self.assertIn("<b>The lane was not read:</b> database is locked. The build runs still show.</span></p>", band)
-        self.assertEqual((self.stage(band, "Review"), self.stage(band, "Gate")), (("1", [("sd:425", "docs", "no ETA")]), ("0", [])))
+        self.assertEqual((self.stage(band, "Review"), self.stage(band, "Gate")), (("1", [("sd:425", "docs", "no ETA")]), ("not read", [])))
+        self.assertIn('<p class="run-sum">3 builders, <span class="g-caution" aria-hidden="true">▲</span> 1 over budget</p>', band)
         # With neither part read there is no track and no "Nothing is running".
         band = self.band("DOC0.builders = { rows: [], error: 'x' }; DOC0.queues = { rows: [], suggested: [], error: 'y' };")
         self.assertEqual(band.count('class="run-unknown"'), 2)
@@ -768,6 +779,56 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
         band = self.band("DOC0.builders = { rows: [], error: 'x' }; DOC0.queues.rows = [];")
         self.assertIn("The build runs were not read", band)
         self.assertNotIn("Nothing is running", band)
+
+    #: The lane read (DOC.lane) failed whole, and failed for one checkout, as lane_summary writes each.
+    LANE_FAILED = "DOC0.sources = { ...DOC0.sources, lane: 'read failed' }; DOC0.lane = { ...DOC0.lane, landed: 0 };"
+    LANE_PART = "DOC0.lane = { ...DOC0.lane, landed: 0, unread: 1, unread_why: 'gadgets: the lane log is unreadable' };"
+
+    def test_the_band_draws_no_landed_count_the_lane_read_does_not_back(self):
+        """Batch review of sd:15969: a lane read that failed left `landed: 0`, and the band said 0 landed today."""
+        for unread, why in ((self.LANE_FAILED, "read failed"), (self.LANE_PART, "gadgets: the lane log is unreadable")):
+            for more in ("", "DOC0.builders.rows = []; DOC0.queues.rows = [];"):
+                with self.subTest(why=why, rows=not more):
+                    band = self.band(unread + more)
+                    self.assertNotIn("run-landed", band)
+                    self.assertNotIn("landed today.</a>", band)
+                    self.assertIn(f"<b>The count landed today was not read:</b> {why}.</span></p>", band)
+                    self.assertIn("Nothing is running." if more else "3 builders, 4 changes in the lane", band)
+
+    LAMP = "refresh(); await flush(); { const c = ELS['lamp-running']; R.lamp = [c.dataset.state, c.val.html, c.title.split('\\n').slice(1)]; }"
+
+    def lamp(self, more=""):
+        return self.run_page(self.RUNS + more + self.LAMP)["R"]["lamp"]
+
+    def test_the_running_lamp_holds_the_summary_on_every_view(self):
+        """sd:15969 (operator 2026-12-26): the Running now summary is a lamp of the strip, which heads every view of
+        Today, the Queue view too. It counts what the band counts; a run past its due time turns it amber."""
+        self.assertEqual(self.lamp(), ["caution", "<b>3</b> builders<small>4 in lane · 1 late · 7 landed</small>", ["1 over budget"]])
+        self.assertEqual(self.lamp("DOC0.builders.rows[2].teammate = false;")[2], ["1 past its usual time"])
+        self.assertEqual(self.lamp("DOC0.builders.rows = DOC0.builders.rows.slice(0, 1); DOC0.queues.rows = [];"),
+                         ["ok", "<b>1</b> builder<small>0 in lane · 7 landed</small>", []])
+        self.assertEqual(self.lamp("DOC0.builders.rows = []; DOC0.queues.rows = []; delete DOC0.lane.landed;"),
+                         ["ok", "<b>0</b> builders<small>0 in lane</small>", []])
+
+    def test_the_running_lamp_is_unknown_on_a_part_that_was_not_read(self):
+        """Half a read is never ok: the lamp keeps the counts of the part that was read and names the part that was not."""
+        self.assertEqual(self.lamp("DOC0.queues = { error: 'the lane store did not answer', rows: [] };"),
+                         ["unknown", "<b>3</b> builders<small>1 late · 7 landed</small>",
+                          ["The lane was not read: the lane store did not answer", "1 over budget"]])
+        self.assertEqual(self.lamp("DOC0.builders = { error: 'no runs', rows: [] };"),
+                         ["unknown", "<b>4</b> in lane<small>7 landed</small>", ["The build runs were not read: no runs"]])
+        self.assertEqual(self.lamp("DOC0.builders = { error: 'no runs', rows: [] }; DOC0.queues = { error: 'no lane', rows: [] };"),
+                         ["unknown", '<span class="ph">not read</span>', ["The build runs were not read: no runs", "The lane was not read: no lane"]])
+
+    def test_the_running_lamp_counts_no_landed_on_a_lane_read_that_failed_or_is_partial(self):
+        """Batch review of sd:15969: with the lane read failed the lamp said ok and 0 landed."""
+        quiet = "DOC0.builders.rows = DOC0.builders.rows.slice(0, 1);"
+        self.assertEqual(self.lamp(quiet + self.LANE_FAILED),
+                         ["unknown", "<b>1</b> builder<small>4 in lane</small>", ["The count landed today was not read: read failed"]])
+        self.assertEqual(self.lamp(quiet + self.LANE_PART),
+                         ["unknown", "<b>1</b> builder<small>4 in lane</small>",
+                          ["The count landed today was not read: gadgets: the lane log is unreadable"]])
+        self.assertEqual(self.lamp(quiet + self.LANE_FAILED + "DOC0.queues = { error: 'no lane', rows: [] };")[:2], ["unknown", "<b>1</b> builder"])
 
     def test_a_run_past_its_budget_draws_over_budget(self):
         band = self.band()
@@ -788,8 +849,19 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
 
     def test_nothing_running_is_one_line(self):
         band = self.band("DOC0.builders.rows = []; DOC0.queues.rows = DOC0.queues.rows.slice(0, 1);")
-        self.assertEqual(band, '<div class="run-head"><h2 id="running-h">Running now</h2><p class="run-sum">Nothing is running. '
-                               '<a href="#view=timeline">7 landed today.</a></p></div>')
+        self.assertRegex(band, r'^<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="[^"]*"><svg [^>]*><use [^>]*/></svg></button></h2>'
+                               r'<p class="run-sum">Nothing is running\. <a href="#view=timeline">7 landed today\.</a></p></div>$')
+
+    def test_the_band_carries_its_help_whatever_was_read(self):
+        """sd:15969 (operator 2026-12-26): a feature like this has a help icon. The band's heading holds the page's own
+        help control with its rows, with none, and when Today was not read."""
+        unread = self.run_page(self.RUNS + "ANSWER = () => [500, { error: 'no answer' }];" + self.DRAW)["R"]["band"]
+        for band in (self.band(), self.band("DOC0.builders.rows = []; DOC0.queues.rows = [];"), unread):
+            found = re.search(r'<h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="([^"]*)">', band)
+            assert found is not None, band[:300]
+            for said in ("each lane entry, at its stage", "Build, Review, Gate or Merge", "time left to its due time",
+                         "dashed with a triangle", "The table under the track"):
+                self.assertIn(said, found.group(1))
 
     def test_the_filter_bar_names_needs_you_and_not_the_running_table(self):
         """The bar's text filters Needs you alone. Its placeholder named every table of the view, so with the folded
@@ -989,6 +1061,17 @@ R.same = window.PAGE_AGAIN.run === window.PAGE_COMMANDS.find(c => c.label === 'R
         self.assertEqual(out["ring"].count('<circle class="d-unread" data-band="meet"'), 1)
         self.assertIn("<b>Meetings were not read:</b> the calendar is being read.", out["side"])
         self.assertNotIn("Nothing on the day yet", out["side"])
+
+    def test_the_day_chart_has_its_help_on_hover(self):
+        """sd:15969 (operator 2026-12-26): "add hover help for the The day chart". The heading holds the page's own help
+        control; its text says what the ring shows."""
+        page = (V2 / "today.html").read_text(encoding="utf-8")
+        found = re.search(r'<h2 id="dial-h">The day <button class="help" type="button" aria-label="Help: The day" data-help="([^"]*)">\s*'
+                          r'<svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>', page)
+        assert found is not None, "the day chart has no help"
+        for said in ("24-hour ring, midnight at the top", "The hand is the time of the read", "when the Calendar plugin is installed",
+                     "job slots", "builder runs", "was not read", "the same facts and are the links"):
+            self.assertIn(said, found.group(1))
 
     def test_an_empty_day_says_so(self):
         out = self.dial(self.QUIET)

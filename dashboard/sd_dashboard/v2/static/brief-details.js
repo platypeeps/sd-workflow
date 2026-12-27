@@ -59,9 +59,9 @@
       <h3>Act</h3>${C.bar(b.id)}
       ${window.commands.publishPane('brief', { id: b.id, label: b.subj, item: b.item, pub: b.pub })}
       ${window.commands.reviewPane('brief', b.item)}
-      ${b.src === REVIEW_SRC ? html`<section class="recs" id="recs" aria-live="polite"><h3>Create tasks</h3><p class="why off">Reading its recommendations…</p></section>` : ''}
+      ${b.series === REVIEW_SRC ? html`<section class="recs" id="recs" aria-live="polite"><h3>Create tasks</h3><p class="why off">Reading its recommendations…</p></section>` : ''}
       ${more(b)}</div>`);
-      if (b.src === REVIEW_SRC) loadRecs(b.item);
+      if (b.series === REVIEW_SRC) loadRecs(b.item);
       loadBody(b);
       C.select(b.id);
       shell.suggest(['Summarise this brief in three lines', `What else did ${b.src} write this week?`, 'Turn what this brief asks into tasks']);
