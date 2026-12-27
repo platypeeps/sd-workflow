@@ -43,8 +43,8 @@ no answer is a reason to stay, never a pass.
   output once the PR merges). Each such tree carries its `git status
   --porcelain`: only a clean one is offered for removal;
 - the size of each registered worktree's build folder, merged or not
-  (sd:16026), from one `du -k -s` per folder, last, with what the parts above
-  left of the budget. A folder `du` did not measure is named, and one whose
+  (sd:16026), from one `du -k -s` per folder, beside the storage folders' reads,
+  with what is left of the budget. A folder `du` did not measure is named, and one whose
   `du` ran out is paused as a storage folder is.
 
 **Doctor** (sd:3393) is `machine-setup.sh doctor`, run as a child under the
@@ -760,8 +760,11 @@ def disk_scan(connection: sqlite3.Connection, *, within: float = DISK_SECONDS, l
     volumes = _volumes(walk)
     build = build_output(walk, keys)
     roots, refused = parse_storage(text or "")
-    storage = _storage(walk, roots)
-    build["sizes"] = build_sizes(walk, build["folders"])
+    # Beside the storage folders, not after them: one storage du can take all that is left of the budget (sd:16026).
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sizes = pool.submit(build_sizes, walk, build["folders"])
+        storage = _storage(walk, roots)
+    build["sizes"] = sizes.result()
     return {"volumes": volumes, "build": build, "storage": storage, "refused": refused,
             "config": source, "problem": problem}
 

@@ -1028,10 +1028,10 @@ class TheDocument(Collectors, ScreenCase):
         self.repo(str(alpha))
         return root
 
-    def scanned(self, **kwargs):
+    def scanned(self, listed=("", "the setting", "")):
         stub = self.stub("df", f"cat <<'EOF'\n{self.DF}EOF\n")
         with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}):
-            return REAL_DISK_SCAN(self.connection, listed=("", "the setting", ""), **kwargs)
+            return REAL_DISK_SCAN(self.connection, listed=listed)
 
     def test_the_largest_worktree_build_folders_are_a_disk_row_largest_first(self):
         """sd:16026: Disk said which worktrees hold build output, never which folder to remove first."""
@@ -1072,6 +1072,28 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual(asked.count(big), 1, "a du that ran out its time was not paused")
         self.assertIn("not measured: du paused after an earlier overrun until", second["list"][1])
         self.assertEqual((none["state"], none["what"]), ("unknown", "2 worktree build folders: sizes not read"))
+
+    def test_a_storage_folder_that_spends_the_budget_does_not_starve_the_build_folders(self):
+        """sd:16026: on the hub a storage folder's du took all of the 8 s, so the one build folder read as not measured."""
+        root = self.built_worktrees({"small": (".venv", 1024), "big": ("target", 8192)})
+        store = root / "store"
+        store.mkdir()
+        self.addCleanup(health_collectors._DU_OVERRAN.clear)
+        clock, asked, real_run = HeldClock(), threading.Semaphore(0), subprocess.run
+
+        def run(argv, **kwargs):
+            if argv[0] == "du" and argv[-1] == str(store):
+                for _ in range(2):  # both build folders' du began while this one still ran
+                    asked.acquire(timeout=2)
+                clock.held = clock.monotonic() + kwargs["timeout"]
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            if argv[0] == "du":
+                asked.release()
+            return real_run(argv, **{**kwargs, "timeout": 60})
+        with patch.object(health_collectors, "time", clock), patch.object(health_collectors.subprocess, "run", run):
+            scan = self.scanned(listed=(f"storage|{store}\n", "the setting", ""))
+        self.assertEqual(scan["storage"][0]["du"], "du did not finish inside the Disk budget")
+        self.assertEqual([Path(one["path"]).name for one in scan["build"]["sizes"]["measured"]], ["target", ".venv"])
 
     def test_a_spent_disk_budget_leaves_the_build_folders_unmeasured_and_the_area_read(self):
         walk = health_collectors.Walk(0, "the Disk reading")
