@@ -221,7 +221,8 @@ Only an answer that proves a refusal is recorded as not filed. After any other f
 `POST /api/issue-runs/<id>/check` looks again for a not-known run's issue and never files.
 
 Completed scheduled jobs call `sd reports ingest` once with their run identity,
-log offset, times and exit code. Existing job output, emails and notifications
+log offset, times and exit code. `--end` names the byte where that run's lines stop,
+so a run filed late files no later run's lines. Existing job output, emails and notifications
 continue. Every run records a heartbeat, the job's health. A report item exists
 only for an event. A failed job or explicit `SD_REPORT_ATTENTION: reason` line
 files a report with a followup. The same failure again, while that report is
