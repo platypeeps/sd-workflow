@@ -207,7 +207,11 @@ class TheQueues(TodayCase):
         from sd_db import today
 
         with mock.patch.object(today, "queues", side_effect=sqlite3.OperationalError("database is locked")):
-            self.assertEqual(self.today()["queues"], {"rows": [], "suggested": [], "error": "database is locked"})
+            self.assertEqual(self.today()["queues"], {"rows": [], "suggested": [], "error": "database is locked", "suggested_error": ""})
+        # sd:15996: one failure of the two reads was the error of both, and the Running lamp said the lane was not read.
+        with mock.patch.object(today, "suggested", side_effect=sqlite3.OperationalError("database is locked")):
+            found = self.today()["queues"]
+        self.assertEqual((found["error"], found["suggested"], found["suggested_error"]), ("", [], "database is locked"))
 
 
 QUEUED = [{"queue": "ready", "id": 7, "repo": "~/repos/pack", "title": "Port the page", "status": "ready",

@@ -115,13 +115,14 @@ def _row(raw) -> dict | None:
 def _fold(found: list[dict]) -> None:
     """One source per job (operator 2026-12-26, sd:15969): a job that names each file `<Series>, <what>` files a new series
     each time. The text before a row's first `, ` is its `src` when another series of the read is that text or starts
-    with it too; a series that shares it with none keeps its full name. `series` stays as it was filed."""
+    with it too; a series that shares it with none, or that starts with the `, `, keeps its full name: an empty `src`
+    names no source to pick (sd:15996). `series` stays as it was filed."""
     leads: dict[str, set[str]] = {}
     for row in found:
         leads.setdefault(row["series"].split(", ", 1)[0], set()).add(row["series"])
     for row in found:
         lead = row["series"].split(", ", 1)[0]
-        if len(leads[lead]) > 1:
+        if lead and len(leads[lead]) > 1:
             row["src"] = lead
 
 

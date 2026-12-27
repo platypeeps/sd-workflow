@@ -1089,14 +1089,18 @@ ETA_RUNS = 3
 def queues(connection: sqlite3.Connection, now: str) -> dict:
     """The Queues panel (pack sd:6946): `sd_db.today.queues`, ready items, builds and the lane in one list, as
     `sd today` prints it, and `suggested`, what sd-next offers next, which the Queue view's Suggested rows show
-    (pack sd:7314). A read that failed is `error`, so the page says the queues were not read, never empty."""
+    (pack sd:7314). A read that failed is `error`, so the page says the queues were not read, never empty; the
+    suggested read has its own, `suggested_error`, so its failure is not told as the lane's (sd:15996)."""
     from sd_db import today
 
+    found, reading = {"rows": [], "suggested": [], "error": "", "suggested_error": ""}, "error"
     try:
-        rows = today.queues(connection, now=now)
-        return {"rows": rows, "suggested": today.suggested(connection, now=now, queued=rows), "error": ""}
+        found["rows"] = today.queues(connection, now=now)
+        reading = "suggested_error"
+        found["suggested"] = today.suggested(connection, now=now, queued=found["rows"])
     except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
-        return {"rows": [], "suggested": [], "error": str(failure) or "the queues could not be read"}
+        found[reading] = str(failure) or "the queues could not be read"
+    return found
 
 
 #: sd:10915: an advisory item is a `task-ref` item whose ref starts with one of these. One prefix for every filing

@@ -816,9 +816,34 @@ class AFilterBarsActionsSitAtItsRight(unittest.TestCase):
     FILTER = re.compile(r'class="(?:chip|tok|pick|help|linkbtn|intent)\b|\bdata-(?:f|v|r|range|aside|fclear|facet|intent)\b')
     TAG = re.compile(r"<(/?)(div|section|label|span|details|button|a)\b([^>]*)")
 
-    def test_the_shared_rule_sends_the_first_action_right_and_the_others_after_it(self):
-        self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn { order: 1; }", SHELL_CSS)
-        self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn:not(.btn ~ .btn) { margin-left: auto; }", SHELL_CSS)
+    #: A bar in a web view, 900 px wide, with an action before a filter and one after it: `[id, left, right]` of each part.
+    LAYOUT = """ObjC.import('WebKit');
+function run(argv) {
+  const until = done => { for (let i = 0; i < 800 && !done(); i++) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.025)); };
+  const view = $.WKWebView.alloc.initWithFrameConfiguration($.NSMakeRect(0, 0, 1200, 400), $.WKWebViewConfiguration.alloc.init);
+  view.loadHTMLStringBaseURL($(argv[0]), $());
+  until(() => !view.loading);
+  let out = null;
+  view.evaluateJavaScriptCompletionHandler($("JSON.stringify([...document.querySelectorAll('[id]')].map(e => { const r = e.getBoundingClientRect(); return [e.id, Math.round(r.left), Math.round(r.right)]; }))"),
+    (found, failed) => { out = found.isNil() ? 'failed: ' + failed.localizedDescription.js : found.js; });
+  until(() => out !== null);
+  return out;
+}"""
+
+    def test_a_bars_actions_sit_at_its_right_edge_and_its_filters_at_its_left(self):
+        """sd:15996: this read the rule's text, so a later rule that undid it passed. A web view lays the bar out."""
+        parts = ('<button class="btn" id="first">Run</button><button class="chip" id="chip">7d</button>'
+                 '<button class="btn" id="last">Decline</button>')
+        for name, bar in (("toolbar-2", f'<div class="toolbar-2" id="bar">{parts}</div>'), ("filters", f'<div class="filters" id="bar">{parts}</div>'),
+                          ("fbar", f'<div class="filters"><div class="fbar" id="bar">{parts}</div></div>')):
+            page = f'<!doctype html><style>{SHELL_CSS}</style><body><div style="width: 900px">{bar}</div>'
+            with self.subTest(name):
+                done = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", self.LAYOUT, page], capture_output=True, text=True, timeout=60, check=True)
+                at = {part: (left, right) for part, left, right in json.loads(done.stdout)}
+                self.assertLess(at["chip"][1] - at["bar"][0], 450, "the filter left the bar's left")
+                self.assertGreater(at["first"][0] - at["bar"][0], 450, "the first action is not at the right")
+                self.assertLessEqual(at["first"][1], at["last"][0], "the actions changed places")
+                self.assertLessEqual(at["bar"][1] - at["last"][1], 24, "the last action is not at the bar's right edge")
 
     @classmethod
     def actions(cls, markup, inside=0):
@@ -2445,7 +2470,7 @@ class TheRail(unittest.TestCase):
         _, nav = self.rail("Learning")
         self.assertIn('<ul class="subnav" aria-label="Files pages">', nav)
         # The sub-entry that is the page is the current one; its entry is not.
-        self.assertRegex(nav, r'data-section="Learning" aria-current="page"><span class="nm">Learning</span>')
+        self.assertRegex(nav, r'data-section="Learning" aria-current="page" data-unbuilt><span class="nm">Learning</span>')
         self.assertNotRegex(nav, r'data-section="Files"[^>]*aria-current')
         self.assertIn('.rail nav .subnav[hidden] { display: none; }', SHELL_CSS)
 
@@ -2463,6 +2488,10 @@ class TheRail(unittest.TestCase):
         self.assertEqual(link(nav, "Watches"), ("#", True), "no page and no sub-entry: still unbuilt")
         _, ordered = self.rail(before=pages + "window.SHELL_ORDER = { Files: ['Studio'] };\n")
         self.assertEqual(link(ordered, "Files"), ("/studio", False))
+        # sd:15996: a sub-entry with no page linked to an empty address, which reloads the page it is on.
+        self.assertEqual([link(nav, name) for name in ("Documents", "Designs")], [("#", True), ("/designs", False)])
+        _, skipped = self.rail(before=pages + "window.SHELL_ORDER = { Files: ['Documents'] };\n")
+        self.assertEqual(link(skipped, "Files"), ("/designs", False), "the first sub-entry that has a page")
 
     def test_a_sub_page_keeps_its_entrys_own_views_beside_the_pages_under_it(self):
         """sd:15969: on a page under Today the list held the pages and not Today's views, so Needs you, Queue and the rest
@@ -2628,8 +2657,8 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertNotIn('title="1 new', closed, "a badge whose state is ok does not show")
         _, opened = self.rail("Files", before=counts)
         self.assertIn('<span class="nm">Files</span></a>', opened)
-        self.assertIn('data-section="Studio"><span class="nm">Studio</span><span class="count warning" title="2 late">2', opened)
-        self.assertIn('data-section="Learning"><span class="nm">Learning</span><span class="count info" title="5 due">5', opened)
+        self.assertIn('data-section="Studio" data-unbuilt><span class="nm">Studio</span><span class="count warning" title="2 late">2', opened)
+        self.assertIn('data-section="Learning" data-unbuilt><span class="nm">Learning</span><span class="count info" title="5 due">5', opened)
 
     def test_files_opens_the_first_of_its_pages_and_personal_its_place(self):
         pages = "window.SHELL_PAGES = { Today: '/', Documents: '/documents', Designs: '/designs' };\n"
