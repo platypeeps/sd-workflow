@@ -319,13 +319,19 @@ def write_config(config: dict[str, object], path: pathlib.Path) -> None:
     scratch.replace(path)
 
 
-def add(args: argparse.Namespace) -> int:
-    root = pathlib.Path(args.path).expanduser().resolve()
-    manifest_path = root / MANIFEST_NAME if root.is_dir() else root
+def named_manifest(path: str, does: str) -> pathlib.Path:
+    """The manifest of the plugin folder, or of its own manifest file, that `path` names; `does` says what the verb
+    does to that folder."""
+    root = pathlib.Path(path).expanduser().resolve()
     if root.is_file() and root.name != MANIFEST_NAME:
         # sd:15862: its folder is what registers, and every later read takes that folder's own manifest, not this file.
         raise Refusal(f"{root} is not a plugin folder or its {MANIFEST_NAME}: `add` registers {root.parent}, "
                       f"and every later read takes {root.parent / MANIFEST_NAME}")
+    return root / MANIFEST_NAME if root.is_dir() else root
+
+
+def add(args: argparse.Namespace) -> int:
+    manifest_path = named_manifest(args.path, "`add` registers")
     manifest = read_manifest(manifest_path)
 
     plugin_root = str(manifest_path.parent)
@@ -616,8 +622,7 @@ def plugin_lock(args: argparse.Namespace) -> int:
     ceremony beyond doing it.
     """
 
-    root = pathlib.Path(args.path).expanduser().resolve()
-    manifest_path = root / MANIFEST_NAME if root.is_dir() else root
+    manifest_path = named_manifest(args.path, "`lock` pins")
     computed = compute_lock(manifest_path)
     lock_path = manifest_path.parent / LOCK_NAME
 

@@ -827,6 +827,19 @@ class LockTests(PluginFixture):
         self.assertTrue(lock["vendor"]["up"]["hash"].startswith("sha256:"))
         self.assertEqual(lock["vendor"]["up"]["source"], "o/up")
 
+    def test_a_file_that_is_not_the_manifest_refuses_and_writes_no_lock(self) -> None:
+        """sd:15880: `lock` pinned any file, in a lock `--check` of the folder reads against its own manifest."""
+        root = self.kinded()
+        draft = root / "draft.json"
+        draft.write_bytes((root / "sd-plugin.json").read_bytes())
+        for verb in ((), ("--check",)):
+            with self.subTest(verb=verb):
+                refused = self.run_sd("plugin", "lock", str(draft), *verb)
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""), refused.stderr)
+                self.assertIn(f"{draft} is not a plugin folder or its sd-plugin.json: `lock` pins {root}", refused.stderr)
+        self.assertFalse((root / "sd-plugin.lock").exists())
+        self.assertEqual(self.run_sd("plugin", "lock", str(root / "sd-plugin.json")).returncode, 0)
+
     def test_check_passes_on_an_unchanged_checkout(self) -> None:
         root = self.kinded(vendor={"up": {"source": "o/up", "path": "vendor"}})
         self.assertEqual(self.run_sd("plugin", "lock", str(root)).returncode, 0)
