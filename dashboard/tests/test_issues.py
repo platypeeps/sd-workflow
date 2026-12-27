@@ -1185,20 +1185,21 @@ class TheIntakeBulk(ScreenCase):
                                "key": "github:example/bellows#31", "title": "Slow start"}]
         repo = "const repo = async value => { ELS['intake-filters'].listeners.change[0]({ target: { dataset: { pick: 'inrepo' }, value } }); await flush(); };"
         out = self.run_page(self.PICK + repo + "show('intake'); await flush(); R.bar = ELS['intake-filters'].html; all(true); await flush(); R.all = [...PICKED];"
-                            " await repo('bellows'); R.search = location.search; R.rows = ELS.intake.html; R.left = [...PICKED];"
-                            " R.tally = ELS['intake-tally'].html; R.tab = OUT.counts.intake; R.on = ELS['intake-filters'].html;"
+                            " await repo('example/bellows'); R.search = location.search; R.rows = ELS.intake.html; R.left = [...PICKED];"
+                            " window.shell.commands.pick('iss:github:example/project#21'); await flush(); R.key = [...PICKED]; R.tally = ELS['intake-tally'].html; R.tab = OUT.counts.intake; R.on = ELS['intake-filters'].html;"
                             " click('hidden'); await flush(); R.none = ELS.intake.html; click('hidden', 'open'); await flush();"
                             " await repo(''); R.cleared = location.search; R.back = ELS.intake.html;", intake_rows=rows)
         r = out["R"]
-        self.assertIn('<option value="anvil">anvil · 2</option><option value="bellows">bellows · 1</option>', r["bar"])
+        self.assertIn('<option value="example/project">anvil · 2</option><option value="example/bellows">bellows · 1</option>', r["bar"])
         self.assertEqual(len(r["all"]), 3)
-        self.assertEqual(r["search"], "?inrepo=bellows")
+        self.assertEqual(r["search"], "?inrepo=example%2Fbellows")
         self.assertIn("Slow start", r["rows"])
         self.assertNotIn("Docs typo", r["rows"])
         self.assertEqual(r["left"], ["iss:github:example/bellows#31"], "a pick the filter hides stayed in the bulk set")
+        self.assertEqual(r["key"], r["left"], "the x key picked an issue the filter hides")
         self.assertIn("1 waiting", r["tally"])
         self.assertEqual(r["tab"], 3, "the tab counts every waiting issue")
-        self.assertIn('<option value="bellows" selected>', r["on"])
+        self.assertIn('<option value="example/bellows" selected>', r["on"])
         self.assertIn("No hidden issue in bellows", r["none"])
         self.assertNotIn("inrepo", r["cleared"])
         self.assertIn("Docs typo", r["back"])
