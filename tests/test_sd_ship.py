@@ -9476,6 +9476,12 @@ roles:
         self.assertFalse(rule(["tests/test_value.py", "tests/test_was_rule.py"], (head, fork)), "the head dropped the marker")
         self.assertTrue(rule(["tests/test_value.py", "tests/test_was_rule.py"], (head,)), "the fork is what still names it")
         self.assertFalse(rule(["tests/test_value.py", "tests/test_gone.py"], (head, fork)), "a module git cannot read is unread")
+        # sd:15888: one read that fails is not a file the revision does not hold, which stays plain.
+        read = ship.sd_lib.git_show
+        with patch.object(ship.sd_lib, "git_show", lambda root, spec: None if spec == f"{fork}:tests/test_was_rule.py" else read(root, spec)):
+            self.assertFalse(rule(["tests/test_was_rule.py"], (head, fork)), "the fork's marker was not read")
+            self.assertTrue(rule(["tests/test_value.py"], (head, fork)), "a module new at the head")
+        self.assertFalse(rule(["tests/test_value.py"], (head, "0" * 40)), "a revision git does not hold is unread")
         self.assertIn(f'\nALWAYS_RUN_MARKER = "{self.TREE_RULE.splitlines()[0]}"\n',
                       (ROOT / ".github/scripts/select-tests.py").read_text(), "the selector reads another marker")
 
