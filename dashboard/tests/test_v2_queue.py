@@ -2522,24 +2522,24 @@ class TheView(QueueView):
         return found.group(1, 2, 3)
 
     # sd:12570: each box's title is its count, then the Detail head's line for it (FLOW).
-    BOX = {"suggested": "· Suggested: ready, due or planned, with no build yet.",
+    BOX = {"parked": "· Parked: set aside by hand or by the nightly prune.",
+           "suggested": "· Suggested: ready, due or planned, with no build yet.",
            "working": "· Working: a build queued for a builder slot, a live session or a lane gate.",
            "building": "· Building: a builder is writing the code now.",
            "next": "· Next: built and lead-reviewed, queued in the lane, waiting its turn.",
            "review": "· Review: the lane&#39;s merge review and gate run on the pull request. 0 on you, 0 on reviewers.",
            "merging": "· Merging: the lane runner claimed it and is merging it into main.",
            "blocked": "· Blocked: a failed build or review, or a wait on another item.",
-           "advisory": "· Advisory: a review advisory filed for a later fix.",
-           "parked": "· Parked: set aside by hand or by the nightly prune."}
+           "advisory": "· Advisory: a review advisory filed for a later fix."}
 
     def test_each_box_says_its_count_and_what_it_counts_on_hover(self):
         # Pack sd:7383: the native title names the count and the meaning; the aria-label stays.
         self.doc["advisories"]["show"] = True
         out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=suggested,parked")
         titles = re.findall(r'<span class="pip[^"]*" title="([^"]*)">', self.repo_detail(out["R"]["html"], "system")[2])
-        want = [f"{n} {self.BOX[k]}" for n, k in zip((4, 3, 0, 2, 1, 1, 1, 0, 0), self.BOX, strict=True)]
+        want = [f"{n} {self.BOX[k]}" for n, k in zip((0, 4, 3, 0, 2, 1, 1, 1, 0), self.BOX, strict=True)]
         # sd:12787: item 5, prepared, waits on the operator's review.
-        want[4] = "1 · Review: the lane&#39;s merge review and gate run on the pull request. 1 on you, 0 on reviewers."
+        want[5] = "1 · Review: the lane&#39;s merge review and gate run on the pull request. 1 on you, 0 on reviewers."
         self.assertEqual(titles, want)
 
     def test_each_repo_row_counts_working_merging_next_blocked_review_and_suggested_in_six_boxes(self):
@@ -2557,11 +2557,12 @@ class TheView(QueueView):
         # Pack sd:7383: each box also carries its count and meaning in its title.
         # sd:12787: item 5, prepared, waits on the operator's review: review, not blocked.
         system = ' aria-label="4 suggested, 3 working, 0 building, 2 next, 1 review, 1 merging, 1 blocked, 0 advisory, 0 parked"', \
-            (f'<span class="pip on" title="4 {self.BOX["suggested"]}">4</span><span class="pip on" title="3 {self.BOX["working"]}">3</span>'
+            (f'<span class="pip" title="0 {self.BOX["parked"]}">0</span>'
+             f'<span class="pip on" title="4 {self.BOX["suggested"]}">4</span><span class="pip on" title="3 {self.BOX["working"]}">3</span>'
              f'<span class="pip" title="0 {self.BOX["building"]}">0</span><span class="pip on" title="2 {self.BOX["next"]}">2</span>'
              '<span class="pip caution" title="1 · Review: the lane&#39;s merge review and gate run on the pull request. 1 on you, 0 on reviewers.">1</span>'
              f'<span class="pip on" title="1 {self.BOX["merging"]}">1</span><span class="pip warn" title="1 {self.BOX["blocked"]}">1</span>'
-             f'<span class="pip" title="0 {self.BOX["advisory"]}">0</span><span class="pip" title="0 {self.BOX["parked"]}">0</span>')
+             f'<span class="pip" title="0 {self.BOX["advisory"]}">0</span>')
         alpha = ' aria-label="0 suggested, 0 working, 1 building, 0 next, 0 review, 0 merging, 0 blocked, 0 advisory, 0 parked"', "".join(
             f'<span class="pip{" on" if k == "building" else ""}" title="{int(k == "building")} {self.BOX[k]}">{int(k == "building")}</span>' for k in self.BOX)
         for html in (out["R"]["closed"], out["R"]["open"]):
@@ -2569,7 +2570,7 @@ class TheView(QueueView):
             for key, want in (("system", system), ("alpha", alpha)):
                 extra, attrs, body = self.repo_detail(html, key)
                 self.assertEqual((extra, attrs, re.sub(r"</?button[^>]*>", "", body)), (" pipe", *want))
-        self.assertEqual(re.sub(r"<[^>]*>", "", self.repo_detail(out["R"]["closed"], "system")[2]), "430211100", "the text tally is gone")
+        self.assertEqual(re.sub(r"<[^>]*>", "", self.repo_detail(out["R"]["closed"], "system")[2]), "043021110", "the text tally is gone")
         self.assertRegex(out["R"]["tally"], r"<span>\d+ working</span>", "the page's tally stays")
 
     def test_the_boxes_recount_on_the_30_s_read_and_on_a_read_after_a_build_starts(self):
@@ -2752,8 +2753,8 @@ class TheView(QueueView):
                             search="?show=suggested")
         order = re.findall(r'data-f="qshow" data-v="(\w+)"', out["R"]["filters"])
         # sd:15969 (operator 2026-12-26): Suggested, then Ended builds, as work moves; then the lists that are no step:
-        # Advisories, Parked (sd:12211), External last (sd:13784).
-        self.assertEqual(order, ["open", "suggested", "ended", "advisory", "parked", "external"])
+        # Advisories, External last (sd:13784). Parked leads the row (operator 2026-12-26, sd:15983).
+        self.assertEqual(order, ["parked", "open", "suggested", "ended", "advisory", "external"])
         seg = {v: b for b, v in re.findall(r'(<button type="button" data-f="qshow" data-v="(\w+)"[^>]*>)',
                                            out["R"]["filters"])}
         self.assertEqual(seg["advisory"].replace("advisory", "suggested"), seg["suggested"])
@@ -3536,7 +3537,7 @@ class TheView(QueueView):
         words = [text.split()[1] for text in re.findall(r">(\d+ [^<]+)</(?:span|a)>", out["R"]["tally"])]
         # sd:15969: the PR waits (the review box) stand right before merging.
         # sd:14284: building apart from working, as the boxes split them.
-        self.assertEqual(words, ["working", "building", "next", "PR", "merging", "blocked", "parked"], out["R"]["tally"])
+        self.assertEqual(words, ["parked", "working", "building", "next", "PR", "merging", "blocked"], out["R"]["tally"])
 
     def test_the_tally_counts_parked_tasks_and_opens_the_tasks_parked_chip(self):
         """sd:8953: parked was a flag, a status since sd:11275; the Queue tally counts the parked tasks Tasks reads
@@ -3946,10 +3947,11 @@ class TheView(QueueView):
         out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers, search="?show=parked")
         self.assertIn(">1 parked</a>", out["R"]["tally"])
 
-    def test_each_repo_row_has_a_parked_box_last_that_shows_its_parked_tasks(self):
+    def test_each_repo_row_has_a_parked_box_first_that_shows_its_parked_tasks(self):
         """sd:9247 (operator 2026-11-17): "add a per repo tile for the respective parked items like the other tiles
         ... as last one, and have it do the same filtering". The box counts the repo's parked tasks the tally counts
-        (no idea kind); its rows show only when it is pressed."""
+        (no idea kind); its rows show only when it is pressed. Operator 2026-12-26 (sd:15983): "move parked to the left
+        in the columns and filter", so the box now leads the row."""
         from sd_dashboard import tasks_screen
         for title, kind in (("Parked one", "task"), ("Parked two", "task"), ("Parked idea", "idea"), ("Still open", "task")):
             made = self.item(title, kind=kind, priority=4, repo=str(self.checkout))
@@ -3961,7 +3963,7 @@ class TheView(QueueView):
         extra, attrs, body = self.repo_detail(out["R"]["html"], "system")
         self.assertTrue(attrs.endswith(', 2 parked"'), attrs)
         boxes = re.findall(r'data-tile="(\w+)"', body)
-        self.assertEqual(boxes[-1], "parked", boxes)
+        self.assertEqual(boxes[0], "parked", boxes)
         self.assertIn('title="2 · Parked: set aside by hand or by the nightly prune.">2</span>', body)
         self.assertEqual(out["R"]["kids"].count("parked"), 2, "sd:12211: Parked on shows its rows")
         self.assertEqual(out["R"]["parked"], ["parked", "parked"])
@@ -4007,15 +4009,16 @@ class TheView(QueueView):
         self.assertIsNotNone(keys, "the Detail head shows no box labels")
         self.assertEqual([means.split(":")[0].lower() for means in re.findall(r'<abbr title="([^"]*)">', keys.group(1))], boxes)
 
-    FLOW = (("suggested", "sug", "Suggested: ready, due or planned, with no build yet."),
+    # Operator 2026-12-26, sd:15983: "move parked to the left in the columns and filter": Parked leads.
+    FLOW = (("parked", "prk", "Parked: set aside by hand or by the nightly prune."),
+            ("suggested", "sug", "Suggested: ready, due or planned, with no build yet."),
             ("working", "wrk", "Working: a build queued for a builder slot, a live session or a lane gate."),
             ("building", "bld", "Building: a builder is writing the code now."),
             ("next", "nxt", "Next: built and lead-reviewed, queued in the lane, waiting its turn."),
             ("review", "rev", "Review: the lane's merge review and gate run on the pull request."),
             ("merging", "mrg", "Merging: the lane runner claimed it and is merging it into main."),
             ("blocked", "blk", "Blocked: a failed build or review, or a wait on another item."),
-            ("advisory", "adv", "Advisory: a review advisory filed for a later fix."),
-            ("parked", "prk", "Parked: set aside by hand or by the nightly prune."))
+            ("advisory", "adv", "Advisory: a review advisory filed for a later fix."))
 
     def test_the_boxes_head_and_help_read_as_work_moves_each_label_explained(self):
         """sd:15969 (operator 2026-12-26): the boxes read left to right as work moves; each Detail head label explains its
@@ -4083,7 +4086,7 @@ class TheView(QueueView):
         out = self.run_view("open('system'); R.kids = kids(); R.html = ELS.queue.html; R.filters = ELS['queue-filters'].html;"
                             " press('parked'); R.after = kids(); R.html2 = ELS.queue.html;", answers=answers)
         order = re.findall(r'data-f="qshow" data-v="(\w+)"', out["R"]["filters"])
-        self.assertEqual(order, ["open", "suggested", "ended", "advisory", "parked", "external"])
+        self.assertEqual(order, ["parked", "open", "suggested", "ended", "advisory", "external"])
         self.assertIn('Parked <span class="n">1</span></button>', out["R"]["filters"])
         self.assertNotIn("parked", out["R"]["kids"])
         _, attrs, body = self.repo_detail(out["R"]["html"], "system")
@@ -4092,7 +4095,7 @@ class TheView(QueueView):
         # sd:15299, sd:15386 (operator 2026-12-21): a Show filter that is off hides its column, box and head label.
         for box in ("suggested", "advisory", "parked"):
             self.assertNotIn(f'data-tile="{box}"', out["R"]["html"])
-        self.assertEqual(re.findall(r'data-tile="(\w+)"', out["R"]["html2"])[-1], "parked")
+        self.assertEqual(re.findall(r'data-tile="(\w+)"', out["R"]["html2"])[0], "parked")
         self.assertEqual(out["R"]["after"].count("parked"), 1)
         self.assertEqual(out["urls"][-1], {"show": "parked"})
         _, attrs, body = self.repo_detail(out["R"]["html2"], "system")
@@ -4781,8 +4784,8 @@ class TheView(QueueView):
         extra, attrs, body = self.repo_detail(out["R"]["html"], "solo")
         self.assertEqual(attrs, ' aria-label="0 suggested, 0 working, 0 building, 0 next, 1 review, 0 merging, 0 blocked, 0 advisory, 0 parked"')
         boxes = re.findall(r'<span class="pip([^"]*)" title="([^"]*)">(\d+)</span>', body)
-        self.assertEqual([(c, n) for c, _, n in boxes], [("", "0"), ("", "0"), ("", "0"), ("", "0"), (" caution", "1"), ("", "0"), ("", "0"), ("", "0"), ("", "0")])
-        self.assertEqual(boxes[4][1], "1 · Review: the lane&#39;s merge review and gate run on the pull request. 1 on you, 0 on reviewers.")
+        self.assertEqual([(c, n) for c, _, n in boxes], [("", "0"), ("", "0"), ("", "0"), ("", "0"), ("", "0"), (" caution", "1"), ("", "0"), ("", "0"), ("", "0")])
+        self.assertEqual(boxes[5][1], "1 · Review: the lane&#39;s merge review and gate run on the pull request. 1 on you, 0 on reviewers.")
         solo = re.search(r'<tr class="repo" data-repo="~/repos/example/solo".*?</tr>', out["R"]["html"], re.S).group(0)
         self.assertIn('<td class="num"></td>', solo, "the box says it; the num cell repeats nothing")
 
@@ -4800,8 +4803,8 @@ class TheView(QueueView):
                 extra, attrs, body = self.repo_detail(html, "solo")
                 self.assertEqual(attrs, ' aria-label="0 suggested, 0 working, 0 building, 0 next, 1 review, 0 merging, 0 blocked, 0 advisory, 0 parked"')
                 boxes = re.findall(r'<span class="pip([^"]*)" title="\d+ · (\w+):', body)
-                self.assertEqual(boxes, [("", "Suggested"), ("", "Working"), ("", "Building"), ("", "Next"), (lamp, "Review"), ("", "Merging"),
-                                         ("", "Blocked"), ("", "Advisory"), ("", "Parked")])
+                self.assertEqual(boxes, [("", "Parked"), ("", "Suggested"), ("", "Working"), ("", "Building"), ("", "Next"), (lamp, "Review"),
+                                         ("", "Merging"), ("", "Blocked"), ("", "Advisory")])
 
     # pack sd:8138 (operator 2026-11-08): a repo row's count tiles filter its sub-rows.
     TILE = ("const tile = (repo, t, disabled = false) => ELS.queue.listeners.click[0]({ target: { closest: s =>"
@@ -5921,6 +5924,18 @@ class TheFlow(QueueView):
                       '<button type="button" data-qview="stages" aria-pressed="false">Stages</button></div>', out["R"]["bar"])
         self.assertEqual(out["R"]["pressed"], {"table": "true", "flow": "false", "stages": "false"})
         self.assertEqual(out["R"]["hidden"], [False, True], "the table shows and the board is hidden")
+
+    def test_the_parked_column_leads_the_flow_as_its_box_leads_the_row(self):
+        """Operator 2026-12-26 (sd:15983): "move parked to the left in the columns and filter"."""
+        from sd_dashboard import tasks_screen
+        made = self.item("Set aside", kind="task", priority=4, repo=str(self.checkout))
+        self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park',"
+                                " json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
+        answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        out = self.run_flow("pickView('flow'); R.cols = columns();", answers=answers, search="?show=parked")
+        names = [c["name"] for c in out["R"]["cols"]]
+        self.assertIn("parked", names)
+        self.assertEqual(names[0], "parked", names)
 
     def test_flow_hides_the_table_and_draws_one_column_per_state(self):
         out = self.run_flow("pickView('flow'); R.pressed = pressed(); R.hidden = [!!TABLE.hidden, !!FLOW.hidden];"

@@ -496,11 +496,13 @@ window.TODAY_PINNED = [];
   // A repo row's boxes, left to right, as work moves (operator 2026-12-26, sd:15969): suggested, working, building, next,
   // review, merging; then blocked and the two lists, which are no step of it. today.html's Detail head names them in this
   // order (sd:9315), each label titled with its MEANS line, which help.md's Queue section lists too.
-  const BOXES = ['suggested', 'working', 'building', 'next', 'review', 'merging', 'blocked', 'advisory', 'parked'];
+  // Operator 2026-12-26 (sd:15983): "move parked to the left in the columns and filter": Parked leads the boxes, the
+  // Flow columns and the Show filter. sd:9247 had put its box last.
+  const BOXES = ['parked', 'suggested', 'working', 'building', 'next', 'review', 'merging', 'blocked', 'advisory'];
   // The repo sort's own order, nearest to landing first (pack sd:7679): the boxes' order moved, the repos did not.
   const BUSY = ['merging', 'review', 'next', 'building', 'working', 'blocked', 'advisory', 'suggested', 'parked'];
   // The Flow and Stages views' columns, left to right, as work moves; blocked and the two lists come after ended.
-  const QFLOW = ['open', 'suggested', 'working', 'next', 'merging', 'ended', 'blocked', 'advisory', 'parked'];
+  const QFLOW = ['parked', 'open', 'suggested', 'working', 'next', 'merging', 'ended', 'blocked', 'advisory'];
   const MEANS = {
     merging: 'Merging: the lane runner claimed it and is merging it into main.',
     review: "Review: the lane's merge review and gate run on the pull request.",
@@ -974,7 +976,7 @@ window.TODAY_PINNED = [];
     const sugPip = s => !qOn('suggested') ? '' : pip('suggested', s, ' on');
     if (g.key && (!QV.lanes || QV.lanes.problems.some(p => repoKey(p.key) === g.key)))
       // sd:11370: a tasks read that failed too says so in both boxes, as it does beside a lane that was read.
-      return html`<td class="detail${unread || g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${(unread || g.n.advisory) && qOn('advisory') ? advPip() : ''}${(unread || g.n.parked) && qOn('parked') ? parkedPip() : ''}</td>`;
+      return html`<td class="detail${unread || g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${(unread || g.n.parked) && qOn('parked') ? parkedPip() : ''}${(unread || g.n.advisory) && qOn('advisory') ? advPip() : ''}</td>`;
     // sd:15969 (operator 2026-12-26): the boxes read as work moves, so suggested is the leftmost and review sits before merging.
     const { working: w, building: bd, merging: m, next: n, blocked: b, review: v, suggested: s, advisory: ad, parked: pk } = g.n, who = onWho(g.rows), you = who.you;
     // sd:12237: the review box's approved PRs, a green count beside its total; every one approved lights it green, unless
@@ -982,7 +984,7 @@ window.TODAY_PINNED = [];
     const ok = g.rows.filter(c => c.pr && c.approved).length, okSay = ok ? `, ${ok} approved` : '';
     const reviewPip = () => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="review" aria-pressed="${String(!!qTile && qTile.repo === g.key && qTile.box === 'review')}" aria-label="${`Only the ${v} review rows${okSay}`}"${v ? '' : html` disabled`}><span class="pip${!v ? '' : you ? ' caution' : ok === v ? ' ok' : ' on'}" title="${`${v} · ${MEANS.review} ${who.say(v - you - who.checks, okSay)}.`}">${String(v)}${ok ? html`<b class="ok">${String(ok)}</b>` : ''}</span></button>`;
     // Each box says its count and what it counts, in its title (pack sd:7383); the label above says all six at once.
-    return html`<td class="detail pipe" aria-label="${said('suggested', s)}, ${w} working, ${bd} building, ${n} next, ${v} review${ok ? ` (${ok} approved)` : ''}, ${m} merging, ${b} blocked, ${!qOn('advisory') ? 'advisory off' : unread ? 'advisory not read' : `${ad} advisory`}, ${!qOn('parked') ? 'parked off' : unread ? 'parked not read' : `${pk} parked`}">${sugPip(s)}${pip('working', w, ' on')}${pip('building', bd, ' on')}${pip('next', n, ' on')}${reviewPip()}${pip('merging', m, ' on')}${pip('blocked', b, ' warn')}${advPip()}${parkedPip()}</td>`;
+    return html`<td class="detail pipe" aria-label="${said('suggested', s)}, ${w} working, ${bd} building, ${n} next, ${v} review${ok ? ` (${ok} approved)` : ''}, ${m} merging, ${b} blocked, ${!qOn('advisory') ? 'advisory off' : unread ? 'advisory not read' : `${ad} advisory`}, ${!qOn('parked') ? 'parked off' : unread ? 'parked not read' : `${pk} parked`}">${parkedPip()}${sugPip(s)}${pip('working', w, ' on')}${pip('building', bd, ' on')}${pip('next', n, ' on')}${reviewPip()}${pip('merging', m, ' on')}${pip('blocked', b, ' warn')}${advPip()}</td>`;
   }
   function queueView() {
     const unread = [];
@@ -1047,7 +1049,7 @@ window.TODAY_PINNED = [];
     // sd:15969 (operator 2026-12-26): Show reads as work moves, every open item, the suggested ones, the ended builds; then the
     // lists that are no step of it. sd:12211: Parked comes after Advisories; sd:13784: External last. Auto-pickup closes the
     // row, at its right end (today.css), after the view switch.
-    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}<div class="vseg" role="group" aria-label="Queue view">${[['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']].map(([v, label]) =>
+    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [seg(['parked', 'Parked']), ...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['external', 'External'])])}${hostSeg}<div class="vseg" role="group" aria-label="Queue view">${[['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']].map(([v, label]) =>
       html`<button type="button" data-qview="${v}" aria-pressed="${String(v === qView)}">${label}</button>`)}</div>${pkBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
     // ('–') adds nothing.
@@ -1058,7 +1060,7 @@ window.TODAY_PINNED = [];
     // sd:11499, sd:15969: in the boxes' order, as work moves; the PR waits (the review box) before merging; building and
     // working apart, as the boxes split them (sd:14284). Advisory and suggested count on their filters.
     const word = t => box(t) ? html`<span>${String(box(t))} ${t}</span>` : '';
-    put($('queue-tally'), html`${['working', 'building', 'next'].map(word)}${prs ? html`<span>${prs}</span>` : ''}${['merging', 'blocked'].map(word)}${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}`);
+    put($('queue-tally'), html`${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}${['working', 'building', 'next'].map(word)}${prs ? html`<span>${prs}</span>` : ''}${['merging', 'blocked'].map(word)}`);
     const said = $('queue-said'); said.hidden = !qSaid; said.textContent = qSaid ? qSaid.text : ''; said.setAttribute('role', qSaid && !qSaid.ok ? 'alert' : 'status');
     // sd:11820: each repo's Pause or Resume of its builds, bound to the paused setting this read saw; a held row says why.
     const pausedKey = g => pk && !pk.error && g.key ? Object.keys(pk.paused || {}).find(k => repoKey(k) === g.key) : undefined;
