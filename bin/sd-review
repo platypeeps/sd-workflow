@@ -889,7 +889,7 @@ LEAD_LINE = " A rebuttal of the lead's review: a repeat at this line blocks only
 REBUTTED_ROWS = 200
 #: sd:15846. A finding the branch filed as an item or parked. The second section lists each one the rebuttals do not.
 FILED_HEADER = "Findings already filed or parked on this branch"
-FILED_REASON = re.compile(r"filed as (?:follow-up )?sd:\d")
+FILED_REASON = re.compile(r"filed as (?:follow-up )?sd:([0-9]{1,18})\b")
 #: The rows only: a body is ASCII JSON, while a field `json_extract` decodes may not be UTF-8 and failed the whole read.
 REBUTTED_QUERY = (
     "SELECT a.body FROM state AS a WHERE a.kind = 'checkpoint' AND (a.key LIKE 'ship-adjudication:%' OR a.key LIKE"
@@ -964,7 +964,7 @@ class Rebuttal(NamedTuple):
     test: str = ""  # the test `sd-ship adjudicate` ran passing (sd:10893): it holds a cited repeat too (sd:10918)
     lead: str | None = None  # the evidence a lead's review cited: a repeat citing it holds (sd:10926)
     digest: str = ""  # `sd_lib.finding_digest` of the finding it answered: that prior blocker it holds, reopened or not (sd:11188)
-    filed: str = ""  # "Filed" or "Parked" when an item or the lead's word tracks it, "" else (sd:15846)
+    filed: str = ""  # "Filed" or "Parked" while an open item or the lead's word tracks it, "" else (`tracked_as`, sd:15846)
 
 
 def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: Mapping[str, str], through: int | None = None,
@@ -991,6 +991,9 @@ def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: 
             return []
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
             rows = connection.execute(REBUTTED_QUERY, (since, "/".join(origin[:2]), branch, REBUTTED_ROWS, through)).fetchall()
+            cited = sorted({int(number) for body, *_rest in rows for number in FILED_REASON.findall(str(body))})
+            open_items = frozenset(number for (number,) in connection.execute(
+                f"SELECT id FROM item WHERE status != 'done' AND id IN ({', '.join('?' * len(cited))})", cited)) if cited else frozenset()
     except Exception as error:  # a failed read is unknown, not empty: say so, and review without it
         print(f"sd-review: reviewing without the rebutted findings: {type(error).__name__}: {error}", file=sys.stderr)
         return []
@@ -1015,7 +1018,7 @@ def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: 
                 ["--literal-pathspecs", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", receipt,
                  *([span[0]] if subject.scope != "worktree" else []), "--", path], root)
         return followed_line(diffs[receipt, path], line) if isinstance(path, str) else None
-    return rebuttals(rows, sd_review_material.on_branch(root, span), unchanged, line_now)
+    return rebuttals(rows, sd_review_material.on_branch(root, span), unchanged, line_now, open_items)
 
 
 #: A `-U0` hunk header: the old side's start and count, then the new side's; a count of 1 may be left out.
@@ -1062,9 +1065,18 @@ def recorded_at(records: Sequence[Rebuttal], path: Any, summary: Any, line: Any,
     return newest[0] if newest and named <= newest[1] else None
 
 
+def tracked_as(disposition: Any, reason: Any, open_items: frozenset[int]) -> str:
+    """`Rebuttal.filed`: "Filed" or "Parked" while the finding is tracked, else "". One whose reason cites an item is
+    tracked only while that item is open: a done follow-up says nothing of a defect that came back (sd:15846)."""
+    cited = FILED_REASON.match(reason) if isinstance(reason, str) else None
+    if cited and int(cited[1]) not in open_items:
+        return ""
+    return "Parked" if disposition == "parked" else "Filed" if cited else ""
+
+
 def rebuttals(rows: Sequence[Sequence[Any]], on_branch: Callable[[str], bool],
               unchanged: Callable[[str, Any], bool],
-              line_now: Callable[[str, Any, int], int | None] | None = None) -> list[Rebuttal]:
+              line_now: Callable[[str, Any, int], int | None] | None = None, open_items: frozenset[int] = frozenset()) -> list[Rebuttal]:
     """Every disposition in adjudication bodies newest first, from receipts `on_branch`. A rebuttal is listed when
     it is the newest record at its place and its file is `unchanged` since its receipt, up to `REBUTTED_LINES`;
     the prompt shows exactly those, and the gate holds back a finding only when the newest record at its exact
@@ -1080,7 +1092,7 @@ def rebuttals(rows: Sequence[Sequence[Any]], on_branch: Callable[[str], bool],
                                   disposition == "rebutted", _bounded(path or "?", 120),
                                   _bounded(summary, REBUTTED_SUMMARY_CHARS), _bounded(reason, REBUTTED_REASON_CHARS),
                                   instances, ruled, _bounded(test, REBUTTED_REASON_CHARS), lead, digest,
-                                  "Parked" if disposition == "parked" else "Filed" if FILED_REASON.match(str(reason)) else ""), unchanged, line_now)
+                                  tracked_as(disposition, reason, open_items)), unchanged, line_now)
                for body, *_rest in rows for head, found in [_adjudicated(body)]
                if isinstance(head, str) and on_branch(head)
                for path, summary, line, disposition, reason, instances, ruled, test, lead, digest in found

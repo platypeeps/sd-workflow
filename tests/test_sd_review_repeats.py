@@ -172,21 +172,47 @@ class FiledFindingTests(RepeatFixture):
         head, found, rest = prompt.partition(sd_review.FILED_HEADER)
         return [line for line in rest.split("\n\n", 1)[0].splitlines()[1:] if line.startswith("- ")] if found else []
 
-    def test_a_filed_or_parked_finding_reaches_every_prompt_with_its_disposition(self) -> None:
-        self.adjudication(("a plain claim", "rebutted", "not filed as sd:43"), key="plain", head=self.first)
-        self.adjudication(("a ruled defect", "rebutted", "filed as sd:42, a lead ruling"), key="cited", head=self.first)
-        self.adjudication(("a filed defect", "rebutted", "filed as follow-up sd:41: rare"), key="filed", head=self.first)
-        self.adjudication(("a parked risk", "parked", "accepted for now"), key="parked")
-        self.adjudication(("another branch", "parked", "x"), branch="topic", key="other")
-        (self.root / "bin" / "tool.py").write_text("changed\n" * 40, encoding="utf-8")  # each line moved: all lapsed
+    def item(self, status: str = "planning") -> int:
+        with contextlib.closing(self.library.connect(self.database())) as connection, connection:
+            number = self.library.writes.create_item(connection, kind="task", title="follow-up")
+            connection.execute("UPDATE item SET status = ? WHERE id = ?", (status, number))
+            return number
+
+    def lapse(self) -> None:
+        """Change every line of the cited file, so no rebuttal of it holds."""
+        (self.root / "bin" / "tool.py").write_text("changed\n" * 40, encoding="utf-8")
         self.commit("add", "bin/tool.py")
         self.commit("moved")
+
+    def test_a_finding_whose_filed_item_is_closed_or_missing_is_not_listed(self) -> None:
+        """Lead review of build/sd-5085: a done follow-up tracks nothing, so the prompt asked the reader to stay
+        silent on a defect that came back after its fix."""
+        still_open, done = self.item("parked"), self.item("done")
+        for name, answer, reason in (
+                ("came back", "rebutted", f"filed as follow-up sd:{done}: rare"), ("ruled, came back", "rebutted", f"filed as sd:{done}"),
+                ("parked on a done item", "parked", f"filed as sd:{done}"), ("no such item", "rebutted", "filed as sd:999999"),
+                ("past any id", "rebutted", f"filed as sd:{'9' * 30}"), ("still open", "rebutted", f"filed as follow-up sd:{still_open}: rare")):
+            self.adjudication((name, answer, reason), key=name, head=self.first)
+        self.lapse()
+        prompts, _result, stderr = self.prompts(scope="branch")
+        for prompt in prompts:
+            self.assertEqual(self.filed(prompt), [f"- bin/tool.py:3: still open Filed: filed as follow-up sd:{still_open}: rare"])
+        self.assertEqual(stderr, "")
+
+    def test_a_filed_or_parked_finding_reaches_every_prompt_with_its_disposition(self) -> None:
+        filed, cited = self.item(), self.item("in_progress")
+        self.adjudication(("a plain claim", "rebutted", "not filed as sd:43"), key="plain", head=self.first)
+        self.adjudication(("a ruled defect", "rebutted", f"filed as sd:{cited}, a lead ruling"), key="cited", head=self.first)
+        self.adjudication(("a filed defect", "rebutted", f"filed as follow-up sd:{filed}: rare"), key="filed", head=self.first)
+        self.adjudication(("a parked risk", "parked", "accepted for now"), key="parked")
+        self.adjudication(("another branch", "parked", "x"), branch="topic", key="other")
+        self.lapse()
         prompts, _result, stderr = self.prompts(scope="branch")
         for prompt in prompts:
             self.assertEqual(self.filed(prompt), [
                 "- bin/tool.py:3: a parked risk Parked: accepted for now",
-                "- bin/tool.py:3: a filed defect Filed: filed as follow-up sd:41: rare",
-                "- bin/tool.py:3: a ruled defect Filed: filed as sd:42, a lead ruling"])
+                f"- bin/tool.py:3: a filed defect Filed: filed as follow-up sd:{filed}: rare",
+                f"- bin/tool.py:3: a ruled defect Filed: filed as sd:{cited}, a lead ruling"])
             self.assertIn("Do not raise one again", prompt)
             self.assertNotIn(sd_review.REBUTTED_HEADER, prompt)
         self.assertEqual(stderr, "")
