@@ -630,6 +630,24 @@ class TheInstallGateRead(unittest.TestCase):
         found = self.preview("add", commit=self.first)
         self.assertEqual((found["why"], found["declares"]), (f"sd-plugin.json of this plugin, or of one that moves with it, in its folder{why}", {}))
 
+    def test_a_pages_folder_that_is_a_link_inside_the_plugin_names_the_code_it_points_to(self):
+        """sd:15933: `git ls-tree` lists a link and not what is behind it. The question said the plugin adds no dashboard
+        code, while the pack takes a link that stays inside the plugin and the dashboard imports its folder."""
+        (self.upstream / "src" / "ui" / "static").mkdir(parents=True)
+        (self.upstream / "src" / "ui" / "linked.py").write_text("PAGE = 2\n", encoding="utf-8")
+        (self.upstream / "src" / "ui" / "static" / "linked.js").write_text("1;\n", encoding="utf-8")
+        os.symlink("src/ui", self.upstream / "shown")
+        (self.upstream / "sd-plugin.json").write_text(json.dumps({**self.MANIFEST, "dashboard": {"pages": "shown/"}}), encoding="utf-8")
+        git(self.upstream, "add", "-A")
+        git(self.upstream, "commit", "-q", "-m", "Second")
+        git(self.clone, "fetch", "-q", "--tags")
+        code = ["shown/linked.py", "shown/static/linked.js"]
+        found = self.preview("update")["declares"]
+        self.assertEqual((found["code"], found["code_total"]), (code, 2))
+        # The folder on disk, once it is there, says the same.
+        git(self.clone, "merge", "-q", "--ff-only", "origin/main")
+        self.assertEqual(self.preview("add")["declares"]["code"], code)
+
     def test_the_versions_are_latest_then_the_tags_and_latest_follows(self):
         second = self.move_upstream()
         git(self.upstream, "tag", "-a", "v1.1.0", "-m", "v1.1.0")
@@ -706,10 +724,21 @@ class TheInstallGateRead(unittest.TestCase):
                                            "config": [], "kinds": []})
         self.assertEqual(update["why"], f"{plain} is not in a git checkout, so it has nothing to update.")
 
+    def test_a_latest_whose_manifest_does_not_read_still_names_the_versions(self):
+        """sd:15933: the refusal carries the versions, and each tag's own preview reads, so one of them can be picked."""
+        (self.upstream / "sd-plugin.json").unlink()
+        git(self.upstream, "commit", "-q", "-am", "Second")
+        latest = git(self.upstream, "rev-parse", "HEAD")
+        git(self.clone, "fetch", "-q")
+        found = self.preview("update")
+        self.assertIn(f"at {latest[:12]} is a link, is missing", found["why"])
+        self.assertEqual([(v["label"], v["commit"]) for v in found["versions"]], [("Latest", latest), ("v1.0.0", self.first)])
+        self.assertEqual(self.preview("update", commit=self.first)["why"], "")
+
     def test_a_checkout_with_no_upstream_and_no_pick_has_nothing_to_update_to(self):
         git(self.clone, "checkout", "-q", "--detach")
         git(self.clone, "remote", "remove", "origin")
-        self.assertEqual(self.preview("update")["why"], "Its checkout follows no upstream branch and has no tag, so there is no commit to move to.")
+        self.assertEqual(self.preview("update")["why"], "Its checkout follows no upstream branch, so there is no Latest to move to.")
 
     def test_git_that_does_not_answer_is_a_reason_not_an_empty_preview(self):
         real = settings_screen._git
@@ -2620,6 +2649,24 @@ class TheInstallGate(PluginsPage):
         self.assertEqual(ask["fields"], [], "one version left is no choice")
         refused = f"q => q.get('commit') ? {{ why: 'This checkout holds no commit cccccccccccc.' }} : {json.dumps({**PREVIEW, 'versions': self.VERSIONS})}"
         self.assertEqual(self.run_page(self.UPDATE, self.answer(self.DONE, preview=refused))["asks"][0]["fields"], [])
+
+    def test_a_latest_that_does_not_read_offers_the_other_versions_and_says_why(self):
+        """sd:15933: the page stopped at Latest's refusal, so a valid tagged release could not be picked. The tag is the one
+        version offered: the field shows it although it is one, as the operator asked for Latest."""
+        why = "sd-plugin.json at bbbbbbbbbbbb is missing."
+        by_commit = (f"q => ({{ ...{json.dumps({**PREVIEW, 'versions': self.VERSIONS})}, to: q.get('commit') || '{NEW}',"
+                     f" why: q.get('commit') === '{TAG}' ? '' : '{why}' }})")
+        for click, verb, name in ((self.UPDATE, "update", "/example/alpha"), (self.INSTALL, "add", "/example/plugins/demo")):
+            out = self.run_page(click, self.answer(self.DONE, preview=by_commit))
+            [ask] = out["asks"]
+            self.assertEqual(ask["fields"], [{"name": "version", "label": "Version", "value": f"pin:{TAG}", "options": [
+                {"value": f"pin:{TAG}", "label": "v1.2.0 · cccccccccccc · pinned"}]}])
+            self.assertEqual(ask["body"].split("\n")[:2], [f"Latest is not offered: {why}", ""])
+            self.assertIn("Commit aaaaaaaaaaaa to cccccccccccc", ask["body"])
+            self.assertEqual(out["posts"][0][1], {"verb": verb, "name": name, "commit": TAG})
+        # With no version that reads, nothing is asked: the refusal is the answer.
+        none = self.run_page(self.UPDATE, self.answer(self.DONE, preview={**PREVIEW, "versions": self.VERSIONS, "why": why}))
+        self.assertEqual((none["asks"], none["posts"], none["out"]), ([], [], f"Not updated: {why}"))
 
     def test_the_version_the_checkout_is_at_is_marked_and_an_update_to_it_posts_nothing(self):
         at = {**PREVIEW, "from": TAG, "to": NEW, "following": False, "versions": self.VERSIONS}

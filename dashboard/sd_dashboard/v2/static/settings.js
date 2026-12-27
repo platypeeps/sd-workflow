@@ -253,17 +253,18 @@ function sections(S) {
       let p;
       try { p = await previewOf(v, name); }
       catch (err) { out.textContent = failed(DONE[v].toLowerCase(), err); return; }
-      if (p.why) { out.textContent = `Not ${DONE[v].toLowerCase()}: ${p.why}`; return; }
-      // Each version is one choice: Latest follows new commits, a tag pins. Two of them may name one commit.
-      const all = { [p.to]: p }, versions = p.versions || [];
+      // Each version is one choice: Latest follows new commits, a tag pins. Two of them may name one commit. A Latest
+      // that does not read is left out with its reason, and the others are still offered (sd:15933).
+      const all = p.why ? {} : { [p.to]: p }, versions = p.versions || [];
       await Promise.all([...new Set(versions.map(x => x.commit))].filter(c => !all[c]).map(c => previewOf(v, name, c).then(q => { if (!q.why) all[c] = q; }, () => {})));
       const key = x => `${x.follow ? 'follow' : 'pin'}:${x.commit}`, offered = versions.filter(x => all[x.commit]);
+      if (p.why && !offered.length) { out.textContent = `Not ${DONE[v].toLowerCase()}: ${p.why}`; return; }
       const now = offered.find(x => x.commit === p.from && x.follow === p.following);
       const options = offered.map(x => ({ value: key(x), label: `${x.label} · ${x.commit.slice(0, 12)} · ${x.follow ? 'follows new commits' : 'pinned'}${x === now ? ' · as now' : ''}` }));
       const pick = vals => offered.find(x => key(x) === vals?.version) || offered[0] || { commit: p.to, follow: p.verb === 'add' && p.following };
       const said = await S.ask({ title: `${v === 'add' ? 'Install' : 'Update'} ${label}?`, ok: v === 'add' ? 'Install' : 'Update', danger: false,
-        fields: options.length > 1 ? [{ name: 'version', label: 'Version', options, value: options[0].value }] : [],
-        body: vals => gate(all[pick(vals).commit] || p, pick(vals).follow) });
+        fields: options.length > 1 || p.why ? [{ name: 'version', label: 'Version', options, value: options[0].value }] : [],
+        body: vals => (p.why ? `Latest is not offered: ${p.why}\n\n` : '') + gate(all[pick(vals).commit] || p, pick(vals).follow) });
       if (!said.yes) { out.textContent = ''; return; }
       const chosen = pick(said.values);
       if (v === 'update' && chosen === now) { out.textContent = `${label} is at ${chosen.commit.slice(0, 12)} already${chosen.follow ? ', and follows Latest' : ', pinned'}.`; return; }

@@ -44,7 +44,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import pack_call, pack_library
 
@@ -237,11 +237,12 @@ def clones() -> list:
     return sorted(p for p in folder.iterdir() if (p / ".git").is_dir() and not p.name.startswith(".")) if folder.is_dir() else []
 
 
-def _git(*args: str, cwd=None, seconds: float = 20.0):
+def _git(*args: str, cwd=None, seconds: float = 20.0, stdin: str | None = None):
     import os
 
+    fed: dict = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=seconds, check=False,
-                          stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https:ssh"})
+                          **fed, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https:ssh"})
 
 
 def repositories() -> list[dict]:
@@ -629,7 +630,7 @@ def preview(parameters: dict) -> object:
         to = want or (latest if moves else None) or head
         siblings: list[dict] = []
         if verb == "update" and not (want or latest):
-            return {**out, "why": "Its checkout follows no upstream branch and has no tag, so there is no commit to move to."}
+            return {**out, "why": "Its checkout follows no upstream branch, so there is no Latest to move to."}
         if to != head:
             if not moves:
                 return {**out, "why": "This folder is your own checkout, so it installs as it stands: move it yourself to install another version."}
@@ -690,9 +691,12 @@ def _declares_at(top: str, commit: str, folder: Path) -> dict:
     if not isinstance(body, dict):
         return {}
     dashboard = body.get("dashboard") if isinstance(body.get("dashboard"), dict) else {}
-    pages = f"{at}{dashboard['pages']}" if isinstance(dashboard.get("pages"), str) and dashboard["pages"] else ""
-    listed = _git("ls-tree", "-r", "--name-only", "-z", commit, "--", pages, cwd=top).stdout.split("\0") if pages else []
-    code = sorted(path[len(at):] for path in listed if path.endswith((".py", ".js")))
+    pages = PurePosixPath(dashboard["pages"]).as_posix() if isinstance(dashboard.get("pages"), str) and dashboard["pages"] else ""
+    # sd:15933: the folder may be a link inside the plugin, whose code runs as a plain folder's does; `ls-tree` lists the
+    # link alone, so `cat-file` first follows it within the commit.
+    found = _git("cat-file", "--batch-check", "--follow-symlinks", cwd=top, stdin=f"{commit}:{at}{pages}\n").stdout.split() if pages else []
+    listed = _git("ls-tree", "-r", "--name-only", "-z", found[0], cwd=top).stdout.split("\0") if found[1:2] == ["tree"] else []
+    code = sorted((PurePosixPath(pages) / path).as_posix() for path in listed if path.endswith((".py", ".js")))
     return _runs(body, code)
 
 
