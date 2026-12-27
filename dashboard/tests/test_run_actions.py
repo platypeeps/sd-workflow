@@ -75,7 +75,7 @@ class Run(BrowserSession):
         self.addCleanup(added.stop)
         self.store = root / "store"
         (self.store / "captures").mkdir(parents=True)
-        storage = patch.object(health_collectors, "storage_list", lambda connection: (f"storage|{self.store}", "file", ""))
+        storage = patch.object(health_collectors, "storage_root", lambda: (self.store, ""))
         storage.start()
         self.addCleanup(storage.stop)
 
@@ -170,11 +170,19 @@ class TheReads(Run):
         self.assertEqual(body["output"].splitlines()[-1], f"du: {self.store}/locked: Permission denied")
         self.assertIn(f"{self.store}/small", body["output"])
 
-    def test_an_unread_storage_list_refuses_rather_than_guessing(self):
-        with patch.object(health_collectors, "storage_list", lambda connection: (None, "missing", "the row was not read")):
+    def test_an_unread_storage_folder_refuses_rather_than_guessing(self):
+        with patch.object(health_collectors, "storage_root", lambda: (None, "the setting was not read")):
             status, body = self.run_("storage.du", path=str(self.store))
         self.assertEqual(status, 400)
-        self.assertIn("the row was not read", body["error"])
+        self.assertIn("the setting was not read", body["error"])
+
+    def test_a_machine_with_no_storage_folder_sizes_none(self):
+        """sd:16073: the shared row let du run on the folder it named, whichever machine served the page."""
+        with patch.object(health_collectors, "storage_root", lambda: (None, "")):
+            for action, said in (("storage.du", "is not a storage folder"), ("volume.df", "is not a mounted volume")):
+                status, body = self.run_(action, path=str(self.store))
+                self.assertEqual((status, said in body["error"]), (400, True), body)
+        self.assertEqual(self.ran(), [])
 
     def test_the_credentials_probe_runs_in_the_server_and_describes_each_probe(self):
         probes = {"probes": [{"name": "GitHub PAT", "ok": True}, {"name": "gh CLI", "ok": False}]}

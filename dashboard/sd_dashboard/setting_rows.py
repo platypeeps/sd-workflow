@@ -1,7 +1,6 @@
 """Dashboard lists held as workflow database setting rows, each in the pipe grammar its reader parses.
 
-`LISTS` names each core list's row and what Settings says about it; a page's own list is its `Page.settings`. The readers (`places.realms`, `reports_screen.families`,
-`health_collectors.storage_list`) keep their own grammar and read their text through `text`:
+`LISTS` names each core list's row and what Settings says about it; a page's own list is its `Page.settings`. The readers (`places.realms`, `reports_screen.families`) keep their own grammar and read their text through `text`:
 
 - A row the database holds is the answer; a cleared or absent row is "not configured". The old
   `<config>/project-dashboard/` files are not read.
@@ -28,9 +27,6 @@ LISTS = {
                                   "order; a family with a realm's id gives that realm a page. One "
                                   "family|<key>|<label>|<icon>|<job>,<job>,... line each. Families hoa and home feed the "
                                   "HOA and Home pages."),
-    "dashboard.disk_storage": ("The storage folders the Disk area of Machines > This machine sizes, "
-                               "folder by folder: the place for large uncommitted data. One storage|<path> line each "
-                               "(~ and $HOME expand)."),
     "dashboard.usage_providers": ("The providers the Usage dropdown shows: one name per line, "
                                   "# comments. claude reads each Claude account's usage and codex the Codex session "
                                   "logs; a name the dashboard cannot read shows unknown."),

@@ -431,7 +431,8 @@ The reserved `sd` namespace declares these settings:
   The queue is in the hub database; a `queue/queue.json` an earlier version left there is imported once and kept as `queue.json.imported-<stamp>`.
   Absence reads `$XDG_STATE_HOME/sd/lanes`. `SD_LANE_ROOT` overrides it. It grants nothing.
 - `sd.bulk_storage_root`: the folder for large uncommitted data, as `<root>/<repository>/`; see
-  [Parallel work](current-architecture.md#parallel-work). A bare `sd db backup` writes under `<root>/sd-workflow/backups`.
+  [Parallel work](current-architecture.md#parallel-work). A bare `sd db backup` writes under `<root>/sd-workflow/backups`,
+  and Machines' Disk area sizes the folder on the machine that names it.
   Absence is no bulk root: an ended build's logs then stay in `$XDG_STATE_HOME/sd/builds`. It grants nothing.
 - `sd.privacy_patterns`: the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one
   extended regular expression per line. Absence reads `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in
