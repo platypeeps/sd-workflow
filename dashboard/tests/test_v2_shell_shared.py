@@ -647,7 +647,7 @@ R.days = String(list.range('days', ['1', '7', '30'], '30')); R.any = String(list
                     "{ id: '7d', label: '7d' }", '<button class="chip">30 d</button>'):
             self.assertRegex(old, own, "the pattern knows each way a page drew one before")
         calls = {f.name for f in files if f.name != "shell.js" and re.search(r"(?:list\.|\{)range\('", f.read_text(encoding="utf-8"))}
-        self.assertEqual(calls, {"activity.js", "briefs.js", "cadence.js", "designs.js", "lane-runs.js", "metrics.js", "today.js"})
+        self.assertEqual(calls, {"activity.js", "briefs.js", "cadence.js", "designs.js", "lane-runs.js", "metrics.js", "today.js", "topics.js"})
 
     def test_enter_on_a_pick_summary_opens_its_menu_not_the_selected_row(self):
         R = run_keys("""R.summary = press('Enter', el('summary'));
@@ -892,7 +892,8 @@ class AFilterBarsActionsSitAtItsRight(unittest.TestCase):
                 with self.subTest(page=name, action=attrs):
                     self.assertTrue(reached, "a bar's action is a .btn straight in the bar, or in its .fbar")
         # The check sees the action the pack's pages hold today, so an empty find is no pass.
-        self.assertEqual({name for name, found in held.items() if found}, {"today.html"})
+        self.assertEqual({name for name, found in held.items() if found}, {"briefs.html", "today.html"})
+        self.assertEqual({attrs for attrs, _ in held["briefs.html"]}, {'class="btn quiet sm" href="/briefs/topics"'})
         self.assertTrue(all("Auto-pickup" in attrs or "data-pickup" in attrs for attrs, _ in held["today.html"]))
 
 
@@ -2416,7 +2417,7 @@ class TheRail(unittest.TestCase):
     def test_the_groups_are_now_work_knowledge_areas_fleet_and_each_reads_by_name(self):
         groups, _ = self.rail()
         self.assertEqual(groups, [
-            ["Now", ["Today", "Briefs", "Decide", "Messages"]],  # Today leads Now: the core puts it first
+            ["Now", [["Today", True, ["Briefs"]], "Decide", "Messages"]],  # Today leads Now: the core puts it first
             ["Work", ["Research", "Tasks", "Tickets", "Writing"]],
             ["Knowledge", [["Files", False, ["Designs", "Documents", "Learning", "Studio"]], "Notes", "Skills", "Watches"]],
             ["Areas", ["Personal"]],
@@ -2427,9 +2428,10 @@ class TheRail(unittest.TestCase):
         def shown(page):
             return {entry[0]: entry[1] for _, entries in self.rail(page)[0] for entry in entries if isinstance(entry, list)}
 
-        self.assertEqual(shown("Today"), {"Files": False})
-        self.assertEqual(shown("Files"), {"Files": True})
-        self.assertEqual(shown("Learning"), {"Files": True})
+        self.assertEqual(shown("Today"), {"Today": True, "Files": False})
+        self.assertEqual(shown("Files"), {"Today": False, "Files": True})
+        self.assertEqual(shown("Learning"), {"Today": False, "Files": True})
+        self.assertEqual(shown("Briefs"), {"Today": True, "Files": False})
         self.assertIn('<ul class="subnav" aria-label="Files pages" hidden>', self.rail("Today")[1])
         _, nav = self.rail("Learning")
         self.assertIn('<ul class="subnav" aria-label="Files pages">', nav)
@@ -2456,7 +2458,7 @@ class TheRail(unittest.TestCase):
     def test_a_sub_page_keeps_its_entrys_own_views_beside_the_pages_under_it(self):
         """sd:15969: on a page under Today the list held the pages and not Today's views, so Needs you, Queue and the rest
         left the rail. SHELL_VIEWS (/ui/sections.js) names each page's views: they stay, as links, in the same one list."""
-        before = ("window.SHELL_PAGES = { Today: '/today', Files: '/documents', Designs: '/designs' };\n"
+        before = ("window.SHELL_PAGES = { Today: '/today', Briefs: '/briefs', Files: '/documents', Designs: '/designs' };\n"
                   "window.SHELL_PLUGINS = [{ label: 'Calendar', route: '/calendar', views: [], area: { icon: 'package', key: '', under: 'Today' } },\n"
                   " { label: 'Runs', route: '/runs', views: [], area: { icon: 'package', key: '', under: 'Today' } }];\n"
                   "window.SHELL_VIEWS = { Today: [{ id: 'needs', label: 'Needs you' }, { id: 'queue', label: 'Queue' }, { id: 'pin-b', label: 'a pinned one' }],"
@@ -2467,14 +2469,14 @@ class TheRail(unittest.TestCase):
             found = re.search(r'<ul class="subnav" aria-label="Today pages"( hidden)?>(.*?)</ul>', nav, re.S)
             return bool(found.group(1)), re.findall(r'<a href="([^"]*)"[^>]*><span class="nm">([^<]*)</span>', found.group(2))
 
-        listed = [("/today#view=pin-b", "a pinned one"), ("/calendar", "Calendar"), ("/today#view=needs", "Needs you"), ("/today#view=queue", "Queue"), ("/runs", "Runs")]
+        listed = [("/today#view=pin-b", "a pinned one"), ("/briefs", "Briefs"), ("/calendar", "Calendar"), ("/today#view=needs", "Needs you"), ("/today#view=queue", "Queue"), ("/runs", "Runs")]
         self.assertEqual(subs("Calendar"), (False, listed))
         self.assertEqual(subs("Runs"), (False, listed))
         order = "window.SHELL_ORDER = { Today: ['Queue', 'Runs'] };\n"
-        self.assertEqual([name for _, name in subs("Calendar", order)[1]], ["Queue", "Runs", "a pinned one", "Calendar", "Needs you"])
+        self.assertEqual([name for _, name in subs("Calendar", order)[1]], ["Queue", "Runs", "a pinned one", "Briefs", "Calendar", "Needs you"])
         # On the entry's own page the view switch adds the views (view:start), and a closed list holds the pages alone.
-        self.assertEqual(subs("Today"), (False, [("/calendar", "Calendar"), ("/runs", "Runs")]))
-        self.assertEqual(subs("Tasks"), (True, [("/calendar", "Calendar"), ("/runs", "Runs")]))
+        self.assertEqual(subs("Today"), (False, [("/briefs", "Briefs"), ("/calendar", "Calendar"), ("/runs", "Runs")]))
+        self.assertEqual(subs("Tasks"), (True, [("/briefs", "Briefs"), ("/calendar", "Calendar"), ("/runs", "Runs")]))
 
     def test_the_palette_and_a_g_key_open_what_the_rail_opens(self):
         """Batch review of sd:15969: the palette's "Go to" an entry with no page said "not built yet", as go() read the entry's own
@@ -2515,15 +2517,42 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
                  " Fleet: 'Metrics', '': ['Help', 'Settings'] };\n")
         groups = dict(self.rail(before=order)[0])
         self.assertEqual(groups["Work"], ["Writing", "Tasks", "Research", "Tickets"])
-        self.assertEqual(groups["Now"], ["Decide", "Today", "Briefs", "Messages"], "the operator's order outranks the core's first entry")
+        self.assertEqual(groups["Now"], ["Decide", ["Today", True, ["Briefs"]], "Messages"], "the operator's order outranks the core's first entry")
         self.assertEqual(groups["Knowledge"][0], ["Files", False, ["Studio", "Documents", "Designs", "Learning"]])
         self.assertEqual(groups["Fleet"], ["Activity", "Jobs", "Machines", "Metrics"], "an order that is no list is no order")
         self.assertEqual(groups[""], ["Settings", "Help"], "the group with no name is not ordered")
         # sd:15785: the order before the operator's own goes to Settings' Sidebar view, each group's entries without the sub-entries.
-        self.assertEqual(self.usual, {"Now": ["Today", "Briefs", "Decide", "Messages"], "Work": ["Research", "Tasks", "Tickets", "Writing"],
+        self.assertEqual(self.usual, {"Now": ["Today", "Decide", "Messages"], "Work": ["Research", "Tasks", "Tickets", "Writing"],
                                       "Knowledge": ["Files", "Notes", "Skills", "Watches"], "Areas": ["Personal"],
                                       "Fleet": ["Activity", "Jobs", "Machines", "Metrics"]})
         self.assertIn("groups: GROUPS, railDefault: RAIL_DEFAULT,", SHELL_JS)
+
+    def test_briefs_sits_under_today_by_name_and_no_page_lists_topics(self):
+        """sd:15977 (operator 2026-12-26): on Today, on Briefs, on its Topics page (which is Briefs to the rail) and on a plugin
+        page under Today, Today's list is open and Briefs stands in it by name, with its count and no view under it."""
+        views = {page.section: plugins.page_views(str(V2 / page.html)) for page in registry.PAGES}
+        before = (f"window.SHELL_PAGES = {json.dumps({page.section: page.routes[0] for page in registry.PAGES})};\n"
+                  f"window.SHELL_VIEWS = {json.dumps(views)};\n"
+                  "window.SHELL_COUNTS = { pages: { Briefs: { state: 'info', n: 3, what: 'new briefs' } } };\n"
+                  "window.SHELL_PLUGINS = [{ label: 'Calendar', route: '/calendar', views: [], area: { icon: 'package', key: '', under: 'Today' } }];\n")
+        [topics] = re.findall(r'<body data-page="([^"]+)"', (V2 / "topics.html").read_text(encoding="utf-8"))
+
+        def today(page, more=""):
+            nav = self.rail(page, before=before + more)[1]
+            self.assertNotIn("Topics", nav)
+            [(hidden, held)] = re.findall(r'<ul class="subnav" aria-label="Today pages"( hidden)?>(.*?)</ul>', nav, re.S)
+            return bool(hidden), re.findall(r'<span class="nm">([^<]*)</span>', held), re.findall(r'aria-current="page"><span class="nm">([^<]*)', held), held
+
+        self.assertEqual(today("Today")[:3], (False, ["Briefs", "Calendar"], []))
+        shown = [view["label"] for view in views["Today"]]
+        for page in ("Briefs", topics, "Calendar"):
+            hidden, names, current, held = today(page)
+            self.assertEqual((hidden, current), (False, [page]))
+            self.assertEqual(names, sorted([*shown, "Briefs", "Calendar"], key=str.casefold))
+            self.assertRegex(held, r'href="/briefs"[^>]*><span class="nm">Briefs</span><span class="count[^>]*>3')
+        self.assertTrue(today("Tasks")[0])
+        self.assertEqual(today("Today", "window.SHELL_ORDER = { Today: ['Calendar', 'Briefs'] };\n")[1], ["Calendar", "Briefs"], "the operator's order wins")
+        self.assertEqual([view["label"] for view in views["Briefs"]], ["Briefs"])
 
     def test_fleet_opens_one_sub_list_its_own_and_hides_every_other(self):
         """sd:15977: the Fleet group on each of its pages, and on Checkouts, the plugin page under Machines, with the views
@@ -2905,7 +2934,8 @@ class TheOneViewModel(unittest.TestCase):
     PAGES = {p.stem: p.read_text(encoding="utf-8") for p in V2.glob("*.html")}
     # Tasks' List, Board and Matrix show one list three ways: a layout, not an area.
     # Their ids predate the switch; the page keeps a realm of the same id out of PAGE_VIEWS (tasks.js).
-    LAYOUT = {"tasks": {"btn", "menu", "board", "matrix", "list"}}
+    # Topics is a whole page, whose one section kept its id when it left Briefs (sd:15977).
+    LAYOUT = {"tasks": {"btn", "menu", "board", "matrix", "list"}, "topics": {"topics"}}
     TAB = re.compile(r"""role=["']?tab(list|panel)?\b|'role', 'tab|class="(subviews|sv)\b|\bsv-[a-z]""")
 
     def declared(self, stem):

@@ -79,7 +79,8 @@ class TheRegistration(Registers, unittest.TestCase):
 
     def test_decide_follows_today_in_now_with_reviews_chord_and_icon(self):
         now = re.search(r"\['Now',\s*\[(.*?)\]\],", GROUP_BLOCK).group(1)
-        self.assertIn("['Today', 'sunrise', 't'], ['Decide', 'list-checks', 'l']", now)
+        # sd:15977: Briefs, Today's sub-entry, stands between the two rows and not between the two entries.
+        self.assertIn("['Today', 'sunrise', 't'], ['Briefs', 'inbox', 'i', 'Today'], ['Decide', 'list-checks', 'l']", now)
         self.assertIn('<symbol id="i-list-checks"', (STATIC / "icons.js").read_text(encoding="utf-8"))
 
 

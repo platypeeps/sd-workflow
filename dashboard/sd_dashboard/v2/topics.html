@@ -1,0 +1,60 @@
+<!doctype html>
+<!--
+  Topics (system sd:5778), at /briefs/topics: a page of its own the Briefs page opens (sd:15977), so the rail marks Briefs.
+  Data: /api/briefs (briefs_screen.topics, with each brief's signal topics). Writes: the topic.* commands, through
+  POST /api/actions/run.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Topics · system</title>
+<link rel="stylesheet" href="/ui/fonts.css">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script src="/ui/theme.js"></script>
+<script src="/ui/markup.js"></script>
+<link rel="stylesheet" href="/ui/shell.css">
+<link rel="stylesheet" href="/ui/briefs.css">
+</head>
+<body data-page="Briefs" data-scope="briefs" data-scope-note="research topics">
+<script src="/ui/icons.js"></script>
+<div class="shell">
+  <main id="main">
+    <header class="head">
+      <div>
+        <p><a href="/briefs">Back to Briefs</a></p>
+        <h1>Topics</h1>
+        <p>The research topics the brief routines follow, and the briefs that named them</p>
+      </div>
+    </header>
+    <div id="state" hidden></div>
+
+    <!-- The toolbar standard (sd:5281): the shell's Shapeshift bar filters the table. -->
+    <div class="toolbar" id="toolbar" data-shift></div>
+
+    <section id="view-topics" aria-labelledby="top-h">
+      <div class="sec-head">
+        <h2 id="top-h">Topics <button class="help" type="button" aria-label="Help: Topics" data-help="<b>One row per research topic,</b> active first. Last signal is the newest brief in the read that names the topic among its signal topics; days counts those briefs' days in the range. Memory is the newest line of the topic's Memory section, and Sources counts its Sources lines; the hub's brief routines rewrite both. A topic opens on Tasks, where it is edited. Remove retires a topic; Delete removes its row for good.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p class="tally" id="topic-tally"></p>
+        <div class="tools"><button class="btn quiet" type="button" data-cmd="topic.add" data-obj="topics">Add topic…</button></div>
+      </div>
+      <div class="filters toolbar-2" aria-label="Filters"><div class="fhost" id="range"></div></div>
+      <table class="ledger" aria-labelledby="top-h">
+        <thead><tr><th scope="col">Topic</th><th scope="col">Slug</th><th scope="col">Stage</th><th scope="col">Last signal</th><th scope="col">In range</th><th scope="col">Memory</th><th scope="col" class="r">Sources</th><th scope="col" class="act"><span class="sr">Actions</span></th></tr></thead>
+        <tbody id="topic-rows"></tbody>
+      </table>
+      <p class="note" id="topic-note"></p>
+    </section>
+
+  </main>
+
+  <div class="details" id="details"><p class="why">A topic opens on its own page. Add topic files a candidate.</p></div>
+</div>
+<script src="/ui/sections.js"></script>
+<script src="/ui/read.js"></script>
+<script src="/ui/commands.js"></script>
+<script src="/ui/topics.js"></script>
+<script src="/ui/shell.js"></script>
+</body>
+</html>

@@ -23,7 +23,9 @@ Publish to writes `fields.publish.<channel>` on the item and queues the brief;
 Unticking asks first, queues the copy for the trash and drops the field; Undo ticks it again.
 Publish now drains its requests, as on Documents.
 
-Topics (system sd:5778) is the page's third view: one row per `sdw.topic` row, active first, from the
+Topics (system sd:5778) is a page of its own at `/briefs/topics` (sd:15977), which the Topics button at the right end of
+the bar opens; Back to Briefs leads back, and the sidebar lists no entry for it, since Briefs is the entry it belongs to.
+It holds one row per `sdw.topic` row, active first, from the
 same document's `topics` (`briefs_screen.topics`, through `records.list_rows`). Each row shows the slug, the stage,
 the newest line of its `## Memory` section with the line count, and how many lines its `## Sources` section holds;
 the hub's brief routines rewrite both, and a topic without one says so. A topic opens on Tasks, where it is edited.
@@ -32,6 +34,6 @@ a topic to retired, which the brief routines skip (they read `--status active`),
 Restore (`topic.restore`) moves a retired topic back to candidate; Delete (`topic.delete`) removes its row through
 `sd db item remove`.
 Last signal and the days in range come from each brief's `signal_topics`, which pack sd:5798 copies into its
-record. Until then no brief records them, and the view says signal is not recorded, never quiet; a range with any
+record. Until then no brief records them, and the page says signal is not recorded, never quiet; a range with any
 brief that records none counts no topic as quiet. A failed brief read shows signal as not read, and a failed topic
-read says so with its cause and leaves the briefs.
+read says so with its cause. The Range dropdown sets the days, `?range=` in the address.

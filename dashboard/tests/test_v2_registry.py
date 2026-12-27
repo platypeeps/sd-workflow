@@ -336,6 +336,8 @@ class TheRoutes(BrowserSession):
             for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 found += [f"{name}:{number}: {line.strip()[:160]}" for match in link.finditer(line)
                           if match[1] != "health" or line[match.end():match.end() + 1] in "?#"]
+                # sd:15977: Topics left Briefs for /briefs/topics.
+                found += [f"{name}:{number}: {line.strip()[:160]}"] if "#view=topics" in line else []
         self.assertEqual(found, [])
 
 

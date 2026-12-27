@@ -20,7 +20,7 @@ from pathlib import Path
 
 QUEUES = (("blog-idea", "inbox", "Blog Ideas", "/sdw/writing#ideas"), ("tip", "inbox", "Tips", "/sdw/writing#tips"),
           ("market", "candidate", "Market Watch", "/sdw/watches?stage=candidate"),
-          ("topic", "candidate", "Topics", "/briefs#view=topics"), ("lead", "inbox", "News leads", "/decide#view=ideas"))
+          ("topic", "candidate", "Topics", "/briefs/topics"), ("lead", "inbox", "News leads", "/decide#view=ideas"))
 #: The queues the bulk Decline serves, and those whose rows carry a score: a market row has none, so its Decline is by
 #: age alone.
 DECLINES = ("blog-idea", "tip", "market", "lead")

@@ -66,9 +66,10 @@
   // item:end
   const GROUPS = [
     // sd:11203: Designs sits in Knowledge, after Studio (operator 2026-11-30).
-    // build (sd:5781): the Now group by job: Today what wants you, Decide what waits on a ruling (Decisions, Scoring), then Briefs and Queue.
+    // build (sd:5781): the Now group by job: Today what wants you, Decide what waits on a ruling (Decisions, Scoring).
+    // Operator 2026-12-26 (sd:15977): Briefs sits under Today.
     // sd:11382: Messages, the watchers' feed; the framework's own page (operator 2026-12-24).
-    ['Now',       [['Today', 'sunrise', 't'], ['Decide', 'list-checks', 'l'], ['Briefs', 'inbox', 'i'], ['Messages', 'message-square', 'j']]],
+    ['Now',       [['Today', 'sunrise', 't'], ['Briefs', 'inbox', 'i', 'Today'], ['Decide', 'list-checks', 'l'], ['Messages', 'message-square', 'j']]],
     ['Work',      [['Tasks', 'list-todo', 'k'], ['Tickets', 'circle-dot', 'u'], ['Writing', 'pen-line', 'w'], ['Research', 'flask-conical', 'r']]],
     // Operator 2026-12-24 (sd:15772): Files is an entry of Knowledge, and what is made and kept sits under it, by name
     // (the fourth field names the entry a page sits under). Books and Videos were views of Documents.

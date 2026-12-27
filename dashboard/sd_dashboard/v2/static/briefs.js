@@ -6,11 +6,10 @@
 const { html, put, plural, cells } = window.markup;
 // sd:11229: the rail counts the new briefs (the document's attention); unknown until the first read.
 window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'briefs not read' };
-window.PAGE_COMMANDS = [];
-// The list and Topics are the shell's views (shell.js, view:start). The cadence strip is Jobs' Cadence view (cadence.js). The Range dropdown leads the filter row.
-// system sd:5778: Topics is the second view, one row per research topic (briefs_screen.topics).
+window.PAGE_COMMANDS = [{ label: 'Open Topics', icon: 'list-checks', run: () => location.href = '/briefs/topics' }];
+// The list is the one view. Topics is its own page, /briefs/topics (topics.js); the cadence strip is Jobs' Cadence view (cadence.js).
 window.PAGE_AREAS = 'list';
-window.PAGE_VIEWS = [{ id: 'list', label: 'Briefs', key: 'b' }, { id: 'topics', label: 'Topics' }];
+window.PAGE_VIEWS = [{ id: 'list', label: 'Briefs', key: 'b' }];
 // The shell's Shapeshift bar (sd:5539) filters the list through shell:filter.
 window.PAGE_FILTER = { list: 'subject, source and first lines' };
 addEventListener('DOMContentLoaded', () => {
@@ -20,8 +19,7 @@ addEventListener('DOMContentLoaded', () => {
 
   // ---------- Data (build) ----------
   // BRIEFS: { id (the stem), item, subj, src, series, day, at (null when not known), words, lead }. READ: when the server read them.
-  // TOPICS: briefs_screen.topics, { state, reason, rows: [{ item, title, slug, stage, memory, memory_lines, sources }] }.
-  let BRIEFS = [], SOURCES = [], READ = null, READER = null, WATCH = '', LOADED = false, TOPICS = null;
+  let BRIEFS = [], SOURCES = [], READ = null, READER = null, WATCH = '', LOADED = false;
   const DAY_MS = 864e5;
   const RANGES = { '24h': 1, '7d': 7, '30d': 30 };
   // build: the reference had one fixed week of sample mail; the range here is the last 1, 7 or 30 days before the read.
@@ -88,34 +86,6 @@ addEventListener('DOMContentLoaded', () => {
   RANGE.addEventListener('change', e => { const P = { range }; shell.list.pickChange(e, P, () => {
     range = P.range; DAYS = days(); if (F.day && !DAYS.includes(F.day)) F.day = ''; page = 1; renderRange(); update();
   }); });
-
-  // ---------- Topics (system sd:5778) ----------
-  // A brief names its signal topics only once pack sd:5798 copies them into its record (`topics`, else null). A brief with
-  // null is not recorded, never quiet: with none recorded, every topic's signal says so instead of a count.
-  function renderTopics() {
-    // A failed brief read says nothing about the briefs' records: signal is not read. A range whose briefs record no topics
-    // is not recorded, though an older brief does; a count of none needs every brief in the range to record its topics.
-    const rows = TOPICS?.state === 'read' ? TOPICS.rows : [], recorded = BRIEFS.filter(b => Array.isArray(b.topics));
-    const unread = !READER || READER.state === 'error';
-    const unrecorded = ranged().filter(b => !Array.isArray(b.topics)).length;
-    const lines = (n, none, one, many) => n === null || n === undefined ? html`<span class="u">no ${none} section</span>` : n ? plural(n, one) : many;
-    put(document.getElementById('topic-rows'), html`${rows.map(t => {
-      const mine = recorded.filter(b => t.slug && b.topics.includes(t.slug));
-      const last = mine.reduce((m, b) => b.day > m ? b.day : m, ''), on = new Set(mine.filter(inRange).map(b => b.day)).size;
-      const days = on ? plural(on, 'day') : unrecorded ? html`<span class="u">not recorded</span>` : `none in ${range === '24h' ? '24 hours' : `${RANGES[range]} days`}`;
-      const signal = unread ? html`<td class="u">not read</td><td class="u">not read</td>`
-        : recorded.length ? html`<td>${last ? html`<time datetime="${last}">${last.slice(5)}</time>` : 'none read'}</td><td>${days}</td>`
-        : html`<td class="u">not recorded</td><td class="u">not recorded</td>`;
-      return html`<tr data-topic="${t.title}"><td class="what"><a href="${shell.itemHref(t.item)}">${t.title}</a></td><td>${t.slug || '–'}</td><td>${t.stage || '–'}</td>${signal}<td>${t.memory || (t.memory_lines === 0 ? 'empty' : lines(t.memory_lines, 'Memory'))}${t.memory_lines > 1 ? html`<small>${plural(t.memory_lines, 'line')}</small>` : ''}</td><td class="r">${lines(t.sources, 'Sources', 'source', 'empty')}</td><td class="act">${C.rowActions(`topic:${t.item}`)}</td></tr>`;
-    })}`);
-    const note = TOPICS?.state === 'error' ? `The topics were not read: ${TOPICS.reason}. Reload retries it.`
-      : !TOPICS ? '' : !rows.length ? 'The workflow database holds no topic row.'
-      : unread ? 'Signal was not read: the briefs were not read. Reload retries it.'
-      : !recorded.length ? 'No brief records its signal topics yet (pack sd:5798), so signal is not recorded, never quiet.'
-      : unrecorded ? `${plural(unrecorded, 'brief')} in range ${unrecorded === 1 ? 'records' : 'record'} no signal topics; ${unrecorded === 1 ? 'it counts' : 'they count'} as not recorded, never as quiet.` : '';
-    put(document.getElementById('topic-note'), html`${note}`);
-    shell.view.count('topics', rows.filter(t => t.stage !== 'retired').length);  // sd:8018: open topics only
-  }
 
   // ---------- Filters ----------
   // build (sd:5158): Source is a dropdown of checkboxes, so any sources at once, and Day a select of the days with a brief;
@@ -197,7 +167,7 @@ addEventListener('DOMContentLoaded', () => {
   });
   tbody.addEventListener('click', e => { if (e.target.closest('.rowact')) return; const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true); });
 
-  function draw() { renderAnnunciator(); renderTopics(); renderFilters(); renderRows(); writeURL(); }
+  function draw() { renderAnnunciator(); renderFilters(); renderRows(); writeURL(); }
   // A filter that matches nothing leaves no brief in Details and no command armed; the first match comes back with it.
   function update() {
     draw(); if (!LOADED) return;
@@ -231,35 +201,12 @@ addEventListener('DOMContentLoaded', () => {
   // ---------- Start (build: read /api/briefs through shell.read, then draw) ----------
   // The reader (read.js, sd:2418) holds the guards: of overlapping reads only the newest draws, a brief the
   // read no longer lists runs no command, and a selection whose brief is gone moves to the first shown brief or clears.
-  // sd:6703: Add topic files a candidate; Remove retires a topic (the brief routines read active ones only), Restore
-  // brings a retired one back as a candidate, and Delete removes its row for good. Each runs through /api/actions/run and reads the page again.
-  const shq = v => `'${String(v ?? '').replace(/'/g, "'\\''")}'`;
-  const ranAgain = (o, action, ids) => window.commands.runAction(o, action, ids).then(said => briefs.reread().then(() => said));
-  C.register(
-    { id: 'topic.add', on: 'topic list', label: 'Add topic', does: 'Files a candidate topic; you activate it in Tasks.', key: 'a', icon: 'plus', risk: 'safe', executes: true,
-      fields: () => [{ name: 'title', label: 'Title', required: true, help: 'Its slug is the title in lower case, words joined by hyphens.' }],
-      consequence: () => 'This adds a candidate topic. The brief routines read it once you make it active.',
-      cli: (o, v) => `sd store add sdw.topic ${shq(v?.title || 'TITLE')}`, sends: () => 'POST /api/actions/run {action: topic.add, title}',
-      run: (o, v) => ranAgain(o, 'topic.add', { title: v?.title || '' }) },
-    { id: 'topic.remove', on: 'topic', label: 'Remove', does: 'Retires the topic: no brief routine reads it; its Memory and Sources stay.', key: 'm', risk: 'confirm', executes: true,
-      when: o => o.stage !== 'retired' || 'retired already', consequence: o => `This moves ${o.label} to retired. The brief routines read it no more; its Memory and Sources stay, and Delete removes it for good.`,
-      cli: o => `no sd verb: the dashboard moves #${o.item} to retired, as Tasks moves it`, sends: o => `POST /api/actions/run {action: topic.remove, item: ${o.item}}`,
-      run: o => ranAgain(o, 'topic.remove', { item: o.item }) },
-    { id: 'topic.delete', on: 'topic', label: 'Delete', does: 'Deletes the topic\'s row for good, with its Memory and Sources.', key: 'x', risk: 'confirm', executes: true,
-      consequence: o => `This deletes ${o.label} (#${o.item}) for good: its body, its Memory and its Sources are lost. A backup and a removal record are made first. Remove keeps them.`,
-      cli: o => `sd db item remove ${o.item} --who dashboard --reason ${shq(`Deleted on the dashboard: sdw.topic ${o.label}`)}`, sends: o => `POST /api/actions/run {action: topic.delete, item: ${o.item}}`,
-      run: o => ranAgain(o, 'topic.delete', { item: o.item }) },
-    { id: 'topic.restore', on: 'topic', label: 'Restore', does: 'Brings a retired topic back as a candidate; you activate it in Tasks.', key: 'e', risk: 'confirm', executes: true,
-      when: o => o.stage === 'retired' || `${o.stage || 'no stage'}: Restore brings back a retired topic`, consequence: o => `This moves ${o.label} from retired to candidate. The brief routines read it once you make it active.`,
-      cli: o => `no sd verb: the dashboard moves #${o.item} to candidate, as Tasks moves it`, sends: o => `POST /api/actions/run {action: topic.restore, item: ${o.item}}`,
-      run: o => ranAgain(o, 'topic.restore', { item: o.item }) });
   const briefs = shell.read({
     source: '/api/briefs', what: 'the briefs',
     adopt: doc => {
       window.PAGE_ATTENTION = doc.attention || { state: 'unknown', n: 0, what: 'briefs not read' }; shell.attention?.(window.PAGE_ATTENTION);
       READ = doc.read; READER = doc.reader || { state: 'error', reason: 'no reader in the answer', total: 0, shown: 0 };
       WATCH = doc.watchdog?.available ? 'read' : (doc.watchdog?.reason || 'no watchdog reader');
-      TOPICS = doc.topics || { state: 'error', reason: 'no topics in the answer', rows: [] };
       BRIEFS = READER.state === 'error' ? [] : (doc.briefs || []);
       SOURCES = [...new Set(BRIEFS.map(b => b.src))].sort((a, b) => a.localeCompare(b));
       // sd:15969: a pick or a link may name a source as it was before or after the read folded it (briefs_screen._fold), so it
@@ -272,12 +219,10 @@ addEventListener('DOMContentLoaded', () => {
         : !BRIEFS.length ? { kind: 'empty', title: 'No briefs', text: 'The workflow database holds no routine brief. A scheduled job or a session files one with sd reports brief add; it shows here at its next read.', source }
         : READER.skipped || capped() ? { kind: 'partial', text: [READER.skipped ? `${plural(READER.skipped, 'row')} skipped: not a brief.` : '', capped() ? `Showing the newest ${READER.shown}; older briefs are in the database. Counts before ${oldest().slice(5)} are not read.` : ''].filter(Boolean).join(' '), source }
         : null;
-      const topics = TOPICS.rows.map(t => ({ id: `topic:${t.item}`, type: 'topic', label: t.title, item: t.item, stage: t.stage }));
-      return { objects: [...BRIEFS.map(window.briefDetails.object), ...topics, { id: 'topics', type: 'topic list', label: 'Topics' }], state };
+      return { objects: BRIEFS.map(window.briefDetails.object), state };
     },
     // Nothing from the last read stays on screen: rows and the observed time.
-    clear: err => { READ = null; READER = { state: 'error', reason: err.message, total: 0, shown: 0 }; BRIEFS = [];
-      TOPICS = { state: 'error', reason: err.message, rows: [] }; SOURCES = []; LOADED = true; },
+    clear: err => { READ = null; READER = { state: 'error', reason: err.message, total: 0, shown: 0 }; BRIEFS = []; SOURCES = []; LOADED = true; },
     draw: () => { renderRange(); draw(); },
     current: () => selected,
     first: () => BRIEFS.find(match)?.id,
