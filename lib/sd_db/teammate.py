@@ -49,7 +49,7 @@ MAX_BUDGET_MINUTES = 1440
 #: The item statuses a run may not start on.
 CLOSED = ("done", "cancelled")
 #: A status note's move to done or ready, and who made it (`unlanded`).
-MOVE = re.compile(r"-> (done|ready) by ([^\s,:]+)")
+MOVE = re.compile(r"\S+ -> (done|ready) by ([^\s,:]+)")
 #: Why a repository may hold a second open branch beside its open bundle (pack sd:7737): a change that moves
 #: state in steps gets its own PR, and a bundle already in the lane takes no more commits; an urgent item
 #: (`fields.urgent`) builds beside it, alone or with items of its own area (operator ruling #64744, sd:9700).
@@ -122,7 +122,7 @@ def unlanded(connection, item: int, lanes: dict | None = None) -> bool:
                           (item, build.SCOPE, run["row"])).fetchone():
         return False
     for note in connection.execute("SELECT timestamp, body FROM note WHERE item = ? AND kind = 'status_change'", (item,)):
-        move = MOVE.search(note["body"] or "")
+        move = MOVE.match(note["body"] or "")
         if move and since(note["timestamp"]) and (
                 move[1] == "done" or move[2] not in (*build.MACHINE_CLAIMANTS, build.PICKUP)):
             return False

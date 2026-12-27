@@ -222,7 +222,7 @@ def run(args: argparse.Namespace) -> int:
                 return 0
         else:
             result = reporting.ingest_log(connection, job=args.job, run_id=args.run_id, started=args.started,
-                ended=args.ended, exit_code=args.exit_code, log_path=args.log, offset=args.offset, end=args.end)
+                ended=args.ended, exit_code=args.exit_code, log_path=args.log, offset=args.offset)
         print(json.dumps(result, ensure_ascii=False, indent=None if args.json else 2))
         return 0
     except (sd_db.SdDbError, ValueError, KeyError, OSError) as error:
@@ -487,8 +487,7 @@ def register(groups: Any) -> None:
                 for option in ("run-id", "started", "ended", "log"):
                     command.add_argument("--" + option, required=True)
                 command.add_argument("--exit-code", type=int, required=True)
-                command.add_argument("--offset", type=int, default=0, help="the byte of the log the run starts at")
-                command.add_argument("--end", type=int, help="the byte the run's own lines stop at; default: the log's end")
+                command.add_argument("--offset", type=int, default=0)
         if name == "reports":
             register_briefs(verbs)
             register_messages(verbs)

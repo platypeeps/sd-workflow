@@ -126,20 +126,6 @@ class Controls(unittest.TestCase):
         self.assertEqual(self.cli("reports", "list", "--open").stdout, "no open reports\n")
         self.assertEqual(json.loads(self.cli("reports", "list", "--open", "--json").stdout), [])
 
-    def test_reports_ingest_end_stops_before_a_later_runs_lines(self):
-        """sd:15878: `--end` bounds a run that waited, so a later run's finding is not filed under it."""
-        text = "clean\n"
-        run = self.ingest("waited", 0, text + "SD_REPORT_ATTENTION: a later run's\n")
-        done = self.cli(*run, "--end", str(len(text)))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.reports(), [])
-        refused = self.cli(*run, "--offset", "3", "--end", "2")
-        self.assertEqual(refused.returncode, 1, refused.stdout)
-        self.assertIn("end offset", refused.stderr)
-        cut = self.cli(*run, "--end", "9999")
-        self.assertEqual((cut.returncode, cut.stdout), (1, ""))
-        self.assertIn("before the end offset 9999; nothing was recorded", cut.stderr)
-
     def test_reports_sweep_previews_then_closes_and_names_why(self):
         """sd:9759: `sd reports sweep` runs the Needs you sweep; --dry-run lists what would close and writes nothing."""
         from sd_db import connect

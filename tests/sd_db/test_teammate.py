@@ -474,6 +474,10 @@ class Ownership(Case):
         self.landed(item, after=-60)
         self.landed(self.item(status="planning"))
         self.landed(item, finished_at="soon")
+        transition(self.db, item, "blocked", who="lead", reason="a note said in_progress -> done by robin")
+        transition(self.db, item, "in_progress", who="lead")
+        self.db.execute("UPDATE note SET timestamp = ? WHERE item = ? AND body LIKE '%-> in_progress by%'", (later(clock(), -3600), item))
+        self.db.commit()
         self.landed(item, branch=[])  # a checkpoint whose branch is no name (sd:16008) names none, and stops nothing
         self.assertEqual(self.release(), [], "another branch, an earlier merge, another item and an unread time prove nothing")
         self.landed(item)
