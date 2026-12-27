@@ -39,9 +39,8 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   const unknownBlock = why => html`<p class="state-unknown"><b>▨ Not read.</b> ${why}</p>`;
   const track = (pct, cls = '') => html`<svg class="track${pct == null ? ' hatch' : ''}" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true">${pct == null ? '' : html`<rect class="fill ${cls}" width="${Math.max(0, Math.min(100, pct)).toFixed(1)}" height="1"/>`}</svg>`;
   let DOC = null, EV = {}, CELLS = [], selected = null, FIRST = null, SAID = null;
-  // The range segment: 7d and 6mo are live; the others say why not (pack sd:7084, sd:7208).
-  const RANGES = [{ id: '24h', off: 'Most sources here are daily or weekly; 24h would be one reading' }, { id: '7d' },
-    { id: '30d', off: '30d switches on once the cost ledger holds 30 days of rows' }, { id: '6mo' }];
+  // The range: 7d and 6mo are live; the others say why not (pack sd:7084, sd:7208).
+  const RANGE_OFF = { '24h': 'Most sources here are daily or weekly; 1 day would be one reading', '30d': '30 days switches on once the cost ledger holds 30 days of rows' };
   const asked = new URLSearchParams(location.search);
   let range = asked.get('range') === '6mo' ? '6mo' : '7d';
   // The month the picker names, YYYY-MM, or '' for this one (pack sd:7524).
@@ -421,7 +420,6 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   const PH = [{ id: 'queue', label: 'Queue wait' }, { id: 'build', label: 'Build' }, { id: 'gated', label: 'Review and fix: full-gate lane rounds' },
     { id: 'review', label: 'Review and fix: review-only rounds' }, { id: 'wait', label: 'Lane wait' }, { id: 'tripped', label: 'Lane breaker hold' }, { id: 'prepare', label: 'Lane prepare' },
     { id: 'post', label: 'Post-merge' }];
-  const PH_WINDOWS = [{ id: 'today', label: 'Today' }, { id: '7d', label: '7d' }, { id: '30d', label: '30d' }];
   const phm = s => s == null ? '-' : s < 5940 ? `${(s / 60).toFixed(s < 600 ? 1 : 0)} min` : `${(s / 3600).toFixed(1)} h`;
   // The segments of one bar, in phase order: each phase on record; review and fix as its gate part, then the rest.
   const segs = (p, gated) => PH.map(x => {
@@ -432,7 +430,6 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   const roundsText = r => `${plural(r.runs, 'build run')}, ${r.blocking} blocking, ${r.clean} clean, ${r.lane} lane`;
   function phases() {
     const P = DOC?.phases;
-    put($('ph-window'), html`${PH_WINDOWS.map(w => html`<button type="button" data-phwin="${w.id}" aria-pressed="${String(w.id === phWindow)}">${w.label}</button>`)}`);
     $('ph-say').textContent = '';
     if (!P || P.error) { const why = unknownBlock(P ? P.error : 'the Metrics document did not arrive');
       put($('ph-summary'), why); put($('ph-chart'), html``); put($('ph-body'), html``); $('ph-note').textContent = ''; return; }
@@ -565,7 +562,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   // One write: post, then read again. Landed: reread, and a toast with Undo when the command has an inverse. A 400 or 409
   // wrote nothing (server.action_route; queue_screen.py has the same contract): load again and say so. Anything else (a
   // 503, a refused session, no answer) may follow a landed write: load again and say the outcome is not known.
-  const said = (id, kind, text) => { SAID = { id, kind, text }; if (selected === id) show(id, false); };
+  const said = (id, kind, text) => { SAID = { id, kind, text }; if (selected === id && mine()) show(id, false); };
   function write(o, what, path, body, inverse) {
     const S = window.shell;
     S.post(path, body).then(answer => {
@@ -613,10 +610,13 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   }
 
   function ranges() {
-    put($('range'), html`${RANGES.map(r => html`<button type="button" data-range="${r.id}" aria-pressed="${String(r.id === range)}"${r.off ? html` aria-disabled="true" title="${r.off}"` : ''}>${r.id}</button>`)}`);
+    put($('range'), window.shell.list.range('range', ['24h', '7d', '30d', '6mo'], range, RANGE_OFF));
+    put($('ph-window'), window.shell.list.range('window', ['today', '7d', '30d'], phWindow));
   }
 
   // ---------- Reader (read.js) ----------
+  // settled.js's view stands on this page too: while it shows, Details and the selection are its own.
+  const mine = () => window.shell.view.current() !== 'settled';
   let reader = null;
   const load = () => { if (!DOC) slots({ kind: 'loading', what: 'the Metrics readings' }); return reader.load(); };
   // Read again (sd:5638): the shell's head button reads the Metrics readings again.
@@ -641,7 +641,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
       put($('subhead'), html`The Metrics readings could not be read.`);
       window.shell.attention({ state: 'unknown', n: 0, what: 'Metrics not read' });
     },
-    draw,
+    draw, active: mine,
     current: () => selected,
     first: () => FIRST,
     select: (id, opened) => show(id, opened),
@@ -651,12 +651,20 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   window.PAGE_COMMANDS = [
     { label: 'Read Metrics again', icon: 'rotate-ccw', run: () => load() },
   ];
-  window.PAGE_LIST = { rows: () => document.querySelectorAll('.tbl tbody tr[data-id]'), current: () => selected, select: id => show(id, false) };
+  window.PAGE_LIST = { rows: () => document.querySelectorAll('.tbl tbody tr[data-id]'), current: () => selected, select: id => show(id, false), when: mine };
 
   document.addEventListener('DOMContentLoaded', () => {
     const S = window.shell, C = S.commands;
     // sd:14215: every read of the Metrics document says so, whoever asks (Read again and its r key, the palette, a
     // write's reread, a new window, range or month), so a panel that reads its own document reads with it (lane-runs.js).
+    let away = false;
+    document.addEventListener('shell:view', () => {
+      if (!mine()) { away = true; return; }
+      if (!away) return;
+      away = false;
+      const id = EV[selected] ? selected : FIRST;
+      if (EV[id]) show(id); else { C.select(null); spec.unselect(); }
+    });
     const reads = S.read(spec), told = how => (...a) => { document.dispatchEvent(new CustomEvent('metrics:read')); return reads[how](...a); };
     reader = { load: told('load'), reread: told('reread') };
     // ---------- Commands (products/system/commands.md) ----------
@@ -693,19 +701,13 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     });
     // Phases (sd:11155): a window reads the page again; a segment or bar under the pointer or focus says itself.
     $('snapshot-save').addEventListener('click', saveSnapshot);
-    $('ph-window').addEventListener('click', e => {
-      const c = e.target.closest('button[data-phwin]'); if (!c || c.dataset.phwin === phWindow) return;
-      phWindow = c.dataset.phwin; S.url(query()); load();
-    });
+    $('ph-window').addEventListener('change', e => { const P = { window: phWindow };
+      S.list.pickChange(e, P, () => { phWindow = P.window; S.url(query()); ranges(); load(); }); });
     const phSay = e => { const el = e.target.closest?.('[data-say]'); if (el) $('ph-say').textContent = el.dataset.say; };
     $('ph-chart').addEventListener('mouseover', phSay);
     $('ph-chart').addEventListener('focusin', phSay);
-    $('range').addEventListener('click', e => {
-      const c = e.target.closest('button[data-range]'); if (!c) return;
-      if (c.getAttribute('aria-disabled') === 'true') { S.toast(c.title); return; }
-      if (c.dataset.range === range) return;
-      range = c.dataset.range; S.url(query()); ranges(); load();
-    });
+    $('range').addEventListener('change', e => { const P = { range };
+      S.list.pickChange(e, P, () => { range = P.range; S.url(query()); ranges(); load(); }); });
     // The month picker (pack sd:7524): a month reads that month; a cleared one reads this one again.
     $('month').addEventListener('change', e => {
       const v = /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(e.target.value) ? e.target.value : '';

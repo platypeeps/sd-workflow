@@ -5,9 +5,13 @@
 // The page reads /api/reports through the shell's reader (read.js, sd:2487), which holds the generation, retirement and
 // failure rules; Acknowledge's Undo posts the reopen route with the revision the acknowledge answered (sd:2395).
 // A report's Details and commands are report-details.js's (sd:5636), which the HOA and Home pages' Reports views draw too.
+// The list is the Reports view of Jobs (sd:15977), beside the views of health.js and cadence.js. The badge and the head's
+// count are the reports', so this script reads when the page opens; the address, the keys and Details are its only while its
+// view shows.
 const { html, put, plural, cells } = window.markup;
 const RD = window.reportDetails, { G, I, dayName, glyphClass } = RD;
 const byId = id => document.getElementById(id);
+const on = () => window.shell.view.current() === 'reports';
 
 // ---------- Data (build): /api/reports, read through shell.read on load and after each write ----------
 let M = null, DOC = null, READ = '', DAYS = [], ROWS = [], JOBS = {}, CAD = {}, FAMILIES = [], FAM_OF = {}, byJob = {};
@@ -17,7 +21,7 @@ const why = s => DOC?.sources?.[s] || '';
 function absorb(doc) {
   M = RD.model(doc);
   ({ doc: DOC, read: READ, days: DAYS, rows: ROWS, jobs: JOBS, cad: CAD, families: FAMILIES, famOf: FAM_OF, byJob } = M);
-  document.body.dataset.observed = READ; // shell time cells count from the reading, not from now
+  if (on()) document.body.dataset.observed = READ; // shell time cells count from the reading, not from now
 }
 // A job's cadence mark on a day (report-details.js): the lamps and a report's Last 7 days read the same marks.
 const mark = (job, day) => RD.mark(M, job, day);
@@ -143,7 +147,16 @@ let shown = [];
 const tbody = byId('rows');
 byId('rows-head').addEventListener('click', e => { if (window.shell.list.sortBy(e, L)) window.shell.list.keepFocus(e, renderRows); });
 byId('pager').addEventListener('click', e => { if (window.shell.list.paging(e, L)) window.shell.list.keepFocus(e, renderRows); });
-document.addEventListener('shell:view', () => { L.page = 1; if (DOC) renderRows(); });
+// Another view of the page took the address, the clock and Details while it showed: this one takes them back.
+let away = false;
+document.addEventListener('shell:view', e => {
+  if (e.detail.id !== 'reports') { away = true; return; }
+  window.PAGE_LIST = LISTED; window.PAGE_AGAIN = AGAIN;
+  L.page = 1; if (!DOC) return;
+  if (READ) document.body.dataset.observed = READ;
+  renderRows(true); pick(sel); writeURL();
+  if (away) { away = false; load(); } // a write on the other view may have changed these rows
+});
 const matches = r => window.shell.view.inArea(r) && fits(r);
 function fits(r) {
   if (F.job && r.job !== F.job) return false;
@@ -159,7 +172,7 @@ function stCell(r) {
   return r.open ? html`<td class="st open">${I('inbox')}open</td>` : html`<td class="st">${I('check')}acknowledged</td>`;
 }
 // sd:10438: a job's filter that shows no report says whether the filters hide its reports or it filed none, then
-// offers the list's Clear all and the job's run history on Health > Jobs (sd:11304).
+// offers the list's Clear all and the job's run history on Schedules (sd:11304).
 function nothing() {
   if (!DOC.reports) return `The reports were not read: ${why('reports')}.`;
   if (!F.job) return 'Nothing matches. Clear a filter, or press → in the bar to capture it as a task.';
@@ -167,7 +180,7 @@ function nothing() {
   const said = F.status === 'act' ? `No ${F.job} report needs action` : `No ${F.job} report matches these filters`;
   const runs = last === 'ok' ? ' Its last run succeeded.' : '';
   return html`${all ? `${said}: the filters hide its ${all} report${all === 1 ? '' : 's'}.` : `${F.job} has filed no report.`}${runs}
-    <button class="linkbtn" type="button" data-empty="all">Show all reports</button>${CAD[F.job] ? html` <a href="/health?q=${encodeURIComponent(F.job)}#view=jobs">Its last 7 days on Health &gt; Jobs</a>` : ''}`;
+    <button class="linkbtn" type="button" data-empty="all">Show all reports</button>${CAD[F.job] ? html` <a href="/jobs?q=${encodeURIComponent(F.job)}#view=jobs">Its last 7 days on Schedules</a>` : ''}`;
 }
 // read: the reader draws, and its settle picks the selection, so no reconcile runs here.
 function renderRows(read) {
@@ -178,7 +191,7 @@ function renderRows(read) {
   // The tab counts the open reports the filters show (sd:8018), not the acknowledged ones.
   if (DOC.reports) window.shell.view.split('reports', ROWS.filter(r => r.open && fits(r))); else window.shell.view.count('reports', null);
   const slice = list.pageOf(shown, L);
-  if (started) writeURL();
+  if (started && on()) writeURL();
   put(byId('rows-head'), list.sortHead(COLS, L));
   renderFilters();
   // Day bands read only in time order; another sort draws the rows without them.
@@ -194,7 +207,7 @@ function renderRows(read) {
   // A filter or a page change that drops the selected report from the slice moves the selection to a row on screen (sd:2306).
   // With no row on screen, Details clears too, so its buttons never act on a report the list does not show.
   // A filter that clears it leaves cleared set, so the next render with rows selects the first one again.
-  if (!read && started && (sel != null || cleared)) window.shell.reconcile({ rows: tbody.querySelectorAll('tr[data-id]'), current: sel, select: id => { cleared = false; select(id, false); },
+  if (!read && started && on() && (sel != null || cleared)) window.shell.reconcile({ rows: tbody.querySelectorAll('tr[data-id]'), current: sel, select: id => { cleared = false; select(id, false); },
     clear: clearDetails });
 }
 
@@ -202,7 +215,7 @@ const details = byId('details');
 let sel = null;
 let cleared = false; // set while a filter shows no report
 function clearDetails() {
-  sel = null; cleared = true;
+  sel = null; cleared = true; window.shell.commands.select(null);
   put(details, html`<p class="why">${DOC?.reports ? 'No report selected · none is visible under this filter.' : 'The reports were not read, so nothing is selected.'}</p>`);
 }
 // A report's Details are report-details.js's (sd:5636); this page marks its row and keeps ?row= with it.
@@ -215,7 +228,7 @@ function show(id) {
 // The URL carries the filters and the row, so a filtered list can be bookmarked. The filter bar is the one filter control;
 // an old ?act=1 link (the Needs action view and checkbox) lands on Status: Needs action (sd:5064).
 function readURL() {
-  const p = new URLSearchParams(location.search);
+  const p = new URLSearchParams(asked);
   if (p.get('act') === '1' && !p.get('status')) p.set('status', 'act');
   const offered = { job: jobs, status: Object.keys(STATUS), day: days };
   ['job', 'status', 'day'].forEach(k => { const v = p.get(k) || ''; if (v && offered[k].includes(v)) F[k] = v; });
@@ -239,21 +252,18 @@ tbody.addEventListener('click', e => {
   const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true);
 });
 
-// The shell's Shapeshift bar (sd:5539) gives the list its text, bodies included.
-document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if (q === F.q) return; F.q = q; L.page = 1; if (DOC) renderRows(); });
+// The shell's Shapeshift bar (sd:5539) gives the list its text, bodies included. The event names its view: the shell fires
+// the first one, a ?q= link's, before window.shell is set.
+document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if ((e.detail.view || 'reports') !== 'reports' || q === F.q) return; F.q = q; L.page = 1; if (DOC) renderRows(); });
 window.PAGE_FILTER = { reports: 'reports, bodies included' };
-// The shell's view switch (shell.js, view block): the list alone. The run cadence table moved to Health > Jobs (sd:11304);
-// the cadence still feeds the family lamps, and an old #view=cadence link lands on Health.
 // Status's Needs action replaces the old Needs attention view (sd:5724).
 window.PAGE_AREAS = 'reports';
-// By name; the list opens first. GitHub Settled is settled.js's (operator 2026-12-24).
-window.PAGE_VIEWS = [{ id: 'settled', label: 'GitHub Settled' }, { id: 'reports', label: 'Reports', first: true }];
-if (location.pathname === '/reports' && /^#view=cadence$/.test(location.hash)) location.replace('/health#view=jobs');
+window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports', first: true }];
 // The shell walks these rows on j / k.
-window.PAGE_LIST = { when: () => window.shell.view.current() === 'reports', rows: () => tbody.querySelectorAll('tr[data-id]'), select: id => select(id, false), clear: () => !!activeFilters().length && (clearAll(), true) };
+const LISTED = window.PAGE_LIST = { when: on, rows: () => tbody.querySelectorAll('tr[data-id]'), select: id => select(id, false), clear: () => on() && !!activeFilters().length && (clearAll(), true) };
 
 window.PAGE_COMMANDS = [
-  { label: 'Show reports that need action', icon: 'filter', run: () => { F.status = 'act'; L.page = 1; renderRows(); } },
+  { label: 'Show reports that need action', icon: 'filter', run: () => { window.shell.view.show('reports'); F.status = 'act'; L.page = 1; renderRows(); } },
 ];
 
 // ---------- Commands (products/system/commands.md): report-details.js declares them (sd:5636) ----------
@@ -263,31 +273,40 @@ let reader = null, D = null;
 const load = () => reader.load(), reload = () => reader.reread();
 // Read again (sd:5638): the shell's head button reads the reports again.
 window.PAGE_AGAIN = { title: 'Read the reports again', run: load };
+const AGAIN = window.PAGE_AGAIN;
 async function write(path, body) {
   let out;
   try { out = await window.shell.post(path, body); } catch (err) { if (err.stale) load(); throw err; }
   await reload();
   return out;
 }
-document.addEventListener('shell:open', e => { if (ROWS.some(r => r.id === e.detail)) select(e.detail, true); });
+document.addEventListener('shell:open', e => { if (ROWS.some(r => r.id === e.detail)) { if (!on()) window.shell.view.show('reports'); select(e.detail, true); } });
 document.addEventListener('shell:picked', e => { picks = new Set(e.detail); tbody.querySelectorAll('tr[data-id]').forEach(tr => tr.toggleAttribute('data-picked', picks.has(tr.dataset.id))); });
 
 // ---------- Start (build: read /api/reports through shell.read, then draw; again after each write) ----------
-let started = false;
+let started = false, asked = '';
 // The reports this page drew: the reader's settle selects among them, never a report a filter hides.
 const onPage = () => shown.slice((L.page - 1) * L.size, L.page * L.size).map(r => r.id);
+// A requested row a filter hides selects the first report on the page instead (PR #31 review 2).
+const pick = id => { const at = onPage().includes(id) ? id : firstOnPage(); if (at) { cleared = false; select(at, false); } else clearDetails(); };
 const firstOnPage = () => { const ids = onPage(); return ids.find(id => ROWS.find(r => r.id === id)?.act) || ids[0]; };
 function draw() {
   lamps();
   fillFilters();
   const needs = ROWS.filter(r => r.act).length;
-  byId('sub').textContent = DOC.reports ? `${needs} want action · ${ROWS.filter(r => r.open).length} open in the store · newest first` : 'Reports not read';
+  byId('sub').textContent = DOC.reports ? `${needs} of ${plural(ROWS.filter(r => r.open).length, 'open report')} want action` : 'reports not read';
   if (!started) readURL();
   started = true;
   renderRows(true);
 }
 document.addEventListener('DOMContentLoaded', () => {
-  D = RD.attach({ details, model: () => M, write, load });
+  // A link that names a filter of this list opens it, unless #view= names another view.
+  const p = new URLSearchParams(location.search);
+  if (!on() && !/^#view=/.test(location.hash) && ['job', 'status', 'day', 'fam', 'act'].some(k => p.has(k))) window.shell.view.show('reports');
+  // The query is this list's only when the page opens on it.
+  if (on()) asked = location.search;
+  // The Schedules view's own jobs are type 'job' too (health.js), with other commands.
+  D = RD.attach({ details, model: () => M, write, load, job: 'report-job' });
   reader = window.shell.read({
     source: '/api/reports', what: 'the reports, jobs and job logs',
     adopt: doc => { absorb(doc); return { objects: D.objects(), state: pageState() }; },
@@ -295,13 +314,12 @@ document.addEventListener('DOMContentLoaded', () => {
     clear: err => {
       absorb({ reports: null, cadence: null, jobs: [], families: { state: 'read', list: [] },
         sources: { reports: err.message, cadence: err.message } });
-      READ = ''; delete document.body.dataset.observed;
+      READ = ''; if (on()) delete document.body.dataset.observed;
     },
-    draw,
+    draw, active: on,
     current: () => sel,
     first: firstOnPage,
-    // A requested row a filter hides selects the first report on the page instead (PR #31 review 2).
-    select: id => { const at = onPage().includes(id) ? id : firstOnPage(); if (at) { cleared = false; select(at, false); } else clearDetails(); },
+    select: pick,
     unselect: clearDetails,
   });
   load();

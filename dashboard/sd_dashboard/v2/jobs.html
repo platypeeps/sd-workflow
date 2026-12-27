@@ -1,0 +1,87 @@
+<!doctype html>
+<!--
+  Jobs (sd:15977), at /jobs: what runs on a schedule, and what it said. Three views, each drawn by its own script, which adds
+  the views whose panel this document holds and reads its document when its view first shows:
+    Schedules  health.js, /api/health/jobs: each launchd job and the credentials the jobs need (Health's Jobs view until then).
+    Reports    reports.js, /api/reports: the newest 200 database reports (sd:2121). It owns the badge and the head's count, so it
+               reads when the page opens. Writes: report acknowledge, its Undo, resolve and job retry.
+    Cadence    cadence.js, /api/briefs: each brief source's days (the Brief Cadence page until then).
+  Each view has its own lamp strip, and the shell shows the strip of the view on screen (data-views). Nothing here is sample data.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jobs · system</title>
+<link rel="stylesheet" href="/ui/fonts.css">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script src="/ui/theme.js"></script>
+<script src="/ui/markup.js"></script>
+<script src="/ui/annunciator-strip.js"></script>
+<link rel="stylesheet" href="/ui/shell.css">
+<link rel="stylesheet" href="/ui/annunciator-strip.css">
+<link rel="stylesheet" href="/ui/health.css">
+<link rel="stylesheet" href="/ui/reports.css">
+<link rel="stylesheet" href="/ui/cadence.css">
+<link rel="stylesheet" href="/ui/report-details.css">
+</head>
+<body data-page="Jobs" data-scope="fleet">
+<script src="/ui/icons.js"></script>
+<div class="shell">
+  <main>
+    <header class="head">
+      <div>
+        <h1>Jobs</h1>
+        <p>What runs on a schedule, and what each run said · <span id="sub">reading the reports…</span></p>
+      </div>
+    </header>
+
+    <h2 class="sr">Status lights</h2>
+    <annunciator-strip data-views="reports"><ul class="annunciator" id="annunciator" aria-label="Job families"></ul></annunciator-strip>
+    <annunciator-strip data-views="jobs" hidden><ul class="annunciator" id="annunciator-health" aria-label="Areas"></ul></annunciator-strip>
+    <annunciator-strip data-views="cadence" hidden><ul class="annunciator" id="annunciator-cadence" aria-label="Brief sources"></ul></annunciator-strip>
+    <div data-views="reports"><div id="state" hidden></div></div>
+    <!-- The toolbar standard (sd:5281): row 1, the shell's Shapeshift bar (sd:5539); the views and their counts sit in the rail (pack sd:7084). -->
+    <div class="toolbar" id="toolbar" data-shift></div>
+
+    <section id="view-reports" aria-labelledby="led-h">
+      <div class="sec-head">
+        <h2 id="led-h">Reports <button class="help" type="button" aria-label="Help: Reports" data-help="<b>Newest first.</b> One database report per failed or reporting run; a repeated failure folds into one row with a count. Acknowledge closes a database report, and its Undo reopens it. Neither touches the job.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p class="tally"><a href="#view=jobs">Each job's last 7 days and schedule: Schedules</a></p>
+      </div>
+      <div class="filters toolbar-2" id="filters"></div>
+      <table class="ledger" aria-labelledby="led-h" data-tfilter="page" data-toolbar="toolbar">
+        <thead id="rows-head"><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Report</th><th scope="col">Detail</th><th scope="col">Recorded</th><th scope="col">Status</th><th scope="col" class="act"><span class="sr">Actions</span></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="pager"></div>
+    </section>
+    <section id="view-jobs" aria-label="Schedules" hidden><div id="state-jobs" hidden></div><div id="body-jobs"></div></section>
+    <div id="snoozed" data-views="jobs" hidden></div>
+    <section id="view-cadence" class="cadence" aria-labelledby="cad-h" hidden>
+      <div class="sec-head">
+        <h2 id="cad-h">Cadence <button class="help" type="button" aria-label="Help: Cadence" data-help="<b>One lane per source.</b> A source is the brief's series; series that share the text before their first comma are one source. Each tick is one brief at the time it was first filed. A blank day is a quiet day, not a fault. A source opens its briefs on Briefs; a tick opens that brief.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+      </div>
+      <div id="state-cadence" hidden></div>
+      <div class="filters toolbar-2" aria-label="Filters"><div class="fhost" id="range-cad"></div></div>
+      <div class="lanes" id="lanes"></div>
+      <p class="legend"><span><span class="sw t"></span>brief written</span><span><span class="sw h"></span>watchdog not read (unknown)</span><span>times UTC</span></p>
+      <details class="fallback"><summary>Cadence as a table</summary><div class="tbl-wrap" id="cad-table"></div></details>
+    </section>
+  </main>
+
+  <div class="details" id="details"></div>
+</div>
+<script src="/ui/sections.js"></script>
+<script src="/ui/read.js"></script>
+<script src="/ui/snooze.js"></script>
+<script src="/ui/commands.js"></script>
+<script src="/ui/report-details.js"></script>
+<script src="/ui/reports.js"></script>
+<script src="/ui/health.js"></script>
+<script src="/ui/cadence.js"></script>
+<script src="/ui/shell.js"></script>
+</body>
+</html>

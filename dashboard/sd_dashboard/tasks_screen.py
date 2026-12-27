@@ -735,6 +735,7 @@ def _report_truncated(item, fields: dict | None) -> bool | None:
 def _details(connection, item: int, *, now: str) -> dict:
     from sd_db import build, contributions, operations
 
+    from . import feedback
     from .places import realms
 
     state = workflow.item_state(connection, item)
@@ -783,6 +784,7 @@ def _details(connection, item: int, *, now: str) -> dict:
         "artifact": _artifact(state["item"]),
         "writing": _writing(connection, state["item"]),
         "proposals": _proposals(state),
+        "snapshot": feedback.held(item, state["notes"]),
         "experiment": _experiment(connection, state, fields),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
         "left_out": _left_out(row, now=now),

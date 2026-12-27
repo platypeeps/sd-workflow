@@ -25,7 +25,7 @@ the row's next action when that command went off (sd:2426). Settled rows count p
 checkouts with one folder name stay two bars. Draft nudge is copy only; Open on
 GitHub opens the row on GitHub in a new tab (sd:5628). Sync from GitHub, the
 collector's command, heads the Open view after its tally (sd:7211), as
-Clean all safe heads Health's Checkouts; it posts `/api/shadow/sync` and
+Clean all safe heads Checkouts; it posts `/api/shadow/sync` and
 reads again when the sync ends. Read again only reads (sd:11305). Hide and Unhide (sd:5486) post
 `/api/contributions/view`, `{"key", "hidden"}`, which writes the view store
 Designs' Hide writes, keyed `contribution:<key>`; each offers Undo. A key the

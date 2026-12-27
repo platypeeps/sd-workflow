@@ -8,7 +8,7 @@ GitHub view until then) is `GET /api/github/protection`: branch protection per
 registered repo and secret scanning per public managed repo, from the stored
 sync. The page's rail badge counts its findings and each repo with open
 Dependabot alerts: warning for a critical or high one. The alerts themselves
-show only in the Dependabot view. A row snoozed or ignored on Health stays
+show only in the Dependabot view. A row snoozed or ignored on Machines stays
 hidden; the Snoozed list under the view restores it with Unsnooze or Unignore.
 
 Pull requests (sd:5608) lists the operator's open pull requests, and those

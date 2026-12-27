@@ -3,7 +3,7 @@
   Briefs (sd:2112), at /briefs. Built from the design source's products/system/designs/v2/briefs.html, briefs.js and briefs.css at
   b2b8c2b, with design.md and commands.md.
   Data: /api/briefs (briefs_screen.document: the routine briefs the workflow database holds, sd:3459,
-  and the research topics with their Memory and Sources sections, system sd:5778), read when the page opens. Read opens a brief's item page, which renders its Markdown. The design's rows are brief mail;
+  and the research topics, which topics.html shows), read when the page opens. Read opens a brief's item page, which renders its Markdown. The design's rows are brief mail;
   the dashboard has no mail reader, so unread state, follow-up flags and the watchdog's failures are left out or shown unknown with
   the reason. Nothing here is sample data. The one write is Make task, through the shell's capture form and POST /api/items.
 -->
@@ -42,12 +42,12 @@
 
     <section id="view-list" aria-labelledby="list-h">
       <div class="sec-head">
-        <h2 id="list-h">Briefs <button class="help" type="button" aria-label="Help: Briefs" data-help="<b>One row per brief,</b> newest first. The source is its series, or the text before the comma that several series share; the time is when it was first filed, shown only when that falls on the brief's own day. Read opens the whole brief. Status reports live on Reports, not here.">
+        <h2 id="list-h">Briefs <button class="help" type="button" aria-label="Help: Briefs" data-help="<b>One row per brief,</b> newest first. The source is its series, or the text before the comma that several series share; the time is when it was first filed, shown only when that falls on the brief's own day. Read opens the whole brief. Status reports live on Jobs, not here.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
         <p class="tally" id="tally"></p>
       </div>
-      <!-- pack sd:7084: the Range chips lead the filter row, then the list's filters. -->
-      <div class="filters toolbar-2" aria-label="Filters"><div class="chips" role="group" aria-label="Range" id="range"></div><div class="fhost" id="filters"></div></div>
+      <!-- pack sd:7084: the Range dropdown leads the filter row, then the list's filters. -->
+      <div class="filters toolbar-2" aria-label="Filters"><div class="fhost" id="range"></div><div class="fhost" id="filters"></div><a class="btn quiet sm" href="/briefs/topics">Topics</a></div>
       <table class="ledger" aria-labelledby="list-h" data-tfilter="page" data-toolbar="toolbar">
         <thead><tr><th scope="col" class="g"><span class="sr">State</span></th><th scope="col">Brief</th><th scope="col">Source</th><th scope="col" class="r">Written (UTC)</th><th scope="col" class="act"><span class="sr">Actions</span></th></tr></thead>
         <tbody id="rows"></tbody>
@@ -55,29 +55,7 @@
       <p class="empty" id="empty" hidden></p>
       <div class="pager" id="pager"></div>
       <div id="list-help"></div>
-      <p class="note">Status mail (job reports, run and review reports) is not a brief. It lives on <a href="/reports">Reports</a>.</p>
-    </section>
-    <section id="view-topics" aria-labelledby="top-h" hidden>
-      <div class="sec-head">
-        <h2 id="top-h">Topics <button class="help" type="button" aria-label="Help: Topics" data-help="<b>One row per research topic,</b> active first. Last signal is the newest brief in the read that names the topic among its signal topics; days counts those briefs' days in the range. Memory is the newest line of the topic's Memory section, and Sources counts its Sources lines; the hub's brief routines rewrite both. A topic opens on Tasks, where it is edited. Remove retires a topic; Delete removes its row for good.">
-          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
-        <div class="tools"><button class="btn quiet" type="button" data-cmd="topic.add" data-obj="topics">Add topic…</button></div>
-      </div>
-      <table class="ledger" aria-labelledby="top-h">
-        <thead><tr><th scope="col">Topic</th><th scope="col">Slug</th><th scope="col">Stage</th><th scope="col">Last signal</th><th scope="col">In range</th><th scope="col">Memory</th><th scope="col" class="r">Sources</th><th scope="col" class="act"><span class="sr">Actions</span></th></tr></thead>
-        <tbody id="topic-rows"></tbody>
-      </table>
-      <p class="note" id="topic-note"></p>
-    </section>
-    <section class="cadence" id="view-cadence" aria-labelledby="cad-h" hidden>
-      <div class="sec-head">
-        <h2 id="cad-h">Cadence <button class="help" type="button" aria-label="Help: Cadence" data-help="<b>One lane per source.</b> A source is the brief's series; series that share the text before their first comma are one source. Each tick is one brief at the time it was first filed. A blank day is a quiet day, not a fault. Tap a lane to filter the list; tap a tick to open that brief.">
-          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
-      </div>
-      <div class="filters toolbar-2" aria-label="Filters"><div class="chips" role="group" aria-label="Range" id="range-cad"></div></div>
-      <div class="lanes" id="lanes"></div>
-      <p class="legend"><span><span class="sw t"></span>brief written</span><span><span class="sw h"></span>watchdog not read (unknown)</span><span>times UTC</span></p>
-      <details class="fallback"><summary>Cadence as a table</summary><div class="tbl-wrap" id="cad-table"></div></details>
+      <p class="note">Status mail (job reports, run and review reports) is not a brief. It lives on <a href="/jobs#view=reports">Jobs &gt; Reports</a>.</p>
     </section>
 
   </main>

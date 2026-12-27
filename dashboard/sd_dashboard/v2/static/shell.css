@@ -34,9 +34,10 @@ html, body { overflow-x: clip; }
 }
 /* A filter's select sits with chips, so it takes their height and pill; a form select keeps the inputs' radius. Every filter
  * dropdown (sd:5281): shell.list.pick's single select (.fsel) wherever a page puts it, a page's .filters bar, the column
- * filter (.tgrid) and the toolbar row. A filter narrowed to a value wears the accent, as a picked .fpick does. */
+ * filter (.tgrid) and the toolbar row. A filter narrowed to a value wears the accent, as a picked .fpick does;
+ * one with no All option (a view choice) narrows nothing. */
 :where(.fsel, .filters select, .tgrid select, .toolbar select) { min-height: 1.75rem; border-radius: 999px; font-size: var(--text-xs); }
-:where(.fsel, .filters select, .toolbar select):where(:has(option:checked:not([value=""]))) { border-color: var(--color-accent); background-color: var(--color-accent-bg); }
+:where(.fsel, .filters select, .toolbar select):where(:has(option[value=""]):has(option:checked:not([value=""]))) { border-color: var(--color-accent); background-color: var(--color-accent-bg); }
 :where(select:not(.tile-f):hover:not(:disabled)) { border-color: var(--color-ink-2); }
 :where(select:not(.tile-f):focus-visible) { outline: 2px solid var(--color-focus); outline-offset: 1px; }
 :where(select:not(.tile-f):disabled) { color: var(--color-muted); background-color: var(--color-well); cursor: not-allowed; }
@@ -290,7 +291,6 @@ body[data-pane="min"] .pane-grip { display: none; }
 .rail nav a[aria-current="page"] { color: var(--color-ink); background: var(--color-panel); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); font-weight: 500; }
 .rail nav a[aria-current="page"] .i { color: var(--color-accent); }
 .rail .foot { margin-top: auto; display: grid; gap: var(--space-xs); }
-.rail .foot a.cmd { text-decoration: none; }
 
 /* Buttons */
 .btn {
@@ -328,6 +328,7 @@ body[data-pane="min"] .pane-grip { display: none; }
 }
 .cmd:hover { border-color: var(--color-ink-2); }
 .cmd kbd { margin-left: auto; font-size: var(--text-xs); color: var(--color-muted); }
+.cmd .txt { margin-right: auto; } /* Feedback has no key beside it: its label stays left where the touch rule centres the row */
 .menu { display: none; }
 
 /* Theme control: one segmented control, three choices. Settings holds it (sd:3438); theme.js wires it. */
@@ -639,7 +640,7 @@ fieldset.cap-in label { display: flex; gap: var(--space-xs); align-items: center
 .rail nav .subnav a:hover { color: var(--color-ink); }
 .rail nav .subnav a[aria-current="true"] { color: var(--color-ink); box-shadow: inset var(--rule-hair) 0 0 var(--color-accent); }
 .rail nav .subnav .n { margin-left: auto; font: 400 var(--text-xs)/1 var(--font-data); color: var(--color-muted); }
-.rail nav .subnav .n[hidden], main [id^="view-"][hidden], :is(.toolbar-2, .filters) > [hidden] { display: none; }
+.rail nav .subnav .n[hidden], main [id^="view-"][hidden], [data-views][hidden], :is(.toolbar-2, .filters) > [hidden] { display: none; }
 body[data-rail="min"] .rail nav .subnav { display: none; }
 .rail nav .subnav[hidden] { display: none; }
 @media (pointer: coarse) { .rail nav .subnav a { min-height: var(--row-touch); } }
@@ -648,6 +649,7 @@ body[data-rail="min"] .rail nav .subnav { display: none; }
 .cap-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); margin: 0; padding: 0; border: 0; min-width: 0; }
 .cap-pick .seg { flex: 0 1 auto; }
 .cap-pick select { flex: 1 1 10rem; min-width: 0; min-height: var(--row-touch); }
+label.cap-pick { min-height: var(--row-touch); font-size: var(--text-sm); } /* Feedback's checkbox */
 .cap-pick:disabled { opacity: 0.5; }
 .cap-pick:disabled .seg input, .cap-pick:disabled select { cursor: not-allowed; }
 .bulkbar {
@@ -952,8 +954,6 @@ table + .sec-head { margin-top: var(--space-lg); }
  * is one size (sd:6693). */
 .vseg { display: flex; gap: var(--space-3xs); width: max-content; max-width: 100%; overflow-x: auto; padding: var(--space-3xs); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-panel); }
 .vseg > button:hover { color: var(--color-ink); background: var(--color-well); }
-.vseg > button[aria-disabled="true"] { color: var(--color-muted); cursor: not-allowed; }
-.vseg > button[aria-disabled="true"]:hover { background: transparent; }
 .vseg > button:active { box-shadow: inset 0 0 0 var(--rule-hair) var(--color-rule); }
 .vseg > button[aria-pressed="true"] { color: var(--color-ink); background: var(--color-accent-bg); box-shadow: inset 0 0 0 var(--rule-hair) var(--color-accent); }
 .vseg > button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: calc(-1 * var(--rule-focus)); }

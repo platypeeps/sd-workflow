@@ -18,6 +18,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 
 from sd_dashboard import now_screen, queue_screen, v2
@@ -514,7 +515,7 @@ class TheTimeline(ReaderCase):
                            {"id": "cmd:9", "k": "command", "at": "2026-09-03T09:00:00Z", "s": "ok", "what": "sd status · exit 0"}]}
     ANSWER = ("const ACT = %s;\nANSWER = path => path === '/api/activity?range=7d' ? [200, ACT] : [200, DOC0];\n"
               "const showTimeline = () => (DOC_LISTENERS['shell:view'] || []).forEach(f => f({ detail: { id: 'timeline' } }));\n"
-              "const range = v => ELS['track-range'].listeners.click[0]({ target: { closest: s => s === '[data-range]' ? { dataset: { range: v } } : null } });\n")
+              "const range = v => ELS['track-range'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: v }, currentTarget: { querySelectorAll: () => [...ELS['track-range'].html.matchAll(/<select [^>]*data-pick=\"(\\w+)\"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } });\n")
     DRAWN = "R.plot = ELS['track-plot'].html; R.rows = ELS['track-rows'].html; R.tiles = ELS['track-range'].html; R.h = ELS['track-h'].textContent;"
 
     def run_timeline(self, body):
@@ -538,7 +539,7 @@ class TheTimeline(ReaderCase):
         self.assertIn("Port the page", out["R"]["rows"])
         self.assertNotIn("sd status", out["R"]["rows"])
 
-    def test_the_range_tiles_change_the_axis_and_the_window(self):
+    def test_the_range_changes_the_axis_and_the_window(self):
         out = self.run_timeline("showTimeline(); await flush(); R.day = ELS['track-plot'].html; range('7d');" + self.DRAWN
                                 + " R.search = location.search;")
         day, week = out["R"]["day"], out["R"]["plot"]
@@ -554,8 +555,9 @@ class TheTimeline(ReaderCase):
         self.assertEqual(re.findall(r'<rect class="tick (\w+)"', week), ["ok", "warning", "ok"])
         self.assertIn("sd status · exit 0", out["R"]["rows"])
         self.assertIn("sd:6 Three days ago", out["R"]["rows"])
-        self.assertIn('data-range="7d" aria-pressed="true"', out["R"]["tiles"])
-        self.assertIn('data-range="24h" aria-pressed="false"', out["R"]["tiles"])
+        self.assertIn('<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range"><option value="1h">1 hour</option>'
+                      '<option value="24h">1 day</option><option value="7d" selected>7 days</option></select>', out["R"]["tiles"])
+        self.assertEqual(out["R"]["focus"], "range", "the redraw replaced the select, so the pick lost the keyboard")
         self.assertEqual(out["R"]["h"], "The last 7 days")
         self.assertTrue(out["R"]["search"].endswith("&range=7d"), "the address keeps the row and the range")
 
@@ -577,8 +579,8 @@ class TheTimeline(ReaderCase):
         self.assertIn("Port the page", out["R"]["rows"])
         self.assertNotIn("pushed an alert", out["R"]["rows"])
 
-    def test_the_1h_tile_keeps_the_last_hour(self):
-        """sd:11383: a 1h tile beside 24h and 7d; pressing it keeps ?range=1h, the summary says "Last hour" and counts
+    def test_the_1_hour_pick_keeps_the_last_hour(self):
+        """sd:11383: a 1 hour choice beside 1 day and 7 days; picking it keeps ?range=1h, the summary says "Last hour" and counts
         only that hour, the axis ticks every 10 minutes, and an event link carries the range."""
         self.ACTIVITY = {**self.ACTIVITY, "events": [*self.ACTIVITY["events"], {
             "id": "merge:42", "k": "merge", "at": "2026-09-06T11:40:00Z", "s": "ok", "what": "Recent merge"}]}
@@ -586,8 +588,8 @@ class TheTimeline(ReaderCase):
             "at": "2026-09-06T11:30:00Z", "id": "item:8", "item": 8, "what": "sd:8 Half an hour ago"}]}
         out = self.run_timeline("showTimeline(); await flush(); range('1h');" + self.DRAWN + " R.search = location.search;")
         plot, rows = out["R"]["plot"], out["R"]["rows"]
-        self.assertIn('data-range="1h" aria-pressed="true"', out["R"]["tiles"])
-        self.assertEqual(re.findall(r'data-range="(\w+)"', out["R"]["tiles"]), ["1h", "24h", "7d"])
+        self.assertIn('<option value="1h" selected>1 hour</option>', out["R"]["tiles"])
+        self.assertEqual(re.findall(r'<option value="(\w+)"', out["R"]["tiles"]), ["1h", "24h", "7d"])
         self.assertTrue(out["R"]["search"].endswith("&range=1h"), out["R"]["search"])
         self.assertEqual(out["R"]["h"], "The last hour")
         self.assertIn('aria-label="Last hour: 1 landed, 0 jobs failed, 0 briefs filed, 0 sessions live; 1 merges, 0 runs,', plot)
@@ -605,7 +607,7 @@ class TheTimeline(ReaderCase):
         out = self.run_page("showTimeline(); await flush();" + self.DRAWN, search="?range=1h",
                             after=self.ANSWER % json.dumps(self.ACTIVITY))
         self.assertIn('aria-label="Last hour:', out["R"]["plot"])
-        self.assertIn('data-range="1h" aria-pressed="true"', out["R"]["tiles"])
+        self.assertIn('<option value="1h" selected>1 hour</option>', out["R"]["tiles"])
 
     def test_an_activity_read_that_fails_hatches_every_kind_with_the_reason(self):
         out = self.run_timeline("ACT.status = 1; ANSWER = path => path.startsWith('/api/activity') ? [500, { error: 'database is locked' }] : [200, DOC0];"
@@ -686,6 +688,101 @@ R.titles = Object.fromEntries([...CELLS.map(c => [c.dataset.src, c.title]), ['se
         self.assertEqual(out["R"]["titles"], HELP)
 
 
+class MainTree(HTMLParser):
+    """today.html's <main> as (tag, id, classes, parent) rows, the parent an index into the rows, in document order."""
+
+    VOID = {"input", "img", "br", "hr", "meta", "link", "use"}
+
+    def __init__(self, page):
+        super().__init__(convert_charrefs=True)
+        self.rows, self.open = [], []
+        self.feed("<main" + page.split("<main", 1)[1].split("</main>", 1)[0] + "</main>")
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        at = dict(attrs)
+        self.rows.append((tag, at.get("id"), (at.get("class") or "").split(), self.open[-1] if self.open else None))
+        if tag not in self.VOID:
+            self.open.append(len(self.rows) - 1)
+
+    def handle_startendtag(self, tag, attrs):
+        """`<use …/>` opens nothing."""
+
+    def handle_endtag(self, tag):
+        self.open.pop()
+
+    def children(self, of):
+        return [row for row in self.rows if row[3] is not None and self.rows[row[3]][1 if of != "main" else 0] == of]
+
+
+class TheViewsOfToday(ReaderCase):
+    """sd:15983 (operator 2026-12-26): "remove the 9 tiles in today from the queue, since yesterday, timeline . move the
+    running now section into queue". The strip and its heading are drawn on Needs you alone; the band is the Queue's."""
+
+    PAGE = (V2 / "today.html").read_text(encoding="utf-8")
+    CSS = (V2 / "static" / "today.css").read_text(encoding="utf-8")
+
+    def drawn(self, view):
+        """The children of <main> a view draws: the shell hides every other view-<id> panel (viewApply), and today.css's
+        rule then takes its children of <main> off the page, with no box, tab stop or accessible node."""
+        rule = re.search(r"^main:has\(> #view-needs\[hidden\]\) > (?::is\()?([^{)]+)\)? \{ display: none; \}$", self.CSS, re.M)
+        assert rule is not None, "today.css hides nothing with Needs you"
+        off = [part.strip().partition(".") for part in rule.group(1).split(",")] if view != "needs" else []
+        return [tag_id or tag for tag, tag_id, classes, _ in MainTree(self.PAGE).children("main")
+                if not (tag_id or "").startswith("view-") or tag_id == f"view-{view}"
+                if not any((not tag_ or tag_ == tag) and (not cls or cls in classes) for tag_, _, cls in off)]
+
+    def test_the_strip_is_drawn_on_needs_you_alone(self):
+        for view in ("queue", "digest", "timeline", "pin-report"):
+            with self.subTest(view=view):
+                self.assertNotIn("annunciator-strip", self.drawn(view))
+                self.assertNotIn("h2", self.drawn(view), "the strip's heading stays in the accessibility tree")
+                self.assertIn("toolbar", self.drawn(view), "the filter bar stays on every view")
+        self.assertEqual(self.drawn("needs")[1:3], ["h2", "annunciator-strip"])
+
+    def test_the_running_cell_stays_seventh_and_opens_the_queue(self):
+        cells = re.findall(r'<li><(?:button|a) class="cell"([^>]*)>', self.PAGE)
+        self.assertEqual(len(cells), 9)
+        self.assertIn('href="#view=queue" id="lamp-running"', cells[6])
+
+    def test_running_now_is_first_in_the_queue_view(self):
+        self.assertEqual([row[1] for row in MainTree(self.PAGE).children("view-queue")][:3], ["running", None, "queue-filters"])
+        self.assertNotIn("running", self.drawn("needs"))
+        self.assertIn("view-queue", self.drawn("queue"))
+
+    def test_the_queue_opened_first_draws_running_now(self):
+        """The band draws from the page's own read, before Needs you was ever shown."""
+        first = "location.hash = '#view=queue'; window.shell.view.current = () => 'queue';\n"
+        out = self.run_page("R.band = ELS.running.html; R.shown = OUT.shown;", before=first + RUNNING)["R"]
+        self.assertIn("3 builders, 4 changes in the lane", out["band"])
+        self.assertNotIn("needs", out["shown"])
+        failed = self.run_page("R.band = ELS.running.html;", before=first + "ANSWER = () => [500, { error: 'no answer' }];\n")["R"]
+        self.assertIn("<b>Running now was not read:</b> no answer.", failed["band"])
+
+    def test_the_bars_text_leaves_running_now_alone_and_does_not_name_it(self):
+        """The bar's placeholder names every table of the view, so with the folded table it read "Filter running now and
+        queue": Today names what the bar covers on the two views that hold a table it filters."""
+        out = self.run_page("R.was = ELS.running.html; document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'nothing', view: 'queue' } }));"
+                            " await flush(); R.now = ELS.running.html; R.covers = window.PAGE_FILTER;", before=RUNNING)["R"]
+        self.assertIn("run-track", out["now"])
+        self.assertEqual(out["now"], out["was"])
+        self.assertEqual(out["covers"], {"needs": "needs you", "queue": "queue"})
+
+    def test_n_more_opens_the_table_under_the_track(self):
+        """On the Queue view a link to the Queue view does nothing: N more opens the table that holds every row."""
+        out = self.run_page("""const fold = { open: false }; ELS.running.querySelector = s => s === 'details' ? fold : null;
+const press = on => ELS.running.listeners.click.forEach(f => f({ target: { closest: s => s === on ? {} : null } }));
+press('.run-mk'); R.other = fold.open; press('.run-more'); R.more = fold.open; R.band = ELS.running.html;""", before=RUNNING)["R"]
+        self.assertEqual((out["other"], out["more"]), (False, True))
+        self.assertNotIn('href="#view=queue"', out["band"])
+
+    def test_a_run_with_no_item_is_no_link(self):
+        """It linked to the Queue view, which is where it is now."""
+        out = self.run_page("R.band = ELS.running.html;", before=RUNNING + "DOC0.builders.rows[0].items = [];\n")["R"]["band"]
+        self.assertRegex(out, r'<li><span class="run-mk" title="sd:\? run r1, widgets: [^"]*">')
+        self.assertNotIn('href="#view=queue"', out)
+
+
 class TheRunningBand(ReaderCase):
     """sd:15855: Running now, the lane track and its table, from the builders, queues and lane documents /api/now holds
     (docs/work/2026-12-25-dashboard-visuals, slice 1). The data is invented: `example/widgets` and its neighbours."""
@@ -722,10 +819,10 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
         # Build and Review hold the open runs; the run at a lane step is its lane entry's marker, and a ready item is none.
         self.assertEqual(self.stage(band, "Build"), ("2", [("sd:428", "gadgets", "+27m"), ("sd:431", "widgets", "38m")]))
         self.assertEqual(self.stage(band, "Review"), ("1", [("sd:425", "docs", "no ETA")]))
-        # Gate shows two markers and links the rest to the Queue view; an entry at its merge step is in Merge. The lane
+        # Gate shows two markers and opens the table for the rest; an entry at its merge step is in Merge. The lane
         # lists a stopped entry last: it is first in its stage, then a held one, so "1 more" never hides either.
         self.assertEqual(self.stage(band, "Gate"), ("3 1 more", [("sd:409", "docs", "blocked"), ("sd:420", "gadgets", "held")]))
-        self.assertIn('<a class="run-more" href="#view=queue" aria-label="1 more in Gate: open the Queue view">1 more</a>', band)
+        self.assertIn('<button class="linkbtn run-more" type="button" aria-label="1 more in Gate: open the table">1 more</button>', band)
         self.assertEqual(self.stage(band, "Merge"), ("1", [("sd:411", "widgets", "6m")]))
         self.assertIn('<a class="run-landed" href="#view=timeline"><b>7</b><span>landed today</span></a>', band)
         # A marker is a link to its item, and says in words what its ring or glyph shows.
@@ -800,9 +897,9 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
     def lamp(self, more=""):
         return self.run_page(self.RUNS + more + self.LAMP)["R"]["lamp"]
 
-    def test_the_running_lamp_holds_the_summary_on_every_view(self):
-        """sd:15969 (operator 2026-12-26): the Running now summary is a lamp of the strip, which heads every view of
-        Today, the Queue view too. It counts what the band counts; a run past its due time turns it amber."""
+    def test_the_running_lamp_holds_the_bands_summary(self):
+        """sd:15969 (operator 2026-12-26): the Running now summary is a lamp of the strip, on Needs you (sd:15983). It
+        counts what the band counts; a run past its due time turns it amber."""
         self.assertEqual(self.lamp(), ["caution", "<b>3</b> builders<small>4 in lane · 1 late · 7 landed</small>", ["1 over budget"]])
         self.assertEqual(self.lamp("DOC0.builders.rows[2].teammate = false;")[2], ["1 past its usual time"])
         self.assertEqual(self.lamp("DOC0.builders.rows = DOC0.builders.rows.slice(0, 1); DOC0.queues.rows = [];"),
@@ -863,11 +960,6 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
                          "dashed with a triangle", "The table under the track"):
                 self.assertIn(said, found.group(1))
 
-    def test_the_filter_bar_names_needs_you_and_not_the_running_table(self):
-        """The bar's text filters Needs you alone. Its placeholder named every table of the view, so with the folded
-        table it read "Filter running now and needs you": Today names what the bar covers on its Needs you view."""
-        self.assertEqual(self.run_page("R.covers = window.PAGE_FILTER;")["R"]["covers"], {"needs": "needs you"})
-
     def test_a_today_that_was_not_read_says_running_now_was_not_read(self):
         out = self.run_page(self.RUNS + "ANSWER = () => [500, { error: 'the store did not answer' }];" + self.DRAW)["R"]["band"]
         self.assertIn("<b>Running now was not read:</b> the store did not answer.</span></p>", out)
@@ -886,6 +978,10 @@ R.first = ELS.running.html; release(); await flush(); R.then = ELS.running.html;
         self.assertIn("3 builders, 4 changes in the lane", out["first"])
         self.assertIn("1 builder, 4 changes in the lane", out["then"])
         self.assertEqual(out["reads"], 2)
+
+
+#: The runs of TheRunningBand in the page's first read, in a block: its helpers stay out of the script's own names.
+RUNNING = "{\n" + TheRunningBand.RUNS + "}\n"
 
 
 class TheDayDial(ReaderCase):
@@ -966,10 +1062,10 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         # Each row is a link, and a declined meeting is struck through.
         self.assertRegex(rest, r'<li class="declined"><a href="/calendar" data-k="\d+"><time>15:00</time>')
         self.assertRegex(rest, r'<a href="[^"]*431" data-k="\d+"><time>12:38</time>')
-        self.assertRegex(rest, r'<a href="/health#view=jobs" data-k="\d+"><time>18:00</time>')
+        self.assertRegex(rest, r'<a href="/jobs#view=jobs" data-k="\d+"><time>18:00</time>')
         self.assertIn("5 meetings, 4 job slots, 2 builder runs", out["sum"])
         self.assertIn('Meetings: Calendar, read <time datetime="2026-09-06T11:59:00.000Z">11:59</time>', earlier)
-        self.assertIn("Jobs: launchd slots and the last result; 1 job that runs more often is in Health, not drawn", earlier)
+        self.assertIn("Jobs: launchd slots and the last result; 1 job that runs more often is on Jobs, not drawn", earlier)
 
     def test_a_full_day_folds_the_rows_after_the_next_eight(self):
         # A machine with fifty job slots a day: the list beside the ring stays short, and the fold holds the rest.
@@ -1204,8 +1300,8 @@ R.primary = [fix.primary(o), ack.primary(o), fix.primary(p), ack.primary(p)]; R.
 // The stand-in's href only reads; this one records where the page goes.
 location = {{ search: location.search, set href(u) {{ R.href = u; }}, get href() {{ return R.href; }} }};
 shellRun(fix, o); await flush();""")
-        self.assertEqual(out["R"]["href"], "/health?area=cred&row=cred%3Aclaude")
-        self.assertEqual(out["toasts"][-1]["msg"], "Health opens on claude")
+        self.assertEqual(out["R"]["href"], "/jobs?area=cred&row=cred%3Aclaude#view=jobs")
+        self.assertEqual(out["toasts"][-1]["msg"], "Jobs opens on claude")
         self.assertEqual((out["posts"], out["confirms"]), ([], []))
         self.assertEqual(out["R"]["primary"], [True, False, False, True])
         self.assertIs(out["R"]["off"], True)
@@ -1312,7 +1408,7 @@ REG.find(c => c.id === 'today.group.open').run({ group: 'group:pr-attention' });
             self.assertIn(f'<a class="icon-btn" href="{url}" target="_blank"', line)
         self.assertIn("<b>3</b> open", r["lamp"])
         self.assertEqual(r["type"], "item group")
-        self.assertEqual(r["href"], "/reports?job=pr-attention")
+        self.assertEqual(r["href"], "/jobs?job=pr-attention#view=reports")
 
     def test_a_refresh_keeps_the_selected_report_of_an_open_group(self):
         """sd:14715: newer reports pushed the selected one past the five an open group draws, so the refresh dropped
@@ -1694,18 +1790,18 @@ R.drawn = OUT.drawn; R.jobs = icons('dark:jobs'); R.prs = icons('dark:prs');""")
 
     def test_details_link_a_rows_source_on_the_page_and_view_that_lists_it(self):
         """sd:15772: pull requests are the Pull requests view of the GitHub page, so the link names that view, as the
-        link to jobs names Health's Jobs view (sd:11304). sd:15785: the GitHub page is its plugin's, at the address the
+        link to jobs names the Schedules view of Jobs (sd:15977). sd:15785: the GitHub page is its plugin's, at the address the
         registry gives (SHELL_PAGES); without the plugin nothing serves it, so Details shows no link."""
         body = BAR + ACT + """DOC0.needs.push(DARK('jobs'), DARK('prs')); refresh(); await flush();
 const pick = id => ROWS_EL.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id } } : null } });
 pick('dark:prs'); R.prs = ELS.details.html; pick('dark:jobs'); R.jobs = ELS.details.html;"""
         out = self.run_page(body, before="window.SHELL_PAGES = { GitHub: '/github' };\n")
         self.assertIn('<p><a href="/github#view=pulls">Open Pull requests in GitHub</a></p>', out["R"]["prs"])
-        self.assertIn('<p><a href="/health#view=jobs">Open Jobs in Health</a></p>', out["R"]["jobs"])
+        self.assertIn('<p><a href="/jobs#view=jobs">Open Jobs in Schedules</a></p>', out["R"]["jobs"])
         bare = self.run_page(body)
         self.assertNotIn("Open Pull requests", bare["R"]["prs"])
         self.assertNotIn("/github", bare["R"]["prs"])
-        self.assertIn('<p><a href="/health#view=jobs">Open Jobs in Health</a></p>', bare["R"]["jobs"])
+        self.assertIn('<p><a href="/jobs#view=jobs">Open Jobs in Schedules</a></p>', bare["R"]["jobs"])
 
     def test_details_link_a_repo_row_to_the_repos_page_only_where_that_page_is(self):
         """sd:15865: a repo row linked to /management ("Open Repos in Management"), which has no Repos view since Repos
@@ -1947,18 +2043,6 @@ class Pinned(ReaderCase):
                         json.dumps([BOARD]))
         self.assertIsNone(out["R"]["frame"])
         self.assertEqual(out["R"]["heads"], 0)
-
-    def test_a_pin_under_a_plugin_pages_own_document_root_is_that_pages_view_and_not_todays(self):
-        """sd:15772: /documents/ponies/… pinned while a plugin page serves /ponies is that page's view; another root's pin stays."""
-        other = {"id": "pin-notes-map", "label": "Map", "href": "/documents/notes/map.app.html"}
-        for plugins, views in (([{"label": "Ponies", "route": "/ponies"}], ["pin-notes-map"]),
-                               ([{"label": "Pon", "route": "/pon"}], ["pin-ponies-board", "pin-notes-map"]),
-                               ([], ["pin-ponies-board", "pin-notes-map"])):
-            with self.subTest(plugins=plugins):
-                out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id).slice(4); R.main = MAIN.html || '';",
-                                    before=f"window.SHELL_PLUGINS = {json.dumps(plugins)};\nwindow.TODAY_PINS = {json.dumps([BOARD, other])};\n" + BEFORE)
-                self.assertEqual(out["R"]["views"], views)
-                self.assertEqual('id="view-pin-ponies-board"' in out["R"]["main"], "pin-ponies-board" in views)
 
 
 class GetStarted(ReaderCase):

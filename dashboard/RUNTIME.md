@@ -9,7 +9,7 @@ The library moves when `repo-sync.sh refresh` moves the pack checkout.
 Migrate the database separately before replacing the dashboard.
 
 The system checkout is optional. `SYSTEM_TOOLS_ROOT` names it, default
-`~/repos/system`; Health's Doctor, Ports and Containers run its
+`~/repos/system`; Machines' Doctor, Ports and Containers run its
 `local-machine-setup/machine-setup.sh`. Without that script each of those
 areas shows one "not configured" row, and no error (sd:11287).
 
@@ -58,7 +58,7 @@ and the complete preflight report under
 `/health` with the expected schema, library path, and build digests, and its
 parent process ID must match the newly loaded LaunchAgent: the plist starts
 `dashboard.sh serve` under `/bin/bash -c`, so TCC charges disk access to
-Apple's bash, not to the Homebrew python. Health reports the build
+Apple's bash, not to the Homebrew python. The health check reports the build
 captured when the server started and becomes unhealthy if its files change;
 an older process cannot claim the new bytes just installed.
 It also reports `commit`, the checkout HEAD it started on; `dashboard.sh health`
@@ -83,9 +83,9 @@ The generated launch environment includes the standard system tool directories
 needed for listener inspection. It also carries the
 installing shell's `sd` directory and `OBSIDIAN_VAULT`, which Notes' quick
 notes and daily note need; `install` prints one line for each it cannot find, and
-still installs. Service controls on Management and Health's
-Services rows act only on eligible user LaunchAgents; system daemons and
-dashboard/access services remain read-only. Health's dashboard row shows the
+still installs. Service controls on Machines' Services
+rows act only on eligible user LaunchAgents; system daemons and
+dashboard/access services remain read-only. Machines' dashboard row shows the
 kickstart line to copy when the served commit is not the checkout's. See [REFERENCE.md](REFERENCE.md#pages) for where Operations'
 areas went. Today's Now section reads the fleet
 (both areas), the shadow table and the launchd jobs on each `/api/now`
@@ -94,10 +94,10 @@ fails is a row on Now. The served process keeps each fleet area (`snapshot.Fleet
 and Metrics' month and week numbers (`server._metrics_kept`) in memory: a request gets the last reading with its `observed` time, a
 reading past 45 seconds starts one background refresh, any write the server answers
 makes the next read wait for a fresh one, and a failed refresh keeps the last
-reading marked `stale` with its reason. A reading past five minutes makes a request wait for a new one; Today and
-Management get it at once, marked `refreshing`, show its time and read once more, and that read waits for the
+reading marked `stale` with its reason. A reading past five minutes makes a request wait for a new one; Today,
+Machines and Repos get it at once, marked `refreshing`, show its time and read once more, and that read waits for the
 refresh (sd:15865). `/api/usage` without `?month=` is kept the same way (`server._usage_kept`);
-there a stale reading answers 503, not old bytes. `/api/metrics?month=` reads that month per request, unkept. A restart reads again, and starts these reads, Health's walkers and its
+there a stale reading answers 503, not old bytes. `/api/metrics?month=` reads that month per request, unkept. A restart reads again, and starts these reads, Machines' walkers and its
 doctor in the background as serving begins (`server._warm`, sd:5064).
 The served process also sweeps every writing piece's Drive mirror every 5 minutes
 in a thread (`server._piece_sweep`, pack sd:7243), so a hand edit to a piece file

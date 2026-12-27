@@ -52,6 +52,18 @@ CONFIRM = re.search(r"^  // confirm:start\n(.*?)^  // confirm:end$", SHELL_JS, r
 FETCH_JS = re.search(r"^  // fetch:start\n(.*?)^  // fetch:end$", SHELL_JS, re.S | re.M).group(1)
 # An item's one address, as shell.js has it (sd:3526): every page links and opens an item through it.
 ITEM_JS = re.search(r"^  // item:start\n(.*?)^  // item:end$", SHELL_JS, re.S | re.M).group(1)
+#: File feedback pressed on a page (sd:15969): shell.js's own fileCapture and the dialog's own close, over a page script that
+#: runs for real. REOPENED holds each dialog the press opened again; the browser closed the first one before `onclose` ran.
+_CAPTURE = re.search(r"^  // capture:start\n(.*?)^  // capture:end$", SHELL_JS, re.S | re.M)
+_CLOSE = re.search(r"^    fb\.onclose = .*?^    \};$", SHELL_JS, re.S | re.M)
+assert _CAPTURE and _CLOSE, "shell.js files no feedback"
+FEEDBACK_SENT = {"text": "It jumped", "page": "Tasks", "address": "/tasks", "snapshot": "<p>x</p>"}
+PRESS = """const { post, toast } = window.shell, console = { error() {} }, REOPENED = [], openFeedback = (...a) => { REOPENED.push(a); };
+""" + _CAPTURE[1] + f"""window.shell.fileCapture = fileCapture;
+const fb = {{ returnValue: 'yes' }}, inp = {{ value: 'It jumped' }}, box = {{ checked: true }}, now = {json.dumps({k: v for k, v in FEEDBACK_SENT.items() if k != "text"})};
+{_CLOSE[0]}
+const pressFile = async () => {{ fb.onclose(); await flush(); }};
+"""
 # The list grammar, as shell.js has it (sd:2527, sd:2528, sd:2529): sort header, pager and filter chips.
 LIST_JS = re.search(r"^  // list:start\n(.*?)^  // list:end$", SHELL_JS, re.S | re.M).group(1)
 # sd:6701: the set-aside group every page draws through shell.aside, cut from shell.js as the list block is.
@@ -2240,6 +2252,29 @@ R.types = [C.get('{ask}').type, C.get('{port}').type]; R.board = ELS['view-board
         self.assertEqual(out["R"]["types"], ["item", "not listed"])
         self.assertNotIn("Port the page", out["R"]["board"])
 
+    def test_feedback_filed_from_tasks_shows_its_row_on_the_board(self):
+        """sd:15969 lead review: feedback only toasted, so the board stayed as it was before the new item."""
+        row = {**self.row("plan"), "id": 901, "title": "Feedback on Tasks: it jumped"}
+        out = self.run_page(PRESS + "await pressFile(); R.board = ELS['view-board'].html; R.reopened = REOPENED;",
+                            f"path => {{ DOC.rows.push({json.dumps(row)}); return [201, {{ item: {{ id: 901 }}, message: 'Filed sd:901' }}]; }}")
+        self.assertEqual(out["posts"], [["/api/feedback", FEEDBACK_SENT, 64]])
+        self.assertEqual((out["toasts"], out["R"]["reopened"]), ([["Filed sd:901", False]], []))
+        self.assertIn("Feedback on Tasks: it jumped", out["R"]["board"])
+
+    def test_feedback_that_filed_is_acknowledged_once_whatever_the_reread_does(self):
+        """Fix verification of sd:15969: an unreadable /api/tasks threw into the press, which opened the filled form again
+        over an item that was filed. Nothing opens it now, and the page shows its own failed read."""
+        for why, answer in {"unreadable": "[200, null]", "refused": "[500, { error: 'database is locked' }]", "never": "new Promise(() => {})",
+                            "no rows in it": "[200, {}]"}.items():
+            with self.subTest(why):
+                out = self.run_page(PRESS + f"""const A = ANSWER; ANSWER = (path, body) => path === '/api/tasks' ? {answer} : A(path, body);
+await pressFile(); R.reopened = REOPENED;""", "() => [201, { item: { id: 901 }, message: 'Filed sd:901' }]")
+                self.assertEqual(out["posts"], [["/api/feedback", FEEDBACK_SENT, 64]])
+                self.assertEqual((out["toasts"], out["R"]["reopened"]), ([["Filed sd:901", False]], []))
+                if why in ("unreadable", "refused"):
+                    self.assertEqual(out["states"][-1]["kind"], "partial")
+                    self.assertTrue(out["states"][-1]["text"].startswith("The change landed; the tasks were not read again: "), out["states"][-1])
+
     def test_a_failed_reread_after_a_write_keeps_the_rows_and_says_the_write_landed(self):
         ask = self.ids["ask"]
         answer = f"(path, body) => [200, {{ item: {{ id: {ask}, status: body.status, priority: 3, due: null, recurrence: null }}, notes: [], revision: 'b'.repeat(64) }}]"
@@ -3136,11 +3171,11 @@ R.shown = D.html; R.before = OUT.posts.length; D.returnValue = 'start'; D.onclos
         self.assertNotIn("view=sessions", out["R"]["shown"])
         self.assertEqual(out["posts"], [])
         full = dict(self.START_PLAN, running=6, room=0, start=[], refusal="6 builders run already; the cap is 6. Stalled: "
-                    "research b4211 (3h 0m). End a session in Management > Sessions to free its slots",
+                    "research b4211 (3h 0m). End a session in Machines > Sessions to free its slots",
                     holders=[{"session": "research", "repo": "research", "agent": "b4211", "state": "stalled", "age": 10800}])
         out = self.start_next(full, "[500, { error: 'not called' }]")
         self.assertIn("Stalled: research b4211 (3h 0m).", out["R"]["shown"])
-        self.assertIn('<a class="btn quiet" href="/management?view=sessions">Open Management › Sessions</a>', out["R"]["shown"])
+        self.assertIn('<a class="btn quiet" href="/machines#view=sessions">Open Machines › Sessions</a>', out["R"]["shown"])
         self.assertEqual(out["posts"], [])
         queued = "[200, { queued: [{ id: 7, item: 11 }, { id: 8, item: 12 }], kickstart: { ok: true } }]"
         out = self.start_next(dict(self.START_PLAN, room=3), queued, count="3")
@@ -4943,6 +4978,33 @@ await flush();""" % plan)
         self.assertEqual(out["R"]["hook"], "function")
         self.assertEqual(out["R"]["said"], "Note added")
         self.assertEqual(out["gets"], [f"/api/tasks/{plan}", f"/api/tasks/{plan}"])
+
+    def brief(self):
+        """An unread brief the page can open."""
+        from sd_db import routine_briefs
+
+        item = routine_briefs.add(self.connection, "2026-09-06 - Slack Digest", "---\nseries: x\n---\n\nText.\n",
+                                  repo=self.repo("/repos/briefs"), who="test")["item"]
+        self.connection.commit()
+        self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
+        return item
+
+    def test_feedback_on_an_open_brief_writes_the_feedback_and_nothing_else(self):
+        """Fix verification of sd:15969: the item page read its brief again after a feedback, and marked the text a routine
+        had added meanwhile as read, unseen."""
+        item, sha = self.brief(), "f" * 64
+        out = self.run_item(f"/items/{item}", PRESS + f"""OUT.posts.length = 0; OUT.gets.length = 0;
+DETAILS[{item}].brief.new = true; DETAILS[{item}].brief.sha256 = '{sha}';
+await pressFile(); R.reopened = REOPENED;""", write="path => path === '/api/feedback' ? [201, { item: { id: 7 }, message: 'Filed sd:7' }] : [200, {}]")
+        self.assertEqual((out["posts"], out["gets"]), ([["/api/feedback", FEEDBACK_SENT, 64]], []))
+        self.assertEqual((out["toasts"], out["R"]["reopened"]), ([["Filed sd:7", False]], []))
+
+    def test_feedback_on_an_item_page_whose_reads_fail_is_filed_once(self):
+        plan = self.ids["plan"]
+        out = self.run_item(f"/items/{plan}", PRESS + "DETAIL = () => [200, null]; await pressFile(); R.reopened = REOPENED;",
+                            write="() => [201, { item: { id: 7 }, message: 'Filed sd:7' }]")
+        self.assertEqual(out["posts"], [["/api/feedback", FEEDBACK_SENT, 64]])
+        self.assertEqual((out["toasts"], out["R"]["reopened"]), ([["Filed sd:7", False]], []))
 
     def test_a_narrow_screen_opens_details_from_the_page(self):
         """Review of build/sd-2560: below 1240 Details is a closed sheet and the

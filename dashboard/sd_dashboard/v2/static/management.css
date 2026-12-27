@@ -130,15 +130,16 @@ input.fld.num { width: 5rem; }
   .fld, .chans .chk { min-height: var(--row-touch); }
 }
 @media (max-width: 899px) {
+  /* sd:15977: the row grid is these three views' alone; health.css, on the same page, lays out its own. */
   .ledger thead { display: none; }
-  .ledger tbody tr { display: grid; grid-template-columns: 2rem minmax(0, 1fr) auto; grid-template-areas: "g what end" ". detail detail"; padding: var(--space-xs) 0; border-bottom: var(--rule-hair) solid var(--color-rule-2); }
+  :is(#view-machines, #view-repos, #view-sessions) .ledger tbody tr:not([hidden]) { display: grid; grid-template-columns: 2rem minmax(0, 1fr) auto; grid-template-areas: "g what end" ". detail detail"; padding: var(--space-xs) 0; border-bottom: var(--rule-hair) solid var(--color-rule-2); }
   .ledger tbody tr.band-start { border-top: var(--rule-hair) solid var(--color-rule); }
   .ledger td { height: auto; border: 0; padding: 0 var(--space-xs); }
   .ledger tr.band-start td { border: 0; }
   .ledger td.g { grid-area: g; } .ledger td.what { grid-area: what; } .ledger td.end { grid-area: end; width: auto; align-self: start; }
-  .ledger td.d { grid-column: 2 / -1; display: inline; }
-  .ledger td.d:empty { display: none; }
-  .ledger td.d[data-k]::before { content: attr(data-k) " "; font-family: var(--font-label); color: var(--color-muted); }
+  :is(#view-machines, #view-repos, #view-sessions) .ledger td.d { grid-column: 2 / -1; display: inline; }
+  :is(#view-machines, #view-repos, #view-sessions) .ledger td.d:empty { display: none; }
+  :is(#view-machines, #view-repos, #view-sessions) .ledger td.d[data-k]::before { content: attr(data-k) " "; font-family: var(--font-label); color: var(--color-muted); }
   .ledger tbody tr[aria-selected="true"] { background: var(--color-accent-bg); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); }
   .ledger tbody tr[aria-selected="true"] td { background: transparent; box-shadow: none; }
   .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }

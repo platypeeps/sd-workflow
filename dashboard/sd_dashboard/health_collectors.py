@@ -762,7 +762,7 @@ def plural(count: int, one: str, many: str) -> str:
 
 
 #: The `who` and `reason` the prune line carries: `sd db repo remove` needs both, in its preview too.
-PRUNE_WHO, PRUNE_REASON = "dashboard", "no checkout on any host (Health > Checkouts)"
+PRUNE_WHO, PRUNE_REASON = "dashboard", "no checkout on any host (Machines > Checkouts)"
 
 
 def missing_rows(connection: sqlite3.Connection, here: str) -> list[dict]:

@@ -1,6 +1,6 @@
-"""The v2 Reports page (sd:2121).
+"""The Reports view of the Jobs page (sd:2121, sd:15977).
 
-What this slice promises: `/reports` answers under the shared policy and loads
+What this slice promises: `/jobs` answers under the shared policy and loads
 its script before `shell.js`; `/api/reports` gives the newest reports v1
 lists, each with its provenance, the revision the acknowledge route checks
 and the followups that hold it, the launchd jobs, each job's runs per local
@@ -30,7 +30,7 @@ from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import places, reports_screen, server, v2
-from sd_dashboard.v2.pages import reports as reports_page
+from sd_dashboard.v2.pages import jobs as jobs_page
 from sd_db import reporting, workflow
 from sd_db.writes import set_setting
 from support import ScreenCase
@@ -47,7 +47,6 @@ REPORTS_JS = (V2 / "static" / "reports.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
 REPORT_DETAILS_JS = (V2 / "static" / "report-details.js").read_text(encoding="utf-8")
-SETTLED_JS = (V2 / "static" / "settled.js").read_text(encoding="utf-8")
 #: A family list, as the `dashboard.report_families` row or its old file holds it (sd:5109); the job names are examples.
 FAMILIES = """family|backups|Backups|hard-drive-download|db-backup-nightly,offsite-verify
 family|repos|Repos & setup|git-compare|repo-sync-nightly,brew-doctor-nightly
@@ -68,7 +67,7 @@ COMMANDS = [
     ["report.log", "report", "Show log", "l", "safe"],
     ["report.task", "report", "Make task", "k", "safe"],
     ["report.fix", "report", "Fix", "f", "safe"],  # sd:3456: a debug session in herdr; asks first
-    ["jobs.retry", "job", "Run now", "t", "safe"],
+    ["report-job.retry", "report-job", "Run now", "t", "safe"],
 ]
 
 
@@ -347,7 +346,7 @@ class TheAreas(ScreenCase):
         self.enterContext(mock.patch.object(reports_screen, "_html_folders", lambda: 0))
 
     def read(self):
-        doc = reports_page._read(types.SimpleNamespace(connection=self.connection, now=LATER, jobs=self.jobs))
+        doc = jobs_page._read(types.SimpleNamespace(connection=self.connection, now=LATER, jobs=self.jobs))
         return {report["id"]: report["area"] for report in doc["reports"]}
 
     def test_a_report_is_in_the_area_its_job_family_names_else_personal(self):
@@ -379,19 +378,27 @@ class ThePage(BrowserSession):
         self.enterContext(mock.patch.object(reports_screen, "_html_folders", lambda: 0))
 
     def test_the_route_answers_under_the_shared_policy(self):
-        status, headers, body = self.request("/reports")
+        status, headers, body = self.request("/jobs")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Security-Policy"], server.CSP)
-        self.assertIn("<title>Reports · system</title>", body)
+        self.assertIn("<title>Jobs · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "report-details.js", "reports.js", "settled.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "snooze.js", "commands.js", "report-details.js", "reports.js", "health.js", "cadence.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
-    def test_the_rail_opens_the_new_page_and_the_old_screen_is_retired(self):
-        self.assertEqual(v2.SECTIONS.get("Reports"), "/reports")
-        # sd:3402 retired the classic Reports area; Resources' views moved off Operations in pack sd:7527.
+    def test_the_page_holds_three_views_and_a_lamp_strip_for_each(self):
+        """sd:15977: Reports, Schedules and Cadence are three scripts on one document, under one heading and one lead."""
+        page = (V2 / "jobs.html").read_text(encoding="utf-8")
+        self.assertEqual(v2.SECTIONS.get("Jobs"), "/jobs")
+        self.assertEqual([(v["id"], v["label"]) for v in v2.plugins.page_views(V2 / "jobs.html")], [("cadence", "Cadence"), ("reports", "Reports"), ("jobs", "Schedules")])
+        self.assertEqual(re.findall(r'<section id="view-(\w+)"', page), ["reports", "jobs", "cadence"])
+        self.assertEqual(re.findall(r'<annunciator-strip[^>]*data-views="(\w+)"', page), ["reports", "jobs", "cadence"])
+        self.assertEqual((page.count("<h1"), page.count('id="sub"')), (1, 1))
+        self.assertIn('<div data-views="reports"><div id="state" hidden></div></div>', page, "Reports' read state shows on Reports alone")
+        for gone in ("/reports", "/briefs/cadence"):
+            self.assertEqual(self.request(gone, headers={"Accept": "text/html"})[0], 404, gone)
 
     def test_the_data_routes_need_a_session_and_the_reading_takes_no_query(self):
         self.assertEqual(self.request("/api/reports")[0], 403)
@@ -541,12 +548,12 @@ class TheScript(ScreenCase):
              mock.patch.object(reports_screen, "TAIL_BYTES", tail or reports_screen.TAIL_BYTES):
             return reports_screen.document(self.connection, now=LATER, jobs=self.jobs, tz=TZ)
 
-    def run_page(self, body, answer=None, doc=None, prelude="", after=""):
-        """reports.js on the stand-in page; `prelude` runs before the page's scripts and `after` is a script that loads after reports.js."""
+    def run_page(self, body, answer=None, doc=None, prelude=""):
+        """reports.js on the stand-in page; `prelude` runs before the page's scripts."""
         doc = doc or self.doc
         answer = answer or f"(path, body) => path === '/api/reports' ? [200, {json.dumps(doc)}] : [200, {{}}]"
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n"
-                  + SHELL + SHELL_MORE + "\n" + READ_SHELL + f"\nANSWER = {answer};\n" + prelude + "\n" + COMMANDS_JS + REPORT_DETAILS_JS + REPORTS_JS + after
+                  + SHELL + SHELL_MORE + "\n" + READ_SHELL + f"\nANSWER = {answer};\n" + prelude + "\n" + COMMANDS_JS + REPORT_DETAILS_JS + REPORTS_JS
                   + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.attention = window.PAGE_ATTENTION;"
@@ -564,20 +571,12 @@ class TheScript(ScreenCase):
         # Acknowledge is the one command with an Undo: reporting.reopen (sd:2395).
         self.assertEqual(out["R"]["undo"], ["report.ack"])
 
-    def test_reports_links_to_health_jobs_not_its_own_cadence_table(self):
-        """sd:11304: Health is the one jobs view. Reports keeps the cadence for its family lamps and drops its Cadence
-        table, linking to Health > Jobs; an old #view=cadence link lands there."""
+    def test_reports_links_to_the_schedules_and_keeps_the_family_lamps(self):
+        """sd:11304: Schedules is the one jobs view. Reports keeps the cadence for its family lamps and links the view."""
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id); R.lamps = ELS.annunciator.html;")
-        self.assertEqual(out["R"]["views"], ["settled", "reports"])
-        self.assertNotIn("cadence", out["R"]["views"])
+        self.assertEqual(out["R"]["views"], ["reports"])
         self.assertIn('data-fam=', out["R"]["lamps"], "the family lamps still read the cadence")
-        page = (V2 / "reports.html").read_text(encoding="utf-8")
-        self.assertNotIn('id="view-cadence"', page)
-        self.assertNotIn('id="cad-body"', page)
-        # Review of sd:11304: the link names what Health now holds, each job's last seven days.
-        self.assertIn('<a href="/health#view=jobs">Each job\'s last 7 days and schedule: Health &gt; Jobs</a>', page)
-        moved = self.run_page("", prelude="location.pathname = '/reports'; location.hash = '#view=cadence';")
-        self.assertEqual(moved.get("replaced"), "/health#view=jobs")
+        self.assertIn('href="#view=jobs"', (V2 / "jobs.html").read_text(encoding="utf-8"))
 
     def test_open_item_goes_to_the_reports_row_on_tasks(self):
         """sd:3526 (review 2026-10-12, A2 F12): Reports opened the classic /item/<n> page; Management opens Tasks."""
@@ -687,6 +686,35 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
             out = self.run_page(f"shellRun(cmd('report.fix'), C.get('r{n}')); await flush(); await flush();", answer=answer)
             self.assertEqual(out["gets"], ["/api/reports"] * reads, answer)
 
+    def test_the_shells_first_filter_arrives_before_the_shell_and_another_views_is_not_taken(self):
+        """sd:15977: shell.js fires a ?q= link's filter while it loads, before `window.shell` is set; reading the shown view
+        from it threw on every open of Jobs, and the text was lost. The event names its view."""
+        out = self.run_page("""const was = window.shell, fire = (q, view) => document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q, view } }));
+window.shell = undefined; DOC = null; try { fire('Backup', 'reports'); } finally { window.shell = was; } R.first = F.q;
+fire('drive', 'jobs'); R.other = F.q;""")
+        self.assertEqual((out["R"]["first"], out["R"]["other"]), ("backup", "backup"))
+
+    def test_a_failed_read_leaves_the_clock_of_the_view_that_shows(self):
+        """Batch review of sd:15969: Reports' read failed while Schedules showed, and took the time its cells count from."""
+        out = self.run_page("""window.shell.view.current = () => 'jobs'; document.body.dataset.observed = 'theirs';
+ANSWER = () => [500, { error: 'boom' }]; await reader.load(); await flush(); R.at = document.body.dataset.observed ?? null;""")
+        self.assertEqual(out["R"]["at"], "theirs")
+
+    def test_coming_back_from_another_view_reads_the_reports_again(self):
+        """Batch review of sd:15969: a job run on Schedules left its old state and revision on Reports. A pick of an area
+        fires for the view that shows already, and reads nothing."""
+        out = self.run_page("""const show = id => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id } }));
+show('reports'); await flush(); R.same = OUT.gets.length; show('jobs'); show('reports'); await flush(); R.back = OUT.gets.slice(R.same);""")
+        self.assertEqual((out["R"]["same"], out["R"]["back"]), (1, ["/api/reports"]))
+
+    def test_coming_back_to_no_report_ends_the_other_views_selection(self):
+        """Batch review of sd:15969: Schedules selected a job; back on Reports with a filter no report fits, Details said
+        nothing was selected while `.` and Enter still acted on that job."""
+        out = self.run_page("""F.job = 'no-such-job'; R.sel = []; C.select = id => R.sel.push(id);
+document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'reports' } })); R.det = ELS.details.html;""")
+        self.assertEqual(out["R"]["sel"], [None])
+        self.assertIn("No report selected", out["R"]["det"])
+
     def test_fix_on_an_expired_login_opens_its_credentials_row_and_leads_the_bar(self):
         """sd:6964: the cold-outreach-triage run of sd:6951, its account made an example; no session can sign in, so
         Fix opens Health > Credentials on that Google login's row, asks nothing and posts nothing. The plain failed
@@ -703,12 +731,12 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
         out = self.run_page(f"""const fix = cmd('report.fix'), ack = cmd('report.ack'), o = C.get('r{n}'), p = C.get('r{plain}');
 R.primary = [fix.primary(o), ack.primary(o), fix.primary(p), ack.primary(p)]; R.ask = [!!fix.askFirst(o), !!fix.askFirst(p)];
 R.does = fix.does(o); shellRun(fix, o); await flush(); R.href = location.href;""", doc=doc)
-        self.assertEqual(out["R"]["href"], "/health?area=cred&row=cred%3Agoogle%3Aops%40example.test")
-        self.assertEqual(out["toasts"][-1], ["Health opens on google:ops@example.test", False])
+        self.assertEqual(out["R"]["href"], "/jobs?area=cred&row=cred%3Agoogle%3Aops%40example.test#view=jobs")
+        self.assertEqual(out["toasts"][-1], ["Jobs opens on google:ops@example.test", False])
         self.assertEqual((out["posts"], out["confirms"]), ([], []))
         self.assertEqual(out["R"]["primary"], [True, False, False, True])
         self.assertEqual(out["R"]["ask"], [False, True])
-        self.assertEqual(out["R"]["does"], "Opens the expired login's row on Health, where Sign in is.")
+        self.assertEqual(out["R"]["does"], "Opens the expired login's row on Jobs, where Sign in is.")
 
     def test_undo_reopens_the_report_under_the_revision_the_acknowledgement_answered(self):
         n = self.ids["clean"]
@@ -911,7 +939,7 @@ TB.querySelector = () => TB.querySelectorAll()[0] || null;"""
         out = self.run_page("R.lamps = ELS.annunciator.html;")
         self.assertNotIn("Runner", out["R"]["lamps"])
         self.assertNotIn("status mail", json.dumps(out["states"]))
-        page = (V2 / "reports.html").read_text(encoding="utf-8")
+        page = (V2 / "jobs.html").read_text(encoding="utf-8")
         for heading in ("Acknowledge clean reports", "Also on the classic Resources screen"):
             self.assertNotIn(heading, page)
 
@@ -940,90 +968,20 @@ window.shell.view.areaSet(''); await flush(); R.back = shown.length;""", doc=doc
         self.assertNotIn("weekly-scan", r["rows"])
         self.assertEqual(r["back"], 3)
 
-    SETTLED = {"read": "2026-01-20T12:00:00Z", "github_dates": True,
-               "settled": [{"repo": "example-org/system", "merged": 3, "closed": 1}, {"repo": "example-org/tools", "merged": 0, "closed": 2}],
-               "settled_other": {"internal": {"merged": 1, "closed": 0}, "external": {"merged": 0, "closed": 4}},
-               # The read's own hour on other days, so each is one whole local day apart in any zone.
-               "settled_recent": [{"at": "2026-01-20T12:00:00Z", "how": "merged"}, {"at": "2026-01-19T12:00:00Z", "how": "merged"},
-                                  {"at": "2026-01-19T12:00:00Z", "how": "closed"}, {"at": "2025-12-24T12:00:00Z", "how": "merged"},
-                                  {"at": "2025-12-01T12:00:00Z", "how": "closed"}],
-               "settled_older": {"internal": 2, "external": 1}, "settled_undated": {"internal": 1}}
-    #: The page with settled.js loaded; `showView('settled')` is the shell's switch to the view, and the two charts keep their labels.
-    SETTLED_PAGE = """var SHOWN = 'reports'; window.shell.view.current = () => SHOWN;
-const STRIP = El('annunciator-strip'); { const q = document.querySelector; document.querySelector = sel => sel === 'annunciator-strip' ? STRIP : q(sel); }
-['tp', 'bars'].forEach(id => { const e = document.getElementById(id); e.attrs = {}; e.setAttribute = (k, v) => { e.attrs[k] = v; }; });
-const showView = id => { SHOWN = id; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id } })); };
-"""
-    SETTLED_READ = ("R.tally = ELS['settled-tally'].textContent; R.note = ELS['tp-note'].textContent; R.tp = ELS.tp.html; R.days = ELS.tp.attrs['aria-label'];"
-                    " R.bars = ELS.bars.html; R.repos = ELS.bars.attrs['aria-label']; R.strip = STRIP.style.display;")
-
-    def settled(self, body, page=None, status=200):
-        answer = (f"(path, body) => path === '/api/reports' ? [200, {json.dumps(self.doc)}]"
-                  f" : path === '/api/contributions/page' ? [{status}, {json.dumps(self.SETTLED if page is None else page)}] : [404, {{}}]")
-        return self.run_page(body, answer=answer, prelude=self.SETTLED_PAGE, after=SETTLED_JS)
-
-    def test_github_settled_reads_the_contributions_when_it_first_shows_and_counts_them(self):
-        """Operator 2026-12-24: GitHub Settled is a view of Reports, the GitHub page's Settled view until then."""
-        out = self.settled("R.before = OUT.gets.slice(); showView('settled'); await flush(); " + self.SETTLED_READ
-                           + " showView('reports'); await flush(); R.back = STRIP.style.display; showView('settled'); await flush();")
-        r = out["R"]
-        self.assertEqual(r["before"], ["/api/reports"], "the view reads nothing until it shows")
-        self.assertEqual(out["gets"], ["/api/reports", "/api/contributions/page"], "showing it again reads nothing more")
-        # 6 named rows and 5 the document folded into other repositories.
-        self.assertEqual(r["tally"], "11 rows · 4 merged · 7 closed")
-        self.assertRegex(r["days"], r"^3 merged and 1 closed from \w{3} \d+ to \w{3} \d+; busiest day \w{3} \d+ with 2$")
-        self.assertEqual(len(re.findall(r'<rect class="m"', r["tp"])), 28)
-        self.assertEqual(len(re.findall(r": 1 merged, 1 closed</title>", r["tp"])), 1)
-        # One row settled before the 28 days, beside the three the document already counted as older.
-        self.assertIn("4 settled before this window.", r["note"])
-        self.assertIn("1 settled row has no merge or close date.", r["note"])
-        self.assertEqual(r["repos"], "Settled contributions per repository: example-org/system 4, example-org/tools 2, other repositories 5")
-        self.assertIn('<span class="name" title="example-org/system">example-org/system</span><span class="v">4</span>', r["bars"])
-        self.assertIn('width="80.0%"', r["bars"], "a bar is its share of the longest")
-        # The job family lamps filter the report list; they hide on this view and come back with the list.
-        self.assertEqual((r["strip"], r["back"]), ("none", ""))
-
-    def test_github_settled_says_what_it_cannot_show(self):
-        cases = (({**self.SETTLED, "github_dates": False}, 200, "Settle dates not recorded", "update the command pack"),
-                 ({"read": "2026-01-20T12:00:00Z", "github_dates": True, "settled": []}, 200, r"^0 merged and 0 closed from ", "days are local"),
-                 ({"error": "no such table: contribution"}, 500, "Settle dates not read", ""))
-        for page, status, days, note in cases:
-            with self.subTest(days=days):
-                r = self.settled("showView('settled'); await flush(); " + self.SETTLED_READ, page=page, status=status)
-                self.assertRegex(r["R"]["days"], days)
-                self.assertIn(note, r["R"]["note"])
-        self.assertEqual((r["R"]["tally"], r["R"]["repos"], r["R"]["bars"]), ("", "Settled contributions not read", ""))
-        self.assertIn({"kind": "error", "text": "The settled contributions were not read: no such table: contribution. Reload retries it.",
-                       "source": "/api/contributions/page"}, r["states"])
-        empty = self.settled("showView('settled'); await flush(); " + self.SETTLED_READ, page=cases[1][0])["R"]
-        self.assertEqual((empty["tally"], empty["repos"]), ("0 rows · 0 merged · 0 closed", "No settled contributions"))
-        self.assertIn("none in this window", empty["tp"])
-        self.assertIn('<span class="name">No settled rows</span>', empty["bars"])
-
-    def test_read_again_reads_the_view_that_shows(self):
-        out = self.settled("await window.PAGE_AGAIN.run(); await flush(); R.list = OUT.gets.slice();"
-                           " showView('settled'); await flush(); await window.PAGE_AGAIN.run(); await flush();"
-                           " R.walk = [window.PAGE_LIST.when(), (SHOWN = 'reports', window.PAGE_LIST.when())];")
-        self.assertEqual(out["R"]["list"], ["/api/reports", "/api/reports"])
-        self.assertEqual(out["gets"][2:], ["/api/contributions/page", "/api/contributions/page"])
-        # j and k walk the report rows; on GitHub Settled there is no row to walk.
-        self.assertEqual(out["R"]["walk"], [False, True])
-
     def test_the_page_declares_its_view_and_a_family_lamp_shows_the_reports(self):
-        """The shell's view switch: Reports, the list, opens first, and GitHub Settled sits beside it by name (operator
-        2026-12-24); the Cadence table moved to Health > Jobs (sd:11304). A lamp filters the list; the segment counts the
+        """The shell's view switch: Reports, the list; the Cadence table moved to Schedules (sd:11304). A lamp filters the list; the segment counts the
         rows shown."""
         lamp = "ELS.annunciator.listeners.click[0]({ target: { closest: s => s === 'button.cell' ? { id: '', dataset: { fam: 'sync' } } : null } });"
         doc = json.loads(json.dumps(self.doc))
         doc["families"]["list"] = [{"key": "sync", "label": "Sync", "icon": "bot", "jobs": ["nightly-sync"]}]
         out = self.run_page(f"R.decl = window.PAGE_VIEWS || null; R.before = OUT.views.slice(); {lamp} R.lamp = [OUT.views.slice(), F.fam, shown.length];"
                             " R.counts = OUT.counts;", doc=doc)
-        self.assertEqual(out["R"]["decl"], [{"id": "settled", "label": "GitHub Settled"}, {"id": "reports", "label": "Reports", "first": True}])
+        self.assertEqual(out["R"]["decl"], [{"id": "reports", "label": "Reports", "first": True}])
         self.assertEqual(out["R"]["before"], [])
         self.assertEqual(out["R"]["lamp"], [["reports"], "sync", 1])
         self.assertEqual({k: v for k, v in out["R"]["counts"].items() if k != "attention"}, {"reports": 1})
         self.assertNotIn("attention", out["R"]["counts"])
-        page = (V2 / "reports.html").read_text(encoding="utf-8")
+        page = (V2 / "jobs.html").read_text(encoding="utf-8")
         # The lamps sit above the switch, which goes before the list.
         self.assertLess(page.index('id="annunciator"'), page.index('id="view-reports"'))
 
@@ -1042,7 +1000,7 @@ const showView = id => { SHOWN = id; document.dispatchEvent(new CustomEvent('she
                             answer="(() => { globalThis.SECOND = false; return " + answer + "; })()")
         # The picks the reading no longer lists are dropped; the one it still lists stays picked.
         self.assertEqual(out["picks"], [f"r{clean}", "job:weekly-scan"])
-        self.assertEqual(out["R"]["types"], ["not listed", "not listed", "report", "job"])
+        self.assertEqual(out["R"]["types"], ["not listed", "not listed", "report", "report-job"])
         self.assertIn("(no longer listed)", out["R"]["label"])
         self.assertEqual(out["R"]["offered"], [[], []])
 
@@ -1089,7 +1047,7 @@ const showView = id => { SHOWN = id; document.dispatchEvent(new CustomEvent('she
         }
         for answer, said in cases.items():
             with self.subTest(said=said):
-                out = self.run_page("shellRun(cmd('jobs.retry'), C.get('job:nightly-sync')); await flush();",
+                out = self.run_page("shellRun(cmd('report-job.retry'), C.get('job:nightly-sync')); await flush();",
                                     answer=self.LAUNCHCTL.replace("ANSWER", answer).replace("DOC_JSON", json.dumps(self.doc)))
                 self.assertEqual(out["toasts"][-1], [said, False])
                 self.assertEqual([path for path in out["gets"] if path == "/api/reports"], ["/api/reports", "/api/reports"])
@@ -1098,13 +1056,13 @@ const showView = id => { SHOWN = id; document.dispatchEvent(new CustomEvent('she
         """sd:3392, ruled 2026-09-30: the exit is the last run's, and a path fixed outside the dashboard needs Retry to test it."""
         doc = json.loads(json.dumps(self.doc))
         next(j for j in doc["jobs"] if j["name"] == "nightly-sync")["last_exit"] = 127
-        out = self.run_page("""const c = cmd('jobs.retry'), o = C.get('job:nightly-sync');
+        out = self.run_page("""const c = cmd('report-job.retry'), o = C.get('job:nightly-sync');
 R.on = c.when(o); R.primary = !!c.primary(o); R.ask = !!c.askFirst(o); R.says = c.consequence(o);
 R.other = !!c.askFirst(C.get('job:weekly-scan')); shellRun(c, o); await flush();""", doc=doc,
                             answer=self.LAUNCHCTL.replace("ANSWER", "{ request: { status: 'accepted', message: 'launchctl accepted the request' } }").replace("DOC_JSON", json.dumps(doc)))
         self.assertEqual((out["R"]["on"], out["R"]["primary"], out["R"]["ask"], out["R"]["other"]), (True, False, True, False))
         self.assertIn("exit 127", out["R"]["says"])
-        self.assertEqual(out["confirms"], ["jobs.retry"])
+        self.assertEqual(out["confirms"], ["report-job.retry"])
         self.assertEqual([p for p, _, _ in out["posts"]], ["/api/jobs/nightly-sync/retry"])
         self.assertEqual(out["toasts"][-1], ["Run started · nightly-sync", False])
 
@@ -1115,13 +1073,13 @@ R.other = !!c.askFirst(C.get('job:weekly-scan')); shellRun(c, o); await flush();
         jobs["weekly-scan"].update(state="idle", capabilities={**jobs["weekly-scan"].get("capabilities", {}),
                                                                 "retry": {"allowed": True, "label": "Run now"}})
         jobs["nightly-sync"].update(state="interrupted")
-        out = self.run_page("""const c = cmd('jobs.retry');
+        out = self.run_page("""const c = cmd('report-job.retry');
 R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.primary(C.get(id))]);""", doc=doc)
         self.assertEqual(out["R"]["p"], [[False, False], [True, True]], "an idle job read as failed, or an interrupted one did not")
 
     def test_retry_posts_the_job_route_with_its_revision(self):
         job = next(j for j in self.doc["jobs"] if j["name"] == "nightly-sync")
-        out = self.run_page("shellRun(cmd('jobs.retry'), C.get('job:nightly-sync')); await flush(); R.off = cmd('jobs.retry').when(C.get('job:weekly-scan'));",
+        out = self.run_page("shellRun(cmd('report-job.retry'), C.get('job:nightly-sync')); await flush(); R.off = cmd('report-job.retry').when(C.get('job:weekly-scan'));",
                             answer=self.LAUNCHCTL.replace("ANSWER", "{ request: { status: 'accepted', message: 'launchctl accepted the request' } }").replace("DOC_JSON", json.dumps(self.doc)))
         self.assertEqual(out["posts"], [["/api/jobs/nightly-sync/retry", {"revision": job["revision"]}, 64]])
         self.assertEqual(out["toasts"][-1], ["Run started · nightly-sync", False])
@@ -1170,7 +1128,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
         self.assertIn("page=4", out["R"]["url2"])
         self.assertIn('<span class="range">1–100 of 130</span>', out["R"]["pager3"])
         self.assertEqual(out["R"]["url3"], "size=100&sort=what&dir=desc")
-        self.assertNotIn("Newer", (V2 / "reports.html").read_text(encoding="utf-8"))
+        self.assertNotIn("Newer", (V2 / "jobs.html").read_text(encoding="utf-8"))
 
     def test_there_is_no_needs_attention_view_and_status_needs_action_still_filters(self):
         # sd:5724: the Needs attention view is gone; Status's Needs action shows the same rows.
@@ -1178,7 +1136,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
                             + self.CLICK % ("filters", "'[data-f]'", "{ f: 'status', v: 'act' }")
                             + " R.a = [F.status, shown.every(r => r.act), shown.length];")
         self.assertNotIn("attention", out["R"]["views"])
-        self.assertEqual(out["R"]["views"], ["settled", "reports"])
+        self.assertEqual(out["R"]["views"], ["reports"])
         self.assertEqual(out["R"]["filter"], ["reports"])
         self.assertEqual(out["R"]["a"][:2], ["act", True])
         self.assertGreater(out["R"]["a"][2], 0)
@@ -1206,7 +1164,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
         self.assertIn(f'datetime="{row["at"]}"', out["R"]["rows"])
 
     def test_a_job_with_no_report_needing_action_says_so_and_offers_the_way_back(self):
-        """sd:10438: a job's filter under Needs action showed only "Nothing matches"; sd:11304: its runs are on Health > Jobs."""
+        """sd:10438: a job's filter under Needs action showed only "Nothing matches"; sd:11304: its runs are on Schedules."""
         job = "F.job = '%s'; renderRows();"
         empty = "ELS.rows.listeners.click[0]({ target: { closest: s => s === '[data-empty]' ? { dataset: { empty: '%s' } } : null } });"
         out = self.run_page("F.status = 'act'; " + job % "weekly-scan" + " R.scan = ELS.rows.html; "
@@ -1216,7 +1174,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
         self.assertIn("No weekly-scan report needs action: the filters hide its 2 reports. Its last run succeeded.", R["scan"])
         self.assertIn('<button class="linkbtn" type="button" data-empty="all">Show all reports</button>', R["scan"])
         # Review of sd:11304: the link lands on the job's own row, with its last seven days.
-        self.assertIn('<a href="/health?q=weekly-scan#view=jobs">Its last 7 days on Health &gt; Jobs</a>', R["scan"])
+        self.assertIn('<a href="/jobs?q=weekly-scan#view=jobs">Its last 7 days on Schedules</a>', R["scan"])
         self.assertNotIn("Nothing matches", R["scan"])
         self.assertEqual(R["F"], ["", "", True])
         self.assertIn("quiet-one has filed no report.", R["quiet"])
@@ -1259,7 +1217,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
 
     def test_the_page_has_no_view_chips_and_no_needs_action_checkbox(self):
         # sd:5064: the filter bar is the one filter control, so the saved-view row and the f-act box are gone.
-        page = (V2 / "reports.html").read_text(encoding="utf-8")
+        page = (V2 / "jobs.html").read_text(encoding="utf-8")
         self.assertNotIn('id="views"', page)
         self.assertNotIn('id="f-act"', page)
         self.assertIn("st('act', 'Needs action'", REPORTS_JS)
@@ -1279,7 +1237,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "reports", "Reports", "/reports", ("/api/reports",)
+    page, section, route, api = "jobs", "Jobs", "/jobs", ("/api/reports",)
 
 
 if __name__ == "__main__":

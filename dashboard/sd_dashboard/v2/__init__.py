@@ -121,6 +121,18 @@ def first_run(connection) -> bool:
         return False
 
 
+def page_root(label: str) -> str:
+    """The checkout the code of the page `label` comes from: its plugin's root (empty when the plugin names none), else
+    the core's. The Feedback button's issue link and the item it files both go there (sd:15969)."""
+    from . import plugins
+
+    for entry in registry.PAGES[len(CORE):]:
+        if entry.section == label:
+            prefix = entry.routes[0].split("/")[1]
+            return next((row["root"] for row in plugins.LOADED if row["prefix"] == prefix and row.get("root")), "")
+    return str(Path(__file__).resolve().parents[3])
+
+
 def sections(badges: dict | None = None, realms: list | None = None, pins: list | None = None, order: dict | None = None,
              first: bool = False, feedback: bool = True) -> bytes:
     """`/ui/sections.js`: the rail's section map, as `SHELL_COUNTS` each page's kept badge from `Badges.read`, and as
@@ -129,8 +141,11 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
     `SHELL_PLUGINS` names each plugin page, `{label, route, views}`, which the rail and the palette list under Plugins (sd:12383),
     or where the page's `pages.Area` says (sd:15772). `SHELL_INSTALLED` names each registered plugin, `{id, label}`,
     each a view of Settings.
+    `SHELL_VIEWS` is each page's views, `{section: [{id, label}]}` (`plugins.page_views`): the rail lists an entry's own
+    views on the pages under it, where the entry's scripts do not run (sd:15969). Today's are its pins too.
     `SHELL_ORDER` is the operator's own order of the rail's dashboards, by group (`rail_order`).
-    `TODAY_PINS` is each `documents.conf` pin that is served now, `{id, label, href}`, which Today draws as a view (sd:14637);
+    `TODAY_PINS` is each `documents.conf` pin that is served now, `{id, label, href}`, which Today draws as a view (sd:14637),
+    but one of a document root named as a plugin page's route, which is that page's view (sd:15772);
     the pins name the operator's own documents, so the server passes them only to a request with a session.
     `SHELL_FEEDBACK` names the repository of the core's code and of each plugin page's, so it is empty without
     `feedback`, which the server sets only for a request with a session (sd:15865)."""
@@ -139,26 +154,31 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
     from .. import forge, places
     from . import plugins
 
-    roots = {row["prefix"]: row["root"] for row in plugins.LOADED if row.get("root")}
     #: A realm an area page stands for goes by the page's name, on every page that lists realms (sd:15772).
     named = places.plugin_areas()
+    added = registry.PAGES[len(CORE):]
+    pins = [pin for pin in pins or [] if not any(pin["href"].startswith(f"/documents{entry.routes[0]}/") for entry in added)]
+    views = {entry.section: plugins.page_views(HERE / entry.html) for entry in registry.PAGES}
+    if pins:
+        views["Today"] = [*views["Today"], *({"id": pin["id"], "label": pin["label"]} for pin in pins)]
     for key, value in (("SHELL_PAGES", SECTIONS),
                        ("SHELL_COUNTS", {"pages": badges or {}}),
                        ("SHELL_REALMS", [{"id": r["id"], "label": named.get(r["id"], r["label"]), "place": r.get("place")} for r in realms or []]),
                        ("SHELL_HERDR", herdr()),
-                       ("SHELL_PLUGINS", [{"label": entry.section, "route": entry.routes[0], "views": plugins.views(entry.html),
+                       ("SHELL_PLUGINS", [{"label": entry.section, "route": entry.routes[0], "views": [view["label"] for view in views[entry.section]],
                                            **({"area": asdict(entry.area)} if entry.area else {})}
-                                          for entry in registry.PAGES[len(CORE):]]),
+                                          for entry in added]),
+                       ("SHELL_VIEWS", {section: found for section, found in views.items() if found}),
                        ("SHELL_INSTALLED", plugins.menu()),
                        ("SHELL_AREAS", [{"id": "personal", "label": "Personal"}, *({"id": key, "label": label} for key, label in sorted(
                            named.items(), key=lambda pair: pair[1].lower()))]),
                        ("SHELL_ORDER", order or {}),
                        ("SHELL_FIRST_RUN", bool(first)),
                        # The feedback link (operator 2026-12-24): the core's repository, and each plugin page's own.
-                       ("SHELL_FEEDBACK", {"core": forge.feedback_url(str(Path(__file__).resolve().parents[3])), "pages": {
-                           entry.section: url for entry in registry.PAGES[len(CORE):]
-                           for url in [forge.feedback_url(roots.get(entry.routes[0].split("/")[1], ""))] if url}} if feedback else {}),
-                       ("TODAY_PINS", pins or [])):
+                       ("SHELL_FEEDBACK", {"core": forge.feedback_url(page_root("")), "pages": {
+                           entry.section: url for entry in added
+                           for url in [forge.feedback_url(page_root(entry.section))] if url}} if feedback else {}),
+                       ("TODAY_PINS", pins)):
         lines.append(f"window.{key} = {json.dumps(value)};")
     return ("\n".join(lines) + "\n").encode("utf-8")
 

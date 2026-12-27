@@ -387,33 +387,38 @@ window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""",
         self.assertIn('data-v="open" aria-pressed="true"', R["bar3"])
         self.assertNotIn(f"{PAGES}/tasks.html", R["rows3"])
 
-    def test_the_changed_segment_keeps_pages_committed_within_7_or_30_days(self):
-        # sd:7361: Changed Any | 7 d | 30 d over the last commit, from the reading (2026-09-23): today 3 d old, tasks 22 d,
-        # notes 84 d, v1-today 1 d, and the brief has no commit. It combines with a lamp, shows as a token and keeps ?age=.
+    def test_the_range_dropdown_keeps_pages_committed_within_7_or_30_days(self):
+        # sd:7361: Range Any, 7 or 30 days over the last commit, from the reading (2026-09-23): today 3 d old, tasks 22 d,
+        # notes 84 d, v1-today 1 d, and the brief has no commit. It combines with a lamp, and keeps ?age=.
         doc = json.loads(json.dumps(DOC))
         doc["pages"][2]["changed"] = "2026-07-01T10:00:00Z"
         ids = r'<tr data-id="([^"]+)"'
-        seg = r'data-f="age" data-v="(\w*)" aria-pressed="(\w+)"'
+        seg = r'<option value="(|7|30)"( selected)?>(?:Any|7 days|30 days)<'
 
         def press(**data):
             return ("ELS.filters.listeners.click[0]({ target: { closest: s => s === '[data-fclear], [data-f], [data-aside]' ? { dataset: "
                     + json.dumps(data) + " } : null } }); ")
 
+        def age(value):
+            return ("ELS.filters.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'age' }, value: '" + value + "' }, currentTarget: { querySelectorAll: () => "
+                    '[...ELS.filters.html.matchAll(/<select [^>]*data-pick="(\\w+)"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } }); ')
+
         grab = "R.%s = ELS.rows.html; R.%sb = ELS.filters.html; R.%su = OUT.urls[OUT.urls.length - 1]; "
         out = self.run_page(grab % ("r0", "r0", "r0")
-                            + press(f="age", v="7") + grab % ("r7", "r7", "r7")
-                            + press(f="age", v="30") + grab % ("r30", "r30", "r30")
+                            + age("7") + grab % ("r7", "r7", "r7")
+                            + age("30") + grab % ("r30", "r30", "r30")
                             + "click({ s: '.annunciator .cell', dataset: { filter: 'dirty' } }); " + grab % ("rd", "rd", "rd")
-                            + press(f="age", v="") + grab % ("rtok", "rtok", "rtok")
-                            + press(f="age", v="7") + press(fclear="") + grab % ("rclear", "rclear", "rclear"),
+                            + age("") + grab % ("rtok", "rtok", "rtok")
+                            + age("7") + press(fclear="") + grab % ("rclear", "rclear", "rclear"),
                             answer=f"(path) => [200, {json.dumps(doc)}]")
         R = out["R"]
         today, tasks, notes, v1, brief = f"{PAGES}/today.html", f"{PAGES}/tasks.html", f"{PAGES}/notes.html", "products/system/designs/v1-today.html", "product:brand"
         self.assertEqual(re.findall(ids, R["r0"]), [notes, tasks, today, v1, brief])
-        self.assertEqual(re.findall(seg, R["r0b"]), [("", "true"), ("7", "false"), ("30", "false")])
+        self.assertEqual(re.findall(seg, R["r0b"]), [("", " selected"), ("7", ""), ("30", "")])
+        self.assertIn('<label class="label" for="f-age">Range</label>', R["r0b"])
+        self.assertEqual(R["focus"], "age", "the redraw replaced the select, so the pick lost the keyboard")
         self.assertEqual(re.findall(ids, R["r7"]), [today, v1])
-        self.assertEqual(re.findall(seg, R["r7b"]), [("", "false"), ("7", "true"), ("30", "false")])
-        self.assertEqual(re.findall(r'class="tok" data-f="(\w+)"', R["r7b"]), ["age"])
+        self.assertEqual(re.findall(seg, R["r7b"]), [("", ""), ("7", " selected"), ("30", "")])
         self.assertIn("Clear all", R["r7b"])
         self.assertEqual(R["r7u"], {"age": "7"})
         self.assertEqual(re.findall(ids, R["r30"]), [tasks, today, v1], "the 84 d page and the brief with no commit leave")
@@ -423,10 +428,10 @@ window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""",
         self.assertEqual(re.findall(ids, R["rtok"]), [v1])
         self.assertEqual(R["rtoku"], {"f": "dirty"}, "Any drops ?age=")
         self.assertEqual((re.findall(ids, R["rclear"]), R["rclearu"]), ([notes, tasks, today, v1, brief], {}))
-        # The Changed 7 d lamp is unchanged, and a ?age= link restores the segment; a value it does not offer is ignored.
+        # The Changed 7 d lamp is unchanged, and a ?age= link restores the pick; a value it does not offer is ignored.
         out = self.run_page("R.rows = ELS.rows.html; R.bar = ELS.filters.html;", answer=f"(path) => [200, {json.dumps(doc)}]", search="?age=30")
         self.assertEqual(re.findall(ids, out["R"]["rows"]), [tasks, today, v1])
-        self.assertEqual(re.findall(seg, out["R"]["bar"]), [("", "false"), ("7", "false"), ("30", "true")])
+        self.assertEqual(re.findall(seg, out["R"]["bar"]), [("", ""), ("7", ""), ("30", " selected")])
         out = self.run_page("R.rows = ELS.rows.html;", search="?age=9")
         self.assertEqual(len(re.findall(ids, out["R"]["rows"])), 5)
 

@@ -59,7 +59,7 @@ ALLOWED = {
     ("plugin", "dashboard/sd_dashboard/run_actions.py"): _SDW,
     ("plugin", "dashboard/sd_dashboard/v2/notes.html"): _SDW,
     ("plugin", "dashboard/sd_dashboard/v2/pages/notes.py"): _SDW,
-    ("plugin", "dashboard/sd_dashboard/v2/static/briefs.js"): _SDW,
+    ("plugin", "dashboard/sd_dashboard/v2/static/topics.js"): _SDW,
     ("plugin", "dashboard/sd_dashboard/v2/static/learning.js"): _SDW,
     ("plugin", "dashboard/sd_dashboard/v2/static/notes.js"): _SDW,
     ("plugin", "dashboard/tests/test_run_actions.py"): _SDW,

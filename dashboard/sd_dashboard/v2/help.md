@@ -11,20 +11,21 @@
 ## Pages
 
 - [Today](/today): what is going on, then what needs you. Two or more open pr-attention reports are one closed row there; open it for each pull request. From a terminal on the hub, `sd today snooze <row id> --until 2d` snoozes a row and `--clear` shows it again.
-  The Running tile of the strip at the top is on every view, the Queue view too: the builder runs at Build or Review, the changes in the lane, the late runs and the count landed today. It is amber when a run is past its due time, and a press opens the Queue view.
-  Running now, above Needs you, draws each open builder run and each lane entry at its stage (Build, Review, Gate, Merge), with the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle. The table under the track lists the same rows by due time.
+  The strip of nine tiles is on Needs you alone. Its Running tile holds the builder runs at Build or Review, the changes in the lane, the late runs and the count landed today. It is amber when a run is past its due time, and a press opens the Queue view.
+  Running now, first in the Queue view, draws each open builder run and each lane entry at its stage (Build, Review, Gate, Merge), with the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle. N more opens the table under the track, which lists the same rows by due time. The Queue's filters do not filter it.
   The Timeline view opens with the day dial: a 24-hour ring, midnight at the top, with bands for meetings (when the Calendar plugin is installed), job slots and builder runs. The hand is the time of the read. The rows beside it hold the same facts and are the links; a hatched band was not read, and the key says why.
   A `pin|<key>|<file>|<label>` line in `documents.conf` adds a view after Timeline that frames that served `*.app.html`; it loads on its first show, reloads on Read again and names when the file was written.
+  - [Briefs](/briefs), under Today: the routine briefs, new first, one source per series; series that share the text before their first comma are one source; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
+    Topics, the button at the right end of its bar, opens the research topics the briefs follow, at `/briefs/topics`: Add topic, Remove, Restore and Delete.
 - [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
   On Scoring, Suggest labels asks the `fallback` provider role (`sd providers configure`) to pick an option for each selected row, up to 25 a press; it shows the pick and a reason under the provider's name and never labels: its digit or a click on it labels as before.
-- [Briefs](/briefs): the routine briefs, new first, one source per series; series that share the text before their first comma are one source; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
 - [Messages](/messages): the messages the watchers flagged, one group per watcher, to read and mark read; the newest Slack digest links at its top. The Area pick shows one area's watchers: a plugin lists its own in its `watchers` key (`sd config set <prefix>.watchers a, b`), and the core list's are Personal.
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
   Each item has its own page at `/items/<n>`; an old `/item/<n>` link opens it there.
   Its Details' Apply proposals queues a skill review's proposals as one build; Run registered command runs a `commands.yaml` entry on the item, its output in Activity.
   Add note there writes a comment, action, question, decision or proposal, and Resolve closes one; a note typed in Capture is a comment.
   Move to takes an optional reason, recorded on the move; a Done on a task whose branch has no recorded merge needs one. Priority's "not recorded" clears a priority.
-- GitHub, at `/github` from the GitHub plugin: your pull requests, open and recently merged, with Contributions, Dependabot, Tracked and Protection as its other views. Its merged and closed rows are counted on Reports, under GitHub Settled.
+- GitHub, at `/github` from the GitHub plugin: your pull requests, open and recently merged, with Contributions, Dependabot, Tracked and Protection as its other views. Its merged and closed rows are counted on Metrics, under Settled.
 - [Tickets](/issues): Your tickets, the GitHub issues and Jira rows assigned to you, filed by you or watched, and Ticket Intake, the issues to file as items.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review. Today shows "Writing: N in review, N ready to publish" while a piece waits on you at Review or Ready.
 - Research, at `/research` from the research plugin: the research repositories and their documents.
@@ -40,15 +41,17 @@
 - Mail has no page of its own: the mail plugin (`sd plugin add <its folder>`) serves Draft email and Run sweep on Tasks, Draft nudge on Decide, and the mail threads on Today. Without it those controls say the plugin is not registered, and Today shows a mail row only when a repository names a mail alias.
 - HOA, at `/hoa` from the hoa plugin: the HOA assets and items, with Overview, Tasks, Briefs, Reports, Alarms, Votes and Phone line.
 - [Skills](/skills): the skills the command pack ships (Catalog, Sources, Usage) and the repositories watched for ideas (Watched).
-- [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. Cost and attention adds a waste line: what the last 30 days spent on cancelled builds and on items cancelled after they were built, with the repeat rounds and the lane retries; a run with no recorded cost reads as unknown. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
-- [Management](/management): Machines, the hub over its satellites with each one's state and its last refresh; and the sessions. The repository table and each repository's settings are the GitHub plugin's Repos page, at `/github/repos`.
-- [Health](/health): the first of the two pages under Operations in the sidebar's Fleet group (a click on Operations opens it; Management is the other). The fleet's lamps, by area; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip. Checkouts is the GitHub plugin's page, at `/github/checkouts`: its Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it, and a checkout a host's last reading cannot confirm.
+- [Metrics](/metrics): what the work costs and how fast it is. Settled counts the contributions GitHub merged or closed, per day and per repository. The other four are groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them. Delivery flow's Lane queue plots each merge's lane time over the last 1, 7 or 30 days, for the repositories you check. Review quality adds the share of blocking rounds that repeated an earlier blocker and of pull requests a person merged, and Save snapshot saves those shares as a local file that names no repository. Cost and attention adds a waste line: what the last 30 days spent on cancelled builds and on items cancelled after they were built, with the repeat rounds and the lane retries; a run with no recorded cost reads as unknown. With `dashboard.metrics_bill_split` on (Settings, Dashboard), Spend shows each bill's work, personal and unassigned dollars.
+- [Machines](/machines): are the machines well? Fleet shows the hub over its satellites, with each one's state and its last refresh. This machine holds one machine's lamps by area: disk, services, ports, containers, doctor and AWS. Services lists the outside services you depend on. Sessions lists the Claude sessions here. Two GitHub plugin pages hold the rest: Repos, at `/github/repos`, has each repository's settings; Checkouts, at `/github/checkouts`, has the worktrees and branches, and its Missing checkouts lists a registered repo no host holds, with its `sd db repo remove` line, withheld while an open item names it, and a checkout a host's last reading cannot confirm.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours. Its Landed wall draws what landed on each day of the last 53 weeks, a square a day: press a day or step with the two arrow buttons, then Show its items; the Area pick narrows it, and the days fold out as a table. Its Day view draws one day's runs on a time axis, a lane per repository and a bar per build from its start to its end: a bar opens its item, a line marks a run's due time with hatching past it, and the arrow buttons step back up to six days; the runs fold out as a table.
-- [Reports](/reports): the job reports and alerts.
+- [Jobs](/jobs): what runs on a schedule, and what it said. Reports lists the job reports and alerts, newest first, with Acknowledge. Schedules lists the scheduled jobs with their last 7 days, Run now and Cancel, and the credentials they need; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip. Cadence draws a lane per brief source with a tick per brief, so a quiet day shows.
 - [Designs](/designs): the design pages the dashboard serves.
 - [Settings](/settings): the `sd.*` keys; under Sidebar the order of each sidebar group's dashboards, with Up and Down; under Plugins each plugin with its description, Update and Remove, its declared keys, and the plugins you can install; the sweeps; and each GitHub owner's policy preset.
-- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail where each page's `Area` says (the Areas group, another group, or under an entry), else in the Plugins group, and in the command palette. Health lists one it skipped, with why. A static `.html` it ships, such as a diagram, opens at `/ui/<prefix>/<name>.html` and runs only the pinned diagram scripts. `sd plugin api /api/<prefix>/...` prints a page's read as JSON on the hub, with no browser.
+- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail where each page's `Area` says (the Areas group, another group, or under an entry), else in the Plugins group, and in the command palette. This machine lists one it skipped, with why. A static `.html` it ships, such as a diagram, opens at `/ui/<prefix>/<name>.html` and runs only the pinned diagram scripts. `sd plugin api /api/<prefix>/...` prints a page's read as JSON on the hub, with no browser.
 - [Help](/help): this page.
+- Feedback, at the foot of the sidebar on every page, files what you type as a private task in the repository of that page's code.
+  It adds a snapshot unless you clear the box: what you could see on the page at the press, and nothing hidden, no closed dialog and no password. An upload link, a sign-in address or code and a command that holds a token show as "[credential, not copied]"; one inside a note or a log you had on screen is copied as you saw it. The task's Details show it at the window's size, scaled to fit, on the machine that filed it. Nothing deletes a snapshot.
+  Open a public issue instead opens the repository's new-issue page; it carries no snapshot.
 
 ## Item kinds
 
@@ -61,7 +64,7 @@
 
 Work still owed on an item is an `action` note, not an item: `sd task note N TEXT --kind action` adds one,
 `sd note resolve NOTE` closes it, and a report's open action holds its Acknowledge until it is resolved.
-Resolve the one that holds it on the Reports page; `--resolve-actions` closes every open action. Migration 056 (sd:11276) renamed it from the `followup` note kind.
+Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes every open action. Migration 056 (sd:11276) renamed it from the `followup` note kind.
 
 # Installation
 
@@ -94,7 +97,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - `sd plugin remove <prefix>` drops it and asks before it deletes this machine's settings for it; it keeps the shared database rows, which another machine may read, a key the core reads and a prefix another plugin names.
 - A plugin page also declares the commands Activity records for it, its uploads' file types and size limit, and the rows Settings lists for it under Dashboard. It can also add its own Run actions, and links under `/<prefix>/` that open or download something, such as Home's link to Home Assistant. With the plugin gone, its rows leave Settings but keep their values.
 - The Writing and Watches pages come from the sdw plugin, under `/sdw`, and Studio from the Studio plugin, under `/songs`: the core holds no copy, so their rail entries open a page only once `sd plugin add` registered it (sd:11262).
-- Restart the dashboard after an add, a remove or an update that changed a manifest or Python, the hub's own updates included, whose log line then says `restart pending`: it reads plugins at its start. Text a page reads on each request, such as a list of sources, needs no restart. Health shows the commit each plugin was read at.
+- Restart the dashboard after an add, a remove or an update that changed a manifest or Python, the hub's own updates included, whose log line then says `restart pending`: it reads plugins at its start. Text a page reads on each request, such as a list of sources, needs no restart. Machines, under This machine, shows the commit each plugin was read at.
 - Settings, under Plugins, does the same from the page: Install lists each `sd-plugin.json` in a repository checkout, or one folder below it, that is not registered yet, and takes any other folder by its path; each plugin row has Update and Remove, which act on that row's folder, so two plugins that share a prefix stay apart. A change shows Restart pending and a Restart dashboard control, which asks first, runs the start check a changed build runs, and reloads the page once the new dashboard answers; when that check fails, the dashboard keeps serving and Restart says why. Save an edited list first: Restart refuses while one is unsaved, as the reload would drop it. A plugin or checkout on a volume that does not answer, such as an ejected disk, is one row that says so; the others and Restart still work.
 - A manifest's `description` says in one line what the plugin adds and for whom; Settings and `sd plugin list` show it, or No description.
 
@@ -108,7 +111,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
 - `~/.claude/CLAUDE.md` is generated: `agent-prompt.sh` writes `system`'s `prompt/shared.md`, then the config repository's `agent-prompt/local.md` overlay. Edit those, not the generated file.
 - Hub failover: `sd config get sd.hub_name` names the machine that holds the hub role; `sd db fence` answers only whether this machine holds it, from its own database. A satellite promoted after a hub failure holds it until `machine-setup.sh promote --undo` hands the role back.
-- To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
+- To check: `agent-prompt.sh status`, and each satellite's last follow run on [Jobs](/jobs#view=reports) (a failed follow files a report).
 
 ## Load and capacity
 
@@ -116,7 +119,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - The cap counts the runs that hold a builder. A run at a lane step (enqueued, checking or cleaning) holds no slot: `sd builds list` shows it as `landing`, not `running` (sd:13980).
 - No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
-- The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
+- The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Machines](/machines#view=machine), under This machine.
 - Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off --reason TEXT` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
 - Every auto-pickup or pause write needs `--reason TEXT`: on or off without one is refused. The row stores who wrote it and why, and the title of the Queue's Auto-pickup button shows both (sd:12628).
 - Auto-pickup turns itself off when the last two of its own build runs, counted since it was turned on, both ended blocked. It notes why on the later one's item; turn it on again on the Queue once you looked at them. A run that reached the lane ends the count; hand-queued builds do not count, nor does a cancelled build or one the claim refused before it started.
@@ -138,7 +141,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 ## Queue states
 
 - The Queue on [Today](/today) shows each item once, in the box of its current state: a build, lane entry or PR wait before parked, suggested and advisory. A lane entry stopped prepared, waiting on a person's review, counts in review.
-- The boxes, and the tally above them, read as work moves, left to right, from suggested to merging, then blocked and the two lists; the tally is the sum of the lit boxes over the repos listed, and an off filter's count is what its press would list; hover a label for its line:
+- The boxes, and the tally above them, read as work moves, left to right: parked first, as set aside before any step, then from suggested to merging, then blocked and advisory; the tally is the sum of the lit boxes over the repos listed, and an off filter's count is what its press would list; hover a label for its line:
+  - `prk` Parked: set aside by hand or by the nightly prune.
   - `sug` Suggested: ready, due or planned, with no build yet.
   - `wrk` Working: a build queued for a builder slot, a live session or a lane gate.
   - `bld` Building: a builder is writing the code now.
@@ -147,7 +151,6 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
   - `mrg` Merging: the lane runner claimed it and is merging it into main.
   - `blk` Blocked: a failed build or review, or a wait on another item.
   - `adv` Advisory: a review advisory filed for a later fix.
-  - `prk` Parked: set aside by hand or by the nightly prune.
 - The `adv`, `sug` and `prk` columns show only while their filters are on.
 - An item blocked with the reason `rides draft #N (sd:M)` rides M's pull request: it folds under M's row, which counts its riders and opens to list them. M's pull request is its PR wait's, else its build run's or lane entry's. A rider an old lane entry of its own still holds rides too. A rider keeps its own row while its lead has none, or only an open, suggested, parked or advisory row, or is on another pull request than #N; a rider's link opens the rider. Only a rider's open or suggested row folds: one with a build, lane entry, pull request, parked or advisory row of its own keeps it, with its controls.
 
@@ -219,12 +222,12 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Run the adversarial gate on a draft: `sd writing adversarial --piece YEAR/slug` — renders the shared `writing-draft` lens, runs codex read-only on the checkout, and writes `adversarial.md` stamped with the draft it read; `sd writing gate` records the verdict
 - Mark a review companion current after a revision: `sd writing reconcile --piece YEAR/slug --artifact adversarial|research --note-file PATH [--reviewed-digest DIGEST]` — refuses an adversarial reconcile once more than 25 % of the draft is prose the last run did not read, and any reconcile whose `--reviewed-digest` is not the draft's
 - Park or revive a piece: The item page, or `sd writing park --piece YEAR/slug [--revive]`
-- Observe jobs and builds: Health → Jobs, `sd jobs list`, `sd builds list`, `sd builds get ID [ID ...]`
+- Observe jobs and builds: Jobs → Schedules, `sd jobs list`, `sd builds list`, `sd builds get ID [ID ...]`
 - Wait until builds end: `sd builds watch [ID ...] [--item N ...] [--timeout MIN] [--until merged]`; prints a line per state change, then one JSON line `{ok, builds: [{id, item, state, worktree, report}]}` once each has left queued, claimed, running and in_session; `--item` follows the item's newest build, a teammate or design run too; `--until merged` also waits out a done build's lane entry and is `ok` only when each merged, and ends at once, exit 1, on an entry the lane circuit breaker holds, though another build still runs; exit 1 at the timeout (default 240 minutes, `code: timeout`) or when the database does not answer (`code: hub_unavailable`) (sd:11279)
-- Inspect launchd services: Health → Machine, or `sd services list`
-- Start, stop or restart an eligible user service: Health → Machine, or `sd services start/stop/restart LABEL`
+- Inspect launchd services: Machines → This machine, or `sd services list`
+- Start, stop or restart an eligible user service: Machines → This machine, or `sd services start/stop/restart LABEL`
 - See weekly numbers, cost and providers: Metrics
-- Request a supported retry or stop: Health → Jobs (Run now, Cancel), `sd jobs retry NAME`, `sd jobs cancel NAME`
+- Request a supported retry or stop: Jobs → Schedules (Run now, Cancel), `sd jobs retry NAME`, `sd jobs cancel NAME`
 - Start a build: the one verb (sd:9063): `sd builds build ID [ID ...]`; a planning item is set ready first; an item whose bundle ended blocked or cancelled is retried, worktree kept; one whose lane entry failed is Fix, the lane's reason its finding; `--finding TEXT` is Send to builder, on a fresh build too, and sets an in_progress item no build holds ready in the same write (sd:12051), refused where it would start a design run; one refusal refuses the selection
 - Take one item out of an ended bundle, lead included (pack sd:9709): `sd builds build ID --drop`, on the host that built it: the kept items' commits are cherry-picked onto a fresh branch and worktree from the base under a kept lead, the item builds alone, and its old commits and files stay in the old branch and worktree; a commit that cites both sides, or one that cites no item, refuses the drop; a bundle whose lane entry failed drops too, and its entry is handed back as Fix does (sd:12294), one a done lead's close cancelled too; it keeps the members Fix would send back, and a member set aside whose question waits stays parked
 - At the round cap, the members the cap does not name leave the bundle in one drop and each builds alone (sd:15113): the dispatch tick drops them once the reap releases the run; the capped members build on a new lead, whose run asks the round-cap question again past its review. A refused split leaves the question for the whole bundle, its reason noted on the lead
@@ -358,7 +361,7 @@ Exit 3 means a satellite ran the verb; run it on the hub.
 Exit 4 means another shadow sync holds the lock; retry when it finishes.
 
 The dashboard launcher uses the command pack's installed library in an isolated
-interpreter. Health verifies schema, loaded process identity and hashes of the
+interpreter. The health check verifies schema, loaded process identity and hashes of the
 running build; changing installed code requires a restart. Provisioning refuses
 to replace a newer schema library with an older committed system version.
 A source commit or merged pull request alone does not establish the installed runtime.
@@ -379,7 +382,7 @@ the observation changes. The pack has no runner command;
 - [Decide](/decide): the questions that wait on you.
 - Watched repositories: a weekly run of `sd skill intake --review-watched` files one question per changed repository on its watch item, adopt, watch or untrack; its pin moves after the question. The run exits non-zero, and names the repository and why, when a step fails, a watch is lost (its pin left the branch) or a pin write is refused.
 - Skill study: a run of `sd skill intake --study` reads one watched repository in depth, never-studied first, then the one studied longest ago that changed, and files one question of adoption ideas on its watch item, starting `Studied at`; it moves no pin. Decisions lists that question, and the weekly watch review's, while the watch item stays parked.
-- [Reports](/reports): the job reports and alerts.
+- [Jobs](/jobs): the job reports and alerts, and the schedules.
 - How the pack is installed, what it writes, and its commands: [Installation](https://platypeeps.github.io/sd-workflow/installation.html).
 - Local models, security, modes, defaults, standing authorization and overrides: [Configuration](https://platypeeps.github.io/sd-workflow/configuration.html).
 - Reviewer roles and the provider registry: [Providers](https://platypeeps.github.io/sd-workflow/providers.html).

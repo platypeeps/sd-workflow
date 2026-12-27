@@ -543,16 +543,38 @@ R.back = SELECTED[SELECTED.length - 1];""")
         self.assertNotIn("The oldest idea", out["R"]["card"])
         self.assertIn('<a href="/tasks?parked=1">1 parked, on Tasks</a>', out["R"]["tally"])
 
+    #: A change on the Kind select; R.focus is the select the redraw gives the keyboard back to.
+    KIND = """const pickKind = value => ELS['ideas-kind'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'ikind' }, value },
+  currentTarget: { querySelectorAll: () => [...ELS['ideas-kind'].html.matchAll(/<select [^>]*data-pick="(\\w+)"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } });
+"""
+
+    def test_kind_is_a_dropdown_that_narrows_the_ideas_to_one_kind(self):
+        """sd:15980: the kinds come from the rows and can grow, so they are the shell's single select, not a row of chips."""
+        row = self.doc_row(self.new)
+        self.doc["rows"].append({**row, "id": 990, "title": "A vault idea", "base": "blog-idea", "created": "2026-01-01"})
+        out = self.run_page(self.KIND + """R.bar = ELS['ideas-kind'].html;
+pickKind('idea'); R.picked = ELS['ideas-kind'].html; R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;
+pickKind(''); R.back = ELS['ideas-tally'].html;""")["R"]
+        self.assertIn('<label class="label" for="f-ikind">Kind</label><select id="f-ikind" class="fsel" data-pick="ikind">'
+                      '<option value="" selected>All</option><option value="blog-idea">blog-idea</option>'
+                      '<option value="idea">idea</option></select>', out["bar"])
+        self.assertIn('<option value="idea" selected>idea</option>', out["picked"])
+        self.assertIn("The oldest idea", out["card"])
+        self.assertIn("2 ideas left", out["tally"])
+        self.assertIn("3 ideas left", out["back"])
+        self.assertEqual(out["focus"], "ikind", "the redraw replaced the select, so the pick lost the keyboard")
+
     def test_the_last_idea_of_the_picked_kind_leaving_shows_the_rest(self):
-        """Class pass of sd:11216: with a kind picked, its last idea leaving hid the chips and kept the pick, so the
+        """Class pass of sd:11216: with a kind picked, its last idea leaving hid the choice and kept the pick, so the
         tab showed no idea though one waited under another kind. The pick clears once its kind is gone."""
         row = self.doc_row(self.new)
         self.doc["rows"].append({**row, "id": 990, "title": "A vault idea", "base": "blog-idea", "created": "2026-01-01"})
-        out = self.run_page(f"""ELS['ideas-chips'].listeners.click[0]({{ target: {{ closest: () => ({{ dataset: {{ kind: 'idea' }} }}) }} }});
+        out = self.run_page(self.KIND + f"""pickKind('idea');
 shellRun(cmd('idea.decline'), C.get('idea:{self.old}')); await flush(); await flush();
 shellRun(cmd('idea.decline'), C.get('idea:{self.new}')); await flush(); await flush();
-R.card = ELS['idea-card'].html; R.chips = ELS['ideas-chips'].html;""")
+R.card = ELS['idea-card'].html; R.kind = ELS['ideas-kind'].html;""")
         self.assertIn("A vault idea", out["R"]["card"])
+        self.assertEqual(out["R"]["kind"], "", "one kind left is no choice")
 
     def test_the_page_and_the_server_put_every_row_on_the_same_tab(self):
         """Last class pass of sd:11216: which tab lists a row was written three times (the server, Tasks' script,

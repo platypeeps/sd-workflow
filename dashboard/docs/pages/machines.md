@@ -1,11 +1,55 @@
-# Health
+# Machines
 
-Health is at `/health` (sd:2115) for a browser's navigation, whose `Accept`
-names `text/html` first; every other client gets the service's own JSON check
-there (sd:11304). The Jobs view also lists the launchd calendar jobs with Run
-now, Cancel, Show log and Print, Management > Schedules until sd:11304,
-and each job's last seven local days from its log, Reports' run cadence table
-until then; a job's Details link its reports. `GET /api/health` (`health_screen.document`) lists eight of the
+Machines is at `/machines` (sd:15977): are the machines well? Four views, each
+with its own lamp strip. Fleet draws the hub over its satellites, each with its
+state and last refresh; Sessions lists this machine's Claude sessions. This
+machine holds the machine's areas; Services holds the outside services you
+depend on. The badge is the health summary's. `/health` answers the service's
+own JSON check to a client that is not a browser's navigation; a browser gets a
+404 there.
+
+A script draws the views whose panel the document holds and acts only while one
+of them shows, so one script serves this page, Jobs and the GitHub plugin's
+pages.
+
+## Fleet and Sessions
+
+`management.js` (sd:2118) draws Fleet and Sessions here and the GitHub
+plugin's Repos page: the managed repositories with their review, protection
+and runtime columns, the checkouts' git state, sessions, services and launchd
+jobs. The ship lane's builds are on Queue's
+Overview (pack sd:7115, sd:7217). `GET /api/management`
+(`management_screen.document`) builds one document from reads v1 already
+makes. Each source is read on its own, so one that fails is a named reason, not
+an empty list. Nothing fetches, pulls or calls GitHub: protection is the
+nightly collector's reading. Each job carries its last run from the
+cron-jobs wrapper's stamp file and the end of its log; a log that cannot be
+read is no log, with the reason.
+Writes go through the routes the server already answers: job retry and cancel,
+service start, stop and restart, and the `sd db repo` verbs, which refuse a
+stale revision and, on a satellite, refuse with `HubOnly`.
+A repo's page shows its Dependabot consent (sd:3984), the row's `dependabot`
+column: yes or no, written with `sd db repo dependabot`. A repo of an owner the sweep allows
+and one the sweep denies by name show that rule and no toggle.
+It also shows `github_issues` (sd:4840), the policy's `issues` key (pack sd:6849, pack sd:15778): off, read, ask or file,
+written with `sd db repo github-issues`; a declaration that does not read shows it unread, with no toggle.
+Issue intake beside it is the policy's `issues_scope` key (pack sd:7672): all or mine, written with
+`sd db repo issues-scope`; mine lists only intake issues that reach the operator. Open item goes to
+the item's row on Tasks. Land on a checkout's row (sd:5104, `land.py`) reads
+`GET /api/repos/land/preview`, asks with what would land, then posts `/api/repos/land` with that preview's revision:
+one commit per item, a `land/sd-<n>` branch and worktree when the checkout is on its default branch, then
+`sd-ship lane enqueue`. Standard setup (sd:5610, `standard.py`) reads `GET /api/repos/standard/preview`, the plan
+`sd fleet standard --json` gives, and posts `/api/repos/standard` with its digest. Turning `managed` on opens it with
+Manage only or Apply standard; a managed repo's Standard setup row checks it. Alerts the operator turned off stay off.
+The classic Jobs and Repos areas were retired in
+sd:3402; Services, Sessions and Protection stay as palette screens.
+Repos filters through Activity's bar (sd:5504): its segments, the text as a
+token, then Clear all; the title line counts its rows while a filter hides some.
+
+## This machine and Services
+
+`health.js` (sd:2115) draws This machine and Services here, Schedules on
+[Jobs](jobs.md) and the GitHub plugin's Checkouts page (sd:15977). `GET /api/health` (`health_screen.document`) lists eight of the
 design's nine areas in its order, then Doctor (sd:3393); it leaves out
 Attribution (sd:3011). Each has a reader. Three read what the dashboard had: Worktrees (registrations whose
 directory is gone, from the fleet child Sessions reads), Ports (`ports_screen`'s reader, which the retired Operations > Ports used, with
@@ -13,11 +57,11 @@ its counts and warnings) and Protection (`protection.rows`, drawn as a matrix
 with one column per repository and a table carrying the same cells; an unread
 repository shows no cell).
 
-The page shows one view at a time, each its own read, `GET /api/health/<view>`
+Each view is its own read, `GET /api/health/<view>`
 (`health_screen.part`): Checkouts (Worktrees, Branches, Missing
-checkouts), Machine (Disk,
-Services, Ports, Containers, Doctor, AWS), Jobs (Credentials)
-and Service status. Machine also draws `GET /api/health/toolbox`, this Mac's
+checkouts), This machine (`machine`: Disk,
+Services, Ports, Containers, Doctor, AWS), Schedules (`jobs`: Credentials)
+and Services (`status`). This machine also draws `GET /api/health/toolbox`, this Mac's
 launchd jobs, other agents and drift (Management's Machine view until
 sd:11202), less its Containers table. Missing checkouts (sd:13614) lists a
 registered repo no host holds: this Mac read live, each other host from the
@@ -31,7 +75,7 @@ not confirmed on that host. A missing row's
 Prune registration copies `sd db repo remove ... --who --reason`, which
 previews first and refuses an open item (P3) and a host that holds the
 checkout or has no fresh reading (P8); an open item withholds the line. Protection and Security moved to the
-GitHub page's Protection view (sd:11202); an old `#view=github` link opens it. A view whose read fails marks its own areas unknown
+GitHub page's Protection view (sd:11202). A view whose read fails marks its own areas unknown
 with the reason; no other view is touched. The lamps on top come from
 `GET /api/health/summary` (`health_screen.summary`), which is also the rail
 badge: it reads the database-only areas now and shows every walker's last
@@ -48,7 +92,7 @@ The page declares its views in `window.PAGE_VIEWS` for the shell's view switch,
 which owns `#view=<id>`; each view's reader starts the first time it opens. Each
 view counts the rows that want you, from the summary; a view with an area not
 read shows no count. With no view named the page opens the view an `?area=`
-value names, else Checkouts. A lamp of another view opens that view with its
+value names, else the page's first. A lamp of another view opens that view with its
 area alone. The filters are Activity's bar (sd:5504): Show and State as
 segments, Area as a pick, the picked areas and the query as tokens, then Clear
 all; an area's title line counts its rows while a filter hides some. State
@@ -144,7 +188,7 @@ thread, not one per refresh. Meanwhile the area shows its last answer under
   drops it. The page waits 2 seconds on a run in flight, then says it is still
   running.
 
-Machine has a chooser (sd:9757): this machine, the hub, first, then each
+This machine has a chooser (sd:9757): this machine, the hub, first, then each
 other machine with a stored reading, by host name. The viewer's pick is kept
 in the browser. With one machine there is no chooser (sd:11303). Each satellite's scheduled job runs
 `sd services list --record SECONDS`, which stores its Disk volumes and
@@ -164,7 +208,7 @@ an unmerged branch. A registration git could not read refuses the prune. Build
 output goes only from a worktree read again just before: the same head, still
 in `origin/HEAD`, and clean; a symlink is never followed. A step whose result
 is not known answers 502 with `outcome: unknown` and what landed, and the page
-reads Health again; a check before a step that could not be read is unknown
+reads the view again; a check before a step that could not be read is unknown
 too, never a refusal. A write where git or a check refused every step wrote
 nothing and answers 400. None of them runs in the shell's bulk. `health_cleanup`
 holds the writes.
@@ -185,11 +229,11 @@ would run, with what each removes, then it posts them in turn, each with its
 own revision. A refused row wrote nothing and the run goes on; an unknown
 outcome stops it.
 
-Health has no Vault mirror area: briefs and base rows have no vault copy (sd:11254, sd:11255).
+There is no Vault mirror area: briefs and base rows have no vault copy (sd:11254, sd:11255).
 
 Attribute, Show biggest, Show use and Inspect listener are CLI lines for Copy,
 and Re-check reads the document again. Sync from GitHub posts `/api/shadow/sync`, as
-Contributions does, and reads Health again when the run ends (sd:2894).
+Contributions does, and reads the view again when the run ends (sd:2894).
 
 Snooze, on every row that is not ok, hides the row until the next 08:00, for
 1 hour or for 1 week, chosen in its dialog (sd:1896, sd:3450). It posts `/api/snooze`, as Today does, and the

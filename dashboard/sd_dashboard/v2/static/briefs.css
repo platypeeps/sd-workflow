@@ -1,50 +1,13 @@
 /* Build (sd:2112): the design source's products/system/designs/v2/briefs.css at b2b8c2b, unchanged below
  * this comment. */
 /* Hallmark · pre-emit critique: P5 H4 E4 S5 R5 V4
- * Briefs v2: annunciator → cadence strip (one lane per source, 7 days) → filters → one ledger row per message → details.
+ * Briefs v2: annunciator → filters → one ledger row per message → details.
  * A quiet day is a gap; only the watchdog's failure list turns a gap into a ■ fault. Real data, Gmail read 2026-09-27 23:59Z. */
 
 /* Annunciator (Today grammar) */
 
-/* pack sd:7084: the Range chips sit in the filter row; the list's filter bar flows beside them. */
-.filters .chips { margin: 0; }
+/* pack sd:7084: the Range dropdown leads the filter row; the list's filter bar flows beside it. */
 .filters > .fhost { display: contents; }
-
-/* Cadence strip: one lane per source over the range. Ticks = messages; ■ = watchdog failure; hatch = no mail source. */
-.cadence { margin: 0 0 var(--space-xl); }
-.lanes { display: grid; grid-template-columns: minmax(9rem, 13rem) minmax(0, 1fr); column-gap: var(--space-sm); }
-.lane { display: contents; }
-.lane-btn { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2xs); min-height: var(--row); padding: 0 var(--space-xs); border: 0; border-bottom: var(--rule-hair) solid var(--color-rule-2); background: transparent; color: var(--color-ink-2); font: 400 var(--text-xs)/1.2 var(--font-data); text-align: left; cursor: pointer; min-width: 0; }
-.lane-btn .nm { overflow-wrap: anywhere; }
-.lane-btn .n { color: var(--color-muted); }
-.lane-btn:hover { background: var(--color-well); color: var(--color-ink); }
-.lane-btn[aria-pressed="true"] { color: var(--color-ink); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); background: var(--color-accent-bg); }
-.lane-btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
-.track { position: relative; min-height: var(--row); border-bottom: var(--rule-hair) solid var(--color-rule-2); }
-.track svg { display: block; width: 100%; height: 100%; min-height: var(--row); }
-.track .grid line { stroke: var(--color-grid); stroke-width: 1; vector-effect: non-scaling-stroke; }
-.track .tick { fill: var(--color-series-1); cursor: pointer; }
-.track .tick.read { fill: var(--color-series-2); }
-.track .tick.sel { fill: var(--color-accent); }
-.track .fail { fill: var(--color-warning); }
-.track .gap { fill: var(--color-hatch); }
-.track.unknown { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--color-hatch) 6px 7px); }
-.track .why-unknown { position: absolute; inset: 0 var(--space-xs); display: flex; align-items: center; font: 400 var(--text-2xs)/1.2 var(--font-data); color: var(--color-ink-2); }
-.track .why-unknown span { background: var(--color-panel); padding: 1px 4px; border-radius: var(--radius-sm); }
-.axis { font: 400 var(--text-2xs)/1 var(--font-data); color: var(--color-muted); }
-.axis svg { display: block; width: 100%; height: 1.25rem; overflow: visible; }
-.axis text { fill: var(--color-muted); font-family: var(--font-data); font-size: 10px; }
-.legend { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-md); margin: var(--space-xs) 0 0; font: 400 var(--text-2xs)/1.3 var(--font-data); color: var(--color-muted); }
-.legend .sw { display: inline-block; width: 0.5rem; height: 0.75rem; margin-right: var(--space-3xs); vertical-align: -0.1em; border-radius: 1px; }
-.legend .sw.t { background: var(--color-series-1); } .legend .sw.f { background: var(--color-warning); } .legend .sw.h { background: repeating-linear-gradient(135deg, var(--color-panel) 0 2px, var(--color-hatch) 2px 3px); outline: 1px solid var(--color-rule); }
-.fallback { margin-top: var(--space-sm); font-size: var(--text-xs); }
-.fallback summary { cursor: pointer; color: var(--color-ink-2); min-height: var(--row); display: inline-flex; align-items: center; }
-.fallback .tbl-wrap { overflow-x: auto; }
-.fallback table { border-collapse: collapse; font: 400 var(--text-xs)/1.2 var(--font-data); }
-.fallback th, .fallback td { padding: var(--space-3xs) var(--space-xs); border-bottom: var(--rule-hair) solid var(--color-rule-2); text-align: right; white-space: nowrap; }
-.fallback th:first-child, .fallback td:first-child { text-align: left; }
-.fallback td.f { color: var(--color-warning); }
-.fallback td.u { color: var(--color-muted); }
 
 /* Filters (Tasks grammar) */
 .chip .n { color: var(--color-muted); }
@@ -78,21 +41,19 @@
 /* A brief's Details and Create tasks: brief-details.css (sd:5620), shared with the HOA and Home pages. */
 
 @media (pointer: coarse) {
-  .lane-btn, .linkbtn, .fallback summary { min-height: var(--row-touch); }
+  .linkbtn { min-height: var(--row-touch); }
   .note a, .details .why a { display: inline-flex; align-items: center; min-height: var(--row-touch); }
-  .track, .track svg { min-height: var(--row-touch); }
   .ledger .what button { min-height: var(--row-touch); display: flex; flex-direction: column; justify-content: center; }
-}
-@media (max-width: 599px) {
-  .lanes { grid-template-columns: minmax(0, 1fr); }
-  .lane-btn { border-bottom: 0; }
-  .axis-label { display: none; }
 }
 @media (max-width: 899px) {
   .ledger thead { display: none; }
   .ledger .what small { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .ledger, .ledger tbody { display: block; }
   .ledger tbody tr { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; grid-template-areas: "g what what" ". src src" ". at act"; align-items: center; border-bottom: var(--rule-hair) solid var(--color-rule-2); padding: var(--space-xs) 0; }
+  /* sd:15977: a topic's row has none of a brief's named cells, so the grid drew them over each other: title first, then the rest in turn. */
+  .ledger tbody tr[data-topic] { display: flex; flex-wrap: wrap; }
+  .ledger tr[data-topic] .what { flex: 1 0 100%; }
+  .ledger tr[data-topic] .act { margin-left: auto; }
   .ledger tbody tr.day { display: block; padding: 0; }
   .ledger tbody tr.day td { display: block; }
   .ledger td { height: auto; border: 0; padding: 0 var(--space-xs); }
@@ -100,9 +61,6 @@
   .ledger .g { grid-area: g; } .ledger .what { grid-area: what; min-width: 0; } .ledger .src { grid-area: src; padding-top: var(--space-3xs); } .ledger .at { grid-area: at; text-align: left; } .ledger .act { grid-area: act; align-self: end; }
   .ledger tbody tr[aria-selected="true"] { background: var(--color-accent-bg); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); }
   .ledger tbody tr[aria-selected="true"] td { background: transparent; box-shadow: none; }
-}
-@media (forced-colors: active) {
-  .track .tick, .track .fail { fill: CanvasText; }
 }
 /* sd:11229: a new brief's mark, in the gutter its row's glyph held. */
 .ledger .new-mark { font-size: var(--text-2xs); font-weight: 600; letter-spacing: .02em; color: var(--color-accent); }
