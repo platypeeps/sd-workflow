@@ -256,7 +256,7 @@ def written_labels() -> list[tuple[str, str, str, str]]:
                 continue
             rule = inside.pop()
             for content in re.findall(r"content:\s*([^;}]*attr\([^;}]*)", before):
-                for selector in rule.split(","):
+                for selector in re.split(r",(?![^()]*\))", rule):  # a comma inside :is() is not a list of rules
                     last = re.split(r"[\s>+~]+", selector.strip())[-1]
                     drawn, colons, where = last.partition("::")
                     found.append((" and ".join(inside), drawn, colons + where, content.strip()))
