@@ -392,6 +392,14 @@ class TheIssueLoop(ShadowCase):
         self.assertEqual(len(self.filed()), 2, out)
         self.assertIn("broken: its policy does not read", out)
 
+    def test_the_loop_takes_the_verbs_budgets(self):
+        """sd:15827: the pass ran on its own, whatever the operator asked."""
+        for given in ({"max_requests": 7, "max_seconds": 9.5}, {}):
+            with self.subTest(given), patch.object(sd_db, "issue_loop", return_value=sd_db.forge.Looped()) as loop:
+                self.run_verb(sd_shadow.shadow_sync, **given)
+                options = loop.call_args.kwargs
+                self.assertEqual({name: value for name, value in options.items() if name != "check"}, given)
+
     def test_a_held_lock_is_named_and_is_no_failure(self):
         with patch.object(sd_db, "issue_loop", side_effect=sd_db.shadow_sync.SyncBusy("another shadow sync is already running")):
             code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)

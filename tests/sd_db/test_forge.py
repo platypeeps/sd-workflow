@@ -1122,7 +1122,8 @@ class TheGitHubProvider(unittest.TestCase):
             forge.GitHub(Runner((1, "", "HTTP 502: Bad Gateway\n"))).issue("o/r", 12)
         self.assertEqual(str(caught.exception), "HTTP 502: Bad Gateway")
 
-    def test_run_builds_the_default_providers_over_the_runner(self):
+    def store(self):
+        """A database of its own with one `file` repository."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         initialise(Path(tmp.name) / "sd.db")
@@ -1130,6 +1131,36 @@ class TheGitHubProvider(unittest.TestCase):
         self.addCleanup(connection.close)
         upsert_repo(connection, PATH, remote=f"https://github.com/{SLUG}")
         connection.execute("UPDATE repo SET declarations = '{\"policy\":{\"issues\":\"file\"}}'")
+        return connection
+
+    def test_a_pass_that_spends_its_budget_stops_and_the_next_goes_on(self):
+        """sd:15827: the pass made every call it had, whatever `--max-requests` and `--max-seconds` said."""
+        connection = self.store()
+        for number in (12, 13):
+            item = create_item(connection, kind="task", title="filed", repo=PATH, source="task-ref",
+                               external_id=f"github:{SLUG}#{number}", fields={"forge": {"intake": "2026-12-20"}})
+            transition(connection, item, "done", who="operator", reason="fixed")
+        calls = []
+
+        def runner(argv, _stdin):
+            calls.append((argv[argv.index("--method") + 1] if "--method" in argv else "GET", argv[-3] if "--method" in argv else argv[2]))
+            number = int(calls[-1][1].split("/")[4])
+            return said({"number": number, "title": "t", "body": "b", "html_url": at(number, SLUG),
+                         "state": "closed" if calls[-1][0] == "PATCH" else "open"})
+
+        spent = forge.run(connection, runner=runner, max_seconds=1e-9)
+        self.assertEqual((calls, spent.problems), ([], ["close-back stopped: collection time limit exhausted"]))
+        for closed, limit in ((0, 2), (1, 2), (0, 2), (1, 2)):  # the read and the comment, then the read and the close
+            before = len(calls)
+            result = forge.run(connection, runner=runner, max_requests=limit)
+            self.assertEqual((len(calls) - before, len(result.closed)), (limit, closed), result.report())
+        self.assertEqual([call for call in calls if call[0] != "GET"], [
+            (method, f"repos/{SLUG}/issues/{number}{tail}") for number in (12, 13)
+            for method, tail in (("POST", "/comments"), ("PATCH", ""))])
+        self.assertTrue(result.ok, result.report())
+
+    def test_run_builds_the_default_providers_over_the_runner(self):
+        connection = self.store()
         upsert_shadow(connection, tracker="github", repo=SLUG, number=3, kind="issue", state="open", author="stranger",
                       url=f"https://github.com/{SLUG}/issues/3")
         upsert_shadow(connection, tracker="github", repo=SLUG, number=4, kind="issue", state="open", author="stranger",

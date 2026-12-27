@@ -41,6 +41,7 @@ import re
 import secrets
 import sqlite3
 import subprocess
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import timedelta, timezone
@@ -50,7 +51,14 @@ from . import reads, repos, untrusted
 from .database import transaction
 from .errors import SdDbError
 from .review import REF_SOURCE
-from .shadow_sync import GH_TIMEOUT_SECONDS, parse_iso, sync_lock
+from .shadow_sync import (
+    GH_TIMEOUT_SECONDS,
+    MAX_REQUESTS,
+    MAX_SECONDS,
+    _SearchBudget,
+    parse_iso,
+    sync_lock,
+)
 from .workflow import CODE_DELIVERY
 from .writes import add_note, create_item, now, set_item_fields
 
@@ -95,6 +103,10 @@ class ForgeError(SdDbError):
     """A forge call or a read that failed, or an answer the loop cannot read: its result is unknown."""
 
 
+class OverBudget(Exception):
+    """The pass spent its requests or its time, so a call was not made. No `ForgeError`: it ends the pass, no one issue."""
+
+
 def parse_ref(value) -> tuple[str, str, int] | None:
     """`(tracker, owner/name, number)` of an item ref such as `github:owner/name#12`; None for anything else."""
     found = _REF.fullmatch(value) if isinstance(value, str) else None
@@ -126,19 +138,23 @@ class GitHub:
     """GitHub's issues through `gh api`: the one provider, and the shape a second one copies.
 
     `kind` is the remote kind it serves and `tracker` the collector's name for it, which is the ref's prefix too.
-    Every method raises `ForgeError` for a call that failed or an answer that does not read.
+    Every method raises `ForgeError` for a call that failed or an answer that does not read, and `OverBudget` for a
+    call past `budget`, the pass's one `_SearchBudget`.
     """
 
     kind = "github"
     tracker = "github"
     name = "GitHub"
 
-    def __init__(self, runner=None, *, timeout: float = GH_TIMEOUT_SECONDS):
-        self.runner, self.timeout = runner, timeout
+    def __init__(self, runner=None, *, budget: _SearchBudget | None = None):
+        self.runner, self.budget = runner, budget or _SearchBudget(MAX_REQUESTS, time.monotonic() + MAX_SECONDS)
 
     def _api(self, path: str, *, method: str = "GET", body: dict | None = None):
         argv = ["gh", "api", path] if method == "GET" else ["gh", "api", "--method", method, path, "--input", "-"]
-        code, out, err = _run(argv, self.runner, stdin=None if body is None else json.dumps(body), timeout=self.timeout)
+        timeout, spent = self.budget.take()
+        if spent:
+            raise OverBudget(spent)
+        code, out, err = _run(argv, self.runner, stdin=None if body is None else json.dumps(body), timeout=timeout)
         if code != 0:
             said = [line for line in err.splitlines() if line.strip()]
             raise ForgeError(said[-1].strip()[:300] if said else f"gh exited {code}")
@@ -554,14 +570,16 @@ def _step(step: str, call, *args):
 
 
 def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: dict | None = None,
-        limit: int = INTAKE_LIMIT) -> Looped:
+        limit: int = INTAKE_LIMIT, max_requests: int = MAX_REQUESTS, max_seconds: float = MAX_SECONDS) -> Looped:
     """One pass of the loop under the shadow-sync lock: intake, then close-back. Raises `SyncBusy` when it is held.
 
     `check(slug, text)` is the public-safety check of each comment (`comment_text`); the pack's verb passes the
     dashboard's `issue_filing` rules and the leak guard's scan. `runner` is the test seam of the default providers,
-    `providers` replaces them.
+    `providers` replaces them. `max_requests` and `max_seconds` bound the pass's own forge calls, as they bound each
+    tracker's sync (sd:15827); a pass that spends them stops there, and the next run goes on from the recorded step.
     """
-    made = {kind: each(runner) for kind, each in PROVIDERS.items()} if providers is None else providers
+    budget = _SearchBudget(max_requests, time.monotonic() + max_seconds)
+    made = {kind: each(runner, budget=budget) for kind, each in PROVIDERS.items()} if providers is None else providers
     result = Looped()
     with sync_lock(connection):
         served = file_repos(connection, made, result.skipped)
@@ -572,6 +590,9 @@ def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: d
             except (SdDbError, sqlite3.Error, OSError, ValueError) as error:
                 # Raised, it would read as a pass that never ran, over the items it filed (sd:15832).
                 result.problems.append(f"{step} stopped: {error}")
+            except OverBudget as error:
+                result.problems.append(f"{step} stopped: {error}")
+                break
     return result
 
 

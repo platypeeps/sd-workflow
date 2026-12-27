@@ -354,6 +354,8 @@ replaced by one neutral line. The issue still closes, and a `held:` line and the
 A task whose merged pull request the sync has not stored yet keeps its issue open: a `skipped:` line names the pull
 request, and the pass after the next sync closes the issue. If the line stays, run `sd shadow sync --since` with a time before the merge.
 A failed comment or close prints `not done, retried next run`, fails a `--strict` run and records nothing closed.
+`--max-requests` and `--max-seconds` bound the pass too, with its own full amount, as for each tracker. A pass that
+spends them prints `not done, retried next run`, and the next run goes on where it stopped.
 A recovery run makes no pass. Its lines start `shadow sync[issue loop]:`; a pass with nothing to do prints none.
 
 Two refusals print one `sd:` line on stderr and collect nothing more.

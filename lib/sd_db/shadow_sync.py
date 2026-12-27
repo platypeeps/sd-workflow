@@ -404,15 +404,20 @@ class _SearchBudget:
     deadline: float
     requests: int = 0
 
-    def page(self, query, cursor, runner):
+    def take(self) -> tuple[float, str]:
+        """Spend one request: `(its timeout, "")`, or `(0, the limit that ran out)` with nothing spent."""
         left = self.deadline - time.monotonic()
         if self.remaining <= 0:
-            return {}, "collection request limit exhausted"
+            return 0, "collection request limit exhausted"
         if left <= 0:
-            return {}, "collection time limit exhausted"
+            return 0, "collection time limit exhausted"
         self.remaining -= 1
         self.requests += 1
-        return _page(query, cursor, runner, timeout=min(GH_TIMEOUT_SECONDS, left))
+        return min(GH_TIMEOUT_SECONDS, left), ""
+
+    def page(self, query, cursor, runner):
+        timeout, spent = self.take()
+        return ({}, spent) if spent else _page(query, cursor, runner, timeout=timeout)
 
 
 def search(query: str, runner=None, *, budget=None, observed=None) -> tuple[list[dict], bool, str]:
