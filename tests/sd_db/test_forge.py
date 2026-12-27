@@ -4,6 +4,7 @@ No test here reaches a forge: `Forge` is a provider that records each call, and 
 """
 
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -658,6 +659,29 @@ class TheCloseBack(CloseCase):
         self.assertEqual((self.posted(), self.forge.closed), ([], {}))
         self.assertIn("the read of the issue failed, the issue is not recorded closed: issue failed", result.problems[0])
         self.assertEqual(len(self.run_loop().closed), 1)
+
+    def test_a_failed_database_read_is_named_as_that_read_and_posts_nothing(self):
+        """sd:15828: each of these reads was reported as a close state that was not written, or ended the pass."""
+        self.done()
+        for name, said in (("_governing", "the read of the item's checkout"), ("_on", "the read of the policy"),
+                           ("_links", "the read of the item's deliveries")):
+            with self.subTest(name), patch.object(forge, name, side_effect=sqlite3.OperationalError("disk I/O error")):
+                self.assertEqual(self.run_loop().problems, [
+                    f"github:{SLUG}#12 (sd:{self.item}): {said} failed, the issue is not recorded closed: disk I/O error"])
+        self.connection.execute("ALTER TABLE note RENAME TO gone")
+        (problem,) = self.run_loop().problems
+        self.assertIn("the read of the item's notes failed, the issue is not recorded closed: ", problem)
+        self.connection.execute("ALTER TABLE gone RENAME TO note")
+        self.assertEqual((self.posted(), self.forge.closed), ([], {}))
+        self.assertEqual(len(self.run_loop().closed), 1)
+
+    def test_a_failed_write_of_the_close_state_is_named_as_that_write(self):
+        """The other side of sd:15828: the issue is closed, and the record of it failed."""
+        self.done()
+        self.connection.execute("CREATE TRIGGER broken BEFORE UPDATE OF fields ON item BEGIN "
+                                "SELECT RAISE(ABORT, 'disk I/O error'); END")
+        self.assertEqual(self.run_loop().problems, [
+            f"github:{SLUG}#12 (sd:{self.item}): its close state was not written: disk I/O error"])
 
     def test_a_repository_switched_off_during_the_run_gets_no_further_write(self):
         """Review round 3, advisory: the policy is read before each issue's writes, not once a run."""

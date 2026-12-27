@@ -89,7 +89,7 @@ _GENERATED = re.compile(r"(?:(?:\A|; )(?:resolved open (?:notes?|questions?) \d+
 
 
 class ForgeError(SdDbError):
-    """A forge call that failed or answered what the loop cannot read: its result is unknown."""
+    """A forge call or a read that failed, or an answer the loop cannot read: its result is unknown."""
 
 
 def parse_ref(value) -> tuple[str, str, int] | None:
@@ -471,15 +471,16 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
             add_note(connection, item, "comment", f"{provider.name} issue {slug}#{number} moved to another repository: "
                      "it gets no comment and no close from this one.", session=SESSION)
         return False
-    notes = connection.execute("SELECT kind, body, session FROM note WHERE item = ? ORDER BY timestamp, id",
-                               (item,)).fetchall()
+    notes = _step("the read of the item's notes", lambda: connection.execute(
+        "SELECT kind, body, session FROM note WHERE item = ? ORDER BY timestamp, id", (item,)).fetchall())
     outcome, reason = _outcome(row, notes)
     if state.get("state") != "commented":
         token = state.get("token") if isinstance(state.get("token"), str) and state.get("token") else None
         # A token is an earlier attempt: its comment may be there, so look before posting a second one.
         if token is None or not _step("the search for its earlier comment", provider.has_comment, slug, number,
                                       MARK.format(token=token), _since(state.get("at"))):
-            links = _links(connection, provider, slug, notes) if row["repo"] == path else []
+            links = (_step("the read of the item's deliveries", _links, connection, provider, slug, notes)
+                     if row["repo"] == path else [])
             text, held = comment_text(outcome, reason, links, check, slug)
             # Before the post, each time: the outcome and the hold recorded are those of the comment that lands,
             # so the close below says what the comment said (review of sd:15778).
@@ -515,11 +516,11 @@ def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, ch
         path, provider = served.get(ref[1].lower(), (None, None))
         if state.get("state") in ("closed", "moved") or provider is None or provider.tracker != ref[0]:
             continue  # settled, or no checkout of its repository is `file`
-        path = _governing(connection, row, ref[1], provider, path)
-        if not _on(connection, path):
-            continue  # its checkout is not `file` now: the policy is read again before each item
         name = f"{row['external_id']} (sd:{row['id']})"
         try:
+            path = _step("the read of the item's checkout", _governing, connection, row, ref[1], provider, path)
+            if not _step("the read of the policy", _on, connection, path):
+                continue  # its checkout is not `file` now: the policy is read again before each item
             closed = _close_one(connection, row, ref, provider, path, state, result, check)
         except ForgeError as error:
             result.problems.append(f"{name}: {error}")
@@ -531,10 +532,11 @@ def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, ch
 
 
 def _step(step: str, call, *args):
-    """`call(*args)`, its failure named after the step that made it: a failed search is no failed post."""
+    """`call(*args)`, its failure named after the step that made it: a failed search is no failed post, and a failed
+    database read is no failed write (sd:15828)."""
     try:
         return call(*args)
-    except ForgeError as error:
+    except (SdDbError, sqlite3.Error) as error:
         raise ForgeError(f"{step} failed, the issue is not recorded closed: {error}") from error
 
 
