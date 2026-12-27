@@ -113,6 +113,22 @@ class AReplayWritesNothing(unittest.TestCase):
                                      ended="2026-09-08T00:01:00Z", log_path=log, end=end, now=NOW)
         self.assertEqual(stops, [4, 0, log.stat().st_size])
 
+    def test_a_log_rotated_after_the_open_still_files_its_finding(self):
+        """sd:15878, lead review: the size came from the path, so an empty new log hid the open one's findings."""
+        log, real = self.root / "probe.log", Path.open
+        log.write_text("SD_REPORT_ATTENTION: found\n")
+
+        def rotated(path, *mode):
+            stream = real(path, *mode)
+            path.rename(path.with_suffix(".old"))
+            path.touch()
+            return stream
+
+        with mock.patch.object(Path, "open", rotated):
+            reporting.ingest_log(self.db, job="probe", run_id="r", started="2026-09-08T00:00:00Z", exit_code=0,
+                                 ended="2026-09-08T00:01:00Z", log_path=log, now=NOW)
+        self.assertIn("SD_REPORT_ATTENTION: found", "\n".join(self.dump()))
+
     def test_replaying_a_recovery_writes_nothing(self):
         self.tick("a", 1, exit_code=1, text="boom\n")
         first = self.tick("b", 16)

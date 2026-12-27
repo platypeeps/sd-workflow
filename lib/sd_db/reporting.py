@@ -762,7 +762,7 @@ def ingest_log(connection, *, job, run_id, started, ended, exit_code, log_path, 
         raise workflow.WorkflowError("report log end offset must be a whole number, not before the starting offset")
     with path.open("rb") as stream:
         stream.seek(offset)
-        left = max(0, (path.stat().st_size if end is None else end) - offset)
+        left = max(0, (os.fstat(stream.fileno()).st_size if end is None else end) - offset)
         data = stream.read(min(left, MAX_REPORT + 1))
         # The body stops at `MAX_REPORT`, the findings do not (sd:4641): a
         # line past the cut was read as no finding, and a clean run with one
