@@ -138,8 +138,9 @@ class GitHub:
     """GitHub's issues through `gh api`: the one provider, and the shape a second one copies.
 
     `kind` is the remote kind it serves and `tracker` the collector's name for it, which is the ref's prefix too.
-    Every method raises `ForgeError` for a call that failed or an answer that does not read, and `OverBudget` for a
-    call past `budget`, the pass's one `_SearchBudget`.
+    Every method raises `ForgeError` for a call that failed or an answer that does not read. `viewer` and `issue`
+    raise `OverBudget` past `budget`, the pass's one `_SearchBudget`. The other calls finish an issue whose read it
+    allowed, at most three more: refused, a small budget would stop each retry at the same call (sd:15827).
     """
 
     kind = "github"
@@ -149,9 +150,9 @@ class GitHub:
     def __init__(self, runner=None, *, budget: _SearchBudget | None = None):
         self.runner, self.budget = runner, budget or _SearchBudget(MAX_REQUESTS, time.monotonic() + MAX_SECONDS)
 
-    def _api(self, path: str, *, method: str = "GET", body: dict | None = None):
+    def _api(self, path: str, *, method: str = "GET", body: dict | None = None, started: bool = False):
         argv = ["gh", "api", path] if method == "GET" else ["gh", "api", "--method", method, path, "--input", "-"]
-        timeout, spent = self.budget.take()
+        timeout, spent = self.budget.take(started=started)
         if spent:
             raise OverBudget(spent)
         code, out, err = _run(argv, self.runner, stdin=None if body is None else json.dumps(body), timeout=timeout)
@@ -195,13 +196,14 @@ class GitHub:
                 "author": user["login"] if isinstance(user, dict) and isinstance(user.get("login"), str) else ""}
 
     def comment(self, slug: str, number: int, body: str) -> None:
-        if not isinstance(self._api(f"repos/{slug}/issues/{number}/comments", method="POST", body={"body": body}), dict):
+        if not isinstance(self._api(f"repos/{slug}/issues/{number}/comments", method="POST", body={"body": body},
+                                    started=True), dict):
             raise ForgeError("the comment's answer is not an object")
 
     def has_comment(self, slug: str, number: int, mark: str, since: str | None) -> bool:
         """Whether a comment written at or after `since` carries `mark`. A full page without it is unknown."""
         query = f"?per_page={COMMENTS_PAGE}" + (f"&since={quote(since, safe='')}" if since else "")
-        found = self._api(f"repos/{slug}/issues/{number}/comments{query}")
+        found = self._api(f"repos/{slug}/issues/{number}/comments{query}", started=True)
         if not isinstance(found, list) or not all(isinstance(each, dict) for each in found):
             raise ForgeError("the comment list is not a list of objects")
         if any(isinstance(each.get("body"), str) and mark in each["body"] for each in found):
@@ -213,7 +215,8 @@ class GitHub:
         return False
 
     def close(self, slug: str, number: int, reason: str) -> None:
-        found = self._api(f"repos/{slug}/issues/{number}", method="PATCH", body={"state": "closed", "state_reason": reason})
+        found = self._api(f"repos/{slug}/issues/{number}", method="PATCH", started=True,
+                          body={"state": "closed", "state_reason": reason})
         if not isinstance(found, dict) or found.get("state") != "closed":
             raise ForgeError("the close's answer does not say closed")
 
@@ -580,7 +583,7 @@ def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: d
     `check(slug, text)` is the public-safety check of each comment (`comment_text`); the pack's verb passes the
     dashboard's `issue_filing` rules and the leak guard's scan. `runner` is the test seam of the default providers,
     `providers` replaces them. `max_requests` and `max_seconds` bound the pass's own forge calls, as they bound each
-    tracker's sync (sd:15827); a pass that spends them stops there, and the next run goes on from the recorded step.
+    tracker's sync (sd:15827); a pass that spends them finishes the issue it is on and reads no other.
     """
     budget = _SearchBudget(max_requests, time.monotonic() + max_seconds)
     made = {kind: each(runner, budget=budget) for kind, each in PROVIDERS.items()} if providers is None else providers

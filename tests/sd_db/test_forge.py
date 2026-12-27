@@ -1145,13 +1145,40 @@ class TheGitHubProvider(unittest.TestCase):
         connection.execute("UPDATE repo SET declarations = '{\"policy\":{\"issues\":\"file\"}}'")
         return connection
 
+    def done_item(self, connection, number):
+        item = create_item(connection, kind="task", title="filed", repo=PATH, source="task-ref",
+                           external_id=f"github:{SLUG}#{number}", fields={"forge": {"intake": "2026-12-20"}})
+        transition(connection, item, "done", who="operator", reason="fixed")
+
+    def test_a_close_whose_comment_failed_finishes_under_a_small_budget(self):
+        """sd:15827 review: after a 502 each retry spent its budget on the read and the search, and never posted."""
+        for limits in ({"max_requests": 2}, {"max_requests": 1}, {"max_seconds": 1.5}):
+            with self.subTest(limits):
+                connection, clock = self.store(), [0.0]
+                calls: list[str] = []
+                self.done_item(connection, 12)
+
+                def runner(argv, _stdin, calls=calls, clock=clock):
+                    clock[0] += 1
+                    calls.append(argv[argv.index("--method") + 1] if "--method" in argv else
+                                 "search" if "/comments" in argv[2] else "read")
+                    if calls.count("POST") == 1 and calls[-1] == "POST":
+                        return 1, "", "HTTP 502: Bad Gateway"
+                    return said([] if calls[-1] == "search" else {
+                        "number": 12, "title": "t", "body": "b", "html_url": at(12, SLUG),
+                        "state": "closed" if calls[-1] == "PATCH" else "open"})
+
+                with patch.object(forge.time, "monotonic", lambda clock=clock: clock[0]):
+                    first, second = (forge.run(connection, runner=runner, **limits) for _ in range(2))
+                self.assertIn("HTTP 502: Bad Gateway", "".join(first.problems))
+                self.assertEqual((calls, len(second.closed), second.problems),
+                                 (["read", "POST", "read", "search", "POST", "PATCH"], 1, []))
+
     def test_a_pass_that_spends_its_budget_stops_and_the_next_goes_on(self):
         """sd:15827: the pass made every call it had, whatever `--max-requests` and `--max-seconds` said."""
         connection = self.store()
         for number in (12, 13):
-            item = create_item(connection, kind="task", title="filed", repo=PATH, source="task-ref",
-                               external_id=f"github:{SLUG}#{number}", fields={"forge": {"intake": "2026-12-20"}})
-            transition(connection, item, "done", who="operator", reason="fixed")
+            self.done_item(connection, number)
         calls = []
 
         def runner(argv, _stdin):
@@ -1162,10 +1189,10 @@ class TheGitHubProvider(unittest.TestCase):
 
         spent = forge.run(connection, runner=runner, max_seconds=1e-9)
         self.assertEqual((calls, spent.problems), ([], ["close-back stopped: collection time limit exhausted"]))
-        for closed, limit in ((0, 2), (1, 2), (0, 2), (1, 2)):  # the read and the comment, then the read and the close
+        for limit, stopped in ((2, ["close-back stopped: collection request limit exhausted"]), (1, [])):
             before = len(calls)
-            result = forge.run(connection, runner=runner, max_requests=limit)
-            self.assertEqual((len(calls) - before, len(result.closed)), (limit, closed), result.report())
+            result = forge.run(connection, runner=runner, max_requests=limit)  # it finishes one issue, and reads no other
+            self.assertEqual((len(calls) - before, len(result.closed), result.problems), (3, 1, stopped))
         self.assertEqual([call for call in calls if call[0] != "GET"], [
             (method, f"repos/{SLUG}/issues/{number}{tail}") for number in (12, 13)
             for method, tail in (("POST", "/comments"), ("PATCH", ""))])

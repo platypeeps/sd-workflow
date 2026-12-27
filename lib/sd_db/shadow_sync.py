@@ -404,10 +404,11 @@ class _SearchBudget:
     deadline: float
     requests: int = 0
 
-    def take(self) -> tuple[float, str]:
-        """Spend one request: `(its timeout, "")`, or `(0, the limit that ran out)` with nothing spent."""
-        left = self.deadline - time.monotonic()
-        if self.remaining <= 0:
+    def take(self, *, started: bool = False) -> tuple[float, str]:
+        """Spend one request: `(its timeout, "")`, or `(0, the limit that ran out)` with nothing spent. A `started`
+        one is counted and never refused."""
+        left = GH_TIMEOUT_SECONDS if started else self.deadline - time.monotonic()
+        if self.remaining <= 0 and not started:
             return 0, "collection request limit exhausted"
         if left <= 0:
             return 0, "collection time limit exhausted"
