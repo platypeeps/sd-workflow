@@ -12,7 +12,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Places · system</title>
+<title>Areas · system</title>
 <link rel="stylesheet" href="/ui/fonts.css">
 <link rel="stylesheet" href="/ui/tokens.css">
 <script src="/ui/theme.js"></script>
@@ -27,29 +27,29 @@
 <div class="shell"><main id="main">
   <header class="head">
     <div>
-      <h1 id="title">Places</h1>
-      <p id="subhead">The realm places: a realm with a report family of its own id.</p>
+      <h1 id="title">Areas</h1>
+      <p id="subhead">An area with a report family of its own id.</p>
     </div>
   </header>
   <div class="toolbar" id="toolbar" data-shift>
-    <div class="place-switch" id="viewswitch" data-label="Place views"></div>
+    <div class="place-switch" id="viewswitch" data-label="Area views"></div>
   </div>
   <div id="state" hidden></div>
 
   <section class="place-view" id="view-overview" data-place-view="overview" data-label="Overview" aria-labelledby="overview-h" hidden>
-    <div class="sec-head"><div><h2 id="overview-h">Overview</h2><p>The realm's apps and sites, from <code>place-tiles.conf</code>: a link, whether it answers, and the commands that run it.</p></div><p class="tally" id="overview-tally"></p></div>
+    <div class="sec-head"><div><h2 id="overview-h">Overview</h2><p>The area's apps and sites, from <code>place-tiles.conf</code>: a link, whether it answers, and the commands that run it.</p></div><p class="tally" id="overview-tally"></p></div>
     <div id="overview-rows"></div>
   </section>
-  <section class="place-view" id="view-tasks" data-place-view="tasks" data-label="Tasks" data-empty="No open item in this realm." aria-labelledby="tasks-h" hidden>
-    <div class="sec-head"><div><h2 id="tasks-h">Tasks</h2><p>Open items whose repo a glob of the realm matches (<code>dashboard.realms</code>), as Tasks' realm tab.</p></div><p class="tally" id="tasks-tally"></p></div>
+  <section class="place-view" id="view-tasks" data-place-view="tasks" data-label="Tasks" data-empty="No open item in this area." aria-labelledby="tasks-h" hidden>
+    <div class="sec-head"><div><h2 id="tasks-h">Tasks</h2><p>Open items of the area's repos (<code>dashboard.realms</code>), as Tasks' Area filter lists them.</p></div><p class="tally" id="tasks-tally"></p></div>
     <div id="tasks-rows"></div>
   </section>
   <section class="place-view" id="view-briefs" data-place-view="briefs" data-label="Briefs" aria-labelledby="briefs-h" hidden>
-    <div class="sec-head"><div><h2 id="briefs-h">Briefs</h2><p>Briefs of the realm's repos, and briefs whose series names a job of its report family.</p></div><p class="tally" id="briefs-tally"></p></div>
+    <div class="sec-head"><div><h2 id="briefs-h">Briefs</h2><p>Briefs of the area's repos, and briefs whose series names a job of its report family.</p></div><p class="tally" id="briefs-tally"></p></div>
     <div id="briefs-rows"></div>
   </section>
   <section class="place-view" id="view-reports" data-place-view="reports" data-label="Reports" aria-labelledby="reports-h" hidden>
-    <div class="sec-head"><div><h2 id="reports-h">Reports</h2><p>Reports of the jobs in the realm's report family (<code>dashboard.report_families</code> on Settings), from the newest 200.</p></div><p class="tally" id="reports-tally"></p></div>
+    <div class="sec-head"><div><h2 id="reports-h">Reports</h2><p>Reports of the jobs in the area's report family (<code>dashboard.report_families</code> on Settings), from the newest 200.</p></div><p class="tally" id="reports-tally"></p></div>
     <div id="reports-rows"></div>
   </section>
 </main>

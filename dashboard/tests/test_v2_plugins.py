@@ -231,9 +231,9 @@ class ThePluginPages(BrowserSession):
                                         '<script src="/ui/ex/ex.js?v=2"></script><script src="/ui/ex/gone.js"></script>', encoding="utf-8")
         (folder / "static" / "ex.js").write_text("window.PAGE_VIEWS = [{ id: 'z', label: 'Zones' }, { id: 'a', label: \"alarms\", key: 'l' },\n"
                                                  "  { id: 'b', label: 'Boards' }];\nconst other = [{ label: 'Not a view' }];\n", encoding="utf-8")
-        self.assertEqual(plugins.views(str(folder / "ex.html")), ["alarms", "Boards", "Overview", "Zones"])
+        self.assertEqual(plugins.views(str(folder / "ex.html")), ["Overview", "alarms", "Boards", "Zones"])
         plugins.install()
-        self.assertIn('window.SHELL_PLUGINS = [{"label": "Example", "route": "/ex", "views": ["alarms", "Boards", "Overview", "Zones"]}];', v2.sections().decode())
+        self.assertIn('window.SHELL_PLUGINS = [{"label": "Example", "route": "/ex", "views": ["Overview", "alarms", "Boards", "Zones"]}];', v2.sections().decode())
         # A list the script computes is not read (the shortcut the function names), and a document that does not read has none.
         (folder / "static" / "ex.js").write_text("window.PAGE_VIEWS = LISTS.map(l => ({ id: l, label: l }));\n", encoding="utf-8")
         self.assertEqual(plugins.views(str(folder / "ex.html")), ["Overview"])

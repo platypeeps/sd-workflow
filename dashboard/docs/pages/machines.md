@@ -1,7 +1,7 @@
 # Machines
 
 Machines is at `/machines` (sd:15977): are the machines well? Four views, each
-with its own lamp strip. Fleet draws the hub over its satellites, each with its
+with its own lamp strip. Overview draws the hub over its satellites, each with its
 state and last refresh; Sessions lists this machine's Claude sessions. This
 machine holds the machine's areas; Services holds the outside services you
 depend on. The badge is the health summary's. `/health` answers the service's
@@ -12,9 +12,9 @@ A script draws the views whose panel the document holds and acts only while one
 of them shows, so one script serves this page, Jobs and the GitHub plugin's
 pages.
 
-## Fleet and Sessions
+## Overview and Sessions
 
-`management.js` (sd:2118) draws Fleet and Sessions here and the GitHub
+`management.js` (sd:2118) draws Overview and Sessions here and the GitHub
 plugin's Repos page: the managed repositories with their review, protection
 and runtime columns, the checkouts' git state, sessions, services and launchd
 jobs. The ship lane's builds are on Queue's

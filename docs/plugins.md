@@ -93,6 +93,7 @@ With no `area`, the page sits in a Plugins group, before Fleet.
 
 Your own order, from the Sidebar view of Settings, wins over `after` and `before`.
 A page's sub-menu is `window.PAGE_VIEWS` in its script, a list of `{id, label, key}`.
+The sidebar lists a view named Overview first, then the rest by name. Give a start view that sums up the page that name.
 
 `Page(issues=fn)` adds rows to "Your tickets" on the Tickets dashboard. `fn(read)` returns rows of `{key, title}`.
 A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`.

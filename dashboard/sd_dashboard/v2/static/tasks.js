@@ -710,7 +710,7 @@ addEventListener('DOMContentLoaded', () => {
   // ---------- Run sweep (sd:5096, sd:5097) ----------
   // POST /api/tasks/sweep {realm} starts that realm's sweep in the background (the mail plugin's sd_mail_sweep); a 409 names the run going. It asks
   // first: the run files a brief and followups and saves drafts, and takes up to an hour.
-  C.register({ id: 'realm-sweep.run', on: 'sweep', label: 'Run sweep', does: 'Reads this realm\'s mail and changes; writes a brief, follow-ups and drafts. Sends nothing.',
+  C.register({ id: 'realm-sweep.run', on: 'sweep', label: 'Run sweep', does: 'Reads this area\'s mail and changes; writes a brief, follow-ups and drafts. Sends nothing.',
     icon: 'play', risk: 'safe', askFirst: true, executes: true, primary: () => true,
     when: o => { const w = sweepOf(o); return !w ? 'the sweep was not read' : w.error || (w.running ? 'a sweep is running now' : true); },
     consequence: o => `Reads the ${o.id === 'sweep:work' ? 'work mail, Drive, Notion, Jira and GitHub' : 'personal mail and My Drive'} since the last run, files a dated brief and sd followups, and saves Gmail drafts. Nothing is sent or committed. Up to 60 min.`,
