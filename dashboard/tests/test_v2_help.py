@@ -175,8 +175,20 @@ class TheLiveValues(ScreenCase):
             {"kind": "li", "parts": [{"text": "one <i>é</i> two "}, {"code": "a<b"}]}]}])
 
 
-def section(title: str) -> str:
-    body = help_screen.HELP.read_text(encoding="utf-8")
+DOCS = help_screen.HELP.parents[3] / "docs"
+#: The site pages that took Help's reference sections (sd:15970).
+MOVED = [DOCS / f"{name}.md" for name in ("installation", "configuration", "providers", "current-architecture",
+                                         "tasks")]
+
+
+def reference() -> str:
+    """Help and the pages its sections moved to, without fenced blocks, whose fences would shift code spans."""
+    return "\n".join(re.sub(r"(?ms)^```.*?^```$", "", page.read_text(encoding="utf-8"))
+                     for page in [help_screen.HELP, *MOVED])
+
+
+def section(title: str, page: Path = help_screen.HELP) -> str:
+    body = page.read_text(encoding="utf-8")
     return body.split(f"## {title}\n", 1)[1].split("\n## ", 1)[0]
 
 
@@ -195,7 +207,7 @@ class TheSetup(unittest.TestCase):
             self.assertIn(word, text, word)
 
     def test_no_account_or_host_names_the_setup(self):
-        body = help_screen.HELP.read_text(encoding="utf-8")
+        body = reference()
         self.assertIsNone(re.search(r"/Users/|\bsol\b", body))
 
     def test_pauses_name_the_repo_pause_and_the_global_switch_not_a_done_item(self):
@@ -223,7 +235,7 @@ class TheSetup(unittest.TestCase):
         self.assertIn("queues ready items", section("Load and capacity"))
 
     def test_the_lane_names_precheck_and_the_teammate_run(self):
-        text = section("The lane and gates")
+        text = section("The lane and gates", DOCS / "current-architecture.md")
         for word in ("`make precheck`", "`sd builds beat --start", "--worktree PATH", "--branch NAME",
                      "--budget MINUTES", "`teammate_held`", "--end`"):
             self.assertIn(word, text, word)
@@ -247,7 +259,7 @@ class TheSetup(unittest.TestCase):
 
     def test_local_models_name_each_server_its_setup_and_what_the_workflow_uses(self):
         # sd:12653: what runs locally, how to set it up, and what the workflow can and cannot use.
-        text = section("Local models")
+        text = section("Local models", DOCS / "configuration.md")
         for word in ("`brew install ollama`", "`ollama serve`", "`ollama pull", "http://127.0.0.1:11434/v1",
                      "`omlx serve", "http://127.0.0.1:8000/v1", "`llama-server", "--port",
                      "~/.cache/huggingface/hub", "`url` entry", "`env`", "`local`", "reviewer", "fallback",
@@ -275,7 +287,7 @@ class TheSetup(unittest.TestCase):
         # recipe left out `vendor`. Round 2: the examples declared `roles: [reviewer]`, and the section also says
         # to list an entry under fallback, which a reader refuses for an entry that does not declare that role.
         # Each example entry, with the bill lines the section gives, reads on each list the section names.
-        text = section("Local models")
+        text = section("Local models", DOCS / "configuration.md")
         found = re.findall(r"`([a-z][a-z0-9-]*: \{.*?\})`", text)
         entries = [entry for entry in found if "url:" in entry]
         bills = [line for line in found if "cost:" in line]
@@ -293,7 +305,7 @@ class TheSetup(unittest.TestCase):
     def test_local_models_names_what_a_reader_refuses(self):
         # The same class from the refusal side: each thing the section says a reader refuses, it refuses, so
         # the section's warnings are the readers' own rules and not prose beside them.
-        text = section("Local models")
+        text = section("Local models", DOCS / "configuration.md")
         found = re.findall(r"`([a-z][a-z0-9-]*: \{.*?\})`", text)
         entry = next(entry for entry in found if "url:" in entry and "bill: local" in entry)
         name, bills = entry.split(":", 1)[0], [line for line in found if "cost:" in line]
@@ -325,7 +337,7 @@ class TheSetup(unittest.TestCase):
 
     def test_every_pickup_write_help_names_carries_its_reason(self):
         # sd:14105: on or off without --reason is refused (sd:12628), so a command Help gives must carry it.
-        body = help_screen.HELP.read_text(encoding="utf-8")
+        body = reference()
         writes = [span for span in re.findall(r"`(sd builds pickup [^`]*)`", body) if re.search(r"\bon\b|\boff\b", span)]
         self.assertGreaterEqual(len(writes), 5, writes)
         self.assertEqual([span for span in writes if "--reason TEXT" not in span], [])
@@ -355,7 +367,7 @@ class TheSetup(unittest.TestCase):
     def test_every_command_help_names_takes_its_verbs_and_flags(self):
         # sd:14105: Help named commands the CLI had moved past. Each `sd`, `sd-ship`, `sd-review` line
         # help.md gives parses to its verbs, and each flag it names is one that command's --help lists.
-        body, bin_ = help_screen.HELP.read_text(encoding="utf-8"), help_screen.HELP.parents[3] / "bin"
+        body, bin_ = reference(), help_screen.HELP.parents[3] / "bin"
         spans = sorted({span for span in re.findall(r"`([^`]+)`", body)
                         if re.match(r"(sd|sd-ship|sd-review)( |$)", span)})
         self.assertGreater(len(spans), 30, spans)
@@ -374,9 +386,9 @@ class TheSecurity(unittest.TestCase):
     """Help's Security section: the one store, the read order, the target selectors and a worked example."""
 
     def test_security_names_the_store_the_read_order_and_the_selectors(self):
-        text = section("Security")
+        text = section("Security", DOCS / "configuration.md")
         for word in ("1Password is the one store", "`VAR=@secret:NAME`", "`st_secret`", "environment variable first",
-                     "hidden prompt", "`MEZMO_TARGET`", "`AWS_PROFILE`", "Production is never a default",
+                     "hidden prompt", "`<SYSTEM>_TARGET`", "`AWS_PROFILE`", "Production is never a default",
                      "`<system>-<target>-<purpose>[-<access>]`", "`credential_process`", "`secrets cache`",
                      "`scan-for-secrets mask --apply`", "`critical`", "rotate-by", "What an agent can still read"):
             self.assertIn(word, text, word)
@@ -384,7 +396,7 @@ class TheSecurity(unittest.TestCase):
     def test_security_works_the_purpose_user_example_through(self):
         # The test-dev owner signing in headless: why its own user, where the password lives, how the browser
         # gets it, the mailed code, the saved session and how to add another.
-        text = section("Security")
+        text = section("Security", DOCS / "configuration.md")
         example = text.split("A worked example", 1)[1].split("Rotation, leaks and scans", 1)[0]
         for word in ("`test-dev` owner", "headless Chromium", "Playwright", "`<system>-test-dev-password`",
                      "never an argument", "6-digit code", "mode 0600", "Delete the file", "To add another"):
@@ -392,29 +404,109 @@ class TheSecurity(unittest.TestCase):
 
     def test_security_names_no_account_address_or_employer(self):
         # The page is generic: ids, addresses and the demo target's name come from the config repository.
-        text = section("Security")
+        text = section("Security", DOCS / "configuration.md")
         self.assertIsNone(re.search(r"@[a-z0-9-]+\.[a-z]|\b[0-9a-f]{10}\b|-demo\b", text), text)
 
 
 #: sd:12649: Help's top-level groups, in order, and the sections each holds.
 HELP_GROUPS = {
     "Getting started": ["Say this to a session", "Pages", "Item kinds"],
-    "Installation": ["Machines", "The repositories", "Plugins", "Pack design", "Skill paths and intake",
-                     "What it writes on a machine", "What it writes in a repository", "Platforms it does not render to",
-                     "Installer modes", "Codex invocation metadata", "What it owns, and what it will not touch",
-                     "Commands in detail", "Maintaining in detail"],
-    "Configuration": ["Hub and satellites", "Load and capacity", "Local models", "Security", "Builder sandbox",
-                      "Available controls", "Defaults", "Opt-in", "No-CI mode", "Modes", "Providers",
-                      "Standing authorization", "Overrides"],
-    "Architecture": ["How work flows", "The lane and gates", "Where artifacts live", "The path for a change", "Reviews",
-                     "Advisory", "Mutation checks", "Parallel work", "Never in a shared repository",
-                     "Authority and review"],
-    "Tips and tricks": ["Queue states", "Status of the fixes", "Pauses and exemptions", "Daily use",
-                        "Daily workflow in detail", "Contributions"],
+    "Installation": ["Machines", "The repositories", "Plugins"],
+    "Configuration": ["Hub and satellites", "Load and capacity"],
+    "Architecture": ["How work flows"],
+    "Tips and tricks": ["Queue states", "Status of the fixes", "Pauses and exemptions", "Daily use", "Contributions"],
     "Troubleshooting": ["Why an item went back", "What blocks a review, what is advisory", "Recovery",
                         "Limits of the controls"],
     "References": ["Where answers live"],
 }
+
+#: sd:15970: the sections Help handed to the documentation site, by page.
+MOVED_SECTIONS = {
+    "installation": ["Pack design", "Skill paths and intake", "What it writes on a machine",
+                     "What it writes in a repository", "Platforms it does not render to", "Installer modes",
+                     "Codex invocation metadata", "What it owns, and what it will not touch", "Commands in detail",
+                     "Maintaining in detail"],
+    "configuration": ["Local models", "Security", "Builder sandbox", "Available controls", "Defaults", "Opt-in",
+                      "No-CI mode", "Modes", "Standing authorization", "Overrides"],
+    "current-architecture": ["The lane and gates", "Where artifacts live", "The path for a change", "Reviews",
+                             "Advisory", "Mutation checks", "Parallel work", "Never in a shared repository",
+                             "Authority and review"],
+    "tasks": ["Daily workflow in detail", "Contributions"],
+}
+
+
+def slug(title: str) -> str:
+    """The anchor kramdown's GFM input and GitHub give a heading."""
+    return re.sub(r"[^a-z0-9 _-]", "", title.lower()).replace(" ", "-")
+
+
+def anchors(page: Path) -> set[str]:
+    return {slug(title) for title in re.findall(r"^#{1,3} (.+)$", page.read_text(encoding="utf-8"), re.M)}
+
+
+#: A file of this repository that the site does not publish is linked here, on the default branch.
+REPOSITORY = "https://github.com/platypeeps/sd-workflow/blob/main/"
+
+
+def published(path: Path) -> bool:
+    """Whether the site builds `path`: inside docs/ and under no `exclude` entry of docs/_config.yml."""
+    if not path.is_relative_to(DOCS):
+        return False
+    config = (DOCS / "_config.yml").read_text(encoding="utf-8")
+    name = path.relative_to(DOCS).as_posix()
+    return not any(name == entry or entry.endswith("/") and name.startswith(entry)
+                   for entry in re.findall(r"^  - (.+)$", config.split("\nexclude:\n", 1)[1], re.M))
+
+
+class TheDocsPages(unittest.TestCase):
+    """sd:15970: Help keeps what daily use needs; the reference sections live on the documentation site."""
+
+    def test_each_moved_section_is_on_its_page_and_left_no_stub_in_help(self):
+        kept = help_screen.HELP.read_text(encoding="utf-8")
+        for name, titles in MOVED_SECTIONS.items():
+            text = (DOCS / f"{name}.md").read_text(encoding="utf-8")
+            for title in titles:
+                with self.subTest(page=name, title=title):
+                    self.assertIn(f"\n## {title}\n", text)
+                    if title != "Contributions":
+                        self.assertNotIn(f"\n## {title}\n", kept)
+        self.assertIn("providers", anchors(DOCS / "providers.md"))
+        self.assertNotIn("\n## Providers\n", kept)
+
+    def test_no_page_names_the_employer_product(self):
+        # The site is public. Built from two parts, so this file does not hold the word either.
+        for page in [help_screen.HELP, *MOVED]:
+            with self.subTest(page=page.name):
+                self.assertNotIn("mez" + "mo", page.read_text(encoding="utf-8").lower())
+
+    def test_help_links_each_page_that_took_its_text(self):
+        text = section("Where answers live")
+        for page in MOVED:
+            with self.subTest(page=page.name):
+                self.assertIn(f"]({help_screen.DOCS_SITE}{page.stem}.html)", text)
+
+    def test_the_moved_pages_hold_nothing_only_the_help_renderer_reads(self):
+        for page in MOVED:
+            text = page.read_text(encoding="utf-8")
+            with self.subTest(page=page.name):
+                # A live token, a Liquid tag or a dashboard path reads as itself, or as a 404, on the site.
+                self.assertIsNone(re.search(r"\{(live|item|count):|\{\{|\{%|\]\(/", text))
+
+    def test_each_link_on_a_published_page_opens_a_published_file_and_a_heading(self):
+        # GitHub Pages builds docs/ alone: a relative link out of it, or into an excluded path, is a 404.
+        for page in filter(published, sorted(DOCS.glob("*.md"))):
+            for url, anchor in re.findall(r"\]\(([^)\s#]*)(?:#([^)\s]+))?\)", page.read_text(encoding="utf-8")):
+                with self.subTest(page=page.name, link=f"{url}#{anchor}"):
+                    if url.startswith(REPOSITORY):
+                        found = DOCS.parent / url.removeprefix(REPOSITORY)
+                    elif re.match(r"[a-z]+:", url):
+                        continue
+                    else:
+                        found = (page.parent / url).resolve() if url else page
+                        self.assertTrue(published(found), f"not published: {url}")
+                    self.assertTrue(found.is_file(), url)
+                    if anchor:
+                        self.assertIn(anchor, anchors(found))
 
 
 class TheGroups(unittest.TestCase):
@@ -441,12 +533,10 @@ class TheLinks(unittest.TestCase):
         self.assertIn("/health", links)
         self.assertEqual([link for link in links if re.split(r"[?#]", link)[0] not in v2.PAGES], [])
 
-    def test_the_workflow_rules_live_in_help_and_each_doc_link_names_a_section(self):
-        # sd:13612: the workflow and pack references merged into Help; WORKFLOW.md's "Full section" links and
-        # the README's land on a Help section, and no link names a retired reference page.
+    def test_the_workflow_rules_live_on_the_docs_pages_and_each_doc_link_names_a_section(self):
+        # sd:13612, sd:15970: WORKFLOW.md's "Full section" links and the README's land on a docs page section,
+        # and no link names a retired reference page.
         root = help_screen.HELP.parents[3]
-        slugs = {re.sub(r"[^a-z0-9 -]", "", title.lower()).replace(" ", "-")
-                 for title in re.findall(r"^## (.+)$", help_screen.HELP.read_text(encoding="utf-8"), re.M)}
         workflow = (root / "WORKFLOW.md").read_text(encoding="utf-8")
         full = re.findall(r"^Full section: \[[^\]]+\]\(([^)]+)\)", workflow, re.M)
         self.assertGreater(len(full), 10, full)
@@ -454,9 +544,12 @@ class TheLinks(unittest.TestCase):
             text = (root / page).read_text(encoding="utf-8")
             with self.subTest(page=page):
                 self.assertEqual(re.findall(r"\]\(\S*(?:workflow|pack)-reference\.md[^)]*\)", text), [])
-                anchors = re.findall(r"\]\((?:\.\./)?dashboard/sd_dashboard/v2/help\.md#([^)]+)\)", text)
-                self.assertEqual([anchor for anchor in anchors if anchor not in slugs], [])
-        self.assertEqual([link for link in full if not link.startswith("dashboard/sd_dashboard/v2/help.md#")], [])
+                # A link into a docs page or Help names a heading that page holds.
+                links = re.findall(r"\]\(([^)\s:]*(?:help|docs/[a-z-]+|configuration|providers)\.md)#([^)]+)\)", text)
+                self.assertEqual([(target, anchor) for target, anchor in links
+                                  if anchor not in anchors((root / page).parent / target)], [])
+        self.assertEqual([link for link in full if not link.startswith("docs/")], [])
+        self.assertEqual([link for link in full if link.split("#")[1] not in anchors(root / link.split("#")[0])], [])
 
     def test_a_link_to_a_route_no_page_serves_is_refused(self):
         with self.assertRaisesRegex(ValueError, "no dashboard page"):
@@ -517,19 +610,30 @@ class TheFigures(unittest.TestCase):
             with self.subTest(line=line), self.assertRaisesRegex(ValueError, "figure"):
                 help_screen.sections(f"## A\n\n{line}\n", lambda token, name: {})
 
+    def parses(self, svg: Path):
+        body = svg.read_text(encoding="utf-8")
+        # An <img> loads the file as XML: one HTML-only attribute without a value blanks the whole figure.
+        self.assertEqual(ElementTree.fromstring(body).tag, "{http://www.w3.org/2000/svg}svg")
+        self.assertNotIn("<script", body)
+        self.assertIsNone(re.search(r"\son[a-z]+=", body))
+
     def test_each_figure_help_md_shows_is_a_served_svg_that_parses(self):
         figures = FIGURE.findall(help_screen.HELP.read_text(encoding="utf-8"))
-        self.assertEqual(len(figures), 4, figures)
+        self.assertEqual(len(figures), 3, figures)
         for alt, src in figures:
             with self.subTest(src=src):
                 self.assertTrue(alt.strip())
                 name = src.removeprefix("/ui/")
                 self.assertEqual(v2.ASSETS.get(name), "image/svg+xml; charset=utf-8", name)
-                body = (V2 / "static" / name).read_text(encoding="utf-8")
-                # An <img> loads the file as XML: one HTML-only attribute without a value blanks the whole figure.
-                self.assertEqual(ElementTree.fromstring(body).tag, "{http://www.w3.org/2000/svg}svg")
-                self.assertNotIn("<script", body)
-                self.assertIsNone(re.search(r"\son[a-z]+=", body))
+                self.parses(V2 / "static" / name)
+
+    def test_each_figure_a_moved_page_shows_is_an_svg_in_the_site_that_parses(self):
+        figures = [(page, *figure) for page in MOVED for figure in FIGURE.findall(page.read_text(encoding="utf-8"))]
+        self.assertEqual([src for _, _, src in figures], ["images/lane-gates.svg"])
+        for page, alt, src in figures:
+            with self.subTest(src=src):
+                self.assertTrue(alt.strip())
+                self.parses(page.parent / src)
 
 
 class TheQueueStates(unittest.TestCase):

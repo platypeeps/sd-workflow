@@ -144,6 +144,26 @@ class TheDocument(BriefCase):
         found = [b for b in self.doc()["briefs"] if "Adversarial" in b["id"]]
         self.assertEqual([b["src"] for b in found], ["Adversarial review", "Adversarial review"])
 
+    def sources(self, *series):
+        """Each added brief's `src`, by its series, in a read that holds the seeded briefs too."""
+        for name in series:
+            routine_briefs.add(self.connection, f"2026-09-05 - {name}", "---\nseries: x\n---\n\nBody.\n", repo=REPO, who="test")
+        found = {b["id"].split(" - ", 1)[1]: b for b in self.doc()["briefs"] if b["day"] == "2026-09-05"}
+        self.assertEqual({name: b["subj"] for name, b in found.items()}, {name: f"2026-09-05 - {name}" for name in series}, "the stem stays")
+        return {name: b["src"] for name, b in found.items()}
+
+    def test_series_that_share_the_text_before_a_comma_are_one_source(self):
+        """sd:15969 (operator 2026-12-26): "Brief Cadence shows multiple ... entries": a job that named each file
+        `<Series>, <what>` drew one lane per file."""
+        self.assertEqual(self.sources("Garden Notes, bed 1 (a1)", "Garden Notes, bed 2, shade (b2)"),
+                         {"Garden Notes, bed 1 (a1)": "Garden Notes", "Garden Notes, bed 2, shade (b2)": "Garden Notes"})
+
+    def test_a_series_whose_text_before_a_comma_is_a_series_joins_it(self):
+        self.assertEqual(self.sources("Weekly Digest, Drive to 101500Z")["Weekly Digest, Drive to 101500Z"], "Weekly Digest")
+
+    def test_a_series_with_a_comma_that_shares_its_start_with_none_keeps_its_name(self):
+        self.assertEqual(self.sources("Daily, Special", "Daily Bread"), {"Daily, Special": "Daily, Special", "Daily Bread": "Daily Bread"})
+
     def test_a_row_carries_no_vault_copy(self):
         """sd:11255: the row is the only copy, so no row names a vault path, an Obsidian link or why it has none."""
         for row in self.doc()["briefs"]:
@@ -569,6 +589,23 @@ fire('click', act('reject')); await flush(); await flush();""", hold_a=False, ho
         self.assertNotIn("Create tasks", out["R"]["det"])
         self.assertFalse(any("recommendations" in g for g in out["gets"]))
 
+    def test_one_source_is_one_lane_and_one_pick_and_its_folded_review_has_no_create_tasks(self):
+        """sd:15969: the lanes, the Source pick and `?src=` read the folded source; Create tasks reads the filed series, so
+        a brief folded under Adversarial review is no review."""
+        for name in ("Garden Notes, bed 1", "Garden Notes, bed 2", "Adversarial review · repo widgets · 101500Z", "Adversarial review, a digest"):
+            routine_briefs.add(self.connection, f"2026-09-05 - {name}", "---\nseries: x\n---\n\nBody.\n", repo=REPO, who="test",
+                               at="2026-09-05T07:00:00+00:00")
+        page = {"answer": f"() => [200, {json.dumps(self.doc())}]"}
+        out = self.run_page("R.lanes = ELS.lanes.html; R.filters = ELS.filters.html; R.rows = ELS.rows.html;", search="?src=Garden%20Notes", **page)
+        lanes = re.findall(r'class="lane-btn" type="button" data-src="([^"]+)"', out["R"]["lanes"])
+        self.assertEqual(sorted(lanes), ["Adversarial review", "Fun Events", "Garden Notes", "Intel Brief", "Weekly Digest"])
+        self.assertEqual(sorted(re.findall(r'<input type="checkbox" data-pick="src" value="([^"]+)"', out["R"]["filters"])), sorted(lanes))
+        self.assertEqual(sorted(re.findall(r'<tr data-id="([^"]+)"', out["R"]["rows"])),
+                         ["2026-09-05 - Garden Notes, bed 1", "2026-09-05 - Garden Notes, bed 2"])
+        out = self.run_page("await flush(); R.det = ELS.details.html;", row="2026-09-05 - Adversarial review, a digest", **page)
+        self.assertIn("<dt>Source</dt><dd>Adversarial review</dd>", out["R"]["det"])
+        self.assertNotIn("Create tasks", out["R"]["det"])
+
     def test_the_rows_in_range_are_drawn_each_with_read_and_nothing_claims_a_failure(self):
         out = self.run_page("R.rows = ELS.rows.html; R.ann = ELS.annunciator.html; R.lanes = ELS.lanes.html; R.sub = ELS.sub.textContent;")
         rows = out["R"]["rows"]
@@ -750,6 +787,76 @@ const click = () => window.PAGE_AGAIN.run();
         def refuse(_):
             raise sqlite3.OperationalError("database is locked")
         return self.doc(reader=refuse)
+
+    PICK = """const box = (v, on) => ELS.filters.listeners.change[0]({ currentTarget: ELS.filters, target: { dataset: { pick: 'src' }, type: 'checkbox', value: v, checked: on, getAttribute: () => null } });
+const readAll = () => ELS.tally.listeners.click[0]({ target: { closest: s => /read-all/.test(s) ? {} : null } });
+"""
+
+    def garden(self, *beds):
+        """The document once a brief of each `Garden Notes, <bed>` is filed: two beds fold into one source."""
+        for bed in beds:
+            routine_briefs.add(self.connection, f"2026-09-05 - Garden Notes, {bed}", "---\nseries: x\n---\n\nBody.\n", repo=REPO, who="test",
+                               at="2026-09-05T07:00:00+00:00")
+        return self.doc()
+
+    def shown_rows(self, rows):
+        return sorted(re.findall(r'<tr data-id="([^"]+)"', rows))
+
+    def test_a_pick_follows_its_source_into_the_fold_and_mark_all_read_stays_inside_it(self):
+        """Batch review of sd:15969: a second bed folded the picked `Garden Notes, bed 1` into `Garden Notes`. The page
+        dropped the pick, so it showed every brief and Mark all read marked them all."""
+        self.page_doc = self.garden("bed 1")
+        folded = self.garden("bed 2")
+        beds = ["2026-09-05 - Garden Notes, bed 1", "2026-09-05 - Garden Notes, bed 2"]
+        out = self.refresh(self.PICK + """box('Garden Notes, bed 1', true); await flush(); R.one = ELS.rows.html;
+click(); await flush(); HELD[0](); await flush();
+R.two = ELS.rows.html; R.bar = ELS.filters.html; R.lanes = ELS.lanes.html; R.url = OUT.urls[OUT.urls.length - 1];
+readAll(); await flush();""", [folded])
+        R = out["R"]
+        self.assertEqual(self.shown_rows(R["one"]), beds[:1])
+        self.assertEqual(self.shown_rows(R["two"]), beds, "the pick became no filter")
+        self.assertEqual(re.findall(r'class="tok" data-f="src" data-v="([^"]+)"', R["bar"]), ["Garden Notes"])
+        self.assertIn('data-src="Garden Notes" aria-pressed="true"', R["lanes"])
+        self.assertEqual(R["url"], [["src", "Garden Notes"]])
+        items = {b["id"]: b["item"] for b in folded["briefs"]}
+        self.assertEqual([p[0] for p in out["posts"]], ["/api/briefs/read"])
+        self.assertEqual(sorted(i["item"] for i in out["posts"][0][1]["items"]), sorted(items[b] for b in beds))
+
+    def test_a_link_names_a_source_before_or_after_its_fold(self):
+        """A link made before the fold names the filed series; Today's, made on a read that folded, may name a source this
+        read holds one series of."""
+        one = self.garden("bed 1")
+        body = "R.rows = ELS.rows.html; R.url = OUT.urls[OUT.urls.length - 1];"
+        out = self.run_page(body, answer=f"() => [200, {json.dumps(one)}]", search="?new=1&src=Garden%20Notes")
+        self.assertEqual(self.shown_rows(out["R"]["rows"]), ["2026-09-05 - Garden Notes, bed 1"])
+        self.assertEqual(out["R"]["url"], [["src", "Garden Notes, bed 1"], ["new", "1"]])
+        two = self.garden("bed 2")
+        out = self.run_page(body, answer=f"() => [200, {json.dumps(two)}]", search="?src=Garden%20Notes%2C%20bed%201&src=Garden%20Notes%2C%20bed%202")
+        self.assertEqual(self.shown_rows(out["R"]["rows"]), ["2026-09-05 - Garden Notes, bed 1", "2026-09-05 - Garden Notes, bed 2"])
+        self.assertEqual(out["R"]["url"], [["src", "Garden Notes"]])
+
+    def test_a_source_the_read_does_not_hold_shows_no_brief_and_stays_clearable(self):
+        """Fail safe: a pick no source answers was dropped, and the page then showed, and marked, every brief."""
+        out = self.run_page(self.PICK + """R.rows = ELS.rows.html; R.bar = ELS.filters.html; R.tally = ELS.tally.html; R.empty = ELS.empty.html;
+readAll(); await flush(); R.posts = OUT.posts.length;
+ELS.filters.listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ? {} : null } }); await flush(); R.all = ELS.rows.html;""",
+                            search="?src=No%20Such%20Source")
+        R = out["R"]
+        self.assertEqual(self.shown_rows(R["rows"]), [])
+        self.assertEqual(re.findall(r'class="tok" data-f="src" data-v="([^"]+)"', R["bar"]), ["No Such Source"])
+        self.assertIn("data-fclear", R["bar"])
+        self.assertIn("No brief matches these filters.", R["empty"])
+        self.assertNotIn("read-all", R["tally"])
+        self.assertEqual(R["posts"], 0)
+        self.assertEqual(len(self.shown_rows(R["all"])), 4)
+
+    def test_a_failed_read_keeps_the_pick_for_the_next_one(self):
+        for failed in (self.refused(), [500, {"error": "boom"}]):
+            out = self.refresh(self.PICK + """box('Fun Events', true); await flush();
+click(); await flush(); HELD[0](); await flush(); R.dark = ELS.rows.html;
+click(); await flush(); HELD[1](); await flush(); R.rows = ELS.rows.html;""", [failed, self.page_doc])
+            self.assertEqual(out["R"]["dark"], "")
+            self.assertEqual(self.shown_rows(out["R"]["rows"]), ["2026-09-06 - Fun Events"])
 
     def test_an_older_refresh_that_answers_last_does_not_win(self):
         # Review ede2f75d05ab: two Read again presses overlap; the newer read stands whatever order they answer in.
@@ -1173,6 +1280,12 @@ class TheAreas(BriefCase):
             "2026-09-06 - Fun Events": "home", "2026-09-06 - Intel Brief": "mail", "2026-09-04 - Intel Brief": "mail",
             "2026-09-03 - Weekly Digest": "mail", "2026-08-20 - Intel Brief": "mail"})
         self.assertFalse(any("repo" in brief for brief in doc["briefs"]), "the checkout path stays on the server")
+        # sd:15969: the job is the filed series', not the source it folds under.
+        for name in ("Fun Events, one", "Fun Events, two"):
+            routine_briefs.add(self.connection, f"2026-09-05 - {name}", "---\nseries: x\n---\n\nBody.\n", repo=REPO, who="test")
+        with mock.patch.object(places, "plugin_areas", return_value={"home": "Home", "mail": "Mail"}):
+            folded = {brief["area"] for brief in self.read()["briefs"] if ", " in brief["id"]}
+        self.assertEqual(folded, {"mail"})
         # Without the plugins neither is an area: every brief is Personal's.
         self.assertEqual({brief["area"] for brief in self.read()["briefs"]}, {"personal"})
         self.assertEqual(places.series_job("Fun  Events "), "fun-events")

@@ -278,7 +278,7 @@ class StopHook(unittest.TestCase):
         self.assertIn('the section "Unprompted" of', self.spoke())
         reference = (REPO_ROOT / "skills" / "sd-next" / "references" / "open-threads.md").read_text(encoding="utf-8")
         self.assertIn("\n## Unprompted\n", reference)
-        help_page = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
+        help_page = (REPO_ROOT / "docs" / "installation.md").read_text(encoding="utf-8")
         self.assertIn("`Stop`, for `sd-session-threads`", help_page)
 
 
