@@ -179,6 +179,18 @@ class SliceBuilderTools(unittest.TestCase):
         self.assertNotIn("with `Monitor`", body)
 
 
+class SliceBuilderModelAndReport(unittest.TestCase):
+    """sd:15985. The definition named no model, so every builder ran on its lead's; and a report left as
+    the turn's plain text reached the lead late and cut short."""
+
+    def test_the_slice_builder_runs_on_opus_and_sends_its_report(self) -> None:
+        text = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8")
+        fields, tools = frontmatter(text)
+        self.assertEqual(fields.get("model"), "opus")
+        self.assertIn("SendMessage", tools)
+        self.assertIn("Send the report to the lead with `SendMessage`", text.split("\n## Report\n", 1)[1])
+
+
 class SliceBuilderDiskRules(unittest.TestCase):
     """sd:1792. Three builders failed `make check` with `No space left on
     device` after eleven worktrees' `target/` filled the system disk. The

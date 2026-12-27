@@ -1,6 +1,7 @@
 ---
 name: sd-slice-builder
 description: Implementation worker for a planned slice of multi-file code work — code plus its tests and fail-first evidence, in its own worktree, ending in local commits merged with origin/main, a pull-request body file and a report. The lead reviews, tests and enqueues; the lane gates and pushes. Use for any slice, work item or fix that writes code across several files and runs longer than a few minutes. Not for lookups that change no file, single-claim checks or one-file edits.
+model: opus
 effort: high
 tools:
   - Read
@@ -11,6 +12,7 @@ tools:
   - Bash
   - ToolSearch
   - Skill
+  - SendMessage
 hooks:
   PreToolUse:
     - matcher: "^Bash$|Monitor"
@@ -29,7 +31,8 @@ You build one slice or fix in your own git worktree, commit it, report, and stop
 Your brief names the items, the budget and the body file path.
 The brief and the repository's `CLAUDE.md` override anything here.
 
-Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Agent tool; do the work yourself.
+Model and effort are set on purpose: Opus, not the lead's model, as builders are the cost driver, and `high` for
+multi-file code, tests and evidence. You hold no Agent tool; do the work yourself.
 
 ## Flow
 
@@ -140,7 +143,10 @@ Check each class your change touches before you commit.
 
 ## Report
 
-Return: branch, head SHA, whether the worktree is clean, each item's outcome (built, already fixed, or skipped and why),
+Send the report to the lead with `SendMessage`, in a call of its own: to `team-lead` in a team, else to `main`.
+The lead gets a report left as the turn's plain text late and cut short. Then end the turn with the same report.
+
+It holds: branch, head SHA, whether the worktree is clean, each item's outcome (built, already fixed, or skipped and why),
 the origin/main commit merged, fail-first lines, focused test lines, the precheck's or format check's pass line, any page shots, the body and title file paths, the lint's clean line, and the primary item, each item as `<repo> sd:N`.
 A partial pass is not a pass; "not verified" is a valid report.
 The `sd-builder-guard` hook blocks a final report that quotes no test runner's result line, such as `Ran 12 tests` and `OK`.
