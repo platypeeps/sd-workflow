@@ -312,7 +312,8 @@ def _intake(connection: sqlite3.Connection, served: dict, result: Looped, limit:
     # one only the sweep saw has no mark, so the forge says who opened it and who is signed in, below.
     own = {row["url"] for row in connection.execute("SELECT url FROM shadow WHERE filed = 1")}
     # Unscoped: `issues_scope` is what a page lists, and an outside reporter's issue has no reason of the operator's.
-    new = [(path, row) for path, rows in repos.intake_issues(connection, scoped=False).items() if path in paths
+    # A policy that does not read is named by `file_repos`, and stops no other repository's intake (sd:15833).
+    new = [(path, row) for path, rows in repos.intake_issues(connection, scoped=False, unread=[]).items() if path in paths
            for row in rows if row["url"] not in own]
     result.waiting = max(0, len(new) - limit)
     viewers: dict = {}

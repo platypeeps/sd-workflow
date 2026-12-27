@@ -1190,11 +1190,13 @@ def _sync(
     search_budget = _SearchBudget(max_requests - reserve,
                                  budget.deadline - (min(120, max_seconds / 2) if reserve else 0))
     previous = read_watermark(connection, tracker)
-    taking = repos.intake_repos(connection)
+    unread_policies: list[str] = []
+    taking = repos.intake_repos(connection, unread_policies)
     intake = tuple(dict.fromkeys(taking.values()))
     mine = tuple(dict.fromkeys(slug for path, slug in taking.items() if repos.issues_scope(connection, path) == "mine"))
     result = collect(previous, moment, runner, since=since, max_requests=max_requests,
                      max_seconds=max_seconds, budget=search_budget, intake=intake, mine=mine)
+    result.incomplete += unread_policies
     # Stale rows wait for a run whose buckets completed: one that failed may fail these reads too.
     reader = Client(search_budget, runner=runner)
     closing, unconfirmed, opened = confirm_absent(connection, result.swept, reader, tracker=tracker)

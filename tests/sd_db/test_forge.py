@@ -11,7 +11,14 @@ from unittest.mock import patch
 
 from sd_db import connect, forge, progress, repos, untrusted, workflow
 from sd_db.migrate import initialise
-from sd_db.writes import add_note, create_item, transition, upsert_repo, upsert_shadow
+from sd_db.writes import (
+    add_note,
+    create_item,
+    set_setting,
+    transition,
+    upsert_repo,
+    upsert_shadow,
+)
 
 SLUG = "example-org/benchmark"
 PATH = "/srv/example/benchmark"
@@ -658,6 +665,17 @@ class TheCloseBack(CloseCase):
         self.assertEqual(len(result.closed), 1)
         self.policy("file")
         self.assertEqual(len(self.run_loop().closed), 1)
+
+    def test_a_broken_owner_preset_stops_neither_intake_nor_close_back(self):
+        """sd:15833: intake read every repository's policy again, and one owner's broken preset ended the run."""
+        self.checkout("file", path="/srv/example/broken", slug="broken-org/tool")
+        set_setting(self.connection, "policy.owner.broken_org", "{not json")
+        self.done()
+        self.issue(13)
+        result = self.run_loop()
+        self.assertEqual((len(result.closed), len(result.filed), result.problems), (1, 1, []))
+        (skipped,) = result.skipped
+        self.assertIn("/srv/example/broken: its policy does not read", skipped)
 
     def test_an_edit_committed_while_the_close_is_recorded_is_not_lost(self):
         """Review round 7 of sd:15778: the loop read `fields`, another writer committed an area, and the loop

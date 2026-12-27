@@ -384,6 +384,14 @@ class TheIssueLoop(ShadowCase):
         self.assertEqual(code, 0, out)
         self.assertEqual([call[2] for call in self.writes()], ["POST", "PATCH", "PATCH", "PATCH"])
 
+    def test_a_broken_owner_preset_stops_neither_the_sync_nor_the_loop(self):
+        """sd:15833: the sync read every repository's policy too, so the verb ended before the loop began."""
+        sd_db.writes.upsert_repo(self.connection, "/srv/example/broken", remote="https://github.com/broken-org/tool")
+        sd_db.writes.set_setting(self.connection, "policy.owner.broken_org", "{not json")
+        _code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
+        self.assertEqual(len(self.filed()), 2, out)
+        self.assertIn("broken: its policy does not read", out)
+
     def test_a_held_lock_is_named_and_is_no_failure(self):
         with patch.object(sd_db, "issue_loop", side_effect=sd_db.shadow_sync.SyncBusy("another shadow sync is already running")):
             code, out = self.run_verb(sd_shadow.shadow_sync, strict=True)
