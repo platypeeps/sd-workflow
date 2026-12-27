@@ -56,15 +56,19 @@ class Tag {
   // A box starts at 0, 0 and is as large as its style says, else the page.
   getBoundingClientRect() { const n = k => +((this.attrs.style || '').match(`${k}: (\\d+)px`) || [0, 5000])[1]; return { left: 0, top: 0, right: n('width'), bottom: n('height') }; }
   cloneNode(deep) { const c = new Tag(this.tag); c.attrs = { ...this.attrs }; if (deep) c.append(...this.childNodes.map(k => k.cloneNode(true))); return c; }
-  matches(sel) { return sel.split(/,\s*/).some(one => { const [, tag, id] = one.match(/^([a-z][a-z0-9]*)?(?:#([\w-]+))?/);
-    return (!tag || tag === this.tag) && (!id || id === this.attrs.id) && [...one.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].every(([, k, v]) => k in this.attrs && (v === undefined || this.attrs[k] === v)); }); }
+  matches(sel) { return sel.split(/,\s*/).some(one => { const [, tag, id] = one.match(/^([a-z][a-z0-9]*)?(?:#([\w-]+))?/), has = (this.attrs.class || '').split(' ');
+    return (!tag || tag === this.tag) && [...one.replace(/\[[^\]]*\]/g, '').matchAll(/\.([\w-]+)/g)].every(([, k]) => has.includes(k)) && (!id || id === this.attrs.id) && [...one.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].every(([, k, v]) => k in this.attrs && (v === undefined || this.attrs[k] === v)); }); }
   querySelectorAll(sel) { return this.children.flatMap(k => [...(k.matches(sel) ? [k] : []), ...k.querySelectorAll(sel)]); }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   print() { return `<${this.tag}${Object.entries(this.attrs).map(([k, v]) => ` ${k}="${quoted(v)}"`).join('')}>${VOID.test(this.tag) ? '' : `${this.childNodes.map(k => k.print()).join('')}</${this.tag}>`}`; }
 }
 class XMLSerializer { serializeToString(e) { return e.print(); } }
+// What the page's styles write beside an element: [selector, '::before' or '::after', content]. Chrome answers with the words, Firefox with attr().
+const WRITES = []; let SPOKEN = true;
+const written = (e, at) => { const [, , content] = WRITES.find(([sel, where]) => where === at && e.matches(sel)) || [];
+  return { display: 'inline', visibility: 'visible', opacity: '1', content: !content ? 'none' : SPOKEN ? content.replace(/attr\(([\w-]+)\)/g, (_, n) => JSON.stringify(e.attrs[n] || '')) : content }; };
 // A browser's own answers: `display` is the element's own, so a shown child of a closed dialog says block; `visibility` is inherited.
-const getComputedStyle = e => ({ display: /^(script|style|link|template)$/.test(e.tag) || (e.tag === 'dialog' && !e.open) || 'hidden' in e.attrs || e.attrs.class === 'gone' ? 'none' : 'block',
+const getComputedStyle = (e, at) => at ? written(e, at) : ({ display: /^(script|style|link|template)$/.test(e.tag) || (e.tag === 'dialog' && !e.open) || 'hidden' in e.attrs || e.attrs.class === 'gone' ? 'none' : 'block',
   position: e.attrs.class === 'fixed' ? 'fixed' : 'static', opacity: e.attrs.class === 'clear' ? '0' : '1',
   overflowX: { clip: 'hidden', roll: 'auto' }[e.attrs.class] || 'visible', overflowY: { clip: 'hidden', roll: 'auto' }[e.attrs.class] || 'visible',
   visibility: e.attrs.class === 'blind' ? 'hidden' : e.attrs.class === 'lit' || !e.parent ? 'visible' : getComputedStyle(e.parent).visibility });
@@ -142,7 +146,7 @@ class TheDialog(unittest.TestCase):
         self.assertIn('value="late &amp; &quot;due&quot;"', copy, "a typed value is not in the copy")
         self.assertIn('<input type="checkbox" checked="">', copy)
         self.assertIn("half typed</textarea>", copy)
-        self.assertIn('<select><option>Two</option></select>', copy, "a dropdown shows its pick alone")
+        self.assertIn('<select><option selected="">Two</option></select>', copy, "a dropdown shows its pick alone")
         self.assertIn('<option>Red</option><option selected="">Blue</option>', copy)
 
     def copy_of(self, markup, typed="", then=""):
@@ -239,6 +243,32 @@ class TheDialog(unittest.TestCase):
         self.assertIn(f'maxlength="{feedback.TEXT_CHARS}"', SHELL_JS)
 
 
+def written_labels() -> list[tuple[str, str, str, str]]:
+    """Each rule of the dashboard's stylesheets that draws an attribute: its media, the last part of its selector, where, and its content."""
+    found = []
+    for path in sorted(SERVER.rglob("*.css")):
+        css, inside = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S), []
+        for before, brace in re.findall(r"([^{}]*)([{}])", css):
+            if brace == "{":
+                inside.append(before.strip())
+                continue
+            rule = inside.pop()
+            for content in re.findall(r"content:\s*([^;}]*attr\([^;}]*)", before):
+                for selector in rule.split(","):
+                    last = re.split(r"[\s>+~]+", selector.strip())[-1]
+                    drawn, colons, where = last.partition("::")
+                    found.append((" and ".join(inside), drawn, colons + where, content.strip()))
+    return found
+
+
+def at_width(width: int) -> str:
+    """The script that gives the small page the labels the dashboard's own styles write in a window this wide."""
+    wide = {"max": lambda edge: width <= edge, "min": lambda edge: width >= edge}
+    shown = [[sel, where, content] for media, sel, where, content in written_labels()
+             if all(wide[way](int(edge)) for way, edge in re.findall(r"(max|min)-width: (\d+)px", media))]
+    return f"WRITES.push(...{json.dumps(shown)}); document.styleSheets.push({{ cssRules: WRITES.map(([sel, at, content]) => ({{ cssText: `${{sel}}${{at}} {{ content: ${{content}} }}` }})) }});"
+
+
 #: What makes, reads or names a credential in a server module.
 CREDENTIAL = re.compile(r"\bsecrets\.\w|\bpresigned\b|\bdevice[_ ](?:url|code)\b|\bone-time\b|\b(?:secret|token|password)s?\b", re.I)
 #: Each server module that does, and the page scripts that draw one it sends: (script, the expression that holds it). A module
@@ -290,7 +320,7 @@ class TheCopy(unittest.TestCase):
         self.assertGreater(min(len(named), len(words)), 80)
         out = TheDialog().run_block(f"const keep = keeper({json.dumps(css)}), NAMED = {json.dumps(named)}, WORDS = {json.dumps(words)};" + """
   const on = (how, v, t) => v !== undefined && (how === 'any' || FB_MATCH[how](v, t));
-  const through = (tag, name, v) => { const e = new Tag(tag), c = new Tag(tag); e.attrs[name] = c.attrs[name] = v; keep(e, c); return c.attrs[name]; };
+  const through = (tag, name, v) => { const e = new Tag(tag), c = new Tag(tag); e.attrs[name] = c.attrs[name] = v; keep(e, c, ALL); return c.attrs[name]; };
   R.moved = []; R.seen = 0;
   for (const name of new Set(NAMED.map(n => n[0]))) {
     const rules = NAMED.filter(n => n[0] === name).map(n => n.slice(1));
@@ -323,6 +353,55 @@ class TheCopy(unittest.TestCase):
         self.assertNotIn("hunter-3", copy)
         self.assertEqual(copy.count("<p>[credential, not copied]</p>"), 1)
         self.assertIn("<p>Before</p><p>[credential, not copied]</p><p>After</p>", copy)
+
+    def test_a_marked_option_or_dropdown_is_not_copied_picked_or_not(self):
+        """Fix verification of round 4: a dropdown's pick was copied again from the page, over the words that took its place."""
+        said = "[credential, not copied]"
+        for kind, picked, copied in (("", 0, f'<option selected="">{said}</option>'), ("", 1, '<option selected="">Plain</option>'),
+                                     (" multiple", 0, f'<option selected="">{said}</option><option>Plain</option>'),
+                                     (" multiple", 1, f'<option>{said}</option><option selected="">Plain</option>')):
+            for group in ("", "<optgroup>"):
+                with self.subTest(kind=kind, picked=picked, group=group):
+                    options = [f'<option data-secret="" value="CODE-1"{" selected" if picked == 0 else ""}>CODE-1234</option>', f'<option{" selected" if picked else ""}>Plain</option>']
+                    end = group.replace("<", "</")
+                    copy = TheDialog().copy_of(f"<select{kind}>{group}{''.join(options)}{end}</select>")
+                    self.assertNotIn("CODE-1", copy)
+                    self.assertIn(copied if not kind else group + copied + end, copy)
+        for marked in ('<select data-secret=""><option selected value="CODE-1">CODE-1234</option></select>', '<select><optgroup data-secret="" label="CODE-1"><option selected>CODE-1234</option></optgroup></select>',
+                       '<select><option selected><b data-secret="">CODE-1234</b></option></select>'):
+            with self.subTest(marked):
+                self.assertNotIn("CODE-1", TheDialog().copy_of(marked))
+
+    def test_a_label_the_styles_write_from_an_attribute_is_copied_where_it_shows(self):
+        """Fix verification of round 4: Documents, Learning and a proposal of two channels lost theirs, as each holds a space."""
+        documents, learning, proposal = " · design · 3 d ago · 12 KB", " · to read · video.example.test", "drive=Team/Plans notion=Plans"
+        rows = (f'<table class="ledger"><tr><td class="repo" data-meta="{documents}">docs</td></tr><tr><td class="repo" data-meta="{learning}">talks</td></tr></table>'
+                f'<div class="row" data-pending=""><div class="v" data-proposed="{proposal}">off</div></div><div class="clip" style="width: 1px; height: 0px"><p class="v" data-proposed="page text">x</p></div>'
+                '<div class="blind"><p class="v" data-proposed="page text">x</p></div>')
+        for width, shown in ((800, [documents, learning, proposal]), (1440, [proposal])):
+            with self.subTest(width=width):
+                copy = TheDialog().copy_of(rows, at_width(width))
+                self.assertEqual([one for one in (documents, learning, proposal) if f'="{one}"' in copy], shown)
+                self.assertNotIn("page text", copy)
+
+    def test_each_attribute_the_dashboards_styles_draw_is_copied(self):
+        """Read from disk, so a new use that the copy's rule does not know fails here, not as an empty label in a snapshot."""
+        labels = written_labels()
+        sheets = "".join(re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S) for path in SERVER.rglob("*.css"))
+        self.assertEqual(sum(content.count("attr(") for *_, content in labels), sheets.count("attr("), "a style uses attr() outside a content the copy's rule knows, or in a list of selectors")
+        self.assertGreater(len(labels), 0)
+        for _, selector, where, content in labels:
+            self.assertIn(where, ("::before", "::after"), selector)
+            tag, classes = re.match(r"[a-z]*", selector)[0] or "div", " ".join(re.findall(r"\.([\w-]+)", selector))  # type: ignore[index]
+            for name in re.findall(r"attr\(([^)]*)\)", content):
+                says = ' · key=A other=B, "as long" as a whole line \\ of a page'
+                markup = f"<{tag} class=\"{classes}\" {name}=\"{says.replace(chr(34), '&quot;')}\">x</{tag}>"
+                kept = f'{name}="{says.replace(chr(34), "&quot;")}"'
+                sheet = f"document.styleSheets.push({{ cssRules: [{{ cssText: {json.dumps(selector + where + ' { content: ' + content + ' }')} }}] }});"
+                for words in ("true", "false"):
+                    with self.subTest(selector=selector, name=name, words=words):
+                        self.assertIn(kept, TheDialog().copy_of(markup, f"{sheet} SPOKEN = {words}; WRITES.push({json.dumps([selector, where, content])});"))
+                self.assertNotIn("whole line", TheDialog().copy_of(markup, sheet).split("</style>")[1])
 
     def test_each_place_that_draws_a_credential_marks_it(self):
         """A new source has to be listed here, with its draw inside a marked element or the reason it needs none."""

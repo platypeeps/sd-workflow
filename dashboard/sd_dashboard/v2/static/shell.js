@@ -1414,7 +1414,8 @@
   // A page marks an element that draws a credential with `data-secret`: a signed link, a token, a one-time code. The copy holds
   // these words in its place. tests/test_feedback.py lists every source of one.
   const FB_SECRET = '[credential, not copied]';
-  // An attribute carries none of the page's text. A class or id stays when the copied styles name it. An attribute a selector
+  // An attribute carries none of the page's text, but for a label the page's styles write from it beside the element (attr() in a
+  // ::before or ::after that shows). A class or id stays when the copied styles name it. An attribute a selector
   // names keeps the selector's own word when it matches, else '-', so each selector matches as it did. The rest is what draws:
   // numbers and keywords, a drawing's path, an inline style's plain values and an image the copy itself holds.
   const FB_DRAWS = new Set(('type colspan rowspan span size rows cols start multiple open checked selected disabled dir min max low high optimum width height viewBox '
@@ -1425,7 +1426,10 @@
     const words = new Set(css.match(/[.#][\w-]+/g)), written = new Set([...css.matchAll(/attr\(([\w-]+)/g)].map(m => m[1])), named = new Map();
     for (const [, name, how, text] of css.matchAll(/\[([\w-]+)(?:([~|^$*]?)=["']?([^"'\]]*)[^\]]*)?\]/g)) named.set(name, [...(named.get(name) || []), [how, text]]);
     const asNamed = (name, v) => named.get(name).filter(([how, text]) => text && FB_MATCH[how](v, text)).reduce((a, [, text]) => text.length > a.length ? text : a, '') || (v && '-');
-    const kept = (e, name, v) => {
+    // Chrome and Safari answer with the words the label holds, Firefox with its attr().
+    const drawn = (e, name, v, [l, t, r, b]) => { const x = e.getBoundingClientRect(); return x.right > l && x.left < r && x.bottom > t && x.top < b && ['::before', '::after'].some(at => {
+      const s = getComputedStyle(e, at); return s.display !== 'none' && s.visibility === 'visible' && +s.opacity !== 0 && [`attr(${name}`, JSON.stringify(v).slice(1, -1)].some(w => s.content.includes(w)); }); };
+    const kept = (e, name, v, clip) => {
       if (name === 'class') return v.split(/\s+/).filter(w => words.has(`.${w}`)).join(' ');
       if (name === 'id' && words.has(`#${v}`)) return v;
       if (name === 'href') return e.matches('use') ? (/^#[\w-]{1,40}$/.test(v) ? v : null) : '#';
@@ -1434,10 +1438,10 @@
       if (name === 'style') return v.split(';').filter(d => /^\s*[\w-]+\s*:[a-z\d\s.,()%#+*/-]{1,60}$/.test(d) && !d.includes('url(')).join(';');
       if (/^(d|points)$/.test(name)) return /^[MLHVCSQTAZ\d\s.,e+-]*$/i.test(v) ? v : null;
       if ((FB_DRAWS.has(name) || (name === 'value' && e.matches('progress, meter, li'))) && /^[\w\s.,()%#+-]{0,60}$/.test(v)) return v;
-      if (written.has(name)) return /^\S{0,24}$/.test(v) ? v : '';
+      if (written.has(name) && drawn(e, name, v, clip)) return v;
       return named.has(name) && !(name === 'value' && e.matches('input')) ? asNamed(name, v) : null;
     };
-    return (e, c) => [...e.attributes].forEach(({ name, value }) => { const v = kept(e, name, value); if (v === null) c.removeAttribute(name); else c.setAttribute(name, v); });
+    return (e, c, clip) => [...e.attributes].forEach(({ name, value }) => { const v = kept(e, name, value, clip); if (v === null) c.removeAttribute(name); else c.setAttribute(name, v); });
   }
   // The box text shows in, as [left, top, right, bottom]: an ancestor that clips narrows it, and one that scrolls opens it on
   // that axis unless it is itself clipped away. A pixel of slack, as a browser rounds boxes.
@@ -1467,8 +1471,8 @@
     if (e.matches('#i-sprite, defs')) return true; // the icons and patterns the drawn marks refer to
     const style = getComputedStyle(e), shut = e.matches('dialog, details') && !e.open, blind = style.visibility !== 'visible';
     if (style.display === 'none' || (shut && e.matches('dialog')) || e.matches('script, style, link, template, [hidden]')) return false;
-    if (e.matches('[data-secret]')) { [...c.attributes].forEach(a => c.removeAttribute(a.name)); c.textContent = FB_SECRET; return !blind; }
-    keep(e, c); clip = clipOf(e, style, clip);
+    if (e.matches('[data-secret]')) { [...c.attributes].forEach(a => c.removeAttribute(a.name)); c.textContent = FB_SECRET; c.toggleAttribute('selected', !!e.selected); return !blind; }
+    clip = clipOf(e, style, clip); keep(e, c, clip);
     const summary = shut && [...e.children].find(k => k.matches('summary')), field = e.matches('option, textarea');
     [...e.childNodes].map((n, i) => [n, c.childNodes[i]]).forEach(([n, k]) => {
       const stays = n.nodeType === 1 ? (!shut || n === summary) && trimmed(n, k, keep, clip) : n.nodeType === 3 && !shut && !blind;
@@ -1482,14 +1486,14 @@
     else if (!whole()) c.replaceChildren();
     else if (e.matches('textarea')) c.textContent = e.value;
     else if (e.matches('input')) c.setAttribute('value', e.value);
-    else if (!e.multiple && e.size < 2) c.replaceChildren(...[...e.selectedOptions].map(o => { const k = o.cloneNode(true); keep(o, k); return k; }));
+    else if (!e.multiple && e.size < 2) c.replaceChildren(...c.querySelectorAll('option[selected]')); // its pick, as cut above: never the page's own again
     return true;
   }
   // The head is made here, so the session's CSRF token in the page's own is never in the copy.
   function pageSnapshot() {
     const copy = document.documentElement.cloneNode(false), head = document.createElement('head'), title = document.createElement('title');
     const css = [...document.styleSheets].map(cssOf).join('\n'), keep = keeper(css), shown = body.cloneNode(true);
-    keep(document.documentElement, copy); trimmed(body, shown, keep, ALL); title.textContent = document.title; head.append(title); copy.append(head, shown);
+    keep(document.documentElement, copy, ALL); trimmed(body, shown, keep, ALL); title.textContent = document.title; head.append(title); copy.append(head, shown);
     const text = `<!DOCTYPE HTML>\n${new XMLSerializer().serializeToString(copy).replace('<title>',
       () => `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><title>`)}`;
     // One character over the cap is enough for the server to say it is too large. An emoji cut in half, here or by the page,
