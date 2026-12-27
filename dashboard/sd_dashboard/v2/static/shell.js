@@ -1587,7 +1587,7 @@
   }
   // The one date range (sd:15980): every page that picks one draws it here, under one label and in these words. words are
   // the page's own address words; off is { word: why } for a span the page cannot read yet.
-  const SPANS = { '': 'Any', '1h': '1 hour', today: 'Today', '24h': '1 day', '7d': '7 days', '30d': '30 days', '6mo': '6 months', all: 'Any',
+  const SPANS = { '': 'Any', '1h': '1 hour', today: 'Today', '24h': '1 day', '7d': '7 days', '30d': '30 days', '6mo': '6 months', '1y': '1 year', all: 'All',
     1: '1 day', 7: '7 days', 30: '30 days' };
   const range = (key, words, on, off = {}) =>
     pick(key, 'Range', words.filter(Boolean).map(v => [v, SPANS[v], null, off[v]]), on, { all: words.includes('') ? SPANS[''] : null });
