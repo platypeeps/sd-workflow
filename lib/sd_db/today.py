@@ -18,7 +18,7 @@ from typing import Any, Iterable
 
 from . import hub
 from .build import HEALTH, IN_LANE, rides, waiting_on
-from .lane_rows import WAITS_ON_PR, waits_on_pr
+from .lane_rows import WAITS_ON_PR, lane_rows, lane_scan, waits_on_pr
 from .reads import (
     _STATUS_SINCE,
     IDEA_KINDS,
@@ -156,14 +156,14 @@ def _lane_states(connection: sqlite3.Connection,
     # The store reads the three fields (sd:15865): a whole body is a few kB, and Today asks seven times a render. A
     # body that does not parse, or is no object, is no row; an `item` that is no integer and a `closes` that is no
     # list are none, as `is_item_id` and the list check below read them from the parsed body.
-    rows = connection.execute(
+    rows = lane_scan(connection, "states", lambda: connection.execute(
         "SELECT state.key, json_extract(state.body, '$.status') AS status, "
         "CASE json_type(state.body, '$.item') WHEN 'integer' THEN json_extract(state.body, '$.item') END AS item, "
         "CASE json_type(state.body, '$.closes') WHEN 'array' THEN json_extract(state.body, '$.closes') END AS closes "
         "FROM state JOIN (SELECT MAX(id) AS last, MIN(id) AS first FROM state "
         "WHERE kind = 'checkpoint' AND substr(key, 1, ?) = ? GROUP BY key) ON state.id = last "
         "WHERE CASE WHEN json_valid(state.body) THEN json_type(state.body) END = 'object' ORDER BY first",
-        (len(LANE_KEY_PREFIX), LANE_KEY_PREFIX)).fetchall()
+        (len(LANE_KEY_PREFIX), LANE_KEY_PREFIX)).fetchall())
     current: dict[tuple[str, Any], tuple[Any, list[int]]] = {}
     last: dict[int, str] = {}
     for row in rows:
@@ -517,44 +517,31 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     are files on this machine, not rows), or the text of why that read
     failed; it returns as `holders`, `waiters` and `error`, or None.
     """
-    rows = connection.execute(
-        """
-        SELECT state.key, state.body, first, queued.timestamp AS queued_at
-          FROM state JOIN (SELECT MAX(id) AS last, MIN(id) AS first FROM state
-                            WHERE kind = 'checkpoint' AND substr(key, 1, ?) = ? GROUP BY key)
-            ON state.id = last
-          JOIN state AS queued ON queued.id = first
-        """,
-        (len(LANE_KEY_PREFIX), LANE_KEY_PREFIX),
-    ).fetchall()
     keys, keep = repo_keys(connection), _keep(repos)
     newest: dict[tuple[str, Any], tuple[int, dict]] = {}
     # A bundle entry's `closes` supersede each member's older entries too (pack sd:9694).
     closed: dict[tuple[str, Any], int] = {}
     unread = 0
-    for row in rows:
-        # One bad checkpoint is counted, never the end of every other row (pack sd:8822).
-        try:
-            entry = json.loads(row["body"])
-        except (TypeError, ValueError):
-            entry = None
-        # An item that is no item id, or a `closes` member that is none, names no row (pack sd:9694 class pass).
-        if not isinstance(entry, dict) or not is_item_id(entry.get("item")):
+    for stored in lane_rows(connection):
+        entry = stored.entry
+        # One bad checkpoint is counted, never the end of every other stored (pack sd:8822).
+        # An item that is no item id, or a `closes` member that is none, names no stored (pack sd:9694 class pass).
+        if entry is None or not is_item_id(entry.get("item")):
             unread += 1
             continue
-        repository = row["key"][len(LANE_KEY_PREFIX):].rpartition(":")[0]
+        repository = stored.key[len(LANE_KEY_PREFIX):].rpartition(":")[0]
         # An unregistered repository's entry has no key: it is no repository's, not one of no repository.
         if keep is not None and (keys.get(repository.lower()) is None or keys[repository.lower()] not in keep):
             continue
         key = (repository, entry.get("item"))
         if entry.get("status") == "cancelled":
             continue
-        if row["first"] > newest.get(key, (0, {}))[0]:
-            newest[key] = (row["first"], {**entry, "repository": repository, "queued_at": row["queued_at"]})
+        if stored.first > newest.get(key, (0, {}))[0]:
+            newest[key] = (stored.first, {**entry, "repository": repository, "queued_at": stored.queued_at})
         closes = entry.get("closes")
         for member in closes if isinstance(closes, list) else ():
             if is_item_id(member):
-                closed[(repository, member)] = max(closed.get((repository, member), 0), row["first"])
+                closed[(repository, member)] = max(closed.get((repository, member), 0), stored.first)
     # A newer bundle hides only a member's failed or skipped history: its own live entry still lands.
     live = [entry for key, (first, entry) in newest.items()
             if entry.get("status") != "merged"

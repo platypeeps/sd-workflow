@@ -2884,7 +2884,7 @@ class TheGateRuns(Fixture):
         self.assertNotIn(".flaky", METRICS_JS)
 
     def test_a_lane_read_that_fails_is_its_error_and_never_zeros(self):
-        with mock.patch.object(reads, "lane_entries", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.object(metrics_screen.lane_rows, "lane_rows", side_effect=sqlite3.OperationalError("database is locked")):
             doc = self.doc()
         self.assertEqual(doc["ci"], {"error": "OperationalError: database is locked"})
         self.assertEqual(doc["usage"]["error"], "")

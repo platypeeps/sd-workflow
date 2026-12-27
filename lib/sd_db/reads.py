@@ -38,6 +38,7 @@ from .activity_reads import (
     recent_builds,
 )
 from .errors import SdDbError
+from .lane_rows import lane_rows
 from .recurrence import MAX_LEAD_DAYS
 from .tickets import PULL, UNKNOWN, issue_shadows, shadow_people, ticket_hold
 
@@ -1827,18 +1828,11 @@ def lane_entries_by_item(connection: sqlite3.Connection) -> dict[int, list[tuple
     (sd:12336).
     """
     found: dict[int, list[tuple[str, int, dict]]] = {}
-    for row in connection.execute(
-            "SELECT state.key, state.body, keys.first FROM state JOIN (SELECT key, MIN(id) AS first, MAX(id) AS last "
-            "FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key) AS keys "
-            "ON state.id = keys.last", LANE_KEYS):
-        try:
-            entry = json.loads(row["body"])
-        except (TypeError, ValueError):
-            continue
-        if _lane_shaped(entry):
-            for item in lane_delivered(entry):
+    for row in lane_rows(connection):
+        if row.entry is not None and _lane_shaped(row.entry):
+            for item in lane_delivered(row.entry):
                 if item is not None:
-                    found.setdefault(item, []).append((row["key"], row["first"], entry))
+                    found.setdefault(item, []).append((row.key, row.first, row.entry))
     for entries in found.values():
         entries.sort(key=lambda each: each[1])
     return found

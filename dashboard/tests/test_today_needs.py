@@ -508,9 +508,9 @@ class TheFlakyHeads(ReportsCase):
                          ["flaky:example/alpha:" + "3" * 40])
 
     def test_a_lane_entry_read_that_failed_is_a_partial_lane_row(self):
-        from sd_db import reads
+        from sd_db import lane_rows
 
-        with mock.patch.object(reads, "lane_entries", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.object(lane_rows, "lane_rows", side_effect=sqlite3.OperationalError("database is locked")):
             doc = self.today()
         [row] = [row for row in doc["needs"] if row["id"] == "dark:flaky"]
         self.assertEqual((row["band"], row["lamp"], row["partial"], row["what"]),

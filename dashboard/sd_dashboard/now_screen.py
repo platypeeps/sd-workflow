@@ -87,7 +87,7 @@ from urllib.parse import quote
 
 from sd_db import operations, progress, reads, repos
 from sd_db.errors import SdDbError
-from sd_db.lane_rows import WAITS_ON_PR
+from sd_db.lane_rows import WAITS_ON_PR, lane_read_once
 
 from . import (
     active_sessions,
@@ -1272,7 +1272,14 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     `digest` is Since yesterday (sd:6002, `digest`): merged per repo, failed with why and fix, questions waiting.
     The flaky heads (pack sd:7663, `flaky_rows`) are look rows in `needs`, a group of two or more; a lane read that failed,
     or lane entries it could not read (pack sd:7706), is the partial `dark:flaky` row.
+
+    The document's reads share one scan of the lane's rows (sd:15990, `lane_read_once`): fourteen took half of it.
     """
+    with lane_read_once(connection):
+        return _document(connection, now=now, fleet=fleet, jobs=jobs, jev=jev, herdr=herdr, lanes=lanes)
+
+
+def _document(connection: sqlite3.Connection, *, now: str, fleet, jobs, jev, herdr, lanes) -> dict:
     collect_area, kept = fleet or fleet_module.collect, {}
 
     def read(area):

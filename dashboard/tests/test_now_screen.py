@@ -766,6 +766,28 @@ class Advisories(ScreenCase):
         self.assertEqual((found["ids"], found["show"], found["error"]), ([], True, "database is locked"))
 
 
+class TheLaneReads(ScreenCase):
+    """sd:15990: one document scanned every lane entry fourteen times, half of its time on the live store."""
+
+    def test_one_document_scans_the_lane_rows_once(self):
+        item = self.item("A blocked change", status="blocked")
+        self.connection.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', 'lane:v1:o/r:e1', ?, ?)",
+                                (NOW, json.dumps({"id": "e1", "item": item, "closes": [], "status": "failed", "repository": "o/r"})))
+        self.connection.commit()
+        said = []
+        self.connection.set_trace_callback(said.append)
+        try:
+            now_screen.document(self.connection, now=NOW, jobs=JobsBackend(self.tmp.name), fleet=lambda area: {})
+        finally:
+            self.connection.set_trace_callback(None)
+        # A scan of every repository's entries: grouped by key over the whole prefix, with no time bound.
+        scans = [sql for sql in said if "GROUP BY key" in sql and "timestamp >=" not in sql
+                 and ("key < 'lane:v1;'" in sql or "= 'lane:v1:'" in sql)]
+        self.assertGreaterEqual(len(scans), 1, "the trace sees no lane scan, so this counts nothing")
+        self.assertEqual(sorted(set(scans)), sorted(scans), "a lane scan ran more than once")
+        self.assertLessEqual(len(scans), 2, "the parsed rows, and the three fields `sd today` reads in SQL")
+
+
 class TheLandingWorkRows(ScreenCase):
     """sd:11468: Today's work rows read a blocked item a pending or running lane entry holds as landing, not
     blocked; its snooze `problem` keeps the stored status, so a snooze outlives the lane's moves."""

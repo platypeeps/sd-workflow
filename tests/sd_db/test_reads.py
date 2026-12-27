@@ -8,7 +8,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sd_db import connect, create_item, reads, reporting, upsert_repo, workflow
+from sd_db import (
+    connect,
+    create_item,
+    lane_rows,
+    reads,
+    reporting,
+    upsert_repo,
+    workflow,
+)
 from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
 from sd_db.testing.wire import hub_only
@@ -698,6 +706,26 @@ class TheSessionReads(unittest.TestCase):
         rows = reads.lane_entries(self.connection)
         self.assertEqual([("lane:v1:example/a:e1", '{"status": "running"}'), ("lane:v1:example/b:e2", '{"status": "merged"}'),
                           ("lane:v1:example/b:e3", None)], sorted((row["key"], row["body"]) for row in rows))
+
+    def test_lane_rows_are_read_once_inside_the_block_and_again_after_it(self):
+        """sd:15990: the answer is one connection's and one block's, never a later read's or another database's."""
+        self.connection.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', 'lane:v1:example/a:e1', ?, 'not json')", (NOW,))
+        record_state(self.connection, "checkpoint", key="lane:v1:example/a:e2", body={"status": "pending"})
+        self.connection.commit()
+        other_path = Path(self.tmp.name) / "other.db"
+        initialise(other_path)
+        other = connect(other_path)
+        self.addCleanup(other.close)
+        with lane_rows.lane_read_once(self.connection):
+            first = lane_rows.lane_rows(self.connection)
+            self.assertEqual([(row.key, row.entry) for row in first],
+                             [("lane:v1:example/a:e1", None), ("lane:v1:example/a:e2", {"status": "pending"})])
+            record_state(self.connection, "checkpoint", key="lane:v1:example/a:e2", body={"status": "running"})
+            self.connection.commit()
+            self.assertIs(lane_rows.lane_rows(self.connection), first)
+            self.assertEqual(lane_rows.lane_rows(other), [], "another database's rows are its own")
+        self.assertEqual([row.entry for row in lane_rows.lane_rows(self.connection)], [None, {"status": "running"}])
+        self.assertEqual({row.first for row in lane_rows.lane_rows(self.connection)}, {row.first for row in first}, "first is the enqueue")
 
     def test_launch_notes_are_every_matching_comment_on_an_open_item_of_any_kind(self):
         task = create_item(self.connection, kind="task", title="A task", status="planning")

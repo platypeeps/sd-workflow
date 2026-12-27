@@ -9,6 +9,10 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
@@ -72,3 +76,62 @@ def lane_enqueue_order(connection: sqlite3.Connection, repository: str) -> dict[
     return {row["key"][len(prefix):]: row["first"] for row in connection.execute(
         "SELECT key, MIN(id) AS first FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key",
         (prefix, prefix[:-1] + ";")).fetchall()}
+
+
+#: The connection `lane_read_once` holds, and what each lane scan over it returned.
+_LANE_ONCE: ContextVar[tuple[sqlite3.Connection, dict[str, Any]] | None] = ContextVar("lane_read_once", default=None)
+
+
+@contextmanager
+def lane_read_once(connection: sqlite3.Connection) -> Iterator[None]:
+    """Inside, each scan of the lane's rows over `connection` runs once and every later one takes its answer
+    (sd:15990): one Today document read all of them 14 times, half of its time. For one document that writes nothing;
+    the answers go when the block ends, and a thread it starts reads for itself."""
+    token = _LANE_ONCE.set((connection, {}))
+    try:
+        yield
+    finally:
+        _LANE_ONCE.reset(token)
+
+
+def lane_scan(connection: sqlite3.Connection, name: str, read: Callable[[], Any]) -> Any:
+    """What `read` returns, or inside `lane_read_once` what the first `name` scan did. Shared: a reader copies the
+    entry it changes."""
+    held = _LANE_ONCE.get()
+    if held is None or held[0] is not connection:
+        return read()
+    if name not in held[1]:
+        held[1][name] = read()
+    return held[1][name]
+
+
+@dataclass(frozen=True)
+class LaneRow:
+    """A lane entry's key, its first row's id and time (when the hub took it), its newest row's time, and that row's
+    body: None for one that is not a JSON object."""
+
+    key: str
+    first: int
+    queued_at: str
+    timestamp: str
+    entry: dict[str, Any] | None
+
+
+def lane_rows(connection: sqlite3.Connection) -> list[LaneRow]:
+    """Every lane entry, every repository's, by key."""
+    def read() -> list[LaneRow]:
+        found = []
+        for row in connection.execute(
+                "SELECT state.key, state.timestamp, state.body, keys.first, queued.timestamp AS queued_at FROM state "
+                "JOIN (SELECT key, MIN(id) AS first, MAX(id) AS last FROM state WHERE kind = 'checkpoint' "
+                "AND key >= ? AND key < ? GROUP BY key) AS keys ON state.id = keys.last "
+                "JOIN state AS queued ON queued.id = keys.first", (LANE_PREFIX, LANE_PREFIX[:-1] + ";")):
+            try:
+                entry = json.loads(row["body"])
+            except (TypeError, ValueError):
+                entry = None
+            found.append(LaneRow(row["key"], row["first"], row["queued_at"], row["timestamp"],
+                                 entry if isinstance(entry, dict) else None))
+        return found
+
+    return lane_scan(connection, "rows", read)
