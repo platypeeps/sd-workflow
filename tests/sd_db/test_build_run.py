@@ -1319,7 +1319,7 @@ class Supervise(Case):
         self.assertEqual({key for key in env if key in paths.GIT_LOCAL} - {"GIT_CONFIG_COUNT"}, set())
         self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]),
                          ("1", "maintenance.auto", "false"))
-        self.assertNotIn("GIT_CONFIG_KEY_1", env)
+        self.assertIsNone(env.get("GIT_CONFIG_KEY_1"))
         for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
             self.assertEqual(env[key], self.env[key], "config isolation stays")
 
@@ -1847,7 +1847,7 @@ class Supervise(Case):
         self.assertTrue(gates, "the pass ran no gate")
         self.assertEqual({(call["workers"], call["jobs"]) for call in gates}, {(None, None)},
                          "the gate sizes its own workers")
-        self.assertNotIn("TEST_WORKERS", supervisor.env)
+        self.assertIsNone(supervisor.env.get("TEST_WORKERS"))
 
     def test_the_thread_cap_takes_the_lower_of_the_gate_share_and_the_idle_cores(self):
         """sd:10393: at most a gate holder's share of the cores, at most the cores the load leaves idle, at least 1."""
@@ -14459,8 +14459,8 @@ class HubFaults(Case):
                  "ending": None, "marks": []}
         with mock.patch.dict(os.environ, {"SD_BUILD_RESUME": json.dumps(state)}):
             supervisor = self.supervisor(environ=None)
-            self.assertNotIn("SD_BUILD_RESUME", os.environ)
-        self.assertNotIn("SD_BUILD_RESUME", supervisor.env)
+            self.assertIsNone(os.environ.get("SD_BUILD_RESUME"))
+        self.assertIsNone(supervisor.env.get("SD_BUILD_RESUME"))
 
     def test_every_hub_fault_at_a_beat_keeps_the_child(self):
         """Each way the hub can refuse, the real types: `Fenced` and `HubConfigError` used to end the supervisor."""
