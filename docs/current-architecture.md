@@ -37,7 +37,7 @@ Bare command names resolve only when the selected installation directory is on `
 ## The lane and gates
 
 - A builder works in its own worktree and reports its commits.
-- An item marked `risk=mechanism` adds a new mechanism: it builds alone, and its build reaches no review until it carries a failure table.
+- An item that names a `docs/work/<date>-<slug>/` design in its title or body adds a new mechanism, with no mark to set (sd:15879): it builds alone, and its build reaches no review until it carries a failure table.
   `sd-ship lane enqueue` refuses it the same way, for a lead's own branch and for `--build`: nothing is queued or pushed until the body or its design.md holds the table (sd:15858).
 - The lead reviews the branch with `sd-review`. The builder fixes each blocker, test first.
 - A research repository whose review declaration names a lens has the lane review a branch of markdown prose through that lens. The lead names it by hand, `sd-review --scope branch --lens research-brief`: a plain lead pass of such a branch does not stand for the lane's. No branch there is skipped as docs-only: a branch with code, an agent-steering file (one under an `agents` folder too), a skill, design or spec file, a `never_skip` path or any file that is not markdown gets the plain review. While the review declaration does not read, or git cannot list the branch, the review kind is unknown: prepare refuses, names the fault and spends no pass, and no recorded pass clears the merge.

@@ -43,6 +43,7 @@ from sd_db import (
     build_run_base,
     build_run_dispatch,
     build_run_heart,
+    build_run_lane,
     build_run_review,
     database,
     draft,
@@ -3455,12 +3456,15 @@ class Supervise(Case):
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("sd-review")), 1)
 
+    def names_design(self, item, path="docs/work/2026-12-01-parent/design.md"):
+        """Make `item` a mechanism item: its body names a design (sd:15879), by default one the tree does not hold."""
+        self.db.execute("UPDATE item SET body = ? WHERE id = ?", (json.dumps({"Design": path}), item))
+
     def test_a_new_mechanism_needs_a_failure_table_before_round_1(self):
-        """sd:11508: a member marked risk=mechanism reaches no review without a failure table, even with no
+        """sd:11508: a member that names a docs/work design (sd:15879) reaches no review without a failure table, even with no
         docs/work design.md; the body's table lets it through."""
         self.press()
-        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
-                        (json.dumps({"risk": "mechanism"}), self.items[0]))
+        self.names_design(self.items[0])
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
         with patch_family(build_run, "REVIEW_ROUNDS", 1):
@@ -3471,8 +3475,7 @@ class Supervise(Case):
 
     def test_a_new_mechanism_with_a_failure_table_reaches_review(self):
         self.press()
-        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
-                        (json.dumps({"risk": "mechanism"}), self.items[0]))
+        self.names_design(self.items[0])
         self.write_pr(body=f"## Summary\n\nx\n\n```\n{self.TABLE}```\n\n## Test plan\n\ny\n")
         self.plan(claude=["pass"], sd_review=["clean"])
         ended = self.supervisor().run()
@@ -3525,8 +3528,8 @@ class Supervise(Case):
         (`build.claim`), and that design's design.md names the design item, not the mechanism; its table counts."""
         self.press(count=2)
         mechanism, design = self.items
-        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
-                        (json.dumps({"risk": "mechanism", "blocked_by": [design]}), mechanism))
+        self.names_design(mechanism)
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"blocked_by": [design]}), mechanism))
         (self.plans / "extra.json").write_text(json.dumps({"files": {
             "docs/work/2026-12-03-example/design.md": f"# Example\n\nitem: sd:{design}\n\n{self.TABLE}".encode().hex()}}))
         self.write_pr()
@@ -3536,12 +3539,26 @@ class Supervise(Case):
         self.assertNotIn("adds a new mechanism", self.latest().get("detail") or "")
         self.assertEqual(len(self.calls("sd-review")), 1, "review ran")
 
+    def test_a_slice_takes_the_table_of_the_design_it_names(self):
+        """sd:15879: a slice names its parent's design, whose `item:` line holds another item; its table counts, and
+        that design with no table does not."""
+        path = "docs/work/2026-12-03-example/design.md"
+        self.press()
+        self.names_design(self.items[0], path)
+        for table, bare in ((self.TABLE, []), ("Steps move state.\n", [f"sd:{self.items[0]} adds a new mechanism"])):
+            with self.subTest(table=bool(table)):
+                text = f"# Example\n\nitem: sd:999999\n\n{table}"
+                with mock.patch.object(build_run_lane, "_read", return_value=f"{path}\0"), \
+                        mock.patch.object(build_run_lane, "_read_bytes", return_value=text.encode()):
+                    said = build_run_lane.unplanned(self.db, self.items, "", ["git"], "head")
+                self.assertEqual([line.split(" (")[0] for line in said], bare)
+
     def test_a_new_mechanism_takes_no_table_of_an_unrelated_members_design(self):
-        """sd:12986: a design.md naming a bundle member the marked item does not wait on covers that member,
+        """sd:12986: a design.md naming a bundle member the mechanism item does not wait on covers that member,
         not the mechanism; the mechanism still needs its own table before round 1."""
         self.press(count=2)
         mechanism, other = self.items
-        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"risk": "mechanism"}), mechanism))
+        self.names_design(mechanism)
         (self.plans / "extra.json").write_text(json.dumps({"files": {
             "docs/work/2026-12-03-example/design.md": f"# Example\n\nitem: sd:{other}\n\n{self.TABLE}".encode().hex()}}))
         self.write_pr()

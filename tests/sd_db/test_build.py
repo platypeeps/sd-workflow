@@ -95,6 +95,12 @@ class Kill:
         return self.gone.get(pgid, True) if isinstance(self.gone, dict) else self.gone
 
 
+#: An item that reads low risk: `Case.setUp` gives the area a history with no blocking round. No mark says so (sd:15879).
+LOW = {"area": "quiet"}
+#: A design an item names, which makes it a mechanism item (sd:15879).
+DESIGN = "docs/work/2026-01-01-example/design.md"
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -104,7 +110,9 @@ class Case(unittest.TestCase):
         # hub `hub` unless it says otherwise (review round 3). A real `hub.json` in this HOME would make it a
         # satellite under the wire harness, so it reads none (pack sd:7955).
         for pinned in (patch_family(build, "this_host", return_value="hub"),
-                       mock.patch("sd_db.hub.configured", return_value=False)):
+                       mock.patch("sd_db.hub.configured", return_value=False),
+                       mock.patch("sd_db.build_claim.area_rounds",
+                                  lambda connection, **now: {**build.area_rounds(connection, **now), "quiet": 0.0})):
             pinned.start()
             self.addCleanup(pinned.stop)
         # The machine's own `sd.bundle_max` never reaches a test: an empty config folder reads the default.
@@ -118,9 +126,9 @@ class Case(unittest.TestCase):
         for repo in (A, B):
             upsert_repo(self.db, repo, remote=f"/fixture/remote{repo[-2:]}", managed=1)
 
-    def item(self, repo=A, status="ready", kind="task", priority=None, fields=None):
+    def item(self, repo=A, status="ready", kind="task", priority=None, fields=None, body=None):
         return create_item(self.db, kind=kind, title="Build me", repo=repo, status=status, priority=priority,
-                           fields=fields)
+                           fields=fields, body=body)
 
     def claim(self, db=None, **inputs):
         return build.claim(db or self.db, owner="fixture", root=self.root / "worktrees", **{**IDLE, **inputs})
@@ -717,12 +725,12 @@ class Claim(Case):
             "SELECT body FROM note WHERE item = ? AND body LIKE 'Bundle of build%' ORDER BY id", (item,))]
 
     def test_low_risk_items_bundle_up_to_bundle_max_low(self):
-        """sd:11326: items marked risk=low bundle up to sd.bundle_max_low (8), and the claim notes why."""
-        items = [self.item(priority=2, fields={"risk": "low"}) for _ in range(10)]
+        """sd:11326: items that read low risk bundle up to sd.bundle_max_low (8), and the claim notes why."""
+        items = [self.item(priority=2, fields=LOW) for _ in range(10)]
         build.queue(self.db, items, who="operator")
         ran = self.claim()
         self.assertEqual(len(ran["members"]), 8)
-        self.assertIn("joined, low risk: marked risk=low", self.notes(items[0])[0])
+        self.assertIn("joined, low risk: area quiet averaged 0.00 blocking rounds", self.notes(items[0])[0])
         self.assertIn("left out, the bundle is full at 8 slots", self.notes(items[8])[0])
         self.assertEqual(self.notes(items[9]), [], "only the item that stopped the bundle is noted")
         self.assertEqual(build.bundle_max_low(), 8)
@@ -732,7 +740,7 @@ class Claim(Case):
         the next bundle, and a migration never groups. The note names the file."""
         body = {"Summary": "Change `lib/example/thing.py` and see https://example.test/a/b.html, e.g. this."}
         same = [create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
-                            fields={"risk": "low"}, body=body) for _ in range(4)]
+                            fields=LOW, body=body) for _ in range(4)]
         self.assertEqual(build.named_files(self.db, same[0]), {"lib/example/thing.py"})
         self.assertEqual(build.bundled(self.db, same[:2]), 2, "two low items naming one file share a bundle")
         docs = [self.low(f"Edit docs/page{n}.md") for n in range(3)]
@@ -752,9 +760,9 @@ class Claim(Case):
         changes stops the bundle, as before #2192. A normal item after a low one keeps the normal rule."""
         body = {"Summary": "Change `lib/example/thing.py`."}
         normal = create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
-                             fields={"risk": "normal"}, body=body)
+                             body=body)
         low = create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
-                          fields={"risk": "low"}, body=body)
+                          fields=LOW, body=body)
         plan = build.bundle_plan(self.db, [normal, low])
         self.assertEqual([joined for _, joined, _ in plan], [True, False], "normal then low on one file")
         self.assertIn("lib/example/thing.py", plan[1][2])
@@ -773,8 +781,7 @@ class Claim(Case):
         self.assertEqual([build.bundled(self.db, group) for group in (risky, calm, unknown)], [3, 5, 3])
         self.assertEqual(build.bundled(self.db, [*calm[:3], risky[0], *calm[3:]]), 3,
                          "a normal item caps the bundle at three")
-        marked = self.item(fields={"area": "calm", "risk": "normal"})
-        self.assertEqual(build.bundled(self.db, [*calm[:3], marked]), 3)
+        self.assertEqual(build.bundled(self.db, [*calm[:3], unknown[0]]), 3)
         old = (datetime.now(build.UTC) + timedelta(days=build.RISK_DAYS + 1))
         self.assertEqual(build.area_rounds(self.db, now=old), {}, "a run older than the window counts for none")
         build.queue(self.db, risky, who="operator")
@@ -783,25 +790,46 @@ class Claim(Case):
         self.assertIn("area risky averaged 2.00 blocking rounds", self.notes(risky[3])[0])
 
     def test_a_member_that_adds_a_new_mechanism_builds_alone(self):
-        """sd:11508: an item marked risk=mechanism takes a bundle of its own: it joins only as the first item,
-        and once it leads nothing else joins; it reads normal risk, so no big low bundle forms round it."""
-        mechanism = self.item(priority=2, fields={"risk": "mechanism"})
-        others = [self.item(priority=2, fields={"risk": "low"}) for _ in range(3)]
+        """sd:11508: an item that names a docs/work design takes a bundle of its own: it joins only as the first
+        item, and once it leads nothing else joins; it reads normal risk, so no big low bundle forms round it."""
+        mechanism = self.item(priority=2, fields=LOW, body={"Design": DESIGN})
+        others = [self.item(priority=2, fields=LOW) for _ in range(3)]
         plan = build.bundle_plan(self.db, [others[0], mechanism, others[1]])
         self.assertEqual([joined for _, joined, _ in plan], [True, False])
         self.assertIn("adds a new mechanism, so it builds alone", plan[1][2])
         plan = build.bundle_plan(self.db, [mechanism, *others])
         self.assertEqual([joined for _, joined, _ in plan], [True, False])
         self.assertIn(f"sd:{mechanism} adds a new mechanism, so it builds alone", plan[1][2])
-        self.assertEqual(build.risk(self.db, mechanism, {}), (False, "marked risk=mechanism"))
+        self.assertEqual(build.risk(self.db, mechanism, {}), 
+                         (False, "it names a docs/work design: a change that moves state in steps"))
         self.assertTrue(build.mechanism(self.db, mechanism))
         self.assertFalse(build.mechanism(self.db, others[0]))
         build.queue(self.db, [mechanism, *others], who="operator")
         self.assertEqual([m["item"] for m in self.claim()["members"]], [mechanism])
 
-    def low(self, text, **fields):
-        return create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
-                           fields={"risk": "low", **fields}, body={"Summary": text})
+    def test_a_mechanism_item_is_one_that_names_a_design(self):
+        """sd:15879: nothing wrote `fields.risk`, so its guards never fired. The name of a design is the sign: its
+        folder or any file in it, in the title or the body; the docs/work README, the archive and a mark are none."""
+        folder = "docs/work/2026-01-01-example"
+        for text, named in ((f"Slice 2 of {DESIGN}.", {folder}), (f"See `{folder}/`", {folder}), (folder, {folder}),
+                            (f"source:{folder}/design.md::x", {folder}), (f"(./{folder}).", {folder}),
+                            ("docs/work/2026-01-01-café/design.md", {"docs/work/2026-01-01-café"}),
+                            (f"{folder}/prd.md\nand docs/work/2026-01-02-b", {folder, "docs/work/2026-01-02-b"}),
+                            ("docs/work/README.md", set()), ("docs/work/archive/2026-01/2026-01-01-x/design.md", set()),
+                            ("docs/work/<date>-<slug>/design.md", set()), (f"other/{DESIGN}", set()), ("", set()),
+                            (f"https://example.test/{DESIGN}", set())):
+            with self.subTest(text=text):
+                self.assertEqual(build.designs(self.db, self.low(text)), named)
+        titled = create_item(self.db, kind="task", title=f"Build {DESIGN}", repo=A, status="ready")
+        self.assertTrue(build.mechanism(self.db, titled))
+        for mark in ("mechanism", "normal", "low"):
+            with self.subTest(mark=mark):
+                marked = self.item(fields={**LOW, "risk": mark})
+                self.assertFalse(build.mechanism(self.db, marked))
+                self.assertTrue(build.risk(self.db, marked, {"quiet": 0.0})[0], "no code reads a mark")
+
+    def low(self, text):
+        return self.item(priority=2, fields=LOW, body={"Summary": text})
 
     def test_root_files_and_bare_names_overlap(self):
         """Review of sd:11326: `.gitignore` and `Makefile` read as no file, and `build.py` did not overlap
@@ -875,35 +903,36 @@ class Claim(Case):
                         tuple(later.values()))
         self.assertEqual(build.area_rounds(self.db), {"calm": 3.0, "left": 0.0})
 
-    def designed_ride(self, risk, text=""):
+    def designed_ride(self, risk=None, text=""):
+        """A written design queued to ride: `risk` is `LOW`, or None for one that reads normal."""
         item = create_item(self.db, kind="task", title="Build me", repo=A, status="ready",
-                           fields={"work_kind": "design", "risk": risk}, body={"Summary": text})
+                           fields={"work_kind": "design", **(risk or {})}, body={"Summary": text})
         [run] = build.queue(self.db, [item], who="operator")
         self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (run["id"],))
         add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
         build.queue(self.db, [item], who="operator")
         return item
 
-    def test_a_design_ride_marked_normal_keeps_the_bundle_at_three(self):
-        """Review of sd:11326: a ride joins any fresh bundle and takes no slot, but it read no risk, so one marked
-        risk=normal rode a bundle of eight."""
-        ride = self.designed_ride("normal")
-        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(5)]
+    def test_a_design_ride_that_reads_normal_keeps_the_bundle_at_three(self):
+        """Review of sd:11326: a ride joins any fresh bundle and takes no slot, but it read no risk, so one that
+        reads normal rode a bundle of eight."""
+        ride = self.designed_ride()
+        code = [self.item(priority=2, fields=LOW) for _ in range(5)]
         build.queue(self.db, code, who="operator")
         members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
         self.assertEqual(sorted(members), sorted([*code[:3], ride]))
-        self.assertIn(f"the bundle is full at 3 slots: design ride sd:{ride} reads normal risk, marked risk=normal",
+        self.assertIn(f"the bundle is full at 3 slots: design ride sd:{ride} reads normal risk, it has no area",
                       self.notes(code[3])[0])
 
     def test_a_plan_always_takes_its_first_code_item(self):
         """Review of sd:11326, class pass: a ride's files went into the overlap check ahead of every code item,
         so a low lead naming its own design's file was left out and the claim started a design-only build. A
         ride is its code's design: its files stop no code item, and a plan's first item always joins."""
-        ride = self.designed_ride("low", "Design for lib/x/thing.py and lib/x/other.py")
+        ride = self.designed_ride(LOW, "Design for lib/x/thing.py and lib/x/other.py")
         lead, second, third, fourth = (self.low(text) for text in (
             "Change lib/x/thing.py", "Change lib/x/other.py", "Change thing.py too", "Change thing.py again"))
         self.assertEqual(build.bundle_plan(self.db, [lead], [ride]),
-                         [(lead, True, "low risk: marked risk=low")])
+                         [(lead, True, "low risk: area quiet averaged 0.00 blocking rounds per item over 30 days")])
         self.assertEqual([joined for _, joined, _ in
                           build.bundle_plan(self.db, [lead, second, third, fourth], [ride])],
                          [True, True, True, False], "code items group at three, then stop (sd:12703)")
@@ -917,19 +946,19 @@ class Claim(Case):
             for items in ([lead], [second, lead], [self.item(fields={"work_kind": "mechanical"})]):
                 self.assertTrue(build.bundle_plan(self.db, items, [ride])[0][1])
 
-    def test_a_design_ride_marked_low_lets_the_bundle_grow(self):
-        ride = self.designed_ride("low")
-        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(5)]
+    def test_a_design_ride_that_reads_low_lets_the_bundle_grow(self):
+        ride = self.designed_ride(LOW)
+        code = [self.item(priority=2, fields=LOW) for _ in range(5)]
         build.queue(self.db, code, who="operator")
         members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
         self.assertEqual(sorted(members), sorted([*code, ride]))
 
     def test_a_mechanism_lead_takes_no_ride_but_the_design_it_waits_on(self):
-        """Class pass on sd:11508: a member marked risk=mechanism builds alone, and a queued design ride joined its
+        """Class pass on sd:11508: a member that adds a new mechanism builds alone, and a queued design ride joined its
         bundle anyway. A ride the lead waits on (its blocked_by) is its own design and still rides; any other waits."""
-        other = self.designed_ride("low")
-        own = self.designed_ride("low")
-        lead = self.item(priority=2, fields={"risk": "mechanism", "blocked_by": [own]})
+        other = self.designed_ride(LOW)
+        own = self.designed_ride(LOW)
+        lead = self.item(priority=2, fields={"blocked_by": [own]}, body={"Design": DESIGN})
         build.queue(self.db, [lead], who="operator")
         members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
         self.assertEqual(sorted(members), sorted([lead, own]))
@@ -940,11 +969,11 @@ class Claim(Case):
         """Last class pass on sd:11508: the claim kept only the rides the lead names itself, a one-level copy of the
         dependency rule, so a design its own design waits on stayed queued and the lead built without it. The claim
         asks `_needed`, which follows waits through open items; a ride nothing in that chain names still waits."""
-        other, deep, deeper, own = (self.designed_ride("low") for _ in range(4))
+        other, deep, deeper, own = (self.designed_ride(LOW) for _ in range(4))
         for item, waits in ((own, [deep]), (deep, [deeper]), (deeper, [own])):  # a cycle ends, too
             self.db.execute("UPDATE item SET fields = json_set(fields, '$.blocked_by', json(?)) WHERE id = ?",
                             (json.dumps(waits), item))
-        lead = self.item(priority=2, fields={"risk": "mechanism", "blocked_by": [own]})
+        lead = self.item(priority=2, fields={"blocked_by": [own]}, body={"Design": DESIGN})
         build.queue(self.db, [lead], who="operator")
         members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
         self.assertEqual(sorted(members), sorted([lead, own, deep, deeper]))
@@ -953,8 +982,8 @@ class Claim(Case):
     def test_pickup_sizes_a_bundle_with_the_rides_the_claim_adds(self):
         """Lane review of sd:11326: pickup sized the bundle without the queued design ride the claim adds to it.
         A ride reading normal kept the claim at three, so pickup's eight left five queued past one bundle."""
-        ride = self.designed_ride("normal")
-        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(8)]
+        ride = self.designed_ride()
+        code = [self.item(priority=2, fields=LOW) for _ in range(8)]
         build.set_pickup(self.db, True, who="operator", reason="fixture")
         self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), code[:3])
         members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
@@ -966,11 +995,11 @@ class Claim(Case):
         ride, so it sizes that bundle too, whatever its place in the priority order. With room for two bundles,
         pickup queues two of three and the claims take both, leaving nothing queued."""
         item = create_item(self.db, kind="task", title="Build me", repo=A, status="ready",
-                           fields={"work_kind": "design", "risk": "normal"})
+                           fields={"work_kind": "design"})
         [run] = build.queue(self.db, [item], who="operator")
         self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (run["id"],))
         add_note(self.db, item, "comment", "Design:\n\nProblem: x", session="draft:fixture")
-        code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(8)]
+        code = [self.item(priority=2, fields=LOW) for _ in range(8)]
         build.set_pickup(self.db, True, who="operator", reason="fixture")
         two = build.room(self.db, **IDLE) | {"used": {}}
         with patch_family(build, "repo_cap", return_value=2):
@@ -996,7 +1025,7 @@ class Claim(Case):
 
     def test_a_machine_bundle_max_low_sizes_low_bundles(self):
         """sd:11326: sd.bundle_max_low sets the low-risk size; below sd.bundle_max it bundles at sd.bundle_max."""
-        items = [self.item(fields={"risk": "low"}) for _ in range(12)]
+        items = [self.item(fields=LOW) for _ in range(12)]
         self.bundle_max_low("10")
         self.assertEqual(build.bundled(self.db, items), 10)
         self.bundle_max_low("2")
@@ -1408,15 +1437,13 @@ class ClosedBundle(Case):
     claim time from the repository's queued rows, so a batch of small fixes rode with whatever else was
     ready and waited on its review rounds."""
 
-    LOW = {"risk": "low"}
-
     def members(self, run):
         return [member["item"] for member in run["members"]]
 
     def test_a_closed_press_claims_exactly_its_items_and_a_fourth_builds_later(self):
         """Low-risk items bundle up to eight, so the fourth would have joined: closed, it builds after."""
-        three = [self.item(fields=self.LOW) for _ in range(3)]
-        fourth = self.item(fields=self.LOW)
+        three = [self.item(fields=LOW) for _ in range(3)]
+        fourth = self.item(fields=LOW)
         build.queue(self.db, three, who="operator", closed=True)
         build.queue(self.db, [fourth], who="operator")
         first = self.claim()
@@ -1428,9 +1455,9 @@ class ClosedBundle(Case):
 
     def test_a_closed_bundle_waits_its_turn_and_joins_no_earlier_bundle(self):
         """An item queued before the press leads its own bundle; none of the closed rows joins it."""
-        earlier = self.item(fields=self.LOW)
+        earlier = self.item(fields=LOW)
         build.queue(self.db, [earlier], who="operator")
-        three = [self.item(fields=self.LOW) for _ in range(3)]
+        three = [self.item(fields=LOW) for _ in range(3)]
         build.queue(self.db, three, who="operator", closed=True)
         first = self.claim()
         self.assertEqual(self.members(first), [earlier])
@@ -1439,8 +1466,8 @@ class ClosedBundle(Case):
         self.assertEqual(self.members(self.claim()), three)
 
     def test_two_closed_presses_stay_two_bundles(self):
-        one = [self.item(fields=self.LOW) for _ in range(2)]
-        two = [self.item(fields=self.LOW) for _ in range(2)]
+        one = [self.item(fields=LOW) for _ in range(2)]
+        two = [self.item(fields=LOW) for _ in range(2)]
         build.queue(self.db, one, who="operator", closed=True)
         build.queue(self.db, two, who="operator", closed=True)
         first = self.claim()
@@ -1489,7 +1516,7 @@ class ClosedBundle(Case):
         """The mark names build rows, so nothing has to clear it: a member cancelled and pressed again is a
         new row and reads open. The rest of the press, short of one, builds nothing: no other row joins it,
         and it does not build without the member."""
-        three = [self.item(fields=self.LOW) for _ in range(3)]
+        three = [self.item(fields=LOW) for _ in range(3)]
         rows = build.queue(self.db, three, who="operator", closed=True)
         self.assertEqual(json.loads(item_state(self.db, three[0])["item"]["fields"])[build.CLOSED],
                          [row["id"] for row in rows])
@@ -6395,9 +6422,9 @@ class Pickup(Case):
         self.assertEqual(claimed, [[urgent, *kin[:-1]], [kin[-1]]])
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'queued'"), 0)
 
-    def queued_ride(self, risk):
-        """A written design marked `risk`, its ride queued as Build queues it: every bundle sizes with it."""
-        design = self.written_design(risk=risk)
+    def queued_ride(self):
+        """A written design that reads normal, its ride queued as Build queues it: every bundle sizes with it."""
+        design = self.written_design()
         build.queue(self.db, [design], who="operator")
         return design
 
@@ -6405,8 +6432,8 @@ class Pickup(Case):
         """Lead review of sd:11299: pickup sized the urgent bundle with a queued design ride reading normal, so
         the third kin went to the ordinary bundle; the claim split the rows without the ride, and the ordinary
         claim, which takes the ride, left that kin to the urgent branch. Both split with the same rides now."""
-        ride = self.queued_ride("normal")
-        low = {"area": "home", "risk": "low"}
+        ride = self.queued_ride()
+        low = LOW
         ordinary = self.item(priority=1)
         urgent = self.item(priority=2, fields={**low, "urgent": True})
         kin = [self.item(priority=3, fields=low) for _ in range(3)]
@@ -6419,10 +6446,10 @@ class Pickup(Case):
     def test_pickup_sizes_no_bundle_with_a_parked_ride(self):
         """The same class: pickup counted a queued ride the operator parked, which the claim leaves out
         (`_riding`), so it kept the urgent bundle at three and left a kin the claim would take ready."""
-        ride = self.queued_ride("normal")
+        ride = self.queued_ride()
         workflow.edit_item(self.db, ride, {"parked": True}, who="operator",
                            park_reason="hold")
-        low = {"area": "home", "risk": "low"}
+        low = LOW
         ordinary = [self.item(priority=1) for _ in range(build.bundle_max())]
         urgent = self.item(priority=2, fields={**low, "urgent": True})
         kin = [self.item(priority=3, fields=low) for _ in range(3)]

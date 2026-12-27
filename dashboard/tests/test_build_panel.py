@@ -23,6 +23,8 @@ from test_workflow_actions import BrowserSession
 
 REPO = "/fixture/repos/sd-workflow"
 IDLE = {"load": 1.0, "load_cap": 40.0, "interactive": []}
+#: An item that reads low risk: `Fixture` gives its area a history with no blocking round (sd:15879).
+LOW = {"area": "alpha"}
 
 
 class Fixture(BrowserSession):
@@ -36,7 +38,8 @@ class Fixture(BrowserSession):
         # The fixtures name a satellite lane `work`, which a real machine may be called too: run as the hub `hub`,
         # reading no real `hub.json` in this HOME (pack sd:7955).
         for pinned in (patch_family(build, "this_host", return_value="hub"),
-                       patch("sd_db.hub.configured", return_value=False)):
+                       patch("sd_db.hub.configured", return_value=False),
+                       patch("sd_db.build_claim.area_rounds", return_value={"alpha": 0.0})):
             pinned.start()
             self.addCleanup(pinned.stop)
 
@@ -302,11 +305,11 @@ class BuildRoutes(Fixture):
         self.assertEqual({member["item"] for member in build.run(self.connection, claimed["id"])["members"]},
                          {row["id"] for row in out["bundles"][0]["items"]})
 
-    def test_the_plan_keeps_a_bundle_small_for_a_ride_marked_normal(self):
+    def test_the_plan_keeps_a_bundle_small_for_a_ride_that_reads_normal(self):
         """Review of sd:11326: a ride aboard read no risk, so the plan showed low items past the cap that the
         claim leaves out."""
-        ride = self.designed(fields={"risk": "normal"})
-        pressed = [self.ready(fields={"risk": "low"}) for _ in range(5)]
+        ride = self.designed(fields={})
+        pressed = [self.ready(fields=LOW) for _ in range(5)]
         out = builds.plan(self.connection, pressed, now=NOW,
                           sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
                           gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
@@ -320,8 +323,8 @@ class BuildRoutes(Fixture):
     def test_the_plan_never_shows_a_ride_without_its_code_lead(self):
         """Review of sd:11326, class pass: a low lead naming its ride's file took no place, so the plan showed
         a design-only bundle, then the lead in a second one."""
-        ride = self.designed(fields={"risk": "low"}, body={"Summary": "Design for lib/x/thing.py"})
-        lead = self.ready(fields={"risk": "low"}, body={"Summary": "Change lib/x/thing.py"})
+        ride = self.designed(fields=LOW, body={"Summary": "Design for lib/x/thing.py"})
+        lead = self.ready(fields=LOW, body={"Summary": "Change lib/x/thing.py"})
         out = builds.plan(self.connection, [lead], now=NOW,
                           sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
                           gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
@@ -458,8 +461,8 @@ class BuildRoutes(Fixture):
         """Lead review of sd:11299: a queued design ride reading normal keeps an urgent bundle at three, as pickup
         and the claim size it (`build.bundle_of`). The preview split without it and showed the third kin in a
         second urgent chunk with urgent room; it waits for the ordinary slot a running build holds."""
-        ride = self.designed(fields={"risk": "normal"})
-        low = {"area": "alpha", "risk": "low"}
+        ride = self.designed(fields={})
+        low = LOW
         urgent = self.ready(priority=2, fields={**low, "urgent": True})
         kin = [self.ready(priority=3, fields=low) for _ in range(3)]
         full = {"machine": 6, "why": "", "held": [], "used": {REPO: build.repo_cap()}}
