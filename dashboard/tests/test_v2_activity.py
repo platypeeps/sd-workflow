@@ -843,39 +843,41 @@ window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""", doc=do
 
     def test_a_7_day_address_reads_and_keeps_7_days(self):
         """pack sd:7681 review: Today's 7d Timeline links an older event as ?range=7d; Activity reads 7 days for it,
-        keeps the range in its address and shows it as a token, as range=all is; a range press reads 24 hours again."""
+        keeps the range in its address and shows it picked; 1 day reads 24 hours again."""
         week = activity_screen.document(self.connection, now=NOW, jobs_backend=backend(self),
                                         window=activity_screen.RANGES["7d"])
         older = self.ids["older"]
         out = self.run_page("""R.urls = OUT.urls.slice(); R.bar = ELS.filters.html; R.rows = ELS.rows.html; R.ann = ELS.annunciator.html; R.sub = ELS.sub.html;
-ELS.filters.listeners.click[0]({ target: { closest: s => s === '[data-f="range"]' ? { dataset: { f: 'range', v: '7d' } } : null } });
+ELS.filters.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '24h' }, currentTarget: null });
 await flush(); R.after = OUT.urls[OUT.urls.length - 1];""", "p => p === '/api/activity?range=7d' ? [200, DOC] : [404, { error: 'no answer' }]",
                             doc=week, pre="location.search = '?range=7d';")
         self.assertEqual(out["gets"], ["/api/activity?range=7d", "/api/activity"])
         self.assertEqual(out["R"]["urls"][-1], [None, "7d"])
-        self.assertIn('class="tok" data-f="range" data-v="7d" aria-label="Remove filter: Last 7 days"', out["R"]["bar"])
+        self.assertIn('<option value="7d" selected>7 days</option>', out["R"]["bar"])
+        self.assertNotIn('class="tok"', out["R"]["bar"], "the select says it; no second control does")
         self.assertIn(f'data-id="cmd:{older}"', out["R"]["rows"], "the record 28 hours old is in the 7 days")
         self.assertIn(" in 7 d</span>", out["R"]["ann"])
         self.assertIn("across the fleet · last 7 days to ", out["R"]["sub"])
         self.assertEqual(out["R"]["after"], [None, None])
 
-    def test_only_a_link_reads_the_older_journal_records_and_its_token_goes_back_to_24h(self):
+    def test_only_a_link_reads_the_older_journal_records_and_a_pick_goes_back_to_a_day(self):
         """The 7d, 30d and All chips are gone; palette.py's range=all link still opens the older records."""
         older = self.ids["older"]
-        tok = "ELS.filters.listeners.click[0]({ target: { closest: s => s === '[data-f=\"range\"]' ? { dataset: { f: 'range', v: 'all' } } : null } });"
-        day = self.run_page("R.day = ELS.rows.html; R.note = ELS['journal-note'].html; R.hid = ELS['journal-note'].hidden;")
+        day_ = "ELS.filters.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '24h' }, currentTarget: null });"
+        day = self.run_page("R.day = ELS.rows.html; R.bar = ELS.filters.html; R.note = ELS['journal-note'].html; R.hid = ELS['journal-note'].hidden;")
         self.assertNotIn(f'data-id="cmd:{older}"', day["R"]["day"])
         self.assertEqual(day["R"]["note"], "1 exec note no known writer left is skipped.")
         self.assertFalse(day["R"]["hid"])
-        out = self.run_page("R.all = ELS.rows.html; R.bar = ELS.filters.html;" + tok + "R.back = ELS.rows.html;",
+        out = self.run_page("R.all = ELS.rows.html; R.bar = ELS.filters.html;" + day_ + "R.back = ELS.rows.html;",
                             pre="location.search = '?range=all';")
         self.assertIn(f'data-id="cmd:{older}"', out["R"]["all"])
-        self.assertIn('class="tok" data-f="range" data-v="all" aria-label="Remove filter: Older journal records"', out["R"]["bar"])
+        self.assertIn('<option value="all" selected>Any</option>', out["R"]["bar"])
+        self.assertNotIn('value="all"', day["R"]["bar"], "only a link reads every record")
         self.assertNotIn(f'data-id="cmd:{older}"', out["R"]["back"])
 
     def test_the_lamps_count_the_timeline_range(self):
         # The Commands lamp said "55 in the journal" on a 24-hour page whose 55 records were weeks old.
-        range_ = "ELS.filters.listeners.click[0]({ target: { closest: s => s === '[data-f=\"range\"]' ? { dataset: { f: 'range', v: '%s' } } : null } });"
+        range_ = "ELS.filters.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '%s' }, currentTarget: null });"
         out = self.run_page("R.day = ELS.annunciator.html;" + range_ % "1h" + "R.hour = ELS.annunciator.html;")
         self.assertIn('<span class="ph">4 in 24 h</span>', out["R"]["day"])
         self.assertRegex(out["R"]["hour"], r'<span class="ph">\d+ in 1 h</span>')
@@ -1162,16 +1164,14 @@ R.on = r.when(C.get('cmd:{self.ids['stopped']}')); R.primary = r.primary(C.get('
         bar = out["R"]["filters"]
         self.assertEqual(bar.count('class="fbar"'), 1)
         self.assertTrue(bar.startswith('<div class="fbar" role="group" aria-label="Filters">'), bar[:80])
-        self.assertNotIn("fgroup", bar)
-        self.assertNotIn('class="label"', bar, "no label line above a group")
+        self.assertEqual(re.findall(r'class="label" for="([^"]+)"', bar), ["f-range"], "no label line above a group; a select has its own")
         self.assertNotIn('data-f="kind"', bar, "the lamps and lanes filter by kind; no kind chip row")
         state = re.search(r'<div class="fseg" role="group" aria-label="State">(.*?)</div>', bar).group(1)
         failed = sum(1 for e in self.doc["events"] if e["s"] == "warning")
         self.assertRegex(state, rf'data-f="state" data-v="warning" aria-pressed="false" title="failed: {failed}"><span class="g-warning" aria-hidden="true">■</span><span class="n">{failed}</span>')
         self.assertEqual(re.findall(r'aria-hidden="true">(.)</span>', state), ["■", "▲", "●"])
-        rng = re.search(r'<div class="fseg" role="group" aria-label="Range">(.*?)</div>', bar).group(1)
-        self.assertEqual(re.findall(r'data-f="range" data-v="(\w+)"', rng), ["1h", "24h"])
-        self.assertIn('data-v="24h" aria-pressed="true"', rng)
+        self.assertIn('>Range</label><select id="f-range" class="fsel" data-pick="range"><option value="1h">1 hour</option>'
+                      '<option value="24h" selected>1 day</option><option value="7d">7 days</option></select>', bar)
         self.assertRegex(bar, r'<button type="button" class="pick" id="repo-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="repo-pop">Repo')
         self.assertTrue(bar.endswith('<div class="fsum"></div></div>'), "no filter is on, so there is nothing to clear")
         # sd:5463: the count sits once, on the Timeline title line, not in the bar.
@@ -1223,12 +1223,12 @@ R.after = ELS.filters.html; R.rows = ELS.rows.html; R.input = (OUT.shift ?? null
         self.assertEqual(len(re.findall(r'class="tok"', before)), 3, "kind, repo and the query are tokens")
         self.assertIn('data-f="q" data-v="" aria-label="Remove filter: “port”"', before)
         self.assertRegex(before, r'data-v="ok" aria-pressed="true"')
-        self.assertRegex(before, r'data-v="1h" aria-pressed="true"')
+        self.assertIn('<option value="1h" selected>1 hour</option>', before)
         self.assertEqual(out["qs"][-1], "")
         self.assertNotIn('data-fclear', after)
         self.assertNotIn('class="tok"', after)
         self.assertNotIn('aria-pressed="true" title="', re.search(r'aria-label="State">(.*?)</div>', after).group(1))
-        self.assertRegex(after, r'data-v="24h" aria-pressed="true"')
+        self.assertIn('<option value="24h" selected>1 day</option>', after)
         self.assertEqual(out["R"]["input"], "")
 
     def test_a_query_token_clears_the_field(self):

@@ -514,7 +514,7 @@ class TheTimeline(ReaderCase):
                            {"id": "cmd:9", "k": "command", "at": "2026-09-03T09:00:00Z", "s": "ok", "what": "sd status · exit 0"}]}
     ANSWER = ("const ACT = %s;\nANSWER = path => path === '/api/activity?range=7d' ? [200, ACT] : [200, DOC0];\n"
               "const showTimeline = () => (DOC_LISTENERS['shell:view'] || []).forEach(f => f({ detail: { id: 'timeline' } }));\n"
-              "const range = v => ELS['track-range'].listeners.click[0]({ target: { closest: s => s === '[data-range]' ? { dataset: { range: v } } : null } });\n")
+              "const range = v => ELS['track-range'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: v }, currentTarget: { querySelectorAll: () => [...ELS['track-range'].html.matchAll(/<select [^>]*data-pick=\"(\\w+)\"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } });\n")
     DRAWN = "R.plot = ELS['track-plot'].html; R.rows = ELS['track-rows'].html; R.tiles = ELS['track-range'].html; R.h = ELS['track-h'].textContent;"
 
     def run_timeline(self, body):
@@ -538,7 +538,7 @@ class TheTimeline(ReaderCase):
         self.assertIn("Port the page", out["R"]["rows"])
         self.assertNotIn("sd status", out["R"]["rows"])
 
-    def test_the_range_tiles_change_the_axis_and_the_window(self):
+    def test_the_range_changes_the_axis_and_the_window(self):
         out = self.run_timeline("showTimeline(); await flush(); R.day = ELS['track-plot'].html; range('7d');" + self.DRAWN
                                 + " R.search = location.search;")
         day, week = out["R"]["day"], out["R"]["plot"]
@@ -554,8 +554,9 @@ class TheTimeline(ReaderCase):
         self.assertEqual(re.findall(r'<rect class="tick (\w+)"', week), ["ok", "warning", "ok"])
         self.assertIn("sd status · exit 0", out["R"]["rows"])
         self.assertIn("sd:6 Three days ago", out["R"]["rows"])
-        self.assertIn('data-range="7d" aria-pressed="true"', out["R"]["tiles"])
-        self.assertIn('data-range="24h" aria-pressed="false"', out["R"]["tiles"])
+        self.assertIn('<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range"><option value="1h">1 hour</option>'
+                      '<option value="24h">1 day</option><option value="7d" selected>7 days</option></select>', out["R"]["tiles"])
+        self.assertEqual(out["R"]["focus"], "range", "the redraw replaced the select, so the pick lost the keyboard")
         self.assertEqual(out["R"]["h"], "The last 7 days")
         self.assertTrue(out["R"]["search"].endswith("&range=7d"), "the address keeps the row and the range")
 
@@ -577,8 +578,8 @@ class TheTimeline(ReaderCase):
         self.assertIn("Port the page", out["R"]["rows"])
         self.assertNotIn("pushed an alert", out["R"]["rows"])
 
-    def test_the_1h_tile_keeps_the_last_hour(self):
-        """sd:11383: a 1h tile beside 24h and 7d; pressing it keeps ?range=1h, the summary says "Last hour" and counts
+    def test_the_1_hour_pick_keeps_the_last_hour(self):
+        """sd:11383: a 1 hour choice beside 1 day and 7 days; picking it keeps ?range=1h, the summary says "Last hour" and counts
         only that hour, the axis ticks every 10 minutes, and an event link carries the range."""
         self.ACTIVITY = {**self.ACTIVITY, "events": [*self.ACTIVITY["events"], {
             "id": "merge:42", "k": "merge", "at": "2026-09-06T11:40:00Z", "s": "ok", "what": "Recent merge"}]}
@@ -586,8 +587,8 @@ class TheTimeline(ReaderCase):
             "at": "2026-09-06T11:30:00Z", "id": "item:8", "item": 8, "what": "sd:8 Half an hour ago"}]}
         out = self.run_timeline("showTimeline(); await flush(); range('1h');" + self.DRAWN + " R.search = location.search;")
         plot, rows = out["R"]["plot"], out["R"]["rows"]
-        self.assertIn('data-range="1h" aria-pressed="true"', out["R"]["tiles"])
-        self.assertEqual(re.findall(r'data-range="(\w+)"', out["R"]["tiles"]), ["1h", "24h", "7d"])
+        self.assertIn('<option value="1h" selected>1 hour</option>', out["R"]["tiles"])
+        self.assertEqual(re.findall(r'<option value="(\w+)"', out["R"]["tiles"]), ["1h", "24h", "7d"])
         self.assertTrue(out["R"]["search"].endswith("&range=1h"), out["R"]["search"])
         self.assertEqual(out["R"]["h"], "The last hour")
         self.assertIn('aria-label="Last hour: 1 landed, 0 jobs failed, 0 briefs filed, 0 sessions live; 1 merges, 0 runs,', plot)
@@ -605,7 +606,7 @@ class TheTimeline(ReaderCase):
         out = self.run_page("showTimeline(); await flush();" + self.DRAWN, search="?range=1h",
                             after=self.ANSWER % json.dumps(self.ACTIVITY))
         self.assertIn('aria-label="Last hour:', out["R"]["plot"])
-        self.assertIn('data-range="1h" aria-pressed="true"', out["R"]["tiles"])
+        self.assertIn('<option value="1h" selected>1 hour</option>', out["R"]["tiles"])
 
     def test_an_activity_read_that_fails_hatches_every_kind_with_the_reason(self):
         out = self.run_timeline("ACT.status = 1; ANSWER = path => path.startsWith('/api/activity') ? [500, { error: 'database is locked' }] : [200, DOC0];"

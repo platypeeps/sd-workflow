@@ -1584,7 +1584,7 @@ R.label = c.label; R.does = c.does; R.got = await c.run(C.get('repos:git')); awa
         self.assertEqual(out["qs"][-1], "size=50")
 
     def test_the_filters_are_activitys_bar_whose_token_removes_the_text_and_clear_all_every_filter(self):
-        """sd:2682, sd:5504: Repos' managed and merge filters are segments, the text a token, then Clear all (shell.list.fbar);
+        """sd:2682, sd:5504: Repos' managed and merge filters are selects (sd:15980), the text a token, then Clear all (shell.list.fbar);
         the count sits on the title line while a filter hides rows, never in the bar."""
         click = "document.querySelector('main').listeners.click.forEach(f => f({ target: { closest: s => s === %s ? { dataset: %s } : null } }));"
         out = self.run_page("R.a = ELS['view-repos'].html;" + click % ("'[data-f=\"q\"]'", "{ f: 'q', v: '' }")
@@ -1592,7 +1592,7 @@ R.label = c.label; R.does = c.does; R.got = await c.run(C.get('repos:git')); awa
                             + " R.c = ELS['view-repos'].html; R.box = (OUT.shift ?? null);", search="?view=repos&managed=yes&q=busy")
         def bar(key):
             return re.search(r'<div class="fbar".*?<div class="fsum">.*?</div></div>', out["R"][key], re.S).group(0)
-        self.assertIn('data-f="managed" data-v="yes" aria-pressed="true"', bar("a"))
+        self.assertIn('data-pick="managed"><option value="">All</option><option value="yes" selected>yes</option><option value="no">no</option></select>', bar("a"))
         self.assertEqual(re.findall(r'class="tok" data-f="(\w+)"', bar("a")), ["q"])
         self.assertTrue(bar("a").endswith('<div class="fsum"><button class="linkbtn" type="button" data-fclear>Clear all</button></div></div>'))
         self.assertNotRegex(re.sub(r"<[^>]+>", " ", bar("a")), r"\b\d+ of \d+\b", "the bar holds no count")
@@ -1626,14 +1626,38 @@ R.label = c.label; R.does = c.does; R.got = await c.run(C.get('repos:git')); awa
         self.assertNotIn("merge grant", repos)
         self.assertIn("change through the row's review declaration", repos)
         self.assertNotIn("data-set=", repos)
-        self.assertNotIn("<select", repos)
+        self.assertEqual(re.findall(r'<select id="([^"]+)"', repos), ["f-managed", "f-merge", "f-research", "f-cols"],
+                         "the table edits nothing: its selects are the bar's")
+
+    #: A change on one of the Repos bar's selects; R.focus is the select the redraw gives the keyboard back to.
+    PICK = ("ELS['view-repos'].listeners.change.forEach(f => f({ target: { type: 'select-one', dataset: { pick: '%s' }, value: '%s', closest: () => null },"
+            " currentTarget: { querySelectorAll: () => [...ELS['view-repos'].html.matchAll(/<select [^>]*data-pick=\"(\\w+)\"/g)]"
+            ".map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } })); R.%s = ELS['view-repos'].html;")
+
+    def test_managed_lane_merge_and_research_are_dropdowns_whose_pick_narrows_the_rows(self):
+        """sd:15980: three yes-or-no filters without a count are selects with All, and the address keeps each."""
+        def rows(html):
+            return re.findall(r'<tr data-id="repo:([^"]+)"', html)
+        out = self.run_page("R.first = ELS['view-repos'].html;" + self.PICK % ("managed", "yes", "yes") + self.PICK % ("managed", "no", "no")
+                            + self.PICK % ("managed", "", "all") + self.PICK % ("merge", "manual", "merge"), doc=self.settings_doc(), search="?view=repos&page=2")
+        got = out["R"]
+        for key, name, vals in ("managed", "Managed", ("yes", "no")), ("merge", "Lane merge", ("auto", "manual")), ("research", "Research", ("yes", "no")):
+            self.assertIn(f'<label class="label" for="f-{key}">{name}</label><select id="f-{key}" class="fsel" data-pick="{key}">'
+                          '<option value="" selected>All</option>' + "".join(f'<option value="{v}">{v}</option>' for v in vals) + '</select>', got["first"])
+        self.assertEqual(rows(got["yes"]), [self.ids["checkout"]])
+        self.assertNotIn(self.ids["checkout"], rows(got["no"]))
+        self.assertEqual(rows(got["all"]), rows(got["first"]), "All takes the filter off")
+        self.assertEqual(out["qs"][-4:], ["managed=yes", "managed=no", "", "merge=manual"])
+        self.assertEqual(got["focus"], "merge", "the redraw replaced the select, so the pick lost the keyboard")
 
     def test_the_column_set_is_a_control_kept_in_the_url(self):
-        click = ("ELS['view-repos'].listeners.click[0]({ target: { closest: s => s === '[data-f=\"cols\"]' ? { dataset: { f: 'cols', v: '%s' } } : null } });"
-                 " R.%s = ELS['view-repos'].html;")
-        out = self.run_page(click % ("settings", "a") + click % ("git", "b"), doc=self.settings_doc())
+        """sd:15980: the column set is a display mode, so it is the shell's single select with no All option."""
+        out = self.run_page("R.first = ELS['view-repos'].html;" + self.PICK % ("cols", "settings", "a") + self.PICK % ("cols", "git", "b"), doc=self.settings_doc())
+        self.assertIn('<label class="label" for="f-cols">Columns</label><select id="f-cols" class="fsel" data-pick="cols">'
+                      '<option value="git" selected>git</option><option value="settings">settings</option></select>', out["R"]["first"])
+        self.assertEqual(out["R"]["focus"], "cols", "the redraw replaced the select, so the pick lost the keyboard")
         self.assertIn('data-k="floor"', out["R"]["a"])
-        self.assertIn('data-f="cols" data-v="settings" aria-pressed="true"', out["R"]["a"])
+        self.assertIn('<option value="settings" selected>settings</option>', out["R"]["a"])
         self.assertIn('data-k="branch"', out["R"]["b"])
         self.assertNotIn('data-k="floor"', out["R"]["b"])
         self.assertEqual(out["qs"][-2:], ["cols=settings", ""])
@@ -2647,7 +2671,7 @@ class TheResearchFilter(PageScript):
         self.assertEqual((rows, got["reads"]), ([checkout], 1))
         self.assertIn("<h3>Research documents</h3>", got["html"])
         self.assertIn("<td>&lt;i&gt;Reading&lt;/i&gt;</td>", got["html"])
-        self.assertIn('data-f="research" data-v="yes" aria-pressed="true"', got["html"])
+        self.assertIn('data-pick="research"><option value="">All</option><option value="yes" selected>yes</option>', got["html"])
 
     def test_no_keeps_the_rest_and_a_failed_read_says_no_row_is_either(self):
         checkout, got, rows = self.research("?research=no")
@@ -2706,10 +2730,9 @@ class TheLastRun(PageScript):
 selectRow('repo:' + DOC0.repos[0].path, false); R.details = ELS.details.html;""", search="?view=repos&merge=manual", page="repos")
         repos = out["R"]["repos"]
         self.assertRegex(repos, r'data-sort="merge"[^>]*>Lane merge')
-        self.assertIn('aria-label="Lane merge"', repos)
+        self.assertIn('<label class="label" for="f-merge">Lane merge</label>', repos)
         self.assertIn("lane merge auto", repos)
-        self.assertIn('data-f="merge" data-v="manual" aria-pressed="true"', repos)
-        self.assertIn('data-f="merge"', repos)
+        self.assertIn('data-pick="merge"><option value="">All</option><option value="auto">auto</option><option value="manual" selected>manual</option>', repos)
         self.assertIn("<dt>Lane merge</dt>", out["R"]["details"])
         for key in ("repos", "details"):
             self.assertNotIn("Runner merge", out["R"][key])

@@ -44,9 +44,9 @@
   <!-- The toolbar standard (sd:5281): the shell's Shapeshift bar; the filter row holds the time range (pack sd:7084). -->
   <div class="toolbar" id="toolbar" data-shift></div>
   <div class="filters toolbar-2" id="filterbar" data-views="cost flow review spend" role="group" aria-label="Filters">
-    <!-- metrics.js draws the buttons (RANGES) and keeps the choice in the address, ?range=6mo (pack sd:7208). -->
-    <div class="vseg" id="range" role="group" aria-label="Time range"></div>
-    <button class="help" type="button" aria-label="Help: time range" data-help="<b>One range for the page.</b> 7d: CI reads 7 days; dollars, Usage and Providers read this calendar month. 6mo: Spend adds dollars by bill for each of the last six calendar months, this one to date, and Providers and CI read those months. The lamps, the 7-day window, the week and Usage keep their spans in both; Age counts open items now."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button>
+    <!-- metrics.js draws the shared Range dropdown and keeps the choice in the address, ?range=6mo (pack sd:7208). -->
+    <div id="range"></div>
+    <button class="help" type="button" aria-label="Help: time range" data-help="<b>One range for the page.</b> 7 days: CI reads 7 days; dollars, Usage and Providers read this calendar month. 6 months: Spend adds dollars by bill for each of the last six calendar months, this one to date, and Providers and CI read those months. The lamps, the 7-day window, the week and Usage keep their spans in both; Age counts open items now."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button>
     <!-- The month Spend and Usage read, kept as ?month=YYYY-MM: the picker Operations Usage had (pack sd:7524). -->
     <label class="month-pick" for="month">Month <input type="month" id="month" name="month"></label>
   </div>
@@ -104,7 +104,7 @@
       <section class="panel" id="phases" aria-labelledby="ph-h">
         <div class="panel-head"><div><h2 id="ph-h">Time per phase <button class="help" type="button" aria-label="Help: time per phase" data-help="<b>Where each delivered bundle spent its time.</b> Queue wait runs from each Build to its build run; build to that run&#39;s first report; review and fix from each report to the next press, or to the enqueue of the lane entry that merged, and it splits by round: a full-gate lane round is a whole lane prepare that reached the gate and failed it, its review included, as no gate-only time is on record; all else, a lane round the review stopped too, is review-only rounds; lane wait to that entry&#39;s first prepare; prepare is its prepares; post-merge runs to the Landed note. A bundle counts once, under its first item, with only the items it delivered; the landed note&#39;s merge commit names its lane entry; a merge whose delivery is pending is not listed yet. A phase whose edge is not on record shows as -, never a guess."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
           <p>Each bundle the lane delivered in the window, longest first, read from its notes, runs and lane rows.</p></div>
-          <div class="vseg" id="ph-window" role="group" aria-label="Phases window"></div></div>
+          <div id="ph-window"></div></div>
         <div id="ph-summary"></div>
         <ol class="ph-bars" id="ph-chart" aria-label="Time per phase, one bar per delivered bundle"></ol>
         <p class="foot-note ph-say" id="ph-say" aria-live="polite"></p>
@@ -124,7 +124,7 @@
       <section class="panel" id="lane-runs" aria-labelledby="lr-h">
         <div class="panel-head"><div><h2 id="lr-h">Lane queue <button class="help" type="button" aria-label="Help: lane queue" data-help="<b>What each merge lane did in the window.</b> An entry counts when its lane run started in the window, or, never started, when it ended there. Merged, failed and other are its last status; other is cancelled, skipped, handed back or tripped; entries still waiting or running are not counted. Lane time runs from the run&#39;s start to its merge; wait from enqueue to that start. Each dot is one merge, by when it finished; the line joins each day&#39;s median. No repository checked reads every lane."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
           <p>Merged share and lane time per repository over the last day, 7 days or 30 days, read from the lane rows.</p></div>
-          <div class="vseg" id="lr-window" role="group" aria-label="Lane queue window"></div></div>
+          <div id="lr-window"></div></div>
         <p class="lr-line" id="lr-line"></p>
         <fieldset class="lr-repos" id="lr-repos"><legend>Repositories</legend></fieldset>
         <div id="lr-state"></div>

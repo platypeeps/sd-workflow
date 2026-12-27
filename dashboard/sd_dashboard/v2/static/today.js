@@ -516,6 +516,8 @@ window.TODAY_PINNED = [];
   // Operator 2026-12-24: the Queue as a table, one row per repo, or as Flow, one board of every repo's rows by state.
   const QVIEW = 'sd.queue.view';
   let qView = (() => { try { const kept = localStorage.getItem(QVIEW); return ['flow', 'stages'].includes(kept) ? kept : 'table'; } catch (_) { return 'table'; } })();
+  const qViewSet = v => { qView = v; try { localStorage.setItem(QVIEW, v); } catch (_) { /* blocked: the choice lasts this page */ } };
+  let qBar = ''; // the filter bar as drawn: a refresh that changes none of it leaves it, and a list open in it, as they stand
   let qTile = null; // pack sd:8138: the open repo's pressed box, { repo, box }; it holds only while that repo is open
   // sd:9258: a repo's row is keyed by the repo row's path, the database key every read names (a lane's `key`, an
   // item's repo); a path is shortened only for display: its folder name, or the key where two rows share that name.
@@ -1029,22 +1031,22 @@ window.TODAY_PINNED = [];
     // sd:11499 (operator 2026-12-01): All items and Ended builds first, Suggested and Advisories last.
     const advSeg = adv && !adv.error ? [{ v: 'advisory', pressed: !advOff(), label: n('advisory') === null ? html`Advisories` : html`Advisories <span class="n">${String(n('advisory'))}</span>` }] : [];
     const seg = ([v, label]) => ({ v, pressed: qShow.has(v), label: n(v) === null ? html`${label}` : html`${label} <span class="n">${String(n(v))}</span>` });
-    const hostNames = hostList(), hostSeg = hostNames.length < 2 ? '' : shell.list.fseg('qhost', 'Lane host', [{ v: '', pressed: !pick, label: 'All', title: 'Every lane host' },
-      ...hostNames.map(h => ({ v: h, pressed: pick === h, label: h, title: `Only the repos whose lane runs on ${h}` }))]);
+    const hostNames = hostList(), hostPick = hostNames.length < 2 ? '' : shell.list.pick('qhost', 'Machine', hostNames.map(h => [h, h]), pick);
     // Auto-pickup (pack sd:6097): On or Off, bound to the value this read saw. On has no end (pack sd:8930).
     const pk = QV.built && QV.built.pickup;
     // sd:12628: who last turned it, and why; a row from before the two were kept says so.
     // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
     const lift = pk && (pk.lifted || [])[0];
     const pkBy = `${pk && pk.since ? ` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? ` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
-    // sd:15448 (operator 2026-12-22): one button after the host segment; its title keeps those facts.
+    // sd:15448 (operator 2026-12-22): one button, last in the bar; its title keeps those facts.
     const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
       : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup: ${pk.on ? 'on' : 'off'}</button>`;
     // sd:15969 (operator 2026-12-26): Show reads as work moves, every open item, the suggested ones, the ended builds; then the
     // lists that are no step of it. sd:12211: Parked comes after Advisories; sd:13784: External last. Auto-pickup closes the
-    // row, at its right end (today.css), after the view switch.
-    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}<div class="vseg" role="group" aria-label="Queue view">${[['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']].map(([v, label]) =>
-      html`<button type="button" data-qview="${v}" aria-pressed="${String(v === qView)}">${label}</button>`)}</div>${pkBtn}`);
+    // row, at its right end (shell.css), after View.
+    const bar = html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostPick}${
+      shell.list.pick('qview', 'View', [['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']], qView, { all: null })}`;
+    if (qBar !== (qBar = `${bar}${pkBtn}`)) put($('queue-filters'), html`${bar}${pkBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
     // ('–') adds nothing.
     const prs = prTally(groups.flatMap(g => g.rows));
@@ -1382,12 +1384,12 @@ window.TODAY_PINNED = [];
   // Activity reads 24 hours unless asked, so a 7d link carries the range, or an older event opens with no row; a 1h link
   // carries its range too, so Activity opens on the same hour (sd:11383).
   const eventHref = e => `/activity?kind=${e.k}&row=${encodeURIComponent(e.id)}${span === '24h' ? '' : `&range=${span}`}`;
-  function rangeTiles() {
-    put($('track-range'), html`${Object.keys(SPAN).map(v => html`<button type="button" data-range="${v}" aria-pressed="${String(span === v)}">${v}</button>`)}`);
+  const drawRange = () => put($('track-range'), shell.list.range('range', Object.keys(SPAN), span));
+  function trackHead() {
     $('track-h').textContent = `The ${SPAN_SAID[span].toLowerCase()}`;
   }
   function dayTrack() {
-    rangeTiles();
+    trackHead();
     const T = DOC.track || { error: 'the document carried no track' };
     if (T.error) {
       put($('track-plot'), html`<p class="why">The day track was not read: ${T.error}. Read again tries again.</p>`);
@@ -1937,13 +1939,13 @@ window.TODAY_PINNED = [];
       await loadQueue();
     }
     $('queue-flow').addEventListener('click', e => { const b = e.target.closest('[data-flow-open]'); if (!b) return;
-      qView = 'table'; qOpen = b.dataset.flowOpen; try { localStorage.setItem(QVIEW, qView); } catch (_) { /* blocked: the choice lasts this page */ } queueView(); });
+      qViewSet('table'); qOpen = b.dataset.flowOpen; queueView(); });
+    $('queue-filters').addEventListener('change', e => { const F = { qview: qView, qhost: qHost };
+      shell.list.pickChange(e, F, () => {
+        if (F.qview !== qView) qViewSet(F.qview); else { qHost = F.qhost; qUrl(); }
+        queueView(); }); });
     $('queue-filters').addEventListener('click', e => {
-      const pickView = e.target.closest('[data-qview]');
-      if (pickView) { qView = pickView.dataset.qview; try { localStorage.setItem(QVIEW, qView); } catch (_) { /* blocked: the choice lasts this page */ } queueView(); return; }
       const pb = e.target.closest('button[data-pickup]'); if (pb) { if (!pb.disabled) pickupAct(pb); return; }
-      const h = e.target.closest('button[data-f="qhost"]');
-      if (h) { qHost = h.dataset.v; qUrl(); queueView(); return; }
       const b = e.target.closest('button[data-f="qshow"]'); if (!b) return;
       const v = b.dataset.v;
       if (e.target.closest('.n')) {
@@ -1977,12 +1979,12 @@ window.TODAY_PINNED = [];
     [['focusin', true], ['pointerover', true], ['focusout', false], ['pointerout', false]].forEach(([type, on]) => $('dial-side').addEventListener(type, e => {
       const at = on && e.target.closest('[data-k]'), k = at ? at.dataset.k : null; if (k !== DIAL.sel) { DIAL.sel = k; if (DIAL.ring) DIAL.ring(); } }));
     document.addEventListener('shell:view', e => { const p = PINNED.find(x => x.id === e.detail.id); if (p && !FRAMED.has(p.id)) frame(p); });
-    $('track-range').addEventListener('click', e => {
-      const b = e.target.closest('[data-range]'); if (!b || b.dataset.range === span) return;
-      span = b.dataset.range;
+    drawRange();
+    $('track-range').addEventListener('change', e => { const P = { range: span }; shell.list.pickChange(e, P, () => {
+      span = P.range; drawRange();
       const u = new URL(location.href); if (span === '24h') u.searchParams.delete('range'); else u.searchParams.set('range', span); history.replaceState(null, '', u);
-      if (DOC) dayTrack(); else rangeTiles();
-    });
+      if (DOC) dayTrack(); else trackHead();
+    }); });
     if (typeof setInterval === 'function') setInterval(() => { if (QV.seen && !document.hidden && !QV.busy && shell.view.current() === 'queue') loadQueue(); }, 30000);
     // sd:6714: a plain click on a row of the Queue view or the day track selects it, as a Needs you row's
     // does, its link included; a modifier click leaves the link to the browser, so it opens a new tab.

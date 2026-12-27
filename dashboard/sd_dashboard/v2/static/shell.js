@@ -1571,7 +1571,7 @@
   }
   // Filter dropdowns (sd:5158): one control for a filter with many values, in place of a row of chips. A multi filter is a
   // <details> menu of checkboxes whose summary names the pick (All, the one value, or a count); a single filter is a native
-  // <select> with an All option; help is html`…` drawn after it. opts: [[value, label, n, off]], n the count beside it, off why it cannot be picked: its box
+  // <select> with an All option, left out by all: null (a view choice, sd:15980); help is html`…` drawn after it. opts: [[value, label, n, off]], n the count beside it, off why it cannot be picked: its box
   // keeps aria-disabled and the tab order, and describes itself by the reason. on is the page's Set (multi) or string
   // (single); a value in on that no option has is still an option, so an address from another day can be unpicked.
   // Every control carries data-pick="key"; pickChange applies a change event to the page's F, redraws, and keeps the menu
@@ -1583,8 +1583,8 @@
     const set = on instanceof Set ? on : new Set(on ? [on] : []);
     const vals = [...opts, ...[...set].filter(v => !opts.some(o => o[0] === v)).map(v => [v, v])];
     if (!multi) {
-      return html`<div class="fgroup"><label class="label" for="f-${key}">${name}</label><select id="f-${key}" class="fsel" data-pick="${key}"><option value=""${set.size ? '' : html` selected`}>${all}</option>${
-        vals.map(([v, l, n]) => html`<option value="${v}"${set.size === 1 && set.has(v) ? html` selected` : ''}>${l}${n != null ? ` · ${n}` : ''}</option>`)}${set.size > 1 ? html`<option value="" disabled selected>${set.size} picked</option>` : ''}</select>${help}</div>`;
+      return html`<div class="fgroup"><label class="label" for="f-${key}">${name}</label><select id="f-${key}" class="fsel" data-pick="${key}">${all === null ? '' : html`<option value=""${set.size ? '' : html` selected`}>${all}</option>`}${
+        vals.map(([v, l, n, off]) => html`<option value="${v}"${set.size === 1 && set.has(v) ? html` selected` : ''}${off ? html` disabled title="${off}"` : ''}>${l}${n != null ? ` · ${n}` : ''}</option>`)}${set.size > 1 ? html`<option value="" disabled selected>${set.size} picked</option>` : ''}</select>${help}</div>`;
     }
     const one = set.size === 1 && vals.find(o => set.has(o[0]));
     return html`<div class="fgroup"><span class="label" id="f-${key}-l">${name}</span><details class="fpick" data-pick="${key}"${PICKS.has(key) ? html` open` : ''}><summary aria-labelledby="f-${key}-l f-${key}-v"><span id="f-${key}-v">${!set.size ? all : one ? one[1] : `${set.size} picked`}</span><span class="fpick-size" aria-hidden="true">${
@@ -1592,6 +1592,12 @@
       vals.map(([v, l, n, off], i) => { const why = `f-${key}-off-${i}`;
         return html`<label class="fpick-opt"><input type="checkbox" data-pick="${key}" value="${v}"${set.has(v) ? html` checked` : ''}${off ? html` aria-disabled="true" aria-describedby="${why}"` : ''}><span class="nm">${l}</span>${n != null ? html`<span class="n">${n}</span>` : ''}${off ? html`<small class="why" id="${why}">${off}</small>` : ''}</label>`; })}</div></details>${help}</div>`;
   }
+  // The one date range (sd:15980): every page that picks one draws it here, under one label and in these words. words are
+  // the page's own address words; off is { word: why } for a span the page cannot read yet.
+  const SPANS = { '': 'Any', '1h': '1 hour', today: 'Today', '24h': '1 day', '7d': '7 days', '30d': '30 days', '6mo': '6 months', all: 'Any',
+    1: '1 day', 7: '7 days', 30: '30 days' };
+  const range = (key, words, on, off = {}) =>
+    pick(key, 'Range', words.filter(Boolean).map(v => [v, SPANS[v], null, off[v]]), on, { all: words.includes('') ? SPANS[''] : null });
   // A change on a pick control: true when it was one. A box that is off goes back as it was and changes nothing.
   function pickChange(e, F, draw) {
     const t = e.target, key = t?.dataset?.pick;
@@ -1627,7 +1633,7 @@
     if (!text && !legend.length) return html``;
     return html`<p class="list-help">${legend.map(([mark, meaning]) => html`<span class="key">${mark} ${meaning}</span>`)}${text ? html`<span>${text}</span>` : ''}</p>`;
   }
-  const list = { SIZES, sortHead, sortBy, pageOf, pager, paging, keepFocus, rangeText, pageList, chips, listParams, listQuery, pick, pickChange, fseg, tok: ftok, fbar, count, help };
+  const list = { SIZES, sortHead, sortBy, pageOf, pager, paging, keepFocus, rangeText, pageList, chips, listParams, listQuery, pick, pickChange, range, fseg, tok: ftok, fbar, count, help };
   // list:end
 
   // ---------- Layout picker: one icon button and its menu (sd:5064; shared sd:5641) ----------

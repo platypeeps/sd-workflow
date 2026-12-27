@@ -7,7 +7,7 @@ const { html, put, plural, cells } = window.markup;
 // sd:11229: the rail counts the new briefs (the document's attention); unknown until the first read.
 window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'briefs not read' };
 window.PAGE_COMMANDS = [];
-// The list and Topics are the shell's views (shell.js, view:start). The cadence strip is Jobs' Cadence view (cadence.js).
+// The list and Topics are the shell's views (shell.js, view:start). The cadence strip is Jobs' Cadence view (cadence.js). The Range dropdown leads the filter row.
 // system sd:5778: Topics is the second view, one row per research topic (briefs_screen.topics).
 window.PAGE_AREAS = 'list';
 window.PAGE_VIEWS = [{ id: 'list', label: 'Briefs', key: 'b' }, { id: 'topics', label: 'Topics' }];
@@ -83,13 +83,11 @@ addEventListener('DOMContentLoaded', () => {
   }
 
   // ---------- Range ----------
-  function renderRange() {
-    put(document.getElementById('range'), html`${Object.keys(RANGES).map(r => html`<button class="chip" type="button" data-r="${r}" aria-pressed="${String(r === range)}">${r}</button>`)}`);
-  }
-  document.getElementById('range').addEventListener('click', e => {
-    const c = e.target.closest('.chip'); if (!c || !RANGES[c.dataset.r]) return;
-    range = c.dataset.r; DAYS = days(); if (F.day && !DAYS.includes(F.day)) F.day = ''; page = 1; renderRange(); update();
-  });
+  const RANGE = document.getElementById('range');
+  const renderRange = () => put(RANGE, shell.list.range('range', Object.keys(RANGES), range));
+  RANGE.addEventListener('change', e => { const P = { range }; shell.list.pickChange(e, P, () => {
+    range = P.range; DAYS = days(); if (F.day && !DAYS.includes(F.day)) F.day = ''; page = 1; renderRange(); update();
+  }); });
 
   // ---------- Topics (system sd:5778) ----------
   // A brief names its signal topics only once pack sd:5798 copies them into its record (`topics`, else null). A brief with

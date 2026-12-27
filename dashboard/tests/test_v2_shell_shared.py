@@ -616,6 +616,39 @@ R.two = String(list.pick('repo', 'Repo', opts, new Set(['system', 'hoa']), { mul
         self.assertIn(".fpick > summary > span, .fpick-size > span { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; }", SHELL_CSS)
         self.assertIn(".fpick-size { display: contents; visibility: hidden; }", SHELL_CSS)
 
+    def test_a_single_pick_with_no_all_option_lists_its_choices_alone(self):
+        """sd:15980: a view choice has no All, so `all: null` leaves the option out; every other single pick keeps it."""
+        R = run_js("""const opts = [['table', 'Table'], ['flow', 'Flow']];
+R.none = String(list.pick('view', 'View', opts, 'flow', { all: null }));
+R.all = String(list.pick('view', 'View', opts, 'flow'));""")
+        self.assertIn('data-pick="view"><option value="table">Table</option><option value="flow" selected>Flow</option></select>', R["none"])
+        self.assertIn('data-pick="view"><option value="">All</option><option value="table">Table</option>', R["all"])
+
+    def test_a_date_range_is_one_dropdown_in_one_set_of_words(self):
+        """sd:15980: the page names its own address words; the label and the words shown are the shell's."""
+        R = run_js("""R.past = String(list.range('range', ['1h', '24h', '7d', '30d', '6mo'], '7d', { '30d': 'no rows yet' }));
+R.days = String(list.range('days', ['1', '7', '30'], '30')); R.any = String(list.range('age', ['', '7', '30'], '')); R.today = String(list.range('window', ['today'], 'today'));""")
+        self.assertIn('<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range"><option value="1h">1 hour</option>'
+                      '<option value="24h">1 day</option><option value="7d" selected>7 days</option><option value="30d" disabled title="no rows yet">30 days</option>'
+                      '<option value="6mo">6 months</option></select>', R["past"])
+        self.assertIn('<option value="1">1 day</option><option value="7">7 days</option><option value="30" selected>30 days</option></select>', R["days"])
+        self.assertIn('data-pick="age"><option value="" selected>Any</option><option value="7">7 days</option>', R["any"])
+        self.assertIn('<option value="today" selected>Today</option></select>', R["today"])
+
+    def test_no_page_draws_a_date_range_another_way(self):
+        """sd:15980 (operator 2026-12-26): one look for a date range. The label Range and a span as a control's word are
+        written once, in shell.list.range; each page below calls it, and a page that draws its own fails here."""
+        span = r"\d+ ?(?:h|d|w|mo|m|y|hours?|days?|weeks?|months?|years?)"
+        own = re.compile(rf"""['"](?:Time r|R)ange['"],\s*(?:\[|html|[A-Z])|aria-label="(?!Help)[^"]*(?:[Rr]ange|[Ww]indow)"|data-range|<(?:button|option)[^>]*>{span}</|(?:label|id): '{span}'""")
+        files = sorted([*(V2 / "static").glob("*.js"), *V2.glob("*.html")])
+        found = {f.name: own.findall(f.read_text(encoding="utf-8")) for f in files if f.name != "shell.js"}
+        self.assertEqual({name: hits for name, hits in found.items() if hits}, {})
+        for old in ('<button type="button" data-range="7d">7d</button>', "fseg('range', 'Range', [{ v: '1h' }])", '<div class="chips" aria-label="Range">',
+                    "{ id: '7d', label: '7d' }", '<button class="chip">30 d</button>'):
+            self.assertRegex(old, own, "the pattern knows each way a page drew one before")
+        calls = {f.name for f in files if f.name != "shell.js" and re.search(r"(?:list\.|\{)range\('", f.read_text(encoding="utf-8"))}
+        self.assertEqual(calls, {"activity.js", "briefs.js", "cadence.js", "designs.js", "lane-runs.js", "metrics.js", "today.js"})
+
     def test_enter_on_a_pick_summary_opens_its_menu_not_the_selected_row(self):
         R = run_keys("""R.summary = press('Enter', el('summary'));
 R.row = press('Enter', el('div', { 'data-id': 'row-1' }));
@@ -771,7 +804,7 @@ class AFilterBarsActionsSitAtItsRight(unittest.TestCase):
 
     BAR = re.compile(r'class="[^"]*\b(?:filters|toolbar-2)\b')
     #: What marks a bar's button as a filter, a pick, a segment, a view switch or help, by its class or its data key.
-    FILTER = re.compile(r'class="(?:chip|tok|pick|help|linkbtn|intent)\b|\bdata-(?:f|v|r|range|qview|qhost|aside|fclear|facet|intent)\b')
+    FILTER = re.compile(r'class="(?:chip|tok|pick|help|linkbtn|intent)\b|\bdata-(?:f|v|r|range|aside|fclear|facet|intent)\b')
     TAG = re.compile(r"<(/?)(div|section|label|span|details|button|a)\b([^>]*)")
 
     def test_the_shared_rule_sends_the_first_action_right_and_the_others_after_it(self):
@@ -2810,7 +2843,8 @@ class TheSelect(unittest.TestCase):
 
     def test_a_filter_narrowed_to_a_value_wears_the_accent_pill(self):
         # The picked .fpick and an active column filter wear the accent; a single select with a value does too.
-        self.assertIn(":where(.fsel, .filters select, .toolbar select):where(:has(option:checked:not([value=\"\"]))) "
+        # A pick with no All option (a view choice) narrows nothing, so it never wears it.
+        self.assertIn(":where(.fsel, .filters select, .toolbar select):where(:has(option[value=\"\"]):has(option:checked:not([value=\"\"]))) "
                       "{ border-color: var(--color-accent); background-color: var(--color-accent-bg); }", SHELL_CSS)
 
     def test_the_open_list_follows_the_theme_where_the_browser_allows(self):

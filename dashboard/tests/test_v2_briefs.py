@@ -971,21 +971,24 @@ R.hook = typeof window.SHELL_CAPTURE;""")
         self.assertNotIn("at least", full)
 
     def test_the_list_and_the_topics_are_the_shells_views_with_the_range_in_the_filter_row(self):
-        """sd:5080: Briefs and Topics are PAGE_VIEWS, in that order; the Range chips lead the filter row (pack sd:7084)."""
+        """sd:5080: Briefs and Topics are PAGE_VIEWS, in that order; the Range dropdown leads the filter row (pack sd:7084)."""
         page = (V2 / "briefs.html").read_text(encoding="utf-8")
         self.assertLess(page.index('id="view-list"'), page.index('id="view-topics"'))
         self.assertNotIn("view-cadence", page)
-        out = self.run_page("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]); R.list = ELS.range.html;
-ELS.range.listeners.click[0]({ target: { closest: () => ({ dataset: { r: '30d' } }) } }); await flush(); R.after = ELS.range.html;""")
+        out = self.run_page("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]);
+R.list = ELS.range.html; ELS.range.listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '30d' }, currentTarget: { querySelectorAll: () => [...ELS.range.html.matchAll(/<select [^>]*data-pick="(\\w+)"/g)].map(m => ({ dataset: { pick: m[1] }, focus() { R.focus = m[1]; } })) } }); await flush();
+R.after = ELS.range.html; R.urls = OUT.urls.slice(-1);""")
         self.assertEqual(out["R"]["views"], [["list", "Briefs", "b"], ["topics", "Topics", None]])
-        self.assertIn('data-r="7d" aria-pressed="true"', out["R"]["list"])
-        self.assertIn('data-r="30d" aria-pressed="true"', out["R"]["after"])
+        select = '<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range">'
+        self.assertIn(select + '<option value="24h">1 day</option><option value="7d" selected>7 days</option><option value="30d">30 days</option></select>', out["R"]["list"])
+        self.assertIn('<option value="30d" selected>30 days</option>', out["R"]["after"])
+        self.assertEqual(out["R"]["focus"], "range", "the redraw replaced the select, so the pick lost the keyboard")
 
     def test_cadence_is_a_view_of_jobs_that_reads_the_briefs_when_it_shows(self):
         """sd:15977: the Brief Cadence page is Jobs' third view: its own lamps, range and lanes, read on its first show."""
         out = self.run_cadence("""R.views = window.PAGE_VIEWS.map(v => [v.id, v.label]); R.lanes = ELS.lanes.html; R.table = ELS['cad-table'].html;
 R.ann = ELS['annunciator-cadence'].html; R.first = ELS['range-cad'].html;
-ELS['range-cad'].listeners.click[0]({ target: { closest: () => ({ dataset: { r: '30d' } }) } }); R.after = ELS['range-cad'].html; R.url = OUT.urls.slice(-1);
+ELS['range-cad'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '30d' }, currentTarget: { querySelectorAll: () => [] } }); R.after = ELS['range-cad'].html; R.url = OUT.urls.slice(-1);
 document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'reports' } })); document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'cadence' } })); await flush();
 R.gets = OUT.gets.slice(); window.PAGE_AGAIN.run(); await flush();""", pre="window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }];\n")
         r = out["R"]
@@ -993,8 +996,8 @@ R.gets = OUT.gets.slice(); window.PAGE_AGAIN.run(); await flush();""", pre="wind
         self.assertIn("Intel Brief", r["lanes"])
         self.assertIn("<caption class=\"sr\">Briefs per source and day</caption>", r["table"])
         self.assertIn("no watchdog reader", r["ann"])
-        self.assertIn('data-r="7d" aria-pressed="true"', r["first"])
-        self.assertIn('data-r="30d" aria-pressed="true"', r["after"])
+        self.assertIn('<option value="7d" selected>7 days</option>', r["first"])
+        self.assertIn('<option value="30d" selected>30 days</option>', r["after"])
         self.assertEqual(r["url"], [[["range", "30d"]]])
         self.assertEqual((r["gets"], out["gets"]), (["/api/briefs"], ["/api/briefs", "/api/briefs"]), "a second show reads nothing; Read again does")
         idle = self.run_page("", js=CADENCE_JS, pre="window.shell.view.current = () => 'reports';\n")
@@ -1009,7 +1012,7 @@ R.gets = OUT.gets.slice(); window.PAGE_AGAIN.run(); await flush();""", pre="wind
     def test_a_cadence_link_names_a_source_before_or_after_its_fold(self):
         """The Cadence half of the batch's fix of sd:15969: the lane of the source the fold made is the pressed one."""
         two = [self.garden("bed 1"), self.garden("bed 2")][1]
-        chip = "ELS['range-cad'].listeners.click[0]({ target: { closest: () => ({ dataset: { r: '30d' } }) } });"
+        chip = "ELS['range-cad'].listeners.change[0]({ target: { type: 'select-one', dataset: { pick: 'range' }, value: '30d' }, currentTarget: { querySelectorAll: () => [] } });"
         out = self.run_cadence(f"R.lanes = ELS.lanes.html; {chip} R.url = OUT.urls[OUT.urls.length - 1];", answer=f"() => [200, {json.dumps(two)}]",
                                search="?src=Garden%20Notes%2C%20bed%201&src=Garden%20Notes%2C%20bed%202&src=No%20Such%20Source")["R"]
         self.assertEqual(re.findall(r'data-src="([^"]+)" aria-pressed="true"', out["lanes"]), ["Garden Notes"])

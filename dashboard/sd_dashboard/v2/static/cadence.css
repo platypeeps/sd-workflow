@@ -1,6 +1,5 @@
 /* Hallmark · pre-emit critique: P5 H4 E4 S5 R5 V4 · Jobs' Cadence view (sd:15977): the strip's rules, moved from briefs.css as they were. Tokens only. */
 /* One lane per source over the range; a tick is one brief. */
-#view-cadence .filters .chips { margin: 0; }
 .cadence { margin: 0 0 var(--space-xl); }
 .lanes { display: grid; grid-template-columns: minmax(9rem, 13rem) minmax(0, 1fr); column-gap: var(--space-sm); }
 .lane { display: contents; }

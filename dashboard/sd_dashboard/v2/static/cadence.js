@@ -46,7 +46,7 @@
   function draw() {
     const end = Date.parse((M.read || new Date().toISOString()).slice(0, 10) + 'T00:00:00Z');
     DAYS = Array.from({ length: RANGES[range] }, (_, i) => new Date(end - (RANGES[range] - 1 - i) * DAY_MS).toISOString().slice(0, 10));
-    put($('range-cad'), html`${Object.keys(RANGES).map(r => html`<button class="chip" type="button" data-r="${r}" aria-pressed="${String(r === range)}">${r}</button>`)}`);
+    put($('range-cad'), window.shell.list.range('range', Object.keys(RANGES), range));
     lamps(); lanes();
   }
   function adopt(doc) {
@@ -61,11 +61,10 @@
       : read.skipped || read.capped ? { kind: 'partial', text: `${read.skipped ? `${plural(read.skipped, 'row')} skipped: not a brief. ` : ''}${read.capped ? `Only the newest ${read.shown} briefs are read; an older day can look quiet.` : ''}`.trim(), source } : null };
   }
 
-  $('range-cad').addEventListener('click', e => {
-    const c = e.target.closest('.chip'); if (!c || !Object.hasOwn(RANGES, c.dataset.r)) return;
-    range = c.dataset.r; draw();
+  $('range-cad').addEventListener('change', e => { const P = { range }; window.shell.list.pickChange(e, P, () => {
+    range = P.range; draw();
     window.shell.url([...src.map(s => ['src', s]), ...(range === '7d' ? [] : [['range', range]])]);
-  });
+  }); });
   $('lanes').addEventListener('click', e => {
     const t = e.target.closest('rect.tick'), b = e.target.closest('.lane-btn');
     if (t) location.href = `/briefs?row=${encodeURIComponent(t.dataset.id)}`;

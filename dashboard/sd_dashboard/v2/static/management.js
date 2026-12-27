@@ -151,12 +151,11 @@ const SETTING_COLS = [[null, html`<span class="sr">Settings</span>`, 'g'], ['nam
 const repoCols = () => RS.cols === 'settings' ? SETTING_COLS : REPO_COLS;
 // The text filter is one token on every list; Repos adds its managed and merge filters.
 const textChip = () => text.q ? [{ key: 'q', label: `Text: ${text.q}` }] : [];
-// sd:5504: each list's filter bar is Activity's (shell.list.fbar): its segments, the text as a token, then Clear all.
+// sd:5504: each list's filter bar is Activity's (shell.list.fbar): its selects, the text as a token, then Clear all.
 // The count sits on the list's title line while a filter hides rows (sd:5281).
-// A segment keeps its visible label: yes and no say nothing alone. The token holds the free words only, since a pressed
-// segment already shows a managed:, merge: or state: word, and removing the token keeps those words.
+// The token holds the free words only, no managed:, merge: or state: word, and removing it keeps those words.
 const FIELD = /^(managed|merge|state):\w+$/i;
-const filterSeg = (k, name, vals, on) => html`<div class="fgroup"><span class="label" aria-hidden="true">${name}</span>${shell.list.fseg(k, name, vals.map(v => ({ v, label: v, pressed: on === v })))}</div>`;
+const repoPick = (k, name, vals, opt) => shell.list.pick(k, name, vals.map(v => [v, v]), RS[k], opt);
 const filterBar = (parts, clear) => { const free = text.q.split(/\s+/).filter(w => w && !FIELD.test(w)).join(' ');
   return shell.list.fbar(html`${parts}${free ? shell.list.tok('q', '', `“${free}”`) : ''}`, { clear: !!clear }); };
 const hides = (n, all, noun) => n < all ? html`<span>${shell.list.count(n, all, noun)}</span>` : '';
@@ -239,7 +238,7 @@ function renderRepos() {
       <p class="tally">${hides(rows.length, ALL.length, 'repo')}<span>${REPOS.length} registered</span><span>${managed} managed</span><span>${auto} lane merge auto</span></p>
       <p class="tally" id="git-tally">${GIT ? html`${c.repos ?? 0} checkouts under ${tilde(GIT.root || '') || 'the fleet root'} · ${c.dirty ?? 0} dirty · ${c.ahead ?? 0} ahead · ${GIT.repos.filter(g => g.state === 'behind').length} behind default · git read ${seen(GIT)}` : html`<span class="g-unknown">▨</span> git state not read: ${why('git')}`}</p>
       <div class="tools"><button class="btn quiet sm" type="button" data-cmd="repos.refresh" data-obj="repos:git">${I('rotate-ccw')}<span>Refresh git state</span></button></div></div>
-    <div class="filters toolbar-2">${filterBar(html`${filterSeg('managed', 'Managed', ['yes', 'no'], RS.managed)}${filterSeg('merge', 'Lane merge', ['auto', 'manual'], RS.merge)}${filterSeg('research', 'Research', ['yes', 'no'], RS.research)}${filterSeg('cols', 'Columns', ['git', 'settings'], RS.cols)}`, repoChips().length)}</div>
+    <div class="filters toolbar-2">${filterBar(html`${repoPick('managed', 'Managed', ['yes', 'no'])}${repoPick('merge', 'Lane merge', ['auto', 'manual'])}${repoPick('research', 'Research', ['yes', 'no'])}${repoPick('cols', 'Columns', ['git', 'settings'], { all: null })}`, repoChips().length)}</div>
     ${rows.length ? html`<table class="ledger" aria-labelledby="repos-h" data-tfilter="page" data-toolbar="toolbar"><thead>${shell.list.sortHead(repoCols(), RS)}</thead>
       <tbody>${shown.map(r => html`<tr data-id="${'repo:' + r.path}" data-repo="${r.path}">
         <td class="g" aria-hidden="true">${I(r.registered ? 'settings' : 'folder-code')}</td>
@@ -257,12 +256,9 @@ function renderRepos() {
 const refreshRepos = () => window.shell.post('/api/repos/refresh', {}).then(reread).then(() => 'Git state refreshed');
 document.getElementById('view-repos')?.addEventListener('click', e => {
   if (e.target.closest('.rowact')) return;
-  const cols = e.target.closest('[data-f="cols"]');
-  if (cols) { RS.cols = cols.dataset.v === 'settings' ? 'settings' : 'git'; if (!repoCols().some(c => c[0] === RS.sort)) RS.sort = 'name'; renderRepos(); return setURL(); }
-  const f = e.target.closest('[data-f="managed"], [data-f="merge"], [data-f="research"]'), tr = e.target.closest('tr[data-repo]');
+  const tr = e.target.closest('tr[data-repo]');
   if (e.target.closest('[data-clear]')) { RS.managed = RS.merge = RS.research = null; text.q = ''; shell.filter(''); RS.page = 1; renderRepos(); return setURL(); }
   if (shell.list.sortBy(e, RS) || shell.list.paging(e, RS)) { shell.list.keepFocus(e, renderRepos); return setURL(); }
-  if (f) { RS[f.dataset.f] = RS[f.dataset.f] === f.dataset.v ? null : f.dataset.v; RS.page = 1; renderRepos(); return setURL(); }
   if (tr) selectRow(tr.dataset.id, true);
 });
 
@@ -532,6 +528,8 @@ function showProposals(open) {
   if (open) shell.openPane('tab-details');
 }
 document.getElementById('view-repos')?.addEventListener('change', e => {
+  // Another filter starts at page 1; a sort the new column set has no column for goes back to the name.
+  if (shell.list.pickChange(e, RS, () => { if (e.target.dataset.pick !== 'cols') RS.page = 1; if (!repoCols().some(c => c[0] === RS.sort)) RS.sort = 'name'; renderRepos(); setURL(); })) return;
   const c = e.target.closest('select[data-set], input[data-set]'); if (c) propose(c.dataset.set, c.value.trim());
 });
 document.getElementById('view-repos')?.addEventListener('click', e => {
