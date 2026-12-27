@@ -15,6 +15,7 @@ import subprocess
 from typing import Any, Iterable, Mapping
 
 import sd_lib
+import sd_route
 
 # Review lenses (#1194)
 #
@@ -144,8 +145,8 @@ GATE_NAME = re.compile(r"(?i)(?:gnu)?makefile|jenkinsfile|[^/]+\.(?:mk|sh|bash|z
 def gate_made(path: str) -> bool:
     """Whether the gate may be made of `path`, so the one-round rule takes it for neither a test nor prose
     (sd:15844's fence): a `GATE_NAME`, or any path with a dot part, `.github/` among them. The gate is the one
-    check of a later head there, and a commit that weakens it must meet a reader. `sd-review` asks it of prose
-    beside a lead's fix too (`lead_fix_scope`): a script under `docs/` is no prose the policy lets skip.
+    check of a later head there, and a commit that weakens it must meet a reader. `lead_fix_scope` asks it of
+    prose beside a lead's fix too: a script under `docs/` is no prose the policy lets skip.
     `GATE_NAME` knows a make file, a shell script and CI configuration. It knows no other script kind: a `.py`,
     a `.js` or a `.toml` under `docs/` still reads as prose there."""
     parts = path.split("/")
@@ -156,6 +157,70 @@ def more_than_prose(path: str) -> bool:
     """Whether `path` steers an agent or the gate may be made of it (`steers_agents`, `gate_made`): no prose that
     goes with a lead's fix unread, whatever `docs_skip` pattern holds it (sd:15846, sd:15844)."""
     return steers_agents(path) or gate_made(path)
+
+
+#: sd:15846. A README by its name, wherever it sits.
+README_NAME = re.compile(r"(?i)readme(?:\.(?:md|rst|txt))?")
+
+
+def prose_page(path: str, policy: Mapping[str, Any]) -> bool:
+    """Whether `path` is a design record, a docs page or a README (sd:15846): a `.md` under the top `docs/`, or a
+    README anywhere, that steers no agent, is no part of the gate (`more_than_prose`) and is in no `never_skip`."""
+    return ((path.startswith("docs/") and path.casefold().endswith(".md") or README_NAME.fullmatch(path.split("/")[-1]) is not None)
+            and not more_than_prose(path) and sd_route._first_match([path], policy.get("never_skip")) is None)
+
+
+def plain_lead_pass(record: dict, since: str) -> str:
+    """Why `record` is no pass a fix delta may verify from, or "" (sd:14158): it read the branch through a lens, not as
+    code (sd:13401), it rests on a ruling, a rebuttal or a held repeat, which judged its head alone, or the lane
+    recorded for the branch since (`sd_lib.lane_since`)."""
+    if record.get("status") not in ("clean", "advisory", "blocking") or not isinstance(record.get("head"), str):
+        return "no earlier lead pass to verify a fix against"
+    if record.get("lens"):  # only a plain run narrows (`lead_branch_review`), so any lens is another kind
+        return f"the lead pass read the branch through the {record['lens']} lens, not as code"
+    if record.get("head_only") or record.get("rebuttals") != 0 or record["status"] != "blocking" and record.get("held") != []:
+        return "the lead pass rests on a ruling, a rebuttal or a held repeat, which judged its head alone"
+    return since
+
+
+def beside_a_fix(path: str, places: set[str], policy: Mapping[str, Any]) -> bool:
+    """Whether a lead's fix verification reads `path` in the delta alone: a file the findings name, a test, a
+    `prose_page` (sd:15846), or other prose the policy lets skip that is not `more_than_prose` (sd:15844)."""
+    return (path in places or sd_lib.is_test_file(path) or prose_page(path, policy)
+            or sd_route.skippable(path, policy) and not more_than_prose(path))
+
+
+def lead_fix_scope(root: pathlib.Path, record: dict, head: str, since: str, default: str, policy: Mapping[str, Any],
+                   pages: bool = False) -> list[str] | str:
+    """The files changed since `record`'s head when a fix verification may read them alone, else why not (sd:14158).
+
+    Each file goes `beside_a_fix`; with `pages`, the lane's first pass, each must be a `prose_page` (sd:15846).
+    `default`: the ref the branch forks from."""
+    if why := plain_lead_pass(record, since) or ("the lead pass is of this head" if record["head"] == head else ""):
+        return why
+    reviewed = str(record["head"])
+    if not sd_lib.same_review_binding(record.get("binding"), sd_lib.lead_review_binding(root)):
+        return "the review tools or policy changed since the lead pass"
+    if sd_lib.git_output(["merge-base", "--is-ancestor", reviewed, head], root) is None:
+        return f"the lead pass of {reviewed[:12]} is no ancestor of HEAD"
+    if sd_lib.git_output(["rev-list", "--merges", "--count", f"{reviewed}..{head}"], root) != "0":
+        return f"a merge since {reviewed[:12]} may bring in callers the fix delta does not show"
+    if not (old := sd_lib.git_output(["merge-base", reviewed, default], root)) or record.get("base") != old:
+        return f"the lead pass of {reviewed[:12]} did not review from its fork from {default}"
+    paths = [path for path in (sd_lib.git_output(["diff", "--name-only", "-z", "--no-renames", reviewed, head], root) or "").split("\0") if path]
+    places = set(sd_lib.blocking_places(record.get("findings") or []))
+    outside = [path for path in paths if not (prose_page(path, policy) if pages else beside_a_fix(path, places, policy))]
+    allowed = "the design records, docs pages and READMEs" if pages else "the findings' files, tests and prose"
+    return (f"{outside[0]} is outside {allowed}" if outside else paths) or f"nothing changed since {reviewed[:12]}"
+
+
+def lead_fix_report(record: dict) -> dict:
+    """The lead's `record` as the prior report a fix verification of a later head reads (sd:14158, sd:15846)."""
+    return {
+        "scope": "branch", "status": record["status"], "subject": {"head": record["head"], "base": record["base"]},
+        "covers_from": record["base"], "lens": record.get("lens"), "binding": record.get("binding"), "reviewed_by": record.get("reviewed_by") or [],
+        "findings": [row for row in record.get("findings") or record.get("held") or [] if isinstance(row, dict) and isinstance(row.get("path"), str)],
+        "remote_reviews": {"copilot": {"automatic": record.get("copilot_automatic")}}}
 
 
 #: A skill, design or spec file by name, wherever it sits: never research prose (note #123040 on sd:13072; round 3

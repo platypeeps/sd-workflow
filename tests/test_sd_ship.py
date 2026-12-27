@@ -10475,6 +10475,144 @@ roles:
                 self.commit_files({"src.py": "value = 3\n", name: "words\n"})
                 self.assert_full_lead_review()
 
+    PAGES = {"README.md": "words\n", "docs/guide.md": "a page\n", "docs/work/2026-01-01-x/design.md": "---\nitem: sd:1\n---\n\n# Design\n\n"
+             "## Acceptance criteria\n\n- It works.\n",
+             "lib/part/README.md": "words\n"}
+
+    def test_a_fix_of_prose_pages_alone_is_read_and_recorded_for_the_lane(self):
+        """sd:15846: the delta of a prose-only fix routed to the docs-only tier, so no reader read it, the pass was
+        `skipped` and unrecorded, and the lane read the whole branch. One reader reads the delta and the lane reuses it."""
+        calls = self.lead_reviewed_branch()
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        head = self.commit_files(self.PAGES)
+        verified = self.lead_review()
+        self.assertEqual((verified["subject"]["base"], verified["status"]), (reviewed, "clean"))
+        self.assertEqual(sorted(verified["subject"]["paths"]), sorted(self.PAGES))
+        self.assertEqual(self.lead_record()["head"], head)
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare()["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's verify pass covers")
+
+    def test_the_lane_reviews_only_the_prose_pages_added_since_the_lead_pass(self):
+        """sd:15846: a design record, a README or a docs page committed after the lead's pass cost a full branch
+        review in the lane. It verifies those commits from the lead's pass, and the receipt still clears the merge."""
+        calls = self.lead_reviewed_branch()
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        head = self.commit_files(self.PAGES)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.prepare()
+        [entry] = self.operation().state["passes"]
+        self.assertEqual((entry["base"], entry["report"]["subject"]["base"]), (reviewed, reviewed), said.getvalue())
+        self.assertEqual(sorted(entry["report"]["subject"]["paths"]), sorted(self.PAGES))
+        self.assertTrue(calls.exists(), "no reader read the pages")
+        self.assertEqual(self.operation().review_inputs(head)["status"], "clean")
+
+    def test_the_lane_verifies_a_blocked_lead_pass_s_prose_fix_with_its_blockers(self):
+        """sd:15846: the blocker sits in a README, and its fix is prose: the lane verifies it and carries the blocker."""
+        self.lead_reviewed_branch()
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.rewrite_lead_record(status="blocking", findings=[
+            {"path": "README.md", "line": 1, "severity": "high", "summary": "wrong command", "disposition": "blocking"}])
+        self.commit_files({"README.md": "words\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        [entry] = self.operation().state["passes"]
+        self.assertEqual(entry["base"], reviewed)
+
+    def assert_full_lane_review(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        entry = self.operation().state["passes"][-1]
+        self.assertIsNone(entry["base"], "the lane narrowed to a fix verification")
+        self.assertEqual(entry["report"]["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
+
+    def test_any_other_file_since_the_lead_pass_gets_the_full_lane_review(self):
+        """sd:15846's fence: a file an agent reads as instructions, a `never_skip` path, a test and code are no page."""
+        for name in ("CLAUDE.md", "AGENTS.md", ".claude/rules/a.md", "skills/sd-x/README.md", "agents/reader.md",
+                     "jobs/nightly.job", "templates/design.md", "docs/AGENTS.md", "docs/spec/wire.md", "docs/build.py",
+                     "docs/ci.yaml", "tests/test_src.py", "NOTES.md", "src.py"):
+            with self.subTest(name=name):
+                self.doCleanups()
+                self.setUp()
+                self.lead_reviewed_branch()
+                self.commit_files({"README.md": "words\n", name: "words = 3\n"})
+                self.assert_full_lane_review()
+
+    def test_a_rebase_a_merge_or_no_lead_pass_gets_the_full_lane_review_of_a_prose_fix(self):
+        """sd:15846's fence: the reviewed head is gone, main's code came in, or nothing was reviewed."""
+        def rebased() -> None:
+            _git(self.root, "commit", "-q", "--amend", "-m", "reworded\n\nAuthored-with: human")
+
+        def merged() -> None:
+            self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"src_caller.py": "import src\n"})
+            _git(self.root, "fetch", "-q", "origin")
+            _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+
+        def unrecorded() -> None:
+            self.rewrite_lead_record(branch="another")
+        for change in (rebased, merged, unrecorded):
+            with self.subTest(change=change.__name__):
+                self.doCleanups()
+                self.setUp()
+                self.lead_reviewed_branch()
+                change()
+                self.commit_files({"README.md": "words\n"})
+                self.assert_full_lane_review()
+
+    def test_a_first_pass_with_a_base_clears_only_from_the_lead_pass_it_names(self):
+        """sd:15846: the first stored pass read a delta alone, so a receipt whose link to the lead's report is
+        missing or names another report covers no branch."""
+        self.lead_reviewed_branch()
+        head = self.commit_files({"README.md": "words\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        operation = self.operation()
+        [entry] = operation.state["passes"]
+        for lead in (None, "text", {**entry["lead_pass"], "report_digest": "0" * 64}, {**entry["lead_pass"], "head": head}):
+            with self.subTest(lead=lead), self.assertRaisesRegex(ship.Refusal, "does not continue the lead's reviewed head"):
+                operation.state["passes"] = [{**entry, "lead_pass": lead}]
+                operation.review_inputs(head)
+
+    def test_a_lead_pass_the_lane_cannot_judge_or_was_told_to_drop_gets_the_full_review_of_a_prose_fix(self):
+        """sd:15846: an unknown Copilot answer, a record that does not read and a restart each read the branch whole."""
+        def undecided() -> None:
+            self.rewrite_lead_record(copilot_automatic=None)
+
+        def unread() -> None:
+            broken = patch.object(sys.modules["sd_ship_kind"].sd_lib, "stored_lead", side_effect=OSError("no hub"))
+            broken.start()
+            self.addCleanup(broken.stop)
+
+        def restarted() -> None:
+            self.operation().save(superseded_reviews=[{"reason": "a fresh review", "passes": []}])
+        for change in (undecided, unread, restarted):
+            with self.subTest(change=change.__name__):
+                self.doCleanups()
+                self.setUp()
+                self.lead_reviewed_branch()
+                self.commit_files({"README.md": "words\n"})
+                change()
+                self.assert_full_lane_review()
+
+    def test_a_prose_pass_that_died_is_retried_over_the_whole_branch(self):
+        """sd:15846, failure table: a pass from the lead's that left no report verified nothing; its retry is full."""
+        self.lead_reviewed_branch()
+        head = self.commit_files({"README.md": "words\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        operation = self.operation()
+        [entry] = operation.state["passes"]
+        operation.save(passes=[{key: value for key, value in entry.items() if key != "report"}], reviewed_head=None)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--retry-review")
+        first, retried = self.operation().state["passes"]
+        self.assertIn("lead_pass", first)
+        self.assertIsNone(retried["base"])
+        self.assertNotIn("lead_pass", retried)
+        self.assertEqual(retried["report"]["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
+        self.assertEqual(self.operation().review_inputs(head)["status"], "clean")
+
     def test_a_test_only_commit_after_a_gate_failure_gets_a_fix_verification(self):
         """sd:14158: the lead pass was clean, the lane's gate failed, and the fix adds a test alone."""
         self.tiered_branch({"src.py": "value = 2\n"}, check="exit 1")
@@ -11240,7 +11378,7 @@ roles:
                 args = review.build_parser().parse_args(["--scope", "branch"])
                 record = {"status": "clean", "head": old, "base": fork, "binding": {}, "lens": lens, "held": []}
                 with patch.object(review.sd_lib, "lead_record", return_value=(record, new, "")), \
-                        patch.object(review, "lead_fix_scope", return_value=["tests/test_a.py"]), \
+                        patch.object(review.sd_review_lenses, "lead_fix_scope", return_value=["tests/test_a.py"]), \
                         contextlib.redirect_stderr(io.StringIO()):
                     review.lead_fix_verification(self.root, args, {})
                 self.assertEqual(args.lead_fix["lens"], lens)

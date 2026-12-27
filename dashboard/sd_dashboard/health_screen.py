@@ -89,8 +89,8 @@ __all__ = ["AREAS", "VIEWS", "document", "part", "summary"]
 
 #: The design's areas, in its order: id, name, the reader's source line, and what no reader covers yet.
 AREAS = (
-    ("disk", "Disk", "df -kPl · du -k -d 1 per dashboard.disk_storage folder · git worktree list per registered repo",
-     ("build output sizes (its presence is read, not its size)", "build output in worktrees not yet merged")),
+    ("disk", "Disk", "df -kPl · du -k -d 1 per dashboard.disk_storage folder · git worktree list per registered repo · "
+     "du -k -s per worktree build folder", ("build output in repositories with no origin/HEAD",)),
     ("cred", "Credentials", "sd db credentials (nightly) → state heartbeat credentials:nightly", ()),
     ("wt", "Worktrees", "the fleet's .git/worktrees registrations", ()),
     ("br", "Branches", "git for-each-ref --merged=origin/HEAD refs/heads per registered repo · "
@@ -340,11 +340,7 @@ def _protection_rows(found: list[dict]) -> tuple[list[dict], dict]:
                   "at": max(observed) if observed else None}
 
 
-def _size(kb: int) -> str:
-    """The design's size wording: MiB, GiB or TiB from a count of KiB."""
-    if kb >= 1024 ** 3:
-        return f"{kb / 1024 ** 3:.2f} TiB"
-    return f"{kb / 1024 ** 2:.1f} GiB" if kb >= 1024 ** 2 else f"{round(kb / 1024)} MiB"
+_size = health_collectors.human_kb
 
 
 def _unread_repos(found: list[str], area: str, reason: str, fix: str, key: str) -> dict:
@@ -447,7 +443,8 @@ def _volume_name(mount: str) -> str:
 
 
 def _disk_rows(scan: dict) -> tuple[list[dict], dict]:
-    """A row per volume past 80%, the three biggest folders per storage folder, and merged worktrees with build output."""
+    """A row per volume past 80%, the three biggest folders per storage folder, merged worktrees with build output, and the
+    largest worktree build folders."""
     rows = []
     volumes = [{**volume, "name": _volume_name(volume["mount"])} for volume in scan["volumes"]]
     for volume in volumes:
@@ -547,6 +544,7 @@ def _disk_rows(scan: dict) -> tuple[list[dict], dict]:
             "kind": "Disk · worktree build output", "cli": "git worktree list --porcelain",
             "facts": {**rule, "Found": "0 merged with build output"},
         })
+    rows += health_collectors.largest_build_rows(build.get("sizes") or {})  # a reading stored before sd:16026 has none
     if repos := build.get("unread_repos"):  # a scan kept from before sd:15893 has none
         rows.append(_unread_repos(repos, "build", "a git error or a failed folder lookup, so its worktrees were not listed",
                                   "git -C <repo> worktree list --porcelain", "unread-repos"))
