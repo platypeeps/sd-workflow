@@ -652,6 +652,18 @@ class TheCloseBack(CloseCase):
         again = self.run_loop()
         self.assertEqual((len(self.forge.calls), again.skipped), (1, []))
 
+    def test_a_pull_request_gets_no_comment_and_no_close(self):
+        """sd:15834: the answer said `pull`, as intake reads it, and close-back closed the pull request."""
+        self.done()
+        self.forge.issues[12] = {"pull": True}
+        result = self.run_loop()
+        self.assertEqual((self.posted(), self.forge.closed, result.closed, result.ok), ([], {}, [], True))
+        self.assertEqual(result.skipped, [f"github:{SLUG}#12 (sd:{self.item}): the issue is a pull request, "
+                                          "so it gets no comment and no close"])
+        self.assertEqual(self.close_state(self.item)["state"], "pull")
+        self.assertIn("is a pull request: it gets no comment", self.notes(self.item)[-1])
+        self.assertEqual((self.run_loop().skipped, len(self.forge.calls)), ([], 1))
+
     def test_a_failed_read_before_the_comment_posts_nothing(self):
         self.done()
         self.forge.fail.append("issue")
@@ -1017,8 +1029,9 @@ class TheGitHubProvider(unittest.TestCase):
                 result = forge.run(connection, runner=runner)
                 paths = [argv[-3] if "--method" in argv else argv[2] for argv, _stdin in runner.calls]
                 here = [f"repos/{SLUG}/issues/12", f"repos/{SLUG}/issues/12/comments", f"repos/{SLUG}/issues/12"]
-                self.assertEqual(paths, here if outcome in ("open", "closed") else here[:1])
-                self.assertEqual((result.ok, len(result.closed)), (outcome is not None, int(outcome in ("open", "closed"))))
+                closes = outcome in ("open", "closed") and "pull_request" not in reply  # sd:15834
+                self.assertEqual(paths, here if closes else here[:1])
+                self.assertEqual((result.ok, len(result.closed)), (outcome is not None, int(closes)))
 
     def test_a_comment_without_text_makes_the_search_unknown_unless_the_mark_is_found(self):
         """Review round 4, advisory: a body that does not read may be the earlier comment. Unknown posts nothing."""

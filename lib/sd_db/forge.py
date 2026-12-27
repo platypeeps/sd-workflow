@@ -18,7 +18,8 @@ a comment, and a close.
                   `fields.forge.intake`, one transaction                                  index refuses a second item
     intake viewer nothing                                  who is signed in is not read   files nothing; reads it again
     close read    nothing; `close.state` = moved for an    the issue is not read          reads it again, posts nothing
-                  issue that left the repository
+                  issue that left the repository, pull
+                  for a pull request
     close intent  `fields.forge.close` = commenting, with  nothing left the machine       posts under the same token
                   the comment's token, outcome and hold
     comment       the forge's comment, marked with the     unknown: posted or not         looks for the token in the
@@ -215,7 +216,7 @@ class Looped:
 
     filed: list[str] = field(default_factory=list)
     closed: list[str] = field(default_factory=list)
-    #: Repositories set to `file` the loop cannot serve, and issues that moved away, each with its reason.
+    #: Repositories set to `file` the loop cannot serve, and issues it does not close, each with its reason.
     skipped: list[str] = field(default_factory=list)
     #: What failed, each retried by the next run.
     problems: list[str] = field(default_factory=list)
@@ -457,20 +458,22 @@ def _record(connection: sqlite3.Connection, item: int, close: dict, /, **change)
 
 
 def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], provider, path: str, state: dict,
-               result: Looped, check) -> bool:
-    """One item's comment and close, from the step `state` names. Raises at the step that failed.
+               result: Looped, check) -> str:
+    """One item's comment and close, from the step `state` names: `""` once closed. Raises at the step that failed.
 
-    False for an issue that moved to another repository since intake: this repository's policy says nothing there,
-    so it gets no comment and no close, and the item records the move.
+    Else why it gets no comment and no close, which the item records: the issue moved to another repository since
+    intake, where this repository's policy says nothing, or the forge says the number is a pull request (sd:15834).
     """
     _tracker, slug, number = ref
     item = row["id"]
-    if _step("the read of the issue", provider.issue, slug, number)["state"] == "moved":
+    issue = _step("the read of the issue", provider.issue, slug, number)
+    if issue["state"] == "moved" or issue["pull"]:
+        settled, why = ("moved", "moved to another repository") if issue["state"] == "moved" else ("pull", "is a pull request")
         with transaction(connection):
-            _record(connection, item, state, state="moved")
-            add_note(connection, item, "comment", f"{provider.name} issue {slug}#{number} moved to another repository: "
-                     "it gets no comment and no close from this one.", session=SESSION)
-        return False
+            _record(connection, item, state, state=settled)
+            add_note(connection, item, "comment", f"{provider.name} issue {slug}#{number} {why}: "
+                     "it gets no comment and no close from this repository.", session=SESSION)
+        return f"the issue {why}, so it gets no comment and no close"
     notes = _step("the read of the item's notes", lambda: connection.execute(
         "SELECT kind, body, session FROM note WHERE item = ? ORDER BY timestamp, id", (item,)).fetchall())
     outcome, reason = _outcome(row, notes)
@@ -500,7 +503,7 @@ def _close_one(connection: sqlite3.Connection, row, ref: tuple[str, str, int], p
                  session=SESSION)
     if held:
         result.held.append(f"{row['external_id']} (sd:{item}): {held}")
-    return True
+    return ""
 
 
 def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, check) -> None:
@@ -514,21 +517,20 @@ def _close_back(connection: sqlite3.Connection, served: dict, result: Looped, ch
         held = forge.get("close")
         state: dict = dict(held) if isinstance(held, dict) else {}
         path, provider = served.get(ref[1].lower(), (None, None))
-        if state.get("state") in ("closed", "moved") or provider is None or provider.tracker != ref[0]:
+        if state.get("state") in ("closed", "moved", "pull") or provider is None or provider.tracker != ref[0]:
             continue  # settled, or no checkout of its repository is `file`
         name = f"{row['external_id']} (sd:{row['id']})"
         try:
             path = _step("the read of the item's checkout", _governing, connection, row, ref[1], provider, path)
             if not _step("the read of the policy", _on, connection, path):
                 continue  # its checkout is not `file` now: the policy is read again before each item
-            closed = _close_one(connection, row, ref, provider, path, state, result, check)
+            left = _close_one(connection, row, ref, provider, path, state, result, check)
         except ForgeError as error:
             result.problems.append(f"{name}: {error}")
         except (SdDbError, sqlite3.Error) as error:
             result.problems.append(f"{name}: its close state was not written: {error}")
         else:
-            (result.closed if closed else result.skipped).append(
-                name if closed else f"{name}: the issue moved to another repository, so it gets no comment and no close")
+            (result.skipped if left else result.closed).append(f"{name}: {left}" if left else name)
 
 
 def _step(step: str, call, *args):
