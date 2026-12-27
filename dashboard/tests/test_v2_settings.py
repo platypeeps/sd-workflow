@@ -890,6 +890,80 @@ class TheInstallGateRun(unittest.TestCase):
         self.assertEqual(self.where(target), (self.first, "main"))
         self.assertIn("reserved by the backbone", str(said.exception))
 
+    class Killed(BaseException):
+        """The dashboard's process ends here: no `except` or answer of its own runs."""
+
+    def stopped(self, at, payload):
+        """Run a verb whose process ends as the step `at` starts, by the first word `_verb` or `_git` gets there."""
+        verb, real = settings_screen._verb, settings_screen._git
+
+        def end(step):
+            def run(*args, **kwargs):
+                if args[0] == at:
+                    raise self.Killed()
+                return step(*args, **kwargs)
+            return run
+
+        with mock.patch.object(settings_screen, "_verb", end(verb)), mock.patch.object(settings_screen, "_git", end(real)), \
+                self.assertRaises(self.Killed):
+            plugin_verb(payload)
+
+    def test_an_install_stopped_after_the_move_goes_back_when_its_retry_is_refused(self):
+        """sd:15894: the clone moves, then the plugin is registered. A process that ended between the two left the clone at
+        the picked commit, and the retry took that commit for where the clone had been. The move names the way back in
+        git's own log of HEAD."""
+        clone, fresh = self.clone(managed=True), self.fresh(settings_screen.clones_folder() / "example  fresh")
+        pinned = self.fresh(settings_screen.clones_folder() / "example-pinned")
+        git(pinned, "checkout", "-q", "--detach")
+        second = self.commit("Second", **{"alpha/README.md": "Two.\n", "beta/sd-plugin.json": json.dumps({"prefix": "bb", "configg": {}})})
+        for folder, on, follow in ((clone, "main", {}), (clone, "main", {"follow": True}), (fresh, "main", {}),
+                                   (fresh, "main", {"follow": True}), (pinned, "", {"follow": True})):
+            with self.subTest(folder=folder.name, follow=bool(follow)):
+                git(folder, "fetch", "-q")
+                install = {"verb": "add", "name": str(folder / "beta"), "commit": second, **follow}
+                if follow:
+                    self.stopped("branch", install)  # on the branch, before it tracks origin
+                self.stopped("add", install)  # and the retry can end one step on
+                self.assertEqual(self.where(folder), (second, "main" if follow else ""))
+                with self.assertRaises(ValueError) as said:
+                    plugin_verb(install)
+                self.assertIn("outside the closed vocabulary: configg", str(said.exception))
+                self.assertTrue(str(said.exception).endswith(f". {folder} is back at {self.first[:12]}."), str(said.exception))
+                self.assertEqual(self.where(folder), (self.first, on))
+
+    def test_an_install_that_ended_or_a_clone_moved_since_is_not_taken_back(self):
+        """sd:15894, the other side: the way back is one stopped Install's. It is not used once that Install registered its
+        plugin, once a newer move is in the log, or where the branch holds a commit made since."""
+        clone = self.clone(managed=True)
+        second = self.commit("Second", **{"gamma/sd-plugin.json": json.dumps({"prefix": "sd"})})
+        git(clone, "fetch", "-q")
+        beta, gamma = ({"verb": "add", "name": str(clone / name), "commit": second} for name in ("beta", "gamma"))
+
+        def refused():
+            with self.assertRaises(ValueError) as said:
+                plugin_verb(gamma)
+            self.assertIn("reserved by the backbone", str(said.exception))
+            return self.where(clone)
+
+        self.stopped("reflog", beta)  # registered, and the process ended before the log said so
+        self.assertEqual(sorted(e["prefix"] for e in settings_screen._entries()), ["aa", "bb"])
+        self.assertEqual(refused(), (second, ""))
+        real_sd("plugin", "remove", str(clone / "beta"))
+        git(clone, "checkout", "-q", "main")
+        plugin_verb(beta)
+        real_sd("plugin", "remove", str(clone / "beta"))  # an Install that ended, then a Remove: nothing was stopped
+        self.assertEqual(refused(), (second, ""))
+        git(clone, "checkout", "-q", "main")
+        self.stopped("add", beta)
+        git(clone, "checkout", "-q", "main")
+        git(clone, "checkout", "-q", "--detach", second)  # moved by hand since
+        self.assertEqual(refused(), (second, ""))
+        git(clone, "checkout", "-q", "main")
+        self.stopped("add", beta)
+        mine = git(clone, "commit-tree", "-p", self.first, "-m", "Mine", "main^{tree}")
+        git(clone, "branch", "-f", "main", mine)
+        self.assertEqual((refused(), git(clone, "rev-parse", "main")), ((second, ""), mine))
+
     def test_the_question_names_what_a_sibling_the_move_takes_along_declares(self):
         """Lead review (sd:15929): a move takes every registered plugin of the checkout to the commit, and the
         question read the picked plugin's manifest only. A command the commit adds to a sibling was not in it, and

@@ -38,6 +38,7 @@ setting rows read and written on the page's own connection (`sd_db.writes`), as 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -237,12 +238,13 @@ def clones() -> list:
     return sorted(p for p in folder.iterdir() if (p / ".git").is_dir() and not p.name.startswith(".")) if folder.is_dir() else []
 
 
-def _git(*args: str, cwd=None, seconds: float = 20.0, stdin: str | None = None):
+def _git(*args: str, cwd=None, seconds: float = 20.0, stdin: str | None = None, action: str = ""):
     import os
 
     fed: dict = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=seconds, check=False,
-                          **fed, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https:ssh"})
+                          **fed, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https:ssh",
+                                       **({"GIT_REFLOG_ACTION": action} if action else {})})
 
 
 def repositories() -> list[dict]:
@@ -566,7 +568,7 @@ def _on(top: str) -> str:
     return _git("symbolic-ref", "-q", "--short", "HEAD", cwd=top).stdout.strip()
 
 
-def _attach(top: str, commit: str) -> None:
+def _attach(top: str, commit: str, action: str = "") -> None:
     """Put a checkout on origin's default branch at `commit`, tracking origin: it follows Latest. A clone the dashboard
     made, or one that was on that branch before `sd plugin update --commit` pinned it (`_update_at`). A branch that
     holds a commit `commit` does not is refused, never moved."""
@@ -581,7 +583,7 @@ def _attach(top: str, commit: str) -> None:
             raise ValueError(f"Not moved: {branch} in {top} holds {ahead or 'some'} commit{'s' * (ahead != '1')} that "
                              f"{commit[:12]} does not. Merge or reset it by hand, or pick a version.")
     for args in (("checkout", "--no-overwrite-ignore", "-B", branch, commit), ("branch", f"--set-upstream-to=origin/{branch}", branch)):
-        done = _git(*args, cwd=top, seconds=60)
+        done = _git(*args, cwd=top, seconds=60, action=action)
         if done.returncode:
             raise ValueError(f"git did not put {top} on {branch}: {(done.stderr.strip().splitlines() or ['no reason given'])[-1]}")
 
@@ -754,14 +756,14 @@ def request_plugins(payload) -> object:
         top, head = _head(name)
         # A picked mode is applied to a clone the dashboard made also when HEAD has nowhere to move (outside review,
         # sd:15862): a version at the clone's commit detaches it, or the nightly refresh moves what the operator pinned.
-        if head != commit or (_managed(top) and follow != _following(top)):
+        if head != commit or (_managed(top) and (follow != _following(top) or _held(str(top)))):
             if not isinstance(commit, str) or not COMMIT.fullmatch(commit) or not _managed(top):
                 raise ValueError("Not installed: the folder is not at the commit the preview named. Read the preview again.")
             return lambda connection: _add_at(name, top, commit, follow)
     return lambda connection: _forget(name) if verb == "forget" else _verb(verb, name)
 
 
-def _update_at(name: str, commit: str, follow: bool):
+def _update_at(name: str, commit: str, follow: bool, action: str = ""):
     """Update to the commit the preview named. A version pins the checkout there, detached. Latest (`follow`) leaves it
     on origin's default branch, where the hub's refresh job moves it to each new commit: a checkout already there
     fast-forwards, a clone the dashboard made is pinned at the commit and then put on the branch, and your own checkout
@@ -772,7 +774,7 @@ def _update_at(name: str, commit: str, follow: bool):
     commit too and put back on its branch, which must fast-forward there, as sd asks of a plain update."""
     top, head = _head(name)
     if not follow or not top or not head:  # `_head` names both or neither
-        return _verb("update", name, "--commit", commit)
+        return _verb("update", name, "--commit", commit, action=action)
     if _following(top):
         if _git("rev-parse", "--verify", "--quiet", "@{upstream}^{commit}", cwd=top).stdout.strip() != commit:
             raise ValueError("Not updated: the repository moved since you read the preview. Read it again.")
@@ -785,11 +787,11 @@ def _update_at(name: str, commit: str, follow: bool):
         raise ValueError(f"Not updated: {top} is your own checkout and is not on origin's default branch. Switch it "
                          "there to follow Latest, or pick a version.")
     branch = _on(top)
-    moved = _verb("update", name, "--commit", commit) if head != commit else {"verb": "update", "name": name, "said": []}
+    moved = _verb("update", name, "--commit", commit, action=action) if head != commit else {"verb": "update", "name": name, "said": []}
     if isinstance(moved, tuple):
         return moved
     try:
-        _attach(top, commit)
+        _attach(top, commit, action)
     except ValueError as refused:
         raise ValueError(f"{str(refused).rstrip('.')}.{_back(top, head, branch)}") from None
     return {**moved, "said": [*moved["said"], "following Latest"]}
@@ -811,40 +813,72 @@ def _back(top: str, head: str | None, branch: str) -> str:
     return f" {top} was not put back at {head[:12]}: {why}" if why else f" {top} is back at {head[:12]}."
 
 
+#: What git's own log of HEAD says of a move `_add_at` makes: the branch ("-" for none) and commit to go back to, and the plugin.
+MOVED = re.compile(r"sd install from (\S+) ([0-9a-f]{40}) for (.+)")
+
+
+def _held(top: str) -> tuple[str, str] | None:
+    """The commit and branch the clone was at before an Install that stopped between its move and `sd plugin add`
+    (sd:15894), or None. Any later move writes a newer entry over it, a registered plugin means that Install ended, and a
+    branch that has moved since holds commits `_back` would drop."""
+    found = MOVED.fullmatch(_git("log", "-g", "-1", "--format=%gs", "HEAD", cwd=top).stdout.strip())
+    if not found or found[3] in [_logged(e.get("root")) for e in _entries()]:
+        return None
+    branch, head = found[1].removeprefix("-"), found[2]
+    tip = _git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=top).stdout.strip() if branch else head
+    return (head, branch) if tip in (head, _head(top)[1]) else None
+
+
+def _logged(root: object) -> str:
+    """A plugin's folder as git's log spells it: git folds each run of spaces there into one."""
+    return " ".join(str(Path(str(root)).resolve()).split())
+
+
 def _add_at(name: str, top: str, commit: str, follow: bool = False):
     """Install a picked version from a repository the dashboard cloned: move the clone to `commit`, then register.
 
     A clone that holds registered plugins moves through `sd plugin update`, which validates each of them and rolls back;
     one that holds none is switched when it has no changed file: detached for a version, on origin's default branch for
-    Latest (`follow`). A refused Install puts the clone back where it was (`_back`): the plugins registered from it moved with it."""
-    head, branch = _head(top)[1], _on(top)
+    Latest (`follow`). A refused Install puts the clone back where it was (`_back`): the plugins registered from it moved with it.
+    Each move names that place in git's log of HEAD, so a retry of an Install that stopped here goes back there too (`_held`)."""
+    head, branch = _held(top) or (_head(top)[1], _on(top))
+    action = f"sd install from {branch or '-'} {head} for {_logged(name)}"
     members = [e for e in _entries() if e.get("checkout") == top]
     if members:
-        moved = _update_at(str(members[0]["root"]), commit, follow)
+        moved = _update_at(str(members[0]["root"]), commit, follow, action)
         if isinstance(moved, tuple):
             return moved
     else:
         if _git("status", "--porcelain", cwd=top).stdout.strip():
             raise ValueError(f"Not installed: {top} has changed files, so it was not moved to {commit[:12]}.")
         if follow:
-            _attach(top, commit)
+            _attach(top, commit, action)
         else:
-            done = _git("checkout", "--no-overwrite-ignore", "--detach", commit, cwd=top, seconds=60)
+            done = _git("checkout", "--no-overwrite-ignore", "--detach", commit, cwd=top, seconds=60, action=action)
             if done.returncode:
                 raise ValueError(f"Not installed: git did not move {top} to {commit[:12]}: {(done.stderr.strip().splitlines() or ['no reason given'])[-1]}")
     try:
-        return _verb("add", name)
+        added = _verb("add", name)
     except ValueError as refused:
         raise ValueError(f"{str(refused).rstrip('.')}.{_back(top, head, branch)}") from None
+    if not isinstance(added, tuple):  # past its bound the outcome is unknown, and the way back stays
+        with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):  # installed, whatever the log then says
+            now = str(_head(top)[1])
+            _git("reflog", "write", "HEAD", now, now, "sd installed", cwd=top)
+    return added
 
 
-def _verb(verb: str, name: str, *more: str):
+def _verb(verb: str, name: str, *more: str, action: str = ""):
     """`sd plugin <verb>` as a child process with its own bound: an update's git steps can hang, which `pack_call` leaves
-    out (sd:15112). Nothing on stdin: `sd plugin remove` reads its question's answer there, and no answer is no."""
+    out (sd:15112). Nothing on stdin: `sd plugin remove` reads its question's answer there, and no answer is no.
+    `action` is what git's log says of a checkout the verb moves (`_held`)."""
+    import os
+
+    env = {**os.environ, "GIT_REFLOG_ACTION": action} if action else None
     try:
         with VERB_LOCK:
             done = subprocess.run([sys.executable, str(pack_library().parent / "bin" / "sd"), "plugin", verb, name, *more],
-                                  capture_output=True, text=True, timeout=VERB_SECONDS, check=False, stdin=subprocess.DEVNULL)
+                                  capture_output=True, text=True, timeout=VERB_SECONDS, check=False, stdin=subprocess.DEVNULL, env=env)
     except subprocess.TimeoutExpired:
         return 504, {"error": f"sd plugin {verb} ran past its {VERB_SECONDS:g} seconds, so whether {name} changed is "
                               "unknown; read it again", "unknown": True}
