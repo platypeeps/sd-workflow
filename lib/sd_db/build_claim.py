@@ -922,11 +922,11 @@ def state_code(named: set[str], patterns: tuple[str, ...] = STATE_CODE) -> list[
     return sorted(name for name in named if hit(name))
 
 
-def named_files(connection, item: int) -> set[str]:
-    """The files `item`'s title and body name, compared exactly (sd:11326): its likely files in a bundle."""
+def _item_texts(connection, item: int) -> list[str]:
+    """`item`'s title and every string of its body; none for no such item."""
     row = connection.execute("SELECT title, body FROM item WHERE id = ?", (item,)).fetchone()
     if row is None:
-        return set()
+        return []
     texts, pending = [row["title"] or ""], [row["body"]]
     try:
         pending = [json.loads(row["body"])] if row["body"] else []
@@ -940,7 +940,13 @@ def named_files(connection, item: int) -> set[str]:
             pending.extend(value.values())
         elif isinstance(value, list):
             pending.extend(value)
-    return {path.removeprefix("./").rstrip(".") for text in texts for path in _PATH.findall(text)} - {""}
+    return texts
+
+
+def named_files(connection, item: int) -> set[str]:
+    """The files `item`'s title and body name, compared exactly (sd:11326): its likely files in a bundle."""
+    return {path.removeprefix("./").rstrip(".") for text in _item_texts(connection, item)
+            for path in _PATH.findall(text)} - {""}
 
 
 def area_rounds(connection, *, now: datetime | None = None) -> dict[str, float]:
@@ -983,42 +989,31 @@ def area_rounds(connection, *, now: datetime | None = None) -> dict[str, float]:
     return {area: blocking.get(area, 0) / items[area] for area in items}
 
 
-#: The `fields.risk` value of an item that adds a new mechanism (a command, flag, config key, state store, gate,
-#: check, file kind or document type): it builds alone and carries a failure table before review round 1
-#: (sd:11508); three such members of shared bundles drew most of their blockers from missing table rows.
-MECHANISM = "mechanism"
+#: A design's folder, `docs/work/<date>-<slug>`, alone or before a path in it, from the repository's root: never in a
+#: URL or under another folder. `docs/work/README.md` and `archive/` are none.
+_DESIGN = re.compile(r"(?<![\w/.@-])(?:\./)?(docs/work/[0-9]{4}-[0-9]{2}-[0-9]{2}-[\w-]+(?:\.[\w-]+)*)")
 
 
-def _fields(connection, item: int) -> dict:
-    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
-    try:
-        fields = json.loads(row["fields"] or "{}") if row else {}
-    except (TypeError, ValueError, RecursionError):
-        fields = {}
-    return fields if isinstance(fields, dict) else {}
+def designs(connection, item: int) -> set[str]:
+    """The `docs/work/<date>-<slug>` folders `item`'s title and body name."""
+    return {folder for text in _item_texts(connection, item) for folder in _DESIGN.findall(text)}
 
 
 def mechanism(connection, item: int) -> bool:
-    """Whether `item` is marked `fields.risk` `mechanism`: it adds a new mechanism (sd:11508)."""
-    return _fields(connection, item).get("risk") == MECHANISM
+    """Whether `item` adds a new mechanism: it names a docs/work design (sd:15879; no mark says so). It builds alone
+    and carries a failure table before review round 1 (sd:11508)."""
+    return bool(designs(connection, item))
 
 
 def risk(connection, item: int, history: dict[str, float]) -> tuple[bool, str]:
     """Whether `item` reads low risk for a big bundle, and why (sd:11326), `history` from `area_rounds`.
 
-    `fields.risk` `low` or `normal` decides; else an item that names a `docs/work/` design (it moves state in
-    steps, so it carries a failure table) is normal, and an item is low only when its area has build history in
-    the window at no more than `RISK_ROUNDS` blocking rounds per item: an area with none is no evidence.
+    An item that names a `docs/work/` design (it moves state in steps, so it carries a failure table) is normal, and
+    any other is low only when its area has build history in the window at no more than `RISK_ROUNDS` blocking
+    rounds per item: an area with none is no evidence.
     """
     row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
-    try:
-        fields = json.loads(row["fields"] or "{}") if row else {}
-    except (TypeError, ValueError, RecursionError):
-        fields = {}
-    marked = fields.get("risk") if isinstance(fields, dict) else None
-    if marked in ("low", "normal", MECHANISM):
-        return marked == "low", f"marked risk={marked}"
-    if any(path.startswith("docs/work/") for path in named_files(connection, item)):
+    if mechanism(connection, item):
         return False, "it names a docs/work design: a change that moves state in steps"
     area = item_area(row) if row else None
     if area is None:

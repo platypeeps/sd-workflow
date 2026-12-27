@@ -11,7 +11,8 @@ session that crashed without its SessionEnd hook frees its worktrees then.
 Its cwd or a file tool's write holds a worktree for `STALE` after the last
 one. A worktree it only named, in a Bash command or a reading tool, is a
 `mention`: it holds for `MENTION` (sd:14984, sd:15959). Each hold ages by its
-own time, so a session that works on elsewhere does not renew it.
+own time, so a session that works on elsewhere does not renew it. A mention of
+a held worktree keeps that time as `held`, and the later end counts (sd:16006).
 A path is one machine's, so a hold counts only on the machine that wrote it.
 A main checkout is never held; only a linked worktree, whose `.git` is a
 file, is.
@@ -224,7 +225,7 @@ def beat(connection, session: str, *, machine: str, cwd: str | None, found: list
     One row per session: an update, else an insert, in one transaction. The
     skip is read outside it, so a throttled beat takes no write lock; the
     merge is read again inside it, so a parallel beat's worktree is kept.
-    A mention never demotes a hold, and a hold replaces a mention at once.
+    A mention keeps the time of the hold before it, and a hold replaces a mention at once.
     """
     if not session or not machine:
         return False
@@ -238,8 +239,9 @@ def beat(connection, session: str, *, machine: str, cwd: str | None, found: list
         held = _held(_row(connection, session))
         for entry in found:
             before = held.get(entry["path"])
-            kept_hold = before is not None and not before.get("mention")
-            held[entry["path"]] = {**entry, "at": stamp, **({"mention": False} if kept_hold else {})}
+            if before is not None and entry.get("mention") and ("held" in before or not before.get("mention")):
+                entry = {**entry, "held": before["held"] if before.get("mention") else before.get("at")}
+            held[entry["path"]] = {**entry, "at": stamp}
         kept = sorted(held.values(), key=lambda entry: str(entry.get("at", "")), reverse=True)[:MAX_WORKTREES]
         newest = kept[0] if kept else {}
         text = json.dumps({"session": session, "machine": machine, "cwd": _key(cwd) if cwd else None,
@@ -277,15 +279,21 @@ def _cutoff(now: str | None) -> str:
 
 
 def _spent(entry: dict, beat: str, now: str) -> bool:
-    """Whether a hold or a mention ran out, by its own time, or by its row's `beat` when its own does not read."""
-    age = _age(entry.get("at", ""), now)
-    return (_age(beat, now) if age == float("inf") else age) >= (MENTION if entry.get("mention") else STALE).total_seconds()
+    """Whether a hold or a mention, and the hold before it, ran out, each by its own time, or by its row's `beat` when
+    its own does not read."""
+    def past(at, limit: timedelta) -> bool:
+        age = _age(at, now)
+        return (_age(beat, now) if age == float("inf") else age) >= limit.total_seconds()
+
+    if not entry.get("mention"):
+        return past(entry.get("at"), STALE)
+    return past(entry.get("at"), MENTION) and ("held" not in entry or past(entry["held"], STALE))
 
 
 def live(connection, *, now: str | None = None) -> list[dict]:
     """Every session whose beat is younger than `STALE`, newest first, each body with its `beat` time and the
     worktrees it still holds: a hold older than `STALE`, or a mention older than `MENTION`, by its own time, is
-    left out (sd:15959)."""
+    left out (sd:15959), unless the hold before the mention still runs (sd:16006)."""
     stamp = now or clock()
     rows = connection.execute(
         "SELECT key, timestamp, body FROM state WHERE kind = 'heartbeat' AND substr(key, 1, ?) = ? AND timestamp >= ? "
