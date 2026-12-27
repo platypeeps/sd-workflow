@@ -768,8 +768,7 @@ def ingest_log(connection, *, job, run_id, started, ended, exit_code, log_path, 
         # the report that still held it. Every decision below reads them all.
         stream.seek(offset)
         marks, starts = [], []
-        for line in stream:
-            line = line[:left]
+        while line := stream.readline(left):  # b"" once no byte is left: a later run's lines are not read
             left -= len(line)
             if line.startswith(MARK):
                 marks.append(line[len(MARK):].decode("utf-8", errors="replace").removesuffix("\n"))

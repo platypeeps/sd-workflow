@@ -6,6 +6,7 @@ made the job read healthy. An older run replayed after newer ticks appended its
 heartbeat last, so `health` read the older tick as the current one, and the next
 clean tick filed a recovery that never happened.
 """
+import io
 import json
 import tempfile
 import unittest
@@ -70,6 +71,26 @@ class AReplayWritesNothing(unittest.TestCase):
         for bad in (len(first) - 1, "9", True, -1):
             with self.subTest(end=bad), self.assertRaisesRegex(workflow.WorkflowError, "end offset"):
                 ran("e", offset=len(first), end=bad)
+
+    def test_a_run_filed_late_reads_no_line_past_its_end(self):
+        """sd:15878, lead review: the loop over the findings read every later run's line and dropped it."""
+        log, stops = self.root / "probe.log", []
+        log.write_text("one\n" + "later\n" * 5)
+
+        class Watched(io.BufferedReader):
+            def close(self):
+                if not self.closed:
+                    stops.append(self.tell())
+                super().close()
+
+        def opened(path, *_mode):
+            return Watched(io.FileIO(path))
+
+        with mock.patch.object(Path, "open", opened):
+            for end in (4, 0, None):
+                reporting.ingest_log(self.db, job="probe", run_id=f"r{end}", started="2026-09-08T00:00:00Z", exit_code=0,
+                                     ended="2026-09-08T00:01:00Z", log_path=log, end=end, now=NOW)
+        self.assertEqual(stops, [4, 0, log.stat().st_size])
 
     def test_replaying_a_recovery_writes_nothing(self):
         self.tick("a", 1, exit_code=1, text="boom\n")
