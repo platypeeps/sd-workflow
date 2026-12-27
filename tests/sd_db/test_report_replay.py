@@ -6,6 +6,7 @@ made the job read healthy. An older run replayed after newer ticks appended its
 heartbeat last, so `health` read the older tick as the current one, and the next
 clean tick filed a recovery that never happened.
 """
+import io
 import json
 import tempfile
 import unittest
@@ -50,6 +51,83 @@ class AReplayWritesNothing(unittest.TestCase):
 
     def dump(self):
         return tuple(self.db.iterdump())
+
+    def test_a_run_filed_late_ends_where_its_own_lines_do(self):
+        """sd:15878: a run that waited for the hub filed the later runs' lines and findings too."""
+        log = self.root / "probe.log"
+        first = "one\n"
+        log.write_text(first + "SD_REPORT_ATTENTION: later\n")
+
+        def ran(run_id, exit_code=0, **where):
+            return reporting.ingest_log(self.db, job="probe", run_id=run_id, started="2026-09-08T00:00:00Z", exit_code=exit_code,
+                                        ended="2026-09-08T00:01:00Z", log_path=log, now=NOW, **where)
+
+        for name, end in (("a", len(first)), ("b", len(first) + 3)):  # the second stops inside a line
+            self.assertEqual((ran(name, end=end)["recorded"], self.items()), ("heartbeat", []))
+        ran("c", 1, end=len(first))
+        self.assertIn('{"text": "one\\n"}', "\n".join(self.dump()))
+        ran("d", offset=len(first))
+        self.assertIn("SD_REPORT_ATTENTION: later", "\n".join(self.dump()))
+        for bad in (len(first) - 1, "9", True, -1):
+            with self.subTest(end=bad), self.assertRaisesRegex(workflow.WorkflowError, "end offset"):
+                ran("e", offset=len(first), end=bad)
+
+    def test_a_log_that_ends_before_the_end_offset_is_refused_and_the_whole_log_still_files(self):
+        """sd:15878, lead review: a log cut short read as a clean run, closed the open report, and the replay was discarded."""
+        self.tick("a", 1, exit_code=1, text="boom\n")
+        log, text = self.root / "late.log", "one\nSD_REPORT_ATTENTION: found\n"
+        whole = len(text)
+
+        def late(offset=0, end=whole):
+            return reporting.ingest_log(self.db, job="probe", run_id="late", started="2026-09-08T00:00:00Z", exit_code=0,
+                                        ended="2026-09-08T00:16:00Z", log_path=log, offset=offset, end=end, now=NOW)
+
+        log.write_text(text[:4])
+        before = self.dump()
+        for where in ({}, {"offset": 4}, {"offset": whole}, {"end": 5}, {"end": 2**63}):  # the third starts and ends past the log
+            with self.subTest(**where):
+                with self.assertRaisesRegex(workflow.WorkflowError, "ends at byte 4, before the end offset"):
+                    late(**where)
+                self.assertEqual(self.dump(), before)
+        log.write_text(text)
+        late()
+        self.assertIn("SD_REPORT_ATTENTION: found", "\n".join(self.dump()))
+
+    def test_a_run_filed_late_reads_no_line_past_its_end(self):
+        """sd:15878, lead review: the loop over the findings read every later run's line and dropped it."""
+        log, stops = self.root / "probe.log", []
+        log.write_text("one\n" + "later\n" * 5)
+
+        class Watched(io.BufferedReader):
+            def close(self):
+                if not self.closed:
+                    stops.append(self.tell())
+                super().close()
+
+        def opened(path, *_mode):
+            return Watched(io.FileIO(path))
+
+        with mock.patch.object(Path, "open", opened):
+            for end in (4, 0, None):
+                reporting.ingest_log(self.db, job="probe", run_id=f"r{end}", started="2026-09-08T00:00:00Z", exit_code=0,
+                                     ended="2026-09-08T00:01:00Z", log_path=log, end=end, now=NOW)
+        self.assertEqual(stops, [4, 0, log.stat().st_size])
+
+    def test_a_log_rotated_after_the_open_still_files_its_finding(self):
+        """sd:15878, lead review: the size came from the path, so an empty new log hid the open one's findings."""
+        log, real = self.root / "probe.log", Path.open
+        log.write_text("SD_REPORT_ATTENTION: found\n")
+
+        def rotated(path, *mode):
+            stream = real(path, *mode)
+            path.rename(path.with_suffix(".old"))
+            path.touch()
+            return stream
+
+        with mock.patch.object(Path, "open", rotated):
+            reporting.ingest_log(self.db, job="probe", run_id="r", started="2026-09-08T00:00:00Z", exit_code=0,
+                                 ended="2026-09-08T00:01:00Z", log_path=log, now=NOW)
+        self.assertIn("SD_REPORT_ATTENTION: found", "\n".join(self.dump()))
 
     def test_replaying_a_recovery_writes_nothing(self):
         self.tick("a", 1, exit_code=1, text="boom\n")
