@@ -137,7 +137,7 @@ It replaces the hand check of the operator's standing rule, and adds no verb.
 - it leaves a ticket whose assignee is not the sync's own account, and writes one note on the item;
 - it assigns an unassigned ticket as today, then reads the assignee back.
   When the read names another person, the item gets a note that starts `ticket-taken:`;
-- it makes the same read for each open item whose Jira ticket has no row, and stores the row.
+- it makes the same read for each item whose Jira ticket has no row, and stores the row.
   The reads are capped per run, as `REVISIT_LIMIT` caps the GitHub revisits;
 - a ticket the tracker will not give gets one note that starts `ticket-unread:`.
   A move that fails for good gets one note today, in the same way.
@@ -218,7 +218,7 @@ To show a person on a page, to score them or to message them still needs that pe
 This page has no roster, so no agreement is recorded here. What each slice reads about a colleague who runs nothing:
 
 - **Slice 1** reads the `shadow` alone. It already holds each open issue of an intake repository, whoever holds it.
-- **Slice 2** reads, with the job's own login, each ticket that an open item names: its status and its assignee, whoever that is.
+- **Slice 2** reads, with the job's own login, each ticket that an item names: its status and its assignee, whoever that is.
   It stores that row in `shadow`, as the sync stores an intake repository's issues today.
   It reads no ticket that no item names, and no list of one person's tickets.
 - **Slice 3** reads back the assignees of the one issue it assigned.
@@ -304,14 +304,16 @@ This page has no roster, so no agreement is recorded here. What each slice reads
 2. **The Jira job respects the assignee.** With the key on, `move` leaves another person's ticket, and writes one note on the item.
    With the key off, it moves every linked ticket, as before. The leave narrows the ruling of sd:8117, as the operator ruled (ruling 1).
    The job reads each linked ticket that has no row, whoever holds it.
-   It reads no ticket that no open item names.
+   It reads no ticket that no item names.
    It also reads its own assign back, and writes `ticket-taken:`.
    The guard then gets its unknown rule for Jira.
-   Built, with three rules this page did not state:
+   Built, with four rules this page did not state:
    - The job also reads again a ticket whose row refuses a take. The collect returns only tickets that involve the operator,
      so a colleague's ticket would refuse for ever after they let it go.
    - `ticket-taken:` is for a take that the last sync did not see yet, or for a lost read back. Any other ticket that the job
      leaves gets a `ticket-held:` note, since a hand-over after the take is no lost take and must not count for the trigger.
+   - The job reads a done item's ticket too, after the open items' unread ones. A reopen straight into progress asks the guard,
+     and with open items alone its refusal would never end.
    - On a hub whose Jira sync never succeeded, a ref with no row passes. No next sync would end that refusal.
 3. **GitHub issues.** `assign` in the forge provider, with the same rules.
    Built: a pass of `source:lib/sd_db/forge.py::run` assigns the unassigned issue of an item in progress, in a `file` repository.

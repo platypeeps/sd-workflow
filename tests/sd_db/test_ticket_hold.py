@@ -589,7 +589,7 @@ class TheJiraJob(JobCase):
 
 
 class TheJobsReads(JobCase):
-    """The job reads each open item's ticket the shadow does not hold, so the guard's unknown answer ends."""
+    """The job reads each item's ticket the shadow does not hold, so the guard's unknown answer ends."""
 
     def row(self, key="TEAM-7"):
         return self.db.execute("SELECT assignee, reason, state FROM shadow WHERE url LIKE ?", (f"%/browse/{key}",)).fetchone()
@@ -683,16 +683,37 @@ class TheJobsReads(JobCase):
                 self.assertEqual((self.row(), self.said(second)), (None, []))
                 self.assertIsNotNone(self.row("TEAM-8"))
 
-    def test_a_run_reads_no_more_than_its_limit_and_no_ticket_of_a_done_item(self):
+    def test_a_done_item_with_an_unread_ticket_is_read_and_reopens_into_progress(self):
+        """The refusal says "after the next sync", so the next sync has to read a done item's ticket too."""
+        self.tracker.assignees["TEAM-7"] = None
+        item = self.ticketed("jira:TEAM-7", status="done")
+        with self.assertRaisesRegex(TransitionRefused, "is not read yet"):
+            self.take(item)
+        self.job()
+        self.take(item)
+        self.assertEqual(self.status(item), "in_progress")
+
+    def test_a_done_items_ticket_its_holder_let_go_is_read_again_and_reopens(self):
+        self.jira("TEAM-7")
+        item = self.ticketed("jira:TEAM-7", status="done")
+        with self.assertRaisesRegex(TransitionRefused, "is assigned to Robin Fixture"):
+            self.take(item)
+        self.tracker.assignees["TEAM-7"] = None
+        self.job()
+        self.take(item)
+        self.assertEqual(self.status(item), "in_progress")
+
+    def test_a_run_reads_no_more_than_its_limit_and_a_done_items_new_ticket_last(self):
+        self.tracker.tickets["TEAM-99"] = "To Do"
+        self.ticketed("jira:TEAM-99", status="done")
         for number in range(1, shadow_sync.REVISIT_LIMIT + 3):
             self.tracker.tickets[f"TEAM-{number}"] = "To Do"
             self.ticketed(f"jira:TEAM-{number}")
-        self.tracker.tickets["TEAM-99"] = "To Do"
-        self.ticketed("jira:TEAM-99", status="done")
-        self.assertEqual(self.job(), ["jira tickets: 20 read, 2 wait for the next run"])
-        self.job()
-        self.assertEqual(self.db.execute("SELECT count(*) FROM shadow WHERE tracker = 'jira'").fetchone()[0], 22)
+        self.assertEqual(self.job(), ["jira tickets: 20 read, 3 wait for the next run"])
         self.assertIsNone(self.row("TEAM-99"))
+        self.job()
+        self.assertIsNotNone(self.row("TEAM-99"))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM shadow WHERE tracker = 'jira'").fetchone()[0], 23)
 
 
 if __name__ == "__main__":

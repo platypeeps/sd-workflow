@@ -41,7 +41,7 @@ when the entry's window took the item into in_progress, else
 `ticket-held:` (operator ruling, note #157913). An unassigned ticket's
 assign is read back, and a read that names another account is a lost take
 too: `ticket-taken:`, no transition. And before the moves the run reads
-each open item's ticket that no shadow row names, and each whose row
+each item's ticket that no shadow row names, and each whose row
 refuses a take, since the collect does not return a ticket that stopped
 involving the operator (`_read_tickets`). A permanent failure of that read
 is one `ticket-unread:` note, after which the guard passes the ticket.
@@ -400,13 +400,14 @@ def _row(config: dict, payload: object, key: str, me: str) -> dict:
 
 
 def _unread_tickets(connection: sqlite3.Connection) -> list[tuple[str, int, str]]:
-    """`(last seen, item, key)` of each open item's Jira ticket to read, those with no row first, then the oldest.
+    """`(last seen, item, key)` of each item's Jira ticket to read: those with no row, a done item's after the others,
+    then the oldest row. A done item's counts, since a reopen into in_progress asks the guard before any status change.
 
     A row that refuses a take is read again: the collect returns only tickets that involve the operator, so without
     this read a colleague's ticket would refuse for ever after they let it go."""
     rows = issue_rows(connection)
     wanted = []
-    for item in connection.execute("SELECT id, source, external_id FROM item WHERE status != 'done' AND "
+    for item in connection.execute("SELECT id, status, source, external_id FROM item WHERE "
                                    "source = 'task-ref' AND external_id LIKE 'jira:%'").fetchall():
         ref = ref_of(item)
         if ref is None:
@@ -417,8 +418,8 @@ def _unread_tickets(connection: sqlite3.Connection) -> list[tuple[str, int, str]
                 continue
             seen = row["last_seen"]
         if not unread(connection, item["id"], ref[1], since=seen):
-            wanted.append((seen, item["id"], ref[1]))
-    return sorted(wanted)
+            wanted.append((seen, item["status"] == "done", item["id"], ref[1]))
+    return [(seen, item, key) for seen, _done, item, key in sorted(wanted)]
 
 
 def _read_tickets(connection: sqlite3.Connection, config: dict, transport=None) -> list[str]:

@@ -363,7 +363,8 @@ The key changes two jobs of `sd shadow sync` too. Each writes a note once, on th
 
 - **Jira** (`jira_moves`). It moves no ticket that another account holds. The note starts `ticket-taken:` when the item was
   taken since the last sync, or when the job's own assign, read back, names someone else. It starts `ticket-held:` otherwise.
-  It also reads the ticket of each open item that has no `shadow` row, and of each whose row refuses a take, 20 a run.
+  It also reads the ticket of each item that has no `shadow` row, and of each whose row refuses a take, 20 a run.
+  A done item's ticket counts, so the refusal of a reopen straight into progress ends too.
   One that Jira will not give gets a `ticket-unread:` note.
 - **GitHub** (`forge`), in a repository whose `policy.issues` is `file`. It assigns the unassigned issue of an item in progress
   to the signed-in user. An issue that another person holds gets no assign, and the item a `ticket-taken:` note.
