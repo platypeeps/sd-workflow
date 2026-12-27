@@ -12,6 +12,7 @@
 //     select    selects a task (File issue)  view      'list', 'board' or 'matrix', which a row's primary move follows;
 //               'place' on a place page, where Done is every row's primary act, its acknowledge (sd:5752)
 //     got       a Details reading answered (Tasks' linked item, sd:5462): true selects it
+//     unread    a Details reading failed (Tasks' linked item, sd:16020)
 //     draftFirst  a task whose first action is Draft email, not its next status (HOA's followups, sd:5671)
 //     empty, note, foot, more   the page's lines: nothing selected, under the title, the footer, a link to Tasks
 //     landed    marks a landed write's card
@@ -245,13 +246,14 @@
     const DET = { items: {}, reading: {}, failed: {}, gen: {}, body: {} }, detOf = t => (t && t.id && DET.items[t.id]) || null;
     async function readDet(id, force) {
       if (!id || (!force && (DET.items[id] || DET.reading[id] === (DET.gen[id] || 0)))) return;
-      const gen = DET.gen[id] || 0;
+      // A forced read is newer than one in flight, whose late answer is dropped, not drawn over this one's (sd:16020).
+      const gen = DET.gen[id] = (DET.gen[id] || 0) + (force ? 1 : 0);
       DET.reading[id] = gen; delete DET.failed[id];
       let got, err;
       try { got = await window.shell.getJSON(`/api/tasks/${encodeURIComponent(id)}`); } catch (e) { err = e; }
-      if ((DET.gen[id] || 0) !== gen) return; // a write landed meanwhile; the read it started is the one that counts
+      if ((DET.gen[id] || 0) !== gen) return; // a write landed or a newer read started meanwhile; that read is the one that counts
       delete DET.reading[id];
-      if (err) DET.failed[id] = err.message; else { DET.items[id] = got; DET.body[id] = { text: bodyText(got.item.body), rev: got.revision }; }
+      if (err) { DET.failed[id] = err.message; host.unread?.(id); } else { DET.items[id] = got; DET.body[id] = { text: bodyText(got.item.body), rev: got.revision }; }
       // The page's linked item (Tasks' PIN, sd:5462) takes its row from the reading; its first one selects it.
       const first = !err && !!host.got?.(id, got);
       putAll();
@@ -1014,7 +1016,8 @@
     // `why` is the reason Move to's dialog took. The command runs as it does from a key or a button, with its toast and
     // Undo; only its write and its CLI line carry the reason, so the shell passes nothing new.
     function move(key, to, why) {
-      const t = byKey(key), L = legal(t, to);
+      const t = byKey(key); if (!t) { toast(`#${key} not moved: the task is no longer listed`); return false; }
+      const L = legal(t, to);
       if (!L.ok) { toast(`${label(t)} not moved: ${L.reason}`); return false; }
       const c = to === 'done' && repeats(t) ? COMPLETE : STATUS_CMD[to];
       C.run(why ? { ...c, cli: o => rowOr(o, r => cliMove(r, to, why)), run: o => c.run(o, { reason: why }) } : c, C.get(key));
@@ -1067,7 +1070,7 @@
       dateDlg.onclose = () => {
         const v = dateDlg.returnValue; if (v !== 'set' && v !== 'clear') return;
         const ch = change(v === 'clear'); if (!Object.keys(ch).length) { toast(`${label(t)} unchanged.`); return; }
-        commitEdit(byKey(t.key), ch, 'edited');
+        commitEdit(byKey(t.key) || t, ch, 'edited');
       };
       dateDlg.returnValue = '';
       dateDlg.showModal(); f.querySelector('#pri-in').focus();

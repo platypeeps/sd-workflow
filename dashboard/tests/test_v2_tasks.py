@@ -1562,6 +1562,56 @@ await PAGE_AGAIN.run(); await flush(); R.details = ELS.details.html;""", search=
             self.doc = saved
         self.assertIn("Renamed elsewhere", out["R"]["details"])
 
+    # sd:16020: no listed row carries a linked task's revision, so a failed read again leaves nothing that vouches for its row.
+    UNREAD = """await flush(); const KEY = String(%d); R.before = C.get(KEY).type;
+var BROKEN = true; DETAIL = id => BROKEN ? [500, { error: 'the store is locked' }] : [200, detailNow(id)];
+"""
+
+    def left_out(self, body, name="port"):
+        """Run `body` on the page opened at a task /api/tasks leaves out."""
+        item, saved = self.ids[name], self.doc
+        self.doc = {**saved, "rows": [r for r in saved["rows"] if r["id"] != item]}
+        try:
+            out = self.run_page(self.UNREAD % item + body, search=f"?view=board&row={item}")
+        finally:
+            self.doc = saved
+        self.assertEqual(out["R"]["before"], "item")
+        return out
+
+    def test_a_failed_read_again_of_a_task_the_list_leaves_out_says_so_and_drops_its_old_commands(self):
+        port = self.ids["port"]
+        out = self.left_out("""await PAGE_AGAIN.run(); await flush(); R.failed = ELS.details.html; R.type = C.get(KEY).type;
+BROKEN = false; DETAILS[KEY].row.title = 'Renamed elsewhere'; await PAGE_AGAIN.run(); await flush();
+R.again = ELS.details.html; R.back = C.get(KEY).type;""")
+        self.assertIn(f"#{port} did not open: the store is locked. Read again tries again.", out["R"]["failed"])
+        self.assertNotIn("Port the page", out["R"]["failed"])
+        self.assertNotIn("sd task", out["R"]["failed"])
+        self.assertEqual(out["R"]["type"], "not listed")
+        self.assertIn("Renamed elsewhere", out["R"]["again"])
+        self.assertEqual(out["R"]["back"], "item")
+
+    def test_an_older_details_answer_never_brings_back_the_row_a_newer_failed_read_dropped(self):
+        port = self.ids["port"]
+        out = self.left_out("""const get = window.shell.getJSON, held = []; let n = 0;
+window.shell.getJSON = p => p === '/api/tasks/' + KEY && !n++ ? new Promise(done => held.push(done)) : get(p);
+await PAGE_AGAIN.run(); await PAGE_AGAIN.run(); await flush(); R.failed = ELS.details.html;
+held[0](JSON.parse(JSON.stringify(DETAILS[KEY]))); await flush(); R.late = ELS.details.html; R.type = C.get(KEY).type;""")
+        for drawn in (out["R"]["failed"], out["R"]["late"]):
+            self.assertIn(f"#{port} did not open: the store is locked.", drawn)
+        self.assertEqual(out["R"]["type"], "not listed")
+
+    def test_a_dialog_open_when_the_row_is_dropped_says_why_and_writes_nothing(self):
+        plan = self.ids["plan"]
+        out = self.left_out("""const D = MADE.find(e => /date-dlg/.test(e.className || '')), form = El('form'), fields = {};
+form.querySelector = s => fields[s] ??= El(s); D.querySelector = () => form;
+const during = async (id, press) => { BROKEN = false; await PAGE_AGAIN.run(); await flush(); shellRun(cmd(id), C.get(KEY));
+  BROKEN = true; await PAGE_AGAIN.run(); await flush(); press(); D.onclose(); await flush(); };
+await during('item.move', () => { fields['#mv-why'].value = ''; D.returnValue = 'blocked'; });
+await during('item.edit', () => { fields['#pri-in'].value = '1'; fields['#due-in'].value = ''; D.returnValue = 'set'; });""", "plan")
+        self.assertEqual(out["posts"], [])
+        for refused in ("moved", "changed"):
+            self.assertIn([f"#{plan} not {refused}: the task is no longer listed", False], out["toasts"])
+
     def test_the_kind_filter_narrows_the_rows(self):
         # Followups left the board on main and the seed's `work` row is a task since sd:11977: `task` is the
         # one kind left, and picking it keeps both task rows.
