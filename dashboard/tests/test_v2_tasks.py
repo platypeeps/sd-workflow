@@ -1567,12 +1567,12 @@ await PAGE_AGAIN.run(); await flush(); R.details = ELS.details.html;""", search=
 var BROKEN = true; DETAIL = id => BROKEN ? [500, { error: 'the store is locked' }] : [200, detailNow(id)];
 """
 
-    def left_out(self, body, name="port"):
+    def left_out(self, body, name="port", answer="null"):
         """Run `body` on the page opened at a task /api/tasks leaves out."""
         item, saved = self.ids[name], self.doc
         self.doc = {**saved, "rows": [r for r in saved["rows"] if r["id"] != item]}
         try:
-            out = self.run_page(self.UNREAD % item + body, search=f"?view=board&row={item}")
+            out = self.run_page(self.UNREAD % item + body, answer, search=f"?view=board&row={item}")
         finally:
             self.doc = saved
         self.assertEqual(out["R"]["before"], "item")
@@ -1611,6 +1611,48 @@ await during('item.edit', () => { fields['#pri-in'].value = '1'; fields['#due-in
         self.assertEqual(out["posts"], [])
         for refused in ("moved", "changed"):
             self.assertIn([f"#{plan} not {refused}: the task is no longer listed", False], out["toasts"])
+
+    # Text typed in a linked task's Details when its read fails (review of sd:16020). HELD is what the pane keeps of it.
+    TYPED = """var SAVED = { 'det-title': 'Plan the review', 'det-body': 'Old words' }; const HELD = [];
+const add = ELS.details.append; ELS.details.append = f => { if (f.id) { HELD.push(f.id); f.isConnected = true; } else add(f); };
+const type = (id, value) => editing(id, value, { defaultValue: SAVED[id], labels: [{ textContent: id === 'det-body' ? 'Description' : 'Title' }] });
+const fire = (kind, f) => (ELS.details.listeners[kind] || []).forEach(on => on({ target: f }));
+const leave = f => { document.activeElement = null; fire('change', f); fire('focusout', f); };
+const again = async broken => { BROKEN = broken; HELD.length = 0; await PAGE_AGAIN.run(); await flush(); };
+"""
+
+    def typed(self, body):
+        self.details[str(self.ids["plan"])]["item"]["body"] = json.dumps({"text": "Old words"})
+        out = self.left_out(self.EDITING + self.TYPED + body, "plan", self.ECHO)
+        out["sent"] = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
+        return out
+
+    def test_a_failed_read_keeps_unsaved_text_and_the_next_read_puts_it_back(self):
+        plan = self.ids["plan"]
+        out = self.typed("""const f = type('det-title', 'Plan the half'); await again(true);
+R.held = HELD.slice(); R.failed = ELS.details.html; R.focus = [R.focused, R.range]; leave(f); await flush(); R.gone = OUT.posts.length;
+await again(false); R.back = R.kept; R.said = lastToast()?.msg || ''; R.early = OUT.posts.length;
+document.activeElement = null; fire('focusout', f); await flush();""")
+        self.assertEqual(out["R"]["held"][:1], ["det-title"], "a failed read dropped the typed title")
+        self.assertIn(f"#{plan} did not open: the store is locked.", out["R"]["failed"])
+        self.assertIn('<label for="det-title">Title</label>, not saved', out["R"]["failed"])
+        self.assertEqual(out["R"]["focus"], ["det-title", [4, 6]])
+        self.assertEqual(out["R"]["gone"], 0, "a write left for a row the page dropped")
+        self.assertEqual(out["R"]["back"], "det-title", "the next read dropped the typed title")
+        self.assertIn(f"#{plan} read again. Not saved yet: Title.", out["R"]["said"])
+        self.assertEqual(out["R"]["early"], 0, "the text was saved before the operator left its field")
+        self.assertEqual(out["sent"], [{"title": "Plan the half"}])
+
+    def test_restored_text_the_browser_also_reports_as_a_change_is_saved_once(self):
+        out = self.typed("""const f = type('det-title', 'Plan the half'); await again(true); await again(false);
+leave(f); await flush();""")
+        self.assertEqual(out["sent"], [{"title": "Plan the half"}])
+
+    def test_a_second_failed_read_keeps_each_unsaved_field(self):
+        out = self.typed("""type('det-title', 'Plan the half'); await again(true); await again(false);
+type('det-body', 'New words'); await again(true); R.held = [...new Set(HELD)].sort();""")
+        self.assertEqual(out["R"]["held"], ["det-body", "det-title"])
+        self.assertEqual(out["sent"], [])
 
     def test_the_kind_filter_narrows_the_rows(self):
         # Followups left the board on main and the seed's `work` row is a task since sd:11977: `task` is the
@@ -1983,7 +2025,7 @@ change('det-hotfix', 'off'); await flush();""", self.HOT_ECHO)
         plan = self.ids["plan"]
         self.row("plan")["hotfix"] = "super"
         out = self.run_page(self.CHANGE + f"""open({plan}); await flush(); R.html = ELS.details.html;
-change('det-hotfix', 'off'); await flush(); R.undo = !!lastUndo(); R.said = lastToast().msg;""", self.HOT_ECHO)
+change('det-hotfix', 'off'); await flush(); R.undo = !!lastUndo(); R.said = lastToast()?.msg || '';""", self.HOT_ECHO)
         self.assertIn('<option value="super" selected>', out["R"]["html"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
         self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "off"})])

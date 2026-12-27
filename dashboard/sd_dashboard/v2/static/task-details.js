@@ -739,19 +739,40 @@
     }
 
     let detKey = null; // the task whose Details are on screen, so a redraw of another one carries nothing over
+    // sd:16020: text typed but not saved outlives its row when a read fails: UNSAVED keeps each such field of the task
+    // unsavedKey names. Details shows them while the row is gone, and they go back into its fields once it is read.
+    const UNSAVED = new Map(); let unsavedKey = null;
+    const refocus = (f, caret) => { f?.focus?.(); if (f && caret[0] != null) try { f.setSelectionRange(caret[0], caret[1]); } catch { /* a date or select has no caret */ } };
+    function renderGone(el, a, caret) {
+      const key = selected();
+      // A select saves as it is picked, so only a text or date field holds an unsaved edit.
+      if (key && detKey === key && a && a.defaultValue !== undefined && (a.value !== a.defaultValue || a.validity?.badInput)) {
+        if (unsavedKey !== key) UNSAVED.clear();
+        unsavedKey = key; UNSAVED.set(a.id, { f: a, name: a.labels?.[0]?.textContent || 'Edit' });
+      }
+      detKey = null;
+      put(el, html`<p class="note">${host.empty?.() || 'Select a task to see its fields and moves.'}</p>`);
+      if (key && unsavedKey === key) UNSAVED.forEach(({ f, name }) => {
+        put(el, html`<p class="why"><label for="${f.id}">${name}</label>, not saved: your text stays here until the task is read again.</p>`, 'append');
+        el.append(f);
+        if (f === a) refocus(f, caret);
+      });
+    }
     function renderDetails() {
       const t = byKey(selected()), el = host.details;
-      if (!t) { detKey = null; put(el, html`<p class="note">${host.empty?.() || 'Select a task to see its fields and moves.'}</p>`); return; }
+      // A redraw (a Details read, a refresh, another field's write) keeps the field the operator is in, as it stands: when its
+      // text differs from the saved value, or a date is half typed, the live field moves into the new Details with its caret.
+      // Review 2026-10-12 (high): the title and description were redrawn from saved data mid-edit.
+      const a = document.activeElement, focused = a?.id, within = focused?.startsWith('det-') && a.isConnected && a.closest?.('#details');
+      const caret = within ? (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return [null, null]; } })() : null;
+      if (!t) { renderGone(el, within ? a : null, caret); return; }
+      const unsaved = unsavedKey === t.key ? [...UNSAVED.values()] : [], back = detKey !== t.key ? unsaved : [];
+      const mine = within && (detKey === t.key || unsaved.some(u => u.f === a));
       // sd:12696: the status field reads as the card and row do: a Landing task shows Landing, not Blocked.
       const [dt] = dueText(t), act = C.bar(t.key), gone = !live(t.key), st = shown(t);
       // build (sd:3439): status, priority, due, repo and quadrant are fields; a change writes at once (fieldChange below).
       const off = gone ? 'this task was not read again after the change' : EDITABLE(t) ? '' : noEdit(t);
       const dis = off ? html` disabled aria-describedby="det-off"` : '';
-      // A redraw (a Details read, a refresh, another field's write) keeps the field the operator is in, as it stands: when its
-      // text differs from the saved value, or a date is half typed, the live field moves into the new Details with its caret.
-      // Review 2026-10-12 (high): the title and description were redrawn from saved data mid-edit.
-      const a = document.activeElement, focused = a?.id, mine = detKey === t.key && focused?.startsWith('det-') && a.isConnected && a.closest?.('#details');
-      const caret = mine ? (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return [null, null]; } })() : null;
       detKey = t.key;
       put(el, html`<div class="kind"><span class="label">${t.kind}</span><span class="tag real">observed</span></div>
         <h2>${t.title}</h2>
@@ -781,13 +802,16 @@
         ${more(t, dis)}${host.more?.(t) || ''}
         <p class="foot">${host.foot?.() || ''}</p>`);
       sized(el);
-      if (mine) {
-        const fresh = document.getElementById(focused), keep = fresh && !fresh.disabled && (a.value !== fresh.value || a.validity?.badInput);
-        const f = keep ? a : fresh;
-        if (keep) fresh.replaceWith(a);
-        f?.focus?.();
-        if (f && caret[0] != null) try { f.setSelectionRange(caret[0], caret[1]); } catch { /* a date or select has no caret */ }
-      } else if (focused?.startsWith('det-')) document.getElementById(focused)?.focus?.();
+      // The live field `f` takes the place of its fresh one while it differs from it; answers the field now shown.
+      const place = f => { const fresh = document.getElementById(f.id); if (!fresh || fresh.disabled) return fresh;
+        if (f.value !== fresh.value || f.validity?.badInput) { fresh.replaceWith(f); return f; }
+        if (unsaved.length) UNSAVED.delete(f.id); // saved meanwhile
+        return fresh; };
+      unsaved.forEach(u => { if (!mine || u.f !== a) place(u.f); });
+      if (mine) refocus(place(a), caret);
+      else if (focused?.startsWith('det-')) document.getElementById(focused)?.focus?.();
+      const returned = back.filter(u => u.f.isConnected).map(u => u.name);
+      if (returned.length) toast(`${label(t)} read again. Not saved yet: ${returned.join(', ')}. Click into the field, then out of it, to save.`);
       if (!off) window.shell.repos?.().then(list => { const r = document.getElementById('det-repo'); if (r && selected() === t.key && !r.disabled) put(r, repoOptions(t, list)); }, () => {});
     }
     // sd:5649: Repeat and Lead, each a select whose change is one edit with Undo (fieldChange). Repeat offers REPEATS, and a
@@ -894,11 +918,17 @@
         commitEdit(t, { repo: r }, `repo → ${r ? r.split('/').pop() : 'none'}`, { keep: ['repo_path'], check: x => (x.repo_path || null) !== r || 'it is already there' }); return true; }
       return false;
     }
-    host.details.addEventListener('change', e => {
-      const t = byKey(selected()), id = e.target.id || '';
+    function changed(f) {
+      const t = byKey(selected()), id = f.id || '';
       if (!t || !id.startsWith('det-')) return;
-      if (!fieldChange(t, id, e.target.value, e.target.defaultValue)) renderDetails();
-    });
+      if (unsavedKey === t.key) UNSAVED.delete(id);
+      if (!fieldChange(t, id, f.value, f.defaultValue)) renderDetails();
+    }
+    host.details.addEventListener('change', e => changed(e.target));
+    // The browser reports no change for text typed before the field was put back, so leaving it saves it. A change it does
+    // report comes first and ends the entry in UNSAVED; a redraw's own blur has the focus back before the timer runs.
+    host.details.addEventListener('focusout', e => { const f = e.target;
+      setTimeout(() => { if (unsavedKey === selected() && UNSAVED.get(f.id)?.f === f && f.isConnected && document.activeElement !== f) changed(f); }); });
     // The v1 item page's sections (review item 17), each with the read it comes from. A row without a reading says so once.
     function more(t, dis = '') {
       if (!t.id) return '';
