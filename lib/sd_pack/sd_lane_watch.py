@@ -487,7 +487,9 @@ def watch_main(root: pathlib.Path, environ: dict[str, str], args: Any) -> int:
         raise LaneError("--mine follows this session's builds and entries; drop --item, or drop --mine")
     # This watch as a command a refused build starts again (`follow_build`, sd:14471), in the main checkout: a
     # merge leaves that in place when it removes the worktree the watch started in.
-    again = [str(BIN / "sd-ship"), "-C", str(sd_lib.main_worktree_root(root)), "lane", "watch"]
+    main = sd_lib.main_worktree_root(root)
+    again = [str(BIN / "sd-ship"), "-C", str(main), "lane", "watch"]
+    os.chdir(main)  # cleanup keeps a tree a process works in, and a watch only waits (sd:15959)
     if args.items:
         return watch_items(queue_for(root, environ), args.items, again=again)
     require_sd_db()
@@ -500,6 +502,9 @@ def watch_main(root: pathlib.Path, environ: dict[str, str], args: Any) -> int:
 
 def watch(root: pathlib.Path, *, once: bool, write: Callable[[str], Any] = print) -> int:
     seen: set[str] = set()
+    if not once:
+        root = root.resolve()
+        os.chdir(root.anchor)  # it reads `root` alone, and its folder would keep a merged tree (sd:15959)
     while True:
         for line in gate_ends(root, seen):
             write(line)

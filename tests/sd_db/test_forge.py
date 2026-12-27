@@ -4,19 +4,36 @@ No test here reaches a forge: `Forge` is a provider that records each call, and 
 """
 
 import json
+import random
+import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from sd_db import connect, forge, progress, repos, untrusted, workflow
 from sd_db.migrate import initialise
-from sd_db.writes import add_note, create_item, transition, upsert_repo, upsert_shadow
+from sd_db.writes import (
+    add_note,
+    create_item,
+    set_setting,
+    transition,
+    upsert_repo,
+    upsert_shadow,
+)
 
 SLUG = "example-org/benchmark"
 PATH = "/srv/example/benchmark"
 OTHER = "/srv/example/benchmark-other"
 SHA = "a" * 40
+
+
+def setUpModule():
+    """Each pass starts at the first entry, so a test names its calls in order; one test draws for real."""
+    drawn = patch.object(forge.secrets, "randbelow", return_value=0)
+    drawn.start()
+    unittest.addModuleCleanup(drawn.stop)
 
 
 class Forge:
@@ -70,6 +87,9 @@ class Forge:
 
     def issue_url(self, slug, number):
         return f"https://github.com/{slug}/issues/{number}"
+
+    def pull_url(self, slug, number):
+        return f"https://github.com/{slug}/pull/{number}"
 
     def commit_url(self, slug, commit):
         return f"https://github.com/{slug}/commit/{commit}"
@@ -308,6 +328,20 @@ class TheIntake(LoopCase):
         self.assertIn("1 new issue(s) wait for the next run", result.report())
         self.assertEqual(len(self.run_loop(limit=2).filed), 1)
 
+    def test_a_database_failure_during_intake_reports_the_items_filed_and_runs_close_back(self):
+        """sd:15832: the failure left the run as an error, so the verb said the loop never ran."""
+        self.issue(11)
+        self.run_loop()
+        transition(self.connection, self.items()[0]["id"], "done", who="operator", reason="fixed")
+        self.issue(12)
+        self.issue(13)  # the newest row, so the first one read
+        self.forge.issues[12] = {"state": "closed"}
+        self.connection.execute("CREATE TRIGGER broken BEFORE UPDATE OF state ON shadow BEGIN "
+                                "SELECT RAISE(ABORT, 'disk I/O error'); END")
+        result = self.run_loop()
+        self.assertEqual((len(result.filed), len(result.closed)), (1, 1))
+        self.assertEqual(result.problems, ["intake stopped: disk I/O error"])
+
     def test_a_title_keeps_no_control_character_and_a_long_body_is_cut(self):
         self.issue(12)
         self.forge.issues[12] = {"title": "a\u202e\x00b\nc" + "x" * 500, "body": "y" * (forge.BODY_MAX + 5)}
@@ -410,6 +444,38 @@ class TheCloseBack(CloseCase):
                                         f"Commit: https://github.com/{SLUG}/commit/{SHA}"])
         self.assertNotIn("Reason:", self.posted()[0])
 
+    def test_a_delivery_whose_pull_request_is_not_stored_waits_for_the_next_sync(self):
+        """sd:15831: the comment left the verified commit out, so the issue closed under the neutral line."""
+        upsert_shadow(self.connection, tracker="github", repo=SLUG, number=40, kind="pull", state="open",
+                      url=f"https://github.com/{SLUG}/pull/40")
+        self.delivered(39)
+        self.pull(39)
+        self.done(f"delivered at {SHA} on main")
+        for number in (40, 41):  # stored before its merge, and not stored at all
+            self.delivered(number, commit=str(number) * 20)
+            with self.subTest(number):
+                result = self.run_loop()
+                self.assertEqual((self.posted(), self.forge.closed, self.close_state(self.item)), ([], {}, None))
+                self.assertEqual((result.closed, result.ok), ([], True))
+                self.assertEqual(result.skipped, [
+                    f"github:{SLUG}#12 (sd:{self.item}): its merged pull request https://github.com/{SLUG}/pull/{number} "
+                    "is not stored yet, so the close waits for the next sync"])
+            self.pull(number)
+        self.assertEqual([line for line in self.links() if line.startswith("Pull")],
+                         [f"Pull request: https://github.com/{SLUG}/pull/{number}" for number in (39, 40, 41)])
+        self.assertEqual(self.forge.closed, {12: "completed"})
+
+    def test_a_delivery_the_prune_dropped_holds_no_close(self):
+        """Its merged row went at `ROW_AGE`, and no sync brings it back: the close would wait for ever."""
+        self.delivered(39, commit="39" * 20)
+        self.done(f"delivered at {SHA} on main")
+        for days, closed in ((89, {}), (91, {12: "completed"})):
+            with self.subTest(days):
+                self.connection.execute("UPDATE note SET timestamp = ? WHERE body LIKE 'Code delivery %'", (
+                    (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds"),))
+                self.run_loop()
+                self.assertEqual(self.forge.closed, closed)
+
     def test_a_train_member_links_the_pull_request_its_delivery_record_names(self):
         """Review round 9 of sd:15778: the links were guessed from the branch name, so a merged pull request of an
         earlier, unrelated use of the name was published as this item's. The item's own delivery record decides."""
@@ -440,6 +506,7 @@ class TheCloseBack(CloseCase):
         self.pull(7, slug="example-org/other")
         self.pull(7)  # the same number here is another pull request
         self.delivered(7, slug="example-org/other")
+        self.delivered(8, slug="example-org/benchmark-other")  # not stored, and not this repository's: no wait
         self.done(f"delivered at {SHA} on main")
         self.assertEqual(self.links(), [])
 
@@ -630,6 +697,18 @@ class TheCloseBack(CloseCase):
         again = self.run_loop()
         self.assertEqual((len(self.forge.calls), again.skipped), (1, []))
 
+    def test_a_pull_request_gets_no_comment_and_no_close(self):
+        """sd:15834: the answer said `pull`, as intake reads it, and close-back closed the pull request."""
+        self.done()
+        self.forge.issues[12] = {"pull": True}
+        result = self.run_loop()
+        self.assertEqual((self.posted(), self.forge.closed, result.closed, result.ok), ([], {}, [], True))
+        self.assertEqual(result.skipped, [f"github:{SLUG}#12 (sd:{self.item}): the issue is a pull request, "
+                                          "so it gets no comment and no close"])
+        self.assertEqual(self.close_state(self.item)["state"], "pull")
+        self.assertIn("is a pull request: it gets no comment", self.notes(self.item)[-1])
+        self.assertEqual((self.run_loop().skipped, len(self.forge.calls)), ([], 1))
+
     def test_a_failed_read_before_the_comment_posts_nothing(self):
         self.done()
         self.forge.fail.append("issue")
@@ -637,6 +716,29 @@ class TheCloseBack(CloseCase):
         self.assertEqual((self.posted(), self.forge.closed), ([], {}))
         self.assertIn("the read of the issue failed, the issue is not recorded closed: issue failed", result.problems[0])
         self.assertEqual(len(self.run_loop().closed), 1)
+
+    def test_a_failed_database_read_is_named_as_that_read_and_posts_nothing(self):
+        """sd:15828: each of these reads was reported as a close state that was not written, or ended the pass."""
+        self.done()
+        for name, said in (("_governing", "the read of the item's checkout"), ("_on", "the read of the policy"),
+                           ("_links", "the read of the item's deliveries")):
+            with self.subTest(name), patch.object(forge, name, side_effect=sqlite3.OperationalError("disk I/O error")):
+                self.assertEqual(self.run_loop().problems, [
+                    f"github:{SLUG}#12 (sd:{self.item}): {said} failed, the issue is not recorded closed: disk I/O error"])
+        self.connection.execute("ALTER TABLE note RENAME TO gone")
+        (problem,) = self.run_loop().problems
+        self.assertIn("the read of the item's notes failed, the issue is not recorded closed: ", problem)
+        self.connection.execute("ALTER TABLE gone RENAME TO note")
+        self.assertEqual((self.posted(), self.forge.closed), ([], {}))
+        self.assertEqual(len(self.run_loop().closed), 1)
+
+    def test_a_failed_write_of_the_close_state_is_named_as_that_write(self):
+        """The other side of sd:15828: the issue is closed, and the record of it failed."""
+        self.done()
+        self.connection.execute("CREATE TRIGGER broken BEFORE UPDATE OF fields ON item BEGIN "
+                                "SELECT RAISE(ABORT, 'disk I/O error'); END")
+        self.assertEqual(self.run_loop().problems, [
+            f"github:{SLUG}#12 (sd:{self.item}): its close state was not written: disk I/O error"])
 
     def test_a_repository_switched_off_during_the_run_gets_no_further_write(self):
         """Review round 3, advisory: the policy is read before each issue's writes, not once a run."""
@@ -658,6 +760,17 @@ class TheCloseBack(CloseCase):
         self.assertEqual(len(result.closed), 1)
         self.policy("file")
         self.assertEqual(len(self.run_loop().closed), 1)
+
+    def test_a_broken_owner_preset_stops_neither_intake_nor_close_back(self):
+        """sd:15833: intake read every repository's policy again, and one owner's broken preset ended the run."""
+        self.checkout("file", path="/srv/example/broken", slug="broken-org/tool")
+        set_setting(self.connection, "policy.owner.broken_org", "{not json")
+        self.done()
+        self.issue(13)
+        result = self.run_loop()
+        self.assertEqual((len(result.closed), len(result.filed), result.problems), (1, 1, []))
+        (skipped,) = result.skipped
+        self.assertIn("/srv/example/broken: its policy does not read", skipped)
 
     def test_an_edit_committed_while_the_close_is_recorded_is_not_lost(self):
         """Review round 7 of sd:15778: the loop read `fields`, another writer committed an area, and the loop
@@ -961,8 +1074,9 @@ class TheGitHubProvider(unittest.TestCase):
                 result = forge.run(connection, runner=runner)
                 paths = [argv[-3] if "--method" in argv else argv[2] for argv, _stdin in runner.calls]
                 here = [f"repos/{SLUG}/issues/12", f"repos/{SLUG}/issues/12/comments", f"repos/{SLUG}/issues/12"]
-                self.assertEqual(paths, here if outcome in ("open", "closed") else here[:1])
-                self.assertEqual((result.ok, len(result.closed)), (outcome is not None, int(outcome in ("open", "closed"))))
+                closes = outcome in ("open", "closed") and "pull_request" not in reply  # sd:15834
+                self.assertEqual(paths, here if closes else here[:1])
+                self.assertEqual((result.ok, len(result.closed)), (outcome is not None, int(closes)))
 
     def test_a_comment_without_text_makes_the_search_unknown_unless_the_mark_is_found(self):
         """Review round 4, advisory: a body that does not read may be the earlier comment. Unknown posts nothing."""
@@ -1028,7 +1142,8 @@ class TheGitHubProvider(unittest.TestCase):
             forge.GitHub(Runner((1, "", "HTTP 502: Bad Gateway\n"))).issue("o/r", 12)
         self.assertEqual(str(caught.exception), "HTTP 502: Bad Gateway")
 
-    def test_run_builds_the_default_providers_over_the_runner(self):
+    def store(self):
+        """A database of its own with one `file` repository."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         initialise(Path(tmp.name) / "sd.db")
@@ -1036,6 +1151,135 @@ class TheGitHubProvider(unittest.TestCase):
         self.addCleanup(connection.close)
         upsert_repo(connection, PATH, remote=f"https://github.com/{SLUG}")
         connection.execute("UPDATE repo SET declarations = '{\"policy\":{\"issues\":\"file\"}}'")
+        return connection
+
+    def done_item(self, connection, number):
+        item = create_item(connection, kind="task", title="filed", repo=PATH, source="task-ref",
+                           external_id=f"github:{SLUG}#{number}", fields={"forge": {"intake": "2026-12-20"}})
+        transition(connection, item, "done", who="operator", reason="fixed")
+
+    def test_a_close_whose_comment_failed_finishes_under_a_small_budget(self):
+        """sd:15827 review: after a 502 each retry spent its budget on the read and the search, and never posted."""
+        for limits in ({"max_requests": 2}, {"max_requests": 1}, {"max_seconds": 1.5}):
+            with self.subTest(limits):
+                connection, clock = self.store(), [0.0]
+                calls: list[str] = []
+                self.done_item(connection, 12)
+
+                def runner(argv, _stdin, calls=calls, clock=clock):
+                    clock[0] += 1
+                    calls.append(argv[argv.index("--method") + 1] if "--method" in argv else
+                                 "search" if "/comments" in argv[2] else "read")
+                    if calls.count("POST") == 1 and calls[-1] == "POST":
+                        return 1, "", "HTTP 502: Bad Gateway"
+                    return said([] if calls[-1] == "search" else {
+                        "number": 12, "title": "t", "body": "b", "html_url": at(12, SLUG),
+                        "state": "closed" if calls[-1] == "PATCH" else "open"})
+
+                with patch.object(forge.time, "monotonic", lambda clock=clock: clock[0]):
+                    first, second = (forge.run(connection, runner=runner, **limits) for _ in range(2))
+                self.assertIn("HTTP 502: Bad Gateway", "".join(first.problems))
+                self.assertEqual((calls, len(second.closed), second.problems),
+                                 (["read", "POST", "read", "search", "POST", "PATCH"], 1, []))
+
+    def outside(self, connection, *numbers):
+        for number in numbers:
+            upsert_shadow(connection, tracker="github", repo=SLUG, number=number, kind="issue", state="open",
+                          author="stranger", url=f"https://github.com/{SLUG}/issues/{number}")
+
+    LIMITS = ({"max_requests": 1}, {"max_requests": 2}, {"max_requests": 3}, {"max_seconds": 1e-9}, {"max_seconds": 1.5})
+
+    def drain(self, limits, connection, broken=(), passes=1):
+        """The non-read calls and the most calls in one pass, over `passes` passes in which a read of `broken` fails."""
+        calls, clock, most = [], [0.0], 0
+
+        def runner(argv, _stdin):
+            clock[0] += 1
+            calls.append((argv[argv.index("--method") + 1], argv[-3]) if "--method" in argv else ("GET", argv[2]))
+            method, path = calls[-1]
+            if path == "user":
+                return said({"login": "operator"})
+            number = int(path.split("/")[4])
+            if number in broken:
+                return 1, "", "HTTP 502: Bad Gateway"
+            return said({"number": number, "title": f"issue {number}", "body": "b", "html_url": at(number, SLUG),
+                         "state": "closed" if method == "PATCH" else "open"})
+
+        with patch.object(forge.time, "monotonic", lambda: clock[0]):
+            for _ in range(passes):
+                before = len(calls)
+                self.last = forge.run(connection, runner=runner, **limits)
+                most = max(most, len(calls) - before)
+        return [call for call in calls if call[0] != "GET"], most
+
+    def filed(self, connection):
+        return [row["external_id"] for row in connection.execute(
+            "SELECT external_id FROM item WHERE status = 'planning' ORDER BY id")]
+
+    def test_the_smallest_budget_files_one_issue_and_closes_one_in_a_pass(self):
+        """sd:15827 review: `--max-requests 1` spent its one request on who is signed in, in each pass."""
+        for limits in self.LIMITS:
+            with self.subTest(limits, phase="intake"):
+                connection = self.store()
+                self.outside(connection, 3)
+                self.drain(limits, connection)
+                self.assertEqual((self.filed(connection), self.last.problems), ([f"github:{SLUG}#3"], []))
+            with self.subTest(limits, phase="close-back"):
+                connection = self.store()
+                self.done_item(connection, 12)
+                self.drain(limits, connection)
+                self.assertEqual((len(self.last.closed), self.last.problems), (1, []))
+
+    def test_no_row_that_fails_each_time_keeps_the_rest_waiting_for_ever(self):
+        """sd:15827 review: each pass began at the same row. Ahead of the issue to file, a newer one whose read fails
+        and one that makes no ref; ahead of the one to close, a failed read and a close that waits for its pull request."""
+        for limits in self.LIMITS:
+            with self.subTest(limits), patch.object(forge.secrets, "randbelow", random.Random(15827).randrange):
+                connection = self.store()
+                self.outside(connection, 3, 4, 0)
+                for number in (10, 11, 12):
+                    self.done_item(connection, number)
+                add_note(connection, connection.execute("SELECT MIN(id) FROM item").fetchone()[0], "comment",
+                         f"Code delivery https://github.com/{SLUG}/pull/40 at {SHA}")
+                writes, most = self.drain(limits, connection, broken=(4, 11), passes=60)
+                self.assertEqual(self.filed(connection), [f"github:{SLUG}#3"])
+                self.assertEqual(writes, [("POST", f"repos/{SLUG}/issues/12/comments"), ("PATCH", f"repos/{SLUG}/issues/12")])
+                self.assertLessEqual(most, limits.get("max_requests", 2) + 3)
+
+    def test_twenty_rows_that_fail_each_time_do_not_starve_the_next(self):
+        connection = self.store()
+        self.outside(connection, *range(1, 23))
+        with patch.object(forge.secrets, "randbelow", random.Random(15827).randrange):
+            self.drain({}, connection, broken=range(2, 23), passes=20)
+        self.assertEqual(self.filed(connection), [f"github:{SLUG}#1"])
+
+    def test_a_pass_that_spends_its_budget_stops_and_the_next_goes_on(self):
+        """sd:15827: the pass made every call it had, whatever `--max-requests` and `--max-seconds` said."""
+        connection = self.store()
+        for number in (12, 13):
+            self.done_item(connection, number)
+        calls = []
+
+        def runner(argv, _stdin):
+            calls.append((argv[argv.index("--method") + 1] if "--method" in argv else "GET", argv[-3] if "--method" in argv else argv[2]))
+            number = int(calls[-1][1].split("/")[4])
+            return said({"number": number, "title": "t", "body": "b", "html_url": at(number, SLUG),
+                         "state": "closed" if calls[-1][0] == "PATCH" else "open"})
+
+        self.done_item(connection, 14)
+        for limit, stopped in (({"max_seconds": 1e-9}, ["close-back stopped: collection time limit exhausted"]),
+                               ({"max_requests": 2}, ["close-back stopped: collection request limit exhausted"]),
+                               ({"max_requests": 1}, [])):
+            before = len(calls)
+            result = forge.run(connection, runner=runner, **limit)  # it finishes one issue, and reads no other
+            self.assertEqual((len(calls) - before, len(result.closed), result.problems), (3, 1, stopped))
+        self.assertEqual([call for call in calls if call[0] != "GET"], [
+            (method, f"repos/{SLUG}/issues/{number}{tail}") for number in (12, 13, 14)
+            for method, tail in (("POST", "/comments"), ("PATCH", ""))])
+        self.assertTrue(result.ok, result.report())
+
+    def test_run_builds_the_default_providers_over_the_runner(self):
+        connection = self.store()
         upsert_shadow(connection, tracker="github", repo=SLUG, number=3, kind="issue", state="open", author="stranger",
                       url=f"https://github.com/{SLUG}/issues/3")
         upsert_shadow(connection, tracker="github", repo=SLUG, number=4, kind="issue", state="open", author="stranger",

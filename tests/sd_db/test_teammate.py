@@ -433,6 +433,105 @@ class Ownership(Case):
         with self.assertRaisesRegex(build.BuildRefused, f"item {item} has in_session build"):
             build.queue(self.db, [item], who="operator")
 
+    LINKED = "https://github.com/example/repo/pull/7"
+
+    def ended(self, status="ready", into=None, **fields):
+        """An item whose teammate run on feat/x its lead ended: built on that branch, not landed."""
+        item = self.item(status=status)
+        if fields:
+            self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(fields), item))
+            self.db.commit()
+        teammate.start(self.db, [item], worktree="/w/pack-1", branch="feat/x", budget_minutes=90, owner="lead", into=into)
+        teammate.end(self.db, item)
+        return item
+
+    def landed(self, item, *, branch="feat/x", status="merged", after=60, closes=None, **entry):
+        """A lane entry of `item`, finished `after` seconds from now."""
+        ident = f"e{self.db.execute('SELECT COUNT(*) FROM state').fetchone()[0]}"
+        record_state(self.db, "checkpoint", key=f"lane:v1:example/repo:{ident}", body={
+            "id": ident, "item": item, "closes": closes or [], "branch": branch, "status": status,
+            "finished_at": later(clock(), after), **entry})
+
+    def release(self):
+        return build.release_stale_claims(self.db, now=later(clock(), 48 * 3600))
+
+    def claimed(self, **options):
+        item = self.item()
+        transition(self.db, item, "ready", who="lead")
+        transition(self.db, item, "in_progress", who="lead")
+        self.db.execute("UPDATE note SET timestamp = ? WHERE item = ?", (later(clock(), -3600), item))
+        self.db.commit()
+        teammate.start(self.db, [item], worktree="/w/pack-1", branch="feat/x", budget_minutes=90, owner="lead", **options)
+        teammate.end(self.db, item)
+        return item
+
+    def test_a_claim_whose_ended_run_has_not_landed_stays(self):
+        """sd:15958: a lead ended its teammate's run and was landing the branch by hand; two quiet hours later the
+        claim went back to ready, and auto-pickup built the item again from main."""
+        item = self.claimed()
+        self.assertEqual(self.release(), [])
+        self.landed(item, branch="feat/other")
+        self.landed(item, after=-60)
+        self.landed(self.item(status="planning"))
+        self.landed(item, finished_at="soon")
+        self.assertEqual(self.release(), [], "another branch, an earlier merge, another item and an unread time prove nothing")
+        self.landed(item)
+        self.assertEqual(self.release(), [item], "its branch merged: what is left is any builder's")
+
+    def test_auto_pickup_skips_an_item_built_on_a_branch_that_has_not_landed(self):
+        """sd:15975: a ready item whose teammate run ended is built already; a build from main repeats it."""
+        item, free = self.ended(), self.item(status="ready")
+        self.assertEqual([row["id"] for row in build.eligible(self.db)], [free])
+        transition(self.db, item, "in_progress", who="build")
+        transition(self.db, item, "ready", who=build.PICKUP)
+        self.assertEqual([row["id"] for row in build.eligible(self.db)], [free], "a machine's move offers nothing")
+        self.assertEqual(build.queue(self.db, [item], who="operator")[0]["item"], item, "Build takes it by hand")
+
+    def test_a_persons_move_to_ready_after_the_run_offers_the_item_again(self):
+        item = self.ended()
+        transition(self.db, item, "in_progress", who="lead")
+        self.assertEqual(build.eligible(self.db), [])
+        transition(self.db, item, "ready", who="lead")
+        self.assertEqual([row["id"] for row in build.eligible(self.db)], [item])
+
+    def test_a_run_whose_end_does_not_read_keeps_the_item(self):
+        """An unread time is unknown, not landed: nothing dated against it settles the branch."""
+        item = self.ended(status="in_progress")
+        transition(self.db, item, "ready", who="lead")
+        self.landed(item)
+        self.db.execute("UPDATE runner_run SET released_at = 'soon'")
+        self.db.commit()
+        self.assertEqual(build.eligible(self.db), [])
+
+    def test_a_side_branch_lands_with_its_bundle(self):
+        item = self.claimed(into="feat/bundle")
+        self.assertEqual(self.release(), [])
+        self.landed(self.item(status="planning"), branch="feat/bundle", closes=[item])
+        self.assertEqual(self.release(), [item])
+
+    def test_a_merged_linked_pull_request_settles_an_ended_run(self):
+        item = self.claimed()
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"contribution": {"pull_url": self.LINKED}}), item))
+        add = "INSERT INTO shadow (tracker, url, first_seen, last_seen, state, closed_at, merged_at) VALUES ('github', ?, ?, ?, ?, ?, ?)"
+        self.db.execute(add, (self.LINKED, clock(), clock(), "merged", later(clock(), -60), later(clock(), -60)))
+        record_state(self.db, "checkpoint", key=f"contribution:github:{self.LINKED}",
+                     body={"observation": {"state": "merged", "observed_at": clock()}})
+        self.assertEqual(self.release(), [], "a merge before the run ended is another slice's")
+        self.db.execute("UPDATE shadow SET merged_at = ?", (later(clock(), 60),))
+        self.db.commit()
+        self.assertEqual(self.release(), [item])
+
+    def test_a_later_build_that_ran_settles_an_ended_run(self):
+        item = self.claimed()
+        ident = create_build(self.db, item=item, role="author", status="cancelled", lane="parallel")
+        self.db.execute("UPDATE build SET scope = 'build', ended = ? WHERE id = ?", (later(clock(), 60), ident))
+        self.db.commit()
+        self.assertEqual(self.release(), [], "one cancelled before it ran owns nothing")
+        self.db.execute("UPDATE build SET run_count = 1 WHERE id = ?", (ident,))
+        self.db.commit()
+        self.assertEqual(self.release(), [item])
+
     def test_a_queued_build_of_a_teammates_item_is_not_claimed(self):
         item, _ = self.held()
         queued = create_build(self.db, item=item, role="author", status="queued", lane="parallel")

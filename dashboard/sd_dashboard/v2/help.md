@@ -130,6 +130,7 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
 - An item that waits on another is blocked. Parked is a status of its own: Park keeps the status it left, and Unpark brings that back. A parked item waits until Unpark, or until Retry when a build parked it; a recurring one waits until its opening day; no build takes either. A due date is a deadline: it holds no build.
+- Auto-pickup leaves an item alone after its teammate run ends, until that run's branch lands: a merged lane entry, a merged linked pull request or done. To offer it again without that, move it from In progress to Ready, or press Build (sd:15958, sd:15975).
 - An item with a question still waiting on you builds nothing fresh: the Build, auto-pickup and the claim skip it before any worktree. Answer or resolve the question, then Build it (sd:13626).
 - A Build queues one build per item, and the claim bundles a repository's queued items. `sd builds build A B C --closed` names a closed bundle: one build takes exactly those items, each built fresh, and no other queued item joins it. It waits its turn like any bundle, and the Queue marks its rows `closed bundle`. The press refuses, writing nothing, when one bundle would not take them all or another open bundle holds one (sd:14119). It builds whole or not at all: when a member cannot build at the claim (a question or a dependency since the press, a cancelled build, a moved item), every build of the press ends blocked and its items are parked until you Build them again. While the lane holds one member, the whole bundle waits and the repository's other queued items still build.
 - An item closed without a build is done, with the reason in a note.
@@ -353,7 +354,13 @@ When that task is done, the pass posts one comment on the issue and closes it: c
 cancelled task. The comment names the reason you gave and the merged pull request and commit links;
 a text that fails the File issue check, which reads the checkout's branch and worktree names too, is left out or
 replaced by one neutral line. The issue still closes, and a `held:` line and the task's closing note say what was held.
+A task whose merged pull request the sync has not stored yet keeps its issue open: a `skipped:` line names the pull
+request, and the pass after the next sync closes the issue. If the line stays, run `sd shadow sync --since` with a time before the merge.
+A merge older than 90 days holds nothing back.
 A failed comment or close prints `not done, retried next run`, fails a `--strict` run and records nothing closed.
+`--max-requests` and `--max-seconds` bound the pass too, with its own full amount, as for each tracker. A pass that
+spends them finishes the issue it is on, the first one at least, prints `not done, retried next run`, and the next run goes on with the rest.
+Each pass starts at a random issue, so one that fails each time does not hold up the others.
 A recovery run makes no pass. Its lines start `shadow sync[issue loop]:`; a pass with nothing to do prints none.
 
 Two refusals print one `sd:` line on stderr and collect nothing more.

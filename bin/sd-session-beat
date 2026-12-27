@@ -2,11 +2,12 @@
 """Hook: keep this session's heartbeat row, the worktrees it holds (pack sd:6024).
 
 Registered on PreToolUse for the tools that name a path (Bash, Edit,
-Write, NotebookEdit, and the readers Read, Grep and Glob, so a reading
-session holds its worktree too, for two hours after its last reading:
-pack sd:6152, sd:14984) and on SessionEnd. PreToolUse beats `sd_db.sessions`:
+Write, NotebookEdit, and the readers Read, Grep and Glob: a worktree that a
+command or a reader names is held for two hours after the last naming, one
+the session's cwd or a write is in for a day: pack sd:6152, sd:14984,
+sd:15959) and on SessionEnd. PreToolUse beats `sd_db.sessions`:
 the machine, the cwd, and each linked worktree the payload names, at most
-once a `BEAT_SECONDS` unless a new worktree appears. PreToolUse, not
+once a `BEAT_SECONDS` for each worktree. PreToolUse, not
 PostToolUse, so a hold starts before a long test run does. SessionEnd
 deletes the row, freeing the worktrees.
 

@@ -8,8 +8,10 @@ worktree the session touched: path, repository, branch, item and when.
 
 A row older than `STALE` holds nothing, and the nightly prune deletes it: a
 session that crashed without its SessionEnd hook frees its worktrees then.
-A worktree the session only named to read (`reads_only`) is a `mention`: it
-holds for `MENTION`, not while the session lives (sd:14984).
+Its cwd or a file tool's write holds a worktree for `STALE` after the last
+one. A worktree it only named, in a Bash command or a reading tool, is a
+`mention`: it holds for `MENTION` (sd:14984, sd:15959). Each hold ages by its
+own time, so a session that works on elsewhere does not renew it.
 A path is one machine's, so a hold counts only on the machine that wrote it.
 A main checkout is never held; only a linked worktree, whose `.git` is a
 file, is.
@@ -33,9 +35,9 @@ from .writes import now as clock
 PREFIX = "session:"
 #: A beat older than this holds nothing; the prune deletes it.
 STALE = timedelta(hours=24)
-#: A worktree only named to read is held this long after its last naming (sd:14984).
+#: A worktree only named is held this long after its last naming (sd:14984).
 MENTION = timedelta(hours=2)
-#: A session beats at most this often unless it touches a new worktree.
+#: A session beats at most this often, unless it touches a worktree it last held or named longer ago than this.
 BEAT_SECONDS = 60
 #: The worktrees one row keeps, newest first.
 MAX_WORKTREES = 24
@@ -54,13 +56,9 @@ MAX_COMMAND_PATHS, MAX_COMMAND_WORDS, MAX_COMMAND_CHARS = 32, 512, 16384
 #: bracket, or with a space and not starting as a path. It is read as a command again, at most this deep.
 SCRIPT_FLAG, SCRIPT_MARK, MAX_SCRIPT_DEPTH = re.compile(r"-[a-z]*[ce]|eval"), re.compile(r"[;&|<>`$'\"()\n]"), 3
 
-#: The tools and the commands that only read the paths they name, and the git verbs that do (sd:14984).
-READ_TOOLS = frozenset({"Read", "Grep", "Glob"})
-READERS = frozenset("[ cat diff du echo grep head ls pwd rg stat tail test true wc".split())
-GIT_READERS = frozenset("blame cat-file describe diff log ls-files ls-tree merge-base rev-list rev-parse shortlog show "
-                        "status".split())
-#: What runs a command inside a word, or quotes in a way `shlex` does not read.
-SUBSTITUTION = re.compile(r"`|\$[('{]")
+#: The tools whose paths are only named: readers (sd:14984), and Bash, whose command line does not say what it works
+#: in (sd:15959: a `sh -c 'git -C <tree> status'` held a merged tree for a day). Any other tool writes its path.
+NAMING_TOOLS = frozenset({"Bash", "Read", "Grep", "Glob"})
 
 #: Claude Code sets it to the session's id in every Bash call and hook (sd:6023).
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
@@ -182,55 +180,11 @@ def command_paths(command: str, cwd: object, depth: int = 0) -> list[str]:
     return found[:MAX_COMMAND_PATHS]
 
 
-def reads_only(payload: dict) -> bool:
-    """Whether a tool call only reads the paths it names (sd:14984): a read tool, or a Bash command whose every part
-    is a known reader and which redirects to nothing but /dev/null. In doubt False: a hold kept too long costs disk."""
-    given = payload.get("tool_input")
-    command = given.get("command") if isinstance(given, dict) else None
-    if payload.get("tool_name") != "Bash" or not isinstance(command, str):
-        return payload.get("tool_name") in READ_TOOLS
-    if len(command) > MAX_COMMAND_CHARS or SUBSTITUTION.search(command):
-        return False
-    lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
-    lexer.whitespace_split, lexer.commenters = True, ""
-    calls: list[list[str]] = [[]]
-    try:
-        for word in lexer:
-            if not word or set(word) - set("();<>|&"):
-                calls[-1].append(word)
-            elif ">" in word:
-                target = next(lexer, "")
-                if not (word in (">", ">>", "&>", ">&") and target == "/dev/null" or word == ">&" and target.isdigit()):
-                    return False
-            elif word != "<":
-                calls.append([])
-    except ValueError:  # an unclosed quote
-        return False
-    calls = [call for call in calls if call]
-    return bool(calls) and all(map(_reader, calls))
-
-
-def _reader(call: list[str]) -> bool:
-    """Whether one simple command, its words given, is a known reader; the `rtk` proxy in front of it is passed over."""
-    if call[0] == "rtk":
-        call = call[2:] if call[1:2] == ["proxy"] else call[1:]
-    name = call[0].removeprefix("/usr").removeprefix("/bin/") if call else ""
-    if name != "git":
-        return name in READERS
-    rest = call[1:]
-    while rest[:1] in (["-C"], ["--no-pager"]):
-        rest = rest[2 if rest[0] == "-C" else 1:]
-    return rest[:1] != [] and rest[0] in GIT_READERS and not any(word.startswith("--ou") for word in rest)  # --output
-
-
 def held_by(payload: dict, connection=None) -> list[dict]:
-    """The worktrees a tool call holds; one it only names to read, and does not work in, is marked a `mention`."""
-    found = worktrees(touched(payload), connection)
-    if not reads_only(payload):
-        return found
-    cwd = payload.get("cwd")
-    home = worktree_of(cwd) if isinstance(cwd, str) and cwd.startswith("/") else None
-    return [entry if home and entry["path"] == home["path"] else {**entry, "mention": True} for entry in found]
+    """The worktrees a tool call holds: its cwd's and a file tool's; one it only names is marked a `mention`."""
+    naming = payload.get("tool_name") in NAMING_TOOLS
+    holds = {tree["path"] for tree in worktrees(touched({"cwd": payload.get("cwd")} if naming else payload))}
+    return [tree if tree["path"] in holds else {**tree, "mention": True} for tree in worktrees(touched(payload), connection)]
 
 
 def worktrees(candidates: list[str], connection=None) -> list[dict]:
@@ -265,7 +219,7 @@ def _age(stamp: str, now: str) -> float:
 
 def beat(connection, session: str, *, machine: str, cwd: str | None, found: list[dict],
          now: str | None = None) -> bool:
-    """Record that `session` is alive and holds `found`; False when the row was fresh and nothing new was held.
+    """Record that `session` is alive and holds `found`; False when the row and each tree's own time were fresh.
 
     One row per session: an update, else an insert, in one transaction. The
     skip is read outside it, so a throttled beat takes no write lock; the
@@ -299,9 +253,10 @@ def beat(connection, session: str, *, machine: str, cwd: str | None, found: list
 
 
 def _covered(held: dict | None, entry: dict, stamp: str) -> bool:
-    """Whether the row already says what `entry` would: a hold does, a mention only for one named under a beat ago."""
-    return held is not None and (not held.get("mention") or bool(entry.get("mention"))
-                                 and _age(held.get("at", ""), stamp) < BEAT_SECONDS)
+    """Whether the row already says what `entry` would: the same or more, written under a beat ago by the tree's own
+    time. An older one is written again, since a hold ends by that time (`_spent`)."""
+    return (held is not None and (not held.get("mention") or bool(entry.get("mention")))
+            and _age(held.get("at", ""), stamp) < BEAT_SECONDS)
 
 
 def _held(row) -> dict[str, dict]:
@@ -321,9 +276,16 @@ def _cutoff(now: str | None) -> str:
     return (moment - STALE).astimezone(UTC).isoformat(timespec="seconds")
 
 
+def _spent(entry: dict, beat: str, now: str) -> bool:
+    """Whether a hold or a mention ran out, by its own time, or by its row's `beat` when its own does not read."""
+    age = _age(entry.get("at", ""), now)
+    return (_age(beat, now) if age == float("inf") else age) >= (MENTION if entry.get("mention") else STALE).total_seconds()
+
+
 def live(connection, *, now: str | None = None) -> list[dict]:
     """Every session whose beat is younger than `STALE`, newest first, each body with its `beat` time and the
-    worktrees it still holds: a mention older than `MENTION` is left out."""
+    worktrees it still holds: a hold older than `STALE`, or a mention older than `MENTION`, by its own time, is
+    left out (sd:15959)."""
     stamp = now or clock()
     rows = connection.execute(
         "SELECT key, timestamp, body FROM state WHERE kind = 'heartbeat' AND substr(key, 1, ?) = ? AND timestamp >= ? "
@@ -333,8 +295,7 @@ def live(connection, *, now: str | None = None) -> list[dict]:
         if row["key"] in seen:
             continue
         seen.add(row["key"])
-        trees = [entry for entry in _held(row).values()
-                 if not entry.get("mention") or _age(entry.get("at", ""), stamp) < MENTION.total_seconds()]
+        trees = [entry for entry in _held(row).values() if not _spent(entry, row["timestamp"], stamp)]
         found.append({**_body(row), "worktrees": trees, "session": row["key"][len(PREFIX):], "beat": row["timestamp"]})
     return found
 
