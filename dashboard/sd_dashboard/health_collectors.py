@@ -74,6 +74,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from sd_db import checkouts, paths, reads, repos
+from sd_db.build_run_judge import BUILD_OUTPUT, _declared
 from sd_db.config import system_checkout
 from sd_db.teammate import CLOSED
 
@@ -258,12 +259,15 @@ def merged_heads(connection: sqlite3.Connection, *, exclude: tuple[str, ...] = (
     A body that is not a lane entry, or that names no full head, names no merge and is passed over. `held` says
     which live session on this machine holds the tree (pack sd:6683): the removal refuses such a tree, so the read
     keeps it too, on the caller's thread since the walk has no connection. A session in `exclude` holds nothing:
-    `sd builds prune` names its own (sd:14659).
+    `sd builds prune` names its own (sd:14659). `generated` is each repository's declared paths, read here for the
+    same reason: `merged_worktrees` knows which repository a tree is in (sd:15821).
     """
     from sd_db import sessions
     from sd_db.ship import this_host
 
     host = this_host()
+    generated = {row["path"]: repos.generated_paths(connection, row["path"]) for row in repos.registered(connection)
+                 if '"generated"' in (row["declarations"] or "")}
     live = [session for session in sessions.live(connection)
             if session.get("machine") == host and session["session"] not in exclude]
     found = {}
@@ -280,7 +284,8 @@ def merged_heads(connection: sqlite3.Connection, *, exclude: tuple[str, ...] = (
             held = [session for session in live if any(isinstance(held, dict) and held.get("path") == key
                                                        for held in session.get("worktrees") or [])]
             found[(os.path.realpath(tree), head)] = {"item": entry.get("item"), "held": sessions.describe(held),
-                                                     "branch": branch if isinstance(branch, str) else ""}
+                                                     "branch": branch if isinstance(branch, str) else "",
+                                                     "generated": generated}
     return found
 
 
@@ -332,8 +337,6 @@ def _disposable(name: str, work: str | os.PathLike | None = None) -> bool:
     (`build_run_judge.BUILD_OUTPUT`, read in the tree `work`): `notes/target/plan.md` and `exports/.venv/keys.json`
     are the operator's files.
     """
-    from sd_db.build_run_judge import BUILD_OUTPUT
-
     parts = name.rstrip("/").split("/")
     folders = parts if name.endswith("/") else parts[:-1]
     if len(folders) < len(parts) and parts[-1] in DISPOSABLE_FILES:
@@ -384,7 +387,8 @@ def merged_tree_kept(walk: Walk, tree: dict, cwds: list[str] | None) -> str:
         # The first entry that is not ignored answers, before a rename's second path could be read as an entry.
         if not entry.startswith("!! "):
             return "it has uncommitted or untracked files"
-        if not _disposable(entry[3:], tree["path"]) and not _in_checkout(tree["path"], tree.get("main"), entry[3:]):
+        if not (_disposable(entry[3:], tree["path"]) or _declared(entry[3:], tree.get("generated", ()))
+                or _in_checkout(tree["path"], tree.get("main"), entry[3:])):
             return f"it holds ignored files that are not build output: {entry[3:]}"
     return ""
 
@@ -470,7 +474,7 @@ def merged_worktrees(walk: Walk, keys: list[str], heads: dict) -> dict:
             if entry is None or not os.path.isdir(tree["path"]):
                 continue
             found.append(({**tree, "repo": key, "repo_path": str(path), "item": entry["item"],
-                           "lane_branch": entry["branch"]}, entry))
+                           "lane_branch": entry["branch"], "generated": entry["generated"].get(key, ())}, entry))
 
     def kept(pair) -> str:
         tree, entry = pair

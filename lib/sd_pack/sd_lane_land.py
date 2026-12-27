@@ -160,8 +160,7 @@ def local_data(tree: pathlib.Path, generated: tuple[str, ...] = ()) -> str:
         if not entry.startswith("!! "):  # the first entry that is not ignored answers, before a rename's second path
             return "it has uncommitted changes"
         name = entry[3:]
-        # A folder git lists whole, a nested repository, is never a declared file, as in `build_run.kept_files`.
-        if not disposable(name, tree) and (name.endswith("/") or not build_run_judge._declared(name, generated)):
+        if not disposable(name, tree) and not build_run_judge._declared(name, generated):
             return f"it holds ignored files that are not build output: {name}"
     return ""
 
