@@ -91,7 +91,6 @@
   const fbUrl = fbPlugin ? (FB.pages || {})[document.body.dataset.page] : FB.core;
   const FEEDBACK = /^https:\/\//.test(fbUrl || '') ? fbUrl.replace('__PAGE__', encodeURIComponent(document.body.dataset.page || '')) : '';
   const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Help: 'help.html' };
-  if (!PAGES.Files) PAGES.Files = PAGES.Documents; // Files opens the first of its pages a reader looks for
   // places:start
   // sd:15772: a plugin page sits in the rail where its `area` says (pages.Area): in the Areas group, by name; or in the
   // group `group` names, after that group's own entries; or under the rail entry `under` names, as its sub-entry: a core
