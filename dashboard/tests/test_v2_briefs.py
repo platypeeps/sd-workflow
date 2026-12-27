@@ -4,7 +4,7 @@ What this slice promises: `/briefs` answers under the shared policy and loads
 its script before `shell.js`; `/api/briefs` needs a session, takes no query,
 and lists the routine briefs the workflow database holds, read through the
 pack's `routine_briefs.rows`, capped in rows, with every row it could not read
-counted and the watchdog said to be unread. A failed read is an error with its
+counted. A failed read is an error with its
 cause, never an empty page. Each row carries its item id; Read opens that
 item's page for every row; a brief has no vault copy (sd:11255). The page claims no failure and no
 follow-up, and sends nothing until Capture.
@@ -125,7 +125,7 @@ class TheDocument(BriefCase):
         doc = self.doc()
         self.assertEqual(doc["reader"], {"state": "read", "reason": "", "source": "workflow database", "total": 5, "shown": 5,
                                          "skipped": 0, "capped": False})
-        self.assertEqual(doc["watchdog"], {"available": False, "reason": briefs_screen.WATCHDOG_REASON})
+        self.assertNotIn("watchdog", doc)
         self.assertEqual([b["id"] for b in doc["briefs"]],
                          ["2026-09-06 - Fun Events", "2026-09-06 - Intel Brief", "2026-09-04 - Intel Brief",
                           "2026-09-03 - Weekly Digest", "2026-08-20 - Intel Brief"])
@@ -420,7 +420,6 @@ class ThePage(BrowserSession):
         doc = json.loads(body)
         self.assertEqual([b["id"] for b in doc["briefs"]], [SEEDS[0][0]])
         self.assertNotIn("copies", doc["reader"])
-        self.assertFalse(doc["watchdog"]["available"])
 
     def test_the_recommendations_route_needs_a_session_and_reads_the_brief(self):
         self.repo(REPO)
@@ -647,9 +646,9 @@ fire('click', act('reject')); await flush(); await flush();""", hold_a=False, ho
         ann = out["R"]["ann"]
         lanes = self.run_cadence("R.lanes = ELS.lanes.html;")["R"]["lanes"]
         self.assertNotRegex(ann + lanes, r'data-state="(caution|warning)"|class="fail"')
-        self.assertRegex(ann, r'title="' + re.escape(briefs_screen.WATCHDOG_REASON) + '" data-state="unknown"')
+        self.assertNotIn("Missed", ann, "sd:16092: a lamp that no reader could ever light")
         self.assertIn("<b>4</b> in 7 days", ann)
-        self.assertEqual(cell_grammar(self, ann), [("div", "ok"), ("div", "unknown")])
+        self.assertEqual(cell_grammar(self, ann), [("div", "ok")])
         self.assertNotIn("Vault copies", ann)
         self.assertEqual(len(re.findall(r'class="lane-btn"', lanes)), 3)
         self.assertEqual(out["R"]["sub"], "All read")
@@ -967,7 +966,7 @@ R.hook = typeof window.SHELL_CAPTURE;""")
         self.assertIn("time not known: the note changed after its day", det)
         self.assertNotIn(f"{FOLDER}/2026-09-03 - Weekly Digest.md", det)
         self.assertIn(f"<dd>#{self.ids['2026-09-03 - Weekly Digest']}</dd>", det)
-        self.assertIn(briefs_screen.WATCHDOG_REASON, det)
+        self.assertNotIn("Watchdog", det)
         self.assertEqual(out["panes"], ["tab-details"])
 
     def test_an_empty_list_says_how_briefs_get_made(self):
@@ -1045,7 +1044,7 @@ R.gets = OUT.gets.slice(); window.PAGE_AGAIN.run(); await flush();""", pre="wind
         self.assertEqual(r["views"], [["reports", "Reports"], ["cadence", "Cadence"]], "it adds its view to the page's")
         self.assertIn("Intel Brief", r["lanes"])
         self.assertIn("<caption class=\"sr\">Briefs per source and day</caption>", r["table"])
-        self.assertIn("no watchdog reader", r["ann"])
+        self.assertNotIn("Missed", r["ann"])
         self.assertIn('<option value="7d" selected>7 days</option>', r["first"])
         self.assertIn('<option value="30d" selected>30 days</option>', r["after"])
         self.assertEqual(r["url"], [[["range", "30d"]]])

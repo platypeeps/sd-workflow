@@ -519,7 +519,7 @@ BRIEF_SCAN = 100_000
 
 
 def briefs(connection, area: str, *, now: str) -> dict:
-    """The area's briefs, in the Briefs page's row shape (`briefs_screen.document`), with its watchdog for their Details.
+    """The area's briefs, in the Briefs page's row shape (`briefs_screen.document`).
 
     Each row's `new` is its read state, the brief's own `fields.read` (sd:11229), the one mark every brief view reads.
     """
@@ -545,7 +545,7 @@ def briefs(connection, area: str, *, now: str) -> dict:
 
         doc = briefs_screen.document(connection, now=now, reader=personal)
         return {"read": now, "area": area, "state": "error" if doc["reader"]["state"] == "error" else "read",
-                "reason": doc["reader"]["reason"] or "", "rows": doc["briefs"], "reader": doc["reader"], "watchdog": doc["watchdog"]}
+                "reason": doc["reader"]["reason"] or "", "rows": doc["briefs"], "reader": doc["reader"]}
     if area == "home":
         owns = None  # a brief always names a repo, and Home's rows have none: Home holds only its series' briefs
     if not jobs and owns is None:
@@ -562,7 +562,7 @@ def briefs(connection, area: str, *, now: str) -> dict:
     # A family not configured still leaves the checkout's briefs; the reason says what else would be read.
     reason = doc["reader"]["reason"] or unconfigured or why
     return {"read": now, "area": area, "state": state, "reason": reason or "",
-            "rows": doc["briefs"], "reader": doc["reader"], "watchdog": doc["watchdog"]}
+            "rows": doc["briefs"], "reader": doc["reader"]}
 
 
 def reports(connection, area: str, *, now: str, jobs) -> dict:
