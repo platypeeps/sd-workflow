@@ -92,15 +92,16 @@ echo "$(date) start: pull"
 timeout -k 10 120 git pull --quiet --ff-only
 echo "$(date) start: review"
 timeout -k 10 900 claude -p "Read README.md and docs/. List statements the code \
-contradicts, with file and line. End your reply with the line RESULT: ok" \
+contradicts, with file and line. Only if you read every file, make the last \
+line RESULT: ok. Otherwise make it RESULT: incomplete." \
   --restricted --tools "Read,Grep,Glob" --strict-mcp-config --max-turns 30 \
-  </dev/null >"$state/last.txt" 2>&1
-grep -qx 'RESULT: ok' "$state/last.txt"
+  </dev/null >"$state/last.txt"
+[ "$(tail -n 1 "$state/last.txt")" = "RESULT: ok" ]
 ```
 
 - **Bound every slow step.** `timeout -k 10 900` stops the command after 900 seconds and kills it 10 seconds later if it ignores that. Exit code 124 means a timeout. Give `curl` a `--max-time`.
 - **Log before each step.** After a hang, the last line names the step.
-- **Ask for a result line.** An agent can exit 0 after it failed at the task. The line proves only that the run reached its end, so check the work itself with a test or a diff.
+- **Ask for a result line, and require it to be last.** An agent can exit 0 after it failed at the task. The line is only the agent's own claim, so check the work itself with a test or a diff.
 - **Watch the agent's sign-in.** It can expire. `claude auth status --text` shows when it ends.
 - **Write long output to a file.** Show an agent only the last lines, for example `tail -n 40`. For a slow command, raise the agent's own limit; Claude Code reads `BASH_DEFAULT_TIMEOUT_MS`.
 
