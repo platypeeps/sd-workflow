@@ -1216,6 +1216,15 @@ class TheIntakeBulk(ScreenCase):
         self.assertEqual(out["reread"], ["iss:github:example/project#21"], "a refresh on Your tickets keeps the pick")
         self.assertEqual(out["entered"], [], "Intake drops a pick its Repo filter hides, so no bulk run files it")
 
+    def test_a_pick_on_your_tickets_leaves_the_set_once_its_issue_is_hidden(self):
+        """Review of sd:16087: only the Repo filter is Intake's own; a hidden issue is filed by no bulk run on either view."""
+        hidden = [{**row, "hidden": row["key"] == "github:example/project#21"} for row in INTAKE_ROWS]
+        out = self.run_page(self.PICK + "show('issues'); await flush(); window.shell.commands.pick('iss:github:example/project#21'); await flush();"
+                            f" R.picked = [...PICKED]; document.dispatchEvent(new CustomEvent('intake:read', {{ detail: {{ intake: {json.dumps(hidden)} }} }}));"
+                            " await flush(); R.left = [...PICKED]; window.shell.commands.pick('iss:github:example/project#21'); await flush(); R.again = [...PICKED];", intake_rows=INTAKE_ROWS)["R"]
+        self.assertEqual((out["picked"], out["left"], out["again"]), (["iss:github:example/project#21"], [], ["iss:github:example/project#21"]),
+                         "x picks a hidden issue there again, for Unhide")
+
     def test_repo_holds_one_github_repo_spelled_in_two_cases(self):
         """Review of sd:16087: GitHub ignores the case of owner/name, and an issue keeps the case it was read with."""
         rows = [INTAKE_ROWS[0], {**INTAKE_ROWS[0], "ref": "#77", "key": "github:Example/Project#77", "title": "Other case"}]

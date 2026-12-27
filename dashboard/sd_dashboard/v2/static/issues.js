@@ -203,7 +203,8 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   const pickedRepo = () => (new URLSearchParams(location.search).get('inrepo') || '').toLowerCase();
   const slugOf = r => r.key.replace(/^github:|#\d+$/g, '').toLowerCase();
   const ofRepo = r => !pickedRepo() || slugOf(r) === pickedRepo();
-  const shownIntake = () => FAILED ? [] : INTAKE.filter(r => inView(r) && ofRepo(r) && !FILED.has(r.key));
+  const listedIntake = () => FAILED ? [] : INTAKE.filter(r => inView(r) && !FILED.has(r.key));
+  const shownIntake = () => listedIntake().filter(ofRepo);
   const intakeIds = () => new Set(INTAKE.map(oid));
   // The rows the head box picks: those listed, less any the shell's table filter hides (data-tout).
   const onScreen = () => { const out = new Set([...(document.querySelectorAll?.('#intake tr[data-tout]') || [])].map(tr => tr.dataset.id));
@@ -214,10 +215,9 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     QUIET = true; try { ids.forEach(id => C.pick(id)); } finally { QUIET = false; } paintIntake(); };
   const pickBox = r => html`<label class="pick"><input type="checkbox" data-intake-pick="${oid(r)}" aria-label="Select GitHub ${r.ref}"${PICKED.has(oid(r)) ? html` checked` : ''}><span></span></label>`;
   // Each intake pick no longer shown leaves the picked set; with `all`, every intake pick does (another view shows).
-  // Your tickets lists some of the same issues: while it shows, Intake's filters drop none of its picks.
+  // Your tickets lists some of the same issues: while it shows, Intake's Repo filter drops none of its picks.
   function unpick(all = false) {
-    if (!all && !SHOWN) return;
-    const shown = new Set(shownIntake().map(oid)), ours = intakeIds();
+    const shown = new Set((SHOWN ? shownIntake() : listedIntake()).map(oid)), ours = intakeIds();
     picks([...PICKED].filter(id => ours.has(id) && (all || !shown.has(id))));
   }
   function paintIntake() {
@@ -291,7 +291,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   });
   // The shell owns the picked set and its bar; the rows and the head box show it. Its x key picks the selected row, which a
   // filter may hide: that pick is dropped here, and one made on Your tickets as Intake opens.
-  document.addEventListener('shell:picked', e => { PICKED = new Set(e.detail || []); if (!QUIET) { unpick(); paintIntake(); } });
+  document.addEventListener('shell:picked', e => { PICKED = new Set(e.detail || []); if (!QUIET) { if (SHOWN) unpick(); paintIntake(); } });
   document.addEventListener('shell:view', e => { SHOWN = e.detail?.id === 'intake'; unpick(!SHOWN); });
   document.addEventListener('change', e => {
     const t = e.target, C = window.shell?.commands; if (!t || !C?.pick) return;
