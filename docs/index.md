@@ -44,6 +44,7 @@ It binds to loopback: nothing outside the machine reaches it unless you set that
 - [The dashboard](dashboard-tour.md): a tour by sidebar group, and how the filters work.
 - [Plugins](plugins.md): how to write one and how to install one.
 - [Machines](machines.md): one machine, or a hub with satellites, and what unattended jobs add.
+- [Unattended Mac](unattended-mac.md): set up a Mac so agents and scheduled jobs run while nobody watches, and what that risks.
 
 ## Reference
 
