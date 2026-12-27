@@ -1532,6 +1532,24 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
         self.assertIn("/api/tasks?done=1", out["gets"])
         self.assertEqual(out["R"]["kept"][-2:], [str(done["id"]), True])
 
+    def test_a_linked_done_task_keeps_its_details_when_a_read_leaves_it_out(self):
+        """Third review of the batch 3 branch (sd:15881): the board reads no done rows, so its refresh dropped the
+        linked task's row and cleared the Details."""
+        import copy
+        doc = copy.deepcopy(self.doc)
+        done = doc["rows"][-1]
+        done.update(status="done", title="Done yesterday", status_since=doc["read"])
+        saved, self.doc = self.doc, doc
+        try:
+            out = self.run_page("""await flush(); const kept = [];
+window.shell.reconcile = a => { kept.push(a.current, !!a.keep(a.current)); };
+document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'board' })); await PAGE_AGAIN.run(); await flush();
+R.kept = kept; R.details = ELS.details.html;""", search=f"?view=list&active=1&row={done['id']}")
+        finally:
+            self.doc = saved
+        self.assertEqual(out["R"]["kept"][-2:], [str(done["id"]), True])
+        self.assertIn(f"leave #{done['id']} out", out["R"]["details"])
+
     def test_the_kind_filter_narrows_the_rows(self):
         # Followups left the board on main and the seed's `work` row is a task since sd:11977: `task` is the
         # one kind left, and picking it keeps both task rows.

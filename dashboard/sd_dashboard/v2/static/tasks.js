@@ -683,12 +683,13 @@ addEventListener('DOMContentLoaded', () => {
   }
   const reading = shell.read({
     source: () => (WEEK = listsDone()) ? '/api/tasks?done=1' : '/api/tasks', what: 'the tasks',
-    adopt: doc => { HAS = WEEK; REPOS = doc.repos || {}; TD.targets(doc); tasks = doc.rows.map(TD.shape); READ = doc.read; LEAD = !!doc.lead; IDEAS = new Set(doc.ideas || []); DECIDE = doc.decide || null; AGES = doc.ages || []; ATTENTION = doc.attention || null; REALMS = doc.realms || null; SWEEPS = doc.sweeps || null;
+    adopt: doc => { const was = LINK && selected === LINK && byKey(LINK); HAS = WEEK; REPOS = doc.repos || {}; TD.targets(doc); tasks = doc.rows.map(TD.shape); READ = doc.read; LEAD = !!doc.lead; IDEAS = new Set(doc.ideas || []); DECIDE = doc.decide || null; AGES = doc.ages || []; ATTENTION = doc.attention || null; REALMS = doc.realms || null; SWEEPS = doc.sweeps || null;
       // While a sweep runs, Tasks reads again every SWEEP_POLL ms, so its words follow the run to its end.
       if (!sweepTimer && Object.values(SWEEPS || {}).some(w => w.running)) sweepTimer = setTimeout(() => { sweepTimer = 0; reread(); }, SWEEP_POLL);
       // A row read at another revision than its cached Details changed elsewhere: they are read again (review 2026-10-12).
       TD.adopt(tasks);
       if (PIN && tasks.some(t => t.key === PIN.key)) { if (selected === PIN.key) LINK = PIN.key; PIN = null; } // a linked row now listed stays selected
+      else if (was && !PIN && !tasks.some(t => t.key === LINK)) { PIN = { key: LINK, row: { ...was, unlisted: 'the read does not hold it' } }; redrawDet(LINK); } // and one a read leaves out is pinned again
       const sweeps = Object.keys(SWEEP_NAME).filter(r => SWEEPS?.[r]).map(r => ({ id: `sweep:${r}`, type: 'sweep', label: `${SWEEP_NAME[r]} sweep` }));
       return { objects: [...tasks.map(objectOf), ...(PIN?.row ? [objectOf(PIN.row)] : []), ...sweeps], state: tasks.length ? null : { kind: 'empty', text: HAS ? 'No open task, and none done this week.' : 'No open task.', source: '/api/tasks' } }; },
     clear: () => { tasks = []; READ = null; ATTENTION = null; SWEEPS = null; PIN = null; },

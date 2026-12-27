@@ -1035,8 +1035,12 @@ esac
         record = self.started()
         self.request(hold="holds a home-folder path")
         with mock.patch.dict(os.environ, {"FAKE_MODE": "leave"}):
-            publish_drain.run(record)
+            # As `start` runs it, by path and outside the package: an import that needs the package ends it unrecorded.
+            with open(self.base / "lock", "w", encoding="utf-8") as lock:
+                ended = subprocess.run([sys.executable, publish_drain.__file__, "run", str(record), str(lock.fileno())],
+                                       pass_fds=(lock.fileno(),), stderr=subprocess.DEVNULL, timeout=60, check=False)
         document = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual((ended.returncode, document["state"]), (1, "failed"))
         self.assertEqual(document["results"][0]["state"], "held")
         self.assertIn("held, not sent: lab.plan.notion.json: holds a home-folder path", document["reason"])
         self.assertNotIn("the next drain picks them up", document["reason"])

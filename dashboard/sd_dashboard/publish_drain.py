@@ -57,8 +57,10 @@ from pathlib import Path
 
 try:
     from .claude_env import SHELL_ENV
+    from .publishing import held as hold_reason
 except ImportError:  # run as a script by its own runner (`run`), so this folder is on sys.path
     from claude_env import SHELL_ENV
+    from publishing import held as hold_reason
 
 __all__ = ["DRAIN_SECONDS", "STARTUP", "alive", "allowed", "brief_request", "iso", "request", "run", "start", "status",
            "write_json"]
@@ -368,8 +370,6 @@ def _unread(path: Path) -> str:
 
 def outcome(document: dict) -> tuple[list[dict], str | None]:
     """Each request's result from the queue and its receipt, and the run's failure reason (None when all delivered)."""
-    from . import publishing
-
     results, left, held = [], [], [(r["name"], r["hold"]) for r in document.get("held", [])]
     for asked in document["requests"]:
         receipt = _record(Path(document["receipts"]) / asked["name"])
@@ -383,7 +383,7 @@ def outcome(document: dict) -> tuple[list[dict], str | None]:
             results.append({"name": asked["name"], "state": "delivered", "url": receipt.get("url"),
                             "newer": "a render queued newer content; the next drain writes it" if newer else None})
         elif "hold" in pending:  # marked while the drain ran
-            held.append((asked["name"], publishing.held(pending)))
+            held.append((asked["name"], hold_reason(pending)))
         elif why := _unread(Path(asked["path"])):
             held.append((asked["name"], why))
         else:
