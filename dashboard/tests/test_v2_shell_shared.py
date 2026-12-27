@@ -2444,6 +2444,40 @@ class TheRail(unittest.TestCase):
         self.assertEqual(link(ordered, "Operations"), ("/management", False))
         self.assertEqual(link(ordered, "Files"), ("/studio", False))
 
+    def test_the_palette_and_a_g_key_open_what_the_rail_opens(self):
+        """Batch review of sd:15969: the palette's "Go to Operations" said "not built yet", as go() read the entry's own
+        page alone. Crates is an invented entry with a g key, two sub-entries and no page; Empty has neither. The lane's
+        review: with Documents served, a fallback pointed Files at it, past the operator's order; the pages here hold it."""
+        cut = {name: re.search(pattern, SHELL_JS, re.S | re.M) for name, pattern in {
+            "go": r"^  function go\(name\) \{\n.*?^  \}$", "run": r"^  function runOpt\(o\) \{\n.*?^  \}$", "chords": r"^  const CHORDS = [^\n]*$"}.items()}
+        self.assertTrue(all(cut.values()) and RAIL_GROUPS, cut)
+        groups = RAIL_GROUPS.group(0).replace("  const GROUPS = [\n", "  const GROUPS = [\n    ['Yard', [['Crates', 'package', 'b'], ['Barrels', 'package', '', 'Crates'], "
+                                              "['Acorns', 'package', '', 'Crates'], ['Empty', 'package', 'h']]],\n", 1)
+        stubs = KEYS_STUBS.replace(", CHORDS = {}", "").replace(" go = ran('go'),", "")
+        self.assertNotIn("CHORDS", stubs)
+        script = (STAND_IN + stubs + "pal.close = () => {}; OUT.said = []; const toast = m => OUT.said.push(m);\n"
+                  "window.SHELL_PAGES = { Management: '/management', Health: '/health', Designs: '/designs', Documents: '/documents', Studio: '/studio', Activity: '/activity', Barrels: '/barrels', Acorns: '/acorns' };\n"
+                  "window.SHELL_ORDER = ORDER_IN;\nvar R = {};\ntry {\n" + groups + "\n" + "\n".join(c.group(0) for c in cut.values()) + "\n" + KEYS_JS
+                  + """
+const went = f => { location.href = ''; f(); return location.href; };
+const palette = n => went(() => runOpt({ dataset: { go: n } })), g = k => went(() => { press('g', el('div')); press(k, el('div')); });
+R = { files: palette('Files'), operations: palette('Operations'), activity: palette('Activity'), crates: palette('Crates'), key: g('b'), said: [...OUT.said], empty: [palette('Empty'), g('h')] };
+} catch (e) { OUT.error = String(e) + ' ' + e.stack; }
+function run() { OUT.R = R; return JSON.stringify(OUT); }
+""")
+        def went(order):
+            result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script.replace("ORDER_IN", order)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = json.loads(result.stdout)
+            self.assertIsNone(out["error"])
+            return out["R"], out["said"]
+
+        R, said = went("{}")
+        self.assertEqual(R, {"files": "/designs", "operations": "/health", "activity": "/activity", "crates": "/acorns", "key": "/acorns", "said": [], "empty": ["", ""]})
+        self.assertEqual(said, ["Empty is not built yet, and has no classic screen."] * 2, "no page and no sub-entry keeps the toast")
+        R, _ = went("{ Files: ['Studio'], Operations: ['Management'], Crates: ['Barrels'] }")
+        self.assertEqual((R["files"], R["operations"], R["crates"], R["key"]), ("/studio", "/management", "/barrels", "/barrels"))
+
     def test_the_operators_order_wins_and_what_it_does_not_name_follows_in_the_default_order(self):
         order = ("window.SHELL_ORDER = { Work: ['Writing', 'Tasks', 'Writing', 'Today', 'No such page'], Now: ['Decide'], Files: ['Studio', 'Documents'],"
                  " Fleet: 'Metrics', '': ['Help', 'Settings'] };\n")
@@ -2498,7 +2532,10 @@ class TheRail(unittest.TestCase):
     def test_files_opens_the_first_of_its_pages_and_personal_its_place(self):
         pages = "window.SHELL_PAGES = { Today: '/', Documents: '/documents', Designs: '/designs' };\n"
         _, nav = self.rail(before=pages)
-        self.assertIn('<a href="/documents" data-section="Files">', nav)
+        # The lane's review of sd:15969: an entry with no page opens its first listed page, Files as every other.
+        self.assertIn('<a href="/designs" data-section="Files">', nav)
+        _, nav = self.rail(before=pages + "window.SHELL_ORDER = { Files: ['Documents'] };\n")
+        self.assertIn('<a href="/documents" data-section="Files">', nav, "the operator's order picks the page")
         self.assertIn('<a href="/places?realm=personal" data-section="Personal">', nav)
         self.assertIn('<a href="#" data-section="Notes" data-unbuilt>', nav, "a section no page serves shows as not built")
 
