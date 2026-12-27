@@ -1563,9 +1563,12 @@ await PAGE_AGAIN.run(); await flush(); R.details = ELS.details.html;""", search=
         self.assertIn("Renamed elsewhere", out["R"]["details"])
 
     # sd:16020: no listed row carries a linked task's revision, so a failed read again leaves nothing that vouches for its row.
+    # READ_AGAIN(broken) presses Read again with the task's own read failing or answering.
     UNREAD = """await flush(); const KEY = String(%d); R.before = C.get(KEY).type;
 var BROKEN = true; DETAIL = id => BROKEN ? [500, { error: 'the store is locked' }] : [200, detailNow(id)];
+const READ_AGAIN = async broken => { BROKEN = broken; await PAGE_AGAIN.run(); await flush(); return { html: ELS.details.html, type: C.get(KEY).type }; };
 """
+    OFF = "The fields are off: this task was not read again: the store is locked."
 
     def left_out(self, body, name="port", answer="null"):
         """Run `body` on the page opened at a task /api/tasks leaves out."""
@@ -1578,97 +1581,74 @@ var BROKEN = true; DETAIL = id => BROKEN ? [500, { error: 'the store is locked' 
         self.assertEqual(out["R"]["before"], "item")
         return out
 
-    def test_a_failed_read_again_of_a_task_the_list_leaves_out_says_so_and_drops_its_old_commands(self):
-        port = self.ids["port"]
-        out = self.left_out("""await PAGE_AGAIN.run(); await flush(); R.failed = ELS.details.html; R.type = C.get(KEY).type;
-BROKEN = false; DETAILS[KEY].row.title = 'Renamed elsewhere'; await PAGE_AGAIN.run(); await flush();
-R.again = ELS.details.html; R.back = C.get(KEY).type;""")
-        self.assertIn(f"#{port} did not open: the store is locked. Read again tries again.", out["R"]["failed"])
-        self.assertNotIn("Port the page", out["R"]["failed"])
-        self.assertNotIn("sd task", out["R"]["failed"])
-        self.assertEqual(out["R"]["type"], "not listed")
-        self.assertIn("Renamed elsewhere", out["R"]["again"])
-        self.assertEqual(out["R"]["back"], "item")
+    def test_a_failed_read_again_of_a_linked_task_turns_its_row_off_until_a_read_answers(self):
+        out = self.left_out("""R.failed = await READ_AGAIN(true); R.twice = await READ_AGAIN(true);
+DETAILS[KEY].row.title = 'Renamed elsewhere'; R.good = await READ_AGAIN(false);""")
+        fields = r'<(?:input|select|textarea) id="(det-[a-z]+)"([^>]*)>'
+        for name in ("failed", "twice"):
+            with self.subTest(read=name):
+                got = out["R"][name]
+                self.assertIn(self.OFF, got["html"])
+                self.assertIn("<h2>Port the page</h2>", got["html"])
+                self.assertEqual([f for f, attrs in re.findall(fields, got["html"]) if "disabled" not in attrs], [])
+                self.assertNotIn('<div class="bar">', got["html"])
+                self.assertEqual(got["type"], "not listed")
+        good = out["R"]["good"]
+        self.assertIn("<h2>Renamed elsewhere</h2>", good["html"])
+        self.assertNotIn("not read again", good["html"])
+        self.assertIn('<div class="bar">', good["html"])
+        self.assertNotIn("disabled", dict(re.findall(fields, good["html"]))["det-title"])
+        self.assertEqual(good["type"], "item")
+        self.assertEqual(out["posts"], [])
 
-    def test_an_older_details_answer_never_brings_back_the_row_a_newer_failed_read_dropped(self):
-        port = self.ids["port"]
-        out = self.left_out("""const get = window.shell.getJSON, held = []; let n = 0;
-window.shell.getJSON = p => p === '/api/tasks/' + KEY && !n++ ? new Promise(done => held.push(done)) : get(p);
-await PAGE_AGAIN.run(); await PAGE_AGAIN.run(); await flush(); R.failed = ELS.details.html;
-held[0](JSON.parse(JSON.stringify(DETAILS[KEY]))); await flush(); R.late = ELS.details.html; R.type = C.get(KEY).type;""")
-        for drawn in (out["R"]["failed"], out["R"]["late"]):
-            self.assertIn(f"#{port} did not open: the store is locked.", drawn)
-        self.assertEqual(out["R"]["type"], "not listed")
+    def test_text_typed_before_a_failed_read_stays_in_its_field_and_is_not_sent(self):
+        # The browser reports the focused field's text as a change when the redraw takes the field out; nothing is sent.
+        out = self.left_out("""const field = (id, value, more) => Object.assign(El(id), { value, defaultValue: 'saved', ...more });
+const typed = [field('det-title', 'Half a title'), field('det-due', '', { defaultValue: '', validity: { badInput: true } })], same = field('det-body', 'saved');
+let shown = [...typed, same]; ELS.details.querySelectorAll = s => /input\\.fld/.test(s) ? shown : [];
+const swaps = [];
+['det-title', 'det-due', 'det-body'].forEach(id => { ELS[id] = Object.assign(El(id), { replaceWith: n => swaps.push([id, n.value, n.disabled, typed.includes(n)]) }); });
+const rc = ELS.details.replaceChildren; let fire = true;
+ELS.details.replaceChildren = f => { if (fire && C.get(KEY).type === 'not listed') { fire = false; ELS.details.listeners.change.forEach(g => g({ target: typed[0] })); } swaps.length = 0; rc(f); };
+await READ_AGAIN(true); R.first = [...swaps]; await READ_AGAIN(true); R.second = [...swaps];
+await READ_AGAIN(false); R.good = [...swaps]; R.fired = !fire;""")
+        kept = [["det-title", "Half a title", True, True], ["det-due", "", True, True]]
+        self.assertTrue(out["R"]["fired"])
+        self.assertEqual(out["R"]["first"], kept)
+        self.assertEqual(out["R"]["second"], kept)
+        self.assertEqual(out["R"]["good"], [], "a good read draws the fields as they are saved")
+        self.assertEqual(out["posts"], [])
 
-    def test_a_dialog_open_when_the_row_is_dropped_says_why_and_writes_nothing(self):
+    def test_the_newest_read_of_a_linked_task_decides_whether_it_is_off(self):
+        # The first of two overlapping reads answers last: neither its answer nor its failure counts.
+        for late, broken, kind in (("held[0].ok(JSON.parse(JSON.stringify(detailNow(KEY))))", "true", "not listed"),
+                                   ("held[0].no(new Error('a late failure'))", "false", "item")):
+            with self.subTest(late=late):
+                out = self.left_out(f"""const get = window.shell.getJSON, held = [];
+window.shell.getJSON = p => p === '/api/tasks/' + KEY && !held.length ? new Promise((ok, no) => held.push({{ ok, no }})) : get(p);
+await READ_AGAIN(true); R.newest = await READ_AGAIN({broken}); {late}; await flush();
+R.late = {{ html: ELS.details.html, type: C.get(KEY).type }};""")
+                self.assertEqual(out["R"]["newest"]["type"], kind)
+                self.assertEqual(out["R"]["late"], out["R"]["newest"])
+
+    def test_a_dialog_open_when_the_read_fails_writes_nothing_and_says_why(self):
         plan = self.ids["plan"]
         out = self.left_out("""const D = MADE.find(e => /date-dlg/.test(e.className || '')), form = El('form'), fields = {};
 form.querySelector = s => fields[s] ??= El(s); D.querySelector = () => form;
-const during = async (id, press) => { BROKEN = false; await PAGE_AGAIN.run(); await flush(); shellRun(cmd(id), C.get(KEY));
-  BROKEN = true; await PAGE_AGAIN.run(); await flush(); press(); D.onclose(); await flush(); };
+const during = async (id, press) => { await READ_AGAIN(false); shellRun(cmd(id), C.get(KEY)); await READ_AGAIN(true); press(); D.onclose(); await flush(); };
 await during('item.move', () => { fields['#mv-why'].value = ''; D.returnValue = 'blocked'; });
 await during('item.edit', () => { fields['#pri-in'].value = '1'; fields['#due-in'].value = ''; D.returnValue = 'set'; });""", "plan")
         self.assertEqual(out["posts"], [])
-        for refused in ("moved", "changed"):
-            self.assertIn([f"#{plan} not {refused}: the task is no longer listed", False], out["toasts"])
+        said = [text for text, _ in out["toasts"] if "not changed: this task was not read again: the store is locked" in text]
+        self.assertEqual(len(said), 2, out["toasts"])
+        self.assertTrue(all(f"#{plan}" in text for text in said), said)
 
-    # Text typed in a linked task's Details when its read fails (review of sd:16020). HELD is what the pane keeps of it.
-    TYPED = """var SAVED = { 'det-title': 'Plan the review', 'det-body': 'Old words', 'det-due': '2026-09-09' }; const HELD = [];
-const add = ELS.details.append; ELS.details.append = f => { if (f.id) { HELD.push(f.id); f.isConnected = true; } else add(f); };
-const type = (id, value, extra) => editing(id, value, { defaultValue: SAVED[id], labels: [{ textContent: { 'det-body': 'Description', 'det-due': 'Due' }[id] || 'Title' }], ...extra });
-const fire = (kind, f) => (ELS.details.listeners[kind] || []).forEach(on => on({ target: f }));
-const leave = f => { document.activeElement = null; fire('change', f); fire('focusout', f); };
-const again = async broken => { BROKEN = broken; HELD.length = 0; await PAGE_AGAIN.run(); await flush(); };
-"""
-
-    def typed(self, body):
-        self.details[str(self.ids["plan"])]["item"]["body"] = json.dumps({"text": "Old words"})
-        out = self.left_out(self.EDITING + self.TYPED + body, "plan", self.ECHO)
-        out["sent"] = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
-        return out
-
-    def test_a_failed_read_keeps_unsaved_text_and_the_next_read_puts_it_back(self):
-        plan = self.ids["plan"]
-        out = self.typed("""const f = type('det-title', 'Plan the half'); await again(true);
-R.held = HELD.slice(); R.failed = ELS.details.html; R.focus = [R.focused, R.range]; leave(f); await flush(); R.gone = OUT.posts.length;
-await again(false); R.back = R.kept; R.said = lastToast()?.msg || ''; R.early = OUT.posts.length;
-document.activeElement = null; fire('focusout', f); await flush();""")
-        self.assertEqual(out["R"]["held"][:1], ["det-title"], "a failed read dropped the typed title")
-        self.assertIn(f"#{plan} did not open: the store is locked.", out["R"]["failed"])
-        self.assertIn('<label for="det-title">Title</label>, not saved', out["R"]["failed"])
-        self.assertEqual(out["R"]["focus"], ["det-title", [4, 6]])
-        self.assertEqual(out["R"]["gone"], 0, "a write left for a row the page dropped")
-        self.assertEqual(out["R"]["back"], "det-title", "the next read dropped the typed title")
-        self.assertIn(f"#{plan} read again. Not saved yet: Title.", out["R"]["said"])
-        self.assertEqual(out["R"]["early"], 0, "the text was saved before the operator left its field")
-        self.assertEqual(out["sent"], [{"title": "Plan the half"}])
-
-    def test_restored_text_the_browser_also_reports_as_a_change_is_saved_once(self):
-        out = self.typed("""const f = type('det-title', 'Plan the half'); await again(true); await again(false);
-leave(f); await flush();""")
-        self.assertEqual(out["sent"], [{"title": "Plan the half"}])
-
-    def test_a_second_failed_read_keeps_each_unsaved_field(self):
-        out = self.typed("""type('det-title', 'Plan the half'); await again(true); await again(false);
-type('det-body', 'New words'); await again(true); R.held = [...new Set(HELD)].sort();""")
-        self.assertEqual(out["R"]["held"], ["det-body", "det-title"])
-        self.assertEqual(out["sent"], [])
-
-    def test_leaving_a_restored_half_typed_date_keeps_the_saved_due_date(self):
-        """Review of sd:16020: a half-typed date reads as '', so leaving the restored field cleared the due date."""
-        plan = self.ids["plan"]
-        self.assertEqual(self.row("plan")["due"], "2026-09-09")
-        out = self.typed("""const f = type('det-due', '', { type: 'date', validity: { badInput: true } }); await again(true); await again(false);
-R.back = R.kept; document.activeElement = null; fire('focusout', f); await flush(); R.left = OUT.posts.slice(); R.said = lastToast()?.msg || '';
-fire('change', f); await flush(); R.changed = OUT.posts.slice();
-await again(true); R.held = HELD.slice(); await again(false);
-f.value = '2026-12-30'; f.validity = { badInput: false }; leave(f); await flush();""")
-        self.assertEqual(out["R"]["back"], "det-due")
-        self.assertEqual(out["R"]["left"], [], "leaving a half-typed date wrote the due date")
-        self.assertEqual(out["R"]["said"], f"#{plan} not changed: the date is incomplete. Finish it, then leave the field.")
-        self.assertEqual(out["R"]["changed"], [], "a change reported for a half-typed date wrote the due date")
-        self.assertEqual(out["R"]["held"], ["det-due"], "the half-typed date did not stay unsaved")
-        self.assertEqual(out["sent"], [{"due": "2026-12-30"}])
+    def test_a_refused_dones_buttons_go_while_the_linked_task_is_not_read_again(self):
+        refuse = "path => [400, { error: `item ${path.split('/')[3]} has open actions; resolve each first` }]"
+        out = self.left_out("""BROKEN = false; ELS.details.listeners.change.forEach(f => f({ target: { id: 'det-status', value: 'done' } })); await flush();
+R.refused = ELS.details.html; R.failed = await READ_AGAIN(true);""", "plan", refuse)
+        self.assertIn('data-cmd="item.done.resolve"', out["R"]["refused"])
+        self.assertNotIn('data-cmd="item.done.resolve"', out["R"]["failed"]["html"])
 
     def test_the_kind_filter_narrows_the_rows(self):
         # Followups left the board on main and the seed's `work` row is a task since sd:11977: `task` is the
@@ -2041,7 +2021,7 @@ change('det-hotfix', 'off'); await flush();""", self.HOT_ECHO)
         plan = self.ids["plan"]
         self.row("plan")["hotfix"] = "super"
         out = self.run_page(self.CHANGE + f"""open({plan}); await flush(); R.html = ELS.details.html;
-change('det-hotfix', 'off'); await flush(); R.undo = !!lastUndo(); R.said = lastToast()?.msg || '';""", self.HOT_ECHO)
+change('det-hotfix', 'off'); await flush(); R.undo = !!lastUndo(); R.said = lastToast().msg;""", self.HOT_ECHO)
         self.assertIn('<option value="super" selected>', out["R"]["html"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
         self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "off"})])

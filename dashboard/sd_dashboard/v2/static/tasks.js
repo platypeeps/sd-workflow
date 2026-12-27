@@ -22,7 +22,7 @@ addEventListener('DOMContentLoaded', () => {
   // draw them too. This page gives it its rows, selection, read and redraw, and the lines only Tasks says.
   const TD = window.taskDetails.attach({ details: document.getElementById('details'), rows: () => tasks, byKey: k => byKey(k),
     selected: () => selected, read: () => READ, view: () => view, render: () => render(), reread: () => reread(), load: () => load(),
-    select: (key, open) => select(key, open), landed: key => landed(key), lead: () => LEAD, got: (id, got) => pin(id, got), unread: id => unpin(id), empty: () => empty(), note: t => note(t),
+    select: (key, open) => select(key, open), landed: key => landed(key), lead: () => LEAD, got: (id, got) => pin(id, got), unread: notRead, empty: () => empty(), note: t => note(t),
     more: t => html`<p class="why"><a href="${window.shell.itemHref(t.id)}">Open #${t.id}</a>: its own page, with its notes and history.</p>`,
     foot: () => READ ? html`Rows read <time class="rel" datetime="${READ}"></time> from /api/tasks (the reads v1 /backlog makes).` : '' });
   const { label, opens, STATUSES, SLABEL, slabel, shown, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange, EDITABLE, repeats, live,
@@ -55,15 +55,11 @@ addEventListener('DOMContentLoaded', () => {
     PIN.row = { ...TD.shape(got.row), unlisted: got.left_out || (got.row.status === 'done' && !HAS ? 'done this week, which the list and Scope\u2019s Open and done show' : decided(TD.shape(got.row)) ? 'Decide lists it' : 'the read does not hold it') }; C.put(objectOf(PIN.row));
     return first && selected === PIN.key;
   }
-  // sd:16020: no listed row tells the linked item's revision, so a failed read again leaves nothing that vouches for its row:
-  // the row and its commands go, and Details says why until a read answers.
-  function unpin(id) {
-    if (!pinned(String(id)) || !PIN.row) return;
-    delete PIN.row; C.put({ id: PIN.key, type: 'not listed', label: `#${id} (not read)` });
-  }
+  // sd:16020: no listed row tells the linked item's revision, so after a failed read its row stays, marked: nothing runs on it.
+  function notRead(id, why) { if (pinned(String(id)) && PIN.row) { PIN.row.unread = why; C.put(objectOf(PIN.row)); } }
   // Details with nothing selected, and the line under a task's title: why the list, view or filters leave it out.
   const empty = () => !READ ? 'The tasks were not read, so nothing is selected.'
-    : pinned(selected) ? (TD.DET.failed[selected] ? `#${selected} did not open: ${TD.DET.failed[selected]}. Read again tries again.` : `Reading #${selected}…`)
+    : pinned(selected) ? (TD.DET.failed[selected] ? `#${selected} did not open: ${TD.DET.failed[selected]}.` : `Reading #${selected}…`)
     : tasks.some(x => !live(x.key)) ? 'The tasks were not read again after the change, so nothing is selected. Reload reads them.'
     : !tasks.length ? 'No open task, so nothing is selected.' : !visible().length ? 'No task matches these filters. Clear them to see the list.'
     : 'Select a task to see its fields and moves.';
