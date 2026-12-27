@@ -13,7 +13,7 @@ a comment, and a close.
 
     step          state moved                              a failure there                next run
     intake read   nothing                                  the issue is not read          reads it again
-    intake skip   the row's `filed`, `state` or `kind`     the run stops with the error   reads the row again
+    intake skip   the row's `filed`, `state` or `kind`     intake stops, close-back runs  reads the row again
     intake file   the item, its outside-text note and      the transaction rolls back     files it; the unique ref
                   `fields.forge.intake`, one transaction                                  index refuses a second item
     intake viewer nothing                                  who is signed in is not read   files nothing; reads it again
@@ -550,9 +550,13 @@ def run(connection: sqlite3.Connection, *, runner=None, check=None, providers: d
     result = Looped()
     with sync_lock(connection):
         served = file_repos(connection, made, result.skipped)
-        if served:
-            _intake(connection, served, result, limit)
-            _close_back(connection, served, result, check)
+        for step, work in (("intake", lambda: _intake(connection, served, result, limit)),
+                           ("close-back", lambda: _close_back(connection, served, result, check))) if served else ():
+            try:
+                work()
+            except (SdDbError, sqlite3.Error, OSError, ValueError) as error:
+                # Raised, it would read as a pass that never ran, over the items it filed (sd:15832).
+                result.problems.append(f"{step} stopped: {error}")
     return result
 
 

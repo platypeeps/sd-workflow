@@ -315,6 +315,20 @@ class TheIntake(LoopCase):
         self.assertIn("1 new issue(s) wait for the next run", result.report())
         self.assertEqual(len(self.run_loop(limit=2).filed), 1)
 
+    def test_a_database_failure_during_intake_reports_the_items_filed_and_runs_close_back(self):
+        """sd:15832: the failure left the run as an error, so the verb said the loop never ran."""
+        self.issue(11)
+        self.run_loop()
+        transition(self.connection, self.items()[0]["id"], "done", who="operator", reason="fixed")
+        self.issue(12)
+        self.issue(13)  # the newest row, so the first one read
+        self.forge.issues[12] = {"state": "closed"}
+        self.connection.execute("CREATE TRIGGER broken BEFORE UPDATE OF state ON shadow BEGIN "
+                                "SELECT RAISE(ABORT, 'disk I/O error'); END")
+        result = self.run_loop()
+        self.assertEqual((len(result.filed), len(result.closed)), (1, 1))
+        self.assertEqual(result.problems, ["intake stopped: disk I/O error"])
+
     def test_a_title_keeps_no_control_character_and_a_long_body_is_cut(self):
         self.issue(12)
         self.forge.issues[12] = {"title": "a\u202e\x00b\nc" + "x" * 500, "body": "y" * (forge.BODY_MAX + 5)}
