@@ -397,9 +397,10 @@ def strip(connection: sqlite3.Connection, *, now: str) -> dict:
                     continue
                 read_at = account.get("fetchedAt") if _when(account.get("fetchedAt")) else None
                 # Pace is where the window stood at the read, not at render (pack sd:9380).
-                week = _window({"used_percent": account.get("pct"), "window_minutes": 10080,
-                                "resets_at": account.get("resetsAt")}, _when(read_at) or clock,
-                               account.get("expectedPct"))
+                def weekly(pct, account=account, read_at=read_at):
+                    return _window({"used_percent": pct, "window_minutes": 10080, "resets_at": account.get("resetsAt")},
+                                   _when(read_at) or clock, account.get("expectedPct"))
+                week = weekly(account.get("pct"))
                 why = (_stale(_age(_when(read_at), clock), USAGE_STALE_MINUTES) if read_at else "cswap has no fetch time")
                 if not why and week is None:
                     why = "cswap has no seven-day share"
@@ -409,10 +410,8 @@ def strip(connection: sqlite3.Connection, *, now: str) -> dict:
                 # sd:16079: a model's own weekly share. shortcut: the reading keeps the share alone, and cswap resets it with
                 # the week; keep its own reset in agent-meter once cswap gives another.
                 scoped = account.get("scoped") if isinstance(account.get("scoped"), dict) else {}
-                shares = [(_text(model), _number(pct)) for model, pct in sorted(scoped.items())]
-                models = [{**week, "label": model, "used": round(share, 1),
-                           "pace": None if week["pace"] is None else round(week["pace"] + share - week["used"])}
-                          for model, share in shares if week and share is not None]
+                models = [{**share, "label": _text(model)} for model, share in
+                          ((model, weekly(pct)) for model, pct in sorted(scoped.items())) if share]
                 rows.append(_usage_row(f"usage:claude#{number}", label, status="ok", why=why, read_at=read_at,
                                        windows=[week, *models] if week else [], balance=None, spend=None, flag=flag,
                                        active=bool(account.get("active"))))

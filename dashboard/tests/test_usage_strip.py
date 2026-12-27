@@ -92,6 +92,10 @@ class TheStrip(ScreenCase):
         self.assertEqual(self.strip()["rows"][0]["why"], "cswap has no seven-day share", "a model's share is not the week's")
         reading(self.connection, "claude", timestamp="2026-09-06T11:52:00Z", windows=[], accounts=[dict(account, scoped=["Fable"])])
         self.assertEqual([window["label"] for window in self.strip()["rows"][0]["windows"]], ["7d"])
+        # Its pace comes from the expected share itself, not from the week's rounded one.
+        reading(self.connection, "claude", timestamp="2026-09-06T11:53:00Z", windows=[],
+                accounts=[dict(account, pct=40.4, expectedPct=50, scoped={"Fable": 52.7})])
+        self.assertEqual([window["pace"] for window in self.strip()["rows"][0]["windows"]], [-10, 3])
 
     def test_a_claude_account_with_a_cswap_alias_is_labelled_by_the_alias_alone(self):
         """pack sd:9861, sd:9873: system sd:9860 keeps cswap's alias, the label is the alias alone; the id stays

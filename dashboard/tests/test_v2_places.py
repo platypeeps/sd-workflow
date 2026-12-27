@@ -595,6 +595,11 @@ class RealmPlaces(RealmFixture):
         self.assertEqual((doc["state"], doc["rows"], doc["jobs"], doc["reason"]), ("read", [], [], ""))
         briefs = places.briefs(self.connection, "acme", now=NOW)
         self.assertEqual((briefs["state"], self.ids(briefs), briefs["reason"]), ("read", [self.site_brief], ""))
+        # A line that did not read may be this area's: its reports are unknown, not none.
+        self.families(FAMILIES + "\nfamily|acme|Acme|map|")
+        doc = places.reports(self.connection, "acme", now=NOW, jobs=self.jobs)
+        self.assertEqual(doc["state"], "error")
+        self.assertIn("a family needs a label and at least one job", doc["reason"])
         # No family list at all is still a setup to do.
         self.families(None)
         self.assertEqual(places.reports(self.connection, "acme", now=NOW, jobs=self.jobs)["state"], "unknown")

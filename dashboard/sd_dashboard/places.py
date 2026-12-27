@@ -394,6 +394,8 @@ def _family(connection, area: str) -> tuple[list[str] | None, str, bool]:
     if found["state"] == "error":
         return None, f"report families {found['problems'][0]}", True
     family = next((f for f in found["list"] if f["key"] == area), None)
+    if family is None and found["problems"] and area not in AREAS:
+        return None, f"report families {found['problems'][0]}", True
     if family is None:
         # sd:16080: no scheduled job belongs to such an area (Stormward); the core expects a family of HOA and Home alone.
         return (None, f"not configured: {found['source']} names no family {area}; {line}", False) if area in AREAS else ([], "", False)
