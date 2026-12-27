@@ -427,7 +427,7 @@ class TheDocuments(ScreenCase):
         video = self.item("2016-06-06 - YouTube - Example Channel - A Talk", kind="idea", status="ready", source="vault",
                           stage="in-progress", fields={"kind": "learning", "document-type": "videos"})
         self.connection.commit()
-        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW, done=True)["rows"]}
         every = [*self.ids.values(), quiet, bare, loud, parked, piece, video]
         got = {item: tasks_screen.details(self.connection, item, now=NOW) for item in every}
         self.assertEqual({item: got[item]["left_out"] for item in every if got[item]["left_out"]},
@@ -441,6 +441,28 @@ class TheDocuments(ScreenCase):
             self.assertEqual(got[item]["row"], {**rows[item], "issue_targets": got[item]["row"]["issue_targets"]}, item)
         old = got[self.ids["old"]]["row"]
         self.assertEqual((old["id"], old["status"], old["revision"]), (self.ids["old"], "done", got[self.ids["old"]]["revision"]))
+
+    def test_the_first_read_leaves_the_rows_done_this_week_out(self):
+        """sd:15881: 1,177 done rows were 1.64 of the read's 2.88 MB, and the board and Today show none of them."""
+        done = self.item("Done today", kind="task")
+        workflow.change_status(self.connection, done, "done", who="test")
+        self.connection.commit()
+        first, every = (tasks_screen.document(self.connection, now=NOW, done=asked) for asked in (False, True))
+        self.assertEqual([row["id"] for row in first["rows"]], [row["id"] for row in every["rows"] if row["id"] != done])
+        self.assertIn(done, [row["id"] for row in every["rows"]])
+        self.assertEqual((first["attention"], first["decide"]), (every["attention"], every["decide"]))
+
+    def test_the_read_counts_the_open_ideas_and_lists_none(self):
+        """sd:15881: 761 open ideas were 0.9 MB of a read that only counts them; Decide's own read lists them. The
+        capture box still takes a repository whose rows were all left out."""
+        idea = self.item("An idea", kind="idea", repo=self.repo("/repos/ideas-only"))
+        parked = self.item("A parked idea", kind="idea")
+        workflow.edit_item(self.connection, parked, {"parked": True}, who="operator")
+        doc = tasks_screen.document(self.connection, now=NOW)
+        ids = [row["id"] for row in doc["rows"]]
+        self.assertEqual((idea in ids, parked in ids, doc["decide"]["ideas"]), (False, True, 1))
+        self.assertEqual(doc["repos"]["ideas-only"], "/repos/ideas-only")
+        self.assertIn(idea, [row["id"] for row in tasks_screen.document(self.connection, now=NOW, decide=True)["rows"]])
 
     def repeating(self, title, due, lead):
         """A weekly task due `due` with a lead of `lead` days, in the store."""
@@ -527,8 +549,9 @@ class ThePage(BrowserSession):
         cookie = {"Cookie": self.cookie}
         status, _, body = self.request("/api/tasks", headers=cookie)
         # sd:15863: Decide asks for its own rows with `decide=1`; the read takes no other query.
-        self.assertEqual([self.request(f"/api/tasks?{query}", headers=cookie)[0] for query in ("decide=1", "decide=2", "x=1")],
-                         [200, 400, 400])
+        self.assertEqual([self.request(f"/api/tasks?{query}", headers=cookie)[0]
+                          for query in ("decide=1", "done=1", "decide=2", "done=0", "x=1", "decide=1&done=1")],
+                         [200, 200, 400, 400, 400, 400])
         self.assertEqual(status, 200)
         row = next(r for r in json.loads(body)["rows"] if r["id"] == self.ids["ask"])
         status, _, state = self.post(f"/api/items/{row['id']}/status", {"status": "ready", "revision": row["revision"]})
@@ -1086,7 +1109,7 @@ class TheScript(ScreenCase):
     def read(self, followup=False):
         """/api/tasks for the seeded store. sd:11216: Tasks lists no followup, so the page's tests read the seeded
         followup as the task they draw, unless `followup`: a test of a followup's own kind takes it as it is."""
-        doc = tasks_screen.document(self.connection, now=NOW)
+        doc = tasks_screen.document(self.connection, now=NOW, done=True)
         if not followup:
             next(r for r in doc["rows"] if r["id"] == self.ids["ask"])["kind"] = "task"
         return doc
@@ -1106,7 +1129,8 @@ class TheScript(ScreenCase):
                   + "const WRITE = " + answer + ";\nvar DETAIL = null;\n" + STORED
                   + f"location.search = {json.dumps(search)}; location.hash = {json.dumps(hash)}; OUT.urls = []; window.shell.url = q => OUT.urls.push(q.toString());\n"
                   + """ANSWER = (path, body) => {
-  if (path === '/api/tasks') return typeof FAIL_TASKS === 'string' ? [500, { error: FAIL_TASKS }] : [200, JSON.parse(JSON.stringify(DOC))];
+  if (path === '/api/tasks' || path === '/api/tasks?done=1') return typeof FAIL_TASKS === 'string' ? [500, { error: FAIL_TASKS }]
+    : [200, JSON.parse(JSON.stringify({ ...DOC, rows: DOC.rows.filter(r => r.status !== 'done' || path !== '/api/tasks') }))]; // sd:15881
   var m = path.match(/^\\/api\\/tasks\\/(\\d+)$/); if (m) return typeof DETAIL === 'function' ? DETAIL(m[1]) : m[1] in DETAILS ? [200, detailNow(m[1])] : [404, { error: 'no item ' + m[1] }];
   return WRITE ? storing(WRITE(path, body)) : [404, { error: 'no answer' }];
 };\n""" + COMMANDS_JS + TASK_DETAILS_JS + TASKS_JS + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
@@ -1463,6 +1487,33 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
         self.assertIn("Done yesterday", R["list"])
         self.assertIn("Done yesterday", linked["R"]["board"])
         self.assertIn('<option value="done" selected>Open and done</option>', linked["R"]["filters"])
+
+    def test_a_view_that_lists_done_rows_reads_them_and_draws_no_part_as_the_whole(self):
+        """sd:15881: the board's first read holds open rows alone. The Done column and the list ask for the week's done
+        rows, and draw once those answer: never a Done column of 0 for rows nobody read."""
+        import copy
+        doc = copy.deepcopy(self.doc)
+        doc["rows"][0].update(status="done", title="Done yesterday", status_since=doc["read"])
+        saved, self.doc = self.doc, doc
+        try:
+            out = self.run_page("""R.first = OUT.gets.slice();
+const A = ANSWER, HELD = []; ANSWER = (path, body) => path === '/api/tasks?done=1' ? new Promise(r => HELD.push(() => r(A(path, body)))) : A(path, body);
+ELS.filters.listeners.change[0]({ target: { dataset: { pick: 'active' }, value: 'done' } }); await flush();
+R.waiting = ELS['view-board'].html; R.said = OUT.states[OUT.states.length - 1]; HELD.shift()(); await flush();
+R.board = ELS['view-board'].html; R.gets = OUT.gets.slice();
+document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await flush(); R.list = OUT.gets.length;""")
+            linked = self.run_page("R.list = ELS['view-list'].html;", search="?view=list&status=done")
+        finally:
+            self.doc = saved
+        R = out["R"]
+        self.assertEqual(R["first"], ["/api/tasks"])
+        self.assertNotIn('aria-label="Done"', R["waiting"])
+        self.assertEqual((R["said"]["kind"], R["said"]["source"]), ("loading", "/api/tasks?done=1"))
+        self.assertIn("Done yesterday", R["board"])
+        self.assertEqual(R["gets"], ["/api/tasks", "/api/tasks?done=1"])
+        self.assertEqual(R["list"], 2, "the rows held have the done ones: no third read")
+        self.assertEqual(linked["gets"][:2], ["/api/tasks", "/api/tasks?done=1"])
+        self.assertIn("Done yesterday", linked["R"]["list"])
 
     def test_the_kind_filter_narrows_the_rows(self):
         # Followups left the board on main and the seed's `work` row is a task since sd:11977: `task` is the
@@ -2824,7 +2875,7 @@ shellRun(move, C.get('{parked}')); await flush(); OUT.toasts[0].undo(); await fl
         answer = """(path, body) => { const id = +path.split('/')[3];
           return [200, { item: { id, status: body.status, priority: 4, due: null, recurrence: null, parked: null },
                          notes: [], revision: String(id % 10).repeat(64), ...(body.status === 'planning' ? { left_receipt: LEFT } : {}) }]; }""".replace("LEFT", json.dumps(left))
-        out = self.run_page(f"""shellRun(cmd('item.status.planning'), C.get('{plan}')); await flush(); OUT.toasts[0].undo(); await flush();""", answer)
+        out = self.run_page(f"""shellRun(cmd('item.status.planning'), C.get('{plan}')); await flush(); OUT.toasts[0].undo(); await flush();""", answer, search="?active=done")
         (first, moved, _), (second, back, _) = out["posts"]
         self.assertEqual((moved["status"], "restore" in moved), ("planning", False))
         self.assertEqual((back["status"], back.get("restore")), ("done", left))
@@ -4226,7 +4277,7 @@ R.undated = [cmd('item.complete').consequence(o), cmd('item.complete').danger(o)
             if row["id"] == ask:
                 row["status"] = "done"
         out = self.run_page(f"""const five = k => REG.filter(c => c.key === '5' && c.when(C.get(k)) === true).map(c => c.id);
-R.work = five('{port}'); R.done = five('{ask}');""")
+R.work = five('{port}'); R.done = five('{ask}');""", search="?active=done")
         self.assertEqual(out["R"], {"work": [], "done": []})
 
     def test_a_task_that_does_not_repeat_has_no_complete_occurrence(self):

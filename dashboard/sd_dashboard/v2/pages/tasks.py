@@ -16,10 +16,11 @@ from . import Api, Page
 def _rows(read):
     from ... import tasks_screen
 
-    # sd:15863: Decide asks `decide=1`, the rows its Ideas and Followups list, and no other query is taken.
-    if read.parameters not in ({}, {"decide": ["1"]}):
-        return 400, {"error": "Tasks takes no query but decide=1, the rows Decide lists."}
-    return tasks_screen.document(read.connection, now=read.now, decide=bool(read.parameters))
+    # sd:15863: Decide asks `decide=1`, the rows its Ideas and Followups list; sd:15881: Tasks asks `done=1` once a view
+    # lists the week's done rows. No other query is taken.
+    if read.parameters not in ({}, {"decide": ["1"]}, {"done": ["1"]}):
+        return 400, {"error": "Tasks takes decide=1, the rows Decide lists, or done=1, the week's done rows too."}
+    return tasks_screen.document(read.connection, now=read.now, **dict.fromkeys(read.parameters, True))
 
 
 def _start_plan(read):
