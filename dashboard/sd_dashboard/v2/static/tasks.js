@@ -689,7 +689,8 @@ addEventListener('DOMContentLoaded', () => {
       // A row read at another revision than its cached Details changed elsewhere: they are read again (review 2026-10-12).
       TD.adopt(tasks);
       if (PIN && tasks.some(t => t.key === PIN.key)) { if (selected === PIN.key) LINK = PIN.key; PIN = null; } // a linked row now listed stays selected
-      else if (was && !PIN && !tasks.some(t => t.key === LINK)) { PIN = { key: LINK, row: { ...was, unlisted: 'the read does not hold it' } }; redrawDet(LINK); } // and one a read leaves out is pinned again
+      else if (was && !PIN && !tasks.some(t => t.key === LINK)) { PIN = { key: LINK, row: { ...was, unlisted: 'the read does not hold it' } }; } // and one a read leaves out is pinned again
+      if (PIN) readDet(PIN.key, true); // no listed row tells its revision, so each read reads it
       const sweeps = Object.keys(SWEEP_NAME).filter(r => SWEEPS?.[r]).map(r => ({ id: `sweep:${r}`, type: 'sweep', label: `${SWEEP_NAME[r]} sweep` }));
       return { objects: [...tasks.map(objectOf), ...(PIN?.row ? [objectOf(PIN.row)] : []), ...sweeps], state: tasks.length ? null : { kind: 'empty', text: HAS ? 'No open task, and none done this week.' : 'No open task.', source: '/api/tasks' } }; },
     clear: () => { tasks = []; READ = null; ATTENTION = null; SWEEPS = null; PIN = null; },

@@ -1550,6 +1550,18 @@ R.kept = kept; R.details = ELS.details.html;""", search=f"?view=list&active=1&ro
         self.assertEqual(out["R"]["kept"][-2:], [str(done["id"]), True])
         self.assertIn(f"leave #{done['id']} out", out["R"]["details"])
 
+    def test_read_again_reads_the_details_of_a_task_the_list_leaves_out(self):
+        """Fourth review of the batch 3 branch (sd:15881): no listed row carries its revision, so a change made
+        elsewhere never reached the open Details."""
+        port, doc = self.ids["port"], {**self.doc, "rows": [r for r in self.doc["rows"] if r["id"] != self.ids["port"]]}
+        saved, self.doc = self.doc, doc
+        try:
+            out = self.run_page(f"""await flush(); DETAILS[{port}].item.title = 'Renamed elsewhere'; DETAILS[{port}].row.title = 'Renamed elsewhere';
+await PAGE_AGAIN.run(); await flush(); R.details = ELS.details.html;""", search=f"?view=board&row={port}")
+        finally:
+            self.doc = saved
+        self.assertIn("Renamed elsewhere", out["R"]["details"])
+
     def test_the_kind_filter_narrows_the_rows(self):
         # Followups left the board on main and the seed's `work` row is a task since sd:11977: `task` is the
         # one kind left, and picking it keeps both task rows.

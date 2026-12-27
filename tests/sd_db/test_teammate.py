@@ -474,6 +474,7 @@ class Ownership(Case):
         self.landed(item, after=-60)
         self.landed(self.item(status="planning"))
         self.landed(item, finished_at="soon")
+        self.landed(item, branch=[])  # a checkpoint whose branch is no name (sd:16008) names none, and stops nothing
         self.assertEqual(self.release(), [], "another branch, an earlier merge, another item and an unread time prove nothing")
         self.landed(item)
         self.assertEqual(self.release(), [item], "its branch merged: what is left is any builder's")

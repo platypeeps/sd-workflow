@@ -126,7 +126,7 @@ def unlanded(connection, item: int, lanes: dict | None = None) -> bool:
         if move and since(note["timestamp"]) and (
                 move[1] == "done" or move[2] not in (*build.MACHINE_CLAIMANTS, build.PICKUP)):
             return False
-    branches = {run["branch"], _into(connection, dict(run))} - {None}
+    branches = [name for name in (run["branch"], _into(connection, dict(run))) if name is not None]
     entries = (reads.lane_entries_by_item(connection) if lanes is None else lanes).get(item, [])
     if any(entry.get("status") == "merged" and entry.get("branch") in branches and since(entry.get("finished_at"))
            for _key, _first, entry in entries):
