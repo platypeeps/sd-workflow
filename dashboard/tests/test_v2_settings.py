@@ -2371,7 +2371,8 @@ class TheCompanionsPicker(unittest.TestCase):
 
     #: A browser's focus over the Fleet list, which the stand-in page does not hold: each draw makes the owners field and
     #: the boxes anew, an element a draw removed holds the focus no longer, and focusing one element blurs the one that
-    #: held it. OWNERS() is the fleet_owners field, unset in these tests, and BOX(name) a companion's box.
+    #: held it. OWNERS() is the fleet_owners field, unset in these tests, BOX(name) a companion's box, and PART(kind) the
+    #: picker's repository select ('repo') or its filter field ('filter'), which keeps the selection it was given.
     FOCUS = ("let DRAWN = []; const drew = ELS.fleet.replaceChildren;\n"
              "const focusOn = e => { const was = document.activeElement; document.activeElement = e;"
              " if (was && was !== e) (was.listeners.blur || []).splice(0).forEach(f => f()); };\n"
@@ -2380,9 +2381,14 @@ class TheCompanionsPicker(unittest.TestCase):
              "  const owners = ELS['f-fleet_owners'] = El('f-fleet_owners'); owners.defaultValue = '';\n"
              "  owners.dispatchEvent = ev => fire(ev.type, { dataset: { key: 'fleet_owners' }, value: owners.value });\n"
              "  DRAWN = [owners, ...[...f.parsed.matchAll(/data-companion=\"([^\"]*)\"/g)].map(m => Object.assign(El('box'), { dataset: { companion: m[1] } }))];\n"
+             "  for (const [id, kind] of [['f-status_companions', 'repo'], ['f-status_companions-q', 'filter']]) {\n"
+             "    const e = ELS[id] = Object.assign(El(id), { id, dataset: { companions: kind }, value: ELS[id]?.value ?? '' });\n"
+             "    if (kind === 'filter') e.setSelectionRange = (a, b) => { e.selectionStart = a; e.selectionEnd = b; };\n"
+             "    DRAWN.push(e); }\n"
              "  for (const e of DRAWN) { e.isConnected = true; e.focus = () => focusOn(e); } };\n"
              "ELS.fleet.replaceChildren({ parsed: ELS.fleet.html });\n"
-             "document.querySelectorAll = sel => sel === '#f-status_companions-list input' ? DRAWN.slice(1) : [];\n"
+             "document.querySelectorAll = sel => sel === '#f-status_companions-list input' ? DRAWN.filter(e => e.dataset.companion) : [];\n"
+             "const PART = kind => DRAWN.find(e => e.dataset.companions === kind);\n"
              f"const OWNERS = () => ELS['f-fleet_owners'], BOX = name => DRAWN.find(e => e.dataset.companion === '{EX}' + name);\n")
 
     def test_a_field_typed_in_while_a_tick_saves_keeps_the_focus_and_sends_nothing(self):
@@ -2402,6 +2408,31 @@ class TheCompanionsPicker(unittest.TestCase):
                 " await flush(); R.focus = document.activeElement === BOX('beta'); R.drawn = BOX('beta') !== ticked;")
         out = self.run_page(body, self.answer(rows=[FLEET_DOC["fleet"][0]]))
         self.assertEqual((out["R"]["focus"], out["R"]["drawn"]), (True, True))
+
+    def test_the_filter_or_select_that_holds_the_focus_as_the_row_draws_again_gets_it_back(self):
+        """sd:15957: the draw after a save replaced the filter and gave the focus back to a box only, so the next key typed
+        went to the shell's shortcuts."""
+        body = (self.FOCUS + "fire('change', Object.assign(BOX('beta'), { checked: true })); const was = PART('KIND'); was.focus();"
+                " was.setSelectionRange?.(1, 2); await flush(); const now = document.activeElement;"
+                " R.focus = now === PART('KIND'); R.drawn = now !== was; R.caret = [now?.selectionStart ?? null, now?.selectionEnd ?? null];")
+        for kind, caret in (("filter", [1, 2]), ("repo", [None, None])):
+            with self.subTest(kind=kind):
+                out = self.run_page(body.replace("KIND", kind), self.answer(rows=[FLEET_DOC["fleet"][0]]))
+                self.assertEqual(out["R"], {"focus": True, "drawn": True, "caret": caret})
+
+    def test_a_refusal_stays_in_sight_after_the_ticks_queued_behind_it(self):
+        """sd:15957: a tick queued behind a refused one said Saved in its place, so nobody saw which change failed."""
+        beta, hint = f"{EX}alpha={EX}beta", "sd.status_companions takes a value"
+        answer = self.answer(beta).replace("const was = held;", f"if (!body.value) return [400, {{ error: '{hint}' }}]; const was = held;")
+        self.assertIn(hint, answer)
+        said = " R.out = ELS['f-status_companions-out'].textContent;"
+        two = (f"fire('change', {{ dataset: {{ companion: '{EX}beta' }}, checked: false }});"
+               f" fire('change', {{ dataset: {{ companion: '{EX}gamma' }}, checked: true }}); await flush();" + said)
+        out = self.run_page(two, answer)
+        self.assertEqual(self.posted(out), ["", f"{beta},{EX}gamma"])
+        self.assertEqual(out["R"]["out"], f"Saved. Earlier, {EX}beta under {EX}alpha: Not saved: {hint}")
+        # A tick made once the queue is done starts over: the operator has seen it.
+        self.assertEqual(self.run_page(two + tick("gone"), answer)["R"]["out"], "Saved")
 
     #: Two ticks made in a row under alpha, the second one queued behind the first one's save.
     TWO_TICKS = (PICK_ALPHA + f" fire('change', {{ dataset: {{ companion: '{EX}gamma' }}, checked: true }});"

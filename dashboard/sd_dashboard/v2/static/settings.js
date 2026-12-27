@@ -131,7 +131,7 @@ function sections(S) {
   // AT is the section of each key drawn. A read that brings a section no rows removes them all, so the answer for a row
   // no longer drawn follows its section's note, which no draw removes: it went nowhere (lane review of sd:15913).
   const AT = {};
-  const say = (key, text) => { if (!mark(key, text)) document.getElementById(`${AT[key]}-note`).textContent += ` ${SECTIONS[AT[key]].name({ key })}: ${text.replace(/\.?$/, '.')}`; };
+  const say = (key, text) => { if (!mark(key, text)) document.getElementById(`${AT[key]}-note`).textContent += ` ${SECTIONS[AT[key]].name({ key })}: ${text.replace(/\.?$/, '.')}`; return text; };
   // What a draw would drop: each field whose text is not what its row drew, and what its status says. A key in `said`
   // has its answer, so its field shows the value read.
   const edits = (id, said) => (KEYS[id] || []).filter(k => !(k.key in said)).map(k => ({ k, f: document.getElementById(`f-${k.key}`) }))
@@ -158,9 +158,11 @@ function sections(S) {
     // A read that brings no registry (a failed one after a plugin action draws the Plugins part alone) keeps the one
     // held: the Fleet row stays drawn, and its picker still reads it.
     if (Array.isArray(doc.registered)) REGISTERED = doc.registered;
-    // sd:15913: the companions box that holds the focus as the draw starts gets it back on its new box. A tick's own
+    // sd:15913: the companions box, filter or repository select (sd:15957) that holds the focus as the draw starts gets it
+    // back on its new element, the filter with its selection, or the next key is one of the shell's shortcuts. A tick's own
     // memory of the focus is old by now: taken back from a field typed in since, it made that field send what it held.
-    const ticked = document.activeElement?.dataset?.companion;
+    const was = document.activeElement, { companion: ticked, companions: part } = was?.dataset || {};
+    const caret = [was?.selectionStart, was?.selectionEnd];
     for (const [id, section] of Object.entries(SECTIONS).filter(([id]) => only.includes(id))) {
       // An unsaved row stays as it was drawn, with its value and digest, so its save still finds a change made elsewhere.
       // A key the read skipped keeps such a row; a key a whole read leaves out is gone, with its plugin or its manifest.
@@ -181,6 +183,11 @@ function sections(S) {
     }
     for (const [key, text] of Object.entries(said)) say(key, text);
     if (ticked !== undefined) [...document.querySelectorAll(`#f-${COMPANIONS}-list input`)].find(b => b.dataset.companion === ticked)?.focus();
+    if (part) {
+      const now = document.getElementById(was.id);
+      now?.focus();
+      now?.setSelectionRange?.(...caret);
+    }
     drawPlugins(doc);
   }
   // sd:15418: each registered plugin, its description and the commit the dashboard loaded; the Install list; and, while
@@ -320,17 +327,18 @@ function sections(S) {
   on('repo-add', () => { const url = document.getElementById('repo-url').value.trim(); if (url) verb('clone', url); });
   on('plugin-path-add', () => { const path = document.getElementById('plugin-path').value.trim(); if (path) verb('add', path); });
   // One answer for every write: a 409 reads again, another refusal keeps what was typed, a failure past the bound is unknown.
-  // A draw can replace the row while the write runs, so its status is found again each time.
+  // A draw can replace the row while the write runs, so its status is found again each time. Answers what the row says.
   async function save(key, shown, post) {
     mark(key, 'Saving…');
+    const again = async text => { await read({ [key]: text }); return text; };
     let set;
     try { set = await post(); }
     catch (err) {
-      if (err.status === 409) return read({ [key]: `Not saved: ${err.message}. The value shown is the one read now.` });
+      if (err.status === 409) return again(`Not saved: ${err.message}. The value shown is the one read now.`);
       if (err.status && err.status < 500) return say(key, `Not saved: ${err.message}`);
-      return read({ [key]: `Outcome unknown: ${err.message}. The value shown is the one read after.` });
+      return again(`Outcome unknown: ${err.message}. The value shown is the one read after.`);
     }
-    await read({ [key]: set.was === shown ? 'Saved' : `Saved · it held ${set.was ?? 'unset'}, not ${shown ?? 'unset'} as shown` });
+    return again(set.was === shown ? 'Saved' : `Saved · it held ${set.was ?? 'unset'}, not ${shown ?? 'unset'} as shown`);
   }
   for (const [id, section] of Object.entries(SECTIONS)) {
     const list = document.getElementById('main');
@@ -352,10 +360,11 @@ function sections(S) {
   // sd:15913, the companions picker: a repository picked or a filter typed draws the boxes again and saves nothing. A tick
   // saves under the repository picked when it was made, one save at a time, each on a read of its own, so a second tick
   // builds on the value the first one left. A save the row did not take (save says why) leaves the box as the row holds it.
-  // A queued tick holds its repository, companion and state, and needs no row: a read since may have drawn none.
+  // A queued tick holds its repository, companion and state, and needs no row: a read since may have drawn none. A tick
+  // that did not save is named after what each later one of the same queue says, until a tick starts a new queue (sd:15957).
   const companions = () => (KEYS.fleet || []).find(k => k.key === COMPANIONS);
   const drawBoxes = k => put(document.getElementById(`f-${COMPANIONS}-list`), boxes(k));
-  let ticks = Promise.resolve();
+  let ticks = Promise.resolve(), waiting = 0, unsavedTicks = [];
   document.getElementById('main').addEventListener('input', e => {
     const k = companions();
     if (k && e.target.dataset?.companions === 'filter') { FILTER = e.target.value; drawBoxes(k); }
@@ -367,19 +376,26 @@ function sections(S) {
     if (box.dataset?.companions === 'repo') { PICKED = k.drawn = box.value; drawBoxes(k); return; }
     if (path === undefined) return;
     const repo = picked(k), on = box.checked;
+    if (!waiting++) unsavedTicks = [];
     ticks = ticks.then(async () => {
       // The value a tick changes is the one read now, never the one the page drew: a line another session changed since
       // would go back to what the page first saw. A read that fails saves nothing and says why, as a refused save does.
       const fresh = await S.getJSON('/api/settings').then(
         doc => (doc.fleet || []).find(x => x.key === COMPANIONS) || { why: doc.reason || 'it holds no such row' }, err => ({ why: err.message }));
-      if (fresh.why) say(COMPANIONS, `Not saved: the value was not read again first: ${fresh.why}`);
+      let text;
+      if (fresh.why) text = say(COMPANIONS, `Not saved: the value was not read again first: ${fresh.why}`);
       else {
         const others = companionsOf(fresh.value, repo).filter(o => o !== path);
         const value = withCompanions(fresh.value, repo, on ? [...others, path] : others);
-        await save(COMPANIONS, fresh.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value, before: fresh.value }));
+        text = await save(COMPANIONS, fresh.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value, before: fresh.value }));
       }
       box.checked = companionsOf(companions()?.value, repo).includes(path);
-    }).catch(err => say(COMPANIONS, `Outcome unknown: ${err.message}`));
+      return text;
+    }).catch(err => say(COMPANIONS, `Outcome unknown: ${err.message}`)).then(text => {
+      waiting -= 1;
+      if (unsavedTicks.length) say(COMPANIONS, `${text.replace(/\.$/, '')}. Earlier, ${unsavedTicks.join('. ')}`);
+      if (!text.startsWith('Saved')) unsavedTicks.push(`${path} under ${repo}: ${text.replace(/\.$/, '')}`);
+    });
   });
   // A link to one row, as Machines' and Today's to the status services and usage providers lists (pack sd:9260),
   // names its field: the rows draw after the read, so the browser's own jump to the anchor finds nothing.
