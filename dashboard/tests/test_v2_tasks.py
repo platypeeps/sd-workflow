@@ -3378,6 +3378,17 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
                          [["/api/tasks/build", {"items": [draft], "revisions": {str(draft): "c" * 64}}]])
         self.assertEqual(out["toasts"][-1][0], f"Queued #{draft} for build · the dispatcher was started")
 
+    def test_build_is_off_with_its_reason_on_a_planning_row_the_press_cannot_set_ready(self):
+        """sd:15889: Build was on for a planning report and a vault task, and the server answered every press with a 409."""
+        report = self.item("Reported", kind="report", status="planning", repo=self.repo(),
+                           fields={"attention": True})
+        vault = self.item("Kept", kind="task", status="planning", repo=self.repo(), source="vault")
+        task = self.item("Draft the plan", kind="task", status="planning", repo=self.repo())
+        self.doc = self.read()
+        out = self.run_page(f"R.when = [{report}, {vault}, {task}].map(id => cmd('item.build').when(C.get(String(id))));", "() => [404, {}]")
+        self.assertEqual(out["R"]["when"], ["Build sets only a planning task ready; this report takes no move to ready here",
+                                            "Build sets only a planning task ready; this task takes no move to ready here", True])
+
     def test_build_shows_an_already_queued_bundle_member_and_sends_only_the_pressed(self):
         """Pack sd:9484. The plan lists the repository's queued builds the claim bundles in; the press skips them."""
         plan = self.ids["plan"]

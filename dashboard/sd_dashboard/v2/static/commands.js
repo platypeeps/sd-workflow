@@ -256,7 +256,9 @@
         : !t.repo_path ? 'a build needs a repository'
         : t.kind === 'followup' ? 'a followup is the operator\'s step: no build takes it' // sd:12010
         : t.kind && !BUILD_KINDS.includes(t.kind) ? `a build takes a ${buildKinds} item; this one's kind is ${t.kind}. Make it a task first: sd task edit ${t.id} --kind task`
-        : t.build === 'running' || t.build === 'queued' ? `an agent run is ${t.build} for it` : true; },
+        : t.build === 'running' || t.build === 'queued' ? `an agent run is ${t.build} for it`
+        // The press sets a planning row ready first, and the server refuses it where the row takes no such move (sd:15889).
+        : t.status === 'planning' && t.allowed && !t.allowed.includes('ready') ? `Build sets only a planning task ready; this ${t.kind} takes no move to ready here` : true; },
       cli: o => `sd builds build ${row(o)?.id ?? o.id}`,
       sends: () => 'POST /api/tasks/build {items, revisions}',
       batch: (objs, done) => ask(objs, done),

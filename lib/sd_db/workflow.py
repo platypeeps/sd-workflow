@@ -1254,20 +1254,15 @@ def is_audit_note(note: Any) -> bool:
 def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict | None = None) -> list[str]:
     """The status choices a write through `change_status` accepts.
 
-    `state` is the item's `item_state` when the caller holds it already, read
-    in the same snapshot, so a caller listing many items reads each history
-    once (sd:2380); it must be this item's.
+    `state` is the item's `item_state` when the caller holds it already, read in the same snapshot, so a caller
+    listing many items reads each history once (sd:2380); it must be this item's.
 
-    A `TASK_STATUS_KINDS` item gets `TASK_STATUSES`; a `hand_idea` row gets
-    `IDEA_STATUSES`;
-    every other kind, and any item with a queued or running build,
-    gets none. A vault base row is an `idea` that is no `hand_idea`, so it
-    gets none: it moves by stage only (sd:3972).
+    A `TASK_STATUS_KINDS` item gets `TASK_STATUSES`; a `hand_idea` row gets `IDEA_STATUSES`; every other kind, and
+    any item with a queued or running build, gets none. A vault row gets none, whatever its kind: it moves by stage
+    only (`writes.refuse_base_status`, sd:3972, sd:15889).
 
-    The dashboard item screen offers exactly these choices, but only on the
-    panels it renders: `task`, `TASK_STATUS_KINDS` and `hand_idea` items
-    always, and no other kind. `edit_item` accepts a followup's details since sd:809, and since sd:816 the screen renders the matching
-    form instead of a hint naming the CLI's `sd task edit`.
+    The dashboard item screen offers exactly these choices, but only on the panels it renders: `task`,
+    `TASK_STATUS_KINDS` and `hand_idea` items always, and no other kind.
     """
     if state is not None and state["item"]["id"] != item:
         raise WorkflowError(f"the state given is item {state['item']['id']}'s, not item {item}'s")
@@ -1276,7 +1271,10 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
         "SELECT 1 FROM build WHERE item = ? AND status IN ('queued', 'running') LIMIT 1",
         (item,),
     ).fetchone()
-    if active:
+    # Read when the rule runs: `sources` imports this module.
+    from .sources.vault import SOURCE as VAULT
+
+    if active or row["source"] == VAULT:
         return []
     if row["kind"] in TASK_STATUS_KINDS:
         return list(TASK_STATUSES)
