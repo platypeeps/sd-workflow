@@ -10508,6 +10508,20 @@ roles:
         self.assertTrue(calls.exists(), "no reader read the pages")
         self.assertEqual(self.operation().review_inputs(head)["status"], "clean")
 
+    def test_a_lead_pass_that_chose_copilot_still_requests_it_after_a_prose_commit(self):
+        """sd:16068: the lane narrowed to the prose, whose `skip` tier selects no Copilot review, so the one the
+        lead's pass chose was never requested and nothing said so. The lane reads the branch whole instead."""
+        self.machine_copilot("always")
+        self.lead_reviewed_branch()
+        self.assertIs(self.lead_record()["copilot_automatic"], True)
+        self.commit_files({"README.md": "words\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            prepared = self.prepare()
+        self.assertEqual(len(self.double.copilot_requests), 1, said.getvalue())
+        self.assertEqual(prepared["copilot_review"]["selection"], "automatic")
+        self.assertIsNone(self.operation().state["passes"][-1]["base"], "the lane narrowed to a fix verification")
+        self.assertIn("full branch review: the lead pass selects an automatic Copilot review", said.getvalue())
+
     def test_the_lane_verifies_a_blocked_lead_pass_s_prose_fix_with_its_blockers(self):
         """sd:15846: the blocker sits in a README, and its fix is prose: the lane verifies it and carries the blocker."""
         self.lead_reviewed_branch()

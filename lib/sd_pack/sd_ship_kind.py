@@ -124,8 +124,8 @@ def lead_prior(operation: Any, head: str, lens: str | None, underway: tuple[Any,
         if record is None:
             return {}  # `lead_reviewed` said so
         _lens, policy, _route, unread = declared_lens(operation.root)
-        if policy is None or not isinstance(record.get("copilot_automatic"), bool):
-            scope: list[str] | str = unread or "the lead pass does not say whether it asks for a Copilot review"
+        if policy is None or record.get("copilot_automatic") is not False:  # the prose alone selects none (sd:16068)
+            scope: list[str] | str = unread or "the lead pass selects an automatic Copilot review, or does not say"
         else:
             scope = sd_review_lenses.lead_fix_scope(operation.root, record, head, since,
                                                     f"refs/remotes/origin/{state['base']}", policy, pages=True)
