@@ -383,7 +383,7 @@ The reserved `sd` namespace declares these settings:
   builds alone, whatever the cap. Absence reads 8. The claim notes on
   each item why it joined or was left out. It grants nothing. An item that names a `docs/work/<date>-<slug>/`
   design in its title or body adds a new mechanism: it builds alone, and its build reaches no review until
-  the body or its design.md holds a failure table.
+  the body or each design.md it names holds a failure table.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
   all-mechanical bundle. Every builder call runs at high effort, whatever the model. It grants nothing.

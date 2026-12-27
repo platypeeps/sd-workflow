@@ -49,8 +49,9 @@ def unplanned(connection, members: list[int], body: str, git: list[str], head: s
     whether or not the change adds a design.md. A design.md covers the marked item it names, or one naming a
     member the marked item waits on (`fields.blocked_by`): a mechanism lead takes the design it waits on into
     its claim, and that design.md names the design item (lead review of sd:11216). One naming any other
-    member covers that member alone (sd:12986). The design an item names covers it too, whichever item its
-    `item:` line holds: a slice names its parent's design (sd:15879).
+    member covers that member alone (sd:12986). The designs an item names cover it too, whichever item
+    their `item:` lines hold, once each holds a table: a slice names its parent's design. A named design.md with no
+    table refuses, whatever another one holds (sd:15879).
 
     The one rule the supervisor (`LaneSteps.unplanned`) and every `sd-ship lane enqueue` ask (sd:15858), read
     with `git` (`git -C <worktree>`): with no such member it runs no command."""
@@ -58,19 +59,20 @@ def unplanned(connection, members: list[int], body: str, git: list[str], head: s
     if not marked or failure_table(body):
         return []
     tabled: set[int] = set()
-    held: set[str] = set()  # the folders whose design.md holds a table
+    held: dict[str, bool] = {}  # each folder with a design.md, and whether that holds a table
     for path in _read([*git, "ls-tree", "-r", "-z", "--name-only", head, "--", "docs/work"], env=env).split("\0"):
         if re.fullmatch(r"docs/work/[^/]+/design\.md", path):
             text = _read_bytes([*git, "cat-file", "blob", f"{head}:{path}"], env=env).decode("utf-8", "replace")
-            if failure_table(text):
-                held.add(path.removesuffix("/design.md"))
+            folder = path.removesuffix("/design.md")
+            held[folder] = failure_table(text)
+            if held[folder]:
                 tabled |= {int(found) for found in re.findall(r"^item:\s*sd:([0-9]+)\b", text, re.M)}
-    bare = [item for item, named in marked.items() if not named & held
-            and not ({item} | (set(waits_on(connection, item)) & set(members))) & tabled]
+    bare = [item for item, named in marked.items() if any(held.get(folder) is False for folder in named)
+            or not (all(map(held.get, named)) or ({item} | (set(waits_on(connection, item)) & set(members))) & tabled)]
     if not bare:
         return []
     return [f"{', '.join(f'sd:{item}' for item in bare)} adds a new mechanism (it names a docs/work design), "
-            f"and neither the body nor its design.md holds a failure table: {FAILURE_TABLE_RULE}. Add the table, one row per step"]
+            f"and neither the body nor each design.md it names holds a failure table: {FAILURE_TABLE_RULE}. Add the table, one row per step"]
 
 
 def waits_on(connection, item: int) -> list[int]:

@@ -3553,6 +3553,24 @@ class Supervise(Case):
                     said = build_run_lane.unplanned(self.db, self.items, "", ["git"], "head")
                 self.assertEqual([line.split(" (")[0] for line in said], bare)
 
+    def test_one_named_designs_table_clears_no_other_named_design(self):
+        """Review of sd:15879: an item naming two designs passed on the table of one, by its folder or by its `item:`
+        line. Each needs its own; a named design the head does not hold takes no other's table."""
+        first, second = (f"docs/work/2026-12-0{day}-example/design.md" for day in (3, 4))
+        self.press()
+        item = self.items[0]
+        self.names_design(item, f"{first} and {second}")
+        bare, tabled = "Steps move state.\n", f"item: sd:999999\n\n{self.TABLE}"
+        own = f"item: sd:{item}\n\n{self.TABLE}"
+        for tree, refused in (({first: tabled, second: tabled}, False), ({first: tabled, second: bare}, True),
+                              ({first: bare, second: tabled}, True), ({first: own, second: bare}, True),
+                              ({first: tabled}, True), ({first: own}, False)):
+            with self.subTest(tree=tree), \
+                    mock.patch.object(build_run_lane, "_read", return_value="\0".join([*tree, ""])), \
+                    mock.patch.object(build_run_lane, "_read_bytes",
+                                      side_effect=[text.encode() for text in tree.values()]):
+                self.assertEqual(bool(build_run_lane.unplanned(self.db, self.items, "", ["git"], "head")), refused)
+
     def test_a_new_mechanism_takes_no_table_of_an_unrelated_members_design(self):
         """sd:12986: a design.md naming a bundle member the mechanism item does not wait on covers that member,
         not the mechanism; the mechanism still needs its own table before round 1."""
