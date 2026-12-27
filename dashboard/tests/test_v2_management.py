@@ -2583,7 +2583,7 @@ class TheViews(PageScript):
         # pack sd:7115: the Ship lane view folded into Queue (its Overview since pack sd:7217).
         # sd:11304 moved Schedules to Health > Jobs.
         # sd:15772 folded Deploys into Machines; sd:15784 moved Repos to the GitHub plugin's page.
-        self.assertEqual(out["R"]["views"], [["machines", "Fleet", "f"], ["sessions", "Sessions", "e"]])
+        self.assertEqual(out["R"]["views"], [["machines", "Overview", "f"], ["sessions", "Sessions", "e"]])
         self.assertEqual(re.findall(r'<section id="view-(\w+)"', page), ["machines", "machine", "status", "sessions"])
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]); R.areas = window.PAGE_AREAS;", page="repos")
         self.assertEqual((out["R"]["views"], out["R"]["areas"]), ([["repos", "Repos", None]], "repos"))

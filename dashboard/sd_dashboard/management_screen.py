@@ -1,4 +1,4 @@
-"""Management: the document behind Machines' Fleet and Sessions and the GitHub
+"""Management: the document behind Machines' Overview and Sessions and the GitHub
 plugin's Repos page (sd:2118).
 
 `v2/static/management.js` draws it; it holds no rows. It reads one JSON

@@ -1,5 +1,5 @@
 """Machines (sd:15977): are the machines well? One page of four views, which were Health's and Management's until then.
-Fleet and Sessions read `/api/management`: one reading of v1's repo table, fleet, runner, services and jobs reads, which
+Overview and Sessions read `/api/management`: one reading of v1's repo table, fleet, runner, services and jobs reads, which
 the GitHub plugin's Repos page draws too. This machine and Services read `/api/health/<view>`, one view's areas, and
 `/api/health/summary`, every area's lamp and the rail badge without waiting on a walker; `/api/health` is every area in one
 document. Jobs' Schedules and the plugin's Checkouts read `/api/health/<view>` as well, so each API keeps the name its data

@@ -358,7 +358,7 @@ def _usage_row(ident: str, label: str, *, status: str, why: str, read_at, window
 def strip(connection: sqlite3.Connection, *, now: str) -> dict:
     """The Usage dropdown's strip (pack sd:9569): one row per provider, and per cswap account for claude (`claude#N`).
 
-    A row shows the windows its reading has (claude has its seven days only: cswap has no five hours), each with its
+    A row shows the windows its reading has (claude has its seven days and each model's own share of them, such as Fable: cswap has no five hours), each with its
     use, reset and pace, or its balance or spend; its read time; and the flag of the services that name its provider
     (`service-status:<name>` rows' `providers`). A reading not `ok`, or older than `USAGE_STALE_MINUTES`, is unknown and
     carries no number. A `no-source` provider is listed in `nosource`, not as a row. A store that does not answer is
@@ -406,8 +406,15 @@ def strip(connection: sqlite3.Connection, *, now: str) -> dict:
                 # cswap's alias (system sd:9860) is the label alone; the page renders it as text (pack sd:9861, sd:9873).
                 alias = _text(account.get("alias")).strip() if isinstance(account.get("alias"), str) else ""
                 label = alias or f"claude#{number}"
+                # sd:16079: a model's own weekly share. shortcut: the reading keeps the share alone, and cswap resets it with
+                # the week; keep its own reset in agent-meter once cswap gives another.
+                scoped = account.get("scoped") if isinstance(account.get("scoped"), dict) else {}
+                shares = [(_text(model), _number(pct)) for model, pct in sorted(scoped.items())]
+                models = [{**week, "label": model, "used": round(share, 1),
+                           "pace": None if week["pace"] is None else round(week["pace"] + share - week["used"])}
+                          for model, share in shares if week and share is not None]
                 rows.append(_usage_row(f"usage:claude#{number}", label, status="ok", why=why, read_at=read_at,
-                                       windows=[week] if week else [], balance=None, spend=None, flag=flag,
+                                       windows=[week, *models] if week else [], balance=None, spend=None, flag=flag,
                                        active=bool(account.get("active"))))
             if len(rows) > before:
                 continue

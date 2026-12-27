@@ -1,11 +1,11 @@
-// Machines' Fleet and Sessions, and the Repos page (sd:2118): the design source's products/system/designs/v2/management.js at d82daa1, ported. Each change from the
+// Machines' Overview and Sessions, and the Repos page (sd:2118): the design source's products/system/designs/v2/management.js at d82daa1, ported. Each change from the
 // reference is marked "build:". The rows are /api/management (management_screen.py), never sample data. A command that
 // executes posts to a route server.action_route answers, and its toast comes after the write lands, not before.
 const { html, put, plural, cells, tile } = window.markup;
 // sd:5080: the areas are the shell's views (shell.js, view:start): the shell draws the switch, keeps #view=<id> and the
 // last choice, and fires 'shell:view'. Each lamp shows its view. Set before shell.js reads it.
 // sd:15772: the rail's Area pick narrows Repos; each registered repo carries its `area` (pages/machines.py).
-// sd:15784: a view is on the page that holds its panel. Machines holds Fleet and Sessions; Repos is the GitHub plugin's
+// sd:15784: a view is on the page that holds its panel. Machines holds Overview and Sessions; Repos is the GitHub plugin's
 // page (its document loads this script with the one panel). REPOS_AT is where a repo's settings open from here.
 // sd:15977: Machines holds health.js's views too. The first script to declare a view owns the badge and the subhead; while
 // another script's view shows, `view` is null and this one draws nothing outside its own panels.
@@ -13,7 +13,7 @@ const HAS = id => !!document.getElementById(`view-${id}`);
 const REPOS_AT = HAS('repos') ? '' : (window.SHELL_PAGES?.Repos || '');
 if (HAS('repos')) window.PAGE_AREAS = 'repos';
 const OWNER = !window.PAGE_VIEWS;
-window.PAGE_VIEWS = (window.PAGE_VIEWS || []).concat([{ id: 'machines', label: 'Fleet', key: 'f', first: true }, { id: 'repos', label: 'Repos' }, { id: 'sessions', label: 'Sessions', key: 'e' }].filter(v => HAS(v.id)));
+window.PAGE_VIEWS = (window.PAGE_VIEWS || []).concat([{ id: 'machines', label: 'Overview', key: 'f', first: true }, { id: 'repos', label: 'Repos' }, { id: 'sessions', label: 'Sessions', key: 'e' }].filter(v => HAS(v.id)));
 const MINE = window.PAGE_VIEWS.filter(v => ['machines', 'repos', 'sessions'].includes(v.id));
 // Chat scope = the selected repo. Set before shell.js reads it; a repo page is its own URL, so the scope is right on load.
 (() => { const r = new URLSearchParams(location.search).get('repo'); if (r) document.body.dataset.scope = r.replace(/^~\/(repos\/)?/, ''); })();
@@ -953,11 +953,11 @@ function machineCard(m) {
 function renderMachines() {
   const el = document.getElementById('view-machines'); if (!el) return;
   if (!FLEET) {
-    put(el, html`<div class="sec-head"><h2 id="machines-h">Fleet</h2></div>${unknown('The machines were not read', fleetWhy, '/api/health/machine')}${uploadSection()}`);
+    put(el, html`<div class="sec-head"><h2 id="machines-h">Overview</h2></div>${unknown('The machines were not read', fleetWhy, '/api/health/machine')}${uploadSection()}`);
     shell.view.count('machines', null); return;
   }
   const all = fleet(), hub = all.find(m => m.hub), sats = all.filter(m => !m.hub), n = sats.length;
-  put(el, html`<div class="sec-head"><h2 id="machines-h">Fleet <button class="help" type="button" aria-label="Help: Fleet" data-help="<b>The hub and its satellites.</b> The hub holds the workflow database and lands every lane not given to a satellite; a satellite reaches that database over the tailnet. Each card shows that machine's last readings. Press a card for its findings and where to act.">
+  put(el, html`<div class="sec-head"><h2 id="machines-h">Overview <button class="help" type="button" aria-label="Help: Overview" data-help="<b>The hub and its satellites.</b> The hub holds the workflow database and lands every lane not given to a satellite; a satellite reaches that database over the tailnet. Each card shows that machine's last readings. Press a card for its findings and where to act.">
         <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
       <p class="tally"><span>${all.length} ${all.length === 1 ? 'machine' : 'machines'}</span>${n ? html`<span>${n} ${n === 1 ? 'satellite' : 'satellites'}</span>` : ''}</p>
       <div class="tools">${SATS?.satellites.length ? html`<button class="btn quiet" type="button" data-cmd="sats.refresh" data-obj="sats:request">Refresh satellites</button>` : ''}</div></div>

@@ -834,7 +834,7 @@
     const ownArea = t => t.area_set ? t.area : '';
     const areaName = v => AREAS.find(a => a[0] === (v || ''))?.[1] || v;
     function areaField(t, dis) {
-      return html`<dt><label for="det-area">Area</label>${hint('Area', 'Home, HOA, Personal or a realm shows the item only in that tab, whatever its repo; None lets its repo place it.')}</dt><dd><select id="det-area" class="fld"${dis}>${
+      return html`<dt><label for="det-area">Area</label>${hint('Area', 'The area you pick shows the item there alone, whatever its repo; None lets its repo place it.')}</dt><dd><select id="det-area" class="fld"${dis}>${
         AREAS.map(([v, name]) => html`<option value="${v}"${v === ownArea(t) ? html` selected` : ''}>${name}</option>`)}</select></dd>`;
     }
     // The repos a task can move to: every registered one (the capture's list) once read, else the ones these rows name.

@@ -11,8 +11,8 @@
   if (!ID.test(id)) {
     const places = realms.filter(r => r.place);
     window.PAGE_STATE = places.length
-      ? { kind: 'empty', title: 'Pick a place', text: html`${places.map((r, i) => html`${i ? ' · ' : ''}<a href="/places?realm=${r.id}">${r.label}</a>`)}` }
-      : { kind: 'empty', title: 'No realm place', text: 'This realm has no page yet. Add a report family with its id on Settings: family|<id>|<label>|<icon>|<job>,...' };
+      ? { kind: 'empty', title: 'Pick an area', text: html`${places.map((r, i) => html`${i ? ' · ' : ''}<a href="/places?realm=${r.id}">${r.label}</a>`)}` }
+      : { kind: 'empty', title: 'This area has no page', text: 'It has no report family. Add a report family with its id on Settings: family|<id>|<label>|<icon>|<job>,...' };
     return;
   }
   const realm = realms.find(r => r.id === id);
@@ -24,9 +24,9 @@
   document.body.dataset.place = id;
   document.title = `${label} · system`;
   $('title').textContent = label;
-  $('subhead').textContent = own ? 'Your own open items, briefs and reports: what no plugin\'s area claims.' : !realm ? `dashboard.realms names no realm ${id}, or it was not read: each view says why.`
-    : realm.place ? `The open items, briefs and reports of the realm ${label}.`
-    : `Not in the rail: dashboard.report_families has no family ${id}. Reports says the line to add.`;
+  $('subhead').textContent = own ? 'Your own open items, briefs and reports: what no plugin\'s area claims.' : !realm ? `dashboard.realms names no area ${id}, or it was not read: each view says why.`
+    : realm.place ? `The open items, briefs and reports of the area ${label}.`
+    : `Not in the rail: dashboard.report_families has no family ${id}.`;
   document.querySelectorAll('[data-place-view]').forEach(b => { b.dataset.api = `/api/place/${id}/${b.dataset.placeView}`; });
   // Read again (sd:5638): the shell's head button reads the shown view again (places.js, which loads after this script).
   window.PAGE_AGAIN = { title: 'Read the shown view again', run: () => window.places.again() };

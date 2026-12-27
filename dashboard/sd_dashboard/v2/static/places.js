@@ -121,14 +121,14 @@
     briefs: (doc, rows) => [table('briefs', [['Day'], ['Brief'], ['Words', 'num hide-sm'], ['Lead', 'hide-sm'], ACT],
       rows.map(r => html`<tr data-id="${r.id}" aria-selected="${String(r.id === sel.briefs)}"><td class="when">${r.day}</td><td class="what"><button type="button">${r.subj}</button></td>
         <td class="num hide-sm">${r.words}</td><td class="lead hide-sm">${r.lead}</td>${act(r.id)}</tr>`),
-      rows.length || !doc.rows.length ? 'No brief is filed for this place.' : `No new brief. All lists the ${plural(doc.rows.length, 'read brief')}.`), ''],
+      rows.length || !doc.rows.length ? 'No brief is filed for this area.' : `No new brief. All lists the ${plural(doc.rows.length, 'read brief')}.`), ''],
     // sd:5636: a report row is selected in place too; Details is the Reports page's (report-details.js), with a link to Reports.
     reports: (doc, rows) => {
       const state = r => r.status === 'done' ? 'ok' : r.attention ? 'warning' : 'queued';
       return [table('reports', [[html`<span class="sr">State</span>`], ['Job'], ['Report'], ['Status', 'hide-sm'], ['When'], ACT],
         rows.map(r => html`<tr data-id="r${r.id}" aria-selected="${String('r' + r.id === sel.reports)}"><td class="g ${state(r)}"><span aria-hidden="true">${GLYPH[state(r)]}</span><span class="sr">${state(r)}</span></td>
           <td class="job">${r.job}</td><td class="what"><button type="button">${r.title}</button></td><td class="hide-sm">${r.status}</td><td class="when">${day(r.at)}</td>${act('r' + r.id)}</tr>`),
-        rows.length || !doc.rows.length ? `No report from ${doc.jobs.join(', ')} among the newest ${doc.limit}.`
+        !doc.jobs.length ? 'No scheduled job reports for this area.' : rows.length || !doc.rows.length ? `No report from ${doc.jobs.join(', ')} among the newest ${doc.limit}.`
           : `No open report from ${doc.jobs.join(', ')}. All lists the ${plural(doc.rows.length, 'acknowledged report')}.`),
         `${plural(doc.rows.filter(r => r.status !== 'done').length, 'open report')} · ${doc.jobs.length} jobs`];
     },

@@ -395,7 +395,8 @@ def _family(connection, area: str) -> tuple[list[str] | None, str, bool]:
         return None, f"report families {found['problems'][0]}", True
     family = next((f for f in found["list"] if f["key"] == area), None)
     if family is None:
-        return None, f"not configured: {found['source']} names no family {area}; {line}", False
+        # sd:16080: no scheduled job belongs to such an area (Stormward); the core expects a family of HOA and Home alone.
+        return (None, f"not configured: {found['source']} names no family {area}; {line}", False) if area in AREAS else ([], "", False)
     return family["jobs"], "", False
 
 
@@ -545,7 +546,7 @@ def briefs(connection, area: str, *, now: str) -> dict:
                 "reason": doc["reader"]["reason"] or "", "rows": doc["briefs"], "reader": doc["reader"], "watchdog": doc["watchdog"]}
     if area == "home":
         owns = None  # a brief always names a repo, and Home's rows have none: Home holds only its series' briefs
-    if jobs is None and owns is None:
+    if not jobs and owns is None:
         return _unknown(now, area, "; ".join(reason for reason in (why, unconfigured) if reason))
     wanted = set(jobs or ())
 
