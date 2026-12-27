@@ -1144,20 +1144,24 @@ def database_setting(name: str, environ: Mapping[str, str] | None = None) -> tup
     return True, held.get(name)
 
 
-def set_database_setting(name: str, value: str | None,
-                         environ: Mapping[str, str] | None = None) -> tuple[bool, str | None]:
+def set_database_setting(name: str, value: str | None, environ: Mapping[str, str] | None = None,
+                         **shown: str | None) -> tuple[bool, str | None]:
     """Write the setting row `name` (`None` unsets): whether a row was written, and the row value it replaced.
 
     No row is written on a machine with no database (`fleet_connection`); its
     caller writes `config.json` as before. The file is never written here; a
-    file value the row now hides stays until the operator deletes it.
+    file value the row now hides stays until the operator deletes it. `before=`,
+    when given, is the value the caller showed: a row that holds another raises
+    `SettingStale` as it is, for the caller to read again (sd:15942).
     """
     connection = fleet_connection(environ, write=True)
     if connection is None:
         return False, None
     from sd_db import writes as sd_writes  # noqa: PLC0415
     try:
-        was = sd_writes.set_setting(connection, name, value)
+        was = sd_writes.set_setting(connection, name, value, **shown)
+    except sd_writes.SettingStale:
+        raise
     except Exception as error:  # noqa: BLE001 - a failed write is named; nothing was written
         raise ConfigError(f"{name} was not written to the workflow database: "
                           f"{type(error).__name__}: {error}") from None
@@ -1182,10 +1186,10 @@ def fleet_setting(key: str, environ: Mapping[str, str] | None = None) -> tuple[s
     return value, "database"
 
 
-def set_fleet_setting(key: str, value: str | None,
-                      environ: Mapping[str, str] | None = None) -> tuple[bool, str | None]:
+def set_fleet_setting(key: str, value: str | None, environ: Mapping[str, str] | None = None,
+                      **shown: str | None) -> tuple[bool, str | None]:
     """Write the fleet key's row (`None` unsets): whether a row was written, and the row value it replaced."""
-    return set_database_setting(f"sd.{key}", value, environ)
+    return set_database_setting(f"sd.{key}", value, environ, **shown)
 
 
 def core_setting(key: str, environ: Mapping[str, str] | None = None) -> str | None:

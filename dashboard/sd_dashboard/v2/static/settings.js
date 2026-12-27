@@ -45,15 +45,15 @@ document.addEventListener('DOMContentLoaded', () => {
 // Fleet (sd:3989), Sweeps and Dashboard (sd:5109), from one read of /api/settings. A single value autosaves through its
 // section's POST and says Saved, or names the value the set replaced when it is not the one shown. A refusal keeps what
 // was typed and says why. A set past its bound has an unknown outcome, and a row changed since the read refuses (409):
-// either way the row says so, and the page reads the values again. A row post names the row value shown; an empty value
-// unsets. A list (lines) saves on its Save button through /api/settings/list with the digest of what the page showed; a
+// either way the row says so, and the page reads the values again. A fleet or row post names the value shown
+// (sd:15942); an empty row value unsets. A list (lines) saves on its Save button through /api/settings/list with the digest of what the page showed; a
 // text its grammar refuses keeps what was typed and names each problem.
 // FIRST is the page's first read of /api/settings: the Sidebar view saves against the row it held (sd:15865).
 let FIRST;
 function sections(S) {
   const { html, put } = window.markup;
   const SECTIONS = {
-    fleet: { post: '/api/settings/fleet', name: k => `sd.${k.key}`, ok: 'One value serves every machine. A change saves at once.' },
+    fleet: { post: '/api/settings/fleet', name: k => `sd.${k.key}`, before: true, ok: 'One value serves every machine. A change saves at once.' },
     // sd:12087: each registered plugin's declared keys, named <prefix>.<key>; sd checks the manifest's pattern.
     plugins: { post: '/api/settings/plugin', name: k => k.key, ok: "Each registered plugin's declared settings. A change saves at once." },
     sweeps: { post: '/api/settings/row', name: k => k.key, before: true,
@@ -131,7 +131,7 @@ function sections(S) {
   // AT is the section of each key drawn. A read that brings a section no rows removes them all, so the answer for a row
   // no longer drawn follows its section's note, which no draw removes: it went nowhere (lane review of sd:15913).
   const AT = {};
-  const say = (key, text) => { if (!mark(key, text)) document.getElementById(`${AT[key]}-note`).textContent += ` ${SECTIONS[AT[key]].name({ key })}: ${text.replace(/\.?$/, '.')}`; };
+  const say = (key, text) => { if (!mark(key, text)) document.getElementById(`${AT[key]}-note`).textContent += ` ${SECTIONS[AT[key]].name({ key })}: ${text.replace(/\.?$/, '.')}`; return text; };
   // What a draw would drop: each field whose text is not what its row drew, and what its status says. A key in `said`
   // has its answer, so its field shows the value read.
   const edits = (id, said) => (KEYS[id] || []).filter(k => !(k.key in said)).map(k => ({ k, f: document.getElementById(`f-${k.key}`) }))
@@ -158,9 +158,11 @@ function sections(S) {
     // A read that brings no registry (a failed one after a plugin action draws the Plugins part alone) keeps the one
     // held: the Fleet row stays drawn, and its picker still reads it.
     if (Array.isArray(doc.registered)) REGISTERED = doc.registered;
-    // sd:15913: the companions box that holds the focus as the draw starts gets it back on its new box. A tick's own
+    // sd:15913: the companions box, filter or repository select (sd:15957) that holds the focus as the draw starts gets it
+    // back on its new element, the filter with its selection, or the next key is one of the shell's shortcuts. A tick's own
     // memory of the focus is old by now: taken back from a field typed in since, it made that field send what it held.
-    const ticked = document.activeElement?.dataset?.companion;
+    const was = document.activeElement, { companion: ticked, companions: part } = was?.dataset || {};
+    const caret = [was?.selectionStart, was?.selectionEnd];
     for (const [id, section] of Object.entries(SECTIONS).filter(([id]) => only.includes(id))) {
       // An unsaved row stays as it was drawn, with its value and digest, so its save still finds a change made elsewhere.
       // A key the read skipped keeps such a row; a key a whole read leaves out is gone, with its plugin or its manifest.
@@ -181,6 +183,11 @@ function sections(S) {
     }
     for (const [key, text] of Object.entries(said)) say(key, text);
     if (ticked !== undefined) [...document.querySelectorAll(`#f-${COMPANIONS}-list input`)].find(b => b.dataset.companion === ticked)?.focus();
+    if (part) {
+      const now = document.getElementById(was.id);
+      now?.focus();
+      now?.setSelectionRange?.(...caret);
+    }
     drawPlugins(doc);
   }
   // sd:15418: each registered plugin, its description and the commit the dashboard loaded; the Install list; and, while
@@ -222,7 +229,7 @@ function sections(S) {
   const DONE = { add: 'Installed', update: 'Updated', remove: 'Removed', clone: 'Added', forget: 'Removed' };
   // A row names its plugin by folder: two folders can hold one prefix (sd:2540), and sd takes a prefix as the earlier.
   // What the gate's dialog says, as plain lines: the commit, what changes, which files run here, and the manifest's commands.
-  const few = (list, n, more = 0) => [...list.slice(0, n).map(x => `  ${x}`), ...(list.length > n || more ? [`  … ${list.length - n + more} more`] : [])];
+  const few = (list, n = list.length, more = 0) => [...list.slice(0, n).map(x => `  ${x}`), ...(list.length > n || more ? [`  … ${list.length - n + more} more`] : [])];
   function gate(p, follow) {
     const d = p.declares || {}, runs = (p.files || []).filter(f => f.runs), moved = p.from && p.to !== p.from, n = (p.commits || []).length + (p.more || 0);
     return ['A plugin\'s code runs inside the dashboard, with your rights. Read what comes in.', '',
@@ -230,10 +237,11 @@ function sections(S) {
         : `Commit ${p.to ? p.to.slice(0, 12) : 'none'}${p.dirty ? ', with changes not committed' : ''}.`,
       ...few(p.commits || [], 8, p.more), ...(runs.length ? ['Files that run:', ...few(runs.map(f => `${f.change} ${f.path}`), 12)] : []),
       ...(p.verb === 'add' ? (d.code?.length ? [`Code the dashboard runs (${d.code_total} files):`, ...few(d.code, 8, d.code_total - d.code.length)] : ['It adds no dashboard code.']) : []),
-      ...(d.commands?.length ? ['Commands it may run:', ...few(d.commands, 8)] : []),
+      // sd:15928: every one of these runs or is followed, so none is cut to a count; the dialog's body scrolls.
+      ...(d.commands?.length ? ['Commands it may run:', ...few(d.commands)] : []),
       // sd:15862: what the next sd_install.py --user copies for the agents, or links beside the sd commands.
       ...[['skills', 'Skills it installs for your agents:'], ['agents', 'Agents it installs:'], ['bin', 'Commands it puts on your PATH:']]
-        .flatMap(([k, says]) => d[k]?.length ? [says, ...few(d[k], 8)] : []),
+        .flatMap(([k, says]) => d[k]?.length ? [says, ...few(d[k])] : []),
       ...(p.moves?.length ? [`Also moves ${p.moves.join(', ')}: they share this checkout.`] : []), ...(p.note ? [p.note] : []),
       follow ? 'It then follows Latest: the hub\'s refresh job moves it to each new commit without asking. Pick a version to pin it.'
         : moved || p.verb === 'update' ? 'Its checkout is then pinned at this commit until you update it here.' : 'The dashboard loads it at the next restart, as the folder stands.'].join('\n');
@@ -252,17 +260,18 @@ function sections(S) {
       let p;
       try { p = await previewOf(v, name); }
       catch (err) { out.textContent = failed(DONE[v].toLowerCase(), err); return; }
-      if (p.why) { out.textContent = `Not ${DONE[v].toLowerCase()}: ${p.why}`; return; }
-      // Each version is one choice: Latest follows new commits, a tag pins. Two of them may name one commit.
-      const all = { [p.to]: p }, versions = p.versions || [];
+      // Each version is one choice: Latest follows new commits, a tag pins. Two of them may name one commit. A Latest
+      // that does not read is left out with its reason, and the others are still offered (sd:15933).
+      const all = p.why ? {} : { [p.to]: p }, versions = p.versions || [];
       await Promise.all([...new Set(versions.map(x => x.commit))].filter(c => !all[c]).map(c => previewOf(v, name, c).then(q => { if (!q.why) all[c] = q; }, () => {})));
       const key = x => `${x.follow ? 'follow' : 'pin'}:${x.commit}`, offered = versions.filter(x => all[x.commit]);
+      if (p.why && !offered.length) { out.textContent = `Not ${DONE[v].toLowerCase()}: ${p.why}`; return; }
       const now = offered.find(x => x.commit === p.from && x.follow === p.following);
       const options = offered.map(x => ({ value: key(x), label: `${x.label} · ${x.commit.slice(0, 12)} · ${x.follow ? 'follows new commits' : 'pinned'}${x === now ? ' · as now' : ''}` }));
       const pick = vals => offered.find(x => key(x) === vals?.version) || offered[0] || { commit: p.to, follow: p.verb === 'add' && p.following };
       const said = await S.ask({ title: `${v === 'add' ? 'Install' : 'Update'} ${label}?`, ok: v === 'add' ? 'Install' : 'Update', danger: false,
-        fields: options.length > 1 ? [{ name: 'version', label: 'Version', options, value: options[0].value }] : [],
-        body: vals => gate(all[pick(vals).commit] || p, pick(vals).follow) });
+        fields: options.length > 1 || p.why ? [{ name: 'version', label: 'Version', options, value: options[0].value }] : [],
+        body: vals => (p.why ? `Latest is not offered: ${p.why}\n\n` : '') + gate(all[pick(vals).commit] || p, pick(vals).follow) });
       if (!said.yes) { out.textContent = ''; return; }
       const chosen = pick(said.values);
       if (v === 'update' && chosen === now) { out.textContent = `${label} is at ${chosen.commit.slice(0, 12)} already${chosen.follow ? ', and follows Latest' : ', pinned'}.`; return; }
@@ -318,17 +327,18 @@ function sections(S) {
   on('repo-add', () => { const url = document.getElementById('repo-url').value.trim(); if (url) verb('clone', url); });
   on('plugin-path-add', () => { const path = document.getElementById('plugin-path').value.trim(); if (path) verb('add', path); });
   // One answer for every write: a 409 reads again, another refusal keeps what was typed, a failure past the bound is unknown.
-  // A draw can replace the row while the write runs, so its status is found again each time.
+  // A draw can replace the row while the write runs, so its status is found again each time. Answers what the row says.
   async function save(key, shown, post) {
     mark(key, 'Saving…');
+    const again = async text => { await read({ [key]: text }); return text; };
     let set;
     try { set = await post(); }
     catch (err) {
-      if (err.status === 409) return read({ [key]: `Not saved: ${err.message}. The value shown is the one read now.` });
+      if (err.status === 409) return again(`Not saved: ${err.message}. The value shown is the one read now.`);
       if (err.status && err.status < 500) return say(key, `Not saved: ${err.message}`);
-      return read({ [key]: `Outcome unknown: ${err.message}. The value shown is the one read after.` });
+      return again(`Outcome unknown: ${err.message}. The value shown is the one read after.`);
     }
-    await read({ [key]: set.was === shown ? 'Saved' : `Saved · it held ${set.was ?? 'unset'}, not ${shown ?? 'unset'} as shown` });
+    return again(set.was === shown ? 'Saved' : `Saved · it held ${set.was ?? 'unset'}, not ${shown ?? 'unset'} as shown`);
   }
   for (const [id, section] of Object.entries(SECTIONS)) {
     const list = document.getElementById('main');
@@ -336,8 +346,7 @@ function sections(S) {
       const key = e.target.dataset?.key, shown = KEYS[id]?.find(k => k.key === key);
       if (!shown || shown.lines) return;
       shown.sent = e.target.value;
-      save(key, section.before ? shown.row : shown.value,
-           () => S.post(section.post, section.before ? { key, value: e.target.value, before: shown.row } : { key, value: e.target.value }));
+      save(key, shown.value, () => S.post(section.post, { key, value: e.target.value, ...(section.before ? { before: shown.value } : {}) }));
     });
     list.addEventListener('click', e => {
       const key = e.target.closest?.('[data-save]')?.dataset.save, shown = KEYS[id]?.find(k => k.key === key);
@@ -351,10 +360,11 @@ function sections(S) {
   // sd:15913, the companions picker: a repository picked or a filter typed draws the boxes again and saves nothing. A tick
   // saves under the repository picked when it was made, one save at a time, each on a read of its own, so a second tick
   // builds on the value the first one left. A save the row did not take (save says why) leaves the box as the row holds it.
-  // A queued tick holds its repository, companion and state, and needs no row: a read since may have drawn none.
+  // A queued tick holds its repository, companion and state, and needs no row: a read since may have drawn none. A tick
+  // that did not save is named after what each later one of the same queue says, until a tick starts a new queue (sd:15957).
   const companions = () => (KEYS.fleet || []).find(k => k.key === COMPANIONS);
   const drawBoxes = k => put(document.getElementById(`f-${COMPANIONS}-list`), boxes(k));
-  let ticks = Promise.resolve();
+  let ticks = Promise.resolve(), waiting = 0, unsavedTicks = [];
   document.getElementById('main').addEventListener('input', e => {
     const k = companions();
     if (k && e.target.dataset?.companions === 'filter') { FILTER = e.target.value; drawBoxes(k); }
@@ -366,19 +376,26 @@ function sections(S) {
     if (box.dataset?.companions === 'repo') { PICKED = k.drawn = box.value; drawBoxes(k); return; }
     if (path === undefined) return;
     const repo = picked(k), on = box.checked;
+    if (!waiting++) unsavedTicks = [];
     ticks = ticks.then(async () => {
       // The value a tick changes is the one read now, never the one the page drew: a line another session changed since
       // would go back to what the page first saw. A read that fails saves nothing and says why, as a refused save does.
       const fresh = await S.getJSON('/api/settings').then(
         doc => (doc.fleet || []).find(x => x.key === COMPANIONS) || { why: doc.reason || 'it holds no such row' }, err => ({ why: err.message }));
-      if (fresh.why) say(COMPANIONS, `Not saved: the value was not read again first: ${fresh.why}`);
+      let text;
+      if (fresh.why) text = say(COMPANIONS, `Not saved: the value was not read again first: ${fresh.why}`);
       else {
         const others = companionsOf(fresh.value, repo).filter(o => o !== path);
         const value = withCompanions(fresh.value, repo, on ? [...others, path] : others);
-        await save(COMPANIONS, fresh.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value }));
+        text = await save(COMPANIONS, fresh.value, () => S.post(SECTIONS.fleet.post, { key: COMPANIONS, value, before: fresh.value }));
       }
       box.checked = companionsOf(companions()?.value, repo).includes(path);
-    }).catch(err => say(COMPANIONS, `Outcome unknown: ${err.message}`));
+      return text;
+    }).catch(err => say(COMPANIONS, `Outcome unknown: ${err.message}`)).then(text => {
+      waiting -= 1;
+      if (unsavedTicks.length) say(COMPANIONS, `${text.replace(/\.$/, '')}. Earlier, ${unsavedTicks.join('. ')}`);
+      if (!text.startsWith('Saved')) unsavedTicks.push(`${path} under ${repo}: ${text.replace(/\.$/, '')}`);
+    });
   });
   // A link to one row, as Machines' and Today's to the status services and usage providers lists (pack sd:9260),
   // names its field: the rows draw after the read, so the browser's own jump to the anchor finds nothing.

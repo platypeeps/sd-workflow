@@ -114,69 +114,56 @@ def _under(value: str, prefix: str) -> bool:
     return value == f"/{prefix}" or value.startswith(f"/{prefix}/")
 
 
-#: The characters of an address that mean themselves in a pattern.
-PLAIN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-"
+#: The engine's own parser (sd:15897): a count of parentheses took one in a comment or a class for a group's.
+_PARSER = importlib.import_module("re._parser")
 
 
-def _alternatives(pattern: str) -> list[str]:
-    """`pattern` cut at each `|` outside a group and a class: a match of it is a match of one of them."""
-    parts, depth, klass, start, at = [], 0, False, 0, 0
-    while at < len(pattern):
-        mark = pattern[at]
-        if mark == "\\":
-            at += 1  # the character it escapes is no mark
-        elif klass:
-            klass = mark != "]"
-        elif mark == "[":
-            klass = True
-        elif mark in "()":
-            depth += 1 if mark == "(" else -1
-        elif mark == "|" and not depth:
-            parts.append(pattern[start:at])
-            start = at + 1
-        at += 1
-    return [*parts, pattern[start:]]
+@functools.lru_cache(maxsize=512)
+def _starts(pattern: str) -> list[tuple[str, bool]]:
+    """What each address `pattern` matches starts with, one entry for each choice the pattern names, and whether that is
+    the whole address: `/api/(items|notes)/[0-9]+` starts `/api/items/` and `/api/notes/`, with more after each."""
+    tree = _PARSER.parse(pattern)
+    return [("", False)] if tree.state.flags & re.IGNORECASE else _walk(tree)
 
 
-def _start(pattern: str) -> str:
-    """The text every match of `pattern`, one with no `|` outside a group, starts with: its plain characters up to the
-    first that is not, less one that a quantifier after it makes optional. The whole of a plain address."""
-    plain = pattern[:len(pattern) - len(pattern.lstrip(PLAIN))]
-    return plain[:-1] if pattern[len(plain):len(plain) + 1] in ("?", "*", "{") else plain
-
-
-def _starts(pattern: str) -> list[str]:
-    """`_start`, once for each word of a first group that is a choice of plain words: `/api/(items|notes)/<n>` starts
-    `/api/items/` and `/api/notes/`."""
-    head = _start(pattern)
-    group = re.match(r"\(((?:[A-Za-z0-9/_-]+\|)*[A-Za-z0-9/_-]+)\)(?![?*{])", pattern[len(head):])
-    if group is None:
-        return [head]
-    return [head + word + _start(pattern[len(head) + group.end():]) for word in group[1].split("|")]
+def _walk(tree) -> list[tuple[str, bool]]:
+    """`_starts` of one parsed sequence. A part that is not plain text, a choice of it or a group of it ends the start
+    there; so does the part that would make more than 256 of them."""
+    starts = [("", True)]
+    for kind, value in tree:
+        if kind is _PARSER.LITERAL:
+            step = [(chr(value), True)]
+        elif kind is _PARSER.IN and all(one is _PARSER.LITERAL for one, _ in value):
+            step = [(chr(code), True) for _, code in value]
+        elif kind is _PARSER.BRANCH:
+            step = [start for branch in value[1] for start in _walk(branch)]
+        elif kind is _PARSER.SUBPATTERN and not (value[1] or value[2]):  # with no flags of its own
+            step = _walk(value[3])
+        elif kind in (_PARSER.MAX_REPEAT, _PARSER.MIN_REPEAT) and value[0]:  # at least once
+            step = [(text, False) for text, _ in _walk(value[2])]
+        else:
+            step = [("", False)]
+        if len(starts) * len(step) > 256:
+            step = [("", False)]
+        starts = [(text + more, ends) for text, whole in starts for more, ends in (step if whole else [("", False)])]
+    return starts
 
 
 def _overlap(pattern: str, other: str) -> bool:
-    """Whether some address could match both patterns (sd:15862). Decided where either is a plain address. Two real
+    """Whether some address could match both patterns (sd:15862). Decided where either names a whole address. Two real
     patterns are compared by their starts, the plain text each match begins with: with starts that differ they share no
     address, and with starts that agree they are taken to share one, as nothing here decides more of a pattern. A
     route tried at the other's example alone let `/api/items/.*` pass with an example the core does not answer."""
-    for mine in _alternatives(pattern):
-        for theirs in _alternatives(other):
-            if _start(mine) == mine or _start(theirs) == theirs:
-                plain, real = (mine, theirs) if _start(mine) == mine else (theirs, mine)
-                if re.fullmatch(real, plain):
-                    return True
-            elif any(a.startswith(b) or b.startswith(a) for a in _starts(mine) for b in _starts(theirs)):
-                return True
-    return False
+    return any(re.fullmatch(other, mine) if mine_whole else re.fullmatch(pattern, theirs) if theirs_whole
+               else mine.startswith(theirs) or theirs.startswith(mine)
+               for mine, mine_whole in _starts(pattern) for theirs, theirs_whole in _starts(other))
 
 
 def _within(pattern: str, under: str) -> bool:
-    """Whether every address `pattern` matches starts with `under`: each branch of a `|` outside a group is held to
+    """Whether every address `pattern` matches starts with `under`: each branch of a `|` is held to
     it. Read off the pattern's text, `/ex/ok|/zz/page` passed for `ex` and answered another plugin's address
-    (outside review, sd:15862)."""
-    # By each branch's start, as `_overlap` reads it (closing review, sd:15862): `/zz/?other` matches `/zzother`.
-    return all(_start(branch).startswith(under) for branch in _alternatives(pattern))
+    (outside review, sd:15862), and so does `/zz/?other`, which matches `/zzother` (closing review, sd:15862)."""
+    return all(start.startswith(under) for start, _ in _starts(pattern))
 
 
 def _core_request(method: str, api) -> bool:

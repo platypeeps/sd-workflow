@@ -6,9 +6,10 @@ in the pack (`fleet_owners`, `copilot_review`). `GET /api/settings`
 (`settings_screen.document`) reads what `sd config list sd` reads, in process, and shows each
 key's value, its source (workflow database, `config.json` on this machine, or
 unset) and its description; a key whose pattern is a list of words gets a
-select. A change saves at once: `POST /api/settings/fleet {key, value}` makes
-the write of `sd config set sd.<key> <value>` in process and answers the value it replaced, and the
-page names that value when it is not the one it showed. A refusal keeps what
+select. A change saves at once: `POST /api/settings/fleet {key, value, before}`
+makes the write of `sd config set sd.<key> <value>` in process, `before` being
+the value shown. A value changed since the page read it refuses with 409, and
+the page reads the values again (sd:15942). A refusal keeps what
 was typed and gives sd's reason. A set whose answer is lost may have
 committed, so the page says the outcome is unknown and reads the values
 again. A failed list names its reason and draws no row.

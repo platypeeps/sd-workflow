@@ -97,11 +97,12 @@ def sourced_value(prefix: str, key: str, pattern: str | None = None) -> tuple[ob
     return value, source
 
 
-def write_row(prefix: str, key: str, value: str | None) -> tuple[bool, str | None]:
-    """Write a fleet key's row (`None` unsets): whether one was written, and the value it replaced."""
+def write_row(prefix: str, key: str, value: str | None, **shown: str | None) -> tuple[bool, str | None]:
+    """Write a fleet key's row (`None` unsets): whether one was written, and the value it replaced.
+    `before=` as `sd_lib.set_database_setting` takes it."""
     if prefix == "sd":
-        return sd_lib.set_fleet_setting(key, value)
-    return sd_lib.set_database_setting(f"{prefix}.{key}", value)
+        return sd_lib.set_fleet_setting(key, value, None, **shown)
+    return sd_lib.set_database_setting(f"{prefix}.{key}", value, None, **shown)
 
 
 def config_get(args: argparse.Namespace) -> int:
@@ -130,8 +131,9 @@ def config_set(args: argparse.Namespace) -> int:
     return 0
 
 
-def replace_setting(dotted: str, value: str) -> tuple[object, bool]:
-    """`config set`, for the dashboard's process too (sd:15112): the value replaced, and whether a row was written."""
+def replace_setting(dotted: str, value: str, **shown: str | None) -> tuple[object, bool]:
+    """`config set`, for the dashboard's process too (sd:15112): the value replaced, and whether a row was written.
+    `before=`, the value its page showed, is checked with the row's write (sd:15942); a file line has no such check."""
     prefix, key = split_setting(dotted)
     declared, manifest_path = declared_config(prefix)
     if key not in declared:
@@ -151,7 +153,7 @@ def replace_setting(dotted: str, value: str) -> tuple[object, bool]:
 
     if is_fleet(prefix, key):
         # The row, never the file; a machine with no database keeps the file (sd:3989).
-        written, replaced = write_row(prefix, key, value)
+        written, replaced = write_row(prefix, key, value, **shown)
         if written:
             return replaced, True
         if key in ("hub_name", "status_companions", "notion_private_folder", "notion_team_folder",
