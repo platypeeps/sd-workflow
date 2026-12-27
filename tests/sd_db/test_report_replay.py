@@ -72,6 +72,27 @@ class AReplayWritesNothing(unittest.TestCase):
             with self.subTest(end=bad), self.assertRaisesRegex(workflow.WorkflowError, "end offset"):
                 ran("e", offset=len(first), end=bad)
 
+    def test_a_log_that_ends_before_the_end_offset_is_refused_and_the_whole_log_still_files(self):
+        """sd:15878, lead review: a log cut short read as a clean run, closed the open report, and the replay was discarded."""
+        self.tick("a", 1, exit_code=1, text="boom\n")
+        log, text = self.root / "late.log", "one\nSD_REPORT_ATTENTION: found\n"
+        whole = len(text)
+
+        def late(offset=0, end=whole):
+            return reporting.ingest_log(self.db, job="probe", run_id="late", started="2026-09-08T00:00:00Z", exit_code=0,
+                                        ended="2026-09-08T00:16:00Z", log_path=log, offset=offset, end=end, now=NOW)
+
+        log.write_text(text[:4])
+        before = self.dump()
+        for where in ({}, {"offset": 4}, {"offset": whole}, {"end": 5}):  # the third starts and ends past the log
+            with self.subTest(**where):
+                with self.assertRaisesRegex(workflow.WorkflowError, "ends at byte 4, before the end offset"):
+                    late(**where)
+                self.assertEqual(self.dump(), before)
+        log.write_text(text)
+        late()
+        self.assertIn("SD_REPORT_ATTENTION: found", "\n".join(self.dump()))
+
     def test_a_run_filed_late_reads_no_line_past_its_end(self):
         """sd:15878, lead review: the loop over the findings read every later run's line and dropped it."""
         log, stops = self.root / "probe.log", []

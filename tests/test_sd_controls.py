@@ -136,6 +136,9 @@ class Controls(unittest.TestCase):
         refused = self.cli(*run, "--offset", "3", "--end", "2")
         self.assertEqual(refused.returncode, 1, refused.stdout)
         self.assertIn("end offset", refused.stderr)
+        cut = self.cli(*run, "--end", "9999")
+        self.assertEqual((cut.returncode, cut.stdout), (1, ""))
+        self.assertIn("before the end offset 9999; nothing was recorded", cut.stderr)
 
     def test_reports_sweep_previews_then_closes_and_names_why(self):
         """sd:9759: `sd reports sweep` runs the Needs you sweep; --dry-run lists what would close and writes nothing."""

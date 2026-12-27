@@ -738,7 +738,8 @@ def ingest_log(connection, *, job, run_id, started, ended, exit_code, log_path, 
 
     `end` is where the run's own lines stop, a byte offset like `offset`; None
     reads to the end of the log. A run filed after a later one started would
-    else file that run's lines and findings too (sd:15878).
+    else file that run's lines and findings too (sd:15878). A log that ends
+    before `end` is refused, and no row is written.
 
     `now` is the clock a recorded `ended` is checked against (see `_beat`),
     an aware datetime; it defaults to the real one and exists for tests.
@@ -774,6 +775,9 @@ def ingest_log(connection, *, job, run_id, started, ended, exit_code, log_path, 
                 marks.append(line[len(MARK):].decode("utf-8", errors="replace").removesuffix("\n"))
             elif (opened := RUN_START.match(line)) and opened[1] == job.encode():
                 starts.append((len(marks), opened[2]))
+        # After the read, so a log cut short during it counts too. What is missing may hold a finding: unknown, not clean.
+        if end is not None and end > (held := os.fstat(stream.fileno()).st_size):
+            raise workflow.WorkflowError(f"report log ends at byte {held}, before the end offset {end}; nothing was recorded")
     truncated = len(data) > MAX_REPORT
     text = data[:MAX_REPORT].decode("utf-8", errors="replace")
     # A successful exit does not prove there were no findings. Jobs can emit
