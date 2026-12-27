@@ -15,7 +15,7 @@ With no operator present, file each question as that file says and answer none; 
      Read every row, never cut by `head`: one cut list hid parked items from a triage;
    - every build in `sd builds list` for these repos that is blocked, cancelled, or running with no recent beat;
      a build whose reason says `enqueued no commit with a` or `no commit carries` the item's `Closes: sd:N` trailer means the item left its bundle; a blocked one may ride an uncited commit, so rule it once that lane entry lands, and a cancelled one sets the item ready again: read its builder's report note and its last decision note, which often say it is already fixed, waits on another item, or holds an operator ruling;
-   - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship -C <checkout> lane list` in that repo's checkout.
+   - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship lane list`, run in that repo's checkout.
      Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open action note on any other, and either can sit behind a later note;
    - every open review advisory: the weekly "Open review advisories" items and any advisory finding a review report names but no item holds yet;
    - every filed advisory item, kind advisory: each open item whose ref starts with `advisory:`, in this repo and its companion repos.
@@ -37,10 +37,9 @@ With no operator present, file each question as that file says and answer none; 
      A build can finish it when it has a concrete acceptance check, a runnable kind (code or docs in a repository, not a chore or an outside party's step), no open question and no new spend,
      and its repository runs on this machine's lanes, is not paused by the operator, and its `runner_merge` is not `manual` (`sd db repo list`).
      One that lacks only the acceptance check: draft one from its title, its notes and the code it names, a falsifiable test a builder can write fail-first,
-     record it with `sd task note N $'Check: <the check>\nReason: <reason>' --kind decision` as a routine ruling for the report's veto table, then set it ready.
+     record it with `sd task note N 'Check: <the check>. Reason: <reason>' --kind decision` as a routine ruling for the report's veto table, then set it ready.
      The note moves the item's revision: take `--if-revision` from the `revision:` line the note write prints, not the earlier read.
      The note is where the check lives, as the builder reads it with `sd task show N`: a body edit refuses every kind but task and followup.
-     Keep the `$'...'` quoting and write each `\` in the text as `\\` and each `'` as `\'`: inside double quotes a backtick or `$(` in a check runs as a command.
      One whose only hold is an unfinished waits-on item is set ready too, its `waits on:` line kept: no press or auto-pickup builds it before that item is done, and auto-pickup takes it once it is; the one exception is a queued written design, which rides the item's bundle, so the two build together.
      Leave planning only an item with an open question, new spend, an operator-only step, a date or measurement hold, or no runnable kind, with a note naming which; auto-pickup takes ready items only.
    - It failed review or a build: fix it or split it, then retry it with `sd builds build N`, the dashboard's Retry.
