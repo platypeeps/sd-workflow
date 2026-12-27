@@ -115,7 +115,7 @@ class Walk:
     """
 
     def __init__(self, within: float, noun: str):
-        self.within = within
+        self.within, self.noun = within, noun
         self.stop = time.monotonic() + within
         self.refusal = f"{noun} ran past its budget of {within:g} seconds"
 
@@ -146,6 +146,20 @@ class Walk:
 
     def git(self, path: Path, *args: str) -> subprocess.CompletedProcess | None:
         return self.run(["git", "-C", str(path), *args])
+
+    def lookup(self, key: str, read):
+        """`read()`, a folder lookup in this process that no command's timeout ends, or None when it failed or gave no
+        answer in half of what is left, so a stalled mount is one row and the rest of the walk has its time (sd:16018).
+
+        While it is blocked, a later read of `key` answers None at once and starts no second thread (`_bounded`).
+        """
+        from .settings_screen import _bounded
+
+        if self.left() <= 0:
+            raise reads.OverBudget(self.refusal)
+        name = f"{self.noun}: {key}"
+        answer = _bounded({name: read}, self.left() / 2)[name]
+        return None if isinstance(answer, Exception) else answer
 
 
 def revision(subject) -> str:
@@ -579,7 +593,7 @@ def build_output(walk: Walk, keys: list[str]) -> dict:
     def one(key):
         path = paths.disk(key)
         checked, merged, unread = 0, [], []
-        if (here := _folder(path)) is None:
+        if (here := walk.lookup(str(path), lambda: _folder(path))) is None:
             return checked, merged, unread, [str(path)]
         if not here:
             # A repository registered for another machine has no folder here, as in `branch_scan`: nothing to check,
@@ -593,11 +607,13 @@ def build_output(walk: Walk, keys: list[str]) -> dict:
         trees = _read_worktrees(walk, path)
         if trees is None:  # git gave no list (closing review, sd:15862): not a repository with no linked worktree
             return checked, merged, unread, [str(path)]
-        for tree in trees:
-            if not os.path.isdir(tree["path"]):
-                continue
+        held = walk.lookup(f"worktrees of {path}", lambda: [
+            (tree, [name for name in BUILD_DIRS if os.path.isdir(os.path.join(tree["path"], name))])
+            for tree in trees if os.path.isdir(tree["path"])])
+        if held is None:
+            return checked, merged, unread, [str(path)]
+        for tree, found in held:
             checked += 1
-            found = [name for name in BUILD_DIRS if os.path.isdir(os.path.join(tree["path"], name))]
             if not found or not tree["head"]:
                 continue
             ancestor = walk.git(path, "merge-base", "--is-ancestor", tree["head"], "refs/remotes/origin/HEAD")
@@ -676,7 +692,7 @@ def _storage(walk: Walk, roots: list[Path]) -> list[dict]:
     for root in roots:
         entry = {"root": str(root), "folders": [], "error": ""}
         mount = _network(mounts, root)
-        # A stat (is_dir) or du on a share that does not answer is the hang sd:5726 ends, so neither runs on a folder
+        # A stat (`_folder`) or du on a share that does not answer is the hang sd:5726 ends, so neither runs on a folder
         # not known to be local; df is bounded, and names a missing folder.
         if walk.left() <= 0:
             entry["error"] = "not measured: the Disk budget was spent before this folder"
@@ -684,7 +700,9 @@ def _storage(walk: Walk, roots: list[Path]) -> list[dict]:
             entry["error"] = "not measured: mount gave no table, so a network folder cannot be told from a local one"
         elif mount:
             entry = _share(walk, root, mount)
-        elif not root.is_dir():
+        elif (here := walk.lookup(str(root), lambda root=root: _folder(root))) is None:
+            entry["error"] = "not measured: the folder lookup failed or did not answer"
+        elif not here:
             entry["error"] = "the folder does not exist or is not mounted"
         else:
             # sd:5879: du on a 2.1 TB local drive cannot finish inside the budget, so the drive's use, read first
