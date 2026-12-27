@@ -1307,6 +1307,13 @@ class NewTests(PluginFixture):
     def files(self, root: pathlib.Path) -> list[str]:
         return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
 
+    def test_the_command_to_run_next_holds_a_folder_with_a_space_as_one_argument(self) -> None:
+        """sd:15934: printed bare, the pasted command named two folders."""
+        made = self.new("my notes")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual(made.stdout.splitlines()[-1],
+                         f"Next: sd plugin add '{self.tmp / 'my notes'}', restart the dashboard, then open /mynotes.")
+
     def test_it_writes_a_manifest_one_page_its_html_and_its_script_and_registers_nothing(self) -> None:
         root = self.tmp / "my-notes"
         made = self.new()

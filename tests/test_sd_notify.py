@@ -12,6 +12,7 @@ holds no `notify`.
 
 from __future__ import annotations
 
+import io
 import json
 import pathlib
 import re
@@ -60,7 +61,7 @@ class NotifyFixture(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             "#!/bin/sh\n"
-            f"{{ printf 'cwd=%s\\n' \"$(pwd -P)\"; for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done; echo --; }} "
+            f"{{ printf 'cwd=%s\\n' \"$(pwd -P)\"; for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done; echo ==; }} "
             f">> {str(self.calls)!r}\nexit {code}\n", encoding="utf-8")
         path.chmod(0o755)
         return path
@@ -71,7 +72,7 @@ class NotifyFixture(unittest.TestCase):
         if not self.calls.exists():
             return []
         found = []
-        for block in self.calls.read_text(encoding="utf-8").split("--\n"):
+        for block in self.calls.read_text(encoding="utf-8").split("==\n"):
             lines = block.splitlines()
             if lines:
                 found.append({"cwd": lines[0].removeprefix("cwd="), "args": [line.removeprefix("arg=") for line in lines[1:]]})
@@ -146,7 +147,7 @@ class TheEnvironment(NotifyFixture):
 
         self.assertEqual([(c["plugin"], c["id"], c["root"]) for c in sd_notify.channels(environ)], [("aa", "phone", str(root))])
         with mock.patch.object(sd_notify, "_run", side_effect=runner):
-            said = sd_notify.deliver("Lane failed", "sd:7", legacy=["-t", "Lane failed"], environ=environ)
+            said = sd_notify.deliver("Lane failed", "sd:7", environ=environ)
         self.assertEqual((said, [(call["argv"], call["cwd"]) for call in ran]),
                          ({"phone": "sent"}, [(["bin/push", "Lane failed"], str(root))]))
 
@@ -175,8 +176,7 @@ class Delivery(NotifyFixture):
                 **environ: str) -> dict[str, str]:
         with mock.patch.object(sd_notify, "channels", return_value=declared) as read, \
                 mock.patch.object(sd_notify, "_run", side_effect=self.runner):
-            said = sd_notify.deliver(title, body, legacy=["-t", title, "-c", "ntfy", body],
-                                     environ={**self.environ, **environ})
+            said = sd_notify.deliver(title, body, environ={**self.environ, **environ})
         self.read = read.call_count
         return said
 
@@ -247,7 +247,7 @@ class Delivery(NotifyFixture):
     def test_with_no_channel_declared_the_message_goes_to_notify_on_path_with_the_caller_s_arguments(self) -> None:
         notify = self.on_path("notify")
         self.assertEqual(self.deliver([]), {"notify": "sent"})
-        self.assertEqual(self.ran[0]["argv"], [notify, "-t", "Lane failed", "-c", "ntfy", "sd:7 at step gate"])
+        self.assertEqual(self.ran[0]["argv"], [notify, "-t", "Lane failed", "-c", "ntfy", "--", "sd:7 at step gate"])
         self.assertIsNone(self.ran[0]["cwd"])
 
     def test_sd_notify_names_the_command_and_no_plugin_is_read(self) -> None:
@@ -256,7 +256,24 @@ class Delivery(NotifyFixture):
         declared = [{"id": "phone", "label": "Phone", "plugin": "aa", "root": None, "send": ["push", "{title}"]}]
         self.assertEqual(self.deliver(declared, SD_NOTIFY=named), {"notify": "sent"})
         self.assertEqual(self.read, 0)
-        self.assertEqual([call["argv"] for call in self.ran], [[named, "-t", "Lane failed", "-c", "ntfy", "sd:7 at step gate"]])
+        self.assertEqual([call["argv"] for call in self.ran], [[named, "-t", "Lane failed", "-c", "ntfy", "--", "sd:7 at step gate"]])
+
+    def test_a_message_that_starts_with_a_hyphen_is_never_a_channel_s_option(self) -> None:
+        """sd:15826: a bare `{title}` or `{body}` handed the message to the program as an option. A space goes before it
+        there; an argument that is no message, one after `--` and one the message does not start stay as written."""
+        self.on_path("push")
+        title, body = "\0-9 left the job", "--- a/file"
+        self.deliver([{"id": "phone", "label": "Phone", "plugin": "aa", "root": None,
+                       "send": ["push", "-t", "{title}", "--title={title}", "{body}", "--", "{title}", "{body}"]}],
+                     title=title, body=body)
+        self.assertEqual(self.ran[0]["argv"][1:], ["-t", " -9 left the job", "--title=-9 left the job", " --- a/file", "--",
+                                                   "-9 left the job", body])
+
+    def test_the_notify_command_gets_a_body_that_starts_with_a_hyphen_as_the_body(self) -> None:
+        """sd:15964: with no `--` before it, the command read the body as options, refused it, and the message was lost."""
+        notify = self.on_path("notify")
+        self.deliver([], body="-9 left the job")
+        self.assertEqual(self.ran[0]["argv"], [notify, "-t", "Lane failed", "-c", "ntfy", "--", "-9 left the job"])
 
     def test_the_notify_command_s_failure_is_the_notify_channel_s_answer(self) -> None:
         self.on_path("notify")
@@ -281,9 +298,9 @@ class TheProgram(NotifyFixture):
     def test_a_nul_in_a_title_or_a_body_is_dropped_and_the_message_goes_out(self) -> None:
         """No argument may hold a NUL: `subprocess` raised `ValueError`, which failed the dispatch tick that pushes."""
         environ = self.program(f"for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done >> {str(self.calls)!r}")
-        said = sd_notify.deliver("Build\0 blocked", "the \0review", legacy=["-t", "Build\0 blocked", "the \0review"], environ=environ)
+        said = sd_notify.deliver("Build\0 blocked", "the \0review", environ=environ)
         self.assertEqual(said, {"notify": "sent"})
-        self.assertEqual(self.calls.read_text(encoding="utf-8"), "arg=-t\narg=Build blocked\narg=the review\n")
+        self.assertEqual(self.calls.read_text(encoding="utf-8"), "arg=-t\narg=Build blocked\narg=-c\narg=ntfy\narg=--\narg=the review\n")
 
     def test_a_program_that_hangs_is_ended_with_everything_it_started(self) -> None:
         """Only the program itself was killed at the bound. A wrapper's child lived on and could still deliver a message
@@ -291,7 +308,7 @@ class TheProgram(NotifyFixture):
         late = self.tmp / "late"
         environ = self.program(f"( sleep 1; echo delivered > {str(late)!r} ) &\nsleep 30")
         with mock.patch.object(sd_notify, "SECONDS", 0.2):
-            said = sd_notify.deliver("Lane failed", "sd:7", legacy=["x"], environ=environ)
+            said = sd_notify.deliver("Lane failed", "sd:7", environ=environ)
         self.assertEqual(said, {"notify": "not sent: no answer in 0.2 s"})
         time.sleep(1.5)
         self.assertFalse(late.exists(), "the program's child outlived the bound and delivered")
@@ -299,13 +316,13 @@ class TheProgram(NotifyFixture):
     def test_a_program_that_prints_a_lot_is_not_read(self) -> None:
         """Its output goes nowhere: nothing reads it, and a megabyte of it does not wait on a full pipe."""
         environ = self.program("head -c 1048576 /dev/zero; head -c 1048576 /dev/zero >&2; exit 4")
-        self.assertEqual(sd_notify.deliver("Lane failed", "sd:7", legacy=["x"], environ=environ), {"notify": "not sent: exit 4"})
+        self.assertEqual(sd_notify.deliver("Lane failed", "sd:7", environ=environ), {"notify": "not sent: exit 4"})
 
     def test_a_program_that_exits_in_time_keeps_the_sender_it_left_running(self) -> None:
         """Only a program past its bound loses its group: one that hands the send to a child and exits still delivers."""
         late = self.tmp / "late"
         environ = self.program(f"( sleep 0.5; echo delivered > {str(late)!r} ) > /dev/null 2>&1 &")
-        self.assertEqual(sd_notify.deliver("Lane failed", "sd:7", legacy=["x"], environ=environ), {"notify": "sent"})
+        self.assertEqual(sd_notify.deliver("Lane failed", "sd:7", environ=environ), {"notify": "sent"})
         time.sleep(1.5)
         self.assertEqual(late.read_text(encoding="utf-8"), "delivered\n")
 
@@ -393,12 +410,12 @@ class TheEnds(NotifyFixture):
         done = self.run_sd("config", "set", "sd.auto", value)
         self.assertEqual(done.returncode, 0, done.stderr)
 
-    def tick(self) -> list[str]:
+    def tick(self, environ: dict[str, str] | None = None) -> list[str]:
         import sd_operations
         from sd_db import build
 
         with mock.patch.object(build, "lane_hosts", return_value=[None]):
-            return sd_operations.push_failures(self.connection, self.environ)
+            return sd_operations.push_failures(self.connection, environ or self.environ)
 
     def sent(self) -> list[list[str]]:
         return [call["args"] for call in self.called()]
@@ -415,6 +432,26 @@ class TheEnds(NotifyFixture):
         self.connection.commit()
         self.assertEqual(self.tick(), ["lane:example-owner/app:e2"])
 
+    def test_a_config_whose_plugins_do_not_read_still_pushes_a_failure_through_the_notify_command(self) -> None:
+        """sd:15934: the refusal of the plugin list ended the tick, so no failure was pushed while the config was bad."""
+        config = self.config_home / sd_lib.CONFIG_RELATIVE_PATH
+        config.parent.mkdir(parents=True)
+        self.program.rename(self.program.with_name("notify"))
+        environ = {**self.environ, "PATH": f"{self.program.parent}:/usr/bin:/bin"}
+        del environ["SD_NOTIFY"]
+        self.connection.execute("UPDATE state SET body = json_set(body, '$.status', 'failed') WHERE key LIKE '%:e1'")
+        self.connection.commit()
+        for text in ('{"plugins": {}}', '{"plugins": [7]}', "{not json"):
+            with self.subTest(config=text), mock.patch.object(sd_notify, "_SAID", set()), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                config.write_text(text, encoding="utf-8")
+                self.connection.execute("DELETE FROM state WHERE kind = 'watermark'")
+                self.connection.commit()
+                self.assertEqual(sorted(self.tick(environ)), ["lane:example-owner/app:e1", "lane:example-owner/app:e2"])
+                # Two messages in one tick, and the reason is said once.
+                self.assertEqual(err.getvalue().count("the notify command takes the message"), 1, err.getvalue())
+        self.assertEqual(len(self.sent()), 6)
+
     def test_a_landed_entry_is_pushed_once_over_two_ticks(self) -> None:
         """The message is the item's ref, what happened and the item's dashboard link, and no item title. The link is
         the address `dashboard.json` names; with no such file it is the loopback one."""
@@ -424,7 +461,7 @@ class TheEnds(NotifyFixture):
         self.assertEqual(sorted(self.tick()), ["landed:example-owner/app:e1", "lane:example-owner/app:e2"])
         self.assertEqual(self.tick(), [])
         landed = [argv for argv in self.sent() if "landed" in argv[1]]
-        self.assertEqual(landed, [["-t", f"app sd:{self.item} landed", "-c", "ntfy", f"{self.ORIGIN}/items/{self.item}"]])
+        self.assertEqual(landed, [["-t", f"app sd:{self.item} landed", "-c", "ntfy", "--", f"{self.ORIGIN}/items/{self.item}"]])
         self.assertEqual(sorted(self.marks()), ["pushed:landed:example-owner/app:e1", "pushed:lane:example-owner/app:e2"])
         self.assertNotIn("A private title", self.calls.read_text(encoding="utf-8"))
 
@@ -453,7 +490,7 @@ class TheEnds(NotifyFixture):
         self.connection.commit()
         self.assertEqual(sorted(key.split(":")[0] for key in self.tick()), ["ended", "landed", "lane", "overdue"])
         self.assertEqual(self.tick(), [])
-        said = {argv[1]: argv[4] for argv in self.sent()}
+        said = {argv[1]: argv[5] for argv in self.sent()}
         self.assertEqual({title: body for title, body in said.items() if "builder" in title},
                          {f"app sd:{ended} builder ended": f"http://127.0.0.1:8767/items/{ended}",
                           f"app sd:{late} builder over budget": f"http://127.0.0.1:8767/items/{late}"})
@@ -482,8 +519,7 @@ class TheRecord(NotifyFixture):
 
         with mock.patch.object(sd_notify, "channels", return_value=declared), \
                 mock.patch.object(sd_notify, "_run", side_effect=runner):
-            return sd_notify.notify_operator(self.connection, title, body, key=key, legacy=["-t", title],
-                                             environ={"PATH": str(self.tmp / "bin")})
+            return sd_notify.notify_operator(self.connection, title, body, key=key, environ={"PATH": str(self.tmp / "bin")})
 
     def test_a_message_one_channel_took_is_recorded_pushed_with_what_each_channel_said(self) -> None:
         self.codes = {"push": 2}
@@ -502,8 +538,7 @@ class TheRecord(NotifyFixture):
 
         with mock.patch.object(sd_notify, "channels", return_value=declared), \
                 mock.patch.object(sd_notify, "_run", side_effect=runner):
-            said = sd_notify.notify_operator(self.connection, "Lane failed", "sd:7", key="lane:pack:7", legacy=["-t", "x"],
-                                             environ={"PATH": str(self.tmp / "bin")})
+            said = sd_notify.notify_operator(self.connection, "Lane failed", "sd:7", key="lane:pack:7", environ={"PATH": str(self.tmp / "bin")})
         # The id alone names a channel while one plugin declares it; where two do, each is named by its plugin too.
         self.assertEqual(said, {"aa:phone": "sent", "bb:phone": "not sent: exit 1"})
         self.assertEqual(self.marks(), {"pushed:lane:pack:7": {"title": "Lane failed", "body": "sd:7", "channels": said}})
@@ -607,13 +642,13 @@ class TheVerb(NotifyFixture):
         notify = self.script(self.tmp / "legacy" / "tell")
         done = self.run_sd("notify", "Backup failed", "disk full", SD_NOTIFY=str(notify))
         self.assertEqual((done.returncode, done.stdout), (0, "notify: sent\n"))
-        self.assertEqual([call["args"] for call in self.called()], [["-t", "Backup failed", "-c", "ntfy", "disk full"]])
+        self.assertEqual([call["args"] for call in self.called()], [["-t", "Backup failed", "-c", "ntfy", "--", "disk full"]])
 
     def test_a_notify_command_on_path_takes_the_message_when_no_plugin_declares_a_channel(self) -> None:
         self.script(self.tmp / "legacy" / "notify")
         done = self.run_sd("notify", "Backup failed", path=f"{self.tmp / 'legacy'}:/usr/bin:/bin")
         self.assertEqual((done.returncode, done.stdout), (0, "notify: sent\n"))
-        self.assertEqual([call["args"] for call in self.called()], [["-t", "Backup failed", "-c", "ntfy", ""]])
+        self.assertEqual([call["args"] for call in self.called()], [["-t", "Backup failed", "-c", "ntfy", "--", ""]])
 
     def test_a_key_that_went_out_before_sends_nothing_and_exits_0(self) -> None:
         root = self.registered("one", "aa", [{"id": "phone", "label": "Phone", "send": ["bin/push", "{title}"]}])

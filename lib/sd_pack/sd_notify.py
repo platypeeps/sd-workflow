@@ -6,8 +6,8 @@ records what each said under the `pushed:<key>` watermark that `sd_db.today.push
 Activity's Notifications lists what went out, where, and whether it arrived. A message no channel took is recorded as
 `unsent:<key>`, one row per key however often it is tried again.
 
-With no channel declared, or with `SD_NOTIFY` set, the message goes to the `notify` command with the caller's own
-arguments, as it did before the hook: a machine whose plugins declare none loses nothing.
+With no channel declared, with `SD_NOTIFY` set, or with a machine config whose plugins do not read, the message goes to
+the `notify` command, as it did before the hook: a machine whose plugins declare none loses nothing.
 """
 
 from __future__ import annotations
@@ -66,27 +66,58 @@ def _run(argv: list[str], *, timeout: float, **popen: Any) -> subprocess.Complet
         raise
 
 
-def deliver(title: str, body: str, *, legacy: list[str], environ: dict[str, str] | None = None) -> dict[str, str]:
+#: Each reason `_declared` gave in this process: a tick with ten messages says it once (sd:15934).
+_SAID: set[str] = set()
+
+
+def _declared(env: dict[str, str]) -> list[dict[str, Any]]:
+    """`channels(env)`, or none and one stderr line where the machine config or its `plugins` value does not read
+    (sd:15934): the refusal ended the send, so a bad config kept every failure from the operator."""
+    from sd_lib import ConfigError
+    from sd_main_base import Refusal
+
+    try:
+        return channels(env)
+    except (ConfigError, Refusal) as error:
+        if str(error) not in _SAID:
+            _SAID.add(str(error))
+            print(f"sd notify: no plugin channel is read, so the notify command takes the message: {error}", file=sys.stderr)
+        return []
+
+
+def _filled(send: list[str], title: str, body: str) -> list[str]:
+    """A channel's `send` with the message in it. One pass over each argument: a title that spells `{body}` is text, not
+    a second place for the body.
+
+    Before `--`, an argument the message starts with a hyphen gets a space in front, or the program reads it as an
+    option (sd:15826).
+    """
+    message = {"{title}": title.replace("\0", ""), "{body}": body.replace("\0", "")}  # a dropped NUL can hide the hyphen
+    argv = [re.sub(r"\{title\}|\{body\}", lambda found: message[found[0]], part) for part in send]
+    options = send.index("--") if "--" in send else len(send)
+    return [f" {part}" if at < options and part.startswith("-") and not send[at].startswith("-") else part
+            for at, part in enumerate(argv)]
+
+
+def deliver(title: str, body: str, *, environ: dict[str, str] | None = None) -> dict[str, str]:
     """Hand one message to each channel: `{channel id: "sent", or why it was not}`, the id as `<plugin>:<id>` where two
     plugins declare it. Empty when there is no way out.
 
-    `legacy` is the `notify` command's arguments for this message, used when no plugin declares a channel or `SD_NOTIFY`
-    names the command; its outcome is the channel `notify`.
+    The `notify` command takes the message when no plugin declares a channel or `SD_NOTIFY` names the command; its
+    outcome is the channel `notify`.
     """
     env = dict(os.environ if environ is None else environ)
-    declared = [] if env.get("SD_NOTIFY") else channels(env)
+    declared = [] if env.get("SD_NOTIFY") else _declared(env)
     if declared:
-        # One pass over each argument: a title that spells `{body}` is text, not a second place for the body.
-        filled = {"{title}": title, "{body}": body}
         # An id is unique in one manifest only (review of sd:15861): two plugins' same id shared one outcome, so a send
         # that failed hid one that worked. Where two declare an id, each is named by its plugin too.
         ids = [c["id"] for c in declared]
         ways = [(c["id"] if ids.count(c["id"]) == 1 else f"{c['plugin']}:{c['id']}",
-                 [re.sub(r"\{title\}|\{body\}", lambda found: filled[found[0]], part) for part in c["send"]],
-                 c.get("root")) for c in declared]
+                 _filled(c["send"], title, body), c.get("root")) for c in declared]
     else:
         notify = env.get("SD_NOTIFY") or shutil.which("notify", path=env.get("PATH"))
-        ways = [("notify", [notify, *legacy], None)] if notify else []
+        # `--` ends the options: a body that starts with a hyphen is the message (sd:15964).
+        ways = [("notify", [notify, "-t", title, "-c", "ntfy", "--", body], None)] if notify else []
     said: dict[str, str] = {}
     for name, argv, root in ways:
         program = argv[0] if os.sep in argv[0] else shutil.which(argv[0], path=env.get("PATH"))
@@ -126,11 +157,11 @@ def _record(connection: Any, title: str, body: str, key: str, said: dict[str, st
             connection.execute("DELETE FROM state WHERE kind = 'watermark' AND key = ?", (UNSENT + key,))
 
 
-def notify_operator(connection: Any, title: str, body: str, *, key: str, legacy: list[str],
+def notify_operator(connection: Any, title: str, body: str, *, key: str,
                     environ: dict[str, str] | None = None) -> dict[str, str]:
     """`deliver`, then the record (`_record`). Nothing is recorded when there was no way out at all: the next call
     tries again."""
-    said = deliver(title, body, legacy=legacy, environ=environ)
+    said = deliver(title, body, environ=environ)
     if said:
         _record(connection, title, body, key, said)
     return said
@@ -164,7 +195,7 @@ def notify_verb(args: Any) -> int:
                 return 0
         except refusals as error:
             lost = str(error) or type(error).__name__
-        said = deliver(args.title, args.body, legacy=["-t", args.title, "-c", "ntfy", args.body])
+        said = deliver(args.title, args.body)
         if said and not lost:
             try:
                 _record(connection, args.title, args.body, key, said)

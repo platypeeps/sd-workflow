@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -156,7 +157,7 @@ def _next_steps(installer: Any, ctx: Any, repo: Path | None, port: int, out) -> 
     if str(links) not in (search or "").split(os.pathsep):
         print(f"  Put the commands on PATH: export PATH=\"{links}:$PATH\"", file=out)
     # sd:15861: the command that binds the port the config names; `serve` alone binds 8767 whatever the config holds.
-    print(f"  Start the dashboard: {ctx.checkout / 'dashboard' / 'dashboard.sh'} serve{'' if port == 8767 else f' --port {port}'}, "
+    print(f"  Start the dashboard: {shlex.quote(str(ctx.checkout / 'dashboard' / 'dashboard.sh'))} serve{'' if port == 8767 else f' --port {port}'}, "
           f"then open http://127.0.0.1:{port}", file=out)
     print("  File a first task: sd task add \"Try sd\" --priority 3", file=out)
     if repo is None:

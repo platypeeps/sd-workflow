@@ -2836,6 +2836,14 @@ class SoloTests(InstallerHarness):
                                  [shown])
                 self.assertEqual(self.config.read_text(encoding="utf-8"), text)
 
+    def test_the_dashboard_command_holds_a_checkout_with_a_space_as_one_argument(self):
+        """sd:15934: printed bare, the pasted command ran a program that does not exist."""
+        installer = unittest.mock.Mock(link_directory=lambda *_: Path("/example/bin"))
+        ctx = unittest.mock.Mock(environ={"PATH": "/example/bin"}, checkout=Path("/example/my repos/sd-workflow"))
+        out = io.StringIO()
+        self.machine._next_steps(installer, ctx, None, 8767, out)
+        self.assertIn("Start the dashboard: '/example/my repos/sd-workflow/dashboard/dashboard.sh' serve, then", out.getvalue())
+
     def test_a_dry_run_says_what_it_would_make_and_writes_nothing(self):
         rc, output = self.solo("--dry-run")
         self.assertEqual(rc, 0, output)
