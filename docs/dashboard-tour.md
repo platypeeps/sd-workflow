@@ -71,9 +71,10 @@ The state of the machines and the jobs.
 
 - **Activity**: the merges, runner work and jobs of the last 24 hours.
   **Reports**, the job reports and alerts, is a sub-entry of it. A plugin can add more.
-- **Health**: the lamps by area, with the views Jobs, Machine and Service status.
-- **Management**: the machines, the hub and its satellites with what each runs, and the sessions.
 - **Metrics**: spend, delivery flow, review quality, and cost and attention.
+- **Operations**: the machines and their state. It has two sub-entries, and a click opens the first:
+  - **Health**: the lamps by area, with the views Jobs, Machine and Service status.
+  - **Management**: the machines, the hub and its satellites with what each runs, and the sessions.
 
 ### Settings and Help
 

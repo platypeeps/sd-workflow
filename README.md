@@ -57,7 +57,7 @@ Only shipping needs these:
 - That repository's `origin` on github.com, not a fork, which your `gh` login can administer.
   A login that can only push merges where the repository row says `runner_merge` `auto`, never with `--manual`.
 - To merge, branch protection on its default branch that requires pull requests, current CI and up-to-date branches.
-  Merge refuses an unprotected branch; [WORKFLOW.md § Defaults](dashboard/sd_dashboard/v2/help.md#defaults) names the one accepted gap.
+  Merge refuses an unprotected branch; [WORKFLOW.md § Defaults](docs/configuration.md#defaults) names the one accepted gap.
 - Tailscale only when a second machine joins; one machine needs none.
 
 A pull request body is public, and prepare refuses to publish without a privacy-pattern file.
@@ -93,8 +93,8 @@ own rows — and three exist today. What a manifest may declare, and what the
 other halves are, is in [domain packs](docs/domain-packs.md).
 
 What the installer writes on a machine and in a repository, the three modes,
-and the platforms it does not render to are in the dashboard's
-[Help](dashboard/sd_dashboard/v2/help.md#what-it-writes-on-a-machine).
+and the platforms it does not render to are in the
+[installation page](docs/installation.md#what-it-writes-on-a-machine).
 
 ## Standing operator authorization
 
@@ -126,10 +126,10 @@ sd task status 42 done
 ```
 
 Closing a task with its commit, repeating tasks, references, the backlog,
-repository work, writing and jobs are in the dashboard's
-[Help](dashboard/sd_dashboard/v2/help.md#daily-workflow-in-detail).
+repository work, writing and jobs are in the
+[tasks page](docs/tasks.md#daily-workflow-in-detail).
 
-Parallel sessions and workers follow [Parallel work](dashboard/sd_dashboard/v2/help.md#parallel-work):
+Parallel sessions and workers follow [Parallel work](docs/current-architecture.md#parallel-work):
 one writer per checkout, read-only fan-out, one merge lane, and a budget on
 every worker.
 
@@ -175,8 +175,8 @@ the older code refuses the newer database and says so.
 Run `sd db backup` before `sd db migrate`, so that `sd db restore` can go back too.
 A dedicated serving tree has its own [roll back](docs/advanced.md#a-dedicated-serving-tree).
 
-Every installer mode, the pre-commit hooks and what the installer owns are in the dashboard's
-[Help](dashboard/sd_dashboard/v2/help.md#installer-modes).
+Every installer mode, the pre-commit hooks and what the installer owns are in the
+[installation page](docs/installation.md#installer-modes).
 
 ## What the pack uses from the system repository
 
@@ -207,7 +207,7 @@ To check a row, run `git grep -l <dependency>`.
 
 ## Commands
 
-Each is one `SKILL.md` under `skills/` or `contrib/`; the dashboard's [Help](dashboard/sd_dashboard/v2/help.md#commands-in-detail) says how they render.
+Each is one `SKILL.md` under `skills/` or `contrib/`; the [installation page](docs/installation.md#commands-in-detail) says how they render.
 
 | Command | Runs as | Purpose |
 |---|---|---|
@@ -244,8 +244,8 @@ make check   # test + lint + audit + docs-lint
 make precheck   # lint + the always-run test modules, about a minute
 ```
 
-The local gate, branch protection and the coverage gates are in the dashboard's
-[Help](dashboard/sd_dashboard/v2/help.md#maintaining-in-detail).
+The local gate, branch protection and the coverage gates are in the
+[installation page](docs/installation.md#maintaining-in-detail).
 The [current architecture](docs/current-architecture.md) describes the design.
 
 ## License

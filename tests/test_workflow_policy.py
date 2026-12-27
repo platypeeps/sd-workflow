@@ -57,8 +57,11 @@ import sd_lib  # noqa: E402
 from tests.governed import GOVERNED  # noqa: E402
 
 WORKFLOW = REPO_ROOT / "WORKFLOW.md"
-#: The rules in full, in the dashboard's Help; WORKFLOW.md is the guide that summarizes each section (sd:11290).
-REFERENCE = REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md"
+#: The rules in full, on the documentation pages; WORKFLOW.md is the guide that summarizes each section
+#: (sd:11290).
+CONFIGURATION = REPO_ROOT / "docs" / "configuration.md"
+ARCHITECTURE = REPO_ROOT / "docs" / "current-architecture.md"
+HELP = REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md"
 RULE = REPO_ROOT / ".claude/rules/sd-planning-adversarial-review.md"
 
 TABLE_HEADER = "| Flow | Point | What it checks | Cap |"
@@ -239,7 +242,7 @@ class MutationChecks(unittest.TestCase):
     """sd:1790: a same-size edit restored within a second reuses a stale `.pyc`."""
 
     def test_the_section_states_the_bytecode_rule(self):
-        text = section(REFERENCE.read_text(encoding="utf-8"), "## Mutation checks")
+        text = section(ARCHITECTURE.read_text(encoding="utf-8"), "## Mutation checks")
         self.assertIn("PYTHONDONTWRITEBYTECODE=1", text)
         self.assertIn("__pycache__", text)
 
@@ -277,7 +280,7 @@ class OverrideKeys(unittest.TestCase):
     """The two pages and the library agree, and none of the three is a list."""
 
     def test_the_page_documents_the_keys_the_library_reads(self):
-        self.assertEqual(overrides_keys(REFERENCE), expected_keys())
+        self.assertEqual(overrides_keys(CONFIGURATION), expected_keys())
 
     def test_the_installer_block_writes_the_keys_the_library_reads(self):
         self.assertEqual(documented_keys(sd_install.DEFAULT_BLOCK_BODY), expected_keys())
@@ -286,7 +289,7 @@ class OverrideKeys(unittest.TestCase):
         """The guard against the guard: a key added to the library and to
         neither page must not pass, or the two tests above prove nothing."""
         with_a_sixth = expected_keys() | {"sixth"}
-        self.assertNotEqual(overrides_keys(REFERENCE), with_a_sixth)
+        self.assertNotEqual(overrides_keys(CONFIGURATION), with_a_sixth)
         self.assertNotEqual(documented_keys(sd_install.DEFAULT_BLOCK_BODY), with_a_sixth)
 
 
@@ -692,7 +695,7 @@ class SkillsThatRunAReview(unittest.TestCase):
 
 class StandingAuthorizationInventory(unittest.TestCase):
     def test_core_settings_are_documented_without_shipping_a_personal_grant(self):
-        text = REFERENCE.read_text()
+        text = CONFIGURATION.read_text()
         for key in sd_lib.CORE_CONFIG:
             with self.subTest(key=key):
                 self.assertIn(f"sd.{key}", text)
@@ -705,7 +708,8 @@ class StandingAuthorizationInventory(unittest.TestCase):
         self.assertIn("explicitly says wait", ship)
         self.assertNotIn("sd config get sd.assistant_merge", ship)  # sd:3014: the key is retired
         self.assertIn("sd.external_reviews", review)
-        self.assertNotIn("- No merge. The loop stops", WORKFLOW.read_text() + REFERENCE.read_text())
+        self.assertNotIn("- No merge. The loop stops", "".join(
+            page.read_text() for page in (WORKFLOW, HELP, CONFIGURATION, ARCHITECTURE)))
         self.assertNotIn("external_reviews", sd_install.DEFAULT_BLOCK_BODY)
         self.assertNotIn("assistant_merge", sd_install.DEFAULT_BLOCK_BODY)
 

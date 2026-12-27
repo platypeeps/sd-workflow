@@ -86,6 +86,7 @@ KNOWN = {
     "SD_NOTION_PRIVATE_FOLDER": "a Notion target read while no setting row holds it (lib/sd_pack/sd_lib.py)",
     "SD_NOTION_TEAM_FOLDER": "a Notion target read while no setting row holds it (lib/sd_pack/sd_lib.py)",
     "SD_PACK": "the pack a plugin's command imports (the research plugin)",
+    "SD_PREVIEW": "preview item ids one process adds to `sd.preview` (lib/sd_pack/sd_lib.py)",
     "SD_PUBLISH_FROM_WORKTREE": "a publish from a worktree (the research plugin)",
     "SD_REGISTER": "the register source's path (lib/sd_db/sources/register.py)",
     "SD_RELEASE_TAG": "the tag a release deploy hook reads (lib/sd_pack/sd_release.py)",

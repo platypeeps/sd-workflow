@@ -3117,9 +3117,9 @@ def finish_review(result: dict[str, Any], outcomes: Sequence[Outcome], reviewed:
     """Keep every distinct finding, once, and every prior blocker `carried` holds; only complete answers count
     toward required depth."""
     copies = [dict(finding, backend=outcome.backend) for outcome in outcomes for finding in outcome.findings]
-    collected = sd_lib.distinct_findings(copies)
+    collected = sd_review_lenses.distinct_findings(copies)
     def _every_copy(row: Mapping[str, Any]) -> bool:  # a merged row keeps one backend: each copy's reader must hold (sd:10892 round 4)
-        return on_base is not None and on_base(row) and all(on_base(c) for c in copies if sd_lib.finding_key(c) == sd_lib.finding_key(row))
+        return on_base is not None and on_base(row) and all(on_base(c) for c in copies if sd_review_lenses.finding_key(c) == sd_review_lenses.finding_key(row))
     fresh = dispose(collected, result["severity_floor"], rebutted, repro=repro, prior=prior, on_base=_every_copy, unheld=unheld)
     result["downgraded"] = downgraded(collected, fresh, result["severity_floor"])
     disposed = fresh + carried(prior, outcomes, rebutted)

@@ -8,7 +8,7 @@ row of kind `report` and source `brief` each, read through the pack's
 `routine_briefs.rows`, newest first and at most `ROWS`, without their text.
 A row is one brief: its stem is the subject and the row's `id`, its series
 the source, cut at the first ` · ` (an adversarial review's stem carries its
-target and time after one, sd:5064), and `item` the item id, whose page
+target and time after one, sd:5064) and folded at a shared `, ` (`_fold`), and `item` the item id, whose page
 (`/items/<id>`) renders the whole Markdown. A time is given only when the brief was first filed on its
 own day; else `at` is null.
 
@@ -105,10 +105,24 @@ def _row(raw) -> dict | None:
     stamp = at.strftime("%Y-%m-%dT%H:%M:%SZ")
     signal = brief.get("signal_topics")
     signal = signal if isinstance(signal, list) and all(isinstance(t, str) and t for t in signal) else None
-    return {"id": stem, "item": item, "subj": stem, "src": series.split(" · ", 1)[0], "day": day, "at": stamp if stamp[:10] == day else None,
+    source = series.split(" · ", 1)[0]
+    return {"id": stem, "item": item, "subj": stem, "src": source, "series": source, "day": day, "at": stamp if stamp[:10] == day else None,
             "words": words, "lead": lead[:LEAD], "topics": signal, "new": raw.get("new") is True,
             # The text this row was read at: Mark read sends it back, so a brief that grew since stays new.
             "sha256": sha if isinstance(sha := brief.get("sha256"), str) and SHA256.fullmatch(sha) else None}
+
+
+def _fold(found: list[dict]) -> None:
+    """One source per job (operator 2026-12-26, sd:15969): a job that names each file `<Series>, <what>` files a new series
+    each time. The text before a row's first `, ` is its `src` when another series of the read is that text or starts
+    with it too; a series that shares it with none keeps its full name. `series` stays as it was filed."""
+    leads: dict[str, set[str]] = {}
+    for row in found:
+        leads.setdefault(row["series"].split(", ", 1)[0], set()).add(row["series"])
+    for row in found:
+        lead = row["series"].split(", ", 1)[0]
+        if len(leads[lead]) > 1:
+            row["src"] = lead
 
 
 def rows(got: list) -> tuple[list[dict], int]:
@@ -121,6 +135,7 @@ def rows(got: list) -> tuple[list[dict], int]:
             continue
         seen.add(row["id"])
         out.append(row)
+    _fold(out)
     out.sort(key=lambda r: (r["day"], r["at"] or "", r["item"]), reverse=True)
     return out, bad
 

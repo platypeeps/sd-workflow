@@ -140,6 +140,12 @@ class TheFleetRead(unittest.TestCase):
         self.assertEqual([k["description"] for k in doc["fleet"]], [declared[key]["description"] for key in settings_screen.FLEET])
         self.assertEqual((doc["plugins"], doc["plugins_reason"]), ([], ""))
 
+    def test_the_preview_switch_is_one_fleet_row(self):
+        """sd:15925: Settings lists `sd.preview`, a text value."""
+        setting(self.home, "sd.preview", "15925")
+        rows = settings_screen.document(now="2026-10-14T12:00:00+00:00")["fleet"]
+        self.assertEqual([(k["value"], k["choices"]) for k in rows if k["key"] == "preview"], [("15925", None)])
+
     def test_a_failed_list_is_named_and_lists_nothing(self):
         local_path(self.home).write_text("no database\n", encoding="utf-8")
         doc = settings_screen.document(now="2026-10-14T12:00:00+00:00")
