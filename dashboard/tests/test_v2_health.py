@@ -1114,6 +1114,50 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual(sizes, {"measured": [], "unmeasured": [
             {"path": "/work/wt-a/target", "why": "the Disk budget was spent before this folder"}]})
 
+    def test_a_folder_lookup_that_never_returns_is_one_row_not_read_and_the_rest_of_disk_answers(self):
+        """sd:16018: the lookups run in this process, where no command's timeout ends one, so a stalled mount held This
+        machine to the page's own limit, and Disk's rows with it."""
+        root = Path(self.tmp.name)
+        alpha, store = cloned(root / "alpha"), root / "store"
+        git("-C", str(alpha), "worktree", "add", "-q", "-b", "done", str(root / "wt-done"))
+        store.mkdir()
+        (root / "wt-done" / "target").mkdir()
+        self.repo(str(alpha))
+        listed = (f"storage|{store}\n", "workflow database setting dashboard.disk_storage", "")
+        stub = self.stub("df", f"cat <<'EOF'\n{self.DF}EOF\n")
+        for call, stalled, row, named in (("stat", alpha, "build:unread-repos", alpha),
+                                          ("stat", root / "wt-done", "build:unread-repos", alpha),
+                                          ("lstat", root / "wt-done" / "target", "build:unread-repos", alpha),
+                                          ("stat", store, f"rs:{store}", store)):
+            real = getattr(os, call)
+            release = threading.Event()
+            held: list[threading.Thread] = []
+            self.addCleanup(release.set)
+
+            def hung(path, *args, stalled=str(stalled), release=release, held=held, real=real, **kwargs):
+                if isinstance(path, (str, Path)) and str(path).removeprefix("/private") == stalled.removeprefix("/private"):
+                    held.append(threading.current_thread())
+                    release.wait(30)
+                return real(path, *args, **kwargs)
+
+            with self.subTest(stalled=stalled.name), patch.object(os, call, hung), \
+                    patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}):
+                for _ in range(2):  # the second read finds the first one's lookup still blocked
+                    started = time.monotonic()
+                    disk = health_screen.document(
+                        self.connection, now=NOW, view="machine", ports=ports_snapshot,
+                        disk=lambda connection: REAL_DISK_SCAN(connection, within=6, listed=listed, repo_paths=[str(alpha)]))["areas"][0]
+                    self.assertLess(time.monotonic() - started, health_screen.PAGE_SECONDS - 1)
+                    self.assertEqual((disk["id"], disk["error"], disk["stale"]), ("disk", "", ""))
+                    rows = {found["id"]: found for found in disk["rows"]}
+                    self.assertIn("vol:/System/Volumes/Data", rows)
+                    self.assertEqual(rows[row]["state"], "unknown")
+                    self.assertIn(str(named), " ".join([rows[row]["what"], *rows[row].get("list", [])]))
+                self.assertEqual(len(held), 1, "a second lookup started beside the blocked one")
+            release.set()
+            for thread in held:
+                thread.join(5)
+
     #: `df -kP <folder>` on a local drive that holds 1.5 TiB, the size du cannot walk inside the budget (sd:5879);
     #: printf format, so the percent sign is doubled.
     DRIVE = "/dev/disk6s1 2147483648 1610612736 536870912 75%% /Volumes/store"

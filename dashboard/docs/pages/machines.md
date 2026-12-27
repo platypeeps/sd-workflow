@@ -164,8 +164,10 @@ thread, not one per refresh. Meanwhile the area shows its last answer under
   an unknown row, and so are no folder and a row that was not read. It finds registered worktrees
   whose `HEAD` is in `origin/HEAD` and that still hold `target/`,
   `node_modules/` or `.venv/`, the rule of 2026-09-25; it reads their
-  presence, not their size, and `git status --porcelain` in each: a worktree
-  with uncommitted changes keeps its folders.
+  presence and `git status --porcelain` in each: a worktree with uncommitted
+  changes keeps its folders. One more row (sd:16026) lists every registered
+  worktree's build folders, merged or not, largest first, from one `du -k -s`
+  per folder; a folder `du` did not measure is named with the reason.
 - Services lists each long-running user LaunchAgent from `sd services
   list`, with Restart, Start and Stop. A run-once or scheduled user agent shows
   only when its last run failed (a non-zero exit or a failure signal), as a
@@ -221,7 +223,8 @@ folder, or `target/`, `node_modules/` or `.venv/` at the tree's top, or a
 `target/` or `node_modules/` below it beside the manifest that rebuilds it
 (`Cargo.toml`, `package.json`; sd:15861): a `.venv/` below the top, a folder
 of such a name anywhere else, or a file of that name, is the operator's and
-keeps the tree. The tree stays on disk until
+keeps the tree, unless the repository's `generated` declaration names it
+(`sd db repo declare`; sd:15821). The tree stays on disk until
 the last step, so a stop between steps leaves it in the next read, and the
 next run finishes it. A branch that moved, here or on origin, keeps the tree.
 Clean all safe heads Checkouts: its confirm lists every row whose own cleanup

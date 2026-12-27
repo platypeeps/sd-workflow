@@ -77,6 +77,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from sd_db import checkouts, paths, reads, repos
+from sd_db.build_run_judge import BUILD_OUTPUT, _declared
 from sd_db.config import system_checkout
 from sd_db.teammate import CLOSED
 
@@ -118,7 +119,7 @@ class Walk:
     """
 
     def __init__(self, within: float, noun: str):
-        self.within = within
+        self.within, self.noun = within, noun
         self.stop = time.monotonic() + within
         self.refusal = f"{noun} ran past its budget of {within:g} seconds"
 
@@ -149,6 +150,20 @@ class Walk:
 
     def git(self, path: Path, *args: str) -> subprocess.CompletedProcess | None:
         return self.run(["git", "-C", str(path), *args])
+
+    def lookup(self, key: str, read):
+        """`read()`, a folder lookup in this process that no command's timeout ends, or None when it failed or gave no
+        answer in half of what is left, so a stalled mount is one row and the rest of the walk has its time (sd:16018).
+
+        While it is blocked, a later read of `key` answers None at once and starts no second thread (`_bounded`).
+        """
+        from .settings_screen import _bounded
+
+        if self.left() <= 0:
+            raise reads.OverBudget(self.refusal)
+        name = f"{self.noun}: {key}"
+        answer = _bounded({name: read}, self.left() / 2)[name]
+        return None if isinstance(answer, Exception) else answer
 
 
 def revision(subject) -> str:
@@ -261,12 +276,15 @@ def merged_heads(connection: sqlite3.Connection, *, exclude: tuple[str, ...] = (
     A body that is not a lane entry, or that names no full head, names no merge and is passed over. `held` says
     which live session on this machine holds the tree (pack sd:6683): the removal refuses such a tree, so the read
     keeps it too, on the caller's thread since the walk has no connection. A session in `exclude` holds nothing:
-    `sd builds prune` names its own (sd:14659).
+    `sd builds prune` names its own (sd:14659). `generated` is each repository's declared paths, read here for the
+    same reason: `merged_worktrees` knows which repository a tree is in (sd:15821).
     """
     from sd_db import sessions
     from sd_db.ship import this_host
 
     host = this_host()
+    generated = {row["path"]: repos.generated_paths(connection, row["path"]) for row in repos.registered(connection)
+                 if '"generated"' in (row["declarations"] or "")}
     live = [session for session in sessions.live(connection)
             if session.get("machine") == host and session["session"] not in exclude]
     found = {}
@@ -283,7 +301,8 @@ def merged_heads(connection: sqlite3.Connection, *, exclude: tuple[str, ...] = (
             held = [session for session in live if any(isinstance(held, dict) and held.get("path") == key
                                                        for held in session.get("worktrees") or [])]
             found[(os.path.realpath(tree), head)] = {"item": entry.get("item"), "held": sessions.describe(held),
-                                                     "branch": branch if isinstance(branch, str) else ""}
+                                                     "branch": branch if isinstance(branch, str) else "",
+                                                     "generated": generated}
     return found
 
 
@@ -335,8 +354,6 @@ def _disposable(name: str, work: str | os.PathLike | None = None) -> bool:
     (`build_run_judge.BUILD_OUTPUT`, read in the tree `work`): `notes/target/plan.md` and `exports/.venv/keys.json`
     are the operator's files.
     """
-    from sd_db.build_run_judge import BUILD_OUTPUT
-
     parts = name.rstrip("/").split("/")
     folders = parts if name.endswith("/") else parts[:-1]
     if len(folders) < len(parts) and parts[-1] in DISPOSABLE_FILES:
@@ -387,7 +404,8 @@ def merged_tree_kept(walk: Walk, tree: dict, cwds: list[str] | None) -> str:
         # The first entry that is not ignored answers, before a rename's second path could be read as an entry.
         if not entry.startswith("!! "):
             return "it has uncommitted or untracked files"
-        if not _disposable(entry[3:], tree["path"]) and not _in_checkout(tree["path"], tree.get("main"), entry[3:]):
+        if not (_disposable(entry[3:], tree["path"]) or _declared(entry[3:], tree.get("generated", ()))
+                or _in_checkout(tree["path"], tree.get("main"), entry[3:])):
             return f"it holds ignored files that are not build output: {entry[3:]}"
     return ""
 
@@ -473,7 +491,7 @@ def merged_worktrees(walk: Walk, keys: list[str], heads: dict) -> dict:
             if entry is None or not os.path.isdir(tree["path"]):
                 continue
             found.append(({**tree, "repo": key, "repo_path": str(path), "item": entry["item"],
-                           "lane_branch": entry["branch"]}, entry))
+                           "lane_branch": entry["branch"], "generated": entry["generated"].get(key, ())}, entry))
 
     def kept(pair) -> str:
         tree, entry = pair
@@ -571,6 +589,12 @@ def _folder(path) -> bool | None:
         return None
 
 
+def _built(tree: str) -> tuple[list[str], list[str]]:
+    """The build folders in `tree`: each one's name, and the path of each that is no symlink. A caller bounds it (`Walk.lookup`)."""
+    found = [name for name in BUILD_DIRS if os.path.isdir(os.path.join(tree, name))]
+    return found, [folder for name in found if not os.path.islink(folder := os.path.join(tree, name))]
+
+
 def build_output(walk: Walk, keys: list[str]) -> dict:
     """Registered worktrees merged into origin/HEAD that keep build output, each with its `git status --porcelain`.
     `unread` holds the worktrees whose merge or status git did not tell, `unread_repos` the repositories git or the
@@ -585,7 +609,7 @@ def build_output(walk: Walk, keys: list[str]) -> dict:
     def one(key):
         path = paths.disk(key)
         checked, merged, unread = 0, [], []
-        if (here := _folder(path)) is None:
+        if (here := walk.lookup(str(path), lambda: _folder(path))) is None:
             return checked, merged, unread, [str(path)]
         if not here:
             # A repository registered for another machine has no folder here, as in `branch_scan`: nothing to check,
@@ -599,12 +623,13 @@ def build_output(walk: Walk, keys: list[str]) -> dict:
         trees = _read_worktrees(walk, path)
         if trees is None:  # git gave no list (closing review, sd:15862): not a repository with no linked worktree
             return checked, merged, unread, [str(path)]
-        for tree in trees:
-            if not os.path.isdir(tree["path"]):
-                continue
+        held = walk.lookup(f"worktrees of {path}", lambda: [
+            (tree, *_built(tree["path"])) for tree in trees if os.path.isdir(tree["path"])])
+        if held is None:
+            return checked, merged, unread, [str(path)]
+        for tree, found, own in held:
             checked += 1
-            found = [name for name in BUILD_DIRS if os.path.isdir(os.path.join(tree["path"], name))]
-            folders.update(folder for name in found if not os.path.islink(folder := os.path.join(tree["path"], name)))
+            folders.update(own)
             if not found or not tree["head"]:
                 continue
             ancestor = walk.git(path, "merge-base", "--is-ancestor", tree["head"], "refs/remotes/origin/HEAD")
@@ -718,7 +743,7 @@ def _storage(walk: Walk, roots: list[Path]) -> list[dict]:
     for root in roots:
         entry = {"root": str(root), "folders": [], "error": ""}
         mount = _network(mounts, root)
-        # A stat (is_dir) or du on a share that does not answer is the hang sd:5726 ends, so neither runs on a folder
+        # A stat (`_folder`) or du on a share that does not answer is the hang sd:5726 ends, so neither runs on a folder
         # not known to be local; df is bounded, and names a missing folder.
         if walk.left() <= 0:
             entry["error"] = "not measured: the Disk budget was spent before this folder"
@@ -726,7 +751,9 @@ def _storage(walk: Walk, roots: list[Path]) -> list[dict]:
             entry["error"] = "not measured: mount gave no table, so a network folder cannot be told from a local one"
         elif mount:
             entry = _share(walk, root, mount)
-        elif not root.is_dir():
+        elif (here := walk.lookup(str(root), lambda root=root: _folder(root))) is None:
+            entry["error"] = "not measured: the folder lookup failed or did not answer"
+        elif not here:
             entry["error"] = "the folder does not exist or is not mounted"
         else:
             # sd:5879: du on a 2.1 TB local drive cannot finish inside the budget, so the drive's use, read first

@@ -5984,11 +5984,14 @@ class Landing(Lane):
                                                "build output: pages/mine.html"])
         self.assertTrue((tree / "pages/index.html").exists(), "nothing goes while the tree stays")
         (tree / "pages/mine.html").unlink()
-        git(self.repo, "init", "-q", str(tree / "out/nested"))  # git lists a nested repository whole: never declared
-        git(tree / "out/nested", "commit", "-q", "--allow-empty", "-m", "nested")
+        # sd:15821: git lists a nested repository whole. Under a declared folder it is declared; beside it, never.
+        for nested in ("out/nested", "pages/nested"):
+            git(self.repo, "init", "-q", str(tree / nested))
+            git(tree / nested, "commit", "-q", "--allow-empty", "-m", "nested")
         self.assertEqual(self.watched(1)[1:], [f"pack sd:1 kept {tree}: it holds ignored files that are not "
-                                               "build output: out/nested/"])
-        shutil.rmtree(tree / "out/nested")
+                                               "build output: pages/nested/"])
+        self.assertTrue((tree / "out/nested/.git").exists(), "nothing goes while the tree stays")
+        shutil.rmtree(tree / "pages/nested")
         self.assertEqual(self.watched(1)[1][:24], "pack sd:1 Removed: workt")
         self.assertFalse(tree.exists())
 
