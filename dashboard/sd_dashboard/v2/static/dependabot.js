@@ -77,7 +77,7 @@
     if (n !== reads) return; // of overlapping reads only the newest draws
     RAW = doc; DOC = narrowed(); draw();
     const open = { '': 0 }; (doc.groups || []).forEach(g => { open[''] += g.open; if (g.area) open[g.area] = (open[g.area] || 0) + g.open; });
-    window.shell?.view?.areaCounts?.(open, 'dependabot');
+    window.shell?.view?.areaCounts?.(doc.error ? null : open, 'dependabot');
   }
   document.addEventListener('DOMContentLoaded', () => window.shell.commands.register(window.commands.dependabotFix()));
   document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'dependabot' && !started) load(); });

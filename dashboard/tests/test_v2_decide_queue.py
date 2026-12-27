@@ -30,6 +30,14 @@ JS = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("markup.js
 PAGE = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("decide.js", "item-view.js", "decide-queue.js"))
 
 
+def every_row(connection):
+    """What Tasks and Decide read, as one document: a row of either page, whichever tab it is on (sd:15881)."""
+    doc = tasks_screen.document(connection, now=NOW, done=True)
+    held = {row["id"] for row in doc["rows"]}
+    doc["rows"] += [row for row in tasks_screen.document(connection, now=NOW, decide=True)["rows"] if row["id"] not in held]
+    return doc
+
+
 class TheQueues(ScreenCase):
     def setUp(self):
         super().setUp()
@@ -45,7 +53,7 @@ class TheQueues(ScreenCase):
                                   fields={"owed_by": "others", "area": "personal"})
         self.task = create_item(self.connection, kind="task", title="A plain task", status="planning")
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = every_row(self.connection)
         self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW)
                         for i in (self.old, self.new, self.mine, self.late, self.theirs)}
 
@@ -83,10 +91,9 @@ class TheQueues(ScreenCase):
         out = self.run_page("R.gets = OUT.gets.filter(p => p.startsWith('/api/tasks'));")
         self.assertEqual(out["R"]["gets"][0], "/api/tasks?decide=1")
         every, mine = self.doc, tasks_screen.document(self.connection, now=NOW, decide=True)
-        self.assertEqual([row["id"] for row in mine["rows"]],
-                         [row["id"] for row in every["rows"] if tasks_screen.on_decide(row)])
+        self.assertEqual(sorted(row["id"] for row in mine["rows"]),
+                         sorted(row["id"] for row in every["rows"] if tasks_screen.on_decide(row)))
         self.assertNotIn(self.task, [row["id"] for row in mine["rows"]])
-        self.assertEqual([row for row in every["rows"] if tasks_screen.on_decide(row)], mine["rows"])
         self.assertEqual({key: mine[key] for key in ("decide", "ideas")}, {key: every[key] for key in ("decide", "ideas")})
 
     def test_decide_reads_four_tabs(self):
@@ -181,7 +188,7 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         self.connection.commit()
         plain = self.run_page(f"const o = C.get('idea:{self.old}'); R.off = [C.offWhy(cmd('idea.promote'), o), C.offWhy(cmd('idea.promote-linked'), o)];")
         self.assertEqual(plain["R"]["off"], ["", "it has no repository: Promote moves it"])
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = every_row(self.connection)
         out = self.run_page(f"""const o = C.get('idea:{self.old}'); FIELD_VALUES = {{ check: 'make test passes' }};
 R.off = [C.offWhy(cmd('idea.promote'), o), C.offWhy(cmd('idea.promote-linked'), o)];
 R.said = cmd('idea.promote-linked').consequence(o); R.undo = typeof cmd('idea.promote-linked').undo;
@@ -275,7 +282,7 @@ shellRun(cmd('idea.promote'), o); await flush(); await flush();""")
                                 (edge, self.new))
         self.age(self.task, stale)
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = every_row(self.connection)
         self.assertEqual([self.doc_row(i)["stale"] for i in (self.old, self.new, self.task)], [True, False, False])
         self.assertEqual(self.doc["decide"]["ideas"], 1)
         revived = json.loads(json.dumps(self.doc))
@@ -299,13 +306,13 @@ R.after = ELS['stale-list'].html; R.hiddenAfter = ELS['ideas-stale'].hidden; R.c
         self.assertEqual(out["toasts"][-1], [f"Revived · #{self.old} The oldest idea", False])
         workflow.add_item_note(self.connection, self.old, who="operator", expected_revision=body["revision"],
                                **{k: v for k, v in body.items() if k != "revision"})
-        self.assertFalse(self.doc_row_of(tasks_screen.document(self.connection, now=NOW), self.old)["stale"])
+        self.assertFalse(self.doc_row_of(every_row(self.connection), self.old)["stale"])
 
     def test_an_unreadable_stamp_keeps_an_idea_in_the_queue(self):
         """sd:11220: a stamp that does not read is no proof of 90 days untouched, so the idea stays in the queue."""
         self.age(self.old, "not a time")
         self.connection.commit()
-        self.assertFalse(self.doc_row_of(tasks_screen.document(self.connection, now=NOW), self.old)["stale"])
+        self.assertFalse(self.doc_row_of(every_row(self.connection), self.old)["stale"])
 
     def test_the_leads_queue_shows_its_rows_and_one_press_declines_the_old_ones(self):
         """sd:14362: News leads lists each waiting lead with its score and age; its Decline starts at score 10 and 14
@@ -412,7 +419,7 @@ R.card = ELS['idea-card'].html;""")
         Tasks lists it, as it lists a parked idea."""
         set_item_fields(self.connection, self.old, piece="2026/a-post")
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = every_row(self.connection)
         self.assertIsNone(tasks_screen.on_decide(self.doc_row(self.old)))
         self.assertEqual(self.doc["decide"]["ideas"], 1)
         self.assertEqual(tasks_screen.ideas_waiting(self.connection, now=NOW), 1)
@@ -446,7 +453,7 @@ R.said = (cmd('followup.nudge').consequence || (() => ''))(C.get('followup:{self
         bare = create_item(self.connection, kind="followup", title="Waiting, no area", status="planning",
                            fields={"owed_by": "others"})
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = every_row(self.connection)
         out = self.run_page(f"""R.off = [C.offWhy(cmd('followup.nudge'), C.get('followup:{bare}')), C.offWhy(cmd('followup.nudge'), C.get('followup:{self.theirs}'))];
 shellRun(cmd('followup.nudge'), C.get('followup:{bare}')); await flush();""")
         self.assertEqual(out["R"]["off"], ["it has no area of its own: set Area on its page, so the draft goes to that account", ""])
@@ -458,7 +465,7 @@ shellRun(cmd('followup.nudge'), C.get('followup:{bare}')); await flush();""")
         swept = create_item(self.connection, kind="followup", title="Waiting on the review", status="planning",
                             source="task-ref", external_id="work-sweep:gmail-m4", fields={"owed_by": "others"})
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = every_row(self.connection)
         out = self.run_page(f"R.off = C.offWhy(cmd('followup.nudge'), C.get('followup:{swept}'));")
         self.assertEqual(out["R"]["off"], "")
 
@@ -493,12 +500,12 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""", after_post=la
         rep = create_item(self.connection, kind="followup", title="Weekly check-in", status="planning",
                           due="2026-09-06", recurrence="FREQ=WEEKLY", recurrence_lead=0)
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = every_row(self.connection)
         self.assertEqual(tasks_screen.on_decide(self.doc_row(rep)), "followups")
         to = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
         workflow.edit_item(self.connection, rep, {"due": to}, who="operator")
         self.connection.commit()
-        later = tasks_screen.document(self.connection, now=NOW)
+        later = every_row(self.connection)
         self.assertIsNone(tasks_screen.on_decide(next(r for r in later["rows"] if r["id"] == rep)))
         out = self.run_page(f"""shellRun(cmd('followup.snooze'), C.get('followup:{rep}')); await flush(); await flush();
 R.owe = ELS['owe-list'].html;""", after_post=later)
@@ -512,7 +519,7 @@ R.owe = ELS['owe-list'].html;""", after_post=later)
         rep = create_item(self.connection, kind="followup", title="Weekly check-in", status="planning",
                           due="2026-09-06", recurrence="FREQ=WEEKLY", recurrence_lead=0)
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = every_row(self.connection)
         out = self.run_page(f"""const A = ANSWER;
 ANSWER = (path, body) => path === '/api/tasks?decide=1' && OUT.posts.length ? new Promise(() => {{}}) : A(path, body);
 shellRun(cmd('followup.snooze'), C.get('followup:{rep}')); await flush(); await flush();
@@ -536,7 +543,7 @@ R.back = SELECTED[SELECTED.length - 1];""")
         Ideas tally links it, and the tab and its count leave it out."""
         workflow.edit_item(self.connection, self.old, {"parked": True}, who="operator")
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = every_row(self.connection)
         self.assertEqual(self.doc["decide"]["ideas"], 1)
         self.assertIsNone(tasks_screen.on_decide(self.doc_row(self.old)))
         out = self.run_page("R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;")
@@ -600,7 +607,7 @@ R.card = ELS['idea-card'].html; R.kind = ELS['ideas-kind'].html;""")
             filed[ref] = create_item(self.connection, kind="followup", title=f"Filed under {ref}", status="planning",
                                      due="2000-01-01", source="task-ref", external_id=ref)
         self.connection.commit()
-        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc = every_row(self.connection)
         tabs = {ref: tasks_screen.on_decide(self.doc_row(item)) for ref, item in filed.items()}
         self.assertEqual(tabs, {"open-threads:2026-12-06:lane-cancel": None, "hub:example-request": None,
                                 "advisory:2026-12-05:a": None, "operator:a-thing": "followups",
@@ -766,7 +773,7 @@ class TheTodayLine(ScreenCase):
         self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ?", (stamp, ideas[1]))
         workflow.change_status(self.connection, ideas[2], "done", who="operator")
         self.connection.commit()
-        doc = tasks_screen.document(self.connection, now=NOW)
+        doc = every_row(self.connection)
         [line] = now_screen.decide_rows(self.connection, NOW)
         self.assertEqual(doc["decide"]["ideas"], 5)
         self.assertEqual(line["what"], "5 to decide today")

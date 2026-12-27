@@ -63,7 +63,8 @@ class Bases:
 class TheRows(Bases, ScreenCase):
     def test_a_base_row_carries_its_base_stage_and_score_and_no_status_move(self):
         task = self.item("Plan the review", kind="task")
-        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        rows = {row["id"]: row for asked in (False, True)
+                for row in tasks_screen.document(self.connection, now=NOW, decide=asked)["rows"]}
         self.assertEqual({key: rows[self.idea][key] for key in ("base", "stage", "score", "allowed")},
                          {"base": "blog-idea", "stage": "inbox", "score": "7", "allowed": []})
         self.assertEqual([rows[task][key] for key in ("base", "stage", "score")], [None, None, None])
@@ -312,7 +313,9 @@ class TheScriptForBases(Bases, ScreenCase):
     def setUp(self):
         super().setUp()
         self.task = self.item("Plan the review", kind="task")
+        # The read leaves an open idea out (sd:15881); one Undo or Unpark reopens is on the page until the next read.
         self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.doc["rows"] += tasks_screen.document(self.connection, now=NOW, decide=True)["rows"]
         self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW) for i in (self.idea, self.task)}
 
     def test_a_base_row_is_decides_not_tasks(self):

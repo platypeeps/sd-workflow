@@ -189,6 +189,26 @@ class CaptureActions(BrowserSession):
                 self.assertTrue(result["reload"])
                 self.assertEqual(self.snapshot(), before)
 
+    def test_a_claim_note_is_held_to_the_check_the_command_makes(self):
+        """sd:15882: the note route wrote a second `claimed:` note one minute after another session's, which
+        `sd task note` refuses for 24 h."""
+        item = workflow.capture_task(self.connection, title="Alert", who="operator")["item"]["id"]
+
+        def claim():
+            context = json.loads(self.request(f"/api/items/{item}/capture-context")[2])
+            status, _, result = self.post(f"/api/items/{item}/notes", {
+                "revision": context["revision"], "kind": "comment", "body": "Claimed: mine"})
+            return status, result.get("error", "")
+
+        workflow.add_item_note(self.connection, item, body="claimed: triaging", who="alex", session="session-first")
+        before = self.snapshot()
+        status, error = claim()
+        self.assertEqual(status, 400)
+        self.assertIn("session-first claimed it", error)
+        self.assertEqual(self.snapshot(), before)
+        self.connection.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE item = ?", (item,))
+        self.assertEqual(claim(), (200, ""), "a claim past 24 h holds nothing")
+
     def test_note_does_not_reactivate_a_completed_parent(self):
         # A done item holds no park since sd:11275: done ends it.
         state = workflow.capture_task(self.connection, title="Archived context", who="operator")

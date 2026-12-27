@@ -710,6 +710,9 @@ class TodayDraws(ScreenCase):
         self.grouped()
         self.doc["queues"] = {"rows": [], "suggested": [], "error": "database is locked"}
         out = self.draw("press('suggested'); R.note = ELS['queue-note'].textContent;")
+        self.doc["queues"] = {"rows": [], "suggested": [], "error": "", "suggested_error": "the ready read failed"}
+        part = self.draw("press('suggested'); R.note = ELS['queue-note'].textContent;")
+        self.assertIn("Suggested items not read: the ready read failed", part["R"]["note"], "sd:15996")
         self.assertIn("Suggested items not read: database is locked", out["R"]["note"])
 
     def test_an_items_sessions_are_one_row_and_an_unread_source_is_said(self):

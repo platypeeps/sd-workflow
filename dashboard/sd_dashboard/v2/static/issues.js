@@ -127,7 +127,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
       L.pick('tracker', 'Tracker', [...new Set(ISSUES.map(r => r.tracker).filter(Boolean))].sort().map(t => [t, t, ISSUES.filter(r => inView(r) && r.tracker === t && (closedToo() || isOpen(r))).length]), pickedTracker())}`));
     // The Your issues tab (sd:5080): the open rows not hidden, whichever list shows.
     window.shell?.view?.count('issues', error ? null : ISSUES.filter(r => isOpen(r) && !r.hidden).length);
-    window.shell?.view?.areaCounts?.(error ? [] : issues.filter(r => isOpen(r) && !r.hidden), 'issues');
+    window.shell?.view?.areaCounts?.(error ? null : issues.filter(r => isOpen(r) && !r.hidden), 'issues');
   }
   document.addEventListener('issues:read', e => draw(e.detail));
   $('issues-filters')?.addEventListener?.('change', e => {
@@ -238,7 +238,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     const L = window.shell?.list;
     if (L) put($('intake-filters'), FAILED ? html`` : L.fbar(hiddenSeg(waiting, hiddenN)));
     window.shell?.view?.count('intake', FAILED ? null : waiting); // the Intake tab
-    window.shell?.view?.areaCounts?.(FAILED ? [] : EVERY.filter(r => !FILED.has(r.key) && !r.hidden), 'intake');
+    window.shell?.view?.areaCounts?.(FAILED ? null : EVERY.filter(r => !FILED.has(r.key) && !r.hidden), 'intake');
     objects();
   }
   // Files one intake row: resolves to the new item's id, or rejects with why it did not file. An answer that names no

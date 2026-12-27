@@ -5,6 +5,7 @@ A fake `subprocess.run` stands in for git: no test runs git or touches a real ch
 
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import time
@@ -82,7 +83,7 @@ class ParallelWalk(unittest.TestCase):
 
         with patch.object(health_collectors.subprocess, "run", run):
             build = health_collectors.build_output(health_collectors.Walk(4.0, "test"), self.repos[:4])
-        self.assertEqual((build["merged"], build["unread"]), ([], [failed, timed]))
+        self.assertEqual((build["merged"], build["unread"], build["unread_repos"]), ([], [], [failed, timed]))
 
     def test_a_registered_path_with_no_folder_here_is_neither_checked_nor_unread(self):
         """Closing review (sd:15862): a repository registered for another machine has no folder here. Git fails for
@@ -97,8 +98,22 @@ class ParallelWalk(unittest.TestCase):
 
         with patch.object(health_collectors.subprocess, "run", run):
             build = health_collectors.build_output(health_collectors.Walk(4.0, "test"), [elsewhere, self.repos[0]])
-        self.assertEqual((build["checked"], build["merged"], build["unread"]), (0, [], []))
+        self.assertEqual((build["checked"], build["merged"], build["unread"], build["unread_repos"]), (0, [], [], []))
         self.assertNotIn(elsewhere, asked, "git is not asked about a folder that is not here")
+
+    def test_a_registered_path_whose_lookup_failed_is_a_repository_not_read(self):
+        """sd:15893: a permission error and a mount that is gone read as "no folder here", so the repository was neither
+        checked nor unread."""
+        barred, real = self.repos[0], os.stat
+
+        def lookup(path, *args, **kwargs):
+            if str(path) == barred:
+                raise PermissionError(13, "Permission denied", barred)
+            return real(path, *args, **kwargs)
+
+        with patch.object(health_collectors.subprocess, "run", fake_git(0)), patch.object(health_collectors.os, "stat", lookup):
+            build = health_collectors.build_output(health_collectors.Walk(4.0, "test"), [barred])
+        self.assertEqual((build["checked"], build["unread"], build["unread_repos"]), (0, [], [barred]))
 
     def test_a_repository_whose_worktrees_git_did_not_list_is_unread(self):
         """Closing review (sd:15862): a `git worktree list` that failed read as a repository with no linked worktree,
@@ -115,7 +130,7 @@ class ParallelWalk(unittest.TestCase):
 
         with patch.object(health_collectors.subprocess, "run", run):
             build = health_collectors.build_output(health_collectors.Walk(4.0, "test"), self.repos[:3])
-        self.assertEqual((build["merged"], build["unread"]), ([], [failed, timed]))
+        self.assertEqual((build["merged"], build["unread"], build["unread_repos"]), ([], [], [failed, timed]))
 
 
 class SharedWalk(unittest.TestCase):

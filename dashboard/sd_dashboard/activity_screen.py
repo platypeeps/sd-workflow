@@ -395,7 +395,6 @@ def wins(connection: sqlite3.Connection, *, now: str, area: Callable[..., str | 
     landed = today_reads.delivered(connection, now=now, hours=hours)
     # A landing is where Tasks puts its item (outside review, sd:15862): the item's own area first, then its repo's.
     # One read gives `placer` the fields `own_area` and `placed_repo` read: 9 ms for the 7,458 landings of a year.
-    # shortcut: `items_by_ids` binds one variable per id and SQLite takes 32,766; page the ids when a year's landings pass that.
     held = reads.items_by_ids(connection, [row["id"] for row in landed])
     for row in landed:
         at = _utc(row["landed"] or row["at"])  # the delivery's own time: a later close by hand is not the day it landed

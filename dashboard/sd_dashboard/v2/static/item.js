@@ -60,19 +60,20 @@ addEventListener('DOMContentLoaded', () => {
       when: o => !!o.source || 'the brief names no source', cli: o => `open ${S.shq(o.source)}`,
       run: o => { window.open(o.source, '_blank', 'noopener'); return 'Source opens'; } });
   // A read that failed leaves the page's last reading, named; the first one that failed draws why in its place.
-  async function load() {
+  async function load(mark = true) {
     if (!ID) { draw(); TD.renderDetails(); return false; }
     await TD.readDet(ID, true);
     if (TD.DET.failed[ID]) { if (!DOC) draw(); else S.toast(`#${ID} was not read again: ${TD.DET.failed[ID]}`); TD.renderDetails(); return false; }
-    if (DOC?.brief?.new) await markRead().catch(e => S.toast(`#${ID} was not marked read: ${e.message}`));
+    if (mark && DOC?.brief?.new) await markRead().catch(e => S.toast(`#${ID} was not marked read: ${e.message}`));
     return true;
   }
   // Below 1240 Details is a closed bottom sheet: this button opens it, as a row click does on Tasks.
   $('open-details').addEventListener('click', () => window.shell.openPane('tab-details'));
-  window.PAGE_AGAIN = { title: 'Read the item again', run: load };
+  window.PAGE_AGAIN = { title: 'Read the item again', run: () => load() };
   // A note filed through capture moves the item's notes and revision: read it again, or the next edit is stale (sd:11382).
-  // A feedback is an item of its own: this one is not read again, which would mark a brief that grew as read (sd:15969).
-  window.SHELL_CAPTURE = async o => { const said = await window.shell.fileCapture(o); if (o.kind !== 'feedback') await load(); return said; };
+  // That read marks nothing: a brief that grew while the page was open stays new, and Mark read is the operator's (sd:15979).
+  // A feedback is an item of its own: this one is not read again (sd:15969).
+  window.SHELL_CAPTURE = async o => { const said = await window.shell.fileCapture(o); if (o.kind !== 'feedback') await load(false); return said; };
   draw();
   load();
 });

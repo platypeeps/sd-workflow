@@ -899,6 +899,16 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual(rows["vol:/Volumes/store"]["state"], "warning")
         self.assertEqual((rows["build:merged"]["state"], rows["build:merged"]["type"]), ("ok", "check"))
 
+    def test_a_repository_not_read_for_build_output_is_named_as_a_repository(self):
+        """sd:15893: Disk's lamp said "worktrees with build output: merge not read" of a repository git did not answer for."""
+        build = {"checked": 2, "merged": [], "unread": ["/work/wt-a"], "unread_repos": ["/checkouts/beta", "/checkouts/gamma"]}
+        rows = {row["id"]: row for row in self.doc(disk=scan_of({**CLEAN_DISK, "build": build}))["areas"][0]["rows"]}
+        self.assertEqual((rows["build:unread"]["what"], rows["build:unread"]["list"]),
+                         ("1 worktree with build output: merge not read", ["/work/wt-a"]))
+        repos = rows["build:unread-repos"]
+        self.assertEqual((repos["state"], repos["what"], repos["list"]),
+                         ("unknown", "2 repos have a git error or a failed folder lookup: not read", ["/checkouts/beta", "/checkouts/gamma"]))
+
     def test_disk_with_no_storage_folder_configured_names_the_file_rather_than_a_clean_area(self):
         rows = {row["id"]: row for row in self.doc(disk=scan_of({**DISK, "storage": [], "refused": ["line 2: junk"]}))["areas"][0]["rows"]}
         self.assertEqual(rows["rs:none"]["state"], "unknown")

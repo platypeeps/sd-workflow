@@ -35,6 +35,10 @@ addEventListener('DOMContentLoaded', () => {
   // pack sd:5648: whether the store takes a lead (tasks_screen.has_lead). A store before schema 41 has none, so the page
   // shows no Lead field and no Lead column, and writes no lead.
   let LEAD = false, IDEAS = new Set(), DECIDE = null;
+  // sd:15881: the read leaves out the rows done this week, most of its size, until a view lists them: the list, and the
+  // board's Done column. WEEK is whether the newest read asked for them, HAS whether the rows held came with them.
+  let WEEK = false, HAS = false, REPOS = {};
+  const listsDone = () => view === 'list' || (view === 'board' && F.active.has('done'));
   // sd:5462: a linked item the read does not list, a quiet report or one done before the week, opens in Details all the
   // same. PIN is that item: its key, and its row once its /api/tasks/<id> reading answers (details' `row`), marked with why
   // the list leaves it out. The row is kept beside `tasks`, so no view, count or filter lists it; a read that lists it ends PIN.
@@ -48,7 +52,7 @@ addEventListener('DOMContentLoaded', () => {
   function pin(id, got) {
     if (!pinned(String(id)) || !got.row) return false;
     const first = !PIN.row;
-    PIN.row = { ...TD.shape(got.row), unlisted: got.left_out || 'the read does not hold it' }; C.put(objectOf(PIN.row));
+    PIN.row = { ...TD.shape(got.row), unlisted: got.left_out || (got.row.status === 'done' && !HAS ? 'done this week, which the list and Scope\u2019s Open and done show' : decided(TD.shape(got.row)) ? 'Decide lists it' : 'the read does not hold it') }; C.put(objectOf(PIN.row));
     return first && selected === PIN.key;
   }
   // Details with nothing selected, and the line under a task's title: why the list, view or filters leave it out.
@@ -306,6 +310,8 @@ addEventListener('DOMContentLoaded', () => {
   });
 
   function render() {
+    // Rows not read yet are never drawn as none: the view waits for them, and the reader's state line says so.
+    if (READ && listsDone() && !HAS) { if (!WEEK) load(); return; }
     putAll();
     renderFilters();
     writeURL();
@@ -513,7 +519,7 @@ addEventListener('DOMContentLoaded', () => {
     // Personal and Work name their sweep's last run and carry Run sweep (sd:5096, sd:5097).
     const w = SWEEP_NAME[place()] && SWEEPS?.[place()];
     // Each realm tab carries its open tasks (sd:5524, sd:8018): a done row, cancelled ones too, is listed but not counted.
-    V.areaCounts(Object.fromEntries(V.areas().map(a => [a.id, listed().filter(t => t.status !== 'done' && inPlace(t, a.id || 'all')).length])));
+    V.areaCounts(!READ ? null : Object.fromEntries(V.areas().map(a => [a.id, listed().filter(t => t.status !== 'done' && inPlace(t, a.id || 'all')).length])));
     // Open counts as the realm tab does: the listed rows, not the scheduled ones.
     const held = tasks.filter(t => t.parked && inPlace(t)).length;
     put(document.getElementById('parked-seg'), window.shell.aside.buttons('parked', 'Parked', PARKED, { open: placed().length, aside: held }));
@@ -595,7 +601,7 @@ addEventListener('DOMContentLoaded', () => {
     return out;
   }
   // build: #repo names a repository by the label this page shows; the write needs its path.
-  const repoFor = name => tasks.find(t => t.repo.toLowerCase() === name)?.repo_path || null;
+  const repoFor = name => Object.entries(REPOS).find(([label]) => label.toLowerCase() === name)?.[1] || null;
   // build (sd:3521): a capture with no #repo lands in the one repo the filter shows, else the selected task's; P3 unless typed.
   const filterRepo = () => F.repo.size === 1 ? repoFor([...F.repo][0].toLowerCase()) : null;
   window.PAGE_REPO = o => filterRepo() || (o && o.item ? byKey(String(o.item))?.repo_path : null) || null;
@@ -614,7 +620,7 @@ addEventListener('DOMContentLoaded', () => {
     const chips = [P.p ? `P${P.p}` : 'P3 (default)', P.due && `due ${fmt(P.due)}`, P.repo && `#${P.repo}${repoFor(P.repo) ? '' : ' (not shown here)'}`, fr && `#${fr} (filter)`].filter(Boolean);
     put(prev, html`${(P.find || (linked && txt.trim() === linked) ? '' : html`<div class="as"><span class="label">Enter adds</span>${ICON('plus')}<span>${P.title || '(title needed)'}</span></div>
       <div class="chips">${chips.map(c => html`<span class="chip" aria-pressed="true">${c}</span>`)}<span class="chip">planning</span></div>`) }${
-      (found.length ? html`<p class="hint">${P.find ? 'Enter opens' : 'Matching'}</p><div class="suggest">${found.map(t => html`<button type="button" data-open-find="${t.key}">${ICON('search')}<span>${label(t)} · ${t.title}</span></button>`)}</div>` : P.find ? html`<p class="hint">No task #${P.find} here.</p>` : '') }${
+      (found.length ? html`<p class="hint">${P.find ? 'Enter opens' : 'Matching'}</p><div class="suggest">${found.map(t => html`<button type="button" data-open-find="${t.key}">${ICON('search')}<span>${label(t)} · ${t.title}</span></button>`)}</div>` : P.find ? html`<p class="hint">No task #${P.find} here. <a href="${window.shell.itemHref(P.find)}">Open its page</a></p>` : '') }${
       html`<p class="hint">Enter commits · Esc clears</p>`}`);
     prev.hidden = false; inp.setAttribute('aria-expanded', 'true');
   }
@@ -676,15 +682,15 @@ addEventListener('DOMContentLoaded', () => {
     attention();
   }
   const reading = shell.read({
-    source: '/api/tasks', what: 'the tasks',
-    adopt: doc => { TD.targets(doc); tasks = doc.rows.map(TD.shape); READ = doc.read; LEAD = !!doc.lead; IDEAS = new Set(doc.ideas || []); DECIDE = doc.decide || null; AGES = doc.ages || []; ATTENTION = doc.attention || null; REALMS = doc.realms || null; SWEEPS = doc.sweeps || null;
+    source: () => (WEEK = listsDone()) ? '/api/tasks?done=1' : '/api/tasks', what: 'the tasks',
+    adopt: doc => { HAS = WEEK; REPOS = doc.repos || {}; TD.targets(doc); tasks = doc.rows.map(TD.shape); READ = doc.read; LEAD = !!doc.lead; IDEAS = new Set(doc.ideas || []); DECIDE = doc.decide || null; AGES = doc.ages || []; ATTENTION = doc.attention || null; REALMS = doc.realms || null; SWEEPS = doc.sweeps || null;
       // While a sweep runs, Tasks reads again every SWEEP_POLL ms, so its words follow the run to its end.
       if (!sweepTimer && Object.values(SWEEPS || {}).some(w => w.running)) sweepTimer = setTimeout(() => { sweepTimer = 0; reread(); }, SWEEP_POLL);
       // A row read at another revision than its cached Details changed elsewhere: they are read again (review 2026-10-12).
       TD.adopt(tasks);
       if (PIN && tasks.some(t => t.key === PIN.key)) PIN = null;
       const sweeps = Object.keys(SWEEP_NAME).filter(r => SWEEPS?.[r]).map(r => ({ id: `sweep:${r}`, type: 'sweep', label: `${SWEEP_NAME[r]} sweep` }));
-      return { objects: [...tasks.map(objectOf), ...(PIN?.row ? [objectOf(PIN.row)] : []), ...sweeps], state: tasks.length ? null : { kind: 'empty', text: 'No open task, and none done this week.', source: '/api/tasks' } }; },
+      return { objects: [...tasks.map(objectOf), ...(PIN?.row ? [objectOf(PIN.row)] : []), ...sweeps], state: tasks.length ? null : { kind: 'empty', text: HAS ? 'No open task, and none done this week.' : 'No open task.', source: '/api/tasks' } }; },
     clear: () => { tasks = []; READ = null; ATTENTION = null; SWEEPS = null; PIN = null; },
     draw,
     // draw() has already reconciled the selection against the cards the filters show, so the reader settles on that one.

@@ -765,6 +765,10 @@ class TestRunSlotRule(unittest.TestCase):
         self.assertEqual(environ["SD_GATE_SLOTS"], "0")
 
 
+#: `os._exit` as `sys.exit`, so a test sees that a refused run ends, and its code.
+ENDS = mock.patch.object(sd_gate_slots.os, "_exit", side_effect=sys.exit)
+
+
 class HandRunsWaitBounded(unittest.TestCase):
     """sd:13887: a builder's foreground suite run (10 minutes at most) waited 4 x 240 s for a slot two lane
     gates held. A hand run, `make test` or a bare test run, now waits `HAND_RUN_WAIT_SECONDS` at most, then
@@ -783,13 +787,30 @@ class HandRunsWaitBounded(unittest.TestCase):
 
         environ: dict[str, str] = {"XDG_CONFIG_HOME": "/nonexistent"}
         with mock.patch.object(sd_gate_slots, "acquire", no_slot), \
-                mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True):
+                mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True), ENDS:
             with self.assertRaises(SystemExit) as stopped:
                 sd_gate_slots.hold_for_tests(environ, stream, "tests")
         self.assertEqual(asked, [sd_gate_slots.HAND_RUN_WAIT_SECONDS])
         self.assertEqual(stopped.exception.code, sd_gate_slots.RUN_NO_SLOT)
-        self.assertIn("no test ran", stream.getvalue())
+        self.assertIn("no gate slot within 300 s: not run", stream.getvalue())
         self.assertNotIn("SD_GATE_SLOTS", environ, "a refused run became a holder")
+
+    def test_a_refused_run_ends_with_its_own_code_and_no_failed_test(self) -> None:
+        """sd:15984: test discovery caught the refusal's `SystemExit` as an import that failed, and said
+        `ERROR: tests (unittest.loader._FailedTest.tests)`, `Ran 1 test`, `FAILED (errors=1)`, exit 1."""
+        where = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="sd-test-refused-")))
+        (where / "refused").mkdir()
+        (where / "refused" / "__init__.py").write_text(
+            f"import os, sys\nsys.path.insert(0, {str(SLOTS.parent)!r})\nimport sd_gate_slots\n"
+            "sd_gate_slots.acquire = lambda *args, **kwargs: None\n"
+            "sd_gate_slots.hold_for_tests(os.environ, sys.stderr, 'tests')\n", encoding="utf-8")
+        for how in (["discover", "-s", "refused", "-t", "."], ["refused"]):
+            with self.subTest(how=how):
+                done = subprocess.run([sys.executable, "-m", "unittest", *how], cwd=where, capture_output=True, text=True,
+                                      timeout=60, check=False, env=probe_environment(where))
+                self.assertEqual(done.returncode, sd_gate_slots.RUN_NO_SLOT, done.stderr)
+                self.assertIn("no gate slot within 300 s: not run", done.stderr)
+                self.assertNotIn("FAILED", done.stderr)
 
     def test_a_hand_run_that_gives_up_keeps_its_place_for_the_rerun(self) -> None:
         """sd:15445: a builder's test run gave up at 300 s and its rerun queued at the back, so under steady
@@ -802,7 +823,7 @@ class HandRunsWaitBounded(unittest.TestCase):
 
         cwd = os.path.realpath(os.getcwd())
         with mock.patch.object(sd_gate_slots, "acquire", no_slot), \
-                mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True):
+                mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True), ENDS:
             for environ in ({"XDG_CONFIG_HOME": "/nonexistent"},
                             {"XDG_CONFIG_HOME": "/nonexistent", sd_gate_slots.PLACE_VARIABLE: "/lane/entry-a"}):
                 stream = io.StringIO()

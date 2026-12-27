@@ -256,7 +256,9 @@
         : !t.repo_path ? 'a build needs a repository'
         : t.kind === 'followup' ? 'a followup is the operator\'s step: no build takes it' // sd:12010
         : t.kind && !BUILD_KINDS.includes(t.kind) ? `a build takes a ${buildKinds} item; this one's kind is ${t.kind}. Make it a task first: sd task edit ${t.id} --kind task`
-        : t.build === 'running' || t.build === 'queued' ? `an agent run is ${t.build} for it` : true; },
+        : t.build === 'running' || t.build === 'queued' ? `an agent run is ${t.build} for it`
+        // The press sets a planning row ready first, and the server refuses it where the row takes no such move (sd:15889).
+        : t.status === 'planning' && t.allowed && !t.allowed.includes('ready') ? `Build sets only a planning task ready; this ${t.kind} takes no move to ready here` : true; },
       cli: o => `sd builds build ${row(o)?.id ?? o.id}`,
       sends: () => 'POST /api/tasks/build {items, revisions}',
       batch: (objs, done) => ask(objs, done),
@@ -456,7 +458,9 @@
                 + ([400, 404, 409].includes(err.status) ? `${PUB_NAME[at]} refused: ${err.message}` : `whether ${PUB_NAME[at]} queued is not known: ${err.message}`)));
         } },
       { id: `${on}.publish-now`, on, label: 'Publish now', does: 'Copies the queued documents to Notion or Drive now.', icon: 'send', risk: 'safe', askFirst: true, executes: true,
-        when: o => !o.pub ? `not a ${on} the dashboard publishes` : (o.pub.copies || []).some(c => c.state === 'queued') || 'nothing is queued: tick Drive or Notion under Publish to first',
+        when: o => { if (!o.pub) return `not a ${on} the dashboard publishes`;
+          const queued = (o.pub.copies || []).filter(c => c.state === 'queued');
+          return queued.some(c => !c.held) || (queued.length ? `the queued copy is held, not sent: ${queued[0].held}` : 'nothing is queued: tick Drive or Notion under Publish to first'); },
         cli: () => 'no sd verb: drain the queue in a Claude session by the publication contract',
         sends: o => `POST ${base}/publish-now ${JSON.stringify(payload(o))}`,
         consequence: o => `Has Claude copy ${o.label} to each place it is queued for, in the background. It creates or updates pages and files only in the folders you set.`,

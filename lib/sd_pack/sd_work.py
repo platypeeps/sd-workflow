@@ -27,7 +27,7 @@ from typing import Any
 
 import sd_handoff_rows
 import sd_lib
-from sd_notes import ITEM_HELP, claim_session, is_claim, item_id, note_id, note_kind
+from sd_notes import ITEM_HELP, claim_session, item_id, note_id, note_kind
 
 
 class WorkRefusal(Exception):
@@ -1298,41 +1298,6 @@ def _session(who: str) -> str:
     return _harness() or who
 
 
-#: How long a claim note (`sd_notes.is_claim`) holds its item (sd:11059).
-CLAIM_HOURS = 24
-
-
-def _held_claim(connection: Any, item: int, session: str) -> str | None:
-    """Another session's claim on `item` under `CLAIM_HOURS` old, as a refusal; None when there is none.
-
-    A resolved claim is released and holds nothing (review of build/sd-2377).
-    A teammate's mark `<session>:<agent>` is its lead's session, so the lead and its teammates are
-    one claimant. A stamp that does not parse is treated as current: it refuses rather than lets
-    two sessions triage one alert (sd:9240)."""
-    def base(name: str | None) -> str:
-        return (name or "").split(":", 1)[0]
-
-    cutoff = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=CLAIM_HOURS)
-    rows = connection.execute("SELECT id, timestamp, session, body FROM note WHERE item = ? AND resolved_at IS NULL "
-                              "ORDER BY id DESC",
-                              (item,)).fetchall()
-    for row in rows:
-        if not is_claim(row["body"]):
-            continue
-        if base(row["session"]) == base(session):
-            continue
-        try:
-            stamped = datetime.datetime.fromisoformat(str(row["timestamp"]))
-            if stamped.tzinfo is None:
-                stamped = stamped.replace(tzinfo=datetime.UTC)
-        except ValueError:
-            stamped = None
-        if stamped is None or stamped > cutoff:
-            return (f"sd:{item}: {row['session']} claimed it in note #{row['id']} at {row['timestamp']}; "
-                    f"a claim holds {CLAIM_HOURS} h until its holder runs `sd note resolve {row['id']}`, so skip this item")
-    return None
-
-
 #: The note kinds an unattended run may write, comma-separated; unset, any (sd:13023). A runner whose model reads text
 #: anyone can send sets it: its Bash rule matches `sd task note` alone, and `--answers` can close a wait (`answer`).
 NOTE_KINDS_ENV = "SD_NOTE_KINDS"
@@ -1356,17 +1321,8 @@ def _note(workflow: Any, connection: Any, args: argparse.Namespace, who: str, re
     _done_advisory(workflow, connection, args.item)
     if args.answers is not None:
         return _answer(workflow, connection, args, body, who, revision)
-    session = _session(who)
-    if not is_claim(body):
-        return workflow.add_item_note(connection, args.item, body=body, kind=args.kind, who=who,
-                                      expected_revision=revision, session=session)
-    # The check and the write in one transaction: two claims cannot both pass it (sd:11059).
-    with workflow.transaction(connection):
-        held = _held_claim(connection, args.item, session)
-        if held is not None:
-            raise WorkRefusal(held)
-        return workflow.add_item_note(connection, args.item, body=body, kind=args.kind, who=who,
-                                      expected_revision=revision, session=session)
+    return workflow.add_item_note(connection, args.item, body=body, kind=args.kind, who=who,
+                                  expected_revision=revision, session=_session(who))
 
 
 def _answer(workflow: Any, connection: Any, args: argparse.Namespace, body: str, who: str,

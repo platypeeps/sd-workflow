@@ -62,7 +62,7 @@ What the shadow can tell differs by tracker:
 - Each row is as old as the last sync, which runs hourly (the docstring of `lib/sd_db/jira_moves.py`).
 
 Between the operator's own sessions a claim already holds.
-A `claimed:` note refuses another session for 24 hours (`source:lib/sd_pack/sd_work.py::_held_claim`).
+A `claimed:` note refuses another session for 24 hours (`source:lib/sd_db/status_notes.py::held_claim`).
 On 2026-12-25 the hub's `note` table held 325 such notes on 282 items. How many items name a ticket is not checked.
 
 ## Approach
@@ -265,8 +265,8 @@ This page has no roster, so no agreement is recorded here. What each slice reads
 - No atomic claim across people.
 - No tracker call from a build or a session. The guard reads the shadow alone, and only the hub job calls the tracker.
 - No guard for a GitHub repository outside intake.
-- No fix here for the dashboard's note route, which skips the `claimed:` check (`source:dashboard/sd_dashboard/routes.py::_post_item`).
-  That is a separate fix.
+- No fix here for the dashboard's note route, which skipped the `claimed:` check (`source:dashboard/sd_dashboard/routes.py::_post_item`).
+  That was a separate fix: sd:15882.
 
 ## Failure table
 

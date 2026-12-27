@@ -73,7 +73,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
-from sd_db import build, provider_controls, reads, registry, reporting, usage
+from sd_db import build, lane_rows, provider_controls, reads, registry, reporting, usage
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 
@@ -229,13 +229,13 @@ def _failure(entry: dict) -> str:
 def _ended(row) -> dict | None:
     """The body of a lane entry that passed or failed, None for one that has not ended or ran no gate (cancelled,
     skipped, handed back); ValueError for a body that is not a lane entry or names no end time."""
-    entry = json.loads(row["body"]) if isinstance(row["body"], str) else None
-    if not isinstance(entry, dict) or not isinstance(entry.get("repository"), str):
-        raise ValueError(row["key"])
+    entry = row.entry
+    if entry is None or not isinstance(entry.get("repository"), str):
+        raise ValueError(row.key)
     if entry.get("status") not in (*PASSED, "failed"):
         return None
     if not isinstance(entry.get("finished_at"), str):
-        raise ValueError(row["key"])
+        raise ValueError(row.key)
     _stamp(entry["finished_at"])
     return entry
 
@@ -243,7 +243,7 @@ def _ended(row) -> dict | None:
 def _written(row, since: str) -> bool:
     """The entry's row was written at or after `since`; a stamp that does not parse counts, since its age is unknown."""
     try:
-        return _stamp(str(row["timestamp"])) >= _stamp(since)
+        return _stamp(str(row.timestamp)) >= _stamp(since)
     except ValueError:
         return True
 
@@ -253,7 +253,7 @@ def _entries(connection, since: str) -> tuple[list[tuple[str, dict]], int]:
     are not lane entries (`unreadable`) written since `since` (pack sd:7734): an older bad body is out of the range. One
     entry runs once: the lane queues a retry as a new entry."""
     ended, unreadable = [], 0
-    for row in reads.lane_entries(connection):
+    for row in lane_rows.lane_rows(connection):
         try:
             entry = _ended(row)
         except ValueError:
@@ -266,7 +266,7 @@ def _entries(connection, since: str) -> tuple[list[tuple[str, dict]], int]:
 
 
 def _ci(connection, now, since=None):
-    """CI health from the lane's entries (sd:5473): the latest checkpoint of each, as `reads.lane_entries` reads it.
+    """CI health from the lane's entries (sd:5473): the latest checkpoint of each, as `lane_rows.lane_rows` reads it.
 
     A run is an entry that ended in the range: passed (`PASSED`) or failed, the failure split by `_failure`. The rate is
     passed over gate runs, passed plus `gate`; a review stop or a conflict ran no gate. A body in the range that is not

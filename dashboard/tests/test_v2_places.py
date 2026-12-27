@@ -195,7 +195,7 @@ class Tasks(Fixture):
         stray = self.item("A stray note", kind="idea", fields={"kind": "other", "area": "Observability"})
         tagged = self.item("A tagged note", kind="idea", fields={"kind": "market", "area": "hoa"})
         with mock.patch.dict(places.PLUGIN_KINDS, {"market": "/repos/writing"}, clear=True):
-            rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+            rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW, decide=True)["rows"]}
             self.assertEqual((rows[market]["realm"], rows[market]["area"]), ("work", None))
             self.assertEqual((rows[stray]["realm"], rows[stray]["area"], rows[stray]["place"]), ("personal", None, "personal"))
             self.assertEqual(rows[tagged]["area"], "hoa")
@@ -245,7 +245,7 @@ class Tasks(Fixture):
         self.assertEqual((self.ids(home), [r["id"] for r in home["done"]]), ([self.home_item], [swept]))
         hoa = places.tasks(self.connection, "hoa", now=NOW)
         self.assertEqual((self.ids(hoa), len(hoa["done"])), ([self.hoa_item], 1))
-        listed = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        listed = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW, done=True)["rows"]}
         self.assertEqual([without_targets(r) for r in home["done"]], [listed[swept]], "a done row is the Tasks page's row too")
 
 
@@ -812,7 +812,8 @@ class TheAreas(RealmFixture):
         chores.append(self.home_item)
         home, personal = (set(self.work(places.tasks(self.connection, area, now=NOW))) for area in ("home", "personal"))
         self.assertEqual((sorted(home), sorted(personal & {*chores, errand})), (sorted(chores), [errand]))
-        rows = {r["id"]: r["place"] for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        rows = {r["id"]: r["place"] for asked in (False, True)
+                for r in tasks_screen.document(self.connection, now=NOW, decide=asked)["rows"]}
         self.assertEqual([rows[i] for i in (*chores, errand)], ["home"] * 4 + ["personal"])
         # Every open row is in one area, so the areas' counts add up to All.
         self.assertNotIn(None, rows.values())
@@ -822,7 +823,8 @@ class TheAreas(RealmFixture):
         self.plugins(self.ACME)
         chores, errand = self.chores()
         self.assertLessEqual({*chores, errand, self.home_item}, set(self.work(places.tasks(self.connection, "personal", now=NOW))))
-        rows = {r["id"]: r["place"] for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        rows = {r["id"]: r["place"] for asked in (False, True)
+                for r in tasks_screen.document(self.connection, now=NOW, decide=asked)["rows"]}
         self.assertEqual({rows[i] for i in (*chores, errand, self.home_item)}, {"personal"})
 
     def test_an_item_put_in_an_area_asks_under_that_area_on_decide(self):
