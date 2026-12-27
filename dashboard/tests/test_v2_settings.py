@@ -663,6 +663,106 @@ class TheInstallGateRead(unittest.TestCase):
         git(self.clone, "merge", "-q", "--ff-only", "origin/main")
         self.assertEqual(self.preview("add")["declares"]["code"], code)
 
+    def at_a_commit_and_on_disk(self, pages, plugin="", **dashboard):
+        """The question on a plugin whose manifest names `pages`: read from the commit an Update moves to, then in its folder."""
+        folder = self.upstream / plugin
+        folder.mkdir(exist_ok=True)
+        (folder / "sd-plugin.json").write_text(json.dumps({**self.MANIFEST, "dashboard": {"pages": pages, **dashboard}}), encoding="utf-8")
+        git(self.upstream, "add", "-A")
+        git(self.upstream, "commit", "-q", "--allow-empty", "-m", "Next")
+        git(self.clone, "reset", "-q", "--hard", self.first)
+        git(self.clone, "fetch", "-q", "--tags")
+        (self.clone / plugin).mkdir(exist_ok=True)
+        moved = self.preview("update", self.clone / plugin)
+        git(self.clone, "merge", "-q", "--ff-only", "origin/main")
+        return moved, self.preview("add", self.clone / plugin)
+
+    def accepted(self, pages, plugin=""):
+        """Whether the pack's own manifest check takes the folder, on the clone as it stands."""
+        manifest = pack_module("sd_main_manifest")
+        try:
+            return manifest.validate_pages({"dashboard": {"pages": pages}}, self.clone / plugin) is not None
+        except pack_module("sd_main_base").Refusal:
+            return False
+
+    def test_the_question_names_the_code_for_every_pages_value_the_manifest_check_takes(self):
+        """Review of the batch 3 branch (sd:15933): `"pages": "."` passes the check, and git answers `missing` for
+        `<commit>:.` and `dangling` for a link through a `.`: the question said the plugin adds no dashboard code."""
+        for plugin in ("", "inner"):
+            folder = self.upstream / plugin
+            (folder / "pages").mkdir(parents=True, exist_ok=True)
+            (folder / "pages" / "demo.py").write_text("PAGE = 1\n", encoding="utf-8")
+            (folder / "top.py").write_text("PAGE = 1\n", encoding="utf-8")
+            for link, target in (("whole", "."), ("dotted", "./pages/"), ("chain", "dotted"), ("back", f"../{plugin}/pages" if plugin else "pages/../pages")):
+                os.symlink(target, folder / link)
+        links = ["back", "chain", "dotted", "whole"]
+        whole = ["pages/demo.py", "top.py", *(f"{link} (a link, not followed)" for link in links)]
+        deep = [f"inner/{one}" for one in whole]
+        for plugin in ("", "inner"):
+            here = whole if plugin else whole + deep
+            for pages, code in ((".", here), ("./", here), ("./.", here), ("whole", [f"whole/{one}" for one in here]),
+                                *((value, ["pages/demo.py"]) for value in ("pages", "pages/", "./pages", "pages/.", ".//pages//")),
+                                ("dotted", ["dotted/demo.py"]), ("chain", ["chain/demo.py"]), ("back", ["back/demo.py"]),
+                                ("whole/pages", ["whole/pages/demo.py"])):
+                with self.subTest(plugin=plugin, pages=pages):
+                    moved, there = self.at_a_commit_and_on_disk(pages, plugin)
+                    self.assertTrue(self.accepted(pages, plugin))
+                    for found in (moved, there):
+                        self.assertEqual((found["why"], found["declares"].get("code"), found["declares"].get("code_total")), ("", sorted(code), len(code)))
+
+    def test_a_pages_folder_that_does_not_read_stops_the_question(self):
+        """Review of the batch 3 branch (sd:15933): a folder the preview could not read had an empty code list, which
+        the question says as `It adds no dashboard code.` A reason leaves nothing to press Install on."""
+        (self.upstream / "notes.md").write_text("Notes.\n", encoding="utf-8")
+        for link, target in (("loop", "loop"), ("gone", "nowhere"), ("out", "../.."), ("away", str(self.tmp))):
+            os.symlink(target, self.upstream / link)
+        for pages in ("missing", "notes.md", "loop", "gone", "out", "away", "pages/../pages", "..", "/", "", " ", None, 7):
+            with self.subTest(pages=pages):
+                moved, there = self.at_a_commit_and_on_disk(pages)
+                self.assertFalse(self.accepted(pages))
+                for found, at in ((moved, f"at {moved['to'][:12]}"), (there, "in its folder")):
+                    self.assertEqual(found["declares"], {})
+                    self.assertTrue(found["why"].startswith(
+                        f"The dashboard.pages folder of this plugin, or of one that moves with it, could not be read {at}: "), found["why"])
+        # A plugin in a folder of the checkout: a link to a folder beside it leaves the plugin.
+        (self.upstream / "inner").mkdir()
+        os.symlink("../pages", self.upstream / "inner" / "beside")
+        for found in self.at_a_commit_and_on_disk("beside", "inner"):
+            self.assertEqual((found["declares"], "'beside' leads outside the plugin" in found["why"]), ({}, True))
+        self.assertFalse(self.accepted("beside", "inner"))
+        # A folder that opens for no one is one the walk cannot read, not an empty one.
+        self.at_a_commit_and_on_disk("pages")
+        (self.clone / "pages").chmod(0)
+        self.addCleanup((self.clone / "pages").chmod, 0o755)
+        found = self.preview("add")
+        self.assertEqual((found["declares"], "could not be read in its folder: " in found["why"]), ({}, True))
+
+    def test_a_link_inside_the_pages_folder_is_named(self):
+        """`pages.collect` imports a package folder that is a link; its files sit elsewhere, so the link is what is named."""
+        (self.upstream / "src").mkdir()
+        (self.upstream / "src" / "__init__.py").write_text("PAGE = 1\n", encoding="utf-8")
+        os.symlink("../src", self.upstream / "pages" / "more")
+        for found in self.at_a_commit_and_on_disk("pages"):
+            self.assertEqual(found["declares"]["code"], ["pages/demo.py", "pages/more (a link, not followed)"])
+
+    def test_a_sibling_whose_pages_folder_is_the_root_or_does_not_read_is_asked_the_same_way(self):
+        """The move takes a registered sibling along, and its pages run as the picked plugin's do."""
+        for folder in ("alpha", "beta"):
+            (self.upstream / folder).mkdir()
+            (self.upstream / folder / "page.py").write_text("PAGE = 1\n", encoding="utf-8")
+            (self.upstream / folder / "sd-plugin.json").write_text(json.dumps({"prefix": folder[:1] * 2}), encoding="utf-8")
+        git(self.upstream, "add", "-A")
+        git(self.upstream, "commit", "-q", "-m", "Two")
+        git(self.clone, "pull", "-q", "--ff-only")
+        entries = [{"root": str(self.clone / folder), "checkout": self.top, "prefix": folder[:1] * 2} for folder in ("alpha", "beta")]
+        for pages, code in ((".", ["bb: page.py"]), ("nowhere", None)):
+            with self.subTest(pages=pages), mock.patch.object(settings_screen, "_entries", return_value=entries):
+                (self.upstream / "beta" / "sd-plugin.json").write_text(json.dumps({"prefix": "bb", "dashboard": {"pages": pages}}), encoding="utf-8")
+                git(self.upstream, "commit", "-q", "-a", "-m", "Next")
+                git(self.clone, "fetch", "-q")
+                found = self.preview("update", self.clone / "alpha")
+                self.assertEqual((found["moves"], found["declares"].get("code"), "could not be read at" in found["why"]), (["bb"], code, code is None))
+
     def test_the_versions_are_latest_then_the_tags_and_latest_follows(self):
         second = self.move_upstream()
         git(self.upstream, "tag", "-a", "v1.1.0", "-m", "v1.1.0")
