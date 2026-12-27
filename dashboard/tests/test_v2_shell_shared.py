@@ -764,6 +764,104 @@ class OneLayoutOnEveryPage(unittest.TestCase):
                       "${plural(doc.issues.filter(r => !r.hidden).length, 'open ticket')}</a> in this area, listed on Tickets.</p>`", places)
 
 
+class AFilterBarsActionsSitAtItsRight(unittest.TestCase):
+    """Operator 2026-12-26 (sd:15969): "actions in filer bars (like declining older than 30 days or toggeling auto pickup)
+    should align to the right". An action is a .btn straight in the bar or in its .fbar, and shell.css places it."""
+
+    BAR = re.compile(r'class="[^"]*\b(?:filters|toolbar-2)\b')
+    #: What marks a bar's button as a filter, a pick, a segment, a view switch or help, by its class or its data key.
+    FILTER = re.compile(r'class="(?:chip|tok|pick|help|linkbtn|intent)\b|\bdata-(?:f|v|r|range|qview|qhost|aside|fclear|facet|intent)\b')
+    TAG = re.compile(r"<(/?)(div|section|label|span|details|button|a)\b([^>]*)")
+
+    def test_the_shared_rule_sends_the_first_action_right_and_the_others_after_it(self):
+        self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn { order: 1; }", SHELL_CSS)
+        self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn:not(.btn ~ .btn) { margin-left: auto; }", SHELL_CSS)
+
+    @classmethod
+    def actions(cls, markup, inside=0):
+        """Each button or link in a bar's markup that is no filter: its attributes, and whether the shared rule reaches it.
+        `inside` is how many of the markup's own first elements are the bar."""
+        found, stack = [], []
+        for close, tag, attrs in cls.TAG.findall(markup):
+            if close:
+                if stack:
+                    stack.pop()
+                continue
+            wrapped = [held for held in stack[inside:] if 'class="fbar"' not in held]
+            if tag in ("button", "a") and not cls.FILTER.search(attrs) and not any(re.search(r'class="[vf]seg"', held) for held in stack):
+                found.append((attrs.strip(), not wrapped and bool(re.search(r'class="btn\b', attrs))))
+            stack.append(attrs)
+        return found
+
+    @staticmethod
+    def statement(lines, at):
+        """The statement that starts on a line: it and the deeper lines after it."""
+        depth = len(lines[at]) - len(lines[at].lstrip())
+        end = at + 1
+        while end < len(lines) and lines[end].strip() and len(lines[end]) - len(lines[end].lstrip()) > depth:
+            end += 1
+        return "\n".join(lines[at:end])
+
+    def drawn(self, script, ids):
+        """What a script puts into the elements with these ids, with the markup of each name it puts there."""
+        keys = [f"'{i}'" for i in ids] + ["`${id}-%s`" % i.split("-", 1)[1] for i in ids if "-" in i]
+        lines = script.splitlines()
+        named = {m[1]: self.statement(lines, at) for at, line in enumerate(lines)
+                 if (m := re.match(r"\s*(?:const|let|function) (\w+)\b", line))}
+        hosts = {name for name, text in named.items() if re.search(r"getElementById|\$\(", first := text.splitlines()[0]) and any(key in first for key in keys)}
+        out = []
+        for at, line in enumerate(lines):
+            if "put(" in line and (any(key in line for key in keys) or hosts & set(re.findall(r"\w+", line))):
+                # Each name's markup goes where the bar puts it, so an element around it counts.
+                out.append(re.sub(r"\$\{\s*(\w+)\}|\b(\w+)\(", lambda m: named[n] if (n := m[1] or m[2]) in named and n not in hosts
+                                  and "<button" in named[n] else m[0], self.statement(lines, at)))
+        return out
+
+    def test_the_check_tells_an_action_the_rule_reaches_from_one_it_does_not(self):
+        for markup, want in (
+                ('<button class="chip" data-r="7d">7d</button><button class="btn sm">Run</button>', [True]),
+                ('<div class="fbar"><button class="btn sm">Run</button><div class="fsum"><button class="linkbtn" data-fclear></button></div></div>', [True]),
+                ('<div class="vseg"><button type="button" data-x="1">Open</button></div>', []),
+                ('<div class="wrap"><button class="btn sm">Run</button></div>', [False]),
+                ('<button type="button" data-cmd="queue.decline">Decline</button>', [False])):
+            with self.subTest(markup):
+                self.assertEqual([reached for _, reached in self.actions(markup)], want)
+
+    def test_every_filter_bars_action_is_one_the_shared_rule_reaches(self):
+        """Every bar in the pack's pages, with what the page's scripts draw into it, and every bar a script draws whole."""
+        self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn", SHELL_CSS)
+        held, bars = {}, 0
+        for path in sorted(V2.glob("*.html")):
+            page = path.read_text(encoding="utf-8")
+            scripts = [PAGE_JS[name] for name in re.findall(r'src="/ui/([\w-]+\.js)"', page) if name in PAGE_JS and name != "shell.js"]
+            lines = page.splitlines()
+            for at, line in enumerate(lines):
+                if not self.BAR.search(line):
+                    continue
+                bars += 1
+                markup = self.statement(lines, at)
+                ids = re.findall(r'\bid="([\w-]+)"', markup)
+                drawn = [text for script in scripts for text in self.drawn(script, ids)]
+                with self.subTest(page=path.name, bar=ids):
+                    self.assertTrue(drawn, "nothing found that draws this bar: teach the test how")
+                found = self.actions(markup, inside=1) + [hit for text in drawn for hit in self.actions(text)]
+                held.setdefault(path.name, []).extend(found)
+        for name, script in PAGE_JS.items():
+            lines = script.splitlines()
+            for at, line in enumerate(lines):
+                if self.BAR.search(line) and not line.lstrip().startswith("//"):
+                    bars += 1
+                    held.setdefault(name, []).extend(self.actions(self.BAR.split(self.statement(lines, at), maxsplit=1)[1]))
+        self.assertGreater(bars, 12)
+        for name, found in held.items():
+            for attrs, reached in found:
+                with self.subTest(page=name, action=attrs):
+                    self.assertTrue(reached, "a bar's action is a .btn straight in the bar, or in its .fbar")
+        # The check sees the action the pack's pages hold today, so an empty find is no pass.
+        self.assertEqual({name for name, found in held.items() if found}, {"today.html"})
+        self.assertTrue(all("Auto-pickup" in attrs or "data-pickup" in attrs for attrs, _ in held["today.html"]))
+
+
 class EveryFoldControlIsALink(unittest.TestCase):
     """sd:5878: every expand, collapse, Show all and Show more control has the table bar's link look (shell.js tfolds), the
     one shared class `linkbtn`; Reports' Show all jobs and Notes' Show all were buttons (btn quiet sm)."""
@@ -931,7 +1029,8 @@ class TheCells(unittest.TestCase):
     def test_todays_server_drawn_lamps_follow_the_same_grammar(self):
         today = (V2 / "today.html").read_text(encoding="utf-8")
         lamps = re.search(r'<ul class="annunciator" id="annunciator">(.*?)</ul>', today, re.S).group(1)
-        self.assertEqual(cell_grammar(self, re.sub(r">\s+<li>", "><li>", lamps)), [("button", "unknown")] * 6 + [("a", "unknown")] * 2)
+        # Six filter lamps, then the three that open the Queue: Running (sd:15969), Sessions and Gate.
+        self.assertEqual(cell_grammar(self, re.sub(r">\s+<li>", "><li>", lamps)), [("button", "unknown")] * 6 + [("a", "unknown")] * 3)
         self.assertNotIn('class="cell', PAGE_JS["today.js"])
 
     def test_a_spec_becomes_a_button_a_link_or_a_div(self):
@@ -2272,17 +2371,20 @@ class TheRail(unittest.TestCase):
             ["Work", ["Research", "Tasks", "Tickets", "Writing"]],
             ["Knowledge", [["Files", False, ["Designs", "Documents", "Learning", "Studio"]], "Notes", "Skills", "Watches"]],
             ["Areas", ["Personal"]],
-            ["Fleet", [["Activity", False, ["Brief Cadence", "Reports"]], "Health", "Management", "Metrics"]],
+            # Operator 2026-12-26 (sd:15969): Health and Management are the two pages of Operations.
+            ["Fleet", [["Activity", False, ["Brief Cadence", "Reports"]], "Metrics", ["Operations", False, ["Health", "Management"]]]],
             ["", ["Settings", "Help"]]])  # the group with no name keeps its written order
 
     def test_sub_entries_show_only_while_their_entry_or_one_of_them_is_the_page(self):
         def shown(page):
             return {entry[0]: entry[1] for _, entries in self.rail(page)[0] for entry in entries if isinstance(entry, list)}
 
-        self.assertEqual(shown("Today"), {"Files": False, "Activity": False})
-        self.assertEqual(shown("Files"), {"Files": True, "Activity": False})
-        self.assertEqual(shown("Learning"), {"Files": True, "Activity": False})
-        self.assertEqual(shown("Brief Cadence"), {"Files": False, "Activity": True})
+        self.assertEqual(shown("Today"), {"Files": False, "Activity": False, "Operations": False})
+        self.assertEqual(shown("Files"), {"Files": True, "Activity": False, "Operations": False})
+        self.assertEqual(shown("Learning"), {"Files": True, "Activity": False, "Operations": False})
+        self.assertEqual(shown("Brief Cadence"), {"Files": False, "Activity": True, "Operations": False})
+        self.assertEqual(shown("Health"), {"Files": False, "Activity": False, "Operations": True})
+        self.assertEqual(shown("Management"), {"Files": False, "Activity": False, "Operations": True})
         _, nav = self.rail("Reports")
         self.assertIn('<ul class="subnav" aria-label="Files pages" hidden>', nav)
         self.assertIn('<ul class="subnav" aria-label="Activity pages">', nav)
@@ -2291,6 +2393,58 @@ class TheRail(unittest.TestCase):
         self.assertNotRegex(nav, r'data-section="Activity"[^>]*aria-current')
         self.assertIn('.rail nav .subnav[hidden] { display: none; }', SHELL_CSS)
 
+    def test_an_entry_with_no_page_opens_its_first_sub_entry(self):
+        """sd:15969: Files and Operations have no page. A click on one answered "not built yet"; it now opens the first
+        sub-entry, in the operator's order. An entry with a page keeps it, and one with neither stays unbuilt."""
+        pages = "window.SHELL_PAGES = { Health: '/health', Management: '/management', Designs: '/designs', Studio: '/studio', Activity: '/activity', Reports: '/reports' };\n"
+
+        def link(nav, name):
+            found = re.search(rf'<a href="([^"]*)" data-section="{name}"([^>]*)>', nav)
+            return found.group(1), "data-unbuilt" in found.group(2)
+
+        _, nav = self.rail(before=pages)
+        self.assertEqual(link(nav, "Operations"), ("/health", False))
+        self.assertEqual(link(nav, "Files"), ("/designs", False))
+        self.assertEqual(link(nav, "Activity"), ("/activity", False), "an entry's own page wins over its sub-entries")
+        self.assertEqual(link(nav, "Watches"), ("#", True), "no page and no sub-entry: still unbuilt")
+        _, ordered = self.rail(before=pages + "window.SHELL_ORDER = { Operations: ['Management'], Files: ['Studio'] };\n")
+        self.assertEqual(link(ordered, "Operations"), ("/management", False))
+        self.assertEqual(link(ordered, "Files"), ("/studio", False))
+
+    def test_the_palette_and_a_g_key_open_what_the_rail_opens(self):
+        """Batch review of sd:15969: the palette's "Go to Operations" said "not built yet", as go() read the entry's own
+        page alone. Crates is an invented entry with a g key, two sub-entries and no page; Empty has neither. The lane's
+        review: with Documents served, a fallback pointed Files at it, past the operator's order; the pages here hold it."""
+        cut = {name: re.search(pattern, SHELL_JS, re.S | re.M) for name, pattern in {
+            "go": r"^  function go\(name\) \{\n.*?^  \}$", "run": r"^  function runOpt\(o\) \{\n.*?^  \}$", "chords": r"^  const CHORDS = [^\n]*$"}.items()}
+        self.assertTrue(all(cut.values()) and RAIL_GROUPS, cut)
+        groups = RAIL_GROUPS.group(0).replace("  const GROUPS = [\n", "  const GROUPS = [\n    ['Yard', [['Crates', 'package', 'b'], ['Barrels', 'package', '', 'Crates'], "
+                                              "['Acorns', 'package', '', 'Crates'], ['Empty', 'package', 'h']]],\n", 1)
+        stubs = KEYS_STUBS.replace(", CHORDS = {}", "").replace(" go = ran('go'),", "")
+        self.assertNotIn("CHORDS", stubs)
+        script = (STAND_IN + stubs + "pal.close = () => {}; OUT.said = []; const toast = m => OUT.said.push(m);\n"
+                  "window.SHELL_PAGES = { Management: '/management', Health: '/health', Designs: '/designs', Documents: '/documents', Studio: '/studio', Activity: '/activity', Barrels: '/barrels', Acorns: '/acorns' };\n"
+                  "window.SHELL_ORDER = ORDER_IN;\nvar R = {};\ntry {\n" + groups + "\n" + "\n".join(c.group(0) for c in cut.values()) + "\n" + KEYS_JS
+                  + """
+const went = f => { location.href = ''; f(); return location.href; };
+const palette = n => went(() => runOpt({ dataset: { go: n } })), g = k => went(() => { press('g', el('div')); press(k, el('div')); });
+R = { files: palette('Files'), operations: palette('Operations'), activity: palette('Activity'), crates: palette('Crates'), key: g('b'), said: [...OUT.said], empty: [palette('Empty'), g('h')] };
+} catch (e) { OUT.error = String(e) + ' ' + e.stack; }
+function run() { OUT.R = R; return JSON.stringify(OUT); }
+""")
+        def went(order):
+            result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script.replace("ORDER_IN", order)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = json.loads(result.stdout)
+            self.assertIsNone(out["error"])
+            return out["R"], out["said"]
+
+        R, said = went("{}")
+        self.assertEqual(R, {"files": "/designs", "operations": "/health", "activity": "/activity", "crates": "/acorns", "key": "/acorns", "said": [], "empty": ["", ""]})
+        self.assertEqual(said, ["Empty is not built yet, and has no classic screen."] * 2, "no page and no sub-entry keeps the toast")
+        R, _ = went("{ Files: ['Studio'], Operations: ['Management'], Crates: ['Barrels'] }")
+        self.assertEqual((R["files"], R["operations"], R["crates"], R["key"]), ("/studio", "/management", "/barrels", "/barrels"))
+
     def test_the_operators_order_wins_and_what_it_does_not_name_follows_in_the_default_order(self):
         order = ("window.SHELL_ORDER = { Work: ['Writing', 'Tasks', 'Writing', 'Today', 'No such page'], Now: ['Decide'], Files: ['Studio', 'Documents'],"
                  " Fleet: 'Metrics', '': ['Help', 'Settings'] };\n")
@@ -2298,19 +2452,19 @@ class TheRail(unittest.TestCase):
         self.assertEqual(groups["Work"], ["Writing", "Tasks", "Research", "Tickets"])
         self.assertEqual(groups["Now"], ["Decide", "Today", "Briefs", "Messages"], "the operator's order outranks the core's first entry")
         self.assertEqual(groups["Knowledge"][0], ["Files", False, ["Studio", "Documents", "Designs", "Learning"]])
-        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Health", "Management", "Metrics"], "an order that is no list is no order")
+        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Metrics", ["Operations", False, ["Health", "Management"]]], "an order that is no list is no order")
         self.assertEqual(groups[""], ["Settings", "Help"], "the group with no name is not ordered")
         # sd:15785: the order before the operator's own goes to Settings' Sidebar view, each group's entries without the sub-entries.
         self.assertEqual(self.usual, {"Now": ["Today", "Briefs", "Decide", "Messages"], "Work": ["Research", "Tasks", "Tickets", "Writing"],
                                       "Knowledge": ["Files", "Notes", "Skills", "Watches"], "Areas": ["Personal"],
-                                      "Fleet": ["Activity", "Health", "Management", "Metrics"]})
+                                      "Fleet": ["Activity", "Metrics", "Operations"]})
         self.assertIn("groups: GROUPS, railDefault: RAIL_DEFAULT,", SHELL_JS)
 
     PLUGINS = ("window.SHELL_PLUGINS = [\n"
                " { label: 'Zebra', route: '/zb', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: '' } },\n"
                " { label: 'Alpha', route: '/aa', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: '' } },\n"
                " { label: 'Boards', route: '/bd', views: [], area: { icon: 'package', key: '', realm: '', group: 'Work', under: '', after: 'Tasks', before: '' } },\n"
-               " { label: 'Zoo', route: '/zo', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: 'Health' } },\n"
+               " { label: 'Zoo', route: '/zo', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: '', after: '', before: 'Metrics' } },\n"
                " { label: 'Albums', route: '/al', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: 'Files', after: '', before: '' } },\n"
                " { label: 'Plain', route: '/pl', views: [] }];\n")
 
@@ -2318,7 +2472,7 @@ class TheRail(unittest.TestCase):
         groups = dict(self.rail(before=self.PLUGINS)[0])
         self.assertEqual(groups["Areas"], ["Alpha", "Personal", "Zebra"], "an area with no group is a dashboard of Areas, by name")
         self.assertEqual(groups["Work"], ["Research", "Tasks", "Boards", "Tickets", "Writing"], "after: right behind the entry it names")
-        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Zoo", "Health", "Management", "Metrics"],
+        self.assertEqual(groups["Fleet"], [["Activity", False, ["Brief Cadence", "Reports"]], "Zoo", "Metrics", ["Operations", False, ["Health", "Management"]]],
                          "before, with no group: the group of the entry it names, right ahead of it")
         self.assertEqual(groups["Knowledge"][0], ["Files", False, ["Albums", "Designs", "Documents", "Learning", "Studio"]], "under: a sub-entry, by name")
         self.assertEqual(groups["Plugins"], ["Plain"], "a page with no area keeps the Plugins group")
@@ -2345,7 +2499,10 @@ class TheRail(unittest.TestCase):
     def test_files_opens_the_first_of_its_pages_and_personal_its_place(self):
         pages = "window.SHELL_PAGES = { Today: '/', Documents: '/documents', Designs: '/designs' };\n"
         _, nav = self.rail(before=pages)
-        self.assertIn('<a href="/documents" data-section="Files">', nav)
+        # The lane's review of sd:15969: an entry with no page opens its first listed page, Files as every other.
+        self.assertIn('<a href="/designs" data-section="Files">', nav)
+        _, nav = self.rail(before=pages + "window.SHELL_ORDER = { Files: ['Documents'] };\n")
+        self.assertIn('<a href="/documents" data-section="Files">', nav, "the operator's order picks the page")
         self.assertIn('<a href="/places?realm=personal" data-section="Personal">', nav)
         self.assertIn('<a href="#" data-section="Notes" data-unbuilt>', nav, "a section no page serves shows as not built")
 

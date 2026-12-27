@@ -1,7 +1,7 @@
 # Advanced: many repositories, a serving tree
 
 A single machine with one repository needs nothing on this page.
-The [quick start](../README.md#quick-start-one-machine) covers it.
+The [quick start](https://github.com/platypeeps/sd-workflow/blob/main/README.md#quick-start-one-machine) covers it.
 Read on when you manage many repositories, or want the commands served
 from a checkout nobody works in.
 
@@ -19,7 +19,7 @@ the plan prints the `sd db repo declare` command that adds it; the stamp writes 
 A protection read that fails is reported `unknown` and prints nothing.
 A repository whose `status` declaration or `CLAUDE.md` rule forbids CI gets no workflow.
 A repository whose `repo.ci` row says `local` gets no workflow either, from
-the stamp or from `setup-github`; see [WORKFLOW.md § No-CI mode](../dashboard/sd_dashboard/v2/help.md#no-ci-mode).
+the stamp or from `setup-github`; see [WORKFLOW.md § No-CI mode](configuration.md#no-ci-mode).
 It keeps one instruction-file convention (sd:11325): the content in
 `AGENTS.md`, and `CLAUDE.md` exactly `@AGENTS.md`. A `CLAUDE.md` with
 content and no `AGENTS.md` moves whole into `AGENTS.md`; a repository with

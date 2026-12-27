@@ -3,6 +3,7 @@ paths:
   - "docs/work/**"
   - "WORKFLOW.md"
   - "dashboard/sd_dashboard/v2/help.md"
+  - "docs/current-architecture.md"
 ---
 
 # SD planning adversarial review

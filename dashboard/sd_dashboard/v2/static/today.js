@@ -250,6 +250,7 @@ window.TODAY_PINNED = [];
     pulls: 'Pull requests waiting on you. Press to list them in Needs you.',
     mail: 'Mail waiting for you. Press to list it in Needs you.',
     repos: 'Checkouts to tidy: ahead of origin, dirty or pinned. Press to list them in Needs you.',
+    running: 'Builder runs at Build or Review, the changes in the lane and the count landed today; a run past its due time turns it amber. Press to open the Queue view.',
     sessions: 'Work items with a live session; the small count is sessions. Press to open the Queue view.',
     gate: 'Gate slots running of the cap, and runs waiting for one; load5 is the machine load. Press to open the Queue view.',
   };
@@ -296,6 +297,18 @@ window.TODAY_PINNED = [];
     tip(gate, 'gate', off);
     put(gate.querySelector('.val'), off ? html`<span class="ph">not read</span>`
       : html`<b>${gates.running}/${gates.cap}</b> ${gates.waiting} waiting${load != null ? html`<small>load5 ${load}</small>` : ''}`);
+    // sd:15969: Running now as a lamp, so every view of Today holds its summary, the Queue view too (operator 2026-12-26);
+    // the band under the strip keeps the track and shows with Needs you alone. The counts are runningRows', as the band's.
+    // A part that was not read leaves the lamp unknown with the counts of the parts that were, and draws no number itself.
+    const run = $('lamp-running'), RB = DOC.builders || {}, RQ = DOC.queues || {}, all = runningRows(DOC), runs = all.filter(r => !r.lane);
+    const lateOf = k => runs.filter(r => r.late === k).length, lateN = runs.filter(r => r.over).length, gap = landedGap(DOC);
+    const unreadRun = [RB.error && `The build runs were not read: ${RB.error}`, RQ.error && `The lane was not read: ${RQ.error}`, gap && `The count landed today was not read: ${gap}`].filter(Boolean);
+    const counted = [!RB.error && [runs.length, runs.length === 1 ? 'builder' : 'builders'], !RQ.error && [all.length - runs.length, 'in lane'],
+      lateN && [lateN, 'late'], !gap && Number.isFinite(L.landed) && [L.landed, 'landed']].filter(Boolean);
+    run.dataset.state = unreadRun.length ? 'unknown' : lateN ? 'caution' : 'ok';
+    tip(run, 'running', [...unreadRun, ...['over budget', 'past its usual time'].filter(lateOf).map(k => `${lateOf(k)} ${k}`)].join('\n'));
+    put(run.querySelector('.val'), RB.error && RQ.error ? html`<span class="ph">not read</span>`
+      : html`<b>${counted[0][0]}</b> ${counted[0][1]}${counted.length > 1 ? html`<small>${counted.slice(1).map(c => c.join(' ')).join(' · ')}</small>` : ''}`);
   }
 
   // build (sd:2483): one object per row, for shell.read to put, and to retire once a read stops listing the row.
@@ -416,6 +429,8 @@ window.TODAY_PINNED = [];
     const due = r => r.due ? +new Date(r.due) : Infinity, rank = r => r.lane ? { warning: 1, caution: 2 }[r.s] || 3 : 0;
     return rows.map((r, i) => [r, i]).sort(([a, i], [b, j]) => b.over - a.over || due(a) - due(b) || rank(a) - rank(b) || i - j).map(([r]) => r);
   }
+  // Why the count landed today is not known: the lane read failed, or left out a checkout; '' when it was read whole.
+  const landedGap = doc => (doc.sources || {}).lane || ((doc.lane || {}).unread ? doc.lane.unread_why || 'a lane was not read' : '');
   const runSaid = r => `sd:${r.item ?? '?'} ${r.title}${r.more > 0 ? ` and ${r.more} more` : ''}, ${r.repo || 'no repository'}: ${r.state}${r.due ? `, due ${clockAt(r.due)}` : ''}`;
   const runRing = r => html`<svg class="run-ring${r.over ? ' over' : r.due ? '' : ' noeta'}" viewBox="0 0 28 28" aria-hidden="true"><circle class="trk" cx="14" cy="14" r="11"/>${r.over
     ? html`<text x="14" y="18" text-anchor="middle">${GLYPH.caution}</text>` : r.due ? html`<circle class="arc" cx="14" cy="14" r="11" pathLength="100" stroke-dasharray="${`${r.left} 100`}" transform="rotate(-90 14 14)"/>` : ''}</svg>`;
@@ -424,20 +439,20 @@ window.TODAY_PINNED = [];
   const runUnknown = (what, why, rest) => html`<p class="run-unknown"><span class="said"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> <b>${what}:</b> ${String(why).replace(/[.\s]*$/, '.')}${rest ? ` ${rest}` : ''}</span></p>`;
   function runningBand() {
     const el = $('running'); if (!el) return;
-    const head = sum => html`<div class="run-head"><h2 id="running-h">Running now</h2>${sum ? html`<p class="run-sum">${sum}</p>` : ''}</div>`;
+    const head = sum => html`<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="<b>Each open builder run and each lane entry, at its stage:</b> Build, Review, Gate or Merge, then the count landed today. A ring holds the share of a run's time left to its due time; past it the ring is dashed with a triangle, and with no due time it is dotted. A lane entry shows its state's glyph. A marker opens its item, and N more opens the Queue view. The table under the track lists the same rows by due time."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>${sum ? html`<p class="run-sum">${sum}</p>` : ''}</div>`;
     if (!DOC) return put(el, html`${head('')}${runUnknown('Running now was not read', failed, '')}`);
-    const B = DOC.builders || {}, Q = DOC.queues || {}, rows = runningRows(DOC), n = (DOC.lane || {}).landed;
+    const B = DOC.builders || {}, Q = DOC.queues || {}, rows = runningRows(DOC), gap = landedGap(DOC), n = gap ? null : (DOC.lane || {}).landed;
     const landed = Number.isFinite(n) ? html`<a href="#view=timeline">${n} landed today.</a>` : '';
     // A part that was not read is said, and the part that was read still draws: never an empty track that reads as quiet.
     const unread = html`${B.error ? runUnknown('The build runs were not read', B.error, Q.error ? '' : 'The lane rows still show.') : ''}${Q.error
-      ? runUnknown('The lane was not read', Q.error, B.error ? '' : 'The build runs still show.') : ''}`;
-    if (!rows.length) return put(el, B.error || Q.error ? html`${head('')}${unread}` : html`${head(html`Nothing is running. ${landed}`)}`);
+      ? runUnknown('The lane was not read', Q.error, B.error ? '' : 'The build runs still show.') : ''}${gap ? runUnknown('The count landed today was not read', gap, '') : ''}`;
+    if (!rows.length) return put(el, html`${head(B.error || Q.error ? '' : html`Nothing is running. ${landed}`)}${unread}`);
     const runs = rows.filter(r => !r.lane), late = k => runs.filter(r => r.late === k).length;
     const lateSaid = k => late(k) ? html`, <span class="g-caution" aria-hidden="true">${GLYPH.caution}</span> ${late(k)} ${k}` : '';
-    const sum = html`${plural(runs.length, 'builder')}, ${plural(rows.length - runs.length, 'change')} in the lane${lateSaid('over budget')}${lateSaid('past its usual time')}`;
+    const sum = html`${[!B.error && plural(runs.length, 'builder'), !Q.error && `${plural(rows.length - runs.length, 'change')} in the lane`].filter(Boolean).join(', ')}${lateSaid('over budget')}${lateSaid('past its usual time')}`;
     const open = !!el.querySelector('details')?.open;
-    put(el, html`${head(sum)}${unread}<div class="run-track">${RUN_STAGES.map(([id, name]) => { const here = rows.filter(r => r.stage === id);
-      return html`<div class="run-stage"><h3>${name} <span class="num">${here.length}</span>${here.length > RUN_SHOWN ? html` <a class="run-more" href="#view=queue" aria-label="${`${here.length - RUN_SHOWN} more in ${name}: open the Queue view`}">${here.length - RUN_SHOWN} more</a>` : ''}</h3><ul>${here.slice(0, RUN_SHOWN).map(runMark)}</ul></div>`; })}
+    put(el, html`${head(sum)}${unread}<div class="run-track">${RUN_STAGES.map(([id, name]) => { const here = rows.filter(r => r.stage === id), dark = id === 'build' || id === 'review' ? B.error : Q.error;
+      return html`<div class="run-stage"><h3>${name} <span class="num">${dark ? 'not read' : here.length}</span>${here.length > RUN_SHOWN ? html` <a class="run-more" href="#view=queue" aria-label="${`${here.length - RUN_SHOWN} more in ${name}: open the Queue view`}">${here.length - RUN_SHOWN} more</a>` : ''}</h3><ul>${here.slice(0, RUN_SHOWN).map(runMark)}</ul></div>`; })}
       ${Number.isFinite(n) ? html`<a class="run-landed" href="#view=timeline"><b>${n}</b><span>landed today</span></a>` : ''}</div>
       <details class="run-fold"${open ? html` open` : ''}><summary>Running now as a table</summary>
       <table class="ledger" data-tgrid="off" aria-labelledby="running-h"><thead><tr><th scope="col">Item</th><th scope="col">Repository</th><th scope="col">Kind</th><th scope="col">Stage</th><th scope="col">Since</th><th scope="col">Due</th><th scope="col">State</th></tr></thead>
@@ -476,9 +491,14 @@ window.TODAY_PINNED = [];
   // sd:12211 (operator note #108870): a press on a Show filter's count shows that type's rows alone and turns the other
   // Show filters off; any other filter press ends it. qOnly is that type, '' when none.
   let qOnly = '';
-  // A repo row's boxes, left to right, in the flow's order (sd:12570): today.html's Detail head names them in this
+  // A repo row's boxes, left to right, as work moves (operator 2026-12-26, sd:15969): suggested, working, building, next,
+  // review, merging; then blocked and the two lists, which are no step of it. today.html's Detail head names them in this
   // order (sd:9315), each label titled with its MEANS line, which help.md's Queue section lists too.
-  const BOXES = ['merging', 'review', 'next', 'building', 'working', 'blocked', 'advisory', 'suggested', 'parked'];
+  const BOXES = ['suggested', 'working', 'building', 'next', 'review', 'merging', 'blocked', 'advisory', 'parked'];
+  // The repo sort's own order, nearest to landing first (pack sd:7679): the boxes' order moved, the repos did not.
+  const BUSY = ['merging', 'review', 'next', 'building', 'working', 'blocked', 'advisory', 'suggested', 'parked'];
+  // The Flow and Stages views' columns, left to right, as work moves; blocked and the two lists come after ended.
+  const QFLOW = ['open', 'suggested', 'working', 'next', 'merging', 'ended', 'blocked', 'advisory', 'parked'];
   const MEANS = {
     merging: 'Merging: the lane runner claimed it and is merging it into main.',
     review: "Review: the lane's merge review and gate run on the pull request.",
@@ -908,8 +928,8 @@ window.TODAY_PINNED = [];
     G.forEach(g => { g.rows = g.rows.filter(c => !(['open', 'suggested'].includes(c.type) && c.items.length && c.items.every(folded))); });
     rider.forEach((_, i) => { if (folded(i)) QV.taken.add(i); });
     const RANK = { warning: 0, caution: 1, unknown: 2, ok: 3, queued: 4 };
-    // pack sd:7679: the busiest repo first, box by box in the boxes' order, each most first; then the name. Unassociated last.
-    const busy = (a, b) => BOXES.reduce((d, t) => d || b.n[t] - a.n[t], 0);
+    // pack sd:7679: the busiest repo first, box by box in BUSY's order, each most first; then the name. Unassociated last.
+    const busy = (a, b) => BUSY.reduce((d, t) => d || b.n[t] - a.n[t], 0);
     // sd:11820: a paused repository is a group with no row too, so its Resume builds stays when its work ends.
     const pk = QV.built && QV.built.pickup, paused = new Set(pk && !pk.error ? Object.keys(pk.paused || {}).map(repoKey).filter(Boolean) : []);
     paused.forEach(k => { if (!G.has(k)) G.set(k, { key: k, host: '', rows: [] }); });
@@ -953,14 +973,14 @@ window.TODAY_PINNED = [];
     if (g.key && (!QV.lanes || QV.lanes.problems.some(p => repoKey(p.key) === g.key)))
       // sd:11370: a tasks read that failed too says so in both boxes, as it does beside a lane that was read.
       return html`<td class="detail${unread || g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${(unread || g.n.advisory) && qOn('advisory') ? advPip() : ''}${(unread || g.n.parked) && qOn('parked') ? parkedPip() : ''}</td>`;
-    // pack sd:7470: merging is the leftmost box; pack sd:8137: review follows it.
+    // sd:15969 (operator 2026-12-26): the boxes read as work moves, so suggested is the leftmost and review sits before merging.
     const { working: w, building: bd, merging: m, next: n, blocked: b, review: v, suggested: s, advisory: ad, parked: pk } = g.n, who = onWho(g.rows), you = who.you;
     // sd:12237: the review box's approved PRs, a green count beside its total; every one approved lights it green, unless
     // one waits on you (caution wins).
     const ok = g.rows.filter(c => c.pr && c.approved).length, okSay = ok ? `, ${ok} approved` : '';
     const reviewPip = () => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="review" aria-pressed="${String(!!qTile && qTile.repo === g.key && qTile.box === 'review')}" aria-label="${`Only the ${v} review rows${okSay}`}"${v ? '' : html` disabled`}><span class="pip${!v ? '' : you ? ' caution' : ok === v ? ' ok' : ' on'}" title="${`${v} · ${MEANS.review} ${who.say(v - you - who.checks, okSay)}.`}">${String(v)}${ok ? html`<b class="ok">${String(ok)}</b>` : ''}</span></button>`;
     // Each box says its count and what it counts, in its title (pack sd:7383); the label above says all six at once.
-    return html`<td class="detail pipe" aria-label="${m} merging, ${v} review${ok ? ` (${ok} approved)` : ''}, ${n} next, ${bd} building, ${w} working, ${b} blocked, ${!qOn('advisory') ? 'advisory off' : unread ? 'advisory not read' : `${ad} advisory`}, ${said('suggested', s)}, ${!qOn('parked') ? 'parked off' : unread ? 'parked not read' : `${pk} parked`}">${pip('merging', m, ' on')}${reviewPip()}${pip('next', n, ' on')}${pip('building', bd, ' on')}${pip('working', w, ' on')}${pip('blocked', b, ' warn')}${advPip()}${sugPip(s)}${parkedPip()}</td>`;
+    return html`<td class="detail pipe" aria-label="${said('suggested', s)}, ${w} working, ${bd} building, ${n} next, ${v} review${ok ? ` (${ok} approved)` : ''}, ${m} merging, ${b} blocked, ${!qOn('advisory') ? 'advisory off' : unread ? 'advisory not read' : `${ad} advisory`}, ${!qOn('parked') ? 'parked off' : unread ? 'parked not read' : `${pk} parked`}">${sugPip(s)}${pip('working', w, ' on')}${pip('building', bd, ' on')}${pip('next', n, ' on')}${reviewPip()}${pip('merging', m, ' on')}${pip('blocked', b, ' warn')}${advPip()}${parkedPip()}</td>`;
   }
   function queueView() {
     const unread = [];
@@ -1022,19 +1042,21 @@ window.TODAY_PINNED = [];
     // sd:15448 (operator 2026-12-22): one button after the host segment; its title keeps those facts.
     const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
       : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup: ${pk.on ? 'on' : 'off'}</button>`;
-    // sd:12211: Parked comes after Advisories; sd:13784: External last.
-    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['ended', 'Ended builds']].map(seg), seg(['suggested', 'Suggested']), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}${pkBtn}<div class="vseg" role="group" aria-label="Queue view">${[['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']].map(([v, label]) =>
-      html`<button type="button" data-qview="${v}" aria-pressed="${String(v === qView)}">${label}</button>`)}</div>`);
+    // sd:15969 (operator 2026-12-26): Show reads as work moves, every open item, the suggested ones, the ended builds; then the
+    // lists that are no step of it. sd:12211: Parked comes after Advisories; sd:13784: External last. Auto-pickup closes the
+    // row, at its right end (today.css), after the view switch.
+    put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['suggested', 'Suggested'], ['ended', 'Ended builds']].map(seg), ...advSeg, seg(['parked', 'Parked']), seg(['external', 'External'])])}${hostSeg}<div class="vseg" role="group" aria-label="Queue view">${[['table', 'Table'], ['flow', 'Flow'], ['stages', 'Stages']].map(([v, label]) =>
+      html`<button type="button" data-qview="${v}" aria-pressed="${String(v === qView)}">${label}</button>`)}</div>${pkBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
     // ('–') adds nothing.
     const prs = prTally(groups.flatMap(g => g.rows));
     // sd:8953: the parked rows' boxes; it opens Tasks' Parked chip. sd:14284: a parked task no box holds (no repo,
     // or another row takes it) is no parked row, so the tally leaves it out as the boxes do.
     const parked = qOn('parked') && n('parked') || 0;
-    // sd:11499, sd:12570: in the boxes' order, the PR waits (the review box) after merging; building and working
-    // apart, as the boxes split them (sd:14284). Advisory and suggested count on their filters.
+    // sd:11499, sd:15969: in the boxes' order, as work moves; the PR waits (the review box) before merging; building and
+    // working apart, as the boxes split them (sd:14284). Advisory and suggested count on their filters.
     const word = t => box(t) ? html`<span>${String(box(t))} ${t}</span>` : '';
-    put($('queue-tally'), html`${word('merging')}${prs ? html`<span>${prs}</span>` : ''}${['next', 'building', 'working', 'blocked'].map(word)}${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}`);
+    put($('queue-tally'), html`${['working', 'building', 'next'].map(word)}${prs ? html`<span>${prs}</span>` : ''}${['merging', 'blocked'].map(word)}${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}`);
     const said = $('queue-said'); said.hidden = !qSaid; said.textContent = qSaid ? qSaid.text : ''; said.setAttribute('role', qSaid && !qSaid.ok ? 'alert' : 'status');
     // sd:11820: each repo's Pause or Resume of its builds, bound to the paused setting this read saw; a held row says why.
     const pausedKey = g => pk && !pk.error && g.key ? Object.keys(pk.paused || {}).find(k => repoKey(k) === g.key) : undefined;
@@ -1065,12 +1087,12 @@ window.TODAY_PINNED = [];
       const tmp = document.createElement('tbody'), said = td => { if (!td) return ''; const c = td.cloneNode(true); c.querySelectorAll('.sr, .help, kbd, button:not(.pick)').forEach(x => x.remove()); c.querySelectorAll('*').forEach(x => { x.before(' '); x.after(' '); }); return c.textContent.replace(/\s+/g, ' ').trim(); };
       const cards = groups.flatMap(g => g.shown.map(c => { put(tmp, html`${c.tr}`); const td = tmp.rows[0]?.cells;
         return td ? { type: c.type, s: c.s, key: g.key, repo: g.key ? folder(g.key) : 'Unassociated', what: said(td[1]), detail: said(td[2]), age: said(td[3]) } : null; })).filter(Boolean);
-      const cols = QTYPES.filter(t => ['next', 'working', 'merging', 'blocked'].includes(t) || cards.some(c => c.type === t));
+      const cols = QFLOW.filter(t => ['working', 'next', 'merging', 'blocked'].includes(t) || cards.some(c => c.type === t));
       const card = c => html`<li><button type="button" class="flow-card" data-state="${c.s || 'unknown'}" data-flow-open="${c.key}" title="Open this repo in the table"><span class="repo">${c.repo}</span><span class="what">${c.what}</span>${
         c.detail ? html`<span class="detail">${c.detail}</span>` : ''}${c.age ? html`<span class="age">${c.age}</span>` : ''}</button></li>`;
       if (asStages) {
-        // In the order work moves: what waits, what runs, what merges, what is stuck; then the filters' own types.
-        const order = ['next', 'working', 'merging', 'blocked', ...QTYPES].filter((t, i, all) => all.indexOf(t) === i && cards.some(c => c.type === t));
+        // In the order work moves, as the Flow view's columns: QFLOW.
+        const order = QFLOW.filter(t => cards.some(c => c.type === t));
         const need = cards.filter(c => c.type === 'blocked' || c.s === 'warning'), repos = [...new Set(cards.map(c => c.key))];
         put(flow, html`<section class="flow-col" aria-label="Needs you"><h3>Needs you <span class="n">${String(need.length)}</span></h3>${need.length
           ? html`<ul>${need.map(card)}</ul>` : html`<p class="flow-none">Nothing is blocked or failing.</p>`}</section>

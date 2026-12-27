@@ -25,7 +25,7 @@ addEventListener('DOMContentLoaded', () => {
   // build: capture files through the shell's default capture (sd:3520): POST /api/items, as Today and Tasks do.
 
   // ---------- Data (build) ----------
-  // BRIEFS: { id (the stem), item, subj, src, day, at (null when not known), words, lead }. READ: when the server read them.
+  // BRIEFS: { id (the stem), item, subj, src, series, day, at (null when not known), words, lead }. READ: when the server read them.
   // TOPICS: briefs_screen.topics, { state, reason, rows: [{ item, title, slug, stage, memory, memory_lines, sources }] }.
   let BRIEFS = [], SOURCES = [], READ = null, READER = null, WATCH = '', LOADED = false, TOPICS = null;
   const DAY_MS = 864e5;
@@ -312,7 +312,10 @@ addEventListener('DOMContentLoaded', () => {
       BRIEFS.forEach(b => { const s = by.get(b.src) || { id: b.src, n: 0, newest: b.day }; s.n++; if (b.day > s.newest) s.newest = b.day; by.set(b.src, s); });
       // build: lanes in name order; the reference's lane order was a hand-made list of its sample jobs.
       SOURCES = [...by.values()].sort((a, b) => a.id.localeCompare(b.id));
-      [...F.src].forEach(s => { if (!by.has(s)) F.src.delete(s); });
+      // sd:15969: a pick or a link may name a source as it was before or after the read folded it (briefs_screen._fold), so it
+      // resolves through the filed series. One this read does not hold stays picked and matches nothing: dropped, it was no
+      // filter, and Mark all read reached every new brief.
+      F.src = new Set([...F.src].map(s => by.has(s) ? s : BRIEFS.find(b => b.series === s || b.series?.startsWith(`${s}, `))?.src ?? s));
       DAYS = days(); LOADED = true;
       const source = READER.source || '/api/briefs';
       const state = READER.state === 'error' ? { kind: 'error', text: `The briefs were not read: ${READER.reason}. Reload retries it.`, source }
@@ -324,7 +327,7 @@ addEventListener('DOMContentLoaded', () => {
     },
     // Nothing from the last read stays on screen: rows, lanes and the observed time.
     clear: err => { READ = null; READER = { state: 'error', reason: err.message, total: 0, shown: 0 }; BRIEFS = [];
-      TOPICS = { state: 'error', reason: err.message, rows: [] }; SOURCES = []; F.src.clear(); LOADED = true; },
+      TOPICS = { state: 'error', reason: err.message, rows: [] }; SOURCES = []; LOADED = true; },
     draw: () => { renderRange(); update(); },
     current: () => selected,
     first: () => (BRIEFS.filter(match)[0] || BRIEFS[0])?.id,

@@ -253,7 +253,7 @@ class SliceBuilderPageShots(unittest.TestCase):
                 self.assertIn(needle, body)
         launcher = (REPO_ROOT / "dashboard" / "dashboard.sh").read_text(encoding="utf-8")
         self.assertIn('  shots) shift; cmd_shots "$@" ;;', launcher)
-        workflow = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
+        workflow = (REPO_ROOT / "docs" / "current-architecture.md").read_text(encoding="utf-8")
         self.assertIn("the lead also looks at the builder's page shots", workflow)
 
 
@@ -290,8 +290,9 @@ class SliceBuilderBeat(unittest.TestCase):
         self.assertLess(probe, body.index("sd task status N in_progress"), "probe before the claim")
         self.assertIn("stop, write nothing, and report `not verified: no run holds item N", body)
         self.assertNotIn("sd builds beat --start N [M ...]", body)
-        reference = (AGENTS.parent / "dashboard" / "sd_dashboard" / "v2" / "help.md").read_text(encoding="utf-8")
-        self.assertNotIn("a builder you did not register may have registered itself", reference)
+        for page in ("dashboard/sd_dashboard/v2/help.md", "docs/current-architecture.md"):
+            reference = (AGENTS.parent / page).read_text(encoding="utf-8")
+            self.assertNotIn("a builder you did not register may have registered itself", reference)
 
 class SliceBuilderChecksEnqueueRules(unittest.TestCase):
     """sd:12839: 24 lane enqueues refused a body line over 72, a title over 63 or a title that is no

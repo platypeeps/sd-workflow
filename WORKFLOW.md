@@ -42,7 +42,7 @@ A step `sd.auto` covers needs no approval; `skills/_shared/references/decide-ask
 
 ## Where the rules are
 
-Each heading below is one section of the dashboard's [Help](dashboard/sd_dashboard/v2/help.md),
+Each heading below is one section of the pack's [documentation](docs/index.md),
 which holds its rules in full. A skill that cites `WORKFLOW.md § <section>` finds
 the section's summary here and its text there.
 
@@ -50,81 +50,81 @@ the section's summary here and its text there.
 
 `sd task` and the dashboard edit rows directly, without a checkout.
 The policies describe the loop, not an installed autonomous runner.
-Full section: [Available controls](dashboard/sd_dashboard/v2/help.md#available-controls).
+Full section: [Available controls](docs/configuration.md#available-controls).
 
 ## Defaults
 
 What runs without being asked: `sd-status` only reads, a local review runs before
 every push, the required check runs on the exact head, and branch protection
 requires pull requests with no required approvals.
-Full section: [Defaults](dashboard/sd_dashboard/v2/help.md#defaults).
+Full section: [Defaults](docs/configuration.md#defaults).
 
 ## Opt-in
 
 What runs only when asked by name: a work item row, a `design.md` only for a change
 that moves state in steps, a review pass beyond the table, and `sd-handoff`.
-Full section: [Opt-in](dashboard/sd_dashboard/v2/help.md#opt-in).
+Full section: [Opt-in](docs/configuration.md#opt-in).
 
 ## No-CI mode
 
 A repository whose `repo.ci` is `local` runs no GitHub Actions:
 `sd-check` runs on the machine and posts `sd/local-gate` on the head.
-Full section: [No-CI mode](dashboard/sd_dashboard/v2/help.md#no-ci-mode).
+Full section: [No-CI mode](docs/configuration.md#no-ci-mode).
 
 ## Reviews
 
 Where adversarial review runs, and when a fix needs a fresh pass. The caps live in
 [.claude/rules/sd-planning-adversarial-review.md](.claude/rules/sd-planning-adversarial-review.md).
-Full section: [Reviews](dashboard/sd_dashboard/v2/help.md#reviews).
+Full section: [Reviews](docs/current-architecture.md#reviews).
 
 ## Advisory
 
 Copilot is an optional second review after the local one.
-Full section: [Advisory](dashboard/sd_dashboard/v2/help.md#advisory).
+Full section: [Advisory](docs/current-architecture.md#advisory).
 
 ## Never in a shared repository
 
 A shared repository resolves to `guest` mode; the section lists what the pack refuses there.
-Full section: [Never in a shared repository](dashboard/sd_dashboard/v2/help.md#never-in-a-shared-repository).
+Full section: [Never in a shared repository](docs/current-architecture.md#never-in-a-shared-repository).
 
 ## The path for a change
 
 From branch to merge, for a small change and for a planned one.
 Take a newer default branch with a merge, never a rebase.
 A branch stacked on a squash-merged base moves with `git rebase --onto` instead.
-Full section: [The path for a change](dashboard/sd_dashboard/v2/help.md#the-path-for-a-change).
+Full section: [The path for a change](docs/current-architecture.md#the-path-for-a-change).
 
 ## Mutation checks
 
 How to run a mutation check without Python reusing stale bytecode.
-Full section: [Mutation checks](dashboard/sd_dashboard/v2/help.md#mutation-checks).
+Full section: [Mutation checks](docs/current-architecture.md#mutation-checks).
 
 ## Parallel work
 
 One writer per checkout, readers fan out, one serial lane lands the work.
 Builder caps, gate slots, the lane verbs and the hub's role are there.
 Exception to one bundle per repository's grouping: an item naming dashboard state or lane code builds alone, as such bundles failed 3-8 review rounds each.
-Full section: [Parallel work](dashboard/sd_dashboard/v2/help.md#parallel-work).
+Full section: [Parallel work](docs/current-architecture.md#parallel-work).
 
 ## Modes
 
 `full`, `minimal` and `guest`: where planning artifacts go and what ships in each.
-Full section: [Modes](dashboard/sd_dashboard/v2/help.md#modes).
+Full section: [Modes](docs/configuration.md#modes).
 
 ## Providers
 
 The provider registry maps roles to providers, and says how many local reviews a change asks.
-Full section: [Providers](dashboard/sd_dashboard/v2/help.md#providers).
+Full section: [Providers](docs/providers.md#providers).
 
 ## Standing authorization
 
 Every `sd.*` setting, what it does, its default and where it lives.
-Full section: [Standing authorization](dashboard/sd_dashboard/v2/help.md#standing-authorization).
+Full section: [Standing authorization](docs/configuration.md#standing-authorization).
 
 ## Overrides
 
 The keys the `CLAUDE.local.md` block carries; the pack reads no others.
-Full section: [Overrides](dashboard/sd_dashboard/v2/help.md#overrides).
+Full section: [Overrides](docs/configuration.md#overrides).
 
 ## This maintainer's defaults
 
