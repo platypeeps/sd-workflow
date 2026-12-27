@@ -8,13 +8,21 @@ window.PAGE_AREAS = true;
 addEventListener('DOMContentLoaded', () => {
   const { html, put, plural } = window.markup;
   const $ = id => document.getElementById(id), S = () => window.shell;
-  let D = null, mine = false;
+  let D = null, mine = false, need = false, range = '';
+  let all = null; // sd:16089: Expand all or Collapse all, kept over a redraw; null opens the groups with a new message.
   // sd:11997: Mentions me shows the group's `mentioned` list, the newest messages, read or not, whose text or author
   // names the operator by a name on the setting row the read names (`mentions.list`). The read matches before it limits,
   // so plain unread messages hide no mention. The view is read-only: Mark read posts the newest unread row of the
   // unfiltered page and would clear messages this view does not show. A group whose match read its newest rows only
   // (`mention_scan`, sd:15861) says how many.
-  const shown = g => mine ? g.mentioned : g.messages;
+  // sd:16090: Needs me shows `attention`, the new messages that wait on the operator, and Range keeps the messages sent
+  // inside it. Either is read-only for the same reason. The two chips are one choice: the second press takes over.
+  const HOURS = { '1h': 1, '24h': 24, '7d': 168 };
+  const filtered = () => mine || need || !!range;
+  const shown = g => (mine ? g.mentioned : need ? g.attention : g.messages)
+    .filter(m => !range || Date.now() - Date.parse(m.at) <= HOURS[range] * 3600e3);
+  const none = g => range ? 'No such message in this range.' : need ? 'No new message here waits for you.' : !mine ? 'No messages filed yet.'
+    : g.mention_scan ? `None of its newest ${g.mention_scan} messages mentions you.` : 'No message here mentions you.';
   const when = iso => { const d = new Date(iso);
     return isNaN(d) ? String(iso || '') : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }); };
   // Threads: a message's thread is its parent's id; a reply whose parent this page does not hold stands alone.
@@ -36,29 +44,31 @@ addEventListener('DOMContentLoaded', () => {
     <p class="text">${m.text}</p></div>`;
   function group(g) {
     const ms = shown(g);
-    return html`<details class="msg-group" data-watcher="${g.watcher}"${g.unread ? html` open` : ''}>
+    return html`<details class="msg-group" data-watcher="${g.watcher}"${(all ? all === 'open' : filtered() ? ms.length : g.unread) ? html` open` : ''}>
       <summary>${g.watcher} ${g.unread ? html`<span class="count" title="${plural(g.unread, 'new message')}">${g.unread} new</span> ` : ''}<span class="n">${
-        plural(ms.length, mine ? 'mention' : 'message')}${mine && g.mention_scan ? ` in its newest ${g.mention_scan} messages` : ''}${g.more && !mine ? `, ${g.more} more new after Mark read` : ''}</span></summary>
+        plural(ms.length, mine ? 'mention' : 'message')}${mine && g.mention_scan ? ` in its newest ${g.mention_scan} messages` : ''}${g.more && !filtered() ? `, ${g.more} more new after Mark read` : ''}</span></summary>
       ${g.summary ? html`<p class="msg-summary">${g.summary}</p>` : html`<p class="why">The watcher has kept no summary.</p>`}
-      ${g.mark && !mine ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${g.mark}">Mark read</button></p>` : ''}
+      ${g.mark && !filtered() ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${g.mark}">Mark read</button></p>` : ''}
       ${ms.length ? html`<ol class="msg-list">${threads(ms).map(t => html`<li>${t.root ? one(t.root) : ''}${
         t.replies.length ? html`<ol>${t.replies.map(r => html`<li>${one(r)}</li>`)}</ol>` : ''}</li>`)}</ol>`
-        : html`<p class="why">${!mine ? 'No messages filed yet.' : g.mention_scan ? `None of its newest ${g.mention_scan} messages mentions you.` : 'No message here mentions you.'}</p>`}</details>`;
+        : html`<p class="why">${none(g)}</p>`}</details>`;
   }
   function draw() {
     if (!D) return;
     const groups = D.watchers.filter(g => S().view.inArea(g)), M = D.mentions;
     S().view.areaCounts(D.watchers);
-    const unread = groups.reduce((n, g) => n + g.unread, 0), mentioning = groups.reduce((n, g) => n + g.mentioned.length, 0);
+    const unread = groups.reduce((n, g) => n + g.unread, 0), match = groups.reduce((n, g) => n + shown(g).length, 0);
     $('sub').textContent = D.watchers.length ? `${plural(groups.length, 'watcher')} · ${unread} new${
-      mine ? ` · ${mentioning} mention you; Mark read works with Mentions me off` : ''}` : 'No watchers listed';
+      filtered() ? ` · ${match} ${mine ? 'mention you' : need ? 'need you' : 'in this range'}; Mark read works with the filters off` : ''}` : 'No watchers listed';
     // sd:13441: the newest Slack Daily Digest brief, one line under the heading; none filed, no line.
     const G = D.digest;
     $('digest').hidden = !G;
     put($('digest'), G ? html`<a href="${S().briefHref(G.item)}">Slack digest ${G.date}</a>${G.new ? html` <span class="count">new</span>` : ''}` : html``);
-    put($('tools'), M.names ? html`<button class="chip" type="button" data-mine="1" aria-pressed="${String(mine)}">Mentions me</button>${
+    put($('tools'), html`<button class="chip" type="button" data-need="1" aria-pressed="${String(need)}" title="New messages that name you or answer a thread you wrote in, with nothing from you since">Needs me</button>${
+      S().list.range('range', ['', ...Object.keys(HOURS)], range)}${M.names ? html`<button class="chip" type="button" data-mine="1" aria-pressed="${String(mine)}">Mentions me</button>${
       M.problems.length ? html` <span class="why">The mention list has lines it skips: ${M.problems.join('; ')}.</span>` : ''}`
-      : html`<p class="why">To show only messages that mention you, list your Slack handle, user id or name on <a href="/settings#f-${M.list}">Settings</a>.</p>`);
+      : html`<p class="why">To show only messages that mention you, list your Slack handle, user id or name on <a href="/settings#f-${M.list}">Settings</a>.</p>`}${
+      groups.length ? html`<span class="msg-folds"><button class="linkbtn" type="button" data-all="open">Expand all</button><button class="linkbtn" type="button" data-all="shut">Collapse all</button></span>` : ''}`);
     put($('groups'), html`${D.problems.length ? html`<p class="why">The watch list has lines no watcher reads: ${D.problems.join('; ')}.</p>` : ''}${
       groups.length ? groups.map(group) : D.watchers.length ? html`<p class="why">No watcher of this area is on a watch list. A plugin lists its own in its watchers key, on <a href="/settings">Settings</a>.</p>`
         : html`<p class="why">No watcher is on the watch list. <a href="/settings#f-${D.list}">Settings</a> lists one name per line.</p>`}`);
@@ -68,13 +78,20 @@ addEventListener('DOMContentLoaded', () => {
     draw, current: () => null, first: () => null, select() {}, unselect() {} });
   document.addEventListener('shell:area', draw);
   $('tools').addEventListener('click', e => {
-    if (!(e.target.closest && e.target.closest('[data-mine]'))) return;
-    mine = !mine; draw();
+    const to = s => e.target.closest?.(s);
+    if (to('[data-mine]')) { mine = !mine; need = false; draw(); $('tools').querySelector?.('[data-mine]')?.focus(); return; }
+    if (to('[data-need]')) { need = !need; mine = false; draw(); $('tools').querySelector?.('[data-need]')?.focus(); return; }
+    const fold = to('[data-all]'); if (!fold) return;
+    all = fold.dataset.all; draw(); $('tools').querySelector?.(`[data-all="${all}"]`)?.focus();
+  });
+  $('tools').addEventListener('change', e => {
+    if (e.target.dataset?.pick !== 'range') return;
+    range = e.target.value; draw(); $('tools').querySelector?.('[data-pick="range"]')?.focus();
   });
   $('groups').addEventListener('click', async e => {
     const b = e.target.closest && e.target.closest('button[data-read]');
-    // A button drawn before Mentions me went on: its mark would clear what the view does not show.
-    if (!b || mine) return;
+    // A button drawn before a filter went on: its mark would clear what the view does not show.
+    if (!b || filtered()) return;
     b.disabled = true;
     try {
       await S().post('/api/messages/read', { watcher: b.dataset.read, to: Number(b.dataset.to) });

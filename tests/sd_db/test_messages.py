@@ -303,6 +303,30 @@ class TheMentions(Case):
         self.assertEqual(names, ["ok"])
         self.assertEqual(len(problems), 2)
 
+    def test_attention_is_a_new_message_that_waits_on_the_operator(self):
+        """sd:16090: it names the operator or answers their thread, and they sent nothing in that thread since."""
+        writes.set_setting(self.db, messages.WATCHERS_KEY, "proj-example-watch\n")
+        writes.set_setting(self.db, messages.MENTIONS_KEY, "@operator\n")
+        def row(id, minute, text, **more):
+            return {"id": id, "text": text, "at": f"2026-11-30T17:{minute:02d}:00Z", **more}
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [
+            row("1", 0, "@operator look?"), row("2", 1, "@operator done?"), row("2.1", 2, "Yes", thread="2", own=True),
+            row("3", 3, "Mine", own=True), row("3.1", 4, "A reply", thread="3"), row("4", 5, "Plain"),
+            row("5", 6, "Theirs"), row("5.1", 7, "Not mine", thread="5"), row("6", 8, "I am @operator", own=True)]})
+        group = messages.read(self.db)["watchers"][0]
+        self.assertEqual([found["source_id"] for found in group["attention"]], ["3.1", "1"])
+        messages.mark_read(self.db, "proj-example-watch", group["mark"])
+        self.assertEqual(messages.read(self.db)["watchers"][0]["attention"], [])
+
+    def test_the_read_carries_every_read_message_of_the_last_seven_days(self):
+        """sd:16090: the page's range filters what the read sent, so a bound inside the range would hide messages."""
+        writes.set_setting(self.db, messages.WATCHERS_KEY, "proj-example-watch\n")
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [
+            {"id": str(n), "text": "plain", "at": writes.now()} for n in range(messages.READ_LIMIT + 9)]})
+        group = messages.read(self.db)["watchers"][0]
+        messages.mark_read(self.db, "proj-example-watch", group["mark"])
+        self.assertEqual(len(messages.read(self.db)["watchers"][0]["messages"]), messages.READ_LIMIT + 9)
+
 
 class ThroughTheHub(unittest.TestCase):
     """Lane review of build/sd-2988: a satellite's dashboard reads through a hub `remote.Connection`, which has no
