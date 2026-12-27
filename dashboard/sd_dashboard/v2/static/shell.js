@@ -310,7 +310,8 @@
   // it narrows, and the pick shows on those. The page filters with shell.view.inArea(row), counts with
   // shell.view.split(id, rows) and draws again on 'shell:area' (detail { id }, '' for All); 'shell:view' fires again for the
   // shown view too. The choice is the page's own, kept in localStorage. shell.view.area() is the choice, areaSet(id) makes
-  // it, as a link's ?realm= does on Tasks, and areaCounts(rows or { id: n }, view) puts each area's count beside its name.
+  // it, as a link's ?realm= does on Tasks, and areaCounts(rows or { id: n }, view) puts each area's count beside its name;
+  // null for rows a failed read did not give, so every area says it was not read and none says 0 (sd:15890).
   const AREAS = [{ id: '', label: 'All areas' }, ...(window.SHELL_AREAS || []).filter(a => a.id)], AKEY = `sd.area.${location.pathname}`, areaN = {};
   let areaNow = ''; try { areaNow = localStorage.getItem(AKEY) || ''; } catch (_) {}
   if (!window.PAGE_AREAS || !AREAS.some(a => a.id === areaNow)) areaNow = '';
@@ -325,7 +326,7 @@
     areaBox.hidden = !areaOn();
     const n = areaN[viewPanelId() || ''];
     // A null count is an area whose rows were not read: its name alone, where "· 0" would say it holds nothing (sd:15869).
-    [...areaSel.options].forEach((o, i) => { const said = n && n[o.value] !== null ? `${AREAS[i].label} · ${n[o.value] ?? 0}` : AREAS[i].label; if (o.textContent !== said) o.textContent = said; });
+    [...areaSel.options].forEach((o, i) => { const said = n === null ? `${AREAS[i].label} · not read` : n && n[o.value] !== null ? `${AREAS[i].label} · ${n[o.value] ?? 0}` : AREAS[i].label; if (o.textContent !== said) o.textContent = said; });
   }
   function areaCounts(rows, id = viewPanelId() || '') {
     const n = Array.isArray(rows) ? rows.reduce((m, r) => { if (r.area) m[r.area] = (m[r.area] || 0) + 1; return m; }, { '': rows.length }) : rows;

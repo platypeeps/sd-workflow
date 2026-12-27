@@ -1001,8 +1001,8 @@ class TheTicketsAreas(ScreenCase):
         out = self.run_page(self.SETUP + "ANSWER = () => [500, { error: 'database is locked' }]; show('issues'); await flush();"
                             " R.rows = ELS.issues.html;", issues_rows=AREA_ROWS)
         self.assertIn("Issues could not be read: database is locked", out["R"]["rows"])
-        self.assertEqual(out["areaCounts"]["issues"], {"all": 0})
-        self.assertEqual(out["areaCounts"]["intake"], {"all": 0})
+        # sd:15890: rows nobody read are no 0: null, which the pick draws as not read.
+        self.assertEqual(out["areaCounts"], {"issues": None, "intake": None})
 
     def test_a_plugins_row_lists_under_its_plugins_name_with_its_own_tracker(self):
         # pack sd:7753: the first group, by name, is the one open at the first draw.

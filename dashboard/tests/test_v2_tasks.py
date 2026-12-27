@@ -658,7 +658,7 @@ window.shell = { afterBulk, commands: C, post, getJSON, shown: stillShown, itemH
     const count = (id, n) => { (OUT.counts = OUT.counts || {})[id] = n; };
     function areaCounts(rows, id) {
       const n = Array.isArray(rows) ? rows.reduce((m, r) => { if (r.area) m[r.area] = (m[r.area] || 0) + 1; return m; }, { '': rows.length }) : rows;
-      (OUT.areaCounts = OUT.areaCounts || {})[id || ''] = Object.fromEntries(Object.entries(n).map(([k, c]) => [k || 'all', c]));
+      (OUT.areaCounts = OUT.areaCounts || {})[id || ''] = n && Object.fromEntries(Object.entries(n).map(([k, c]) => [k || 'all', c]));
     }
     function areaSet(id) {
       if (id === area() || !areas().some(a => a.id === id)) return;

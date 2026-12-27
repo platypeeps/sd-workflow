@@ -289,7 +289,7 @@
     }
     objects();
     draw();
-    window.shell?.view?.areaCounts?.(RAW && !RAW.error ? RAW.pulls : [], 'pulls');
+    window.shell?.view?.areaCounts?.(RAW && !RAW.error ? RAW.pulls : null, 'pulls');
     // The selected row's Details show this read's facts; a page opened with ?row=gh:… shows its row once read.
     if (chosen() && pullOf(chosen())) details(chosen(), false);
   }

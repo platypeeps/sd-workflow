@@ -2740,6 +2740,13 @@ class TheAreaPick(ViewCase):
         out = self.run_view("view.areaCounts({ '': 3, print: 3, sdw: null }); R.given = labels();")
         self.assertEqual(out["R"]["given"], ["All areas · 3", "Personal · 0", "3D-Printing · 3", "Writing"])
 
+    def test_a_view_whose_rows_were_not_read_says_so_on_every_area(self):
+        """sd:15890: a page passed an empty list for a read that failed, and the pick drew 0 for rows nobody read. The next
+        read that answers counts again."""
+        out = self.run_view("view.areaCounts(null); R.failed = labels(); view.areaCounts([{ area: 'print' }]); R.read = labels();")
+        self.assertEqual(out["R"]["failed"], [f"{name} · not read" for name in ("All areas", "Personal", "3D-Printing", "Writing")])
+        self.assertEqual(out["R"]["read"], ["All areas · 1", "Personal · 0", "3D-Printing · 1", "Writing · 0"])
+
     def test_split_counts_a_views_rows_in_the_pick_on_its_entry_and_every_area_in_the_pick(self):
         out = self.run_view("const rows = [{ area: 'print' }, { area: 'print' }, { area: 'sdw' }];\n"
                             "view.split('reports', rows); R.all = [ENTRY('reports').children[1].textContent, labels()];\n"

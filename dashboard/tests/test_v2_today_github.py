@@ -509,7 +509,7 @@ class TheAreaPick(unittest.TestCase):
     def test_a_read_that_failed_counts_no_row_and_a_pick_after_it_draws_nothing_new(self):
         out = self.page("show(); await flush(); R.said = ELS['github-sections'].html; AREA_PICK('print'); R.then = ELS['github-sections'].html;",
                         found=doc(error="database is locked"))
-        self.assertEqual(out["areaCounts"], {"pulls": {"all": 0}})
+        self.assertEqual(out["areaCounts"], {"pulls": None})
         self.assertIn("database is locked", out["R"]["said"])
         self.assertEqual(out["R"]["then"], out["R"]["said"])
 

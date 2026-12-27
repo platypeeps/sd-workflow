@@ -52,7 +52,7 @@
     try { doc = await window.shell.getJSON('/api/github/tracked'); } catch (e) { doc = { error: e.message }; }
     if (n !== reads) return; // of overlapping reads only the newest draws
     LAST = doc; draw(narrowed());
-    window.shell?.view?.areaCounts?.(doc.error ? [] : doc.rows, 'tracked');
+    window.shell?.view?.areaCounts?.(doc.error ? null : doc.rows, 'tracked');
   }
   document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'tracked' && !started) load(); });
   // github.js reads again after Sync from GitHub ends and on Read again; a view never shown stays unread.
