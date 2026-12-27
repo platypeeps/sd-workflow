@@ -94,8 +94,8 @@ def write_row(prefix: str, key: str, value: str | None, **shown: str | None) -> 
     """Write a fleet key's row (`None` unsets): whether one was written, and the value it replaced.
     `before=` as `sd_lib.set_database_setting` takes it."""
     if prefix == "sd":
-        return sd_lib.set_fleet_setting(key, value, **shown)
-    return sd_lib.set_database_setting(f"{prefix}.{key}", value, **shown)
+        return sd_lib.set_fleet_setting(key, value, None, **shown)
+    return sd_lib.set_database_setting(f"{prefix}.{key}", value, None, **shown)
 
 
 def config_get(args: argparse.Namespace) -> int:
