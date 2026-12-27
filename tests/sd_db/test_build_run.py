@@ -12256,6 +12256,21 @@ class Sweep(Case):
         self.assertEqual(build_run.sweep(self.db), [str(work)])
         self.assertFalse(work.exists())
 
+    def test_a_nested_repository_under_a_declared_folder_goes_with_the_tree(self):
+        """sd:15821: git lists a nested repository whole, so a gate's own clone under a declared folder kept the
+        tree. A pattern that names files never takes a folder, whatever its last name matches."""
+        work = self.blocked()
+        self.done()
+        exclude(work, ".ci/\nout/\n")
+        for nested in (".ci/pack", "out"):
+            support.git(self.repo, "init", "-q", str(work / nested))
+        self.generated(".ci/", "out/*", "ou*")
+        self.assertEqual(build_run.sweep(self.db), [])
+        self.assertEqual(build_run.kept_files(("git",), str(work), generated=(".ci/", "out/*", "ou*")), "!! out/")
+        shutil.rmtree(work / "out")
+        self.assertEqual(build_run.sweep(self.db), [str(work)])
+        self.assertFalse(work.exists())
+
     def test_an_undeclared_ignored_file_keeps_the_tree_and_every_declared_path(self):
         """sd:10752: one ignored file the repo does not declare keeps the tree whole; nothing is deleted."""
         work = self.blocked()
