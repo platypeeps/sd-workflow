@@ -320,10 +320,10 @@ class InterfaceTests(PluginFixture):
         newer = self.plugin("newer")
         for root in (good, newer):
             self.assertEqual(self.added(root)[0], 0)
-        self.plugin("newer", interface=PACK.INTERFACE + 1)
+        self.plugin("newer", interface=PACK.INTERFACE + 1, hologram={"panels": []}, dashboard={"holograms": True})
         entries = self.sd.described([str(good), str(newer)])
-        self.assertEqual([("interfaceError" in e, "manifestError" in e, e["interface"]) for e in entries],
-                         [(False, False, 1), (True, False, PACK.INTERFACE + 1)])
+        self.assertEqual([("interfaceError" in e, "manifestError" in e, "dashboardError" in e, e["interface"]) for e in entries],
+                         [(False, False, False, 1), (True, False, False, PACK.INTERFACE + 1)])
         self.assertEqual(records.rules_for("tip", home=self.tmp / "home", entries=entries).prefix, "qq")
         listed = self.run_sd("plugin", "list")
         self.assertIn("interface: ", next(line for line in listed.stdout.splitlines() if line.startswith("pp ")))

@@ -1146,6 +1146,19 @@ R.after = ELS.details.html; R.current = window.PAGE_LIST.current();""")
             self.assertIn(f'data-size="{shown}" aria-pressed="true"', out["R"]["pager"], asked)
             self.assertEqual(out.get("size"), kept, asked)
 
+    def test_a_link_that_names_a_row_opens_on_that_row_s_page(self):
+        """sd:16126: Today's timeline links the oldest of its events, which is past the first page."""
+        doc = json.loads(json.dumps(self.doc))
+        merge = next(event for event in doc["events"] if event["k"] == "merge")
+        doc["events"] = [{**merge, "id": f"merge:{n}"} for n in range(60)]
+        for address, shown, hidden in (("?row=x", "merge:55", "merge:0"), ("?page=1&row=x", "merge:0", "merge:55")):
+            out = self.run_page("""R.rows = ELS.rows.html;
+ELS.pager.listeners.click[0]({ target: { closest: () => ({ dataset: { p: '1' } }) } }); R.first = ELS.rows.html;""",
+                                doc=doc, pre=f"location.search = '{address}'; window.shell.row = () => 'merge:55';")
+            self.assertIn(f'data-id="{shown}"', out["R"]["rows"], address)
+            self.assertNotIn(f'data-id="{hidden}"', out["R"]["rows"], address)
+            self.assertIn('data-id="merge:0"', out["R"]["first"], "a page the reader picks holds")
+
     def test_a_page_number_must_be_a_positive_integer(self):
         base = self.run_page("R.rows = ELS.rows.html;")["R"]["rows"]
         self.assertIn("data-id=", base)

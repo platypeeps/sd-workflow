@@ -414,7 +414,11 @@ def describe(root: str) -> dict[str, object]:
     if isinstance(prefix, str):
         entry["prefix"] = prefix
     entry.update(_interface_block(manifest))
-    entry.update(_dashboard_block(manifest, root))
+    # A newer interface may add a key or change the pages block. Its pages do not load here, and either refusal would
+    # refuse every plugin's kinds, or the installer, for a version mismatch (sd:15848).
+    served = "interfaceError" not in entry
+    if served:
+        entry.update(_dashboard_block(manifest, root))
     try:
         # A prefix edited since `add` to a reserved one would hold the backbone's settings (review of build/sd-3953).
         validate_prefix(manifest, known={})
@@ -447,7 +451,8 @@ def describe(root: str) -> dict[str, object]:
     try:
         # A misspelled `skills` reads as one left out, and `sd_install.py --user` would prune its files: it
         # refuses on `manifestError`. Last, so the kinds and settings above are still listed.
-        validate_manifest_keys(manifest)
+        if served:
+            validate_manifest_keys(manifest)
         entry["description"] = validate_description(manifest)  # None lists as No description (sd:15418)
         if (name := validate_name(manifest)) is not None:
             entry["name"] = name  # what Settings calls the plugin, in place of its prefix (sd:15772)

@@ -84,7 +84,7 @@ addEventListener('DOMContentLoaded', () => {
   // ---------- State (mirrored in the URL) ----------
   const F = { kind: new Set(), repo: new Set(), state: '', q: '', range: '24h' }; // 7d is a read of its own; all, every event read and the journal's older records too, only a link sets (palette.py)
   const RANGES = ['1h', '24h', '7d'];
-  let page = 1, size = 50, selected = null;
+  let page = 1, size = 50, selected = null, seek = null; // seek: the row a link names, until the events are read
   function readURL() {
     const p = new URLSearchParams(location.search);
     // A kind the page does not draw (an old link's deploy or mail) is dropped, or it would hide every row.
@@ -95,6 +95,7 @@ addEventListener('DOMContentLoaded', () => {
     page = Number.isInteger(asked) && asked > 0 ? asked : 1; // a page is a positive integer; anything else is the first page
     size = [25, 50, 100, 200].includes(+p.get('size')) ? +p.get('size') : 50;
     selected = window.shell.row() || null;
+    seek = p.get('page') ? null : selected;
   }
   function writeURL() {
     const p = new URLSearchParams();
@@ -238,6 +239,8 @@ addEventListener('DOMContentLoaded', () => {
   const whereOf = e => e.k === 'command' || e.k === 'run' ? (e.item ? `sd:${e.item}` : e.job || e.ref || '') : e.ref || '';
   function renderRows() {
     const all = EVENTS.filter(match);
+    // A link that names a row and no page opens on that row's page: Today's timeline lists more events than one page holds.
+    if (seek && EVENTS.length) { page = Math.floor(Math.max(0, all.findIndex(e => e.id === seek)) / size) + 1; seek = null; }
     const pages = Math.max(1, Math.ceil(all.length / size)); page = Math.min(page, pages);
     const rows = all.slice((page - 1) * size, page * size);
     const perHour = all.reduce((a, e) => (a[e.at.slice(0, 13)] = (a[e.at.slice(0, 13)] || 0) + 1, a), {});
