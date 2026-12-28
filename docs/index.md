@@ -40,6 +40,7 @@ It binds to loopback: nothing outside the machine reaches it unless you set that
 
 ## Pages
 
+- [Look first](quickstart.md#look-first-install-nothing): the dashboard with sample data, and nothing installed.
 - [Quick start](quickstart.md): one machine, from zero to a working dashboard, with one command.
 - [The dashboard](dashboard-tour.md): a tour by sidebar group, and how the filters work.
 - [Plugins](plugins.md): how to write one and how to install one.

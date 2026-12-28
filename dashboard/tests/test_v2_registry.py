@@ -57,6 +57,7 @@ def rail_map() -> dict:
             "SHELL_VIEWS": {page.section: found for page in v2.CORE if (found := plugins.page_views(v2.HERE / page.html))},
             "SHELL_INSTALLED": [], "SHELL_AREAS": [{"id": "personal", "label": "Personal"}], "SHELL_ORDER": {}, "SHELL_FIRST_RUN": False,
             "SHELL_PREVIEW": None,
+            "SHELL_SAMPLE": False,
             # The feedback link: the new-issue page of this checkout's origin, or none where it has none.
             "SHELL_FEEDBACK": {"core": forge.feedback_url(str(HERE.parent)), "pages": {}}}
 

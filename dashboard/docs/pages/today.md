@@ -102,7 +102,7 @@ Queue's Last 7 days moved to Metrics' Lane times view (pack sd:7233).
 The Timeline view is one chart on one time axis (pack sd:7681): Today's
 Landed, Jobs, Briefs and Live lanes from `/api/now`'s `track`, which carries 7
 days of marks, then one lane per Activity kind (Merges, Runs, Reviews,
-Commands) from `GET /api/activity?range=7d`, read when the view first shows
+Commands, and one per plugin page with events, sd:16126) from `GET /api/activity?range=7d`, read when the view first shows
 and on each Read again after. The 24h and 7d tiles pick the window the axis,
 the marks and the table draw; `?range=7d` keeps the longer one. A kind whose
 read failed draws a hatched lane with the reason, even in a window with no

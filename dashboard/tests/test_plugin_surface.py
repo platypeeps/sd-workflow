@@ -9,6 +9,7 @@ so a rename adds the new name here and keeps the old one in `ALIASES` until the 
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import io
 import os
@@ -57,6 +58,7 @@ CODE = {
     "sd_db.hub": ("configured",),
     "sd_db.operations": ("LaunchdBackend", "job_state"),
     "sd_db.paths": ("expand",),
+    "sd_db.plugin_state": ("drop_plugin_rows", "plugin_rows"),
     "sd_db.progress": ("CANCELLABLE_TASK_KINDS",),
     "sd_db.projection": ("ProjectionRefusal", "designated_rows", "mark_writing", "plan", "record_row", "request_for"),
     "sd_db.repos": ("RepoRefusal", "registered", "repo_channels", "row_for", "set_declaration"),
@@ -64,8 +66,8 @@ CODE = {
     "sd_db.untrusted": ("RULE", "wrap"),
     "sd_db.workflow": ("AREAS", "SWEEP_WAIT_QUESTION", "StaleItem", "WorkflowError", "add_item_note", "capture_task",
                        "item_area", "item_state"),
-    "sd_db.writes": ("SETTING_VALUE_LENGTH", "SettingStale", "add_note", "now", "read_settings", "set_item_fields",
-                     "set_note_body", "set_setting", "set_view", "unresolved_state"),
+    "sd_db.writes": ("SETTING_VALUE_LENGTH", "SettingStale", "add_note", "now", "read_settings", "record_state",
+                     "set_item_fields", "set_note_body", "set_setting", "set_view", "unresolved_state"),
     "sd_db.writing": ("mirror_texts", "piece_out", "piece_parked"),
     # The pack's command modules, which a plugin's own command imports beside `bin/`.
     "sd_fleet": ("agents_placeholder", "owner_slug"),
@@ -162,7 +164,8 @@ def missing(names: dict) -> list[str]:
 
 class TheSurface(unittest.TestCase):
     def test_every_name_plugin_code_imports_is_there(self):
-        self.assertEqual(missing(CODE), [], "a plugin imports each of these: keep the name, or keep it as an alias")
+        self.assertEqual(missing(CODE), [], "a plugin imports each of these: keep the name, or keep it as an "
+                                             "alias; a removed one raises INTERFACE_OLDEST")
 
     def test_every_name_the_plugin_tests_import_is_there(self):
         self.assertEqual(missing(TESTS), [], "the plugin repository's tests import or patch each of these")
@@ -195,6 +198,15 @@ class TheSurface(unittest.TestCase):
                 self.assertEqual(status, 200, staged)
                 self.assertEqual(sorted(str(path.relative_to(tmp)) for path in Path(tmp).rglob("*") if path.is_file()),
                                  [f"patched/staged/{staged['sha256']}"])
+
+    def test_the_guide_names_each_field_a_page_takes(self):
+        """sd:16126: a plugin's `PAGE` passes these by name, so a renamed field breaks it as a renamed import does."""
+        from sd_dashboard.v2.pages import Page
+
+        text = DOC.read_text(encoding="utf-8")
+        fields = [field.name for field in dataclasses.fields(Page)]
+        self.assertIn("events", fields)
+        self.assertEqual([name for name in fields if f"`{name}`" not in text], [])
 
     def test_the_guide_lists_every_name_plugin_code_imports(self):
         """`docs/plugins.md` lists what a plugin may import: one table row for each module of `CODE`, with its names."""

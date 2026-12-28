@@ -403,7 +403,9 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
     for entry in entries:
         prefix, root = entry.get("prefix") or "", str(entry.get("root") or "")
         prefix = prefix if isinstance(prefix, str) else repr(prefix)
-        why = (entry.get("why") if not entry.get("readable") else entry.get("manifestError") or entry.get("dashboardError"))
+        # The interface first (sd:15848): a newer plugin's new key is a `manifestError` too, and "update the pack" is the answer.
+        why = entry.get("why") if not entry.get("readable") else (
+            entry.get("interfaceError") or entry.get("manifestError") or entry.get("dashboardError"))
         if why or not re.fullmatch(r"[a-z]{2,8}", prefix):
             skipped.append({"prefix": prefix, "root": root, "head": entry.get("head"),
                             "why": str(why or f"prefix {prefix!r} is not a plugin prefix")})

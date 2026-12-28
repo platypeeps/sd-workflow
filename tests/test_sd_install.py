@@ -22,6 +22,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -2686,7 +2687,7 @@ class SoloTests(InstallerHarness):
         self.assertIn(f"wrote the dashboard's local config {self.config}", output)
         self.assertTrue(self.receipt["owned"], "--solo runs --user first")
         self.assertIn("This machine stands alone: no hub, no satellite, nothing on a schedule.", output)
-        self.assertIn("Set a repo up: python3 bin/sd_install.py --repo PATH", output)
+        self.assertIn(f"Set a repo up: python3 {shlex.quote(str(REPO_ROOT / 'bin' / 'sd_install.py'))} --repo PATH", output)
 
     def test_a_second_run_keeps_the_database_and_the_config_and_files_no_task_again(self):
         self.solo()
@@ -2933,7 +2934,7 @@ class SoloTests(InstallerHarness):
                 self.assertEqual("Not found: codex. A second model reviews each change; any reviewer in "
                                  "providers.yaml will do." in output, shown)
                 self.assertIn("serve, then open http://127.0.0.1:8767", output)
-                self.assertIn("python3 bin/sd_install.py --jobs on runs builds and merges unattended", output)
+                self.assertIn(f"python3 {shlex.quote(str(REPO_ROOT / 'bin' / 'sd_install.py'))} --jobs on runs builds and merges unattended", output)
 
     def test_usage_names_the_mode_and_it_is_exclusive(self):
         self.assertIn("--solo [PATH]", sd_install.USAGE)
@@ -5090,6 +5091,28 @@ class PluginPayloadTests(InstallerHarness):
         verified = io.StringIO()
         self.assertEqual(sd_install.cmd_verify(self.context_for(checkout), verified), 1)
         self.assertIn("source_payload_invalid", verified.getvalue())
+
+    def test_a_plugin_for_a_newer_interface_keeps_what_it_installed(self):
+        """sd:15848: its manifest may list its files under a key this pack does not know, so none leaves until it reads."""
+        checkout = self.checkout_with_commands("sd")
+        root = self.plugin(skills=["sd-example"], agents=["sd-example-agent"], bin=["sd-example-kit"])
+        (root / "bin").mkdir()
+        (root / "bin" / "sd-example-kit").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "bin" / "sd-example-kit").chmod(0o755)
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
+        installed = [self.home / ".claude" / "skills" / "sd-example" / sd_install.SKILL_FILE,
+                     self.home / ".claude" / "agents" / "sd-example-agent.md",
+                     self.home / ".local" / "bin" / "sd-example-kit"]
+        newer = {"prefix": "example", "interface": 99, "skils": ["sd-example"]}
+        for run in ("first", "second"):  # the rows stay in the receipt, so a later install still owns the files
+            (root / "sd-plugin.json").write_text(json.dumps(newer), encoding="utf-8")
+            out = io.StringIO()
+            self.assertEqual(sd_install.cmd_user(self.context_for(checkout), out), 0, out.getvalue())
+            self.assertEqual([path for path in installed if not path.exists()], [], run)
+            self.assertIn("kept: a plugin needs another interface", out.getvalue())
+        (root / "sd-plugin.json").write_text(json.dumps({"prefix": "example", "interface": 1}), encoding="utf-8")
+        self.assertEqual(sd_install.cmd_user(self.context_for(checkout), io.StringIO()), 0)
+        self.assertEqual([path for path in installed if path.exists()], [])
 
     def test_a_plugin_that_stops_reading_refuses_and_keeps_what_it_installed(self):
         """Review of build/sd-4598: a plugin that does not read this run (a stalled mount, a manifest

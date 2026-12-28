@@ -256,8 +256,9 @@ def sections(text: str, value) -> list[dict]:
     return out
 
 
-def document(connection, *, now: str) -> dict:
-    """The Help page's one read: `{read, phrases, sections, problems}`; a source that fails is a problem, named."""
+def document(connection, *, now: str, live: str | None = None) -> dict:
+    """The Help page's one read: `{read, phrases, sections, problems}`; a source that fails is a problem, named.
+    `live` is the text each `LIVE` value shows in place of its read, on a sample (sd:15849)."""
     problems: list[str] = []
     try:
         rows = phrases()
@@ -275,7 +276,7 @@ def document(connection, *, now: str) -> dict:
                 elif token == "count":
                     cache[key] = {"live": key, "value": _count(connection, name)}
                 elif name in LIVE:
-                    cache[key] = {"live": key, "value": LIVE[name]()}
+                    cache[key] = {"live": key, "value": LIVE[name]() if live is None else live}
                 else:
                     raise ValueError(f"help.md names {key}, which no source reads")
             except Exception as error:  # noqa: BLE001 - every failure is shown on the page, by name

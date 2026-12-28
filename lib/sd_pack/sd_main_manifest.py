@@ -11,6 +11,8 @@ import sd_lib
 from sd_main_base import (
     DRIVERS,
     FIELD_PATTERN,
+    INTERFACE,
+    INTERFACE_OLDEST,
     KIND_KEYS,
     KIND_REQUIRED,
     MANIFEST_NAME,
@@ -54,6 +56,35 @@ MANIFEST_KEYS = frozenset(
     {"prefix", "interface", "kinds", "store", "config", "issues", "dashboard", "vendor",
      "workflow", "skills", "agents", "bin", "description", "name", "channels"}
 )
+
+#: Where a message about a version sends its reader.
+INTERFACE_GUIDE = "docs/plugins.md, Interface versions"
+
+
+def validate_interface(manifest: dict[str, object]) -> str:
+    """`interface`: the plugin interface this plugin was written for (sd:15848), judged against what this pack serves.
+
+    A warning for an older one still served, "" for the current one, a refusal for any other. A manifest that names
+    none reads as 1: every plugin written before the key had a meaning. Run it before `validate_manifest_keys`, so a
+    newer plugin with a newer key hears "update the pack" and not "unknown key".
+    """
+
+    value = manifest.get("interface", 1)
+    if type(value) is not int or value < 1:  # `true` is an int to isinstance
+        raise Refusal(f"`interface` is {json.dumps(value)[:40]}; write the version as a whole number of 1 or more, "
+                      f"such as {INTERFACE}")
+    unnamed = "" if "interface" in manifest else " (the manifest names no `interface`, so it reads as 1)"
+    if value > INTERFACE:
+        raise Refusal(f"the plugin is written for interface {value} and this pack is at interface {INTERFACE}. Update "
+                      f"the pack, or pin an older plugin commit with `sd plugin update NAME --commit SHA`")
+    if value < INTERFACE_OLDEST:
+        raise Refusal(f"the plugin is written for interface {value}{unnamed} and this pack serves {INTERFACE_OLDEST} to "
+                      f"{INTERFACE}. Update the plugin: see {INTERFACE_GUIDE}")
+    if value < INTERFACE:
+        return (f"the plugin is written for interface {value}{unnamed} and this pack is at interface {INTERFACE}, "
+                f"which still serves it: see {INTERFACE_GUIDE}")
+    return ""
+
 
 #: The most characters a plugin's `description` may hold: one or two plain sentences (sd:15418).
 DESCRIPTION_LIMIT = 300

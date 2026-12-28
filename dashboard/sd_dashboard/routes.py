@@ -533,7 +533,7 @@ def _get_execution(handler, context, match, split, parameters, connection):
 
 
 def _get_now(handler, context, match, split, parameters, connection):
-    from . import now_screen
+    from . import now_screen, queue_screen
 
     # The fleet child, the shadow read and the launchd jobs, for
     # a page that was opened first: the document describes this machine.
@@ -546,7 +546,9 @@ def _get_now(handler, context, match, split, parameters, connection):
     try:
         # `aged`: today.js reads once more on a `refreshing` area, so an aged fleet read is no wait (sd:15865).
         document = now_screen.document(connection, now=now, fleet=getattr(handler.fleet_backend, "aged", handler.fleet_backend),
-                                       jobs=handler.operations_backend, jev=handler.jev_command)
+                                       jobs=handler.operations_backend, jev=handler.jev_command,
+                                       lanes=handler.machine and (lambda connection, now: queue_screen.shared(
+                                           connection, now=now, machine=handler.machine)))
     except BaseException:
         handler.badges.remember(split.path, None, now, ticket)
         raise
