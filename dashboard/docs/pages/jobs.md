@@ -19,7 +19,7 @@ and Ignore, which this view shares.
 
 `#view=cadence`, `cadence.js` over `GET /api/briefs`: a lane per brief source, a
 tick per brief, over 24 hours, 7 or 30 days, and the same as a table. A tick or
-a source opens on Briefs. The Missed lamp is unknown: no watchdog reader exists.
+a source opens on Briefs.
 
 ## Reports
 

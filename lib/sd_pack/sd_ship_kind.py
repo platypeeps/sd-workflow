@@ -111,9 +111,10 @@ def lead_prior(operation: Any, head: str, lens: str | None, underway: tuple[Any,
     """The lead's pass as the report the lane's first pass verifies `head` from, or {}: the full review (sd:15846).
 
     It stands when every commit since it changes only design records, docs pages and READMEs
-    (`sd_review_lenses.lead_fix_scope`, `pages`). Its open blockers go with it. An item's plain review only:
-    a no-item history, a lens, and a `--restart-review`, which asks for a fresh review, are read whole. So is a
-    record already `underway`: a pass stored, a binding moved, a retry or an additional request.
+    (`sd_review_lenses.lead_fix_scope`, `pages`). Its open blockers go with it, into a
+    full review too (`lead_base`). An item's plain review only: a no-item history, a lens, and a `--restart-review`,
+    which asks for a fresh review, are read whole. So is a record already `underway`: a pass stored, a binding
+    moved, a retry or an additional request.
     A record or a repository that does not read is unknown, so it is read whole too, and stderr says why."""
     state = operation.state
     if lens is not None or any(underway) or not isinstance(operation.history, ItemHistory) or any(
@@ -124,8 +125,8 @@ def lead_prior(operation: Any, head: str, lens: str | None, underway: tuple[Any,
         if record is None:
             return {}  # `lead_reviewed` said so
         _lens, policy, _route, unread = declared_lens(operation.root)
-        if policy is None or not isinstance(record.get("copilot_automatic"), bool):
-            scope: list[str] | str = unread or "the lead pass does not say whether it asks for a Copilot review"
+        if policy is None:
+            scope: list[str] | str = unread
         else:
             scope = sd_review_lenses.lead_fix_scope(operation.root, record, head, since,
                                                     f"refs/remotes/origin/{state['base']}", policy, pages=True)
@@ -134,5 +135,15 @@ def lead_prior(operation: Any, head: str, lens: str | None, underway: tuple[Any,
     if isinstance(scope, str):
         print(f"sd-ship: full branch review: {scope}", file=sys.stderr)
         return {}
-    print(f"sd-ship: verifying the prose since the lead pass of {record['head'][:12]}: {', '.join(scope)}", file=sys.stderr)
-    return sd_review_lenses.lead_fix_report(record)
+    lead = sd_review_lenses.lead_fix_report(record)
+    print(f"sd-ship: verifying the prose since the lead pass of {record['head'][:12]}: {', '.join(scope)}" if lead_base(lead) else
+          "sd-ship: full branch review: the lead pass selects an automatic Copilot review, or does not say; "
+          f"resuming the findings of its pass of {record['head'][:12]}", file=sys.stderr)
+    return lead
+
+
+def lead_base(lead: dict) -> str | None:
+    """The `--base` of a first pass that continues `lead`, its head; None, the whole branch, with no lead or one that
+    selects an automatic Copilot review, or does not say: the prose alone selects none (sd:16068). That pass resumes
+    `lead`, so no open blocker of it is dropped."""
+    return lead["subject"]["head"] if lead and lead["remote_reviews"]["copilot"]["automatic"] is False else None
