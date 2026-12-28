@@ -305,9 +305,12 @@ Every built-in is on until you turn it off. In Settings, under Plugins, **Built 
 In a terminal the same two verbs do it:
 
 ```bash
-sd plugin remove messages                      # turn it off; its settings and rows stay
-sd plugin add ~/repos/sd-workflow/plugins/messages   # turn it on, from the pack's checkout
+sd plugin remove messages    # turn it off; its settings and rows stay
+sd plugin add messages       # turn it on
 ```
+
+Use the name, not a folder: `sd` turns on the copy of the pack that it runs from. It refuses the same folder in another checkout of the pack.
+For a plugin folder of your own with that name, write `./messages`.
 
 - Off, its pages, their API and its sidebar entry are gone after a dashboard restart. Its own commands, such as `sd reports messages`, refuse at once and write nothing.
 - The machine config's list `plugins_off` holds the names that are off. No list means that every built-in is on.

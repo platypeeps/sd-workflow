@@ -370,9 +370,22 @@ def named_manifest(path: str, does: str) -> pathlib.Path:
     return root / MANIFEST_NAME if root.is_dir() else root
 
 
+def refuse_foreign_built_in(root: pathlib.Path) -> None:
+    """Refuse another pack checkout's built-in (sd:16113): installed, it would hold the prefix and serve that
+    checkout's code in place of this pack's own. A machine may run `sd` from a tree that is not the reader's clone."""
+
+    ours = shipped()
+    if str(root) not in ours.values() and root.parent.name == "plugins" and (
+            root.parents[1] / "lib" / "sd_pack" / "sd_main_plugin.py").is_file():
+        own = f"turn on this pack's own with `sd plugin add {root.name}`" if root.name in ours else "update this pack to get it"
+        raise Refusal(f"{root} is another pack checkout's built-in: {own}")
+
+
 def add(args: argparse.Namespace) -> int:
-    manifest_path = named_manifest(args.path, "`add` registers")
+    # A built-in goes by its name, as in `remove`: its folder is the running pack's, wherever that is.
+    manifest_path = named_manifest(shipped().get(args.path, args.path), "`add` registers")
     manifest = read_manifest(manifest_path)
+    refuse_foreign_built_in(manifest_path.parent)
 
     plugin_root = str(manifest_path.parent)
     warning = validate_interface(manifest)

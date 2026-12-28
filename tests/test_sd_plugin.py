@@ -1329,6 +1329,33 @@ class BuiltInTests(PluginFixture):
                 self.assertEqual([entry["root"] for entry in json.loads(self.run_sd("plugin", "list", "--json").stdout)
                                   if entry.get("prefix") == "messages"], [held])
 
+    def test_the_documented_commands_turn_this_pack_s_built_in_off_and_on(self) -> None:
+        """By name, so they hold on a machine whose `sd` runs from a serving tree that is not the reader's clone."""
+        text = (REPO_ROOT / "docs" / "plugins.md").read_text(encoding="utf-8")
+        steps = re.findall(r"^sd plugin (\w+) (\S+) +# turn it", text, re.M)
+        self.assertEqual([verb for verb, _ in steps], ["remove", "add"])
+        for verb, name in steps:
+            done = self.run_sd("plugin", verb, name)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.config(), {})
+        self.assertIn("messages", self.built_in())
+
+    def test_another_pack_checkout_s_built_in_is_not_installed(self) -> None:
+        """Installed, it would hold the prefix and serve that checkout's code in place of this pack's own."""
+        other = self.tmp / "other-pack"
+        shutil.copytree(self.root, other / "plugins" / "messages")
+        (other / "lib" / "sd_pack").mkdir(parents=True)
+        (other / "lib" / "sd_pack" / "sd_main_plugin.py").touch()
+        for config in ({"plugins_off": ["messages"]}, {}):
+            self.write_config(config)
+            for path in (other / "plugins" / "messages", other / "plugins" / "messages" / "sd-plugin.json"):
+                with self.subTest(config=config, path=path.name):
+                    refused = self.run_sd("plugin", "add", str(path))
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""), refused.stderr)
+                    self.assertIn("another pack checkout's built-in", refused.stderr)
+                    self.assertIn("sd plugin add messages", refused.stderr)
+                    self.assertEqual(self.config(), config)
+
     def test_a_plugin_takes_a_built_in_s_prefix_only_while_it_is_off(self) -> None:
         mine = self.plugin("mine", prefix="messages")
         refused = self.run_sd("plugin", "add", str(mine))
