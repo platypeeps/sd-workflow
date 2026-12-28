@@ -105,7 +105,7 @@ class TheBadge(ReportsCase):
             {"label": "Blog Ideas", "n": 2, "href": "/sdw/writing#ideas"},
             {"label": "Tips", "n": 1, "href": "/sdw/writing#tips"},
             {"label": "Market Watch", "n": 1, "href": "/sdw/watches?stage=candidate"},
-            {"label": "News leads", "n": 1, "href": "/decide#view=ideas"}])
+            {"label": "News leads", "n": 1, "href": "/decide?area=all#view=ideas"}])
 
     def test_today_links_no_page_the_sdw_plugin_took(self):
         """pack sd:11262: Writing, Watches and Studio serve under /sdw from the plugin; core has no /writing."""

@@ -1208,20 +1208,20 @@ def core_setting(key: str, environ: Mapping[str, str] | None = None) -> str | No
     return file_setting(key, environ)
 
 
+def preview_items(environ: Mapping[str, str] | None = None) -> list[str]:
+    """The item ids `SD_PREVIEW` names for this process, none when it is unset. One that is no id list raises."""
+    named = (os.environ if environ is None else environ).get("SD_PREVIEW")
+    if named and not re.fullmatch(CORE_CONFIG["preview"]["pattern"], named):
+        raise ConfigError("SD_PREVIEW is not a comma-separated list of item ids")
+    return named.split(",") if named else []
+
+
 def preview_on(item: int, environ: Mapping[str, str] | None = None) -> bool:
     """Whether the preview switch names `item` (sd:15925): `SD_PREVIEW` first, then the `sd.preview` row.
 
-    The variable adds ids for one process and never removes one. A row that does not read raises
-    (`fleet_setting`), and so does a variable that is no id list: unknown, never off.
+    The variable adds ids and removes none. A row that does not read raises (`fleet_setting`): unknown, never off.
     """
-    env = os.environ if environ is None else environ
-    named = env.get("SD_PREVIEW")
-    if named:
-        if not re.fullmatch(CORE_CONFIG["preview"]["pattern"], named):
-            raise ConfigError("SD_PREVIEW is not a comma-separated list of item ids")
-        if str(item) in named.split(","):
-            return True
-    return str(item) in (core_setting("preview", environ) or "").split(",")
+    return str(item) in preview_items(environ) or str(item) in (core_setting("preview", environ) or "").split(",")
 
 
 def file_setting(key: str, environ: Mapping[str, str] | None = None) -> str | None:

@@ -38,10 +38,14 @@ import re
 
 from . import publishing
 
-__all__ = ["ROWS", "SOURCE", "document", "rows", "topics"]
+__all__ = ["READ_BYTES", "ROWS", "SOURCE", "document", "rows", "topics"]
 
-#: The most rows the page takes; one more is read to know whether the list was cut.
-ROWS = 200
+#: The most rows the page takes, of every area together (sd:15783); one more is read to know whether the list was cut.
+#: shortcut: the newest 1,000 (439 filed by 2026-12-28), page the read in the server once the page says it was cut.
+ROWS = 1000
+#: The most bytes a POST `/api/briefs/read` may hold: Mark all read sends every new row in one body, and one `{item, sha256}`
+#: is under 128 bytes at the longest id. The server's own 64 KB bound refused a list past about 690 (sd:15783).
+READ_BYTES = ROWS * 128
 #: The longest lead the page shows, in characters (`routine_briefs.LEAD`).
 LEAD = 200
 #: Why no brief has a failure, a cadence or an unread state.

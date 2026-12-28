@@ -1346,8 +1346,8 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
                 options = re.findall(r'<option value="([^"]*)"', select.group(0))
                 # A picked kind stays a value: a done or parked idea or followup is Tasks' (class pass of sd:11216).
                 self.assertFalse({"idea", "followup", "base:blog-idea"} & set(options) - {search.partition("=")[2]}, options)
-                self.assertIn('<a href="/decide#view=ideas">Ideas 2</a>', out["R"]["link"])
-                self.assertIn('<a href="/decide#view=followups">Followups 1</a>', out["R"]["link"])
+                self.assertIn('<a href="/decide?area=all#view=ideas">Ideas 2</a>', out["R"]["link"])
+                self.assertIn('<a href="/decide?area=all#view=followups">Followups 1</a>', out["R"]["link"])
         self.assertEqual(out["areaCounts"][""]["personal"], 2, "the seeded task and work row; its followup is Decide's")
 
     def test_a_followup_a_run_filed_stays_on_the_tasks_board(self):

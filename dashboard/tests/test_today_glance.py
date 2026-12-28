@@ -421,7 +421,7 @@ class TheDigestCard(ReaderCase):
         self.assertIn("<details><summary>1 merged item</summary>", card)
         self.assertIn("#7 Fix the link</a> · pack · PR #13", card)
         self.assertIn("backup failed with exit 1</b> · the disk was full · Retry it from Today, or run: launchctl kickstart fixture/backup", card)
-        self.assertIn('<a href="/decide">2 questions wait</a>', card)
+        self.assertIn('<a href="/decide?area=all">2 questions wait</a>', card)
 
     def test_a_quiet_night_says_so_and_a_failed_read_says_why(self):
         self.doc["digest"] = {"merged": [], "more": 0, "prs": [], "failed": [], "questions": 0, "error": ""}

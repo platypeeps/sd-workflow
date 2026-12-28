@@ -211,6 +211,8 @@ class TheDocument(BriefCase):
         self.assertEqual((doc["reader"]["capped"], doc["reader"]["total"], doc["reader"]["shown"]), (True, None, briefs_screen.ROWS))
         self.assertEqual(len(doc["briefs"][0]["lead"]), briefs_screen.LEAD)
         self.assertFalse(self.doc()["reader"]["capped"])
+        # sd:15783: an area's page held its newest 200 briefs, so a page of every area reads more than one area's.
+        self.assertFalse(self.doc(reader=lambda _: many[:500])["reader"]["capped"])
 
 
 #: Topic rows (system sd:5778): title, stage, slug, body. Memory is newest first; a topic may lack either section.
@@ -1029,9 +1031,28 @@ R.list = ELS.range.html; ELS.range.listeners.change[0]({ target: { type: 'select
 R.after = ELS.range.html; R.urls = OUT.urls.slice(-1);""")
         self.assertEqual(out["R"]["views"], [["list", "Briefs", "b"]])
         select = '<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range">'
-        self.assertIn(select + '<option value="24h">1 day</option><option value="7d" selected>7 days</option><option value="30d">30 days</option></select>', out["R"]["list"])
+        self.assertIn(select + '<option value="24h">1 day</option><option value="7d" selected>7 days</option><option value="30d">30 days</option><option value="all">All</option></select>', out["R"]["list"])
         self.assertIn('<option value="30d" selected>30 days</option>', out["R"]["after"])
         self.assertEqual(out["R"]["focus"], "range", "the redraw replaced the select, so the pick lost the keyboard")
+
+    def test_the_all_range_reaches_a_brief_older_than_30_days_and_stays_in_the_url(self):
+        """sd:15783: an area's page listed every brief of the area, and Briefs' longest range was 30 days, so its Area pick
+        reached fewer. All is every brief the read holds; a cut read still says its count is a floor."""
+        doc = json.loads(json.dumps(self.page_doc))
+        old = {**doc["briefs"][-1], "id": "2026-06-16 - Old Brief", "subj": "2026-06-16 - Old Brief", "item": 9999, "day": "2026-06-16", "at": None}
+        doc["briefs"].append(old)
+        read = "R.rows = ELS.rows.html; R.ann = ELS.annunciator.html; R.url = OUT.urls.slice(-1); R.range = ELS.range.html;"
+        month = self.run_page(read, answer=f"() => [200, {json.dumps(doc)}]", search="?range=30d")["R"]
+        self.assertNotIn("Old Brief", month["rows"])
+        out = self.run_page(read, answer=f"() => [200, {json.dumps(doc)}]", search="?range=all")["R"]
+        self.assertIn("Old Brief", out["rows"])
+        self.assertIn(f"<b>{len(doc['briefs'])}</b> in all", out["ann"])
+        self.assertIn('<option value="all" selected>All</option>', out["range"])
+        self.assertEqual(out["url"], [[["range", "all"]]] if isinstance(out["url"][0], list) else ["?range=all"])
+        doc["reader"].update(capped=True, total=None)
+        cut = self.run_page(read, answer=f"() => [200, {json.dumps(doc)}]", search="?range=all")["R"]
+        self.assertIn("at least <b>", cut["ann"])
+        self.assertIn("Old Brief", self.run_page(read, answer=f"() => [200, {json.dumps(doc)}]", search="?range=all&day=2026-06-16")["R"]["rows"])
 
     def test_cadence_is_a_view_of_jobs_that_reads_the_briefs_when_it_shows(self):
         """sd:15977: the Brief Cadence page is Jobs' third view: its own lamps, range and lanes, read on its first show."""
@@ -1360,6 +1381,36 @@ class TheReadMark(BriefCase):
         self.assertEqual(briefs_screen.read_request({"items": [{"item": item, "sha256": "f" * 64}]})(self.connection),
                          {"marked": [], "already": [], "changed": [item]})
         self.assertEqual(self.doc()["attention"]["n"], 5)
+
+
+class TheFullList(BrowserSession):
+    """Review of sd:15783: Range: All shows up to `ROWS` new briefs, and Mark all read sends each in one body, over the
+    server's 64 KB bound for a POST: the press marked nothing."""
+
+    def test_mark_all_read_takes_every_brief_the_page_can_hold(self):
+        with workflow.transaction(self.connection):
+            for n in range(briefs_screen.ROWS):
+                create_item(self.connection, kind="report", title=f"2026-09-01 - Brief {n}", status="done", source=routine_briefs.SOURCE,
+                            external_id=f"2026-09-01 - Brief {n}", fields={"brief": {
+                                "series": "Brief", "day": "2026-09-01", "at": NOW, "words": 1, "lead": "", "sha256": f"{n:064x}"}})
+        doc = json.loads(self.request("/api/briefs", headers={"Cookie": self.cookie})[2])
+        items = [{"item": b["item"], "sha256": b["sha256"]} for b in doc["briefs"] if b["new"]]
+        self.assertEqual(len(items), briefs_screen.ROWS)
+        self.assertGreater(len(json.dumps({"items": items}, separators=(",", ":"))), server.MAX_BODY)
+        status, _, answer = self.post("/api/briefs/read", {"items": items})
+        self.assertEqual((status, answer.get("error"), len(answer.get("marked", []))), (200, None, briefs_screen.ROWS))
+        self.assertEqual(briefs_screen.document(self.connection, now=NOW)["attention"]["n"], 0)
+
+    def test_the_bound_is_that_writes_alone_and_still_a_bound(self):
+        limit = next(api.limit for api in briefs_page.PAGE.api if api.path == "/api/briefs/read")
+        longest = json.dumps({"item": 2**63 - 1, "sha256": "f" * 64}) + ", "
+        self.assertGreaterEqual(limit, briefs_screen.ROWS * len(longest) + len('{"items": []}'))
+        for path, size in (("/api/briefs/read", limit), ("/api/briefs/publish", server.MAX_BODY)):
+            for over in (0, 1):
+                with self.subTest(path=path, over=over):
+                    body = {"pad": "x" * (size - len('{"pad": ""}') + over)}
+                    status, _, answer = self.post(path, body)
+                    self.assertEqual((status, answer["error"] == "A bounded request body is required."), (400, bool(over)))
 
 
 class TheAreas(BriefCase):

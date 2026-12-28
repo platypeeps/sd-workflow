@@ -64,6 +64,17 @@ class TheShell(unittest.TestCase):
         self.assertTrue(setting)
         self.assertEqual(sorted(setting - phone), [])
 
+    def test_the_top_bar_keeps_its_last_icon_inside_the_screen(self):
+        """sd:16234: a probe in headless Chrome as a touch device at 375 px found Feedback, the bar's last button, ending
+        at 393 px, and at 610 px on a 600 px screen. The mark's second word gives way in the bar, and a rail folded on
+        a wide window no longer brings the buttons' words back on a phone."""
+        bar = rules(blocks(SHELL_CSS, "(max-width: 899px)"))
+        self.assertIn("display: none", " ".join(body for sels, body in bar if ".rail .mark span" in sels))
+        self.assertFalse([sel for sels, _ in bar for sel in sels if sel == 'body[data-rail="min"] .rail .mark span'])
+        # As heavy as `body[data-rail="min"] .cmd .txt`, which shows the words, and after it.
+        phone = [body for sels, body in rules(blocks(SHELL_CSS, "(max-width: 599px)")) if "body .rail .cmd .txt" in sels]
+        self.assertEqual([body.strip() for body in phone], ["display: none;"])
+
     def test_a_link_in_a_rows_text_is_32px_high_under_a_coarse_pointer(self):
         """sd:15863: a probe as a touch device at 820 px found the links in a row's text 15 to 18 px high: Decide's
         item links (`td.what > a`), Today's (`td.detail > a`) and Messages' (`.meta > a`). The rule has no weight

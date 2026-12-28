@@ -146,6 +146,8 @@ HOLDERS = "holders (pid, elapsed, command):"
 HOLDERS_SECONDS = 60
 
 
+#: The stamp's name after the database's, which `sd db status` lists as the store's own (sd:16216).
+HOLDERS_SUFFIX = "-holders"
 #: The stamp's text before its time. The whole file is this, the time as `%017.6f` and a newline.
 HOLDERS_MARK = "sd lock-holders listed at "
 _HOLDERS_STAMP = re.compile(re.escape(HOLDERS_MARK).encode() + rb"(\d{10}\.\d{6})\n")
@@ -209,7 +211,7 @@ def _first_lister(path: str) -> bool:
     """
     from . import runner_journal  # noqa: PLC0415 -- it imports this module through runner
 
-    stamp = path + "-holders"
+    stamp = path + HOLDERS_SUFFIX
     text = f"{HOLDERS_MARK}{time.time():017.6f}\n".encode()
     try:
         # The package's one lock opener: no link followed, a regular file of this user's, flock non-blocking.
