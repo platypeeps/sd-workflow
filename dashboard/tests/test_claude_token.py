@@ -10,6 +10,7 @@ so the operator's own env.sh is never sourced.
 from __future__ import annotations
 
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -68,8 +69,11 @@ class NoPathOutsideThePackage(unittest.TestCase):
     """The mapping is a constant inside sd_dashboard, so a copy outside the checkout still maps the token."""
 
     def test_no_claude_line_names_a_path_outside_the_package(self):
-        lines = {"claude_env": claude_env.CLAUDE, "chat": chat.line(), "publish_drain": publish_drain.CLAUDE,
-                 "realm_sweep": realm_sweep.WITH_TOKEN}
+        # Chat's one `--add-dir` names the docs folder to read (sd:16197); the rest of its line stays under the rule.
+        folder = f"--add-dir {shlex.quote(str(chat.DOCS))} "
+        self.assertEqual(chat.line().count(folder), 1)
+        lines = {"claude_env": claude_env.CLAUDE, "chat": chat.line().replace(folder, ""),
+                 "publish_drain": publish_drain.CLAUDE, "realm_sweep": realm_sweep.WITH_TOKEN}
         for name, line in lines.items():
             with self.subTest(caller=name):
                 self.assertNotIn(str(PACKAGE.parent.parent), line)

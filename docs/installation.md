@@ -155,6 +155,8 @@ because P1 has not passed and there is no all half to check yet.
 
 ## Installer modes
 
+If the installer refuses, its message is in [Troubleshooting](troubleshooting.md#install-and-commands).
+
 - `python3 bin/sd_install.py --user`: Render skills and link commands into `~/.local/bin`; use `--bin-dir DIR` for another directory
 - `python3 bin/sd_install.py --status`: Report installed source and drift without failing on drift
 - `python3 bin/sd_install.py --verify --json`: Read-only: fail on receipt, source, rendered-file, command-resolution, or bounded help-probe errors

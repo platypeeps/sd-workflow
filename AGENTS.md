@@ -14,6 +14,7 @@ Instructions for AI assistants working in this repository.
 - Reject a review finding with a reason note a reader can check; a rebuttal needs no operator acceptance.
 - Ask the operator before adding a command, flag, config key, state store, gate, check, file kind or document type; name what it replaces, and prefer deleting or reusing.
 - Record decisions, incidents and findings in sd notes, not in new `docs/` files.
+- A PR that fixes a setup fault a user can meet adds or changes its entry in the `docs/troubleshooting*.md` pages, as Chat and agents answer from them; a fault the code now prevents loses its entry.
 - A change that adds, moves or renames a page, run or kind updates `dashboard/sd_dashboard/v2/help.md`; one that changes a gate or lane step updates `docs/current-architecture.md`, and Help's "How work flows" or "Queue states" if the operator-facing summary changes; same PR: Help is the operator's map (operator 2026-11-30).
 - Do not create pull requests in the upstream `Trellis` repository without
   explicit approval from the user for that specific upstream PR. If

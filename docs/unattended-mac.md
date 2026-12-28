@@ -275,6 +275,8 @@ We observed the following; Apple does not document all of it, and it can change 
 - A grant can stop working after an upgrade or rebuild, because the program's path or signature changed. Homebrew's versioned paths make this common.
 - A grant to an Apple tool such as `/usr/bin/python3` did not always apply under launchd.
 
+If a job stops working, look up its message in [Troubleshooting](troubleshooting.md#index-by-symptom).
+
 **Check:** after each macOS, Homebrew or agent update, kickstart the job and read its log.
 Review **System Settings > Privacy & Security** and remove entries you no longer need.
 
