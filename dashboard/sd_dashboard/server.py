@@ -484,6 +484,8 @@ class Dashboard(BaseHTTPRequestHandler):
     metrics_backend = None
     #: `/api/usage`'s current month kept (`_usage_kept`, sd:5064); None reads it per request.
     usage_backend = None
+    #: `preview.mode`'s answer on a preview server (sd:15925); None on any other.
+    preview: dict | None = None
     #: `now_screen.document`'s Jev command for the failed-job shadow; None asks nothing.
     jev_command = None
     frontdoor: auth.FrontDoor | None = None
@@ -849,7 +851,8 @@ class Dashboard(BaseHTTPRequestHandler):
                 if slot:
                     self.reads.release()
             self.badges.refresh_later(self._refresh_badges)
-        self._send(200, v2.sections(badges, realms, documents.pinned() if session else [], order, first, feedback=session),
+        self._send(200, v2.sections(badges, realms, documents.pinned() if session else [], order, first, feedback=session,
+                                    preview=self.preview),
                    "text/javascript; charset=utf-8")
 
     def _refresh_badges(self):
@@ -890,10 +893,12 @@ class Dashboard(BaseHTTPRequestHandler):
                 or not session or not re.fullmatch(r"[a-f0-9]{64}", csrf)
                 or not hmac.compare_digest(csrf, self._csrf(session))):
             return self._json(403, {"error": "Open the dashboard again before saving. The browser session, identity or origin is invalid."})
-        from . import v2
+        from . import preview, v2
         from .routes import route_for
 
         split = urlsplit(self.path)
+        if refused := preview.refusal(self.preview, split.path):  # sd:15925: before a byte of the body is read
+            return self._json(403, {"error": refused})
         upload = v2.upload(split.path) if not split.query else None
         if upload is not None:
             from . import source_intake
@@ -918,6 +923,8 @@ class Dashboard(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(int(lengths[0])))
             if not isinstance(payload, dict):
                 raise ValueError("Expected a JSON object.")
+            if refused := preview.refusal(self.preview, split.path, payload):
+                return self._json(403, {"error": refused})
             path = urlsplit(self.path)
             if path.query or path.fragment:
                 raise ValueError("Action URLs do not accept query parameters.")
@@ -1316,7 +1323,7 @@ def build(database: Path | str | None = None, *, port: int = DEFAULT_PORT,
           frontdoor: auth.FrontDoor | None = None, frontdoor_check=None,
           services_backend=None, ports_backend=None,
           peer_lookup=None, fleet_backend=None, metrics_backend=None, usage_backend=None, jev=None,
-          bind=True) -> DashboardServer:
+          preview=None, bind=True) -> DashboardServer:
     """Build the loopback server and optional, separately authenticated IP socket.
 
     `bind=False` builds both without binding: the restart probe's check, while the old server holds the ports.
@@ -1340,6 +1347,7 @@ def build(database: Path | str | None = None, *, port: int = DEFAULT_PORT,
         "fleet_backend": staticmethod(fleet_backend) if fleet_backend else None,
         "metrics_backend": staticmethod(metrics_backend) if metrics_backend else None,
         "usage_backend": usage_backend,
+        "preview": preview,
         "jev_command": list(jev) if jev else None,
         "frontdoor": frontdoor,
         "frontdoor_check": staticmethod(frontdoor_check) if frontdoor_check else None,
@@ -1371,6 +1379,8 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
     parser.add_argument("--config", type=Path, default=None)
     arguments = parser.parse_args(argv)
     frontdoor = None
+    from . import preview
+
     try:
         if arguments.config:
             config = runtime.read_config(arguments.config)
@@ -1379,6 +1389,7 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
             if arguments.database is None:
                 arguments.database = config.get("database")
         runtime.installed_library(arguments.database)
+        shown = preview.mode(arguments.database)
         if arguments.config:
             frontdoor = runtime.load_frontdoor(arguments.config, arguments.port)
     except (runtime.RuntimeRefused, OSError, ValueError) as problem:
@@ -1389,8 +1400,10 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
             return runtime.load_frontdoor(arguments.config, arguments.port) == frontdoor
 
         options = {"frontdoor": frontdoor, "frontdoor_check": private_frontdoor_unchanged}
-    # Only the served dashboard asks Jev; every test build passes no command.
-    options["jev"] = runtime.jev_command()
+    if shown:
+        options["preview"] = shown
+    # Only the served dashboard asks Jev; every test build passes no command. The live server asks for a preview too.
+    options["jev"] = None if shown else runtime.jev_command()
     # Only the served dashboard keeps the fleet's slow reads in a snapshot (sd:4955); a test build reads its own seam.
     from .snapshot import Fleet
 
@@ -1404,11 +1417,13 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
         return 0
     kept = (options["fleet_backend"], options["metrics_backend"], options["usage_backend"])
     server.warm_up = lambda: _warm(arguments.database, kept, getattr(server.RequestHandlerClass, "served_commit", None))
-    server.piece_sweep = lambda: _piece_sweep(arguments.database)
-    # A run a command started before the last stop is watched again, so its journal record ends (sd:5541).
-    from . import command_journal
+    # A preview does neither (sd:15925): the live server sweeps the pieces and watches the open runs, whose logs a copy names too.
+    if not shown:
+        server.piece_sweep = lambda: _piece_sweep(arguments.database)
+        # A run a command started before the last stop is watched again, so its journal record ends (sd:5541).
+        from . import command_journal
 
-    command_journal.resume(arguments.database)
+        command_journal.resume(arguments.database)
     if arguments.config:
         # The restart probe, two steps from this checkout. First its dashboard.sh preflight, which runs
         # its bootstrap.py and runtime. Then a fresh interpreter imports the serving code, as bootstrap.py

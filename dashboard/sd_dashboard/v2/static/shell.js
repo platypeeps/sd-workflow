@@ -228,6 +228,19 @@
   const skipFirst = () => body.prepend(skip);
   document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', skipFirst) : skipFirst();
 
+  // build (sd:15925): on a preview server alone, one strip above the page says of which items and on which data. No control.
+  // preview:start
+  const shown = window.SHELL_PREVIEW;
+  if (shown) {
+    const strip = document.createElement('p');
+    strip.className = 'since';
+    strip.textContent = `Preview of ${shown.items.map(id => `sd:${id}`).join(' and ')}, ` + (shown.data === 'live'
+      ? 'on the live data: it saves nothing.'
+      : 'on a copy of the data: an edit stays here, and a button that runs something is refused.');
+    main.prepend(strip);
+  }
+  // preview:end
+
   // A page sets window.PAGE_ATTENTION = { state, n, what } and calls shell.attention() when it changes.
   // attention:start
   const attention = a => {

@@ -19,6 +19,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
+from ... import pack_module
+
 __all__ = ["Action", "Api", "Area", "PAGES", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
 
 
@@ -152,6 +154,9 @@ class Page:
     #: The rows the plugin adds to Issues' Your issues (sd:15772): `issues(read)` returns `{key, title}` rows, each with
     #: `tracker`, `ref`, `url`, `state`, `reason` and `updated_at` where it has them. Each row is the plugin's area's.
     issues: Callable | None = None
+    #: The preview item the page belongs to (sd:15925): it registers, when the server starts, only where the switch
+    #: names that item (`sd_lib.preview_on`). A switch that does not read raises: unknown, never off. 0 is always there.
+    preview: int = 0
 
 
 def attention(states, what: dict[str, str]) -> dict:
@@ -181,13 +186,15 @@ def place_views(area: str, kinds=("tasks", "briefs", "reports")) -> tuple[Api, .
 
 
 def collect(paths, package: str) -> tuple[Page, ...]:
-    """Every module's `PAGE` under `paths`, in module-name order; a module without one fails the import."""
+    """Every module's `PAGE` under `paths`, in module-name order, less one whose `preview` item is not on; a module
+    without one fails the import."""
     found = []
     for module in sorted(name for _, name, _ in pkgutil.iter_modules(paths)):
         page = getattr(importlib.import_module(f"{package}.{module}"), "PAGE", None)
         if not isinstance(page, Page):
             raise ImportError(f"{package}.{module} defines no PAGE: every module in the page registry is one page")
-        found.append(replace(page, name=module))
+        if not page.preview or pack_module("sd_lib").preview_on(page.preview):
+            found.append(replace(page, name=module))
     return tuple(found)
 
 
