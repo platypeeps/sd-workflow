@@ -371,11 +371,12 @@ def job_rows(jobs: list[dict], logs_dir: Path | None) -> list[dict]:
 DAY_SLOTS = 12
 
 
-def jobs_day(jobs: list[dict], now: str, error: str = "") -> dict:
+def jobs_day(jobs: list[dict], now: str, error: str = "", rows: list[dict] | None = None) -> dict:
     """`{rows, error}` for Today's day dial (pack sd:15867): each job with a calendar slot, from the inventory the read
     already holds, so this asks launchd and the database nothing.
 
-    A row is `{name, state, last_exit, last_signal, slots, per_day}`. `slots` are the instants its calendar names on
+    A row is `{name, state, last_exit, last_signal, why, slots, per_day}`. `why` is the detail of the job's row in `rows`
+    (`job_rows`), its log time and triage, so the dial's hover says what Needs you says (sd:16092); "" for a job with none. `slots` are the instants its calendar names on
     the machine's day before, day of and day after `now`, as launchd reads them: in the machine's zone, a missing key
     being every value. The page keeps the ones on its own day in the display zone. `per_day` is how many the machine's
     day of `now` holds; a job with more than `DAY_SLOTS` of them carries none, and the page counts a row with no
@@ -386,7 +387,8 @@ def jobs_day(jobs: list[dict], now: str, error: str = "") -> dict:
     if error:
         return {"rows": [], "error": error}
     today = datetime.fromisoformat(now.replace("Z", "+00:00")).astimezone().date()
-    rows = []
+    why = {row["job"]: row["detail"] for row in rows or [] if row.get("kind") == "job" and row.get("job")}
+    found_rows = []
     for job in jobs:
         slots: dict = {today + timedelta(days=offset): set() for offset in (-1, 0, 1)}
         for entry in job.get("schedule") or []:
@@ -411,10 +413,10 @@ def jobs_day(jobs: list[dict], now: str, error: str = "") -> dict:
         per_day = len(slots[today])
         kept = sorted(set().union(*(found for found in slots.values() if len(found) <= DAY_SLOTS)))
         if kept or per_day > DAY_SLOTS:
-            rows.append({"name": job["name"], "state": job.get("state"), "last_exit": job.get("last_exit"),
-                         "last_signal": job.get("last_signal"), "per_day": per_day,
-                         "slots": kept if per_day <= DAY_SLOTS else []})
-    return {"rows": rows, "error": ""}
+            found_rows.append({"name": job["name"], "state": job.get("state"), "last_exit": job.get("last_exit"),
+                               "last_signal": job.get("last_signal"), "why": why.get(job["name"], ""), "per_day": per_day,
+                               "slots": kept if per_day <= DAY_SLOTS else []})
+    return {"rows": found_rows, "error": ""}
 
 
 def dark_row(source: str, reason: str) -> dict:
@@ -1367,7 +1369,7 @@ def _document(connection: sqlite3.Connection, *, now: str, fleet, jobs, jev, her
                              unread=digest_unread(sources, queue)),
             "spend": spend(connection, now),
             "builders": builders(connection, now), "queues": queues(connection, now), "advisories": advisories(connection),
-            "jobs_day": jobs_day(scheduled, now, sources["jobs"]),
+            "jobs_day": jobs_day(scheduled, now, sources["jobs"], rows),
             "zone": display_zone(connection), "attention": _attention(listed), **mail, **reported}
 
 

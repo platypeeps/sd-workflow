@@ -2171,7 +2171,8 @@ window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }, { id: 'cadence', label
 
 
 #: The one order of a sub menu, which the rail and the view switch share.
-SUB_SORT = (re.search(r"^  const subSort = .*?^    return [^\n]*\n", SHELL_JS, re.S | re.M) or [""])[0]
+SUB_SORT = (re.sub(r"const FIRST = (.*?), ORDER = .*", r"const FIRST = \1;", (re.search(r"^  const FIRST = [^\n]*\n", SHELL_JS, re.M) or [""])[0])
+            + (re.search(r"^  const subSort = .*?^    return [^\n]*\n", SHELL_JS, re.S | re.M) or [""])[0])
 
 
 class ViewCase(unittest.TestCase):
@@ -2507,11 +2508,11 @@ class TheRail(unittest.TestCase):
             found = re.search(r'<ul class="subnav" aria-label="Today pages"( hidden)?>(.*?)</ul>', nav, re.S)
             return bool(found.group(1)), re.findall(r'<a href="([^"]*)"[^>]*><span class="nm">([^<]*)</span>', found.group(2))
 
-        listed = [("/today#view=pin-b", "a pinned one"), ("/briefs", "Briefs"), ("/calendar", "Calendar"), ("/today#view=needs", "Needs you"), ("/today#view=queue", "Queue"), ("/runs", "Runs")]
+        listed = [("/today#view=needs", "Needs you"), ("/today#view=queue", "Queue"), ("/today#view=pin-b", "a pinned one"), ("/briefs", "Briefs"), ("/calendar", "Calendar"), ("/runs", "Runs")]
         self.assertEqual(subs("Calendar"), (False, listed))
         self.assertEqual(subs("Runs"), (False, listed))
         order = "window.SHELL_ORDER = { Today: ['Queue', 'Runs'] };\n"
-        self.assertEqual([name for _, name in subs("Calendar", order)[1]], ["Queue", "Runs", "a pinned one", "Briefs", "Calendar", "Needs you"])
+        self.assertEqual([name for _, name in subs("Calendar", order)[1]], ["Needs you", "Queue", "Runs", "a pinned one", "Briefs", "Calendar"])
         # On the entry's own page the view switch adds the views (view:start), and a closed list holds the pages alone.
         self.assertEqual(subs("Today"), (False, [("/briefs", "Briefs"), ("/calendar", "Calendar"), ("/runs", "Runs")]))
         self.assertEqual(subs("Tasks"), (True, [("/briefs", "Briefs"), ("/calendar", "Calendar"), ("/runs", "Runs")]))
@@ -2586,7 +2587,8 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         for page in ("Briefs", topics, "Calendar"):
             hidden, names, current, held = today(page)
             self.assertEqual((hidden, current), (False, [page]))
-            self.assertEqual(names, sorted([*shown, "Briefs", "Calendar"], key=str.casefold))
+            lead = ["Needs you", "Queue"]
+            self.assertEqual(names, [*lead, *sorted({*shown, "Briefs", "Calendar"} - {*lead}, key=str.casefold)])
             self.assertRegex(held, r'href="/briefs"[^>]*><span class="nm">Briefs</span><span class="count[^>]*>3')
         self.assertTrue(today("Tasks")[0])
         self.assertEqual(today("Today", "window.SHELL_ORDER = { Today: ['Calendar', 'Briefs'] };\n")[1], ["Calendar", "Briefs"], "the operator's order wins")
@@ -2648,6 +2650,19 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertEqual(dict(self.rail(before=before)[0])["Knowledge"][0], ["Files", False, ["Overview", "Designs", "Documents", "Learning", "Studio"]])
         moved = dict(self.rail(before=before + "window.SHELL_ORDER = { Files: ['Studio'] };\n")[0])
         self.assertEqual(moved["Knowledge"][0], ["Files", False, ["Studio", "Overview", "Designs", "Documents", "Learning"]])
+
+    def test_todays_sub_menu_starts_needs_you_then_queue(self):
+        """sd:16092 (operator 2026-12-27): the two lead, on Today and on the pages under it; the rest keep the rule."""
+        views = [{"id": "digest", "label": "Since yesterday"}, {"id": "needs", "label": "Needs you"}, {"id": "queue", "label": "Queue"}]
+        before = ("window.SHELL_PLUGINS = [{ label: 'Calendar', route: '/calendar', views: [], area: { icon: 'package', key: '', realm: '', group: '', under: 'Today', after: '', before: '' } }];\n"
+                  f"window.SHELL_VIEWS = {json.dumps({'Today': views})};\n")
+        def listed(order=""):
+            nav = self.rail("Calendar", before=before + order)[1]
+            held = re.search(r'<ul class="subnav" aria-label="Today pages">(.*?)</ul>', nav, re.S).group(1)
+            return re.findall(r'<span class="nm">([^<]*)</span>', held)
+        self.assertEqual(listed()[:2], ["Needs you", "Queue"])
+        self.assertEqual(listed("window.SHELL_ORDER = { Today: ['Calendar', 'Briefs'] };\n"),
+                         ["Needs you", "Queue", "Calendar", "Briefs", "Since yesterday"], "a saved order of the pages keeps the two first")
 
     def test_the_operators_order_moves_a_plugin_page_off_its_own_place(self):
         groups = dict(self.rail(before=self.PLUGINS + "window.SHELL_ORDER = { Work: ['Boards'], Areas: ['Zebra', 'Personal'] };\n")[0])
