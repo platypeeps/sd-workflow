@@ -2031,6 +2031,7 @@ try {{
 R.page = document.body.dataset.page || null; R.place = document.body.dataset.place || null; R.title = document.title || null;
 R.h1 = ELS.title ? ELS.title.textContent : null; R.sub = ELS.subhead ? ELS.subhead.textContent : null;
 R.links = LINKS.map(a => [a.href, a.dataset.areaPick]); R.lists = ELS.lists ? ELS.lists.hidden : null;
+R.pick = ELS['lists-pick'] ? ELS['lists-pick'].textContent : '';
 R.again = !!window.PAGE_AGAIN; R.views = window.PAGE_VIEWS || null; R.state = window.PAGE_STATE ? [window.PAGE_STATE.title, String(window.PAGE_STATE.text.text || window.PAGE_STATE.text)] : null;
 }} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
 function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
@@ -2043,7 +2044,11 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         r = self.place("?realm=acme", [{"id": "acme", "label": "Acme", "place": "map"}])
         self.assertEqual((r["links"], r["lists"]), ([[href, "acme"] for href in links], False))
         # An area no plugin page stands for is in no Area pick: the core pages place its rows under Personal (placer).
-        self.assertEqual({pick for _, pick in self.place("?realm=lab", [{"id": "lab", "label": "Lab", "place": "map"}])["links"]}, {"personal"})
+        lab = self.place("?realm=lab", [{"id": "lab", "label": "Lab", "place": "map"}])
+        self.assertEqual({pick for _, pick in lab["links"]}, {"personal"})
+        self.assertIn("its rows count as Personal. These open Personal, which holds other rows too", lab["pick"])
+        self.assertIn('id="lists-pick"', PLACE_HTML)
+        self.assertNotIn("Personal", r["pick"], "an area with its own pick keeps the page's sentence")
         self.assertIsNot(self.place("", [])["lists"], False, "the page that lists the areas offers no area's rows")
         for view in ("tasks", "briefs", "reports"):
             self.assertNotIn(f'id="view-{view}"', PLACE_HTML)

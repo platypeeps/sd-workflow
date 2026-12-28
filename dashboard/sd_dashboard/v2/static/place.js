@@ -28,9 +28,11 @@
     : realm.place ? `The area ${label}.`
     : `Not in the rail: dashboard.report_families has no family ${id}.`;
   document.querySelectorAll('[data-place-view]').forEach(b => { b.dataset.api = `/api/place/${id}/${b.dataset.placeView}`; });
-  // An area no plugin page stands for is in no Area pick: the core pages place its rows under Personal (places.placer).
+  // An area no plugin page stands for is in no Area pick: the core pages place its rows under Personal (places.placer), by
+  // the operator's ruling on sd:15772. The links open Personal, so the page says that other rows stand there too.
   const picked = (window.SHELL_AREAS || []).some(a => a.id === id) ? id : 'personal';
   document.querySelectorAll('[data-area-pick]').forEach(a => { a.dataset.areaPick = picked; });
+  if (picked !== id) $('lists-pick').textContent = `No plugin page stands for ${label}, so its rows count as Personal. These open Personal, which holds other rows too:`;
   $('lists').hidden = false;
   // Read again (sd:5638): the shell's head button reads the shown view again (places.js, which loads after this script).
   window.PAGE_AGAIN = { title: 'Read the shown view again', run: () => window.places.again() };
