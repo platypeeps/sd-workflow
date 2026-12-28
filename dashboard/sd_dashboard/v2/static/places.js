@@ -272,7 +272,6 @@
   function briefs(view) {
     const B = window.briefDetails; if (!B) return null;
     const d = B.attach({ details: details(), reread: () => window.places.reread(view), read: () => RAW[view]?.read || new Date().toISOString(),
-      watch: () => RAW[view]?.watchdog?.available ? 'read' : (RAW[view]?.watchdog?.reason || 'no watchdog reader'),
       more: b => html`<p class="why"><a href="/briefs?row=${encodeURIComponent(b.id)}">Open on Briefs</a>: the cadence strip and every source.</p>` });
     return { rows: doc => doc.rows, objects: rows => rows.map(B.object), show: d.show, forget: d.forget };
   }

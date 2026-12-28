@@ -26,10 +26,8 @@ page counts such a brief as not recorded, never as quiet. A failed read is `stat
 **New** (sd:11229). A row is `new` while its item holds no read mark at its current text (`routine_briefs.is_new`);
 `attention` counts the new rows, the rail badge. POST `/api/briefs/read` `{items}` marks them read (`mark_read`).
 
-**What is not read.** Follow-up flags, the watchdog's failures
-and each job's cadence come from mail and the weekly digest in the design. No
-reader supplies them: `watchdog.available` is false and `watchdog.reason`
-says so, and the page shows them unknown. Nothing here writes.
+**What is not read.** Follow-up flags, missed briefs and each job's cadence come from mail and the weekly digest in
+the design. No reader supplies them, so the page shows none (sd:16092); a job that failed is on Jobs. Nothing here writes.
 """
 
 from __future__ import annotations
@@ -40,14 +38,13 @@ import re
 
 from . import publishing
 
-__all__ = ["ROWS", "SOURCE", "WATCHDOG_REASON", "document", "rows", "topics"]
+__all__ = ["ROWS", "SOURCE", "document", "rows", "topics"]
 
 #: The most rows the page takes; one more is read to know whether the list was cut.
 ROWS = 200
 #: The longest lead the page shows, in characters (`routine_briefs.LEAD`).
 LEAD = 200
 #: Why no brief has a failure, a cadence or an unread state.
-WATCHDOG_REASON = "no watchdog reader: the dashboard does not read the failures the weekly digest lists"
 SOURCE = "workflow database"
 
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -235,7 +232,6 @@ def read_request(values: dict):
 
 def document(connection, *, now: str, reader=read_rows, topic_reader=read_topics) -> dict:
     """The Briefs page's document: the database's brief rows, the topics, and what is not read."""
-    watchdog = {"available": False, "reason": WATCHDOG_REASON}
     found_topics = topics(connection, topic_reader)
     try:
         got = reader(connection)
@@ -244,7 +240,7 @@ def document(connection, *, now: str, reader=read_rows, topic_reader=read_topics
     except Exception as error:  # noqa: BLE001 - a failed read says its cause, never an empty page
         return {"read": now, "reader": {"state": "error", "reason": str(error) or type(error).__name__, "source": SOURCE,
                                         "total": 0, "shown": 0, "skipped": 0, "capped": False},
-                "briefs": [], "watchdog": watchdog, "topics": found_topics,
+                "briefs": [], "topics": found_topics,
                 "attention": {"state": "unknown", "n": 0, "what": "briefs not read"}}
     briefs, bad = rows(got)
     for brief in briefs:
@@ -260,4 +256,4 @@ def document(connection, *, now: str, reader=read_rows, topic_reader=read_topics
             "reader": {"state": "partial" if bad else "read", "reason": f"{bad} rows were not briefs" if bad else "",
                        "source": SOURCE, "total": None if capped else len(briefs), "shown": len(briefs), "skipped": bad,
                        "capped": capped},
-            "briefs": briefs, "watchdog": watchdog, "topics": found_topics}
+            "briefs": briefs, "topics": found_topics}
