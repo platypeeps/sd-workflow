@@ -1117,6 +1117,34 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         self.assertIn('Meetings: Calendar, read <time datetime="2026-09-06T11:59:00.000Z">11:59</time>', earlier)
         self.assertIn("Jobs: launchd slots and the last result; 1 job that runs more often is on Jobs, not drawn", earlier)
 
+    def legend(self, html):
+        return re.findall(r'<li><svg class="[^"]*" width="14" height="14" aria-hidden="true"><\w+ class="([^"]+)"[^>]*/></svg>([^<]+)</li>', html)
+
+    def test_each_chart_has_a_legend_of_the_mark_styles_it_draws(self):
+        """sd:16283 (operator 2026-12-28): the outlines, dashes and hatches had no key on the page."""
+        read = "R.dial = ELS['dial-marks'].html; R.track = ELS['track-marks'].html; R.plot = ELS['track-plot'].html; R.hidden = [ELS['dial-marks'].hidden, ELS['track-marks'].hidden];"
+        out = self.run_page(self.SHOW + read, before=self.PLUGIN, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
+        self.assertEqual(self.legend(out["dial"]), [
+            ("d-meet", "Meeting"), ("d-meet tent", "Meeting, maybe or not answered"), ("d-meet no", "Declined meeting"),
+            ("d-job", "Job"), ("d-job failed", "Failed job"), ("d-run open", "Running builder"),
+            ("d-run", "Overdue builder, up to its due time"), ("d-late", "Time past due"), ("d-gone", "Day so far")])
+        drawn = set(re.findall(r'<path class="([^"]+)" data-k=', out["ring"]))
+        self.assertEqual({cls for cls, _ in self.legend(out["dial"])} - {"d-gone"}, drawn, "a style with no legend, or the reverse")
+        shapes = {cls.strip() for cls, _ in self.legend(out["track"])}
+        plotted = {re.sub(r" (ok|queued|unknown)$", "", cls) for cls in
+                   re.findall(r'class="(land|fail|brief|sess|tick \w+)"', out["plot"])}
+        self.assertTrue(plotted)
+        self.assertEqual(shapes, plotted, "the chart's legend names what it draws")
+        self.assertEqual(out["hidden"], [False, False])
+        # A style the day does not draw is not in the legend.
+        out = self.run_page(self.QUIET + self.SHOW + read, before=self.PLUGIN, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
+        self.assertEqual(self.legend(out["dial"]), [("d-gone", "Day so far")])
+
+    def test_a_chart_not_read_shows_no_legend(self):
+        self.doc["track"] = {"error": "database is locked"}
+        out = self.run_page("R.hidden = ELS['track-marks'].hidden; R.html = ELS['track-marks'].html;")["R"]
+        self.assertEqual((out["hidden"], out["html"]), (True, ""))
+
     def test_a_marks_tip_says_why_the_job_failed_and_what_is_not_kept(self):
         """sd:16092 (operator 2026-12-27): the hover on a slot says what it was and why it may have failed."""
         out = self.dial("DOC0.jobs_day.rows[0].why = 'log written 11:58 · triage: network, no route to host';"
