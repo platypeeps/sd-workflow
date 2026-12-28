@@ -39,13 +39,15 @@ mounted volume, a port number, a registered repo row, a contribution row. No ste
 | learning.add       | books or videos, an http(s) URL, a title     | `sd store add sdw.learning <title> ...`       |
 | studio.check       | a Studio project the server finds again      | `make check` in its checkout                  |
 | studio.episode     | an episode project, a verb in its list       | `tools/episode.py <verb> <folder>`            |
-| studio.song        | a song project, a verb in its list           | `tools/song_pipeline.py <verb> <song>`        |
+| studio.song        | a song project, a verb in its list           | `tools/song_pipeline.py <verb> <song>`; for   |
+|                    |                                              | `film`, its film project's `render` script    |
 | studio.session     | a Studio project                             | claude in herdr, a note on its item           |
 
 A step is bounded (`Step.seconds`), and its output is kept to its last `OUTPUT_CHARS` characters. The answer is
 `{action, line, exit, output, cut}` for a step that ran, whatever its exit. A refusal before the step ran is a
 `ValueError` or `WorkflowError` (400), a `StaleItem` (409), or `(status, {"error"})`, and ran nothing. A step past its
-bound is 504 with `outcome: unknown`: a write may have landed. The command journal records each answered run.
+bound is 504 with `outcome: unknown`, its `error` kept to the same length: a write may have landed. The command
+journal records each answered run.
 """
 
 from __future__ import annotations
@@ -929,7 +931,7 @@ def run(name: str, step: Step) -> tuple[int, dict]:
             # Nothing started: the program is missing or cannot run, so nothing ran.
             return 503, {**answer, "error": f"{step.argv[0]} did not start: {error}; nothing ran."}
     if code is None:
-        return 504, {**answer, "error": output, "outcome": "unknown"}
+        return 504, {**answer, "error": output[-OUTPUT_CHARS:], "outcome": "unknown"}
     if step.shape is not None:
         output = step.shape(code, output)
     output = output.rstrip()
