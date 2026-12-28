@@ -50,6 +50,7 @@ The fields of `Page` a module may set. The first four are required:
 - `settings`: rows that the plugin's Settings view lists and saves, each a `Setting`.
 - `actions`: Run actions, each an `Action(name, label, check)`. `name` is `<prefix>.<verb>`, and `check(connection, values, jobs)` answers the step to run or raises `ValueError`.
 - `raw`: GETs outside `/api/`, each an `Api` with a read alone under `/<prefix>/`: a redirect or a download.
+- `preview`: the id of a work item still in progress. The page loads only where the preview switch names that item; left out, it always loads.
 - `area`, `issues` and `events`: the sidebar place, the Tickets rows and the Activity kind, all below.
 
 The loader sets `name`, the module's own name; a module does not.
