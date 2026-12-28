@@ -422,6 +422,10 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertEqual(re.findall(r'<p class="text">([^<]*)', out["pages"][0]), ["thread 4", "thread 3", "thread 2", "thread 0", "late reply", "thread 1"])
         self.assertEqual(out["pages"][1], out["pages"][0], "a page past the last is the last")
         self.assertTrue(out["whole"], "a page press redrew the other groups")
+        # A watcher named as an Object member pages as any other (review of sd:15783).
+        named = self.run_page(json.loads(json.dumps(doc).replace("proj-example-watch", "constructor")), pages=[["constructor", 2]], days="7d")
+        self.assertIn('<span class="range">1–25 of 30</span>', named["groups"])
+        self.assertIn("thread 4", named["pages"][0])
         # A filter starts each group at its first page again.
         self.assertIn('<span class="range">1–25 of 30</span>', out["filtered"]["groups"])
 

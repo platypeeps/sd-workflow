@@ -2769,6 +2769,16 @@ class TheAreaPick(ViewCase):
         self.assertEqual((out["R"]["now"], out["R"]["in"], out["areas"]), (["print", "print"], 1, []))
         for kept in ({"sd.area./tasks": "print"}, {"sd.area./reports": "removed-plugin"}, {"sd.area./reports": "<b>"}):
             self.assertEqual(self.run_view("R.now = view.area();", store=kept)["R"]["now"], "", kept)
+        # A link that counts every area's rows says ?area=all: it is the pick, and it leaves the address, so a reload keeps
+        # a later pick (review of sd:15783). Any other value is another page's own (Health's lamp).
+        here = "globalThis.location.search = %s; globalThis.history.replaceState = (_s, _t, to) => { OUT.to = to; };\n"
+        for search, now, to in (("?area=all", "", "/reports#view=reports"), ("?x=1&area=all&y=2", "", "/reports?x=1&y=2#view=reports"),
+                                ("?area=cred", "print", None), ("?area=allied", "print", None)):
+            with self.subTest(search=search):
+                out = self.run_view("R.now = view.area();", hash="#view=reports", store={"sd.area./reports": "print"},
+                                    before=self.AREAS + here % json.dumps(search))
+                self.assertEqual((out["R"]["now"], out.get("to")), (now, to))
+                self.assertEqual(out["STORE"]["sd.area./reports"], now)
         # Storage off (a private window): the pick still works for the visit.
         off = self.run_view("view.areaSet('print'); R.now = view.area();", store=False)
         self.assertEqual((off["R"]["now"], off["areas"]), ("print", [{"id": "print"}]))

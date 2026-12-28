@@ -756,7 +756,7 @@ class TheTodayLine(ScreenCase):
         self.assertNotIn(late, [m.get("item") for m in members])
         self.assertIn(task, [m.get("item") for m in members])
         [line] = [row for row in listed if row["id"] == "followups"]
-        self.assertEqual(line["links"], [{"label": "I owe, overdue", "n": 2, "href": "/decide#view=followups"}])
+        self.assertEqual(line["links"], [{"label": "I owe, overdue", "n": 2, "href": "/decide?area=all#view=followups"}])
         self.assertEqual(line["what"], "2 followups you owe are overdue")
 
     def test_today_counts_writing_pieces_waiting_on_the_operator(self):
@@ -801,7 +801,7 @@ class TheTodayLine(ScreenCase):
         [line] = now_screen.decide_rows(self.connection, NOW)
         self.assertEqual(doc["decide"]["ideas"], 5)
         self.assertEqual(line["what"], "5 to decide today")
-        self.assertEqual(line["links"], [{"label": "Ideas", "n": 5, "href": "/decide#view=ideas"}])
+        self.assertEqual(line["links"], [{"label": "Ideas", "n": 5, "href": "/decide?area=all#view=ideas"}])
         for item in ideas[3:6]:
             workflow.change_status(self.connection, item, "done", who="operator")
         self.connection.commit()

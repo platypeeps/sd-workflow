@@ -344,6 +344,13 @@
   // it, as a link's ?realm= does on Tasks, and areaCounts(rows or { id: n }, view) puts each area's count beside its name;
   // null for rows a failed read did not give, so every area says it was not read and none says 0 (sd:15890).
   const AREAS = [{ id: '', label: 'All areas' }, ...(window.SHELL_AREAS || []).filter(a => a.id)], AKEY = `sd.area.${location.pathname}`, areaN = {};
+  // A link whose count holds every area's rows says ?area=all (Today's and Tasks' to Decide): that is the pick, and it leaves
+  // the address, so a reload keeps a later one.
+  if (window.PAGE_AREAS && /[?&]area=all(&|$)/.test(location.search)) {
+    try { localStorage.setItem(AKEY, ''); } catch (_) {}
+    const rest = location.search.slice(1).split('&').filter(q => q !== 'area=all').join('&');
+    try { history.replaceState(history.state, '', `${location.pathname}${rest ? `?${rest}` : ''}${location.hash}`); } catch (_) {}
+  }
   let areaNow = ''; try { areaNow = localStorage.getItem(AKEY) || ''; } catch (_) {}
   if (!window.PAGE_AREAS || !AREAS.some(a => a.id === areaNow)) areaNow = '';
   const areaBox = document.createElement('label');

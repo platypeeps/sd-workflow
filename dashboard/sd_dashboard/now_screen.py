@@ -689,7 +689,7 @@ def work_needs(work: list[dict], live: set[int], today: str) -> list[dict]:
         out.append({"id": "followups", "kind": "triage", "rank": ATTENTION, "source": "tasks",
                     "what": f"{len(owed)} {'followup you owe is' if len(owed) == 1 else 'followups you owe are'} overdue",
                     "detail": f"I owe, overdue {len(owed)}",
-                    "links": [{"label": "I owe, overdue", "n": len(owed), "href": "/decide#view=followups"}]})
+                    "links": [{"label": "I owe, overdue", "n": len(owed), "href": "/decide?area=all#view=followups"}]})
     for group_id, rows, what, detail, rank in (
             ("group:ready", ready, f"{len(ready)} ready to send", f"finished, not sent · oldest #{ready[0]['item']}"
              if ready else "", ATTENTION),
@@ -857,7 +857,7 @@ def decide_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
     return [{"id": "decide-ideas", "kind": "triage", "rank": QUIET, "source": "queues",
              "what": f"{take} to decide today",
              "detail": f"{take} of {waiting} {'idea waits' if waiting == 1 else 'ideas wait'} on Decide",
-             "links": [{"label": "Ideas", "n": waiting, "href": "/decide#view=ideas"}]}]
+             "links": [{"label": "Ideas", "n": waiting, "href": "/decide?area=all#view=ideas"}]}]
 
 
 def writing_rows(connection: sqlite3.Connection) -> list[dict]:

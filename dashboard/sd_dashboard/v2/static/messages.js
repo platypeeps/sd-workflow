@@ -40,7 +40,7 @@ addEventListener('DOMContentLoaded', () => {
       .sort((a, b) => a.last < b.last ? 1 : a.last > b.last ? -1 : 0);
   }
   // sd:16106: a group's threads over the shared pager, a page per watcher; the pager shows once there is a second page.
-  const PAGES = {}, pageAt = g => PAGES[g.watcher] ||= { page: 1, size: S().list.SIZES[0] };
+  const PAGES = Object.create(null), pageAt = g => PAGES[g.watcher] ||= { page: 1, size: S().list.SIZES[0] };
   const firstPages = () => Object.values(PAGES).forEach(p => { p.page = 1; });
   const paged = n => n > S().list.SIZES[0];
   function page(g) {
