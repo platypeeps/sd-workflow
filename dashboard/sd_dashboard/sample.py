@@ -6,7 +6,9 @@ serves them on a free port. The parent holds the child's stdin open: however the
 of it and stops. The parent then removes the folder.
 
 The child does not use `server.main`, so it loads no plugin, asks no model and resumes no command. `refused` is what
-keeps a press inside the folder: the one POST door (`server.Dashboard._post`) asks it about every request.
+keeps a press inside the folder: the one POST door (`server.Dashboard._post`) asks it about every request. `reads` is
+what keeps this machine off the pages: the GET door asks it, and the reads it lets through take `fleet` and `MACHINE`
+in place of the fleet child, the gate slots, the load and the installed `sd-ship`.
 """
 
 from __future__ import annotations
@@ -36,6 +38,23 @@ STOP_SECONDS = 10
 ALLOWED = re.compile(r"/api/(?:items(?:/[1-9][0-9]{0,18}(?:/status|/notes)?)?|notes/[1-9][0-9]{0,18}/resolve|snooze)")
 OFF = "Sample data: this control is off. Install sd to use it."
 
+#: The reads that answer from the sample's own database and folder. Any other is refused, a new one too: Machines, for one,
+#: reads this machine's processes and jobs. `test_a_page_that_is_on_touches_only_the_sample` watches each one here.
+READS = re.compile(
+    r"/api/(?:now|queue(?:/builds|/runner)?|tasks(?:/[1-9][0-9]{0,18}|/sweep/status)?|items/[1-9][0-9]{0,18}/capture-context"
+    r"|capture-repos|palette|activity(?:/wins)?|decisions|review|triage/leads|briefs|reports|messages|notes(?:/quick)?"
+    r"|documents(?:/learning|/books|/videos)?|designs|metrics(?:/lane-runs|/snapshot)?|usage(?:/strip)?|skills(?:/usage)?"
+    r"|contributions(?:/page)?|shadow/state|today/github|github/(?:issues|dependabot|tracked)|settings|help)")
+OFF_PAGE = "Sample data: this page is off. It would show your machine or its files. Install sd to use it."
+#: What Help shows for a value it reads from this machine.
+OFF_VALUE = "off in a sample"
+#: Queue's three probes of this machine (`queue_screen.document`), each as a quiet machine answers it.
+MACHINE = {
+    "gates": lambda: {"running": 0, "cap": 2, "waiting": 0},
+    "load": lambda: {"load1": 1.0, "load5": 1.0, "load15": 1.0, "trend": "steady"},
+    "retry": lambda: {"retry": False, "requeue": False, "requeue_off": OFF},
+}
+
 REPOS = ("garden-planner", "recipe-box")
 #: Title, priority, days until due (None: no date), repository, the statuses it moves through, its notes.
 ROWS = (
@@ -62,6 +81,19 @@ def refused(path: str, payload: dict | None = None) -> bool:
     if path == "/api/items":
         return bool({"fix", "build", "ref"} & set(payload))
     return path.endswith("/status") and payload.get("status") == "ready"
+
+
+def reads(path: str) -> bool:
+    """Whether a sample answers a GET that is no page and no asset."""
+    return READS.fullmatch(path) is not None
+
+
+def fleet(area: str) -> dict:
+    """`fleet.collect`'s answer for a machine with no other checkout and no session."""
+    if area == "repos":
+        return {"root": "", "rootExists": True, "repos": [], "counts": {"repos": 0, "dirty": 0, "ahead": 0, "unread": 0}}
+    return {"root": "", "rootExists": True, "worktrees": [], "processes": [], "processes_error": "", "abandoned": 0,
+            "counts": {"worktrees": 0, "processes": 0}}
 
 
 def seed(connection, home: Path) -> None:

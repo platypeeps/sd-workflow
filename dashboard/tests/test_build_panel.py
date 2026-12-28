@@ -564,7 +564,7 @@ class BuildsPanel(Fixture):
         queue_screen.forget()
         self.addCleanup(queue_screen.forget)
 
-        def document(connection, *, now=""):
+        def document(connection, *, now="", machine=None):
             return {"order": [row["item"] for row in lane_stored(connection, REPO)],
                     "marks": {item: item_state(connection, item)["item"]["fields"] for item in (first, second)},
                     "revision": item_state(connection, second)["revision"]}

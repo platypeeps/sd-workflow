@@ -496,8 +496,10 @@ class Dashboard(BaseHTTPRequestHandler):
     badges = None
     #: The READ_SLOTS read connections (sd:7842); `build` gives each server its own, shared by its direct listener.
     reads = None
-    #: `dashboard.sh serve --sample` (sd:15849): `_post` refuses what `sample.refused` names, and the shell says so.
+    #: `dashboard.sh serve --sample` (sd:15849): `_post` refuses what `sample.refused` names, `_get` all but a page and
+    #: what `sample.reads` names, and the shell says so. `machine` is then `sample.MACHINE`, for Queue's probes and Help.
     sample = False
+    machine = None
     #: Set once `_send` begins an answer: a failure after it cannot answer again (sd:3529).
     _started = False
 
@@ -640,6 +642,11 @@ class Dashboard(BaseHTTPRequestHandler):
             # sd:12382: a browser percent-encodes a name with a space or non-ASCII; the lookup is by the exact name.
             # Bytes that are not UTF-8 decode to U+FFFD, which names no file: a 404.
             return self._v2_asset(unquote(path[len("/ui/") :]), split.query)
+        if self.sample:
+            from . import sample, v2
+
+            if not sample.reads(path) and v2.page(path) is None and not path.startswith("/item/"):
+                return self._error(403, sample.OFF_PAGE, path)
         if path.startswith("/documents/"):
             return self._document(path[len("/documents/") :])
         if path.startswith("/designs/"):
@@ -818,7 +825,7 @@ class Dashboard(BaseHTTPRequestHandler):
         return v2.registry.Read(connection=connection, now=self.clock(), path=path, parameters=parameters,
                                 fleet=self.fleet_backend, jobs=self.operations_backend, services=self.services_backend,
                                 ports=self.ports_backend, metrics=self.metrics_backend, served_commit=self.served_commit,
-                                release=release, database=self.database)
+                                release=release, database=self.database, machine=self.machine)
 
     def _sections(self, context):
         """`/ui/sections.js`: the rail's map on every request, and each page's badge for a signed-in page (sd:3446).
@@ -1338,7 +1345,10 @@ def build(database: Path | str | None = None, *, port: int = DEFAULT_PORT,
         if not callable(peer_lookup):
             raise ValueError("Direct access requires a current Tailscale peer lookup.")
     from . import v2
+    from .sample import MACHINE, fleet
 
+    if sample:
+        fleet_backend = fleet_backend or fleet
     handler = type("BoundDashboard", (Dashboard,), {
         "database": database, "session_secret": secrets.token_bytes(32),
         "operations_backend": operations_backend,
@@ -1353,7 +1363,7 @@ def build(database: Path | str | None = None, *, port: int = DEFAULT_PORT,
         "peer_lookup": staticmethod(peer_lookup) if peer_lookup else None,
         "loaded_build": runtime.build_digests(),
         "served_commit": _served_commit(),
-        "badges": v2.Badges(), "sample": sample,
+        "badges": v2.Badges(), "sample": sample, "machine": MACHINE if sample else None,
         "reads": threading.BoundedSemaphore(READ_SLOTS),
     })
     primary = DashboardServer((host, port), handler, bind_and_activate=bind)

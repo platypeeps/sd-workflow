@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -196,7 +197,128 @@ class TheDoor(test_workflow_actions.BrowserSession):
     def test_a_normal_server_refuses_none_of_them(self):
         self.listening.RequestHandlerClass.sample = False
         self.assertNotIn(sample.OFF, json.dumps(self.post("/api/chat", {})[2]))
+        self.assertNotIn(sample.OFF_PAGE, self.request("/documents/1")[2])
+        self.assertIsNone(self.listening.RequestHandlerClass.machine)
 
+
+#: Runs the sample's own child with every file, folder and command it touches written to a log. The load and the host name
+#: are a machine's that no test runs on: a read of one is no finding (a time limit scales with the load), an answer is.
+WATCHED = """
+import json, os, runpy, socket, sys
+log, bootstrap = open(sys.argv[1], "a", buffering=1), sys.argv[2]
+def heard(event, args):
+    if event == "subprocess.Popen":
+        log.write(json.dumps([event, [str(part) for part in args[1]], str(args[2] or "")]) + "\\n")
+    elif event in ("open", "os.listdir", "os.scandir") and isinstance(args[0], (str, bytes, os.PathLike)):
+        log.write(json.dumps([event, os.path.abspath(os.fsdecode(args[0])), ""]) + "\\n")
+    elif event == "sqlite3.connect" and str(args[0]) != ":memory:":
+        log.write(json.dumps(["open", str(args[0]).removeprefix("file:").split("?")[0], ""]) + "\\n")
+    elif event in ("os.posix_spawn", "os.system", "socket.connect"):
+        log.write(json.dumps([event, str(args[-1]), ""]) + "\\n")
+os.getloadavg, socket.gethostname = lambda: (91.5, 92.5, 93.5), lambda: "visited-machine.example.test"
+sys.addaudithook(heard)
+sys.argv = [bootstrap, "sample", "child"]
+runpy.run_path(bootstrap, run_name="__main__")
+"""
+
+
+class TheReads(unittest.TestCase):
+    """Every page of a sample shows its own rows: the review found Today, Queue, Help and Machines showing this machine."""
+
+    home: Path
+    log: Path
+    address: str
+    cookie: str
+
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        root = Path(scratch.name).resolve()
+        cls.home, cls.log = root / "sd-sample-home", root / "log"
+        cls.home.mkdir()
+        cls.log.touch()
+        # What `sample.main` gives its child.
+        given = {name: os.environ[name] for name in sample.PASSED if name in os.environ}
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-c", WATCHED, str(cls.log), str(DASHBOARD / "sd_dashboard" / "bootstrap.py")],
+            cwd=cls.home, env={**given, "HOME": str(cls.home), "SYSTEM_TOOLS_LABEL_PREFIX": sample.LABEL_PREFIX},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert process.stdin is not None and process.stdout is not None  # PIPE above
+        for clean in (process.stdout.close, process.wait, process.stdin.close):  # they run last to first
+            cls.addClassCleanup(clean)
+        (cls.address,) = re.findall(r"http://127\.0\.0\.1:\d+", process.stdout.readline())
+        cls.cookie = ""
+        _, headers, _ = cls.read("/")
+        cls.cookie = headers["Set-Cookie"].split(";", 1)[0]
+
+    @classmethod
+    def read(cls, path):
+        request = urllib.request.Request(cls.address + path, headers={"Cookie": cls.cookie} if cls.cookie else {})
+        try:
+            answer = urllib.request.urlopen(request, timeout=patience(60))  # nosec B310
+        except urllib.error.HTTPError as error:
+            answer = error
+        with answer:
+            return answer.status, answer.headers, answer.read().decode()
+
+    def touched(self, path) -> tuple[int, str, list]:
+        """The answer at `path`, and what the read touched outside the sample's folder and the program's own files."""
+        before = len(self.log.read_text().splitlines())
+        status, _, body = self.read(path)
+        # Python's own files, and the pack's but for this machine's notes on it.
+        roots = (self.home, DASHBOARD.parent, Path(sys.base_prefix).resolve(), Path(sys.prefix).resolve())
+        found = []
+        for event, what, where in map(json.loads, self.log.read_text().splitlines()[before:]):
+            if event == "subprocess.Popen":
+                # Its folder is `-C`'s, else the one it starts in. The Feedback link reads the program's own address.
+                inside = what[2] if what[1:2] == ["-C"] else where
+                if Path(what[0]).name == "git" and (Path(inside).resolve().is_relative_to(self.home)
+                                                    or what[-1] == "remote.origin.url"):
+                    continue
+            elif event in ("open", "os.listdir", "os.scandir"):
+                resolved = Path(what).resolve()
+                if what == os.devnull or (resolved.name != "CLAUDE.local.md" and any(map(resolved.is_relative_to, roots))):
+                    continue
+            found.append([event, what])
+        return status, body, found
+
+    @staticmethod
+    def addresses() -> set[str]:
+        """Every address a GET answers that is no page: the two tables, and the files that are served by prefix."""
+        found = {route.example for routes in ROUTES.values() for route in routes if route.method == "GET"}
+        found |= {route.example or route.path for page in v2.registry.PAGES for route in page.api if route.read}
+        return found | {"/documents/1", "/designs/a.html", "/lane-shots/a/b.png", "/research/deck/a", "/research/source/a",
+                        "/studio/files/1", "/api/health/toolbox", "/api/no-such-read"}
+
+    def test_a_read_of_this_machine_is_refused(self):
+        off = [path for path in sorted(self.addresses()) if self.read(path)[0] == 403]
+        for path in ("/api/management", "/api/management/research", "/api/health", "/api/health/summary", "/api/health/toolbox",
+                     "/api/github/protection", "/api/skills/intake/repos", "/api/notes/vault", "/api/tasks/start-next",
+                     "/api/settings/plugins/preview", "/api/place/acme/overview", "/api/why", "/documents/1", "/designs/a.html",
+                     "/lane-shots/a/b.png", "/research/deck/a", "/research/source/a", "/studio/files/1", "/api/no-such-read"):
+            with self.subTest(path=path):
+                self.assertIn(path, off)
+                self.assertIn("Sample data: this page is off.", self.read(path)[2])
+
+    def test_a_page_that_is_on_touches_only_the_sample(self):
+        on = [path for path in sorted(self.addresses()) if self.read(path)[0] != 403]
+        for path in ("/api/now", "/api/queue", "/api/tasks", "/api/tasks/1", "/api/help", "/api/activity"):
+            self.assertIn(path, on)
+        pages = [route for page in v2.registry.PAGES for route in page.routes]
+        for path in [*on, *pages, "/ui/sections.js", "/api/tasks?done=1", "/api/queue/builds?show=all", "/api/activity?range=7d"]:
+            with self.subTest(path=path):
+                _, body, found = self.touched(path)
+                self.assertEqual(found, [])
+                self.assertNotRegex(body, r"\b9[123]\.5\b|visited-machine", "this machine's load or name")
+
+    def test_the_queue_and_help_show_the_stand_in(self):
+        self.assertEqual(set(json.loads(self.read("/api/now")[2])["sources"].values()), {""}, "a source did not read")
+        queue = json.loads(self.read("/api/queue")[2])
+        self.assertEqual((queue["load"], queue["gates"]), (sample.MACHINE["load"](), sample.MACHINE["gates"]()))
+        text = self.read("/api/help")[2]
+        self.assertEqual(text.count(f'"value": "{sample.OFF_VALUE}"'), 6)
+        self.assertEqual(json.loads(text)["problems"], [])
 
 class ThePages(ScreenCase):
     today, tasks = test_v2_today_reader.ReaderCase.run_page, test_v2_tasks.TheScript.run_page

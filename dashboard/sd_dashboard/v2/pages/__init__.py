@@ -43,6 +43,8 @@ class Read:
     release: Any = None
     #: The database's path, for a read that opens a connection of its own, as a page's `events` read does (sd:16126).
     database: Any = None
+    #: `sample.MACHINE` on a sample (sd:15849): what a read shows in place of this machine. None reads the machine.
+    machine: Any = None
 
 
 @dataclass(frozen=True)

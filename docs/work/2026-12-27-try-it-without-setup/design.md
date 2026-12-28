@@ -47,6 +47,7 @@ The flag serves a throwaway home that holds sample rows. It ends with Ctrl-C, an
    - It passes `HOME` as that folder, plus `PATH`, `LANG`, `TERM` and `TMPDIR`. It passes no `XDG_*`, `SD_*` or `REPO_ROOT`.
    - It sets `SYSTEM_TOOLS_LABEL_PREFIX` to a sample-only prefix, so the job inventory looks for no real job.
    - A child is needed because some modules may read the environment at import.
+   - `--sample` takes no argument, so nobody reaches the child's own entry by it. The child writes only to an empty folder with the sample's name, and refuses a variable that can name another store.
 3. The child runs `sd_db.migrate.initialise`, writes the sample rows, then calls `server.build` with `sample=True`.
 4. It takes a free port, as `shots.free_port` does, so a dashboard on 8767 keeps running.
 5. It prints the address, and one line that says Ctrl-C removes everything.
@@ -77,6 +78,8 @@ Titles are neutral and name no person, company or real repository.
 - `/api/snooze`.
 
 The 403 reads "Sample data: this control is off. Install sd to use it." An allowlist is right here, because a new route is then refused until someone adds it.
+
+**The reads.** Some pages describe the machine and not the database: Machines, or the load on Queue. A sample that shows them puts real data under its own label. So the GET door has a list too, `sample.READS`. Any other read answers 403: "Sample data: this page is off. It would show your machine or its files. Install sd to use it." Today, Queue and Help stay on the list and take fixed values in place of the load, the gate slots, the open sessions and Help's live values.
 
 **The label.** `/ui/sections.js` gains `SHELL_SAMPLE`. The shell draws one strip on every page: "Sample data. Nothing here is saved."
 
@@ -144,6 +147,9 @@ Every test below is new.
 | Serve the sample | None | Ctrl-C | The child stops, then the parent removes the folder. | `test_an_interrupt_removes_the_folder` |
 | Serve the sample | A temporary folder | The parent is killed outright | The folder stays in the system's temporary space. The next start uses a new one. | `test_a_leftover_folder_does_not_stop_the_next_start` |
 | Read in the sample | None | The caller's variables name the real database or a hub | The child never receives them. | `test_the_child_gets_no_variable_of_the_caller` |
+| Start the sample | None | The child's entry is run by hand, in a home that may hold a real database | It refuses before it writes and exits 2. | `test_the_seeding_entry_refuses_every_home_but_the_one_it_was_given` |
+| Read in the sample | None | The page would show this machine's jobs, sessions or files | The GET door answers 403. | `test_a_read_of_this_machine_is_refused` |
+| Read in the sample | None | A page that is on starts to read this machine | A test watches each read and fails. | `test_a_page_that_is_on_touches_only_the_sample` |
 | Press in the sample | Sample rows | The press would reach a job, a model or GitHub | The POST door answers 403 before the action is built. | `test_every_post_route_off_the_list_is_refused` |
 | Press in the sample | Sample rows | A move to `ready` starts the dispatcher | The door refuses that target. | `test_a_move_to_ready_is_refused` |
 | Download `install.sh` | None | The download stops halfway | The function is never called. | `test_a_cut_script_runs_nothing` |
@@ -183,7 +189,7 @@ Both slices can meet other open designs:
 
 - Accepted: `curl | sh` runs code the user has not read. It carries the same trust as the clone, and the quick start keeps the clone block.
 - Accepted: the install line follows `main`, as the clone does today. A broken `main` breaks a first install.
-- Accepted: pages other than Today and Tasks look mostly empty in the sample.
+- Accepted: pages other than Today and Tasks look mostly empty in the sample, and Machines is off.
 - Accepted: cookies ignore the port. A real dashboard open in the same browser may ask for one reload after a sample visit.
 - Not verified: that no GET page reads outside the temporary home. Some pages run `launchctl`, which reads the login session and not `HOME`. Slice 1 checks each core page.
 - Not verified: that the label prefix hides the two jobs that `--jobs on` loads. Slice 1 checks it on a machine that has them.

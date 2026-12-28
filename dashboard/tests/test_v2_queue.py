@@ -288,7 +288,7 @@ class TheRows(Lane, ScreenCase):
     def test_reads_that_come_at_once_wait_for_the_one_build(self):
         import threading
 
-        def slow(connection, *, now=""):
+        def slow(connection, *, now="", machine=None):
             time.sleep(0.2)
             return {"lanes": []}
 
