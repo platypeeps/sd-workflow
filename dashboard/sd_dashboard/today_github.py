@@ -161,12 +161,14 @@ def document(connection: sqlite3.Connection, *, now: str) -> dict:
         intake, unread["intake"] = set(), str(failure) or "the repositories with GitHub issues on could not be read"
     try:
         delivered = {}
+        carried: dict[str, set[int]] = {}
         for note in reads.delivery_notes(connection, since=since.strftime("%Y-%m-%dT%H:%M:%SZ")):
             parts = (note["body"] or "").split()
             if len(parts) > 2 and parts[:2] == ["Code", "delivery"]:
                 delivered.setdefault(parts[2].lower(), note["item"])
+                carried.setdefault(parts[2].lower(), set()).add(note["item"])
     except READ_ERRORS as failure:
-        delivered, unread["delivery"] = {}, str(failure) or "the delivery notes could not be read"
+        delivered, carried, unread["delivery"] = {}, {}, str(failure) or "the delivery notes could not be read"
 
     rows = {}
     for row in shadow:
@@ -187,9 +189,11 @@ def document(connection: sqlite3.Connection, *, now: str) -> dict:
         rule = _ticket_rule(connection)
         jira = shadow_sync.jira_rows(connection, shadow_sync.jira_keys(
             *(row.get(part) for row in rows.values() for part in ("title", "branch")))) if rule else {}
+        # sd:16115: a build's title and branch name no ticket; the ref of an item it delivers does.
+        ticketed = {row["id"] for row in reads.ref_items(connection, "jira:")} if rule else set()
         found["tickets"] = bool(rule)
     except READ_ERRORS as failure:
-        rule, jira, unread["tickets"] = {}, {}, str(failure) or "the tickets could not be read"
+        rule, jira, ticketed, unread["tickets"] = {}, {}, set(), str(failure) or "the tickets could not be read"
 
     for key, row in rows.items():
         contribution = projected.get(key) or {}
@@ -234,6 +238,7 @@ def document(connection: sqlite3.Connection, *, now: str) -> dict:
             for ref in dict.fromkeys((f"github:{entry['ref']}", f"github:{entry['ref']}".lower())):
                 held = None if entry["item"] else writes.item_by_external(connection, REF_SOURCE, ref)
                 entry["item"] = entry["item"] or (held["id"] if held is not None else None)
+            entry["no_ticket"] = entry["no_ticket"] and not ticketed & {entry["item"], *carried.get(entry["key"].lower(), ())}
         # sd:5669: an open pull request whose Merge copy the lane merged offers Close original.
         from .pr_close import landed
 
