@@ -158,7 +158,7 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
     from . import plugins
 
     #: A realm an area page stands for goes by the page's name, on every page that lists realms (sd:15772).
-    named = places.plugin_areas()
+    named, types = places.plugin_areas(), places.area_types()
     added = registry.PAGES[len(CORE):]
     pins = pins or []
     mine = [pin for pin in pins if not any(pin["href"].startswith(f"/documents{entry.routes[0]}/") for entry in added)]
@@ -174,7 +174,8 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
                                           for entry in added]),
                        ("SHELL_VIEWS", {section: found for section, found in views.items() if found}),
                        ("SHELL_INSTALLED", plugins.menu()),
-                       ("SHELL_AREAS", [{"id": "personal", "label": "Personal"}, *({"id": key, "label": label} for key, label in sorted(
+                       ("SHELL_AREAS", [{"id": "personal", "label": "Personal", "type": "personal"}, *(
+                           {"id": key, "label": label, "type": types.get(key, "personal")} for key, label in sorted(
                            named.items(), key=lambda pair: pair[1].lower()))]),
                        ("SHELL_ORDER", order or {}),
                        ("SHELL_FIRST_RUN", bool(first)),

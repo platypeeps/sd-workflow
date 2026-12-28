@@ -959,6 +959,41 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
         self.assertIn('<svg class="run-ring noeta" viewBox="0 0 28 28" aria-hidden="true"><circle class="trk" cx="14" cy="14" r="11"/></svg>'
                       '<span class="id">sd:425</span><span class="repo">docs</span><span class="t">no ETA</span>', band)
 
+    #: The band in Today's shell in a web view argv[1] px wide: [text, px past its column, px of its text cut] of each
+    #: item number and state, and of each column's head.
+    LAYOUT = """ObjC.import('WebKit');
+function run(argv) {
+  const until = done => { for (let i = 0; i < 800 && !done(); i++) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.025)); };
+  const view = $.WKWebView.alloc.initWithFrameConfiguration($.NSMakeRect(0, 0, Number(argv[1]), 900), $.WKWebViewConfiguration.alloc.init);
+  view.loadHTMLStringBaseURL($(argv[0]), $());
+  until(() => !view.loading);
+  let out = null;
+  view.evaluateJavaScriptCompletionHandler($(`JSON.stringify([innerWidth, [...document.querySelectorAll('.run-stage :is(.id, .t, h3)')].map(e => {
+    const range = document.createRange(); range.selectNodeContents(e);
+    return [e.textContent, Math.ceil(range.getBoundingClientRect().right - e.closest('.run-stage').getBoundingClientRect().right), e.scrollWidth - e.clientWidth]; })])`),
+    (found, failed) => { out = found.isNil() ? 'failed: ' + failed.localizedDescription.js : found.js; });
+  until(() => out !== null);
+  return out;
+}"""
+
+    def test_no_state_text_crosses_its_columns_border(self):
+        """sd:16148: in a 1400 px window 'blocked' in Gate ran over Merge's border. A web view lays the band out."""
+        band = self.band("""DOC0.queues.rows.find(r => r.id === 409).id = 16148;
+DOC0.queues.rows.push(entry(16149, 'a-repository-with-a-long-name', 'pending', 'merge', { place: 12 }));
+Object.assign(DOC0.builders.rows[0], { eta: at(-1633) }); DOC0.builders.rows[0].items.push({ item: 1 }, { item: 2 });
+Object.assign(DOC0.builders.rows[1].items[0], { item: 16150 });""")
+        css = "".join((V2 / "static" / f"{name}.css").read_text(encoding="utf-8") for name in ("tokens", "shell", "today"))
+        page = (f'<!doctype html><style>{css}</style><body><div class="shell"><div></div><main><section class="running">{band}'
+                '</section></main><div></div></div>')
+        for width in (1920, 1400, 1240, 1024, 900, 641, 390):
+            with self.subTest(width=width):
+                done = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", self.LAYOUT, page, str(width)],
+                                      capture_output=True, text=True, timeout=60, check=True)
+                inner, parts = json.loads(done.stdout)
+                self.assertEqual(inner, width)
+                self.assertLessEqual({"blocked", "next 12", "+27h 13m", "no ETA", "sd:431+2"}, {text for text, _, _ in parts})
+                self.assertEqual([part for part in parts if part[1] > 0 or part[2] > 0], [])
+
     def test_nothing_running_is_one_line(self):
         band = self.band("DOC0.builders.rows = []; DOC0.queues.rows = DOC0.queues.rows.slice(0, 1);")
         self.assertRegex(band, r'^<div class="run-head"><h2 id="running-h">Running now <button class="help" type="button" aria-label="Help: Running now" data-help="[^"]*"><svg [^>]*><use [^>]*/></svg></button></h2>'

@@ -10,6 +10,7 @@ with the file it was looked for in, never an empty list.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import sqlite3
@@ -667,16 +668,34 @@ class TheAreas(RealmFixture):
         self.plugins(self.ACME, plugin_page("Bare", "", "/bare"))
         self.assertEqual(places.plugin_areas(), {"acme": "Acme"})
 
+    def test_an_areas_type_is_the_one_its_plugin_declares(self):
+        """sd:16132: work or personal comes from the plugin's `Area(type=)`, whatever the area's id. A second page of the
+        area that declares none does not clear it."""
+        def typed(realm, kind, route):
+            return dataclasses.replace(plugin_page(realm.title(), realm, route), area=Area("box", realm=realm, type=kind))
+
+        self.assertEqual(places.area_types(), {})
+        self.plugins(typed("acme", "work", "/acme"), typed("acme", "", "/acme/two"), typed("hoa", "personal", "/hoa"), typed("lab", "", "/lab"),
+                     plugin_page("Bare", "", "/bare"))
+        self.assertEqual(places.area_types(), {"acme": "work", "hoa": "personal", "lab": "personal"})
+        self.plugins(typed("work", "personal", "/wk"))
+        self.assertEqual(places.area_types(), {"work": "personal"}, "a declared type wins over the id")
+
+    def test_the_area_work_that_declares_no_type_yet_stays_work(self):
+        """sd:16132: an installed plugin from before the field keeps its Work column and its sweep."""
+        self.plugins(plugin_page("Work", "work"))
+        self.assertEqual(places.area_types(), {"work": "work"})
+
     def test_the_shell_is_told_personal_first_then_each_plugin_area_by_name(self):
         held = [{"id": "acme", "label": "The row's label", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}]
 
         def told(key):
             return json.loads(re.search(rf"^window\.{key} = (.*);$", v2.sections(realms=held).decode(), re.M)[1])
 
-        self.assertEqual(told("SHELL_AREAS"), [{"id": "personal", "label": "Personal"}])
+        self.assertEqual(told("SHELL_AREAS"), [{"id": "personal", "label": "Personal", "type": "personal"}])
         self.plugins(plugin_page("Zebra", "acme"), plugin_page("apple", "zoo"), plugin_page("Bare", "", "/bare"))
-        self.assertEqual(told("SHELL_AREAS"), [{"id": "personal", "label": "Personal"}, {"id": "zoo", "label": "apple"},
-                                               {"id": "acme", "label": "Zebra"}])
+        self.assertEqual(told("SHELL_AREAS"), [{"id": "personal", "label": "Personal", "type": "personal"}, {"id": "zoo", "label": "apple", "type": "personal"},
+                                               {"id": "acme", "label": "Zebra", "type": "personal"}])
         # A realm a plugin page stands for goes by the page's name on every page that lists realms.
         self.assertEqual(told("SHELL_REALMS"), [{"id": "acme", "label": "Zebra", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}])
 
@@ -1784,7 +1803,7 @@ class TheTasksRealm(Fixture):
     #: The areas /ui/sections.js hands the page: Personal, then each plugin page that stands for a realm, by name. The
     #: realms.conf line of `realm_doc` puts /repos/system in Work.
     AREAS = ("globalThis.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'hoa', label: 'HOA' },"
-             " { id: 'home', label: 'Home' }, { id: 'work', label: 'Work' }];\n")
+             " { id: 'home', label: 'Home' }, { id: 'work', label: 'Work', type: 'work' }];\n")
     #: An area picked, as the shell's Area pick makes the choice.
     PICK = "const area = async v => { window.shell.view.areaSet(v); await flush(); };\n"
     TITLES = ("Fix the valve log", "Clean the gutters", "Tune the gate")
@@ -1986,6 +2005,21 @@ C.run(cmd('realm-sweep.run'), C.get('sweep:personal')); await flush();""", answe
         self.assertEqual([p[:2] for p in out["posts"]], [["/api/tasks/sweep", {"realm": "personal"}]])
         self.assertIn(["off: a sweep is running now", False], out["toasts"])
         self.assertIn(["Personal sweep started 12:01 UTC · Tasks reads again until it ends", False], out["toasts"])
+
+    def test_an_area_of_type_work_carries_the_work_sweep_whatever_its_id(self):
+        """sd:16132: the subhead asked for the id `work`, so a work area of another id had no Run sweep; one of type
+        personal has none, whatever its id."""
+        self.doc, self.details = self.realm_doc(), {}
+        never = {"running": False, "error": "", "command": "c", "last": {"state": "never"}}
+        self.doc["sweeps"] = {"personal": never, "work": never}
+        out = self.run_tasks("""await area('acme'); R.acme = ELS.subhead.html; await area('work'); R.work = ELS.subhead.html;
+C.run(cmd('realm-sweep.run'), C.get('sweep:work')); await flush();""", hash="#view=personal",
+                             answer="(path, body) => path === '/api/tasks/sweep' ? [202, { started: '2026-09-06T12:01:00+00:00' }] : null",
+                             prelude="globalThis.SHELL_AREAS = [{ id: 'personal', label: 'Personal', type: 'personal' },"
+                                     " { id: 'acme', label: 'Acme', type: 'work' }, { id: 'work', label: 'Garden work', type: 'personal' }];\n")
+        self.assertIn('data-sweep="work">Work sweep not run yet', out["R"]["acme"])
+        self.assertNotIn("data-sweep", out["R"]["work"])
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/tasks/sweep", {"realm": "work"}]])
 
     def test_a_done_sweep_names_the_sources_it_did_not_read(self):
         """sd:5096 review: a done run with a gap says so, rather than a plain done that hides an unread source."""
