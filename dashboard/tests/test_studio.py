@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -149,7 +150,7 @@ class TheProjects(ScreenCase):
         self.assertEqual((cat["render"], tune["render"]), ("", "assemble"))
         self.assertEqual(studio.RESULTS, ("selected", "print", "stickers", "previews", "media"))
         self.assertIn(studio.RENDER["song"], studio.SONG_VERBS)
-        self.assertEqual(set(studio.RENDER), {"song"})
+        self.assertEqual(set(studio.RENDER), {"song", studio.FILMS})
 
     def test_a_songs_final_video_lists_as_a_result_and_nothing_else_in_its_folder_does(self):
         # pack sd:7490 (decision #43036): song_pipeline.py assemble writes final-video.mp4 in the song folder, in no
@@ -508,6 +509,120 @@ class TheActions(ScreenCase):
         # the old render in media/final-backups; Re-render and Song assemble both pass it.
         status, answer = self.run_action(action="studio.song", project="art/songs/tune", verb="assemble")
         self.assertEqual((status, answer["output"].split()[1:]), (200, ["assemble", "--replace", "tune"]), answer)
+
+    def film(self, script: str, render="npx --yes example render --output 'renders/Who Pays?.mp4' --fps 24", *, last=True):
+        """Render the song's film with `script` as the `npx` on PATH: (status, answer, the renders folder). With `last`
+        false the song has no renders folder yet, as before its first render."""
+        folder = self.art / "songs" / "tune" / "illustrated-film"
+        renders, commands = folder / "renders", Path(self.tmp.name) / "commands"
+        for made in (renders if last else folder, commands):
+            made.mkdir(parents=True, exist_ok=True)
+        (folder / "package.json").write_text(json.dumps({"scripts": {"render": render}}), encoding="utf-8")
+        if last:
+            (renders / "Who Pays?.mp4").write_bytes(b"last film")
+        (commands / "npx").write_text("#!/bin/sh\n" + script, encoding="utf-8")
+        (commands / "npx").chmod(0o755)
+        path = {"PATH": f"{commands}:{os.environ['PATH']}"}
+        with mock.patch.dict(os.environ, path):
+            status, answer = self.run_action(action="studio.song", project="art/songs/tune", verb="film")
+        return status, answer, renders
+
+    #: A stub render: it says where it ran and what it got, and writes its fifth argument, the output.
+    RENDERS = 'pwd; printf "%s\\n" "$@"; printf "new film" > "$5"\n'
+
+    def kept(self, renders: Path) -> dict:
+        return {path.name: path.read_bytes() for path in renders.iterdir()}
+
+    def test_a_songs_film_has_its_own_verb_that_runs_its_render_script_and_replaces_the_film(self):
+        # sd:15997: assemble writes final-video.mp4 alone; the film renders as its own package.json says.
+        self.assertIn(studio.RENDER[studio.FILMS], studio.SONG_VERBS)
+        self.assertGreater(studio.FILM_SECONDS, 300)
+        final = self.art / "songs" / "tune" / "final-video.mp4"
+        final.write_bytes(b"assembled")
+        status, answer, renders = self.film(self.RENDERS)
+        self.assertEqual((status, answer.get("exit")), (200, 0), answer)
+        ran_in, *argv = answer["output"].splitlines()
+        self.assertEqual(ran_in, str(renders.parent.resolve()))
+        self.assertEqual((argv[:4], argv[5:7]), (["--yes", "example", "render", "--output"], ["--fps", "24"]))
+        self.assertRegex(argv[4], r"^renders/\.rerender-[0-9a-f]+\.mp4$")
+        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"new film"})
+        self.assertEqual(final.read_bytes(), b"assembled")
+
+    def test_a_film_render_that_fails_or_writes_nothing_keeps_the_last_film(self):
+        for name, script in (("fails", self.RENDERS + "exit 3\n"), ("writes nothing", "exit 0\n"),
+                             ("writes an empty file", ': > "$5"\n'),
+                             ("prints no UTF-8", self.RENDERS + "printf '\\377'\n")):
+            with self.subTest(name):
+                status, answer, renders = self.film(script)
+                self.assertEqual((status, answer.get("exit")), (200, 3 if name == "fails" else 1), answer)
+                self.assertIn("The last film is as it was.", answer["output"])
+                self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"last film"})
+
+    def test_a_film_render_past_its_bound_ends_its_children_and_keeps_the_last_film(self):
+        """The render is a tree of processes: a child that outlived the bound would write on after the answer."""
+        script = 'printf half > "$5"\nsleep 60 &\necho $! > child\nwait\n'
+        with mock.patch.object(studio, "FILM_SECONDS", 1):
+            status, answer, renders = self.film(script)
+        self.assertEqual((status, answer.get("outcome")), (504, "unknown"), answer)
+        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"last film"})
+        child, deadline = int((renders.parent / "child").read_text()), time.monotonic() + patience(5)
+        with self.assertRaises(ProcessLookupError):
+            while time.monotonic() < deadline:  # killed; launchd or init reaps it a moment later
+                os.kill(child, 0)
+                time.sleep(0.01)
+
+    def test_a_film_render_clears_what_an_interrupted_one_left_and_only_one_runs(self):
+        renders = self.art / "songs" / "tune" / "illustrated-film" / "renders"
+        renders.mkdir(parents=True)
+        left = f".rerender-{'0a' * 16}.mp4"
+        (renders / left).write_bytes(b"half")
+        with studio.FILMING:
+            _, answer, _ = self.film(self.RENDERS)
+        self.assertEqual((answer["exit"], answer["output"]), (1, "A film render is running; nothing ran."))
+        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"last film", left: b"half"})
+        self.film(self.RENDERS)
+        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"new film"})
+
+    def test_a_songs_first_film_renders_with_no_renders_folder_yet(self):
+        """Review of sd:15997: the clean-up listed a folder that was not there, so a first render never started."""
+        status, answer, renders = self.film(self.RENDERS, last=False)
+        self.assertEqual((status, answer.get("exit")), (200, 0), answer)
+        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"new film"})
+
+    def test_a_film_render_leaves_files_that_only_share_its_prefix(self):
+        """Review of sd:15997: the clean-up deleted every `.rerender-*.mp4`, so a file the operator kept went too."""
+        renders = self.art / "songs" / "tune" / "illustrated-film" / "renders"
+        renders.mkdir(parents=True)
+        others = {name: b"kept" for name in (".rerender-notes.mp4", f".rerender-{'0a' * 16}-old.mp4",
+                                             f".rerender-{'0A' * 16}.mp4", f".rerender-{'0a' * 15}.mp4")}
+        for name, body in others.items():
+            (renders / name).write_bytes(body)
+        self.film(self.RENDERS)
+        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"new film", **others})
+
+    def test_a_film_whose_script_names_no_film_in_renders_runs_nothing(self):
+        for render in ("npx example render", "npx example render --output", "npx example render --output ../out.mp4",
+                       "npx example render --output renders/../../x.mp4", "npx example render --output renders/.x.mp4",
+                       "npx example render --output renders/notes.txt",
+                       "npx example render --output renders/a.mp4 --output renders/b.mp4", "make film --output renders/a.mp4",
+                       "npx example render --output 'renders/a.mp4", "", 7, None):
+            with self.subTest(render=render), self.assertRaisesRegex(ValueError, "illustrated-film/.*; nothing ran"):
+                self.film("touch ran\n", render)
+        folder = self.art / "songs" / "tune" / "illustrated-film"
+        self.assertFalse((folder / "ran").exists())
+        for text in ("{", "[]", '{"scripts": []}', None):
+            with self.subTest(package=text), self.assertRaisesRegex(ValueError, "illustrated-film/.*; nothing ran"):
+                (folder / "package.json").unlink() if text is None else (folder / "package.json").write_text(text, encoding="utf-8")
+                self.run_action(action="studio.song", project="art/songs/tune", verb="film")
+
+    def test_a_renders_folder_that_links_elsewhere_renders_nothing(self):
+        folder, outside = self.art / "songs" / "tune" / "illustrated-film", Path(self.tmp.name) / "elsewhere"
+        folder.mkdir()
+        outside.mkdir()
+        (folder / "renders").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "illustrated-film/.*; nothing ran"):
+            self.film(self.RENDERS)
+        self.assertEqual(self.kept(outside), {"Who Pays?.mp4": b"last film"})
 
     def test_a_verb_off_the_list_or_a_project_of_another_kind_runs_nothing(self):
         cases = [("studio.episode", "art/gang/episodes/door", "rm"), ("studio.song", "art/songs/tune", "import"),

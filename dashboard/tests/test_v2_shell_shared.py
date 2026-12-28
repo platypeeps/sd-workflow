@@ -656,7 +656,7 @@ R.days = String(list.range('days', ['1', '7', '30'], '30')); R.any = String(list
                     "{ id: '7d', label: '7d' }", '<button class="chip">30 d</button>'):
             self.assertRegex(old, own, "the pattern knows each way a page drew one before")
         calls = {f.name for f in files if f.name != "shell.js" and re.search(r"(?:list\.|\{)range\('", f.read_text(encoding="utf-8"))}
-        self.assertEqual(calls, {"activity.js", "briefs.js", "cadence.js", "designs.js", "lane-runs.js", "metrics.js", "today.js", "topics.js"})
+        self.assertEqual(calls, {"activity.js", "briefs.js", "cadence.js", "designs.js", "lane-runs.js", "messages.js", "metrics.js", "today.js", "topics.js"})
 
     def test_enter_on_a_pick_summary_opens_its_menu_not_the_selected_row(self):
         R = run_keys("""R.summary = press('Enter', el('summary'));
