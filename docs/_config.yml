@@ -12,6 +12,7 @@ header_pages:
   - machines.md
   - unattended-mac.md
   - configuration.md
+  - troubleshooting.md
 
 # Working notes and generated output: not site pages.
 exclude:

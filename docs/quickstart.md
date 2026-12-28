@@ -98,6 +98,7 @@ Some lines show only when they apply:
 - A "Not found" line shows for `gh` and for `codex`, each only when it is missing.
 
 Add the `export` line to your shell profile to keep the commands on `PATH`.
+If a step stops with a message, look it up in [Troubleshooting](troubleshooting.md).
 
 ## Start the dashboard
 

@@ -73,6 +73,9 @@ A satellite behaves differently in a few ways:
 - Some verbs run on the hub only, such as `backup`, `restore`, `init` and `migrate`. Elsewhere they refuse with `HubOnly`.
 - `--solo` refuses on a satellite.
 
+[Troubleshooting a hub and its satellites](troubleshooting-hub.md) has the fix for each refusal;
+[Troubleshooting](troubleshooting.md) covers the rest.
+
 ### Where a repository builds and merges
 
 Every repository starts on the hub. `repo.lane_host` moves one repository's merge lane to another machine:

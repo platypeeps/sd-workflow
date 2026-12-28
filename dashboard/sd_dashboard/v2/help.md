@@ -7,6 +7,7 @@
 - "grill": the weekly grill questions, one at a time, when Today shows a Grill ready row; a weekly scheduled run of sd-next's `references/kiss-audit.md` files them.
 - `/sd-next <phrase>` runs any phrase in the table above as the skill, by name.
 - `! <cmd>` runs a command yourself, in the session's shell; the session sees its output.
+- Something does not work? [Troubleshooting](https://platypeeps.github.io/sd-workflow/troubleshooting.html) lists each message, its cause and its fix; Chat answers from it too.
 
 ## Pages
 

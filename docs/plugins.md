@@ -322,3 +322,4 @@ When Latest does not read, the question says why and offers the tagged versions.
 Restart the dashboard after an install, an update or a remove.
 With `dashboard.sh serve` in a terminal, stop it and start it again.
 The Restart control in Settings works only for the installed dashboard service.
+If the plugin does not show, see [A plugin does not load](troubleshooting.md#a-plugin-does-not-load).
