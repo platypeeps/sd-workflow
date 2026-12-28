@@ -1213,15 +1213,17 @@ R.pick = [menu.hidden, btn.attrs['aria-label'], OUT.focus.at(-1)];""")
         self.assertEqual(out["R"]["pick"], [True, "View: List", "button"])
         self.assertIn("view=list", out["urls"][-1])
 
-    def test_two_control_rows_one_text_box_and_the_count_in_row_one(self):
+    def test_two_control_rows_one_text_box_and_no_visible_count(self):
         """sd:9309 (operator ruling, UI review 2026-11-17): Tasks keeps two control rows, never three. Add or find is the
-        one text box and filters too (sd:5539); the count sits at the right of row 1; Show done folds into Scope."""
+        one text box and filters too (sd:5539); Show done folds into Scope. sd:16158: the Open segment shows the count, so
+        row 1 shows none; the live text stays for a screen reader, which hears what a filter leaves."""
         page = (V2 / "tasks.html").read_text(encoding="utf-8")
         main = page[page.index('<main id="main">'):page.index("</main>")]
         self.assertEqual(re.findall(r'class="(?:filters )?(toolbar(?:-2)?)"', main), ["toolbar", "toolbar-2"])
         self.assertEqual(re.findall(r'<input\b[^>]*\bid="([\w-]+)"', main), ["shift-in"])
         row1 = main[main.index('id="toolbar"'):main.index('id="filterbar"')]
-        self.assertIn('<span class="count" id="task-count"', row1)
+        self.assertNotIn('class="count"', row1)
+        self.assertIn('<span class="sr" id="task-count" aria-live="polite">', main)
         out = self.run_page("R.filters = ELS.filters.html; R.count = ELS['task-count'].textContent;")
         self.assertEqual(out["R"]["count"], "3 tasks")
         self.assertNotIn("tasks</span>", out["R"]["filters"])
@@ -4593,6 +4595,14 @@ class TheFilterAddress(ScreenCase):
         out = self.run_page(body + "\nR.list = ELS['view-list'].html; R.board = ELS['view-board'].html; R.filters = ELS.filters.html;",
                             search=search)
         return keys(out["R"]["list"]) | keys(out["R"]["board"]), out
+
+    def test_open_counts_no_done_task_in_any_layout(self):
+        """sd:16158: a done row (903) stays in the store after a switch from List to Board; Open is the one count shown."""
+        for start in ("list", "board", "matrix"):
+            for to in ("list", "board", "matrix"):
+                with self.subTest(start=start, to=to):
+                    _, out = self.listed(f"?view={start}", f"document.dispatchEvent(new CustomEvent('tasks:view', {{ detail: '{to}' }})); await flush(); R.seg = ELS['parked-seg'].html;")
+                    self.assertRegex(re.sub(r"<[^>]+>", " ", out["R"]["seg"]), r"Open\s+3\b")
 
     def test_only_the_sorted_header_carries_aria_sort_and_a_click_moves_it(self):
         """sd:2527: each column with an order sorts through its button; aria-sort is on the sorted th alone."""

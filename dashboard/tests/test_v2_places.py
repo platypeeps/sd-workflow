@@ -30,6 +30,7 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2 import pages as registry
+from sd_dashboard.v2 import plugins as v2_plugins
 from sd_dashboard.v2.pages import Area, Page
 from sd_db import (
     reporting,
@@ -681,10 +682,10 @@ class TheAreas(RealmFixture):
         self.plugins(typed("work", "personal", "/wk"))
         self.assertEqual(places.area_types(), {"work": "personal"}, "a declared type wins over the id")
 
-    def test_the_area_work_that_declares_no_type_yet_stays_work(self):
-        """sd:16132: an installed plugin from before the field keeps its Work column and its sweep."""
+    def test_the_area_work_that_declares_no_type_is_personal(self):
+        """sd:16149: the id `work` says nothing about the type."""
         self.plugins(plugin_page("Work", "work"))
-        self.assertEqual(places.area_types(), {"work": "work"})
+        self.assertEqual(places.area_types(), {"work": "personal"})
 
     def test_the_shell_is_told_personal_first_then_each_plugin_area_by_name(self):
         held = [{"id": "acme", "label": "The row's label", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}]
@@ -886,6 +887,47 @@ class TheAreas(RealmFixture):
         self.assertEqual(places.owner_areas(), {"acme": "acme", "home": "home"})
         self.plugins(board, self.ACME)  # in either order
         self.assertEqual(places.owner_areas(), {"acme": "acme"})
+
+    def set_area(self, value, *prefixes):
+        """Each of these plugins' `area` keys answers `value`; an exception is a key that did not read."""
+        self.patch(places, "_AREA_KEYS", new={"at": float("-inf"), "found": {}})
+        self.patch(v2_plugins, "LOADED", new=[{"prefix": prefix, "area_key": True} for prefix in prefixes])
+        self.pack.side_effect = value if isinstance(value, Exception) else lambda *_: {"area": {"value": value}}
+
+    def test_a_plugins_area_setting_places_its_page_that_declares_no_area(self):
+        """sd:16137: a public page must not name a private area in its code, so the plugin's own `area` key names it."""
+        flags = Page(section="Flags", routes=("/fl",), html="x.html", item="sd:16137")
+        self.plugins(self.ACME, flags)
+        for value, found in (("acme", {"fl": ("acme", "")}), (" acme ", {"fl": ("acme", "")}), ("personal", {"fl": ("personal", "")}),
+                             (None, {}), ("", {}), ("  ", {})):
+            with self.subTest(value=value):
+                self.set_area(value, "fl")
+                self.assertEqual(places.setting_areas(), found)
+                self.assertEqual(places.owner_areas(), {"acme": "acme", **{prefix: area for prefix, (area, _) in found.items()}})
+
+    def test_an_area_setting_that_names_no_area_or_did_not_read_places_nothing_and_says_why(self):
+        self.plugins(self.ACME, Page(section="Flags", routes=("/fl",), html="x.html", item="sd:16137"))
+        for value, why in (("nowhere", "fl.area names nowhere, which is no area here. The areas are: acme, personal."),
+                           ("Acme", "fl.area names Acme, which is no area here. The areas are: acme, personal."),
+                           ("ac", "fl.area names ac, which is no area here. The areas are: acme, personal."),
+                           (ValueError("fl.area was not read: locked"), "fl.area did not read: fl.area was not read: locked")):
+            with self.subTest(value=value):
+                self.set_area(value, "fl")
+                self.assertEqual(places.setting_areas(), {"fl": ("", why)})
+                self.assertEqual(places.owner_areas(), {"acme": "acme"})
+
+    def test_an_area_declared_in_code_is_not_changed_by_the_setting(self):
+        """The key is read for a plugin that declares it and has a page with no `Area`, and once in REPOS_SECONDS."""
+        board = Page(section="Board", routes=("/bd",), html="x.html", item="sd:16137", area=Area("box", group="Work"))
+        self.plugins(self.ACME, self.HOME, board, Page(section="Home Two", routes=("/home/two",), html="x.html", item="sd:16137"),
+                     Page(section="Old", routes=("/old",), html="x.html", item="sd:16137"))
+        self.set_area("acme", "bd", "home")
+        self.assertEqual(places.owner_areas(), {"acme": "acme", "home": "home"}, "the area a page stands for wins for its plugin's rows")
+        self.assertEqual(places.setting_areas(), {"home": ("acme", "")})
+        self.assertEqual([call.args for call in self.pack.call_args_list], [("sd_main_config", "config_values", "home")])
+        places._AREA_KEYS["at"] -= places.REPOS_SECONDS
+        places.setting_areas()
+        self.assertEqual(self.pack.call_count, 2)
 
     def test_personals_tasks_are_an_error_when_the_realm_row_did_not_read(self):
         with self.refuse():
@@ -2162,6 +2204,20 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         self.assertNotIn("Acme", r["pages"])
         shell = (STATIC / "shell.js").read_text(encoding="utf-8")
         self.assertNotIn("['Places',", shell, "the Places group left the rail for Areas")
+
+    def test_a_plugin_page_whose_area_setting_names_no_area_says_so_on_the_page(self):
+        """sd:16137: the page stays under Plugins, and a strip on it, and on no other page, names the unknown area."""
+        (block,) = re.findall(r"^  // unplaced:start\n(.*?)^  // unplaced:end$", (STATIC / "shell.js").read_text(encoding="utf-8"), re.S | re.M)
+        plugins = [None, {"label": "Flags", "route": "/fl", "unplaced": "fl.area names <b>x</b>"}, {"label": "Example", "route": "/ex"}]
+        for page, drawn in (("Flags", ["fl.area names <b>x</b>"]), ("Example", []), ("Tasks", [])):
+            with self.subTest(page=page):
+                r = self.run_script(f"""var window = globalThis, DRAWN = [];
+window.SHELL_PLUGINS = {json.dumps(plugins)}; const page = {json.dumps(page)}, main = {{ prepend: el => DRAWN.push(el.textContent) }};
+const document = {{ createElement: () => ({{}}) }};
+{{ {block} }}
+function run() {{ return JSON.stringify({{ R: DRAWN, error: null }}); }}
+""")
+                self.assertEqual(r, drawn)
 
     def test_a_plugin_page_sits_where_its_area_says_and_a_page_with_none_under_plugins(self):
         """sd:15772: `group` puts a plugin page in that group; `under` makes it the sub-entry of a core entry, in that

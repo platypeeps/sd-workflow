@@ -162,7 +162,7 @@ addEventListener('DOMContentLoaded', () => {
       // sd:5649: the list's optional columns, hidden by default. Not a filter: no chip, and Clear all keeps it.
       view === 'list' && LEAD ? window.shell.list.pick('cols', 'Columns', COL_OPTS, SHOW.cols, { all: 'Default', multi: true }) : ''}${
       (on() ? window.shell.list.chips(activeFilters(), laid(visible()).length, laid(placed()).length) : '')}`);
-    // sd:9309: the count sits at the right of row 1. Pack sd:9340: it counts the rows the layout shows.
+    // sd:16158: for a screen reader alone; the Open segment shows the count. Pack sd:9340: it counts the rows the layout shows.
     const n = laid(visible()).length, of = laid(placed()).length;
     document.getElementById('task-count').textContent = on() ? `${n} of ${of} tasks` : `${of} tasks`;
   }
@@ -524,9 +524,9 @@ addEventListener('DOMContentLoaded', () => {
     const swept = sweepHere(), w = SWEEPS?.[swept];
     // Each realm tab carries its open tasks (sd:5524, sd:8018): a done row, cancelled ones too, is listed but not counted.
     V.areaCounts(!READ ? null : Object.fromEntries(V.areas().map(a => [a.id, listed().filter(t => t.status !== 'done' && inPlace(t, a.id || 'all')).length])));
-    // Open counts as the realm tab does: the listed rows, not the scheduled ones.
+    // Open counts as the realm tab does: the listed rows, not the scheduled nor the done ones (sd:16158).
     const held = tasks.filter(t => t.parked && inPlace(t)).length;
-    put(document.getElementById('parked-seg'), window.shell.aside.buttons('parked', 'Parked', PARKED, { open: placed().length, aside: held }));
+    put(document.getElementById('parked-seg'), window.shell.aside.buttons('parked', 'Parked', PARKED, { open: placed().filter(t => t.status !== 'done').length, aside: held }));
     put(document.getElementById('subhead'), html`${place() === 'all' ? 'All areas · ' : ''}${parked ? `${parked} parked · ` : ''}${scheduled ? `${scheduled} scheduled · ` : ''}read ${READ ? html`<time class="rel" datetime="${READ}"></time>` : 'not yet'} · ${SUB[view]}${why}${w ? html` · <span class="sweep" data-sweep="${swept}">${SWEEP_NAME[swept]} ${sweepText(w)} ${C.rowActions('sweep:' + swept)}</span>` : ''}`);
   }
   // The view menu (sd:5064): one button shows the current view's icon; its menu lists the three, one checked. The shell
