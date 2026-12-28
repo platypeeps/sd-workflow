@@ -142,6 +142,9 @@ class TheDocument(ScreenCase):
         def marked():
             found = today_github.document(self.connection, now=NOW)
             return found["tickets"], sorted(row["number"] for key in ("pulls", "settled") for row in found[key] if row["no_ticket"])
+        def unknown():
+            found = today_github.document(self.connection, now=NOW)
+            return [row["number"] for row in found["pulls"] if row["no_ticket"] is None]
         self.assertEqual(marked(), (False, []), "no plugin names an owner")
         set_setting(self.connection, "work.owners", "example-org, other-org")
         set_setting(self.connection, "work.exempt_repos", "exempt")
@@ -151,7 +154,7 @@ class TheDocument(ScreenCase):
         for number, keys in ((10, ["LOG-1"]), (11, ["UTF-8", "LOG-1"]), (12, []), (13, ["LOG-9"]), (14, None)):
             pull(number, title="feat(svc): build it", branch="build/sd-42", body_keys=keys)
         self.connection.commit()
-        self.assertEqual(marked(), (True, [1, 5, 8, 12, 13]))
+        self.assertEqual((marked(), unknown()), ((True, [1, 5, 8, 12, 13]), [14]))
 
     def test_each_row_says_whether_it_is_assigned_to_or_opened_by_the_operator(self):
         # sd:5899: Show mine keeps what is assigned to the operator or theirs; a review asked of them is not, on its own.
@@ -457,6 +460,10 @@ class TheScript(unittest.TestCase):
         self.assertEqual((out["search"], out["both"], out["off"]), ("?ticket=none", "?ticket=none&prs=closed", "?prs=closed"))
         clean = self.draw(doc(tickets=True, pulls=[entry(2, no_ticket=False)]), "?ticket=none")["R"]
         self.assertIn("Every open pull request that needs a ticket has one.", clean["sections"])
+        # sd:16115: a text no sync has read is unknown: said and counted, never "has one".
+        unread = self.draw(doc(tickets=True, pulls=[entry(2, no_ticket=False), entry(5, no_ticket=None)]), "?ticket=none")["R"]["sections"]
+        self.assertIn("1 pull request whose text was not read", unread)
+        self.assertNotIn("has one", unread)
         # An address that names the filter where no plugin names an owner lists every row and draws no control.
         bare = self.run_page("location.search = '?ticket=none'; show(); await flush(); R.bar = ELS['github-filters'].html; R.rows = ELS['github-sections'].html;",
                              f"(path, body) => [200, {json.dumps(doc(pulls=[entry(1)]))}]")["R"]

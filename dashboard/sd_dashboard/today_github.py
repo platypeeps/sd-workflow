@@ -28,8 +28,8 @@ Each row carries `mine` (sd:5899): assigned to the operator or theirs (the `file
 contribution), what the view's Show mine keeps. A review asked of them is not, on its own, theirs.
 
 Each pull request carries `no_ticket` (sd:16098): one the operator opened, for an owner a plugin's `<prefix>.owners` setting
-names and in no repo its `<prefix>.exempt_repos` names, that closes no issue and whose title and branch name no Jira issue
-the shadow holds (`shadow_sync.jira_keys`, as Contributions links them). `tickets` says whether any plugin names an owner.
+names and in no repo its `<prefix>.exempt_repos` names, that closes no issue and whose title, branch and text name no Jira
+issue the shadow holds (`shadow_sync.jira_keys`), or None where no sync has read the text. `tickets` says whether any plugin names an owner.
 
 An open pull request carries `landed`, the lane's merge of its Merge copy (`pr_close.landed`), or None: Close original
 (sd:5669) opens only on it.
@@ -120,14 +120,14 @@ def _ticket_rule(connection) -> dict[str, set[str]]:
     return rule
 
 
-def _no_ticket(row, rule, jira) -> bool:
+def _no_ticket(row, rule, jira) -> bool | None:
     """Whether the operator's pull request needs a ticket and names none; `jira` holds the keys of the Jira issues stored.
 
-    One whose text no sync has read (`body_keys` None) is not marked: its ticket can stand there (sd:16115)."""
+    None is unknown: no sync has read its text (`body_keys` None), and its ticket can stand there (sd:16115)."""
     owner, _, name = str(row["repo"]).lower().partition("/")
-    return (row["kind"] == "pull" and _mine(row) and owner in rule and name not in rule[owner] and not _closes(row)
-            and row.get("body_keys") is not None
+    bare = (row["kind"] == "pull" and _mine(row) and owner in rule and name not in rule[owner] and not _closes(row)
             and not any(key in jira for key in shadow_sync.jira_keys(row.get("title"), row.get("branch"), row.get("body_keys"))))
+    return None if bare and row.get("body_keys") is None else bare
 
 
 def _ref(url: str) -> tuple[str, str | None, int | None]:

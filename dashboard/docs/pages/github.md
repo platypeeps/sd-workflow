@@ -21,7 +21,7 @@ Show mine, the default, keeps rows assigned to the operator or opened by
 them; Show all adds the rest. State open, the default, hides merged and
 closed rows; with closed shows them. Ticket's no ticket (sd:16098) keeps the
 operator's own pull requests that close no issue and name no Jira issue the
-database holds, in title, branch or text; one whose text no sync has read is left out. A plugin sets where one is needed: `<plugin>.owners` lists
+database holds, in title, branch or text; one whose text no sync has read is counted, not listed. A plugin sets where one is needed: `<plugin>.owners` lists
 GitHub owners, `<plugin>.exempt_repos` the repos of theirs that need none.
 With no such setting the control does not show. A pull request row opens its Details:
 Open on GitHub, Open item, Adversarial review, Copilot review, Merge

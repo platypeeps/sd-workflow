@@ -91,7 +91,10 @@
   };
   // With closed, the window and the settled rows it could not place.
   const unknown = () => DOC.pulls.filter(r => r.ready == null && (all() || mine(r)) && kept(r)).length;
-  const note = () => ready() ? (unknown() ? html`<p class="st-line"><span class="g-unknown">▨</span> ${plural(unknown(), 'open pull request')} whose review, checks or merge state was not read, so not listed: the next GitHub sync reads them</p>` : '')
+  // A row whose text no sync has read is not listed: its ticket can stand there (sd:16115).
+  const unread = () => bare() ? listed().filter(r => r.no_ticket === null && (all() || mine(r)) && inRepo(r)).length : 0;
+  const note = () => html`${unread() ? html`<p class="st-line"><span class="g-unknown">▨</span> ${plural(unread(), 'pull request')} whose text was not read, so not listed: a GitHub sync reads it</p>` : ''}${prsNote()}`;
+  const prsNote = () => ready() ? (unknown() ? html`<p class="st-line"><span class="g-unknown">▨</span> ${plural(unknown(), 'open pull request')} whose review, checks or merge state was not read, so not listed: the next GitHub sync reads them</p>` : '')
     : closed() ? html`<p class="st-line">Merged or closed: the last ${DOC.days} days${DOC.undated ? html` · <span class="g-unknown">▨</span> ${plural(DOC.undated, 'merged or closed row')} with no date recorded, not placed` : ''}</p>` : '';
   // The shown rows by repo, in the order of each repo's newest row (the read sorts newest activity first); a group's glyph
   // is its loudest row's.
@@ -108,7 +111,7 @@
       <td class="when">${at ? when(at) : ''}</td><td class="act"></td></tr>`; };
   function table() {
     const L = window.shell.list, G = groups();
-    if (!G.length && bare() && !ready() && !F.repo.size) return html`<p class="st-line st-empty">Every ${closed() ? '' : 'open '}pull request that needs a ticket has one.</p>`;
+    if (!G.length && bare() && !ready() && !F.repo.size) return unread() ? '' : html`<p class="st-line st-empty">Every ${closed() ? '' : 'open '}pull request that needs a ticket has one.</p>`;
     if (!G.length) return html`<p class="st-line st-empty">No ${closed() ? '' : 'open '}pull request ${ready() ? 'is ready to merge' : all() ? 'is listed' : 'is assigned to you or opened by you'}.</p>`;
     // The first draw opens the selected row's group, else the first; so does a draw whose open group a filter removed.
     // Closed by a press (null), every group stays closed.
