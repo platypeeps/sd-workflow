@@ -587,6 +587,33 @@ class TheRefreshSteps(Case):
         self.assertFalse(self.alive("upd"), "the Update outlived Refresh")
         self.assertIn("ended by signal 15", last["output"])
 
+    def test_a_term_while_a_step_starts_or_is_being_ended_still_ends_and_reaps_it(self):
+        # sd:16134: a TERM that landed outside the step's wait, as its Popen returned or as its timeout ended it, left
+        # the step running with Refresh's lock: the gate's flake, when load let the step's TERM in before Popen returned.
+        real_popen, real_end = subprocess.Popen, place_tiles._end
+        steps = []
+
+        def popen(*args, **kwargs):
+            steps.append(real_popen(*args, **kwargs))
+            self.addCleanup(real_end, steps[-1])
+            if when == "start":
+                os.kill(os.getpid(), signal.SIGTERM)
+            return steps[-1]
+
+        def end(child):
+            if when == "end":
+                os.kill(os.getpid(), signal.SIGTERM)
+            real_end(child)
+
+        self.tiles("sleep 30")
+        for when in ("start", "end"):
+            with self.subTest(when), mock.patch.object(place_tiles.subprocess, "Popen", popen), \
+                    mock.patch.object(place_tiles, "_end", end), \
+                    mock.patch.object(place_tiles, "STEP_SECONDS", 600 if when == "start" else 0.1):
+                self.assertEqual(self.refresh(), 128 + signal.SIGTERM)
+                self.assertIsNotNone(steps[-1].returncode, "the step outlived Refresh")
+        self.assertEqual(len(steps), 2, "a step ran after the TERM")
+
     def test_a_group_macos_answers_eperm_for_while_it_dies_is_ended_not_a_traceback(self):
         # sd:7704: macOS killpg answers EPERM, not ESRCH, now and then for a group whose last members are exiting; the
         # KILL after TERM raised it, and Refresh ended in a traceback, not 124 or 128+signal. Seen in the gate's shards.
