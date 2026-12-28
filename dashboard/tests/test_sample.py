@@ -119,6 +119,27 @@ class TheProcess(unittest.TestCase):
         self.assertEqual(set(given), {"HOME", "PATH", "LANG", "TMPDIR", "SYSTEM_TOOLS_LABEL_PREFIX"})
         self.assertNotEqual(given["HOME"], str(self.home))
 
+    def test_the_seeding_entry_refuses_every_home_but_the_one_it_was_given(self):
+        """The review's case: `serve --sample child` ran the child in the caller's home, so it wrote the sample rows there."""
+        named = self.home / "sd-sample-mine"
+        named.mkdir()
+        full = self.home / "sd-sample-full"
+        (full / "kept").mkdir(parents=True)
+        bootstrap = [sys.executable, "-I", str(DASHBOARD / "sd_dashboard" / "bootstrap.py"), "sample", "child"]
+        clean = {name: value for name, value in self.environment.items() if name in sample.PASSED}
+        before = files(self.home)
+        for name, command, environment in (
+                ("the public command", ["sh", str(DASHBOARD / "dashboard.sh"), "serve", "--sample", "child"], self.environment),
+                ("the entry in the caller's home", bootstrap, {**clean, "HOME": str(self.home)}),
+                ("a home that holds something", bootstrap, {**clean, "HOME": str(full)}),
+                ("a variable that names another database", bootstrap, {**self.environment, "HOME": str(named)})):
+            with self.subTest(name):
+                done = subprocess.run(command, env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                      timeout=patience(60), check=False)
+                self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                self.assertIn("--sample", done.stderr)
+                self.assertEqual(files(self.home), before)
+
     def test_the_flag_takes_no_other_argument(self):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(sample.main(["--port", "9001"]), 2)

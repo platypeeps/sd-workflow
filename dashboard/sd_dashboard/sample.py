@@ -23,6 +23,10 @@ from pathlib import Path
 
 #: What the child gets of the caller's environment. No `XDG_*`, `SD_*` or `REPO_ROOT`: one may name the real database.
 PASSED = ("PATH", "LANG", "TERM", "TMPDIR")
+#: The names that can point a store away from HOME; the child refuses to start with one set.
+ELSEWHERE = ("XDG_", "SD_", "REPO_ROOT")
+#: The folder's name, which the child looks for before it writes.
+FOLDER_PREFIX = "sd-sample-"
 #: No launchd job carries it, so the sample's job inventory finds none of this machine's.
 LABEL_PREFIX = "local.sd-sample"
 #: How long the child has to end once its stdin closed.
@@ -82,7 +86,13 @@ def seed(connection, home: Path) -> None:
 
 
 def child() -> int:
-    """Serve HOME, which the parent made, until stdin ends."""
+    """Serve HOME, which the parent made, until stdin ends. Any other HOME may hold a real database: write nothing there."""
+    home = Path.home()
+    if (not home.name.startswith(FOLDER_PREFIX) or not home.is_dir() or any(home.iterdir())
+            or any(name.startswith(ELSEWHERE) for name in os.environ)):
+        print("sd-dashboard: the sample writes only to the empty folder it makes itself; "
+              "start it with dashboard.sh serve --sample", file=sys.stderr, flush=True)
+        return 2
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C reaches the whole terminal; the parent ends this process
     import sd_db
     from sd_db.migrate import initialise
@@ -93,7 +103,7 @@ def child() -> int:
         database = initialise().path
         connection = sd_db.connect(database)
         try:
-            seed(connection, Path.home())
+            seed(connection, home)
         finally:
             connection.close()
         served = server.build(database, port=0, sample=True)
@@ -130,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     for number in signals:
         signal.signal(number, _interrupted)
     try:
-        with tempfile.TemporaryDirectory(prefix="sd-sample-") as folder:
+        with tempfile.TemporaryDirectory(prefix=FOLDER_PREFIX) as folder:
             home = os.path.realpath(folder)
             environment = {name: os.environ[name] for name in PASSED if name in os.environ}
             process = subprocess.Popen(

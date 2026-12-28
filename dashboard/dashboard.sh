@@ -327,8 +327,12 @@ cmd_serve() {
     exit 1
   fi
   if [ "${1:-}" = --sample ]; then
-    shift
-    exec "$runtime_python" -I "$DIR/sd_dashboard/bootstrap.py" sample "$@"
+    # `sample child` is the entry that writes the rows, for the sample's own parent only: pass no argument on.
+    if [ "$#" -ne 1 ]; then
+      echo "usage: dashboard.sh serve --sample (it takes no other argument)" >&2
+      exit 2
+    fi
+    exec "$runtime_python" -I "$DIR/sd_dashboard/bootstrap.py" sample
   fi
   exec "$runtime_python" -I "$DIR/sd_dashboard/bootstrap.py" server "$@"
 }
