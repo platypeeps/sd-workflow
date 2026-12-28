@@ -189,14 +189,14 @@ class ThePluginPages(BrowserSession):
         """sd:15772: `Page.area` says where the page sits in the rail. It goes into the shell's markup, so its icon is an
         icon name, its key one letter or none and its realm a realm id, or the plugin does not serve."""
         folder = Path(plugins.LOADED[0]["root"]) / "pages"
-        (folder / "more.py").write_text(AREA.format(area='Area(icon="box", key="x", realm="example", under="Files", after="Tasks")'), encoding="utf-8")
+        (folder / "more.py").write_text(AREA.format(area='Area(icon="box", key="x", realm="example", type="work", under="Files", after="Tasks")'), encoding="utf-8")
         plugins.install()
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", v2.sections().decode(), re.M))
         self.assertEqual(json.loads(declared["SHELL_PLUGINS"]), [
             {"label": "Example", "route": "/ex", "views": []},
             {"label": "Example Area", "route": "/ex/area", "views": [],
-             "area": {"icon": "box", "key": "x", "realm": "example", "group": "", "under": "Files", "after": "Tasks", "before": ""}}])
-        self.assertEqual(json.loads(declared["SHELL_AREAS"]), [{"id": "personal", "label": "Personal"}, {"id": "example", "label": "Example Area"}])
+             "area": {"icon": "box", "key": "x", "realm": "example", "type": "work", "group": "", "under": "Files", "after": "Tasks", "before": ""}}])
+        self.assertEqual(json.loads(declared["SHELL_AREAS"]), [{"id": "personal", "label": "Personal", "type": "personal"}, {"id": "example", "label": "Example Area", "type": "work"}])
         for area in ('Area(icon="Box Icon")', 'Area(icon="box", key="xy")', 'Area(icon="box", key="X")', 'Area(icon="box", realm="My Realm")',
                      'Area(icon="")', '{"icon": "box"}', '"box"'):
             with self.subTest(area=area):
@@ -205,6 +205,18 @@ class ThePluginPages(BrowserSession):
                 self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], ["its area takes an icon name, a one-letter key and a realm id"])
                 self.assertIsNone(v2.page("/ex"), "the plugin is skipped whole")
                 self.assertIn("window.SHELL_PLUGINS = [];", v2.sections().decode())
+
+    def test_a_page_whose_area_type_is_not_work_or_personal_or_names_no_area_skips_the_plugin(self):
+        """sd:16132: a misspelt type read as personal, and one on a page that stands for no area was read by nothing."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        for area in ('Area(icon="box", realm="example", type="Work")', 'Area(icon="box", realm="example", type=["work"])',
+                     'Area(icon="box", realm="example", type=None)', 'Area(icon="box", type="work")'):
+            with self.subTest(area=area):
+                (folder / "more.py").write_text(AREA.format(area=area), encoding="utf-8")
+                plugins.install()
+                self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"],
+                                 ["its area's type is work or personal, on a page that names a realm"])
+                self.assertIsNone(v2.page("/ex"), "the plugin is skipped whole")
 
     def test_a_page_that_claims_personal_or_all_as_its_area_skips_the_plugin(self):
         """sd:15785: Personal is every row no area claims and `all` is the Area select's every area, so a plugin page
