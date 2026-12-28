@@ -28,10 +28,10 @@ source guarded on its own so one that fails is a reason and not an empty list
 - `services` and `jobs`: `services.inventory` and `operations.inventory`,
   with the revision each write sends and each service's `last_request`, as
   the retired Operations > Services showed it (pack sd:7517).
-  Each job carries `last_run`, read from `<cron_root>/logs/.<job>.stamp`, the
+  Each job carries `last_run`, read from `<logs_dir>/.<job>.stamp`, the
   start, end and exit the cron-jobs wrapper writes for every run (sd:2210):
   launchd keeps no run time, and a log's write time is not one. Each job
-  also carries `log`, the end of `<cron_root>/logs/<job>.log` (`job_log`),
+  also carries `log`, the end of `<logs_dir>/<job>.log` (`job_log`),
   and `last_request`, the last retry or cancel the page or the CLI sent and
   what launchctl answered, as v1 Operations > Jobs showed it.
 - `satellites`: `local-repo-sync/satellite_refresh.py`'s `document`, the
@@ -423,7 +423,7 @@ def _time(value) -> bool:
     return True
 
 
-def last_run(cron_root, name: str) -> dict:
+def last_run(logs_dir, name: str) -> dict:
     """The job's last run, from the stamp the cron-jobs wrapper writes beside its log (sd:2210).
 
     `state` is `finished` (a start, an end and an exit code), `open` (a start
@@ -432,10 +432,10 @@ def last_run(cron_root, name: str) -> dict:
     `reason` says why for the last two.
     """
     out = {"state": "unread", "started": None, "ended": None, "exit": None, "reason": ""}
-    if not isinstance(cron_root, (str, Path)):
+    if not isinstance(logs_dir, (str, Path)):
         return out | {"reason": "the jobs backend names no logs folder"}
     try:
-        raw = (Path(cron_root) / "logs" / f".{name}.stamp").read_bytes()[:STAMP_BYTES + 1]
+        raw = (Path(logs_dir) / f".{name}.stamp").read_bytes()[:STAMP_BYTES + 1]
     except FileNotFoundError:
         return out | {"state": "none", "reason": "no run stamp: the job has not run since its wrapper began writing one"}
     except OSError as error:
@@ -459,8 +459,8 @@ def last_run(cron_root, name: str) -> dict:
     return out | {"state": "finished", "started": started, "ended": ended, "exit": int(code)}
 
 
-def job_log(cron_root, name: str, limit: int = LOG_BYTES) -> dict:
-    """The end of the job's log, `<cron_root>/logs/<job>.log`, the file `cron-jobs.sh` appends every run to.
+def job_log(logs_dir, name: str, limit: int = LOG_BYTES) -> dict:
+    """The end of the job's log, `<logs_dir>/<job>.log`, the file `cron-jobs.sh` appends every run to.
 
     `state` is `read`, `none` (no log yet) or `unread`, with `reason` for the
     last two. `text` is the last `limit` bytes at most, from the first whole
@@ -470,11 +470,11 @@ def job_log(cron_root, name: str, limit: int = LOG_BYTES) -> dict:
     is (sd:2911): a FIFO in its place would hang `/api/management`.
     """
     out = {"state": "unread", "text": "", "cut": False, "reason": ""}
-    if not isinstance(cron_root, (str, Path)):
+    if not isinstance(logs_dir, (str, Path)):
         return out | {"reason": "the jobs backend names no logs folder"}
     if not isinstance(name, str) or not operations.JOB_NAME.fullmatch(name):
         return out | {"reason": "the job name is not one a log file can have"}
-    path = Path(cron_root) / "logs" / f"{name}.log"
+    path = Path(logs_dir) / f"{name}.log"
     try:
         _, raw, start = log_tail(path, limit)
         written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -529,10 +529,10 @@ def log_tail(path: Path, limit: int) -> tuple[bytes, bytes, int]:
 def scheduled_jobs(connection, backend) -> list[dict]:
     keep = ("name", "label", "service", "schedule", "state", "pid", "last_exit", "last_signal", "revision", "capabilities",
             "last_request")
-    # `cron_root` places the logs folder, as Activity and Now read it; a backend without one still lists its jobs.
-    root = getattr(backend, "cron_root", None)
-    return [{key: job.get(key) for key in keep} | {"last_run": last_run(root, job.get("name") or ""),
-                                                   "log": job_log(root, job.get("name") or "")}
+    # The folder Activity and Now read too; a backend without one still lists its jobs. `logs` names it on the page.
+    logs_dir = getattr(backend, "logs_dir", None)
+    return [{key: job.get(key) for key in keep} | {"last_run": last_run(logs_dir, job.get("name") or ""),
+                                                   "log": job_log(logs_dir, job.get("name") or ""), "logs": str(logs_dir or "")}
             for job in operations.inventory(connection, backend=backend)["jobs"]]
 
 

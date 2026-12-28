@@ -119,12 +119,12 @@ def document(connection) -> dict:
     return {"batches": batches, "questions": questions, "reviewed": reviewed, "attention": found}
 
 
-def sweeps(connection, cron_root) -> dict:
+def sweeps(connection, logs_dir) -> dict:
     """The advisory sweep by week (sd:9505): `state` and `reason` as `management_screen.job_log` gives them, and `weeks`."""
     from .management_screen import job_log
 
     # One read: a second open of a log rotated in between raised past job_log's error handling (sd:9505 review).
-    log = job_log(cron_root, SWEEP_JOB, SWEEP_LOG_BYTES)
+    log = job_log(logs_dir, SWEEP_JOB, SWEEP_LOG_BYTES)
     text = log["text"]
     weeks: dict[str, dict] = {}
 

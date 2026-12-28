@@ -165,7 +165,6 @@ DISK = {
                              {"path": "/Volumes/store/repo-storage/beta", "kb": 2 * GIB},
                              {"path": "/Volumes/store/repo-storage/gamma", "kb": GIB},
                              {"path": "/Volumes/store/repo-storage/delta", "kb": 10 * 1024}]}],
-    "refused": [], "config": "/config/project-dashboard/disk.conf",
 }
 BRANCHES = {
     "repos": 2, "no_default": ["/checkouts/beta"], "unread": [],
@@ -237,6 +236,14 @@ def health_screen_connection(path):
     from sd_db import connect
 
     return connect(path)
+
+
+def bulk_root(folder) -> Path:
+    """`sd.bulk_storage_root` in this test's machine config (ScreenCase points XDG_CONFIG_HOME at its folder)."""
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "sd-ai-command-pack" / "config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"config": {"sd": {"bulk_storage_root": str(folder)}}}), encoding="utf-8")
+    return config
 
 
 def scan_of(scan):
@@ -909,10 +916,7 @@ class TheDocument(Collectors, ScreenCase):
         self.assertEqual((repos["state"], repos["what"], repos["list"]),
                          ("unknown", "2 repos have a git error or a failed folder lookup: not read", ["/checkouts/beta", "/checkouts/gamma"]))
 
-    def test_disk_with_no_storage_folder_configured_names_the_file_rather_than_a_clean_area(self):
-        rows = {row["id"]: row for row in self.doc(disk=scan_of({**DISK, "storage": [], "refused": ["line 2: junk"]}))["areas"][0]["rows"]}
-        self.assertEqual(rows["rs:none"]["state"], "unknown")
-        self.assertIn("storage|<path> line in Settings, Dashboard (/config/project-dashboard/disk.conf) (1 line not understood)", rows["rs:none"]["detail"])
+    def test_a_storage_folder_du_did_not_measure_is_an_unknown_row(self):
         unread = {**DISK, "storage": [{"root": "/Volumes/gone", "folders": [], "error": "du did not finish inside the Disk budget"}]}
         rows = {row["id"]: row for row in self.doc(disk=scan_of(unread))["areas"][0]["rows"]}
         self.assertEqual((rows["rs:/Volumes/gone"]["state"], rows["rs:/Volumes/gone"]["detail"]),
@@ -1001,20 +1005,17 @@ class TheDocument(Collectors, ScreenCase):
         for name, size in (("big", 64), ("small", 8)):
             (store / name).mkdir(parents=True)
             (store / name / "data").write_bytes(b"x" * size * 1024)
-        writes.set_setting(self.connection, "dashboard.disk_storage",
-                           f"# storage folders\nstorage|{store}\nstorage|{root / 'missing'}\nvolume|/nowhere\n")
+        bulk_root(store)
         stub = self.stub("df", f"cat <<'EOF'\n{self.DF}EOF\n")
         with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}):
-            scan = REAL_DISK_SCAN(self.connection, listed=health_collectors.storage_list(self.connection))
+            scan = REAL_DISK_SCAN(self.connection)
         self.assertEqual([volume["mount"] for volume in scan["volumes"]], ["/System/Volumes/Data", "/Volumes/my store"])
         self.assertEqual(scan["volumes"][0]["capacity"], 85)
         self.assertEqual(scan["build"]["checked"], 3)
         (merged,) = scan["build"]["merged"]
         self.assertEqual((Path(merged["path"]).resolve(), merged["branch"], merged["dirs"]), ((root / "wt-done").resolve(), "done", ["target"]))
-        found, missing = scan["storage"]
+        (found,) = scan["storage"]
         self.assertEqual([Path(folder["path"]).name for folder in found["folders"]], ["big", "small"])
-        self.assertEqual(missing["error"], "the folder does not exist or is not mounted")
-        self.assertEqual(scan["refused"], ["line 4: volume|/nowhere"])
 
     def built_worktrees(self, sizes):
         """A clone with one worktree per `sizes` entry, each holding one build folder of that many KiB; the last is ahead of main."""
@@ -1028,10 +1029,10 @@ class TheDocument(Collectors, ScreenCase):
         self.repo(str(alpha))
         return root
 
-    def scanned(self, listed=("", "the setting", "")):
+    def scanned(self):
         stub = self.stub("df", f"cat <<'EOF'\n{self.DF}EOF\n")
         with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}):
-            return REAL_DISK_SCAN(self.connection, listed=listed)
+            return REAL_DISK_SCAN(self.connection)
 
     def test_the_largest_worktree_build_folders_are_a_disk_row_largest_first(self):
         """sd:16026: Disk said which worktrees hold build output, never which folder to remove first."""
@@ -1091,6 +1092,7 @@ class TheDocument(Collectors, ScreenCase):
         root = self.built_worktrees({"small": (".venv", 1024), "big": ("target", 8192)})
         store = root / "store"
         store.mkdir()
+        bulk_root(store)
         self.addCleanup(health_collectors._DU_OVERRAN.clear)
         clock, asked, real_run = HeldClock(), threading.Semaphore(0), subprocess.run
 
@@ -1104,7 +1106,7 @@ class TheDocument(Collectors, ScreenCase):
                 asked.release()
             return real_run(argv, **{**kwargs, "timeout": 60})
         with patch.object(health_collectors, "time", clock), patch.object(health_collectors.subprocess, "run", run):
-            scan = self.scanned(listed=(f"storage|{store}\n", "the setting", ""))
+            scan = self.scanned()
         self.assertEqual(scan["storage"][0]["du"], "du did not finish inside the Disk budget")
         self.assertEqual([Path(one["path"]).name for one in scan["build"]["sizes"]["measured"]], ["target", ".venv"])
 
@@ -1123,7 +1125,7 @@ class TheDocument(Collectors, ScreenCase):
         store.mkdir()
         (root / "wt-done" / "target").mkdir()
         self.repo(str(alpha))
-        listed = (f"storage|{store}\n", "workflow database setting dashboard.disk_storage", "")
+        bulk_root(store)
         stub = self.stub("df", f"cat <<'EOF'\n{self.DF}EOF\n")
         for call, stalled, row, named in (("stat", alpha, "build:unread-repos", alpha),
                                           ("stat", root / "wt-done", "build:unread-repos", alpha),
@@ -1146,7 +1148,7 @@ class TheDocument(Collectors, ScreenCase):
                     started = time.monotonic()
                     disk = health_screen.document(
                         self.connection, now=NOW, view="machine", ports=ports_snapshot,
-                        disk=lambda connection: REAL_DISK_SCAN(connection, within=6, listed=listed, repo_paths=[str(alpha)]))["areas"][0]
+                        disk=lambda connection: REAL_DISK_SCAN(connection, within=6, repo_paths=[str(alpha)]))["areas"][0]
                     self.assertLess(time.monotonic() - started, health_screen.PAGE_SECONDS - 1)
                     self.assertEqual((disk["id"], disk["error"], disk["stale"]), ("disk", "", ""))
                     rows = {found["id"]: found for found in disk["rows"]}
@@ -1166,7 +1168,7 @@ class TheDocument(Collectors, ScreenCase):
         """The real reader on a local folder whose du does not finish; `drive` is what `df -kP <folder>` prints."""
         store = Path(self.tmp.name) / "store"
         store.mkdir()
-        listed = (f"storage|{store}\n", "workflow database setting dashboard.disk_storage", "")
+        bulk_root(store)
         stub = self.stub("df", f'if [ "$1" = -kP ]; then {drive}; else cat <<\'EOF\'\n{self.DF}EOF\nfi\n')
         self.stub("du", self.stalled())
         # The walk's clock holds still, so df spends none of the 1 s however
@@ -1180,7 +1182,7 @@ class TheDocument(Collectors, ScreenCase):
         with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}), \
                 patch.object(health_collectors, "time", HeldClock()), \
                 patch.object(health_collectors.subprocess, "run", run):
-            doc = self.doc(disk=lambda connection: REAL_DISK_SCAN(connection, within=1, listed=listed, repo_paths=[]))
+            doc = self.doc(disk=lambda connection: REAL_DISK_SCAN(connection, within=1, repo_paths=[]))
         disk = doc["areas"][0]
         self.assertFalse(self.finished.exists(), "the page waited on du instead of stopping it")
         self.assertEqual(disk["error"], "")
@@ -1201,7 +1203,7 @@ class TheDocument(Collectors, ScreenCase):
         """sd:7898: du on the 2.1 TB drive never finished, so each Disk read spent about 6 of its 8 s on it for nothing."""
         store, ran = Path(self.tmp.name) / "store", Path(self.tmp.name) / "ran"
         store.mkdir()
-        listed = (f"storage|{store}\n", "workflow database setting dashboard.disk_storage", "")
+        bulk_root(store)
         stub = self.stub("df", 'if [ "$1" = -kP ]; then printf "Filesystem 1024-blocks Used Available Capacity Mounted on'
                                f'\\n{self.DRIVE}\\n"; else cat <<\'EOF\'\n{self.DF}EOF\nfi\n')
         self.stub("du", f'echo du >> "{ran}"\n' + self.stalled())
@@ -1212,7 +1214,7 @@ class TheDocument(Collectors, ScreenCase):
             return real_run(argv, **{**kwargs, **({} if argv[0] == "du" else {"timeout": 60})})
 
         def scan():
-            return REAL_DISK_SCAN(self.connection, within=1, listed=listed, repo_paths=[])["storage"]
+            return REAL_DISK_SCAN(self.connection, within=1, repo_paths=[])["storage"]
         with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}), \
                 patch.object(health_collectors, "time", HeldClock()), \
                 patch.object(health_collectors.subprocess, "run", run):
@@ -1232,7 +1234,7 @@ class TheDocument(Collectors, ScreenCase):
         """
         store = Path(self.tmp.name) / "store"
         store.mkdir(exist_ok=True)
-        listed = (f"storage|{store}\n", "workflow database setting dashboard.disk_storage", "")
+        bulk_root(store)
         stub = self.stub("df", 'if [ "$1" = -kP ]; then printf "Filesystem 1024-blocks Used Available Capacity Mounted on'
                                f'\\n{self.DRIVE}\\n"; else cat <<\'EOF\'\n{self.DF}EOF\nfi\n')
         self.addCleanup(lambda: getattr(health_collectors, "_DU_OVERRAN", {}).clear())
@@ -1247,7 +1249,7 @@ class TheDocument(Collectors, ScreenCase):
             return real_run(argv, **{**kwargs, "timeout": 60})
 
         def scan():
-            return REAL_DISK_SCAN(self.connection, within=within, listed=listed, repo_paths=[])
+            return REAL_DISK_SCAN(self.connection, within=within, repo_paths=[])
         with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}), \
                 patch.object(health_collectors, "time", clock), patch.object(health_collectors.subprocess, "run", run):
             first, second = scan(), scan()
@@ -1297,21 +1299,20 @@ class TheDocument(Collectors, ScreenCase):
         (store / "big").mkdir(parents=True)
         (store / "big" / "data").write_bytes(b"x" * 64 * 1024)
         walked = Path(self.tmp.name) / "walked"
-        listed = (f"storage|/Volumes/share/repo-storage\nstorage|/mnt/export/data\nstorage|/mnt/my share/data\nstorage|{store}\n",
-                  "workflow database setting dashboard.disk_storage", "")
+        roots = [Path("/Volumes/share/repo-storage"), Path("/mnt/export/data"), Path("/mnt/my share/data"), store]
         self.stub("mount", mount)
         self.stub("du", f'echo "$4" >> {walked}\nprintf "64\\t$4/big\\n70\\t$4\\n"\n')
         stub = self.stub("df", 'if [ "$1" = -kP ]; then printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n'
                                '//guest@nas.example.test/share 4000000000 3000000000 1000000000 75%% /Volumes/share\\n"; '
                                f"else cat <<'EOF'\n{self.DF}EOF\nfi\n")
         with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}):
-            scan = REAL_DISK_SCAN(self.connection, listed=listed, repo_paths=[])
-        return scan, (walked.read_text().split() if walked.exists() else []), store
+            storage = health_collectors._storage(health_collectors.Walk(60, "the Disk reading"), roots)
+        return storage, (walked.read_text().split() if walked.exists() else []), store
 
     def test_a_folder_on_a_network_mount_gets_the_shares_df_and_no_du(self):
         """sd:5726: du -k -d 1 on the SMB share ran past 120 s against the 8 s Disk budget."""
-        scan, walked, store = self.network_scan(f"cat <<'EOF'\n{self.MOUNT}EOF\n")
-        share, export, spaced, local = scan["storage"]
+        storage, walked, store = self.network_scan(f"cat <<'EOF'\n{self.MOUNT}EOF\n")
+        share, export, spaced, local = storage
         self.assertEqual(walked, [str(store)], "du walked a folder on a network mount")
         self.assertEqual((spaced["error"], spaced["network"]["type"]), ("", "cifs"))
         self.assertEqual((share["error"], share["folders"]), ("", []))
@@ -1323,9 +1324,9 @@ class TheDocument(Collectors, ScreenCase):
 
     def test_a_mount_table_that_did_not_answer_measures_no_folder(self):
         # No type is known, so no folder is known to be local: a stat or du on a share that does not answer is the hang.
-        scan, walked, _ = self.network_scan("exit 1\n")
+        storage, walked, _ = self.network_scan("exit 1\n")
         self.assertEqual(walked, [])
-        self.assertEqual({entry["error"] for entry in scan["storage"]},
+        self.assertEqual({entry["error"] for entry in storage},
                          {"not measured: mount gave no table, so a network folder cannot be told from a local one"})
 
     def test_a_missing_folder_on_a_share_is_dfs_refusal_not_a_size(self):
@@ -1352,47 +1353,47 @@ class TheDocument(Collectors, ScreenCase):
 
 
     def page_storage(self):
-        """The Disk rows the page draws with the real reader on a stub df, the old disk.conf naming a folder `old`."""
-        config = Path(self.tmp.name) / "config"
-        (config / "project-dashboard").mkdir(parents=True, exist_ok=True)
-        (config / "project-dashboard" / "disk.conf").write_text(f"storage|{Path(self.tmp.name) / 'old'}\n")
+        """The storage rows the page draws with the real reader on a stub df. The shared row dashboard.disk_storage, which
+        named the hub's folder for every machine, is still in the database."""
+        writes.set_setting(self.connection, "dashboard.disk_storage", "storage|/Volumes/hub-only/repo-storage")
         stub = self.stub("df", f"cat <<'EOF'\n{self.DF}EOF\n")
-        with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}", "SYSTEM_TOOLS_CONFIG": str(config)}), \
+        with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}), \
                 patch.object(health_collectors, "disk_scan", REAL_DISK_SCAN):
             disk = self.doc()["areas"][0]
         self.assertEqual(disk["error"], "")
-        return {row["id"]: row for row in disk["rows"]}
+        return {row["id"]: row for row in disk["rows"] if row["id"].startswith("rs:")}
 
-    def test_the_storage_folders_are_the_setting_row_not_disk_conf(self):
-        # sd:5109: dashboard.disk_storage wins; the page reads it before the walk starts on a thread of its own.
+    def test_a_satellite_sizes_its_own_storage_folder_not_the_hubs(self):
+        """sd:16073: one shared row named the hub's drive, so each satellite read it as "sizes not read"."""
         store = Path(self.tmp.name) / "store"
         (store / "big").mkdir(parents=True)
         (store / "big" / "data").write_bytes(b"x" * 8 * 1024)
-        writes.set_setting(self.connection, "dashboard.disk_storage", f"storage|{store}\n")
+        bulk_root(store)
+        self.assertEqual(list(self.page_storage()), [f"rs:{store / 'big'}"])
+
+    def test_a_machine_whose_own_storage_folder_is_not_mounted_says_so(self):
+        """sd:16073: that is a real fault, on the hub or a satellite."""
+        gone = Path(self.tmp.name) / "unmounted" / "repo-storage"
+        bulk_root(gone)
         rows = self.page_storage()
-        self.assertIn(f"rs:{store / 'big'}", rows)
-        self.assertNotIn(f"rs:{Path(self.tmp.name) / 'old'}", rows)
+        self.assertEqual(list(rows), [f"rs:{gone}"])
+        self.assertEqual((rows[f"rs:{gone}"]["state"], rows[f"rs:{gone}"]["detail"]),
+                         ("unknown", "the folder does not exist or is not mounted"))
 
-    def test_without_a_row_disk_conf_is_not_read(self):
-        """sd:11237: the old disk.conf is drained; one left in the config folder names no storage folder."""
-        rows = self.page_storage()
-        self.assertNotIn(f"rs:{Path(self.tmp.name) / 'old'}", rows)
-        self.assertEqual(rows["rs:none"]["state"], "unknown")
+    def test_a_machine_with_no_storage_folder_has_no_storage_row(self):
+        """sd:16073: no bulk root is a choice, not a check that failed."""
+        self.assertEqual(self.page_storage(), {})
 
-    def test_a_cleared_row_is_not_configured_and_a_failed_read_is_not_read(self):
-        writes.set_setting(self.connection, "dashboard.disk_storage", None)
-        none = self.page_storage()["rs:none"]
-        self.assertEqual((none["state"], none["facts"]["Config"]), ("unknown", "workflow database setting dashboard.disk_storage"))
-        self.assertIn("Settings", none["detail"])
-
-        def refuse(connection, keys):
-            raise sqlite3.OperationalError("database is locked")
-
-        with patch.object(writes, "read_settings", refuse):
-            rows = self.page_storage()
-        self.assertNotIn("rs:none", rows)
-        self.assertEqual(rows["rs:unread"]["state"], "unknown")
-        self.assertIn("database is locked", rows["rs:unread"]["detail"])
+    def test_a_storage_setting_that_does_not_read_is_a_row_never_no_folder(self):
+        """sd:16073: a relative path, a folder of an unknown user and a file that does not parse are not "none set"."""
+        for value, said in (("relative/path", "invalid sd.bulk_storage_root policy"), ("~no-such-user-here/store", "home directory")):
+            with self.subTest(value=value):
+                bulk_root(value)
+                rows = self.page_storage()
+                self.assertEqual((list(rows), rows["rs:unread"]["state"]), (["rs:unread"], "unknown"))
+                self.assertIn(said, rows["rs:unread"]["detail"])
+        bulk_root("/x").write_text("{")
+        self.assertEqual(list(self.page_storage()), ["rs:unread"])
 
     def test_the_walkers_run_at_once_so_the_page_waits_for_the_slowest_not_the_sum(self):
         # Four walkers that each wait for all four: at once they meet and
@@ -3568,9 +3569,9 @@ class TheSchedules(Collectors, ScreenCase):
     def schedules(self, rows, stamps=(), logs=()):
         jobs = JobsBackend(self.tmp.name, jobs=rows)
         for name, text in stamps:
-            (jobs.cron_root / "logs" / f".{name}.stamp").write_text(text)
+            (jobs.logs_dir / f".{name}.stamp").write_text(text)
         for name, text in logs:
-            (jobs.cron_root / "logs" / f"{name}.log").write_text(text)
+            (jobs.logs_dir / f"{name}.log").write_text(text)
         return health_page.schedules(self.connection, jobs, NOW)
 
     def failed_doc(self, **change):
@@ -3606,7 +3607,7 @@ R.cli = cmd('jobs.retry').cli(o); shellRun(cmd('jobs.retry'), o); await flush();
         # The stamped last run, or why there is none (sd:2210).
         self.assertIn('<time class="rel" datetime="2026-09-06T02:16:30Z"></time> · exit 7', body)
         self.assertIn('<span class="g-unknown" aria-hidden="true">▨</span> not stamped', body)
-        self.assertIn("logs/.nightly-sync.stamp", out["R"]["details"])
+        self.assertIn("/cron-logs/.nightly-sync.stamp", out["R"]["details"])
         self.assertIn('aria-label="nightly-sync log">line one', out["R"]["details"])
         self.assertEqual(out["R"]["cli"], "sd jobs retry nightly-sync")
         # An idle job may run now (sd:4982), so Run now is on for both.
@@ -3683,8 +3684,10 @@ shellRun(c, o); await flush();""", self.failed_doc(**{"nightly-sync": {"last_exi
 pick('cron:busy'); await flush(); R.busy = ELS.details.html; pick('cron:quiet'); await flush(); R.quiet = ELS.details.html;
 R.shown = cmd('jobs.log').run(C.get('cron:busy')); R.after = ELS.details.html;""", doc, view="jobs")
         self.assertIn('<pre class="code" tabindex="0" aria-label="busy log">[busy] started\nstep 2 &lt;of&gt; 3\n</pre>', out["R"]["busy"])
-        self.assertIn('<span class="mono">local-cron-jobs/logs/busy.log</span>, last written <time class="rel" datetime="2026-09-06T02:21:00Z" data-long></time>.</p>',
+        # sd:16072: the file the log was read from, not the checkout folder it left.
+        self.assertIn(f'<span class="mono">{jobs["busy"]["logs"]}/busy.log</span>, last written <time class="rel" datetime="2026-09-06T02:21:00Z" data-long></time>.</p>',
                       out["R"]["busy"])
+        self.assertIn(f'<dt>Run stamp</dt><dd class="mono">{jobs["busy"]["logs"]}/.busy.stamp</dd>', out["R"]["busy"])
         self.assertNotIn("last written", out["R"]["quiet"])
         self.assertIn("<dt>Last request</dt><dd>cancel · accepted · dashboard · 2026-09-06T02:20:00Z · launchctl accepted the request</dd>",
                       out["R"]["busy"])
@@ -3722,11 +3725,11 @@ R.shown = cmd('jobs.log').run(C.get('cron:busy')); R.after = ELS.details.html;""
 
     def test_a_cadence_read_that_failed_says_why_and_keeps_the_jobs(self):
         jobs = JobsBackend(self.tmp.name, jobs=[("quiet", "idle", 0, None)])
-        jobs.cron_root = None
+        jobs.logs_dir = None
         out = health_page.schedules(self.connection, jobs, NOW)
         self.assertEqual([j["name"] for j in out["jobs"]], ["quiet"])
         self.assertIsNone(out["cadence"])
-        self.assertIn("no cron-jobs root", out["cadence_error"])
+        self.assertIn("no logs folder", out["cadence_error"])
 
     def test_each_row_shows_its_last_seven_days_and_its_details_link_its_reports(self):
         doc = {**self.run_doc(), "schedules": self.schedules([("nightly-sync", "failed", 7, None), ("quiet", "idle", 0, None)],

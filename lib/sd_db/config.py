@@ -45,6 +45,16 @@ def system_checkout(environ: dict[str, str] | None = None) -> Path:
     return Path(os.path.expanduser(named))
 
 
+def cron_logs_dir(cron_root: Path) -> Path:
+    """The folder `cron-jobs.sh` writes each job's log, stamp and run record in:
+    under HOME, never XDG_STATE_HOME (system sd:13544). `<cron_root>/logs` is
+    read only while that folder does not exist, on a machine not yet moved."""
+    # shortcut: a job whose run held its files in the checkout at the move (system sd:14065) reads as not logged
+    # until its next run moves them; resolve per job, as `job_files_dir` does, if that wait ever lasts.
+    moved = Path.home() / ".local/state/system/cron-jobs/logs"
+    return moved if moved.is_dir() else cron_root / "logs"
+
+
 def shared(name: str, environ: dict[str, str] | None = None) -> str:
     """A name every tool shares, kept once in <config>/shared.env (sd:3990).
 
