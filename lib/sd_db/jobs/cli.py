@@ -36,7 +36,7 @@ from .. import (
 )
 from ..backup import migration_backup, unchanged_since
 from ..backup import restore as restore_snapshot
-from ..database import connect, default_path, schema_version, tables
+from ..database import connect, default_path, schema_version, served_by, tables
 from ..errors import SdDbError
 from ..migrate import initialise, migrate
 from ..repos import (
@@ -122,10 +122,15 @@ def command_status(argv: list[str]) -> int:
         print(f"sd-db: schema version {found}, this library is built for {SCHEMA_VERSION}")
         print(f"sd-db: {len(tables(connection))} table(s)")
         # sd:3472: the store grew to 1.7 GB, half of it free pages, and nothing said so.
-        pages = connection.execute("PRAGMA freelist_count").fetchone()[0]
-        free = pages * connection.execute("PRAGMA page_size").fetchone()[0]
-        print(f"sd-db: {path.stat().st_size:,} bytes on disk; {pages} free page(s), {free:,} bytes, "
-              "that only VACUUM returns")
+        # Over the wire neither read answers: the file is on the hub, and it serves no such PRAGMA (sd:16204).
+        hub = served_by(connection)
+        if hub is not None:
+            print(f"sd-db: disk size and free pages are read on the hub only ({hub})")
+        else:
+            pages = connection.execute("PRAGMA freelist_count").fetchone()[0]
+            free = pages * connection.execute("PRAGMA page_size").fetchone()[0]
+            print(f"sd-db: {path.stat().st_size:,} bytes on disk; {pages} free page(s), {free:,} bytes, "
+                  "that only VACUUM returns")
         from ..serve import LOCK_SUFFIX, TOKEN_SUFFIX
         owned = {path.name + suffix for suffix in ("", "-wal", "-shm", "-journal", LOCK_SUFFIX, TOKEN_SUFFIX)}
         for stray in sorted(path.parent.glob(path.name + "*")):
