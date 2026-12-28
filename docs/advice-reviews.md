@@ -13,7 +13,7 @@ The first two work with plain Git and any two agents. `sd` runs the same steps a
 Run the build, the linter and the tests before you ask a model.
 A change that does not build needs no reviewer, and a reviewer that comments on a broken build costs money and teaches you nothing.
 
-`sd-review` works this way: it runs the repository's checks, and a failing check ends the review before any model is asked.
+`sd-review --scope branch` asks the reviewer and leaves the checks to you, so run them yourself first. The merge lane runs them again before it merges.
 
 ## Ask a reader that did not write it
 
@@ -30,26 +30,28 @@ the input or command that fails, and what happens. If you find none, say so." </
 The same request to Claude Code, for a change that Codex wrote:
 
 ```bash
-git diff origin/main...HEAD | claude -p "Review the diff on stdin. \
+git diff origin/main...HEAD >/tmp/change.diff
+less /tmp/change.diff          # not empty, and no secret in it
+claude -p "Review the diff on stdin. \
 Report only defects this change causes. For each one give the file and line, \
 the input or command that fails, and what happens. If you find none, say so." \
-  --restricted --tools "Read,Grep,Glob" --strict-mcp-config --max-turns 30
+  --restricted --tools "Read,Grep,Glob" --strict-mcp-config --max-turns 30 </tmp/change.diff
 ```
 
 Both requests were tried on a small fix for this page: a parser that dropped the last line of a file with no final newline.
 The fix had a test, and the test passed. Both readers reported that it now returned an extra empty line for every file that does end in a newline.
 
-The diff goes to that vendor. Check first that it holds no secret and that you may send the code.
+The diff goes to that vendor, and so does every other file the reader opens. Start it in a worktree that holds no secret files, and only for code you may send.
 
 With `sd`, commit the change, then:
 
 ```bash
-sd-review --scope branch --explain   # who would review, and why; runs nothing
+sd-review --scope branch --explain   # who would review, and why; no review runs
 sd-review --scope branch             # the review; it posts nothing
 ```
 
-`sd` tries reviewers in the order of the [provider registry](providers.md), and the next one steps in when the first fails.
-That fallback can be the vendor that wrote the change, so read which reviewer answered.
+`sd` starts from the order in the [provider registry](providers.md), and another reviewer steps in when one fails or reached its rate limit.
+That one can be the vendor that wrote the change, so read which reviewer answered.
 
 **Check:** the review names the commit or the range it read, and that is the one you plan to merge.
 
@@ -59,10 +61,15 @@ A test written after the fix can pass for the wrong reason. Run it against the c
 This example uses a branch `fix/parser` with the test file `tests/test_parser.py`:
 
 ```bash
-git worktree add --detach ../proof origin/main
-git -C ../proof checkout fix/parser -- tests/test_parser.py
-(cd ../proof && python3 -m unittest tests.test_parser)   # must fail
-git worktree remove --force ../proof
+git worktree add --detach ../proof-parser origin/main &&
+git -C ../proof-parser checkout fix/parser -- tests/test_parser.py &&
+(cd ../proof-parser && python3 -m unittest tests.test_parser)   # must fail
+```
+
+If Git says that `../proof-parser` already exists, choose another name. Afterwards remove the folder you made; `--force` deletes everything in it:
+
+```bash
+git worktree remove --force ../proof-parser
 ```
 
 Read the failure. An import error or a missing fixture is no proof; the message has to describe the bug.

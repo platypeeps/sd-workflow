@@ -39,7 +39,7 @@ Keep these out as well:
 | One repository | `CLAUDE.md` or `AGENTS.md` | `AGENTS.md` |
 | Some files | `.claude/rules/*.md` with `paths:` | `AGENTS.md` in the subfolder |
 
-If you use both tools, keep the text in `AGENTS.md` and make `CLAUDE.md` this one line, so there is one copy:
+If you use both tools, keep the text in `AGENTS.md` and make `CLAUDE.md` this one line, so there is one copy. Move rules that only `CLAUDE.md` holds over first, or they are lost:
 
 ```text
 @AGENTS.md
@@ -72,7 +72,7 @@ An instruction is a request. Even a well-written one is missed now and then, so 
 
 | It must | Use |
 | --- | --- |
-| Never read a secret file or run a command | A deny rule in the permission settings |
+| Never read a secret file or run a command | A deny rule in the permission settings, and a separate user account or container when it has to hold: a rule matches the tool call, and a script can get past it |
 | Never push to main | Branch protection on the server |
 | Always pass lint and tests | A required check |
 | Be refused with a message that names the right way | A `PreToolUse` hook |
@@ -85,9 +85,9 @@ Keep the line in the file as well. It tells the agent why, and saves it a refuse
 2. Give it a small task that a rule should change.
 3. Read the diff for that rule.
 
-**Check:** the agent names the file you edited, and the diff follows the rule. If it names another file, the rule is in the wrong place.
+**Check:** the file you edited is among those the agent names, and the diff follows the rule. If the file is missing from the list, the rule is in the wrong place.
 
-`sd fleet stamp --dry-run` shows which repositories lack the `AGENTS.md` and `CLAUDE.md` pair; see [Advanced](advanced.md#the-fleet-stamp).
+`sd fleet stamp --dry-run` shows which repositories with automatic merges lack the `AGENTS.md` and `CLAUDE.md` pair on their default branch; see [Advanced](advanced.md#the-fleet-stamp).
 
 ## Reference
 

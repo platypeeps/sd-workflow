@@ -27,7 +27,7 @@ Write down one line for each account you use:
 
 A warning does not help while you sleep. Put a hard limit in three places:
 
-1. **At the vendor.** Set a monthly spend limit in the API console, and decide whether a subscription may bill extra usage.
+1. **At the vendor.** Set a monthly spend limit in the API console. Check that it stops requests: some limits only send a mail until you turn enforcement on. Then decide whether a subscription may bill extra usage.
 2. **On each unattended run.** Limit the turns, the estimated spend and the time:
 
    ```bash
@@ -36,8 +36,8 @@ A warning does not help while you sleep. Put a hard limit in three places:
      --max-turns 30 --max-budget-usd 2 </dev/null
    ```
 
-   The dollar figure is Claude Code's own estimate, and a run can pass it a little.
-3. **In `sd`, on a bill.** `cap_usd_month` in the [provider registry](providers.md) holds a bill to a monthly amount. `sd-review` reserves the cost of each call before it sends it, and skips an entry whose bill is full. The cap covers entries that `sd` calls itself, by `url`; it does not see what a CLI such as `claude` or `codex` spends.
+   The dollar figure is Claude Code's own estimate. A run can pass it by the answer in progress and by subagents that still work, so leave room.
+3. **In `sd`, on a bill.** `cap_usd_month` in the [provider registry](providers.md) holds a bill to a monthly amount. `sd-review` reserves an estimate of each call before it sends it, and skips an entry whose bill is full. The real cost can come out higher than the estimate. The cap covers entries that `sd` calls itself, by `url`; it does not see what a CLI such as `claude` or `codex` spends.
 
 **Check:** start one run with a limit so low that it must stop, such as `--max-turns 1` on a task that needs several steps. Confirm that your job reports a failure.
 
@@ -50,13 +50,13 @@ A warning does not help while you sleep. Put a hard limit in three places:
 
 ## Use less
 
-Everything in the session is sent again with each message, cached or not. A long session costs more per message than a short one.
+The session so far, or its summary, goes along with each message, cached or not. A long session costs more per message than a short one.
 
 1. **Start a new session for a new task.** In Claude Code, `/clear` does it.
 2. **Keep long output out.** Write it to a file and show the agent the end: `make check >check.log 2>&1 || { tail -n 40 check.log; false; }`. The `false` keeps the failure visible.
 3. **Match the model to the work.** A smaller model or a lower effort does for a rename or a summary. Use the large one for design, concurrency and hard bugs.
 4. **Run checks before reviews.** A failing test is cheaper than a model that finds the same thing.
-5. **Do not hand out what one search answers.** Each subagent reads its own context from zero, and its tokens count against your limit too.
+5. **Do not hand out what one search answers.** Most subagents start with an empty context and read the files again, and their tokens count against your limit too.
 
 Cheap work that has to be redone is not cheap. If a smaller model needs three attempts, go back to the larger one for that kind of task.
 

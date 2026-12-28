@@ -13,7 +13,7 @@ This page keeps decisions, open questions and handoffs on the task they belong t
 Notes spread over a chat, a `TODO.md`, an issue and a handoff file disagree within a week, and an agent believes the first one it finds.
 Choose one place that every session can read and write, and that survives a deleted branch. An issue tracker works.
 
-`sd` uses its workflow database. File a task, then attach what you learn to it:
+`sd` uses its workflow database. File a task, then attach what you learn to it. `add` prints the number of the new task; the examples use 12, so put yours in its place:
 
 ```bash
 sd task add "Parser drops the last line of a file without a newline" --priority 2
@@ -49,7 +49,7 @@ Option: Yes, for one release (Recommended)
 Option: No, convert files once' --kind question
 ```
 
-The question then waits on Decide in the dashboard. `sd task show 12` prints its note number, and the answer closes it:
+The question then waits on Decide in the dashboard. `sd task show 12` prints its note number, here 57, and the answer closes it:
 
 ```bash
 sd task note 12 "Yes, for one release" --kind decision --answers 57
@@ -68,10 +68,10 @@ Write the handoff for a reader who saw nothing of the session:
 5. **Next.** One command or one step.
 
 ```bash
-sd task note 12 "State: fix committed, 14 parser tests pass. \
-Where: branch fix/parser at 3f2a91c, worktree ~/worktrees/example-repo-parser. \
-Left: Windows line endings, not checked. \
-Trap: splitlines() also splits on form feeds; do not use it. \
+sd task note 12 "State: fix committed, 14 parser tests pass.
+Where: branch fix/parser at 3f2a91c, worktree ~/worktrees/example-repo-parser.
+Left: Windows line endings, not checked.
+Trap: splitlines() also splits on form feeds; do not use it.
 Next: run make check, then sd-review --scope branch."
 ```
 
@@ -84,7 +84,7 @@ Write it when you stop, also when you plan to be back in an hour.
 - Correct a wrong note with a new one that names it. An edited decision leaves nobody a trace of why the code looks as it does.
 - Mark what you did not verify as not verified.
 - Keep secrets out. Notes get copied into prompts, logs and backups.
-- Close the task when its check passes, with the commit. An open task that is done costs every later reader a look.
+- Close the task when the change is on main and its check passes, and name the commit; see [tasks](tasks.md). An open task that is done costs every later reader a look.
 
 ## What remains
 
