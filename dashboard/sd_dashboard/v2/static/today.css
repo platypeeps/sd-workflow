@@ -289,6 +289,8 @@
 /* Queue, Flow (operator 2026-12-24): one board of every repo's rows, a column per state. A card is the row's text; the table acts. */
 .flow { display: flex; gap: var(--space-md); overflow-x: auto; padding-bottom: var(--space-sm); align-items: flex-start; }
 .flow[hidden] { display: none; }
+/* The columns stand side by side, so the shell's space between stacked sections does not apply (sd:16127). */
+.flow > section { margin-top: 0; }
 .flow-col { flex: 1 0 14rem; min-width: 0; }
 /* An empty state keeps its place in the order and gives its room to the columns that hold rows. */
 .flow-col.none { flex: 0 0 7rem; }

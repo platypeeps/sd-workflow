@@ -145,7 +145,7 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
     views on the pages under it, where the entry's scripts do not run (sd:15969). Today's are its pins too.
     `SHELL_ORDER` is the operator's own order of the rail's dashboards, by group (`rail_order`).
     `TODAY_PINS` is each `documents.conf` pin that is served now, `{id, label, href}`, which Today draws as a view (sd:14637),
-    but one of a document root named as a plugin page's route, which is that page's view (sd:15772);
+    but one of a document root named as a plugin page's route, which that page reads here and shows (sd:15772, sd:16092);
     the pins name the operator's own documents, so the server passes them only to a request with a session.
     `SHELL_FEEDBACK` names the repository of the core's code and of each plugin page's, so it is empty without
     `feedback`, which the server sets only for a request with a session (sd:15865). `SHELL_SAMPLE` says that every row is
@@ -158,10 +158,11 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
     #: A realm an area page stands for goes by the page's name, on every page that lists realms (sd:15772).
     named = places.plugin_areas()
     added = registry.PAGES[len(CORE):]
-    pins = [pin for pin in pins or [] if not any(pin["href"].startswith(f"/documents{entry.routes[0]}/") for entry in added)]
+    pins = pins or []
+    mine = [pin for pin in pins if not any(pin["href"].startswith(f"/documents{entry.routes[0]}/") for entry in added)]
     views = {entry.section: plugins.page_views(HERE / entry.html) for entry in registry.PAGES}
-    if pins:
-        views["Today"] = [*views["Today"], *({"id": pin["id"], "label": pin["label"]} for pin in pins)]
+    if mine:
+        views["Today"] = [*views["Today"], *({"id": pin["id"], "label": pin["label"]} for pin in mine)]
     for key, value in (("SHELL_PAGES", SECTIONS),
                        ("SHELL_COUNTS", {"pages": badges or {}}),
                        ("SHELL_REALMS", [{"id": r["id"], "label": named.get(r["id"], r["label"]), "place": r.get("place")} for r in realms or []]),

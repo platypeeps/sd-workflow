@@ -45,6 +45,17 @@ It binds to loopback: nothing outside the machine reaches it unless you set that
 - [The dashboard](dashboard-tour.md): a tour by sidebar group, and how the filters work.
 - [Plugins](plugins.md): how to write one and how to install one.
 - [Machines](machines.md): one machine, or a hub with satellites, and what unattended jobs add.
+- [Unattended Mac](unattended-mac.md): set up a Mac so agents and scheduled jobs run while nobody watches, and what that risks.
+
+## Advice
+
+What we learned from daily work with coding agents. Each page works without `sd` too, and names the `sd` command where there is one.
+
+- [Reviews that find real bugs](advice-reviews.md): a second reader, tests that fail first, and what should block.
+- [Parallel agents without collisions](advice-parallel-agents.md): one worktree for each writer, one branch landed at a time.
+- [Instruction files that agents follow](advice-instruction-files.md): one rule a line with its reason, and what to enforce instead.
+- [One place for decisions and handoffs](advice-decisions.md): what to write down so the next session does not ask again.
+- [Cost and usage limits](advice-cost.md): who pays, limits that stop a run, and how to use less.
 
 ## Reference
 

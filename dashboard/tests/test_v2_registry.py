@@ -220,7 +220,7 @@ class TheRegistry(unittest.TestCase):
         with mock.patch.object(v2.registry, "PAGES", [*v2.CORE, page]):
             body = v2.sections(pins=pins).decode()
         declared = {key: json.loads(value) for key, value in re.findall(r"^window\.(\w+) = (.*);$", body, re.M)}
-        self.assertEqual(declared["TODAY_PINS"], pins[1:])
+        self.assertEqual(declared["TODAY_PINS"], pins, "the plugin's page reads its own pin here (sd:16092)")
         self.assertEqual([v["label"] for v in declared["SHELL_VIEWS"]["Today"]][-1], "Mine")
         self.assertNotIn("Board", [v["label"] for v in declared["SHELL_VIEWS"]["Today"]])
 

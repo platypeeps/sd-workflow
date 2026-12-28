@@ -8,7 +8,7 @@
   // A page script adds its views to the ones declared before it.
   window.PAGE_VIEWS = (window.PAGE_VIEWS || []).concat([{ id: 'cadence', label: 'Cadence' }]);
   const DAY_MS = 864e5, RANGES = { '24h': 1, '7d': 7, '30d': 30 }, hhmm = iso => iso.slice(11, 16);
-  const NONE = { read: null, reader: { state: 'error' }, watch: '', briefs: [], sources: [] };
+  const NONE = { read: null, reader: { state: 'error' }, briefs: [], sources: [] };
   let M = NONE, DAYS = [], reader = null;
   // 7d, not 24h, is the default: most sources write once a day, so 24h shows one tick per lane and no cadence.
   const asked = new URLSearchParams(location.search);
@@ -16,14 +16,12 @@
   let range = Object.hasOwn(RANGES, asked.get('range')) ? asked.get('range') : '7d';
   const ranged = () => M.briefs.filter(b => b.day >= DAYS[0] && b.day <= DAYS[DAYS.length - 1]);
 
-  // Missed is unknown with the reason, never a count: no reader supplies the watchdog's digest. A capped read holds the newest
-  // rows only, so a count reaching past its oldest day is a floor.
+  // A capped read holds the newest rows only, so a count reaching past its oldest day is a floor.
   function lamps() {
     const n = ranged().length, srcs = new Set(ranged().map(b => b.src)).size, got = M.reader.state !== 'error';
     const floor = M.reader.capped && M.briefs.length && M.briefs.every(b => b.day >= DAYS[0]);
     put($('annunciator-cadence'), cells([
       { state: got ? 'ok' : 'unknown', label: 'Briefs', mark: I('inbox'), val: got ? html`<span class="ph">${floor ? 'at least ' : ''}<b>${n}</b> in ${range === '24h' ? '24 hours' : `${RANGES[range]} days`}</span> · <span class="ph">${plural(srcs, 'source')}</span>` : html`<span class="ph"><b>not read</b></span>` },
-      { state: 'unknown', attrs: html` title="${M.watch}"`, label: 'Missed', mark: I('siren'), val: html`<span class="ph"><b>unknown</b></span> · <span class="ph">no watchdog reader</span>` },
     ]));
   }
 
@@ -52,7 +50,7 @@
   function adopt(doc) {
     const read = doc.reader || { state: 'error', reason: 'no reader in the answer' }, failed = read.state === 'error', source = read.source || '/api/briefs';
     const briefs = failed ? [] : doc.briefs || [];
-    M = { read: doc.read, reader: read, briefs, watch: doc.watchdog?.available ? 'read' : doc.watchdog?.reason || 'no watchdog reader',
+    M = { read: doc.read, reader: read, briefs,
       sources: [...new Set(briefs.map(b => b.src))].sort((a, b) => a.localeCompare(b)) };
     // A link may name a source as it was before or after the read folded it, as briefs.js resolves a pick (sd:15969).
     src = [...new Set(src.map(s => M.sources.includes(s) ? s : briefs.find(b => b.series === s || b.series?.split(', ', 1)[0] === s)?.src ?? s))];

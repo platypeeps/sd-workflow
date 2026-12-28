@@ -31,9 +31,11 @@ window.TODAY_PINNED = [];
   const { html, put } = window.markup;
   const main = document.querySelector('main'), used = new Set(window.PAGE_VIEWS.map(v => v.key));
   const pins = Array.isArray(window.TODAY_PINS) ? window.TODAY_PINS : [];
+  // A pin of a document root named as a plugin page's route is that page's view (sd:15772), so Today draws none.
+  const theirs = href => (window.SHELL_PLUGINS || []).some(q => href.startsWith(`/documents${q.route}/`));
   pins.forEach(p => {
     if (!main || !p || !/^pin-[a-z0-9-]+$/.test(p.id) || typeof p.label !== 'string' || !p.label
-      || typeof p.href !== 'string' || !p.href.startsWith('/documents/') || window.PAGE_VIEWS.some(v => v.id === p.id)) return;
+      || typeof p.href !== 'string' || !p.href.startsWith('/documents/') || theirs(p.href) || window.PAGE_VIEWS.some(v => v.id === p.id)) return;
     const key = [...p.label.toLowerCase()].find(c => /[a-z]/.test(c) && !used.has(c));
     used.add(key);
     window.PAGE_VIEWS.push({ id: p.id, label: p.label, key });
@@ -1538,6 +1540,8 @@ window.TODAY_PINNED = [];
   // the dial moves on a read, never on a timer. The rows beside the ring are the controls: each is a link, and the row
   // under focus or the pointer marks its arc. launchd keeps one result per job, so only a job's newest slot behind the
   // hand shows it. The list holds every fact the marks hold: the next DIAL_ROWS rows, then two folds, later and earlier.
+  // A mark's hover (the shell's data-tip) says what it is and, for a failed job, `why`, as the row beside it does on focus
+  // (operator 2026-12-27, sd:16092). Jobs of one minute lie on one another, so each one's tip names them all.
   // A job that runs more often than `jobs_day` draws (now_screen.DAY_SLOTS) is counted in the key and left to Jobs.
   const AG = { doc: null, error: '', n: 0, busy: false }, DIAL = { sel: null, ring: null };
   const hasCalendar = () => (window.SHELL_PLUGINS || []).some(p => p && p.route === '/calendar');
@@ -1567,9 +1571,10 @@ window.TODAY_PINNED = [];
       const result = failed ? `failed with ${j.last_signal != null ? `signal ${j.last_signal}` : j.last_exit != null ? `exit ${j.last_exit}` : 'no exit code'}` : ok ? 'last run ok'
         : { running: 'running now', idle: 'no result recorded', interrupted: 'last run interrupted', unloaded: 'not loaded' }[j.state] || 'state not known';
       slots.forEach(t => { const m = dayAt(t).min, said = t > now ? 'not run yet' : t === last ? result : '';
+        const more = t > now ? '' : t !== last ? 'Result not kept: launchd holds only the last one' : j.why ? `Why: ${j.why}` : '';
         marks.push({ band: 'job', arc: [Math.max(0, m - DIAL_SLOT), Math.min(1440, m + DIAL_SLOT)], cls: t === last && failed ? 'd-job failed' : 'd-job', at: t, past: t <= now,
           g: t > now || (t === last && j.state === 'running') ? 'queued' : t !== last ? '' : failed ? 'warning' : ok ? 'ok' : 'caution',
-          title: `${j.name}, ${clockAt(t)}${said ? `, ${said}` : ''}`, what: `${j.name}${said && t <= now ? `, ${said}` : ''}`, next: `${j.name} runs`, label: 'job', href: '/jobs#view=jobs' }); });
+          more, title: `${j.name}, ${clockAt(t)}${said ? `, ${said}` : ''}`, what: `${j.name}${said && t <= now ? `, ${said}` : ''}`, next: `${j.name} runs`, label: 'job', href: '/jobs#view=jobs' }); });
     });
     ((hasCalendar() && AG.doc || {}).rows || []).forEach(e => {
       const answer = { declined: 'declined', tentative: 'maybe', needsAction: 'not answered' }[e.response] || '', no = e.response === 'declined';
@@ -1581,6 +1586,7 @@ window.TODAY_PINNED = [];
     });
     return marks.sort((a, b) => a.at - b.at).map((m, k) => ({ ...m, k: String(k) }));
   }
+  const dialTip = m => m.more ? `${m.title}\n${m.more}` : m.title;
   function dayDial(why) {
     if (!DOC) { DIAL.ring = null; put($('dial-ring'), html``); $('dial-sum').textContent = '';
       return put($('dial-side'), html`<p class="dial-unknown"><span class="said">${dialSaid('The day was not read', why)}</span></p>`); }
@@ -1610,14 +1616,14 @@ window.TODAY_PINNED = [];
         <circle class="d-rim" cx="${c}" cy="${c}" r="${R}"/>${here.min ? html`<path class="d-gone" d="M${pt(R, 0)}A${R} ${R} 0 ${here.min > 720 ? 1 : 0} 1 ${pt(R, here.min)}"><title>The part of the day that has passed</title></path>` : ''}
         ${Array.from({ length: 24 }, (_, h) => html`<path class="d-tick" d="M${pt(R, h * 60)}L${pt(R + (h % 6 ? 3 : 6), h * 60)}"/>`)}
         <text x="${c}" y="${c - R - 9}" text-anchor="middle">00</text><text x="${c + R + 9}" y="${c + 4}" text-anchor="start">06</text><text x="${c}" y="${c + R + 19}" text-anchor="middle">12</text><text x="${c - R - 9}" y="${c + 4}" text-anchor="end">18</text>
-        ${marks.map(m => html`${m.arc ? html`<path class="${m.cls}" data-k="${m.k}" d="${arc(m.band, m.arc)}"><title>${m.title}</title></path>` : ''}${m.late ? html`<path class="d-late" data-k="${m.k}" d="${arc(m.band, m.late)}"><title>${m.lateTitle}</title></path>` : ''}`)}
+        ${marks.map(m => html`${m.arc ? html`<path class="${m.cls}" data-k="${m.k}" d="${arc(m.band, m.arc)}" data-tip="${m.band === 'job' ? marks.filter(x => x.band === 'job' && x.at === m.at).map(dialTip).join('\n') : m.title}"/>` : ''}${m.late ? html`<path class="d-late" data-k="${m.k}" d="${arc(m.band, m.late)}" data-tip="${m.lateTitle}"/>` : ''}`)}
         ${picked ? html`<path class="d-sel" data-k="${picked.k}" d="${arc(picked.band, [(picked.arc || picked.late)[0], (picked.late || picked.arc)[1]], 1)}"/>` : ''}
         <path class="d-hand" d="M${pt(DIAL_HUB - 2, here.min)}L${pt(R + 6, here.min)}"/><circle class="d-hub" cx="${c}" cy="${c}" r="${DIAL_HUB - 2}"/>
         <text class="d-clock" x="${c}" y="${c + 3}" text-anchor="middle">${clockAt(DOC.now)}</text><text x="${c}" y="${c + 19}" text-anchor="middle">read${zone ? `, ${zone}` : ''}</text></svg>`);
     };
     DIAL.ring();
     const row = m => { const cells = html`<time>${m.allDay ? 'all day' : clockAt(m.at)}</time><span class="${m.g ? `g g-${m.g}` : 'g'}" aria-hidden="true">${m.g ? GLYPH[m.g] : ''}</span><span class="what">${m.what}</span><span class="band-l">${m.label}</span>`;
-      return html`<li${m.declined ? html` class="declined"` : ''}>${m.href ? html`<a href="${m.href}" data-k="${m.k}">${cells}</a>` : html`<span class="row" data-k="${m.k}">${cells}</span>`}</li>`; };
+      return html`<li${m.declined ? html` class="declined"` : ''}>${m.href ? html`<a href="${m.href}" data-k="${m.k}"${m.more ? html` data-tip="${dialTip(m)}"` : ''}>${cells}</a>` : html`<span class="row" data-k="${m.k}">${cells}</span>`}</li>`; };
     const rest = marks.filter(m => !m.past), earlier = marks.filter(m => m.past), next = rest.find(m => m.at > now);
     const often = ((DOC.jobs_day || {}).rows || []).filter(j => !j.slots.length).length, fold = (said, list) => list.length
       ? html`<details class="dial-fold"><summary>${said}</summary><ul class="dial-next" aria-label="${said}">${list.map(row)}</ul></details>` : '';
