@@ -192,6 +192,8 @@ def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: s
             isinstance(page.area, Area) and re.fullmatch(r"[a-z0-9-]+", page.area.icon)
             and re.fullmatch(r"[a-z]?", page.area.key) and re.fullmatch(r"(?:[a-z0-9][a-z0-9-]*)?", page.area.realm)):
         return "its area takes an icon name, a one-letter key and a realm id"
+    if page.area is not None and page.area.type != "" and not (page.area.type in ("work", "personal") and page.area.realm):
+        return "its area's type is work or personal, on a page that names a realm"
     # sd:15785: Personal is every row no area claims, and `all` is every area; a page that took one emptied Personal.
     if page.area is not None and page.area.realm in ("personal", "all"):
         return f"its area claims the realm {page.area.realm}, which is the core's"
