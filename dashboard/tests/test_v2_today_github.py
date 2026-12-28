@@ -433,7 +433,7 @@ class TheScript(unittest.TestCase):
         self.assertEqual(out["R"]["search"], "?prs=ready")
 
     def test_no_ticket_keeps_the_marked_rows_with_every_other_filter_and_hides_without_a_rule(self):
-        """sd:16098: Mezmo's Untracked PRs view, as a filter of this list."""
+        """sd:16098: the pull requests with no ticket, as a filter of this list."""
         found = doc(tickets=True, pulls=[entry(1, no_ticket=True), entry(2, no_ticket=False), entry(4, mine=False, no_ticket=False)],
                     settled=[entry(3, state="merged", at_what="merged", no_ticket=True)])
         out = self.run_page(

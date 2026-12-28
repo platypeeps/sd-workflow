@@ -108,9 +108,7 @@ def _closes(row) -> list[str]:
 
 def _ticket_rule(connection) -> dict[str, set[str]]:
     """GitHub owner -> the repo names of it that need no ticket, lower case, from each plugin's `owners` and `exempt_repos`."""
-    prefixes = sorted(match[1] for row in connection.execute(
-        "SELECT DISTINCT key FROM state WHERE kind = 'setting' AND key LIKE '%.owners'")
-        if (match := TICKET_OWNERS.fullmatch(row["key"])))
+    prefixes = [match[1] for key in writes.setting_keys(connection, "") if (match := TICKET_OWNERS.fullmatch(key))]
     held = writes.read_settings(connection, [f"{prefix}.{name}" for prefix in prefixes for name in ("owners", "exempt_repos")])
 
     def names(key):
