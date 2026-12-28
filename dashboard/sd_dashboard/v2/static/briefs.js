@@ -1,8 +1,7 @@
 // Briefs (sd:2112): the design source's products/system/designs/v2/briefs.js at b2b8c2b, ported. Each change from the reference
 // is marked "build:". The rows are /api/briefs (briefs_screen.py): the routine briefs the workflow database holds (sd:3459), never
 // sample data. Read opens a brief's item page, which renders its Markdown. The design reads brief mail; no mail reader exists, so
-// unread state, follow-up flags and the watchdog's failures are left out, and the Missed lamp is unknown with the document's
-// reason. The one write is Make task, which opens the shell's capture form; the form files it with POST /api/items.
+// unread state, follow-up flags and the watchdog's failures are left out. The one write is Make task, which opens the shell's capture form; the form files it with POST /api/items.
 const { html, put, plural, cells } = window.markup;
 // sd:11229: the rail counts the new briefs (the document's attention); unknown until the first read.
 window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'briefs not read' };
@@ -19,7 +18,7 @@ addEventListener('DOMContentLoaded', () => {
 
   // ---------- Data (build) ----------
   // BRIEFS: { id (the stem), item, subj, src, series, day, at (null when not known), words, lead }. READ: when the server read them.
-  let BRIEFS = [], SOURCES = [], READ = null, READER = null, WATCH = '', LOADED = false;
+  let BRIEFS = [], SOURCES = [], READ = null, READER = null, LOADED = false;
   const DAY_MS = 864e5;
   const RANGES = { '24h': 1, '7d': 7, '30d': 30 };
   // build: the reference had one fixed week of sample mail; the range here is the last 1, 7 or 30 days before the read.
@@ -62,8 +61,8 @@ addEventListener('DOMContentLoaded', () => {
   const ranged = () => BRIEFS.filter(inRange);
 
   // ---------- Annunciator ----------
-  // build: three lamps. The reference's follow-up, quiet-days and Slack lamps read mail and the watchdog's digest; no reader
-  // supplies either here. Missed is unknown with the reason, never a count.
+  // build: one lamp. The reference's follow-up, quiet-days, missed and Slack lamps read mail and the watchdog's digest; no
+  // reader supplies either here, and a lamp that could only read unknown is not drawn (sd:16092).
   // A capped read holds the newest rows only, so a count reaching past its oldest day is a floor, not a total.
   // The reader says capped only when it cut rows; a skipped row is not a cut, so total > shown does not decide it.
   const capped = () => !!READER && !!READER.capped;
@@ -76,7 +75,6 @@ addEventListener('DOMContentLoaded', () => {
     const read = READ ? html`<span class="ph"><b>${hhmm(READ)}</b> UTC</span> · <span class="ph">${dayLabel(READ.slice(0, 10))}</span>` : html`<span class="ph"><b>not yet</b></span>`;
     put(document.getElementById('annunciator'), cells([
       { state: got ? 'ok' : 'unknown', label: 'Briefs', mark: I('inbox'), val: count },
-      { state: 'unknown', attrs: html` title="${WATCH}"`, label: 'Missed', mark: I('siren'), val: html`<span class="ph"><b>unknown</b></span> · <span class="ph">no watchdog reader</span>` },
     ]));
   }
 
@@ -178,7 +176,7 @@ addEventListener('DOMContentLoaded', () => {
   // ---------- Details ----------
   const details = document.getElementById('details');
   // sd:5620: a brief's Details and commands are brief-details.js's, which the HOA and Home pages' Briefs views draw too.
-  const brief = window.briefDetails.attach({ details, reread: () => briefs.reread(), read: () => READ, watch: () => WATCH });
+  const brief = window.briefDetails.attach({ details, reread: () => briefs.reread(), read: () => READ });
   function show(id) {
     const b = BRIEFS.find(r => r.id === id); if (!b) return false;
     tbody.querySelectorAll('tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', tr.dataset.id === id));
@@ -206,7 +204,6 @@ addEventListener('DOMContentLoaded', () => {
     adopt: doc => {
       window.PAGE_ATTENTION = doc.attention || { state: 'unknown', n: 0, what: 'briefs not read' }; shell.attention?.(window.PAGE_ATTENTION);
       READ = doc.read; READER = doc.reader || { state: 'error', reason: 'no reader in the answer', total: 0, shown: 0 };
-      WATCH = doc.watchdog?.available ? 'read' : (doc.watchdog?.reason || 'no watchdog reader');
       BRIEFS = READER.state === 'error' ? [] : (doc.briefs || []);
       SOURCES = [...new Set(BRIEFS.map(b => b.src))].sort((a, b) => a.localeCompare(b));
       // sd:15969: a pick or a link may name a source as it was before or after the read folded it (briefs_screen._fold), so it

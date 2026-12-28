@@ -2,9 +2,9 @@
 // Briefs draws it for its selected row, and the HOA and Home pages' Briefs views (places.js) draw it in their Details pane,
 // so a brief reads and acts the same on all three. It loads after commands.js and before the page script; a page calls
 // attach() once the shell is up, and gets show(b) and object(b).
-//   attach({ details, reread, read: () => iso, watch: () => text, more: b => markup })
+//   attach({ details, reread, read: () => iso, more: b => markup })
 //     details  the Details element; reread  the page reader's reread, after a publish write
-//     read     when the rows were read (the age in Written); watch  why the watchdog is not read
+//     read     when the rows were read (the age in Written)
 //     more     optional markup under the brief: the place pages' link to Briefs
 (() => {
   const { html, put } = window.markup;
@@ -52,8 +52,7 @@
       <h2>${b.subj}</h2>
       <dl><dt>Source</dt><dd>${b.src}</dd><dt>Day</dt><dd>${dayLabel(b.day)}</dd>
         <dt>Written</dt><dd>${b.at ? `${b.at.slice(0, 16).replace('T', ' ')} UTC · ${ago(at, b.at)}` : 'time not known: the note changed after its day'}</dd>
-        <dt>Words</dt><dd>${b.words}</dd><dt>Item</dt><dd>#${b.item}</dd>
-        <dt>Watchdog</dt><dd><span class="g-unknown" aria-hidden="true">▨</span> ${watch()}</dd></dl>
+        <dt>Words</dt><dd>${b.words}</dd><dt>Item</dt><dd>#${b.item}</dd></dl>
       <h3>Body</h3><div id="brief-body"><div class="mailbody">${b.lead}${b.lead.length >= 200 ? '…' : ''}</div>
       <p class="why off">First lines; the whole brief follows once read.</p></div>
       <h3>Act</h3>${C.bar(b.id)}

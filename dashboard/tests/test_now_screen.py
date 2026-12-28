@@ -532,6 +532,9 @@ class TheJobsDay(ScreenCase):
         rows = {row["name"]: row for row in day["rows"]}
         self.assertEqual(sorted(rows), ["feed-sweep", "nightly-sync", "ticker"], "a job with no calendar slot has no row")
         self.assertEqual((rows["nightly-sync"]["state"], rows["nightly-sync"]["last_exit"]), ("failed", 7))
+        # sd:16092: a failed job says why, in the words of its row under Needs you; one that ran says nothing.
+        self.assertIn("triage: ", rows["nightly-sync"]["why"])
+        self.assertEqual(rows["feed-sweep"]["why"], "")
         # The machine's day before, day of and day after the read, at the hour launchd reads in the machine's zone.
         today = datetime.fromisoformat(NOW.replace("Z", "+00:00")).astimezone().day
         self.assertEqual(self.clocks(rows["nightly-sync"]), [f"{today + d:02d} 02:10" for d in (-1, 0, 1)])
