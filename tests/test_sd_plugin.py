@@ -85,6 +85,10 @@ def load_sd():
     return importlib.import_module("sd_main")
 
 
+load_sd()  # puts `lib/sd_pack` on the path
+PACK = importlib.import_module("sd_main_base")
+
+
 class PluginFixture(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -101,7 +105,7 @@ class PluginFixture(unittest.TestCase):
                ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(SD), *args],
-            input=stdin,
+            input=stdin or "",  # never the terminal the suite runs on: `update` asks there (sd:16124)
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -247,6 +251,102 @@ class AddTests(PluginFixture):
         self.assertEqual(entry["kinds"], ["tip"])
         self.assertEqual(entry["issues"], "o/r")
         self.assertEqual(entry["vendor"], ["up"])
+
+
+class InterfaceTests(PluginFixture):
+    """sd:15848: a manifest's `interface` is the contract it was written for, judged against the versions the pack serves."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home"), "XDG_CONFIG_HOME": str(self.config_home)}))
+        self.sd = load_sd()
+
+    def added(self, root: pathlib.Path) -> tuple[object, str]:
+        """`add` in this process, so a test can move the pack's versions: its exit or refusal, and its stderr."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            try:
+                return self.sd.add(argparse.Namespace(path=str(root))), err.getvalue()
+            except self.sd.Refusal as refusal:
+                return str(refusal), err.getvalue()
+
+    def serves(self, oldest: int, newest: int) -> None:
+        self.enterContext(patch_family(self.sd, "INTERFACE_OLDEST", oldest))
+        self.enterContext(patch_family(self.sd, "INTERFACE", newest))
+
+    def test_add_refuses_an_interface_the_pack_does_not_serve(self) -> None:
+        self.write_config({"plugins": []})
+        for value, why in ((PACK.INTERFACE + 1, "Update the pack"), (0, "`interface` is 0"), (True, "`interface` is true"),
+                           ("1", '`interface` is "1"'), (None, "`interface` is null"), (1.0, "`interface` is 1.0")):
+            with self.subTest(value=value):
+                result = self.run_sd("plugin", "add", str(self.plugin(interface=value)))
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                self.assertIn(why, result.stderr)
+                self.assertEqual(self.config(), {"plugins": []})
+
+    def test_an_older_interface_still_served_registers_with_one_warning(self) -> None:
+        self.serves(1, 2)
+        unnamed = self.plugin("unnamed", prefix="qq")
+        (unnamed / "sd-plugin.json").write_text('{"prefix": "qq"}', encoding="utf-8")
+        for root, said in ((self.plugin(), ""), (unnamed, "names no `interface`, so it reads as 1")):
+            with self.subTest(root=root.name):
+                code, err = self.added(root)
+                self.assertEqual(code, 0)
+                self.assertEqual(len(err.splitlines()), 1, err)
+                self.assertIn("interface 1", err)
+                self.assertIn("interface 2", err)
+                self.assertIn("docs/plugins.md, Interface versions", err)
+                self.assertIn(said, err)
+
+    def test_an_interface_the_pack_dropped_refuses_and_names_the_guide(self) -> None:
+        self.serves(2, 2)
+        code, _ = self.added(self.plugin())
+        self.assertIn("docs/plugins.md, Interface versions", str(code))
+        self.assertIn("Update the plugin", str(code))
+        self.assertFalse(self.config_path.exists())
+
+    def test_a_newer_plugin_with_a_newer_key_hears_the_version_not_the_key(self) -> None:
+        code, _ = self.added(self.plugin(interface=PACK.INTERFACE + 1, hologram={}))
+        self.assertIn("Update the pack", str(code))
+        self.assertNotIn("hologram", str(code))
+
+    def test_a_newer_interface_leaves_the_other_plugins_kinds_readable(self) -> None:
+        """A `manifestError` on one plugin refuses every kind and the installer: a version mismatch is not one."""
+        from sd_db import records
+
+        store = {"driver": "db"}
+        workflow = {"tip": {"status": dict.fromkeys(("inbox", "approved", "declined", "published"), "planning")}}
+        good = self.kinded("good", kind={k: v for k, v in WELL_FORMED_KIND.items() if k != "unique-fields"}, prefix="qq", store=store, workflow=workflow)
+        newer = self.plugin("newer")
+        for root in (good, newer):
+            self.assertEqual(self.added(root)[0], 0)
+        self.plugin("newer", interface=PACK.INTERFACE + 1, hologram={"panels": []}, dashboard={"holograms": True})
+        entries = self.sd.described([str(good), str(newer)])
+        self.assertEqual([("interfaceError" in e, "manifestError" in e, "dashboardError" in e, e["interface"]) for e in entries],
+                         [(False, False, False, 1), (True, False, False, PACK.INTERFACE + 1)])
+        self.assertEqual(records.rules_for("tip", home=self.tmp / "home", entries=entries).prefix, "qq")
+        listed = self.run_sd("plugin", "list")
+        self.assertIn("interface: ", next(line for line in listed.stdout.splitlines() if line.startswith("pp ")))
+        spec = importlib.util.spec_from_file_location("sd_install_interface", SD.parent / "sd_install.py")
+        installer = importlib.util.module_from_spec(spec)
+        self.enterContext(mock.patch.dict(sys.modules, {spec.name: installer}))  # its dataclasses look their module up
+        spec.loader.exec_module(installer)
+        context = argparse.Namespace(home=self.tmp / "home", environ={"XDG_CONFIG_HOME": str(self.config_home)},
+                                     checkout=SD.parents[1])
+        self.assertEqual(installer.plugin_payload(context).bins, [])
+
+    def test_the_starter_names_the_interface_and_registers_with_no_warning(self) -> None:
+        root = self.tmp / "starter"
+        made = self.run_sd("plugin", "new", str(root))
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual(json.loads((root / "sd-plugin.json").read_text(encoding="utf-8"))["interface"], PACK.INTERFACE)
+        self.assertEqual(self.added(root), (0, ""))
+
+    def test_the_guide_lists_each_interface_version_once(self) -> None:
+        guide = (SD.parents[1] / "docs" / "plugins.md").read_text(encoding="utf-8")
+        table = guide.partition("## Interface versions")[2].partition("\n## ")[0]
+        self.assertEqual([int(n) for n in re.findall(r"^\| (\d+) \|", table, re.MULTILINE)],
+                         list(range(1, PACK.INTERFACE + 1)))
 
 
 class RefusalTests(PluginFixture):
@@ -411,11 +511,11 @@ class ManifestVocabularyTests(PluginFixture):
     def test_every_key_in_the_vocabulary_is_validated(self) -> None:
         """A legal key handed junk must refuse, or it is a key nothing reads.
 
-        `interface` is excluded because an integer is what it is for; every
-        other key names a block, and a block that is an integer is malformed.
+        12345 is an interface no pack serves (sd:15848); every other key names
+        a block, and a block that is an integer is malformed.
         """
 
-        for key in sorted(load_sd().MANIFEST_KEYS - {"interface"}):
+        for key in sorted(load_sd().MANIFEST_KEYS):
             with self.subTest(key=key):
                 result = self.run_sd("plugin", "add", str(self.plugin(**{key: 12345})))
                 self.assertEqual(result.returncode, 1,
@@ -1339,7 +1439,7 @@ class NewTests(PluginFixture):
         # The prefix and the name come from the folder's name; the page serves under the prefix and reads its one key.
         manifest = json.loads((root / "sd-plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest, {
-            "prefix": "mynotes", "name": "My Notes",
+            "prefix": "mynotes", "interface": PACK.INTERFACE, "name": "My Notes",
             "description": "Adds the My Notes page. Replace this line: say what the plugin adds and who it is for.",
             "dashboard": {"pages": "pages"},
             "config": {"greeting": {"description": "The line the My Notes page shows: one line, 80 characters at most",
@@ -1999,6 +2099,8 @@ class LifecycleTests(PluginFixture):
 
     def setUp(self) -> None:
         super().setUp()
+        # An update this process runs asks on a terminal (sd:16124), the suite's own included.
+        self.enterContext(mock.patch("sys.stdin", io.StringIO()))
         self.git("init", "--quiet", "--bare", str(self.tmp / "origin.git"), cwd=self.tmp)
         self.work = self.tmp / "work"
         self.git("clone", "--quiet", str(self.tmp / "origin.git"), str(self.work), cwd=self.tmp)
@@ -2053,7 +2155,7 @@ class LifecycleTests(PluginFixture):
         old = self.head()
         self.assertEqual({e["prefix"]: (e["checkout"], e["head"]) for e in self.listed()},
                          {"aa": (str(self.checkout), old), "bb": (str(self.checkout), old)})
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2, "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.", "config": ConfigTests.DECLARED})
         new = self.push("alpha moves")
         updated = self.run_sd("plugin", "update", "aa")
         self.assertEqual(updated.returncode, 0, updated.stderr)
@@ -2067,14 +2169,108 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.config()["plugins"], [])
         self.assertTrue((self.alpha / "sd-plugin.json").exists(), "the checkout stays on disk")
 
+    def updated_on_a_terminal(self, answer: str, before_answer=lambda: None) -> tuple[int, str, str]:
+        """`sd plugin update aa` in this process with a terminal on stdin: the exit code, stdout and stderr."""
+        sd = load_sd()
+
+        def readline() -> str:
+            before_answer()
+            return answer
+
+        stdin = mock.Mock(isatty=mock.Mock(return_value=True), closed=False, readline=readline)
+        with mock.patch.dict(os.environ, self.environ()), mock.patch("sys.stdin", stdin), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = sd.plugin_update(argparse.Namespace(name="aa", commit=None))
+        return code, out.getvalue(), err.getvalue()
+
+    def alpha_moves(self, message: str = "alpha moves") -> str:
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.",
+                                            "config": ConfigTests.DECLARED})
+        (self.work / "alpha" / "page.py").write_text("one\ntwo\n", encoding="utf-8")
+        return self.push(message)
+
+    def test_an_update_prints_the_commits_and_the_diffstat_before_head_moves(self) -> None:
+        """sd:16124: update said `old -> new` alone, after the fact."""
+        self.registered()
+        old, new = self.head(), self.alpha_moves("alpha \x1b[31mmoves")
+        seen: list[str] = []
+        code, out, err = self.updated_on_a_terminal("y\n", lambda: seen.append(self.head()))
+        self.assertEqual((code, seen, self.head()), (0, [old], new), err)
+        shown = err.split("Move ")[0]
+        self.assertIn(f"{self.checkout}: {old[:12]} -> {new[:12]}\n", shown)
+        self.assertRegex(shown, r"\n  \+ [0-9a-f]{7,} alpha \?\[31mmoves\n")
+        self.assertRegex(shown, r"\n  alpha/page\.py +\| 2 \+\+\n")
+        self.assertIn("2 files changed", shown)
+        self.assertIn("\n  changes a manifest: alpha/sd-plugin.json\n", shown)
+        self.assertIn(f"aa: {old[:12]} -> {new[:12]}", out)
+
+    def test_a_no_on_a_terminal_leaves_head_and_the_journal_untouched(self) -> None:
+        self.registered()
+        old = self.head()
+        first = self.alpha_moves()
+        self.cut_off("aa")  # HEAD is at `first`, with the journal that names the way back
+        held = self.journal().read_bytes()
+        (self.work / "alpha" / "page.py").write_text("three\n", encoding="utf-8")
+        self.push("alpha moves again")
+        for answer in ("n\n", "\n", ""):
+            with self.subTest(answer=answer):
+                code, out, err = self.updated_on_a_terminal(answer)
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn("nothing moved", err)
+                self.assertEqual((self.head(), self.branch(), self.journal().read_bytes()), (first, "main", held))
+        self.assertEqual(json.loads(held)["old"], old)
+
+    def test_a_head_that_moved_while_the_question_waited_refuses(self) -> None:
+        """The nightly run may move the checkout while a terminal waits for its answer."""
+        self.registered()
+        self.alpha_moves()
+
+        def commit() -> None:
+            self.git("commit", "--quiet", "--allow-empty", "-m", "mine", cwd=self.checkout)
+
+        code, _, err = self.updated_on_a_terminal("y\n", commit)
+        self.assertEqual(code, 1, err)
+        self.assertIn("moved while the question waited", err)
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.checkout), "mine")
+        self.assertFalse(self.journal().exists())
+
+    def test_a_run_with_no_terminal_shows_the_change_and_moves_without_asking(self) -> None:
+        """repo-sync runs this verb every night, with nothing on stdin."""
+        self.registered()
+        old, new = self.head(), self.alpha_moves()
+        updated = self.run_sd("plugin", "update", "aa", stdin="")
+        self.assertEqual((updated.returncode, self.head()), (0, new), updated.stderr)
+        self.assertIn("alpha moves", updated.stderr)
+        self.assertNotIn("[y/N]", updated.stderr)
+        back = self.run_sd("plugin", "update", "aa", "--commit", old, stdin="")
+        self.assertEqual((back.returncode, self.head()), (0, old), back.stderr)
+        self.assertRegex(back.stderr, r"\n  - [0-9a-f]{7,} alpha moves\n")
+
+    def test_an_update_with_nothing_new_prints_no_diff_and_asks_nothing(self) -> None:
+        self.registered()
+        code, out, err = self.updated_on_a_terminal("")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"aa: at {self.head()[:12]}", out)
+
+    def test_a_long_history_is_cut_and_counted(self) -> None:
+        self.registered()
+        shown = importlib.import_module("sd_main_plugin").SHOWN
+        for number in range(shown + 2):
+            self.git("commit", "--quiet", "--allow-empty", "-m", f"step {number}", cwd=self.work)
+        self.git("push", "--quiet", "origin", "HEAD:main", cwd=self.work)
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertEqual(len(re.findall(r"(?m)^  \+ ", updated.stderr)), shown)
+        self.assertIn("\n  and 2 more commits\n", updated.stderr)
+
     def test_an_ordinary_update_keeps_the_branch_so_the_next_one_finds_its_upstream(self) -> None:
         """Lane review of sd:12211: update detached HEAD at `@{u}`, so the next run could not resolve
         `@{u}` and fell back to `origin/HEAD`, which may name another branch. An update without
         `--commit` fast-forwards the tracked branch and leaves HEAD on it."""
         self.registered()
-        for interface, message in ((2, "alpha moves"), (3, "alpha moves again")):
+        for message in ("alpha moves", "alpha moves again"):
             with self.subTest(message):
-                self.manifest(self.work / "alpha", {"prefix": "aa", "interface": interface,
+                self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": message,
                                                     "config": ConfigTests.DECLARED})
                 new = self.push(message)
                 updated = self.run_sd("plugin", "update", "aa")
@@ -2088,7 +2284,7 @@ class LifecycleTests(PluginFixture):
         self.git("add", "-A", cwd=self.checkout)
         self.git("commit", "--quiet", "-m", "local work", cwd=self.checkout)
         mine = self.head()
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2, "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.", "config": ConfigTests.DECLARED})
         self.push("alpha moves")
         updated = self.run_sd("plugin", "update", "aa")
         self.assertEqual(updated.returncode, 1, updated.stdout)
@@ -2100,12 +2296,12 @@ class LifecycleTests(PluginFixture):
         """`--commit` pins the checkout, detached; a later update without `--commit` has no branch to
         follow, so it refuses with the remedy instead of moving to `origin/HEAD`."""
         self.registered()
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2, "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.", "config": ConfigTests.DECLARED})
         pin = self.push("alpha moves")
         pinned = self.run_sd("plugin", "update", "aa", "--commit", pin)
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
         self.assertEqual((self.head(), self.branch()), (pin, ""), "a pin is a detached HEAD")
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 3, "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves again.", "config": ConfigTests.DECLARED})
         self.push("alpha moves again")
         updated = self.run_sd("plugin", "update", "aa")
         self.assertEqual(updated.returncode, 1, updated.stdout)
@@ -2121,7 +2317,7 @@ class LifecycleTests(PluginFixture):
         pinned = self.run_sd("plugin", "update", "aa", "--commit", "HEAD")
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
         self.assertEqual((self.head(), self.branch()), (old, ""), "a pin is a detached HEAD")
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2, "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.", "config": ConfigTests.DECLARED})
         self.push("alpha moves")
         updated = self.run_sd("plugin", "update", "aa")
         self.assertEqual(updated.returncode, 1, updated.stdout)
@@ -2134,7 +2330,7 @@ class LifecycleTests(PluginFixture):
         moved puts the branch back."""
         self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "config": ConfigTests.DECLARED})
         self.assertEqual(self.run_sd("plugin", "lock", str(self.work / "alpha")).returncode, 0)
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2, "config": ConfigTests.DECLARED})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.", "config": ConfigTests.DECLARED})
         new = self.push("alpha's lock goes stale")
         self.git("pull", "--quiet", cwd=self.checkout)
         self.registered()
@@ -2238,6 +2434,39 @@ class LifecycleTests(PluginFixture):
         self.assertIn(f"back at {old[:12]}", updated.stderr)
         self.assertEqual(self.head(), old)
         self.assertEqual(self.branch(), "main", "a refused update puts the checkout back on its branch")
+
+    def newer_beta(self) -> str:
+        self.manifest(self.work / "beta", {"prefix": "bb", "interface": PACK.INTERFACE + 1})
+        return self.push("beta needs a newer pack")
+
+    def test_an_update_to_a_newer_interface_goes_back(self) -> None:
+        """sd:15848: the pack that runs cannot serve the new commit, so the checkout stays at the one it can. A later
+        update succeeds once the pack moved."""
+        self.registered()
+        old = self.head()
+        new = self.newer_beta()
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("Update the pack", updated.stderr)
+        self.assertEqual((self.head(), self.branch()), (old, "main"))
+        sd, err = load_sd(), io.StringIO()
+        with mock.patch.dict(os.environ, self.environ()), patch_family(sd, "INTERFACE", PACK.INTERFACE + 1), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(sd.plugin_update(argparse.Namespace(name="aa", commit=None)), 0)
+        self.assertEqual(self.head(), new)
+        self.assertEqual(re.findall(r"^warning: (\w+)", err.getvalue(), re.M), ["aa"])
+
+    def test_a_re_run_puts_back_a_cut_off_update_to_a_newer_interface(self) -> None:
+        self.registered()
+        old = self.head()
+        new = self.newer_beta()
+        self.cut_off("aa")
+        self.assertEqual(self.head(), new)
+        again = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(again.returncode, 1, again.stdout)
+        self.assertIn("Update the pack", again.stderr)
+        self.assertEqual((self.head(), self.branch()), (old, "main"))
+        self.assertFalse(self.journal().exists())
 
     def test_a_new_commit_with_a_bad_name_or_channel_puts_the_checkout_back(self) -> None:
         """sd:15772: `update` runs `add`'s checks on `name` and `channels` too, so no update registers a channel
@@ -2397,7 +2626,7 @@ class LifecycleTests(PluginFixture):
     def test_a_dirty_checkout_refuses_before_it_moves(self) -> None:
         self.registered()
         old = self.head()
-        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves."})
         self.push("alpha moves")
         (self.checkout / "notes.txt").write_text("scratch\n", encoding="utf-8")
         updated = self.run_sd("plugin", "update", "aa")

@@ -427,6 +427,7 @@ class PluginPayload:
     agents: list[Surface] = field(default_factory=list)
     #: The `bin` commands, linked beside the pack's (sd:15130).
     bins: list[Path] = field(default_factory=list)
+    unserved: bool = False  #: Whether one needs an interface this pack does not serve (sd:15848).
 
 
 def plugin_payload(ctx: Context) -> PluginPayload:
@@ -449,7 +450,7 @@ def plugin_payload(ctx: Context) -> PluginPayload:
     if unread:
         raise MetadataRefused("a registered plugin does not read; fix it or `sd plugin remove` it, then "
                               "re-run:\n  " + "\n  ".join(unread))
-    payload = PluginPayload()
+    payload = PluginPayload(unserved=any(entry.get("interfaceError") for entry in entries))
     shared = shared_references(ctx.checkout)
     for entry in entries:
         root = Path(entry["root"])
@@ -538,8 +539,7 @@ def owned_entries(receipt: dict) -> list[dict]:
     """The rows `--uninstall` and the prune steps may act on.
 
     A row without a `path` names nothing to remove and is dropped -- except a
-    `kind: link` row, which `prune_links` reports as malformed rather than
-    letting it vanish from the account without a word (C-33, review 1).
+    `kind: link` row, which `prune_links` reports as malformed (C-33, review 1).
     """
     entries = receipt.get("owned")
     if not isinstance(entries, list):
@@ -976,16 +976,12 @@ def prune_stale(
 ) -> list[tuple[str, str]]:
     """Delete renders this checkout no longer produces.
 
-    This is what makes a renamed or retired surface actually disappear instead
-    of lingering as an installed command that no longer exists in the payload.
     The receipt is the authority: a path is removed only if a previous run
     recorded writing it, and only if its digest still matches what was written,
     so a file edited by hand survives and is reported rather than deleted.
 
-    Returns `(path, reason)` for everything skipped, so the caller can say what
-    it left behind rather than leave the user to discover it. A row that failed
-    on an `OSError` is also appended to `retry`, for the receipt to carry
-    (sd:2927).
+    Returns `(path, reason)` for everything skipped. A row that failed on an
+    `OSError` is also appended to `retry`, for the receipt to carry (sd:2927).
     """
     retry = [] if retry is None else retry
     skipped: list[tuple[str, str]] = []
@@ -1937,8 +1933,14 @@ def cmd_user(ctx: Context, out) -> int:
         # After the receipt, so a failed install prunes nothing of the last
         # one, which keeps its receipt and stays whole (sd:1118).
         retry: list[dict] = []
-        skipped = prune_stale(previous, current, dry_run=ctx.dry_run, retry=retry)
-        skipped += prune_links(previous, {row["path"] for row in links}, dry_run=ctx.dry_run, retry=retry)
+        kept_links = {row["path"] for row in links}
+        if plugins.unserved:  # its manifest may list files under a key unknown here, and no row names its plugin
+            retry = [row for row in previous if row.get("kind") != "hook" and isinstance(row.get("path"), str)
+                     and row["path"] not in current | kept_links and os.path.lexists(row["path"])]
+            skipped = [(row["path"], "kept: a plugin needs another interface") for row in retry]
+        else:
+            skipped = prune_stale(previous, current, dry_run=ctx.dry_run, retry=retry)
+            skipped += prune_links(previous, kept_links, dry_run=ctx.dry_run, retry=retry)
         # A row that could not be removed stays in the receipt, so the next
         # install tries it again (sd:2927).
         if retry and not ctx.dry_run:

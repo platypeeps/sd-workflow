@@ -23,6 +23,7 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import types
 import unittest
 from datetime import datetime, timezone
@@ -30,9 +31,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sd_dashboard import activity_screen, places, server, v2
+from sd_dashboard.v2 import pages as registry
+from sd_dashboard.v2.pages import Area, Page, Read
 from sd_dashboard.v2.pages import activity as activity_page
 from sd_db import workflow, writes
 from sd_db.ship import note_merge
+from sd_db.testing import patience
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend
 from test_v2_read import READ_SHELL
@@ -377,6 +381,129 @@ class TheAreas(ScreenCase):
         self.assertEqual(activity_page._read(asked), (400, {"error": "Activity takes a range, 24h or 7d."}))
 
 
+class ThePluginEvents(ScreenCase):
+    """sd:16126: each plugin page's `events` read is one more kind, named after the page, in the window the read asks."""
+
+    ROW = {"key": "a", "time": INSIDE, "title": "New flag", "state": "ok"}
+
+    def setUp(self):
+        super().setUp()
+        seed(self)
+
+    @staticmethod
+    def page(events, section="Flags", route="/fl", area=None):
+        return Page(section=section, routes=(route,), html="x.html", item="sd:16126", area=area, events=events)
+
+    def read(self, *pages, **asked):
+        """`/api/activity` with `pages` as the registered plugin pages."""
+        with patch.object(registry, "PAGES", [*v2.CORE, *pages]), patch.dict(activity_screen._asked, clear=True):
+            return activity_page._read(Read(connection=self.connection, database=self.path, now=NOW, jobs=backend(self), parameters=asked))
+
+    @staticmethod
+    def events(doc, kind="page:/fl"):
+        return [event for event in doc["events"] if event["k"] == kind]
+
+    def test_a_pages_rows_are_a_kind_named_after_the_page(self):
+        rows = [{**self.ROW, "detail": "web", "url": "https://example.test/a"}, {**self.ROW, "key": "b", "state": "warning"},
+                {**self.ROW, "key": "c", "time": "2026-09-06T11:30:00+02:00", "state": "caution"}]
+        doc = self.read(self.page(lambda read: rows, area=Area("tag", realm="flags")))
+        self.assertEqual(doc["pages"], [{"id": "page:/fl", "name": "Flags", "icon": "tag", "left_out": ""}])
+        self.assertEqual((doc["kinds"][-1], doc["sources"]["page:/fl"]), ("page:/fl", ""))
+        found = {event["id"]: event for event in self.events(doc)}
+        self.assertEqual({key: (event["at"], event["s"], event["what"], event["area"]) for key, event in found.items()}, {
+            "page:/fl:a": (INSIDE, "ok", "New flag", "flags"), "page:/fl:b": (INSIDE, "warning", "New flag", "flags"),
+            "page:/fl:c": (INSIDE, "caution", "New flag", "flags")})
+        self.assertEqual((found["page:/fl:a"]["detail"], found["page:/fl:a"]["url"]), ("web", "https://example.test/a"))
+        self.assertEqual(doc["attention"]["n"], 1 + self.read()["attention"]["n"], "a plugin's warning counts on the rail as any other")
+
+    def test_the_rows_keep_the_window_the_page_asks_for(self):
+        page = self.page(lambda read: [self.ROW, {**self.ROW, "key": "old", "time": OUTSIDE}, {**self.ROW, "key": "next", "time": "2026-09-07T00:00:00Z"}])
+        self.assertEqual([event["id"] for event in self.events(self.read(page))], ["page:/fl:a"])
+        week = self.read(page, range=["7d"])
+        self.assertEqual([event["id"] for event in self.events(week)], ["page:/fl:a", "page:/fl:old"])
+        self.assertEqual(week["pages"][0]["left_out"], "", "a row outside the window is no fault")
+
+    def test_a_read_that_raises_is_unknown_with_its_reason_and_the_rest_still_show(self):
+        def broken(read):
+            raise TimeoutError("the service did not answer")
+
+        def ended(read):
+            raise SystemExit(3)
+
+        doc = self.read(self.page(broken), self.page(ended, "Gone", "/gn"), self.page(lambda read: 7, "Odd", "/od"),
+                        self.page(lambda read: [self.ROW], "Good", "/gd"))
+        self.assertEqual(doc["sources"]["page:/fl"], "TimeoutError: the service did not answer")
+        self.assertIn("SystemExit", doc["sources"]["page:/gn"])
+        self.assertIn("TypeError", doc["sources"]["page:/od"])
+        self.assertEqual((self.events(doc), len(self.events(doc, "page:/gd"))), ([], 1))
+        self.assertTrue([event for event in doc["events"] if event["k"] == "merge"])
+
+    def test_a_slow_read_is_unknown_and_a_second_visit_starts_no_second_one(self):
+        gate, calls = threading.Event(), []
+        self.addCleanup(gate.set)
+
+        def slow(read):
+            calls.append(read)
+            gate.wait(patience(30))
+            return [self.ROW]
+
+        pages = [*v2.CORE, self.page(slow), self.page(lambda read: [self.ROW], "Good", "/gd")]
+        read = Read(connection=self.connection, database=self.path, now=NOW, jobs=backend(self))
+        with patch.object(registry, "PAGES", pages), patch.dict(activity_screen._asked, clear=True):
+            with patch.object(activity_screen, "EVENT_SECONDS", 0.2):
+                docs = [activity_page._read(read), activity_page._read(read)]
+            for doc in docs:
+                self.assertEqual(doc["sources"]["page:/fl"], "no answer in 0.2 seconds")
+                self.assertTrue([event for event in doc["events"] if event["k"] == "merge"])
+            self.assertEqual(len(self.events(docs[0], "page:/gd")), 1)
+            self.assertEqual(len(calls), 1, "one read of a page runs at a time")
+            gate.set()
+            activity_screen._asked["page:/fl"][1].result(patience(30))
+            self.assertEqual(len(self.events(activity_page._read(read))), 1, "the next visit reads again")
+        self.assertEqual(len(calls), 2)
+
+    def test_the_read_gets_a_connection_of_its_own_that_cannot_write(self):
+        seen = []
+
+        def rows(read):
+            seen.append(read.connection)
+            with self.assertRaises(sqlite3.OperationalError):
+                read.connection.execute("DELETE FROM note")
+            return [{**self.ROW, "title": str(read.connection.execute("SELECT count(*) FROM note").fetchone()[0])}]
+
+        doc = self.read(self.page(rows))
+        self.assertEqual(doc["sources"]["page:/fl"], "")
+        self.assertIsNot(seen[0], self.connection)
+        self.assertGreater(int(self.events(doc)[0]["what"]), 0)
+
+    def test_a_row_with_no_usable_time_or_an_unknown_state_is_left_out_and_counted(self):
+        bad = [{**self.ROW, "key": "t1", "time": None}, {**self.ROW, "key": "t2", "time": "soon"}, {**self.ROW, "key": "t3", "time": 7},
+               {**self.ROW, "key": "t4", "time": "0001-01-01T00:00:00+14:00"}, {**self.ROW, "key": "s1", "state": "red"},
+               {**self.ROW, "key": "s2", "state": ["ok"]}, {**self.ROW, "key": ""}, {**self.ROW, "title": None}, "junk", self.ROW, self.ROW]
+        doc = self.read(self.page(lambda read: bad))
+        self.assertEqual([event["id"] for event in self.events(doc)], ["page:/fl:a"])
+        self.assertEqual(doc["pages"][0]["left_out"], "10 rows left out: 4 with no usable time, 2 with an unknown state, 3 with no key or title, "
+                                                      "1 with a key another row has")
+        self.assertEqual(doc["sources"]["page:/fl"], "", "the read answered, so the kind is not unknown")
+        one = self.read(self.page(lambda read: [{**self.ROW, "state": ""}]))
+        self.assertEqual(one["pages"][0]["left_out"], "1 row left out: 1 with an unknown state")
+
+    def test_two_plugins_with_the_same_key_both_show(self):
+        doc = self.read(self.page(lambda read: [self.ROW]), self.page(lambda read: [self.ROW], "Good", "/gd"))
+        self.assertEqual({event["id"] for event in doc["events"] if event["k"].startswith("page:")}, {"page:/fl:a", "page:/gd:a"})
+
+    def test_a_url_that_is_not_http_is_dropped_and_its_row_stays(self):
+        urls = ["javascript:alert(1)", "//example.test/a", "file:///etc/hosts", 7, "", "HTTPS://example.test/b", "http://example.test/c"]
+        doc = self.read(self.page(lambda read: [{**self.ROW, "key": str(n), "url": url} for n, url in enumerate(urls)]))
+        self.assertEqual([event["url"] for event in sorted(self.events(doc), key=lambda event: event["id"])],
+                         [None] * 5 + ["HTTPS://example.test/b", "http://example.test/c"])
+
+    def test_a_page_with_no_events_adds_no_kind(self):
+        doc = self.read(self.page(None))
+        self.assertEqual((doc["pages"], doc["kinds"]), ([], list(activity_screen.KINDS)))
+        self.assertFalse([source for source in doc["sources"] if source.startswith("page:")])
+
+
 def land(case, title, at, *, number=1):
     """An item whose delivery note is stamped `at`: one landing."""
     item = case.item(title, kind="task", repo=case.repo())
@@ -645,6 +772,42 @@ class TheScript(ScreenCase):
         out = self.run_page("R.rows = ELS.rows.html;", pre="location.search = '?kind=deploy,merge,mail';")
         self.assertEqual(out["urls"][-1], ["merge", None])
         self.assertIn("Port the page<small>", out["R"]["rows"])
+
+    PLUGIN = {"id": "page:/fl", "name": "Flags", "icon": "tag", "left_out": "1 row left out: 1 with an unknown state"}
+    PLUGIN_EVENT = {"id": "page:/fl:a", "k": "page:/fl", "at": INSIDE, "s": "warning", "repo": None, "area": "personal", "ref": "",
+                    "what": "Flag <b>off</b>", "detail": "web", "url": "https://example.test/a", "src": "the Flags page"}
+
+    def with_plugin(self, why=""):
+        kind = self.PLUGIN["id"]
+        return {**self.doc, "pages": [self.PLUGIN], "kinds": [*self.doc["kinds"], kind], "sources": {**self.doc["sources"], kind: why},
+                "events": self.doc["events"] if why else [self.PLUGIN_EVENT, *self.doc["events"]]}
+
+    def test_a_plugins_kind_has_a_lamp_a_filter_a_count_and_details(self):
+        """sd:16126. The kind comes with the document, so an address that names it holds until the read says what it is."""
+        out = self.run_page("""R.ann = ELS.annunciator.html; R.rows = ELS.rows.html; R.filters = ELS.filters.html; R.note = ELS.undated.html;
+R.hidden = ELS.undated.hidden; act = ELS.rows.listeners.click[0]({ target: { closest: () => ({ dataset: { id: 'page:/fl:a' } }) } }); R.details = ELS.details.html;""",
+                            doc=self.with_plugin(), pre="location.search = '?kind=page%3A%2Ffl,page%3A%2Fgone'; let act;")
+        lamp = out["R"]["ann"].split('data-kind="page:/fl"')[1]
+        self.assertIn('data-state="warning"', lamp)
+        self.assertIn('aria-pressed="true"', lamp)
+        self.assertIn("Flags", lamp)
+        self.assertIn("<b>1</b> event", lamp)
+        self.assertEqual(re.findall(r'<tr data-id="([^"]+)"', out["R"]["rows"]), ["page:/fl:a"], "the address filters by the plugin's kind")
+        self.assertIn("Flag &lt;b&gt;off&lt;/b&gt;", out["R"]["rows"])
+        self.assertNotIn("page:/gone", out["R"]["filters"], "a kind no page has is dropped, or it hides every row")
+        self.assertTrue(out["R"]["note"].startswith("Flags: 1 row left out: 1 with an unknown state. lost-log, lost-stop failed"), out["R"]["note"])
+        self.assertIs(out["R"]["hidden"], False)
+        self.assertIn('<a href="https://example.test/a" target="_blank" rel="noopener noreferrer">https://example.test/a</a>', out["R"]["details"])
+
+    def test_a_plugins_failed_read_is_a_hatched_lamp(self):
+        out = self.run_page("R.ann = ELS.annunciator.html;", doc=self.with_plugin("OSError: no answer"))
+        self.assertIn('<div class="cell" data-kind="page:/fl" data-state="unknown">', out["R"]["ann"])
+        self.assertIn("Flags: OSError: no answer", out["states"][-1]["text"])
+
+    def test_a_failed_reread_with_a_plugins_kind_picked_still_draws(self):
+        out = self.run_page("R.ann = ELS.annunciator.html;", doc={"status": 500, "error": "database locked"},
+                            pre="location.search = '?kind=page%3A%2Ffl';")
+        self.assertEqual(out["states"][-1]["kind"], "error")
 
     def test_a_kind_whose_every_source_failed_is_a_hatched_lamp(self):
         """Its lane, hatched with the reason, is on Today's Timeline now (pack sd:7681)."""
@@ -982,6 +1145,19 @@ R.after = ELS.details.html; R.current = window.PAGE_LIST.current();""")
                                 pre=f"location.search = '?size={asked}'; window.shell.url = p => {{ OUT.size = p.get('size'); }};")
             self.assertIn(f'data-size="{shown}" aria-pressed="true"', out["R"]["pager"], asked)
             self.assertEqual(out.get("size"), kept, asked)
+
+    def test_a_link_that_names_a_row_opens_on_that_row_s_page(self):
+        """sd:16126: Today's timeline links the oldest of its events, which is past the first page."""
+        doc = json.loads(json.dumps(self.doc))
+        merge = next(event for event in doc["events"] if event["k"] == "merge")
+        doc["events"] = [{**merge, "id": f"merge:{n}"} for n in range(60)]
+        for address, shown, hidden in (("?row=x", "merge:55", "merge:0"), ("?page=1&row=x", "merge:0", "merge:55")):
+            out = self.run_page("""R.rows = ELS.rows.html;
+ELS.pager.listeners.click[0]({ target: { closest: () => ({ dataset: { p: '1' } }) } }); R.first = ELS.rows.html;""",
+                                doc=doc, pre=f"location.search = '{address}'; window.shell.row = () => 'merge:55';")
+            self.assertIn(f'data-id="{shown}"', out["R"]["rows"], address)
+            self.assertNotIn(f'data-id="{hidden}"', out["R"]["rows"], address)
+            self.assertIn('data-id="merge:0"', out["R"]["first"], "a page the reader picks holds")
 
     def test_a_page_number_must_be_a_positive_integer(self):
         base = self.run_page("R.rows = ELS.rows.html;")["R"]["rows"]

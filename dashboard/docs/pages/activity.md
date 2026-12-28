@@ -16,7 +16,12 @@ counted, not drawn. A review that never reached a merge is not recorded, and a
 review's time is its merge's. The design's deploy and mail kinds are left out:
 no repository records deployments, and the operator ruled out a mail reader
 (sd:2212). A kind whose every source failed to read draws a hatched lamp,
-unknown rather than zero. `?range=7d`, from Today's Timeline at 7d, reads
+unknown rather than zero. Each plugin page with an `events` read (`Page.events`,
+sd:16126) adds one kind, named after the page, with its lamp, filter and count;
+the document lists them in `pages`. That read runs in a thread for 5 seconds at
+most: one that raises or takes longer is a hatched lamp with the reason. Rows
+with no usable time or an unknown state are left out, and a note under the
+timeline counts them. `?range=7d`, from Today's Timeline at 7d, reads
 7 days and shows as a removable token; a range press or Clear all reads the
 24 hours again. The rail badge counts the 24 hours either way. The timeline's filters are one bar: state
 and range as segmented controls, a Repo list that filters as you type, and the
