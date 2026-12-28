@@ -1222,7 +1222,7 @@ def _named_jira(connection) -> list[int]:
         ("SELECT body FROM state WHERE id IN (SELECT max(id) FROM state WHERE kind = 'checkpoint'"
          " AND key >= ? AND key < ? GROUP BY key)", (low, high)))
         for row in connection.execute(query, args) for value in row for text in _decoded(value)]
-    named = set(shadow_sync.jira_keys(*texts))
+    named = {*shadow_sync.jira_keys(*texts), *shadow_sync.text_keys(*texts)}
     return [ident for ident, url in connection.execute("SELECT id, url FROM shadow WHERE tracker = 'jira'")
             if isinstance(url, str) and url.rsplit("/browse/", 1)[-1] in named]
 

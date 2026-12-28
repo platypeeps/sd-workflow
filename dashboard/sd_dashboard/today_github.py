@@ -120,16 +120,26 @@ def _ticket_rule(connection) -> dict[str, set[str]]:
     return rule
 
 
-def _no_ticket(row, rule, jira) -> bool | None:
+def _authored(row, contribution) -> bool | None:
+    """Whether the operator opened it. A sync whose author search failed does not say, so Contributions does, or None."""
+    known = row.get("filed") is not None or row.get("reason") in ("filed", "watched")
+    return _mine(row) if known else contribution.get("authored")
+
+
+def _named(row) -> list[str]:
+    """The Jira keys a pull request's own title, branch and text name. Its `title` can be its item's (`observed_title`)."""
+    return [*shadow_sync.text_keys(row.get("observed_title", row.get("title")), row.get("body_keys")), *shadow_sync.jira_keys(row.get("branch"))]
+
+
+def _no_ticket(row, rule, jira, authored) -> bool | None:
     """Whether the operator's pull request needs a ticket and names none; `jira` holds the keys of the Jira issues stored.
 
-    None is unknown: no sync has read its text (`body_keys` None) or the issues it closes, and its ticket can stand
-    there (sd:16115). So is a row Contributions alone holds, unless its `authored` says someone else wrote it: its `title` can be
-    its item's, so `observed_title` is read."""
+    None is unknown: who opened it (`authored` None), or no sync has read its text (`body_keys` None) or the issues it
+    closes, and its ticket can stand there (sd:16115)."""
     owner, _, name = str(row["repo"]).lower().partition("/")
-    bare = (row["kind"] == "pull" and row.get("authored", _mine(row)) is not False and owner in rule and name not in rule[owner] and not _closes(row)
-            and not any(key in jira for key in shadow_sync.jira_keys(row.get("observed_title", row.get("title")), row.get("branch"), row.get("body_keys"))))
-    return None if bare and (row.get("body_keys") is None or row.get("linked_issues") is None) else bare
+    bare = (row["kind"] == "pull" and authored is not False and owner in rule and name not in rule[owner] and not _closes(row)
+            and not any(key in jira for key in _named(row)))
+    return None if bare and None in (authored, row.get("body_keys"), row.get("linked_issues")) else bare
 
 
 def _ref(url: str) -> tuple[str, str | None, int | None]:
@@ -185,14 +195,13 @@ def document(connection: sqlite3.Connection, *, now: str) -> dict:
         if kind and key not in rows:
             state = row.get("external_state") or ("open" if row["lane"] in OPEN_LANES else row["lane"])
             rows[key] = {"url": row["url"], "kind": kind, "repo": slug, "number": number, "title": row.get("title"),
-                         "state": state, "merged_at": row.get("merged_at"), "closed_at": row.get("closed_at"), "authored": row["authored"],
+                         "state": state, "merged_at": row.get("merged_at"), "closed_at": row.get("closed_at"),
                          "observed_title": row["observed_title"],
                          "linked_issues": [link["url"] for link in row.get("linked") or () if link.get("kind") == "github"]}
 
     try:
         rule = _ticket_rule(connection)
-        jira = shadow_sync.jira_rows(connection, shadow_sync.jira_keys(
-            *(row.get(part) for row in rows.values() for part in ("title", "observed_title", "branch", "body_keys")))) if rule else {}
+        jira = shadow_sync.jira_rows(connection, [key for row in rows.values() for key in _named(row)]) if rule else {}
         found["tickets"] = bool(rule)
     except READ_ERRORS as failure:
         rule, jira, unread["tickets"] = {}, {}, str(failure) or "the tickets could not be read"
@@ -226,7 +235,7 @@ def document(connection: sqlite3.Connection, *, now: str) -> dict:
                  "checkout": checkouts.get(f"github.com/{str(row['repo']).lower()}"),
                  # pack sd:7841: the issues a pull request closes, so Issues can name the pull request on each.
                  "closes": _closes(row) if row["kind"] == "pull" else [],
-                 "no_ticket": _no_ticket(row, rule, jira),
+                 "no_ticket": _no_ticket(row, rule, jira, _authored(row, contribution)),
                  **_merge(row)}
         if state == "open":
             found["pulls" if row["kind"] == "pull" else "issues"].append(entry)

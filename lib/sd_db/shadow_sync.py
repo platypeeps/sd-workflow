@@ -242,6 +242,16 @@ def jira_keys(*texts) -> list[str]:
     return list(dict.fromkeys(key for text in texts if isinstance(text, str) for key in JIRA_KEY.findall(text)))
 
 
+#: A Jira key as prose names it: a project can hold `_`, and a word joined on by `_` or `-` makes another name
+#: (`A_EX-12`, `EX-12-b`), as `build_run_lane.unkeyed` reads a build's first line (sd:16115).
+TEXT_KEY = re.compile(r"(?<![\w-])[A-Z][A-Z0-9_]+-[0-9]+(?!-?\w)")
+
+
+def text_keys(*texts) -> list[str]:
+    """`jira_keys` for a title or a body, where no branch joins a key to its words."""
+    return list(dict.fromkeys(key for text in texts if isinstance(text, str) for key in TEXT_KEY.findall(text)))
+
+
 def jira_rows(connection: sqlite3.Connection, keys) -> dict[str, dict]:
     """The `tracker = 'jira'` shadow rows of `keys`, by key: `{key, url, title, state}`. One statement.
 
@@ -583,7 +593,7 @@ def normalize(node: dict, why: str) -> dict | None:
         "closed_at": settled_at(node.get("closedAt")),
         "branch": (node.get("headRefName") or None) if isinstance(node.get("headRefName"), str) else None,
         "linked_issues": closing_issues(node) if node.get("__typename") == "PullRequest" else None,
-        "body_keys": jira_keys(node["body"]) if isinstance(node.get("body"), str) else None,
+        "body_keys": text_keys(node["body"]) if isinstance(node.get("body"), str) else None,
         "updated_at": node.get("updatedAt") or "",
         "created_at": settled_at(node.get("createdAt")),
         "assignee": assignees(node),
@@ -1028,7 +1038,7 @@ def revisit(client, url: str) -> dict:
     if kind == "pull" and payload["merged"]:
         state = "merged"
     if kind == "pull" and isinstance(payload.get("body", 0), str | None):  # null is an empty text
-        answer["body_keys"] = jira_keys(payload["body"])
+        answer["body_keys"] = text_keys(payload["body"])
     return {**answer, "state": state, "closed_at": None if state == "open" else settled_at(payload.get("closed_at")),
             "merged_at": settled_at(payload.get("merged_at")) if state == "merged" else None}
 

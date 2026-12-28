@@ -136,7 +136,7 @@ class TheDocument(ScreenCase):
         pull(6, repo="example-org/Exempt")
         pull(7, repo="elsewhere/svc")
         pull(8, state="merged", merged_at="2026-09-05T10:00:00Z")
-        pull(9, reason="assigned", author="bo")
+        pull(9, reason="assigned", author="bo", filed=False)
         self.connection.commit()
 
         def marked():
@@ -157,7 +157,7 @@ class TheDocument(ScreenCase):
         self.connection.commit()
         self.assertEqual((marked(), sorted(unknown())), ((True, [1, 5, 8, 12, 13]), [14, 15]))
         # Contributions alone holds these, so no sync read their text: theirs (16) is unknown, another's (17) needs nothing.
-        for number, author, title in ((16, "1", "Fix"), (17, "2", "Fix"), (18, "1", "LOG-1 fix")):
+        def observe(number, author, title):
             url = f"{HUB}/example-org/svc/pull/{number}"
             contributions.observe_pull(self.connection, url, {
                 "complete": True, "observed_at": NOW, "operator": {"id": "1", "login": "me"},
@@ -165,12 +165,21 @@ class TheDocument(ScreenCase):
                 "head": SHA, "base": SHA, "draft": False, "mergeable": "mergeable", "ci": "success", "ci_head": SHA,
                 "ci_ids": ["check:1"], "why": ["mentioned"], "blocking_labels": [], "labels": [], "requested_reviewers": [],
                 "reviews": [], "events": []}, expected_revision=contributions.snapshot(self.connection, "github:" + url)["revision"])
+        for number, author, title in ((16, "1", "Fix"), (17, "2", "Fix"), (18, "1", "LOG-1 fix")):
+            observe(number, author, title)
         self.connection.commit()
         self.assertEqual((marked(), sorted(unknown())), ((True, [1, 5, 8, 12, 13]), [14, 15, 16]))
+        # A sync whose author search failed says nothing of who opened these: Contributions says it of 19 and 20, none of 21.
+        for number in (19, 20, 21):
+            pull(number, reason="assigned", filed=None)
+        for number, author in ((19, "1"), (20, "2")):
+            observe(number, author, "Fix")
+        self.connection.commit()
+        self.assertEqual((marked(), sorted(unknown())), ((True, [1, 5, 8, 12, 13, 19]), [14, 15, 16, 21]))
         # The row of 16 shows its item's title; a key there is no ticket of the pull request.
         with mock.patch.object(contributions, "projection", side_effect=lambda *a, _read=contributions.projection, **k: [
                 {**row, "title": "LOG-1 followup"} if str(row["url"]).endswith("/16") else row for row in _read(*a, **k)]):
-            self.assertEqual(sorted(unknown()), [14, 15, 16])
+            self.assertEqual(sorted(unknown()), [14, 15, 16, 21])
 
     def test_each_row_says_whether_it_is_assigned_to_or_opened_by_the_operator(self):
         # sd:5899: Show mine keeps what is assigned to the operator or theirs; a review asked of them is not, on its own.
@@ -478,7 +487,7 @@ class TheScript(unittest.TestCase):
         self.assertIn("Every open pull request that needs a ticket has one.", clean["sections"])
         # sd:16115: a text no sync has read is unknown: said and counted, never "has one".
         unread = self.draw(doc(tickets=True, pulls=[entry(2, no_ticket=False), entry(5, no_ticket=None)]), "?ticket=none")["R"]["sections"]
-        self.assertIn("1 pull request whose text or closed issues were not read", unread)
+        self.assertIn("1 pull request whose author, text or closed issues were not read", unread)
         self.assertNotIn("has one", unread)
         # An address that names the filter where no plugin names an owner lists every row and draws no control.
         bare = self.run_page("location.search = '?ticket=none'; show(); await flush(); R.bar = ELS['github-filters'].html; R.rows = ELS['github-sections'].html;",

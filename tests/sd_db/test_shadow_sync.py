@@ -1202,6 +1202,16 @@ class TheLinks(SyncCase):
         self.assertEqual(jira_keys("LOG-123"), ["LOG-123"])
         self.assertEqual(jira_keys("feature/v2_LOG-12_fix", "FIX_LOG-3"), ["LOG-12", "LOG-3"])
 
+    def test_a_key_in_a_text_is_no_part_of_a_longer_name(self):
+        """sd:16115: a text names a key as a build's first line does (`build_run_lane.unkeyed`); a branch joins one with `_`."""
+        from sd_db.shadow_sync import text_keys
+
+        for text in ("a_EX-12", "A-EX-12", "EX-12-b", "EX-12_b", "EX-12b", "EX-123b", "xEX-12"):
+            with self.subTest(text=text):
+                self.assertEqual(text_keys(f"Half of {text} (step 2)"), [])
+        self.assertEqual(text_keys("Half of A_EX-12 (step 2)"), ["A_EX-12"], "another project's key, never EX-12")
+        self.assertEqual(text_keys("EX-12's (EX-13) https://example.test/browse/TEAM_OPS-12", '["EX-14"]', None), ["EX-12", "EX-13", "TEAM_OPS-12", "EX-14"])
+
     def test_an_unreadable_field_is_unknown_and_keeps_the_stored_value(self):
         later = self.now + timedelta(hours=1)
         first = self.pull(10, branch="fix/one", closes=(f"{self.BASE}/issues/1",))
