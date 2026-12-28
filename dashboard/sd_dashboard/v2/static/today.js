@@ -992,9 +992,10 @@ window.TODAY_PINNED = [];
     // sd:14284: each header count is the sum of its box over the repos the view lists (a box counts every row of
     // its repo, so filter text hides no count). A Show filter that is off counts the repos its press would list as
     // well: those with a row of its type that the filter text keeps. A tasks read that failed counts none.
-    // sd:16161: External is no box but counts the same way; on under another filter's count (qOnly), it lists no row.
-    const listed = new Set(groups), off = t => !qOn(t) || (qOnly && qOnly !== t);
-    const box = t => all.filter(g => listed.has(g) || (QSHOW.includes(t) && off(t) && (t === 'external' ? g.ext : g.rows).some(c => ofType(c, t) && qMatch(c))))
+    // sd:16161: External is no box but counts the same way. A filter that is on needs no test: its repos are listed, but
+    // for External under another filter's count (qOnly).
+    const listed = new Set(groups);
+    const box = t => all.filter(g => listed.has(g) || (QSHOW.includes(t) && (t === 'external' ? g.ext : g.rows).some(c => ofType(c, t) && qMatch(c))))
       .reduce((s, g) => s + g.n[t], 0);
     const n = v => v === 'suggested' || QV.tasks ? box(v) : null;
     // sd:10915: Advisories is the setting row's toggle, not a ?show= key; its count is the open advisory items.
