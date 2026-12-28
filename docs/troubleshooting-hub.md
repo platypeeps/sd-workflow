@@ -44,7 +44,13 @@ The [index by symptom](troubleshooting.md#index-by-symptom) lists them beside al
 
 - **You see.** `this machine has both ..., which names the sd hub ..., and a local database at ...`.
 - **Why.** `~/.config/sd/hub.json` makes the machine a satellite, but an `sd.db` file is there too.
-- **Fix.** On a satellite, move the local file away and keep it until you know that it holds nothing you need: `mv ~/.local/share/sd/sd.db ~/sd.db.old`. On the hub, remove `hub.json` instead.
+- **Fix.** On the hub, remove `hub.json`. On a satellite, stop the dashboard and the jobs first. Then move the database away with its `-wal` and `-shm` files, because the newest changes can be in those:
+
+  ```bash
+  mkdir ~/sd-old-database && mv ~/.local/share/sd/sd.db* ~/sd-old-database/
+  ```
+
+  If `mkdir` says that the folder exists, use another name. Keep the folder until you know that it holds nothing you need.
 - **Check.** `sd today` shows the hub's tasks.
 
 ### A command runs on the hub only

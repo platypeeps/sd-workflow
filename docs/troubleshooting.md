@@ -134,7 +134,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 - **Why.** `--pull` only moves a clean checkout forward on `main`, so it never loses your changes.
 - **Fix.** Commit or move your changes, then `git -C ~/sd-workflow switch main` and pull again.
   On a machine that the `system` repository manages, the checkout is detached on purpose. Use `repo-sync refresh` on the hub or `repo-sync follow` on a satellite, and do not switch it.
-- **Check.** `python3 bin/sd_install.py --pull` ends without an error.
+- **Check.** `python3 bin/sd_install.py --pull` ends without an error. On a managed machine it always refuses; there, `python3 bin/sd_install.py --status` shows what is installed.
 
 ### The database and the pack do not match
 
@@ -227,7 +227,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 - **You see.** `has uncommitted or untracked files`, `HEAD is detached, so it follows no branch`, or `does not fast-forward to its upstream`.
 - **Why.** An update only moves a clean checkout forward on its branch, so it never loses your work.
 - **Fix.** In the plugin's folder, commit or remove the files. For a detached one, switch to its branch, or pin it with `sd plugin update NAME --commit SHA`. For one that does not fast-forward, push or drop your own commits.
-- **Check.** `sd plugin update NAME` ends without a refusal. Restart the dashboard after it.
+- **Check.** `sd plugin update NAME` ends without a refusal. A pinned plugin always refuses it; there, the update with `--commit` ended without an error. Restart the dashboard after it.
 
 ## Logins and limits
 
@@ -300,7 +300,11 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 - **You see.** An entry reads failed in `sd-ship lane list` or in the Queue.
 - **Why.** The entry gives its own reason, such as a failed test, a review blocker or a conflict.
-- **Fix.** Read the reason, fix it on the branch and commit. Then queue it again with `sd-ship lane retry ITEM`. Do not merge by hand on GitHub: that skips the checks and leaves the item open.
+- **Fix.** Read the reason first.
+  - The branch needs a change: commit it, then queue the new commit with the same `sd-ship lane enqueue` line as before. `retry` refuses a branch that moved.
+  - Nothing in the branch needs to change, such as after a network fault: `sd-ship lane retry ITEM`.
+
+  Do not merge by hand on GitHub: that skips the checks and leaves the item open.
 - **Check.** `sd-ship lane list` shows the entry as pending, then merged.
 
 ### The unattended jobs do not turn on
