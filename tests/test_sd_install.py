@@ -22,6 +22,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -2686,7 +2687,7 @@ class SoloTests(InstallerHarness):
         self.assertIn(f"wrote the dashboard's local config {self.config}", output)
         self.assertTrue(self.receipt["owned"], "--solo runs --user first")
         self.assertIn("This machine stands alone: no hub, no satellite, nothing on a schedule.", output)
-        self.assertIn(f"Set a repo up: python3 {REPO_ROOT / 'bin' / 'sd_install.py'} --repo PATH", output)
+        self.assertIn(f"Set a repo up: python3 {shlex.quote(str(REPO_ROOT / 'bin' / 'sd_install.py'))} --repo PATH", output)
 
     def test_a_second_run_keeps_the_database_and_the_config_and_files_no_task_again(self):
         self.solo()
@@ -2933,7 +2934,7 @@ class SoloTests(InstallerHarness):
                 self.assertEqual("Not found: codex. A second model reviews each change; any reviewer in "
                                  "providers.yaml will do." in output, shown)
                 self.assertIn("serve, then open http://127.0.0.1:8767", output)
-                self.assertIn(f"python3 {REPO_ROOT / 'bin' / 'sd_install.py'} --jobs on runs builds and merges unattended", output)
+                self.assertIn(f"python3 {shlex.quote(str(REPO_ROOT / 'bin' / 'sd_install.py'))} --jobs on runs builds and merges unattended", output)
 
     def test_usage_names_the_mode_and_it_is_exclusive(self):
         self.assertIn("--solo [PATH]", sd_install.USAGE)

@@ -130,6 +130,8 @@ The [dashboard tour](dashboard-tour.md) says what each page is for.
 
 ## What is not set up
 
+Run a later step that names a file in `~/sd-workflow`.
+
 | Not set up | What that means | The later step |
 |---|---|---|
 | Scheduled jobs | No build and no merge runs unattended | `python3 bin/sd_install.py --jobs on` |

@@ -2089,7 +2089,7 @@ document.addEventListener('DOMContentLoaded', () => {
   put(box, html`<div class="sec-head"><h2 id="first-h">Get started</h2></div>
     <p class="why">This machine has no repository yet, so Today has nothing to show. Four steps:</p>
     <ol>
-      <li><b>Register a repository.</b> In a terminal: <code>python3 bin/sd_install.py --repo ~/code/my-repo</code>, from the folder that holds sd.</li>
+      <li><b>Register a repository.</b> In a terminal, in the sd checkout: <code>python3 bin/sd_install.py --repo ~/code/my-repo</code>, from the folder that holds sd.</li>
       <li><b>File a task.</b> Type it in the bar above and press Enter, or open <a href="/tasks">Tasks</a>.</li>
       <li><b>Add what you need.</b> <a href="/settings#view=plugins">Settings, Plugins</a> lists the plugins you can install.</li>
       <li><b>Learn the pages.</b> <a href="/help">Help</a> says what each one is for.</li>

@@ -20,7 +20,7 @@ from typing import Any
 
 #: The tasks a new workflow database starts with: the first steps, so Tasks and `sd today` have something real to show.
 FIRST_TASKS = ("Read the quick start: docs/quickstart.md in the sd checkout",
-               "Register a repository: python3 bin/sd_install.py --repo PATH",
+               "Register a repository: in the sd checkout, run python3 bin/sd_install.py --repo PATH",
                "Open Settings, Plugins in the dashboard and install what you need")
 
 
