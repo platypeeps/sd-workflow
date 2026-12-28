@@ -1467,6 +1467,7 @@ def upsert_shadow(
     review_decision: str | None = None,
     checks: str | None = None,
     mergeable: str | None = None,
+    body_keys: list[str] | None = None,
 ) -> None:
     """A tracker's row, keyed by `(tracker, url)`. Seen once, then kept current.
 
@@ -1481,17 +1482,11 @@ def upsert_shadow(
     head branch and the urls of the issues it closes; None keeps the stored
     value, and `[]` says it closes none.
 
-    `updated_at` (migration 39, pack sd:5357) is when the tracker last updated
-    the row; None keeps the stored value.
-
-    `created_at`, `filed`, `status` and `assignee` (migration 40, pack sd:5496)
-    are when the tracker created the row, whether the operator filed it,
-    Jira's status name and the assignee; None keeps the stored value, and an
-    empty `assignee` says unassigned.
-
-    `review_decision`, `checks` and `mergeable` (migration 44, pack sd:6711)
-    are a pull request's review, check and merge state; None keeps the stored
-    value.
+    Of the rest None keeps the stored value too. `updated_at` (migration 39, pack sd:5357) and `created_at` are
+    the tracker's own times; `filed` is whether the operator filed the row, `status` Jira's status name, and an
+    empty `assignee` says unassigned (migration 40, pack sd:5496). `review_decision`, `checks` and `mergeable`
+    (migration 44, pack sd:6711) are a pull request's review, check and merge state, and `body_keys` (migration
+    69, sd:16115) the Jira keys its text names, `[]` for none.
 
     The conflict target is both columns, so this updates only the row this
     tracker already owns. Until sd:603 it was `url` alone and the update set
@@ -1505,8 +1500,8 @@ def upsert_shadow(
         connection.execute(
             "INSERT INTO shadow (tracker, repo, url, number, kind, title, state, "
             "author, reason, merged_at, closed_at, branch, linked_issues, updated_at, "
-            "created_at, filed, status, assignee, review_decision, checks, mergeable, first_seen, last_seen) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "created_at, filed, status, assignee, review_decision, checks, mergeable, body_keys, first_seen, last_seen) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(tracker, url) DO UPDATE SET "
             "repo = excluded.repo, number = excluded.number, kind = excluded.kind, "
             "title = excluded.title, state = excluded.state, "
@@ -1525,11 +1520,12 @@ def upsert_shadow(
             "review_decision = COALESCE(excluded.review_decision, shadow.review_decision), "
             "checks = COALESCE(excluded.checks, shadow.checks), "
             "mergeable = COALESCE(excluded.mergeable, shadow.mergeable), "
+            "body_keys = COALESCE(excluded.body_keys, shadow.body_keys), "
             "last_seen = excluded.last_seen",
             (tracker, repo, url, number, kind, title, state, author, reason, merged_at, closed_at, branch,
              None if linked_issues is None else json.dumps(list(linked_issues)), updated_at,
              created_at, None if filed is None else int(filed), status, assignee, review_decision, checks, mergeable,
-             stamp, stamp),
+             None if body_keys is None else json.dumps(list(body_keys)), stamp, stamp),
         )
 
 
@@ -1605,9 +1601,7 @@ def restate_reasons(connection: sqlite3.Connection, *, tracker: str, repos: tupl
 def close_shadow(connection: sqlite3.Connection, *, tracker: str, closed: dict[str, str | None]) -> int:
     """Close the open rows of `closed`'s urls, each one a direct read said is no open issue (sd:4880).
 
-    Each url maps to the close time that read gave, or None when it gave none
-    (sd:5303). Returns the count.
-    """
+    Each url maps to the close time that read gave, or None (sd:5303). Returns the count."""
     with transaction(connection):
         cursor = connection.executemany(
             "UPDATE shadow SET state = 'closed', closed_at = ? WHERE tracker = ? AND url = ? AND state = 'open'",
@@ -1615,14 +1609,20 @@ def close_shadow(connection: sqlite3.Connection, *, tracker: str, closed: dict[s
     return cursor.rowcount
 
 
+def keep_body_keys(connection: sqlite3.Connection, *, tracker: str, keys: dict[str, list[str]]) -> None:
+    """Store the Jira keys a direct read found in each pull request's text, by url (sd:16115)."""
+    with transaction(connection):
+        connection.executemany("UPDATE shadow SET body_keys = ? WHERE tracker = ? AND lower(rtrim(url, '/')) = ?",
+                               [(json.dumps(named), tracker, url.lower().rstrip("/")) for url, named in keys.items()])
+
+
 def settle_shadow(connection: sqlite3.Connection, *, tracker: str, settled: dict[str, dict]) -> int:
     """Write what a direct read said of each open row of `settled`'s urls (pack sd:6091). Returns the count.
 
     Each url maps to `{state, closed_at, merged_at}`, and `url`, `repo` and
-    `number` when the read answered under another url: the row moved there,
-    so it takes that url; when a row already holds it, that row takes the
-    read's lifecycle and this one is dropped. A row that is no longer open
-    was written since the read, and is left alone.
+    `number` when the read answered under another url: the row takes that url,
+    or a row that already holds it takes the read's lifecycle and this one is
+    dropped. A row no longer open was written since, and is left alone.
     """
     stamp = now()
     count = 0

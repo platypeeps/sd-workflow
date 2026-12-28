@@ -57,7 +57,7 @@ keeps the tab as `#view=<id>`; a `?realm=<id>` link shows that tab, and an old `
 Today's and Metrics' drilldowns count every realm and link `?realm=all`: the list holds every realm's rows, no tab is
 current, and the head says All realms. A filter keeps `?realm=all`; picking a tab leaves it.
 
-Personal and Work carry Run sweep (sd:5096, sd:5097) in their subhead, with the realm's last run.
+Personal, and each area whose plugin declares it of type work (sd:16132), carry Run sweep (sd:5096, sd:5097) in their subhead, with the realm's last run.
 It posts `/api/tasks/sweep {"realm"}`, which has the mail plugin start the sweep in the background, one run per realm
 (`sd_mail_sweep`, sd:13652; with no `mail` plugin registered the subhead says so and Run sweep is off); a second start of a running realm is a 409. The run reads that realm's Google account, mail and Drive,
 and for Work also Notion, Jira and GitHub; it files a `<day> - Work sweep` or `<day> - Personal sweep` brief and sd

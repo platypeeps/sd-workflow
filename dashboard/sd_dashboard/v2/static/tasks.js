@@ -90,6 +90,8 @@ addEventListener('DOMContentLoaded', () => {
   // sd:5096, sd:5097: the Personal and Work sweeps, as /api/tasks' `sweeps` reads them (the mail plugin's status): running, the last run.
   let SWEEPS = null, sweepTimer = 0;
   const SWEEP_NAME = { personal: 'Personal', work: 'Work' }, SWEEP_POLL = 15000;
+  // The sweep of the area picked: Work on an area whose plugin declares type work, whatever its id (sd:16132); Personal on Personal alone.
+  const sweepHere = () => place() === 'personal' ? 'personal' : V.areas().find(a => a.id === place())?.type === 'work' ? 'work' : '';
   const sweepOf = o => SWEEPS?.[String(o.id).slice(6)] || null;
   const sweepText = w => !w ? '' : w.error ? `sweep not read: ${w.error}` : w.running ? `sweep running${w.last?.started ? ` since ${w.last.started.slice(11, 16)} UTC` : ''}`
     : !w.last || w.last.state === 'never' ? 'sweep not run yet' : w.last.state === 'done' ? `sweep done${w.last.finished ? ` ${w.last.finished.slice(0, 16).replace('T', ' ')} UTC` : ''}${w.last.gaps?.length ? ` · not read: ${w.last.gaps.join(', ')}` : ''}`
@@ -518,14 +520,14 @@ addEventListener('DOMContentLoaded', () => {
     // sd:15785: a list never set is no fault: the rows are Personal's, and the plugins' own lists need no row.
     const why = REALMS && !['hoa', 'home', 'all'].includes(place()) && REALMS.state === 'error'
       ? ` · repos in no realm: ${REALMS.source} ${REALMS.problems[0] || 'was not read'}` : '';
-    // Personal and Work name their sweep's last run and carry Run sweep (sd:5096, sd:5097).
-    const w = SWEEP_NAME[place()] && SWEEPS?.[place()];
+    // Personal and a work area name their sweep's last run and carry Run sweep (sd:5096, sd:5097).
+    const swept = sweepHere(), w = SWEEPS?.[swept];
     // Each realm tab carries its open tasks (sd:5524, sd:8018): a done row, cancelled ones too, is listed but not counted.
     V.areaCounts(!READ ? null : Object.fromEntries(V.areas().map(a => [a.id, listed().filter(t => t.status !== 'done' && inPlace(t, a.id || 'all')).length])));
     // Open counts as the realm tab does: the listed rows, not the scheduled nor the done ones (sd:16158).
     const held = tasks.filter(t => t.parked && inPlace(t)).length;
     put(document.getElementById('parked-seg'), window.shell.aside.buttons('parked', 'Parked', PARKED, { open: placed().filter(t => t.status !== 'done').length, aside: held }));
-    put(document.getElementById('subhead'), html`${place() === 'all' ? 'All areas · ' : ''}${parked ? `${parked} parked · ` : ''}${scheduled ? `${scheduled} scheduled · ` : ''}read ${READ ? html`<time class="rel" datetime="${READ}"></time>` : 'not yet'} · ${SUB[view]}${why}${w ? html` · <span class="sweep" data-sweep="${place()}">${SWEEP_NAME[place()]} ${sweepText(w)} ${C.rowActions('sweep:' + place())}</span>` : ''}`);
+    put(document.getElementById('subhead'), html`${place() === 'all' ? 'All areas · ' : ''}${parked ? `${parked} parked · ` : ''}${scheduled ? `${scheduled} scheduled · ` : ''}read ${READ ? html`<time class="rel" datetime="${READ}"></time>` : 'not yet'} · ${SUB[view]}${why}${w ? html` · <span class="sweep" data-sweep="${swept}">${SWEEP_NAME[swept]} ${sweepText(w)} ${C.rowActions('sweep:' + swept)}</span>` : ''}`);
   }
   // The view menu (sd:5064): one button shows the current view's icon; its menu lists the three, one checked. The shell
   // wires it (shell.viewPick, sd:5641), as on Writing.

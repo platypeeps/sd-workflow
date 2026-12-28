@@ -594,25 +594,25 @@ AREA_WEEKS = 8
 AREAS = ("work", "personal", "home", "research")
 #: An item's own area (`fields.area`) that is home.
 HOME_AREAS = frozenset({"home", "ha", "hoa"})
-AREA_RULE = ("An item's own area first (home, ha and hoa are home; work, personal and research are themselves); "
-             "then the hoa checkout is home; then its dashboard.realms realm when that is work or research; the rest is "
-             "personal.")
+AREA_RULE = ("An item's own area first (home, ha and hoa are home), then the hoa checkout is home, then its repo's area; "
+             "an area whose plugin declares it of type work is work, research is itself, and the rest is personal.")
 
 
-def _area(repo: str | None, kind: str, own: str | None, rules: list | None, hoa: str | None) -> str:
+def _area(repo: str | None, kind: str, own: str | None, rules: list | None, hoa: str | None,
+          types: dict[str, str]) -> str:
     """The area of an item for the area split (sd:11194), by `AREA_RULE`. An own area that is a realm id stands for
-    that realm. `rules` None (no realm list read) skips the realm step. Which folders are work or research is the
-    realm list's alone: no folder name is in the code (sd:11194 review)."""
+    that realm. `types` is `places.read_area_types` (sd:16132). `rules` None (no realm list read) skips the realm step.
+    Which folders are an area's is the realm list's alone: no folder name is in the code (sd:11194 review)."""
     if own in HOME_AREAS:
         return "home"
-    if own in AREAS:
-        return own
     from .places import realm_of
 
     realm = own or realm_of(repo, "task" if kind == "report" else kind, rules, hoa)
     if realm == "hoa":
         return "home"
-    return realm if realm in ("work", "research") else "personal"
+    if types.get(realm or "") == "work":
+        return "work"
+    return "research" if realm == "research" else "personal"
 
 
 def area_weeks(connection, *, now: str, zone=None) -> dict:
@@ -626,7 +626,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     from sd_db import today
     from sd_db.workflow import item_area
 
-    from .places import checkout, realms
+    from .places import checkout, read_area_types, realms
 
     local = _stamp(now).astimezone(zone)
     monday = local.date() - timedelta(days=local.weekday() + 7 * (AREA_WEEKS - 1))
@@ -635,7 +635,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
              else datetime(monday.year, monday.month, monday.day).astimezone()).astimezone(timezone.utc)
     found = realms(connection)
     rules = None if found["state"] == "error" else found["list"]  # a row never set names no realm: Personal (sd:15785)
-    hoa = checkout(connection)[0]
+    hoa, types = checkout(connection)[0], read_area_types()
     hours = math.ceil((_stamp(now) - since).total_seconds() / 3600) + 24
     landed = {row["id"]: row["at"] for row in today.delivered(connection, now=now, hours=hours)}
     shipped, costs = reads.area_week_rows(connection, since.strftime("%Y-%m-%dT%H:%M:%SZ"), landed)
@@ -656,7 +656,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     for row in shipped:
         week = week_of(landed.get(row["id"]) or row["shipped_at"])
         if week is not None:
-            week["areas"][_area(row["repo"], row["kind"], item_area(row), rules, hoa)]["items"] += 1
+            week["areas"][_area(row["repo"], row["kind"], item_area(row), rules, hoa, types)]["items"] += 1
     for row in costs:
         week, usd = week_of(row["timestamp"]), row["usd"]
         if week is None:
@@ -671,7 +671,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
             continue
         own = item_area(row) if row["item"] is not None else None
         repo = row["repo"] if row["item"] is not None else row["cost_repo"]
-        cell = week["areas"][_area(repo, row["kind"] or "task", own, rules, hoa)]
+        cell = week["areas"][_area(repo, row["kind"] or "task", own, rules, hoa, types)]
         if known:
             cell["usd"] += usd
         else:
@@ -765,14 +765,14 @@ def bill_split(connection, *, month: str) -> dict | None:
     from sd_db import writes
     from sd_db.workflow import item_area
 
-    from .places import checkout, realms
+    from .places import checkout, read_area_types, realms
 
     if (writes.read_settings(connection, [SPLIT_KEY]).get(SPLIT_KEY) or "").strip() != "on":
         return None
     found = realms(connection)
     if found["state"] == "error":
         return {"error": f"the realm list did not read: {'; '.join(found['problems'])}", "bills": {}}
-    rules, hoa = found["list"], checkout(connection)[0]  # read, or never set: then no realm, so Personal (sd:15785)
+    rules, hoa, types = found["list"], checkout(connection)[0], read_area_types()  # read, or never set: then no realm, so Personal (sd:15785)
     bills: dict[str, dict] = {}
     for row in reads.bill_area_rows(connection, month):
         cell = bills.setdefault(row["bill"], {"work": 0.0, "personal": 0.0, "unassigned": 0.0})
@@ -784,7 +784,7 @@ def bill_split(connection, *, month: str) -> dict | None:
             continue
         own = item_area(row) if row["item"] is not None else None
         repo = row["repo"] if row["item"] is not None else row["cost_repo"]
-        cell["work" if _area(repo, row["kind"] or "task", own, rules, hoa) == "work" else "personal"] += usd
+        cell["work" if _area(repo, row["kind"] or "task", own, rules, hoa, types) == "work" else "personal"] += usd
     return {"error": "", "month": month, "rule": SPLIT_RULE, "realms": found["state"],
             "bills": {name: {key: round(value, 6) for key, value in cell.items()} for name, cell in bills.items()}}
 
