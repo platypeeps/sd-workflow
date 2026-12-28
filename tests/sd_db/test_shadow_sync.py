@@ -1196,12 +1196,11 @@ class TheLinks(SyncCase):
         from sd_db.shadow_sync import jira_keys
 
         self.assertEqual(jira_keys("LOG-12 and LOG-1", "x/LOG-12-y", None, 7), ["LOG-12", "LOG-1"])
-        for text in ("log-12", "LOG-", "-12", "L-12", "LOG_12", "aLOG-12", "1LOG-12", "LOG-12ms", "LOG-12é", "éLOG-12", "", "-" * 10000,
-                     "A_" * 30000):
+        for text in ("log-12", "LOG-", "-12", "L-12", "LOG_12", "aLOG-12", "1LOG-12", "LOG-12ms", "LOG-12é", "éLOG-12", "", "-" * 10000):
             with self.subTest(text=text[:20]):
                 self.assertEqual(jira_keys(text), [])
         self.assertEqual(jira_keys("LOG-123"), ["LOG-123"])
-        self.assertEqual(jira_keys("A_LOG-12 OPS_2-7 x_LOG-3_y"), ["A_LOG-12", "OPS_2-7", "LOG-3"])
+        self.assertEqual(jira_keys("feature/v2_LOG-12_fix", "FIX_LOG-3"), ["LOG-12", "LOG-3"])
 
     def test_an_unreadable_field_is_unknown_and_keeps_the_stored_value(self):
         later = self.now + timedelta(hours=1)

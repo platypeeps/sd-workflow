@@ -233,8 +233,8 @@ def assignees(node: dict) -> str | None:
 
 
 #: A Jira issue key: a project key, a dash and a number, not inside a longer word or number (sd:5315).
-#: `[^\W_]` is any letter or digit; a project key holds `_` as `repos.JIRA_PROJECT` does, so `A_LOG-12` is its own key.
-JIRA_KEY = re.compile(r"(?<![^\W_])(?<![A-Z0-9]_)[A-Z][A-Z0-9_]+-[0-9]+(?![^\W_])")
+#: `[^\W_]` is any letter or digit: branches join a key with `_`, as `v2_LOG-12_fix`, so one beside it is no part of it.
+JIRA_KEY = re.compile(r"(?<![^\W_])[A-Z][A-Z0-9]+-[0-9]+(?![^\W_])")
 
 
 def jira_keys(*texts) -> list[str]:
