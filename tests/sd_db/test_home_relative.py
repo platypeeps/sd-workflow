@@ -86,7 +86,7 @@ COLUMNS = {
                            "builder_pgid builder_start review_round doubts"},
     "shadow": {"none": "id tracker repo url number kind title state author first_seen last_seen reason "
                        "merged_at closed_at branch linked_issues updated_at created_at filed status assignee "
-                       "review_decision checks mergeable"},
+                       "review_decision checks mergeable body_keys"},
     "skill_use": {"key": "cwd", "none": "id timestamp skill surface mode"},
     "state": {"key": "key", "history": "body", "none": "id kind timestamp resolved_at"},
     # pack sd:8050: a vote's text is the board's record, kept as written.
