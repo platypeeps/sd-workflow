@@ -89,7 +89,7 @@ __all__ = ["AREAS", "VIEWS", "document", "part", "summary"]
 
 #: The design's areas, in its order: id, name, the reader's source line, and what no reader covers yet.
 AREAS = (
-    ("disk", "Disk", "df -kPl · du -k -d 1 per dashboard.disk_storage folder · git worktree list per registered repo · "
+    ("disk", "Disk", "df -kPl · du -k -d 1 of sd.bulk_storage_root · git worktree list per registered repo · "
      "du -k -s per worktree build folder", ("build output in repositories with no origin/HEAD",)),
     ("cred", "Credentials", "sd db credentials (nightly) → state heartbeat credentials:nightly", ()),
     ("wt", "Worktrees", "the fleet's .git/worktrees registrations", ()),
@@ -443,7 +443,7 @@ def _volume_name(mount: str) -> str:
 
 
 def _disk_rows(scan: dict) -> tuple[list[dict], dict]:
-    """A row per volume past 80%, the three biggest folders per storage folder, merged worktrees with build output, and the
+    """A row per volume past 80%, the storage folder's three biggest folders, merged worktrees with build output, and the
     largest worktree build folders."""
     rows = []
     volumes = [{**volume, "name": _volume_name(volume["mount"])} for volume in scan["volumes"]]
@@ -505,19 +505,9 @@ def _disk_rows(scan: dict) -> tuple[list[dict], dict]:
                 "problem": [path],  # its size drifts with every write (sd:1896)
             })
     if scan.get("problem"):
-        rows.append({"id": "rs:unread", "state": "unknown", "type": "check", "what": "Storage folders not read: sizes not read",
-                     "detail": f"{scan['config']} {scan['problem']}", "kind": "Disk · storage folder",
-                     "facts": {"Config": scan["config"]}})
-    elif not scan["storage"]:
-        rows.append({"id": "rs:none", "state": "unknown", "type": "check", "what": "No storage folder configured: sizes not read",
-                     "detail": f"name each with a storage|<path> line in Settings, Dashboard ({scan['config']})"
-                               + (f" ({len(scan['refused'])} {_plural(len(scan['refused']), 'line', 'lines')} not understood)" if scan["refused"] else ""),
-                     "kind": "Disk · storage folder", "facts": {"Config": scan["config"]}, "list": list(scan["refused"])})
-    elif scan["refused"]:
-        rows.append({"id": "rs:refused", "state": "unknown", "type": "check",
-                     "what": f"{len(scan['refused'])} storage {_plural(len(scan['refused']), 'line', 'lines')} not understood",
-                     "detail": f"{scan['config']} · each line is storage|<path>", "kind": "Disk · storage folder",
-                     "facts": {"Config": scan["config"]}, "list": list(scan["refused"])})
+        rows.append({"id": "rs:unread", "state": "unknown", "type": "check", "what": "Storage folder not read: sizes not read",
+                     "detail": f"sd.bulk_storage_root {scan['problem']}", "kind": "Disk · storage folder",
+                     "facts": {"Setting": "sd.bulk_storage_root"}, "cli": "sd config get sd.bulk_storage_root"})
     build = scan["build"]
     rule = {"Rule": "delete build output once the PR merges (2026-09-25)", "Checked": f"{build['checked']} worktrees"}
     if build["merged"]:
@@ -1240,8 +1230,6 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         heads: dict | Exception = health_collectors.merged_heads(connection) if branches is None and (keys is None or "br" in keys) else {}
     except (SdDbError, sqlite3.Error) as failure:
         heads = failure
-    # The storage folders' row, on this thread too (sd:5109); a failed read is the answer's `problem`, never a raise.
-    storage = health_collectors.storage_list(connection) if disk is None else None
 
     def held(found):
         if isinstance(found, Exception):
@@ -1252,7 +1240,7 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
     collect_ports = _Once(ports or ports_screen._collect)
     read_protection = protection or protection_module.rows
     read_creds = credentials or read_credentials
-    scan_disk = disk or (lambda connection: health_collectors.disk_scan(connection, listed=storage, repo_paths=held(known)))
+    scan_disk = disk or (lambda connection: health_collectors.disk_scan(connection, repo_paths=held(known)))
     scan_branches = branches or (lambda connection: health_collectors.branch_scan(
         connection, repo_paths=held(known), heads=held(heads)))
     read_doctor = doctor or (lambda: health_collectors.doctor_scan())

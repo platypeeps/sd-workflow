@@ -325,7 +325,7 @@ def _script_views(path: str, changed: int, size: int) -> tuple[tuple[str, str], 
 
 
 def page_views(html: str | Path) -> list[dict]:
-    """The views a page declares, `{id, label}` by name as the rail lists them: the `data-place-view` blocks of its document,
+    """The views a page declares, `{id, label}` as the rail lists them, Overview first (sd:16076), then by name: the `data-place-view` blocks of its document,
     then the `window.PAGE_VIEWS` of the scripts it loads, the core's or its own. A core script serves more than one page, so
     its view counts where the document holds the view's panel.
     `/ui/sections.js` asks on every page load, so each file is read once per change (sd:15862): what it declared is kept
@@ -344,7 +344,7 @@ def page_views(html: str | Path) -> list[dict]:
         except OSError:
             continue
         found += [view for view in declared if own or view[0] in panels]
-    return [{"id": id_, "label": label} for id_, label in sorted(found, key=lambda view: view[1].casefold())]
+    return [{"id": id_, "label": label} for id_, label in sorted(found, key=lambda view: (view[1] != "Overview", view[1].casefold()))]
 
 
 def views(html: str) -> list[str]:

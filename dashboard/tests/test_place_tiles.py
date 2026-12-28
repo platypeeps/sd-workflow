@@ -135,6 +135,13 @@ class TheConfig(Case):
         self.assertEqual((doc["state"], doc["rows"]), ("read", []))
         self.assertIn("copy place-tiles.conf.example to <config>/project-dashboard/place-tiles.conf", doc["reason"])
 
+    def test_an_area_the_file_gives_no_tile_says_so_and_is_no_fault(self):
+        """sd:16083: Personal's Overview said the file "names no tile for personal", as if the setup were broken."""
+        self.write()
+        doc = place_tiles.document("personal", now=NOW, config=self.config)
+        self.assertEqual((doc["state"], doc["rows"]), ("read", []))
+        self.assertTrue(doc["reason"].startswith("No app or site is set for this area."), doc["reason"])
+
     def test_a_file_it_cannot_read_is_unknown_not_empty(self):
         self.config.write_bytes(b"\xff\xfe")
         doc = self.doc()

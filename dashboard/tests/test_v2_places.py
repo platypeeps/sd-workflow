@@ -588,16 +588,21 @@ class RealmPlaces(RealmFixture):
             self.assertEqual((doc["state"], doc["rows"]), ("unknown", []), read.__name__)
             self.assertIn("names no realm beta; add realm|beta|<label>|<glob> to dashboard.realms on Settings", doc["reason"])
 
-    def test_a_missing_family_line_is_unknown_naming_the_line_with_the_realms_label(self):
+    def test_a_realm_the_family_list_does_not_name_has_no_jobs_and_is_no_setup_error(self):
+        """sd:16080: an area no scheduled job belongs to (Stormward) asked for a family line with nothing to put in it."""
         self.families(FAMILIES)
         doc = places.reports(self.connection, "acme", now=NOW, jobs=self.jobs)
-        self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
-        self.assertIn("names no family acme; add family|acme|Acme|<icon>|<job>,<job>,... to dashboard.report_families",
-                      doc["reason"])
-        # The realm's own repos still give its briefs, and the reason says what else would be read.
+        self.assertEqual((doc["state"], doc["rows"], doc["jobs"], doc["reason"]), ("read", [], [], ""))
         briefs = places.briefs(self.connection, "acme", now=NOW)
-        self.assertEqual((briefs["state"], self.ids(briefs)), ("read", [self.site_brief]))
-        self.assertIn("names no family acme", briefs["reason"])
+        self.assertEqual((briefs["state"], self.ids(briefs), briefs["reason"]), ("read", [self.site_brief], ""))
+        # A line that did not read may be this area's: its reports are unknown, not none.
+        self.families(FAMILIES + "\nfamily|acme|Acme|map|")
+        doc = places.reports(self.connection, "acme", now=NOW, jobs=self.jobs)
+        self.assertEqual(doc["state"], "error")
+        self.assertIn("a family needs a label and at least one job", doc["reason"])
+        # No family list at all is still a setup to do.
+        self.families(None)
+        self.assertEqual(places.reports(self.connection, "acme", now=NOW, jobs=self.jobs)["state"], "unknown")
 
     def test_a_realms_row_that_does_not_read_leaves_tasks_and_briefs_error_not_empty(self):
         with self.refuse():
@@ -1588,6 +1593,26 @@ await go('#view=reports'); R.reports = ELS['reports-rows'].html;""", docs)
         self.assertNotIn("<table", out["R"]["briefs"])
         self.assertIn("▨ Not read.</b> /api/hoa/reports did not answer: the server failed", out["R"]["reports"])
 
+    def test_an_area_page_calls_itself_an_area_in_what_it_shows(self):
+        """sd:16081: Briefs said "No brief is filed for this place."; the word is area."""
+        docs = self.docs()
+        docs["/api/hoa/briefs"] = [200, {**docs["/api/hoa/briefs"][1], "rows": []}]
+        out = self.run_page("await go('#view=briefs'); R.briefs = ELS['briefs-rows'].html;", docs)
+        self.assertIn("No brief is filed for this area.", out["R"]["briefs"])
+        text = (v2.HERE / "place.html").read_text(encoding="utf-8")
+        shown = re.sub(r"<!--.*?-->|<code>.*?</code>|<[^>]*>", " ", text, flags=re.S) + " ".join(re.findall(r'data-(?:empty|label)="([^"]*)"', text))
+        self.assertNotRegex(shown, r"(?i)\b(realms?|places?)\b")
+
+    def test_a_place_with_no_scheduled_job_says_so_in_place_of_an_empty_list_of_jobs(self):
+        docs = self.docs()
+        docs["/api/hoa/reports"] = [200, {"read": NOW, "area": "hoa", "state": "read", "reason": "", "rows": [], "jobs": [], "limit": 200, "details": None}]
+        out = self.run_page("await go('#view=reports'); R.reports = ELS['reports-rows'].html;", docs)
+        self.assertIn("No scheduled job reports for this area.", out["R"]["reports"])
+        # Personal's jobs are read off the newest reports, so none there does not say it has no job.
+        docs["/api/hoa/reports"][1]["area"] = "personal"
+        out = self.run_page("await go('#view=reports'); R.reports = ELS['reports-rows'].html;", docs)
+        self.assertIn("No report among the newest 200.", out["R"]["reports"])
+
     def test_read_again_reads_the_shown_view_again_and_a_view_without_a_read_reads_nothing(self):
         # sd:5638: the shell's Read again on HOA, Home and a realm place reads the shown place view's document again.
         out = self.run_page("""await go('#view=briefs'); let before = OUT.gets.length;
@@ -2017,10 +2042,11 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
     def test_a_realm_without_a_family_or_not_listed_keeps_its_views_and_says_why(self):
         r = self.place("?realm=acme", [{"id": "acme", "label": "Acme", "place": None}])
         self.assertIn("dashboard.report_families has no family acme", r["sub"])
+        self.assertNotIn("Reports says", r["sub"])
         self.assertEqual(len(r["views"]), 3)
         r = self.place("?realm=acme", [])
         self.assertEqual((r["page"], r["h1"]), ("acme", "acme"))
-        self.assertIn("dashboard.realms names no realm acme", r["sub"])
+        self.assertIn("dashboard.realms names no area acme", r["sub"])
         self.assertEqual(r["views"][0]["api"], "/api/place/acme/tasks")
         # A label the rail could not find by [data-section="..."] is left to the id.
         self.assertEqual(self.place("?realm=acme", [{"id": "acme", "label": 'A"cme', "place": "map"}])["page"], "acme")
@@ -2033,11 +2059,11 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
 
     def test_without_a_realm_the_page_lists_the_realm_places_and_reads_no_view(self):
         r = self.place("", [{"id": "acme", "label": "Acme", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}])
-        self.assertEqual((r["place"], r["views"], r["state"][0], r["again"]), (None, None, "Pick a place", False))
+        self.assertEqual((r["place"], r["views"], r["state"][0], r["again"]), (None, None, "Pick an area", False))
         self.assertIn('href="/places?realm=acme">Acme</a>', r["state"][1])
         self.assertNotIn("Lab", r["state"][1])
         r = self.place("?realm=../x", [])
-        self.assertEqual((r["place"], r["state"][0]), (None, "No realm place"))
+        self.assertEqual((r["place"], r["state"][0]), (None, "This area has no page"))
 
     @staticmethod
     def area(icon, **more):
