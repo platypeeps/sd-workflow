@@ -155,13 +155,13 @@ thread, not one per refresh. Meanwhile the area shows its last answer under
 - Disk draws a bar per volume from `df -kPl` (the data volume and each volume
   under `/Volumes`; local file systems only), with a row for each volume past
   80% (caution) or 90% (warning). It lists the three biggest subfolders of
-  each folder a `storage|<path>` line of the `dashboard.disk_storage` row
-  names (Settings, Dashboard), one `du -k -d 1` per folder in what is left of
-  the budget. A local folder `du` cannot finish shows its drive's used and
+  the machine's own `sd.bulk_storage_root` (sd:16073), from one `du -k -d 1`
+  in what is left of the budget; a machine that names none has
+  no row. A local folder `du` cannot finish shows its drive's used and
   free from one `df -kP`, read before the `du`, at the volume thresholds
   (sd:5879): `du` on a 2.1 TB drive does not finish in the 8 s budget. A
   folder `du` cannot finish with no `df` answer, or that is not mounted, is
-  an unknown row, and so are no folder and a row that was not read. It finds registered worktrees
+  an unknown row, and so is a setting that was not read. It finds registered worktrees
   whose `HEAD` is in `origin/HEAD` and that still hold `target/`,
   `node_modules/` or `.venv/`, the rule of 2026-09-25; it reads their
   presence and `git status --porcelain` in each: a worktree with uncommitted

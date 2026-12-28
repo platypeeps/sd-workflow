@@ -280,7 +280,7 @@ class RemoveBuildOutput(Isolated, ScreenCase):
     def row(self) -> dict:
         build = health_collectors.build_output(Walk(8, "test"), [str(self.alpha)])
         rows, _ = health_screen._disk_rows({"volumes": [], "storage": [{"root": "/x", "folders": [], "error": "n/a"}],
-                                            "refused": [], "config": "/x", "build": build})
+                                            "build": build})
         return next(row for row in rows if row["id"] == "build:merged")
 
     def test_remove_deletes_the_folders_of_merged_clean_worktrees_only(self):
