@@ -47,7 +47,8 @@ tool in the nearest `tools/` above the project with a verb from `EPISODE_VERBS` 
 pane on the project's item. A song verb that needs more than the song (`import`, `runway`) is not offered.
 A file of a result root re-renders with `RENDER`, its kind's verb, posted as that kind's tool row; a kind with no
 verb there offers no Re-render. A song's `assemble` runs with `--replace` (`SONG_FLAGS`): the tool keeps the last
-render in `media/final-backups`.
+render in `media/final-backups`. A song's film has its own verb, `film` (sd:15997): the `render` script of
+`illustrated-film/package.json`, written beside the film it names and moved over it only once the render succeeds.
 """
 
 from __future__ import annotations
@@ -55,8 +56,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
+import threading
 import unicodedata
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -77,7 +81,8 @@ RESULTS = ("selected", "print", "stickers", "previews", "media")
 #: in the project folder, and song_delivery.py and the hyperframes scripts write each film to
 #: illustrated-film/renders/<Title>.mp4 (sd:7514). An entry ending in `/` is a folder: its own files list, no deeper one.
 #: Each lists under the role `FINAL`, a result, and is served alone, by name.
-OUTPUTS = {"song": ("final-video.mp4", "illustrated-film/renders/")}
+FILMS = "illustrated-film/renders/"
+OUTPUTS = {"song": ("final-video.mp4", FILMS)}
 FINAL = "final"
 
 #: The media the gallery serves, each with its type. Anything else is a 404: no page, script or Markdown.
@@ -561,15 +566,17 @@ def byte_range(header: str | None, size: int) -> tuple[int, int, int]:
 
 #: The tool verbs Studio runs; each takes the project alone (sd:6922).
 EPISODE_VERBS = ("check", "pack")
-SONG_VERBS = ("validate", "suno-export", "assemble")
+SONG_VERBS = ("validate", "suno-export", "assemble", "film")
 #: The verb that renders a kind's result again, a sub-row's Re-render (sd:7490). A shirt has no tool, and an episode's
-#: `pack` writes Markdown the gallery does not serve, so neither has one.
-RENDER = {"song": "assemble"}
+#: `pack` writes Markdown the gallery does not serve, so neither has one. A file in `FILMS` has its own (sd:15997).
+RENDER = {"song": "assemble", FILMS: "film"}
 #: Fixed flags a song verb runs with: assemble replaces the last render, and the tool keeps it in media/final-backups
 #: (decision #43036); without it, assemble refuses while final-video.mp4 exists.
 SONG_FLAGS = {"assemble": ("--replace",)}
-#: The bounds on `make check` and on one tool verb, in seconds.
-CHECK_SECONDS, TOOL_SECONDS = 600, 300
+#: The bounds on `make check`, on one tool verb and on a film's render (measured at 199 to 239 s), in seconds.
+CHECK_SECONDS, TOOL_SECONDS, FILM_SECONDS = 600, 300, 1800
+#: Held while a film renders: each render starts four browsers, so a second press runs nothing.
+FILMING = threading.Lock()
 
 
 def _found(connection, values: dict, names: set[str]) -> tuple[dict, Path, dict]:
@@ -618,13 +625,71 @@ def episode_action(connection, values, jobs=None):
 
 
 def song_action(connection, values, jobs=None):
-    """`song_pipeline.py <verb> [SONG_FLAGS] <song>`, the song by its folder name."""
+    """`song_pipeline.py <verb> [SONG_FLAGS] <song>`, the song by its folder name; `film` is `_film`'s."""
     from .run_actions import Step
 
     entry, checkout, given = _found(connection, values, {"project", "verb"})
     tool = _tool(entry, checkout, "song", "song_pipeline.py", SONG_VERBS, given["verb"])
+    if given["verb"] == "film":
+        return _film((checkout / entry["folder"] / FILMS).parent)
     argv = (sys.executable, str(tool), given["verb"], *SONG_FLAGS.get(given["verb"], ()), Path(entry["folder"]).name)
     return Step(line=" ".join(argv[1:]), argv=argv, cwd=str(tool.parent.parent), seconds=TOOL_SECONDS)
+
+
+def _film_script(folder: Path) -> tuple[list[str], Path]:
+    """The `render` script of the film project `folder`, as words with no shell, and the film its `--output` names."""
+    try:
+        words = shlex.split(json.loads((folder / "package.json").read_text(encoding="utf-8"))["scripts"]["render"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
+        raise ValueError(f"{folder.name}/package.json gives no render script ({problem}); nothing ran.") from problem
+    outputs = [value for flag, value in zip(words, words[1:], strict=False) if flag == "--output"]
+    name = outputs[0].removeprefix("renders/") if len(outputs) == 1 else ""
+    if words[:1] != ["npx"] or outputs != [f"renders/{name}"] or not file_name(name) or not name.endswith(".mp4"):
+        raise ValueError(f"The render script of {folder.name}/package.json is not one npx command with "
+                         "--output renders/<film>.mp4; nothing ran.")
+    renders = folder / "renders"
+    if renders.resolve() != renders:
+        raise ValueError(f"{folder.name}/renders links to another folder; nothing ran.")
+    return words, renders / name
+
+
+def _film(folder: Path):
+    """The film's own render. It writes a hidden file beside the film, which replaces the film only when the render ends
+    well, so a failure, the bound or a stopped server leaves the last film as it was."""
+    from . import pack_module
+    from .run_actions import Step, _tool_env
+
+    words, film = _film_script(folder)
+    staged = film.with_name(f".rerender-{uuid.uuid4().hex}.mp4")
+    words[words.index("--output") + 1] = f"renders/{staged.name}"
+    kept = "The last film is as it was."
+
+    def call():
+        lib = pack_module("sd_lib")
+        if not FILMING.acquire(blocking=False):
+            return 1, "A film render is running; nothing ran."
+        try:
+            film.parent.mkdir(exist_ok=True)  # a first render has none yet
+            for left in film.parent.iterdir():  # a stopped server's, by the exact name `staged` takes
+                if re.fullmatch(r"\.rerender-[0-9a-f]{32}\.mp4", left.name):
+                    left.unlink(missing_ok=True)
+            done = lib.run_group(words, cwd=folder, env=_tool_env(), timeout=FILM_SECONDS, encoding="utf-8")
+            output = done.stdout + done.stderr
+            if done.returncode:
+                return done.returncode, f"{output}\n{kept}"
+            if not staged.is_file() or not staged.stat().st_size:
+                return 1, f"{output}\nThe render wrote no film. {kept}"
+            staged.replace(film)
+            return 0, output
+        except lib.GroupTimeout as ended:
+            return None, f"{ended.stdout}{ended.stderr}\nThe render ran past {FILM_SECONDS} s and was ended. {kept}"
+        except (OSError, ValueError) as problem:  # ValueError: output that is no UTF-8
+            return 1, f"The render did not finish: {problem}. {kept}"
+        finally:
+            staged.unlink(missing_ok=True)
+            FILMING.release()
+
+    return Step(line=f"cd {shlex.quote(str(folder))} && npm run render", call=call, seconds=FILM_SECONDS)
 
 
 def session_action(connection, values, jobs=None):
