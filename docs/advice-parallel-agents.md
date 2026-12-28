@@ -92,7 +92,7 @@ Do not take `branch -d` as that proof. For a pushed branch it compares with the 
 
 - `sd builds build 12` queues a build for task 12. An unattended builder gets its own worktree and branch.
 - `sd builds beat 12 --start --worktree PATH --branch NAME --budget 45` registers an agent you started yourself, so Today lists it. `--end` closes it. A second open branch in the same repository needs `--into` or a `--reason`.
-- `sd-ship lane enqueue --item 12 --title "fix: keep the last line" --body-file pr.md` puts a finished branch in the lane. One lane per repository runs the review and the full check, then merges; it can take a few ready entries together.
+- `sd-ship lane enqueue --item 12 --title "fix: keep the last line" --body-file pr.md --deliver` puts a finished branch in the lane. `--deliver` closes the task when the branch merges; use `--associate-only` when more branches follow. One lane per repository runs the review and the full check, then merges; it can take a few ready entries together.
 - `sd.machine_cap` and `sd.repo_cap` limit how many builders run; see [Settings](configuration.md).
 
 ## What remains
