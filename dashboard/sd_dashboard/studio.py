@@ -669,6 +669,7 @@ def _film(folder: Path):
         if not FILMING.acquire(blocking=False):
             return 1, "A film render is running; nothing ran."
         try:
+            film.parent.mkdir(exist_ok=True)  # a first render has none yet
             for left in film.parent.iterdir():  # a stopped server's, by the exact name `staged` takes
                 if re.fullmatch(r"\.rerender-[0-9a-f]{32}\.mp4", left.name):
                     left.unlink(missing_ok=True)

@@ -510,14 +510,16 @@ class TheActions(ScreenCase):
         status, answer = self.run_action(action="studio.song", project="art/songs/tune", verb="assemble")
         self.assertEqual((status, answer["output"].split()[1:]), (200, ["assemble", "--replace", "tune"]), answer)
 
-    def film(self, script: str, render="npx --yes example render --output 'renders/Who Pays?.mp4' --fps 24"):
-        """Render the song's film with `script` as the `npx` on PATH: (status, answer, the renders folder)."""
+    def film(self, script: str, render="npx --yes example render --output 'renders/Who Pays?.mp4' --fps 24", *, last=True):
+        """Render the song's film with `script` as the `npx` on PATH: (status, answer, the renders folder). With `last`
+        false the song has no renders folder yet, as before its first render."""
         folder = self.art / "songs" / "tune" / "illustrated-film"
         renders, commands = folder / "renders", Path(self.tmp.name) / "commands"
-        for made in (renders, commands):
+        for made in (renders if last else folder, commands):
             made.mkdir(parents=True, exist_ok=True)
         (folder / "package.json").write_text(json.dumps({"scripts": {"render": render}}), encoding="utf-8")
-        (renders / "Who Pays?.mp4").write_bytes(b"last film")
+        if last:
+            (renders / "Who Pays?.mp4").write_bytes(b"last film")
         (commands / "npx").write_text("#!/bin/sh\n" + script, encoding="utf-8")
         (commands / "npx").chmod(0o755)
         path = {"PATH": f"{commands}:{os.environ['PATH']}"}
@@ -579,6 +581,12 @@ class TheActions(ScreenCase):
         self.assertEqual((answer["exit"], answer["output"]), (1, "A film render is running; nothing ran."))
         self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"last film", left: b"half"})
         self.film(self.RENDERS)
+        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"new film"})
+
+    def test_a_songs_first_film_renders_with_no_renders_folder_yet(self):
+        """Review of sd:15997: the clean-up listed a folder that was not there, so a first render never started."""
+        status, answer, renders = self.film(self.RENDERS, last=False)
+        self.assertEqual((status, answer.get("exit")), (200, 0), answer)
         self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"new film"})
 
     def test_a_film_render_leaves_files_that_only_share_its_prefix(self):
