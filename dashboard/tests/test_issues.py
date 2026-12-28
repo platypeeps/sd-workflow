@@ -23,11 +23,15 @@ from sd_dashboard.v2.pages import Area, Page, Read
 from sd_db import progress, repos, upsert_shadow, workflow, writes
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend, fleet_document
-from test_v2_tasks import ASIDE_JS, MARKUP_JS, SHELL, STAND_IN
+from test_v2_tasks import ASIDE_JS, LIST_JS, MARKUP_JS, SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, run_js
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
+# The shell's list grammar for a stand-in shell: the intake list pages over it (sd:16106).
+LIST = """list: (() => { const { html, plural } = window.markup, ICON = () => '';
+""" + LIST_JS + """
+    return list; })()"""
 ISSUES_JS = (V2 / "static" / "issues.js").read_text(encoding="utf-8") if (V2 / "static" / "issues.js").exists() else ""
 
 FOUND = {
@@ -239,7 +243,7 @@ function URLSearchParams(q) { var m = new Map(String(q || '').replace(/^[?]/, ''
 var els = {}, listeners = {};
 document.getElementById = id => (els[id] = els[id] || { id, replaceChildren(f) { sunk.push([id, f.parsed]); } });
 document.addEventListener = (t, f) => { listeners[t] = f; };
-window.shell = { aside: (() => { const { html } = window.markup;
+window.shell = { """ + LIST + """, aside: (() => { const { html } = window.markup;
 """ + ASIDE_JS + """
     return aside; })() };
 """
@@ -393,7 +397,7 @@ document.addEventListener = (t, f) => { (listeners[t] = listeners[t] || []).push
 document.querySelectorAll = () => [];
 const fire = (t, detail) => (listeners[t] || []).forEach(f => f({ detail }));
 window.open = (u, t) => opened.push([u, t]);
-window.shell = { itemHref: n => `/tasks?item=${n}`, openItem: n => `#${n} opens in Tasks`, shq: v => `'${v}'`, row: () => null,
+window.shell = { """ + LIST + """, itemHref: n => `/tasks?item=${n}`, openItem: n => `#${n} opens in Tasks`, shq: v => `'${v}'`, row: () => null,
   openPane: tab => panes.push(tab), post: () => new Promise(() => {}),
   commands: { put: o => { objects[o.id] = o; }, get: id => objects[id], register: (...c) => registered.push(...c),
     select: id => selected.push(id), bar: id => window.markup.html`<div class="bar">${id}</div>` },
@@ -548,7 +552,7 @@ class TheIntakeTable(ScreenCase):
 
     PAGE = TheTable.PAGE + """
 var posted = [];
-window.shell = { aside: window.shell.aside, post: (path, body) => { posted.push([path, body]); return new Promise(() => {}); } };
+window.shell = { list: window.shell.list, aside: window.shell.aside, post: (path, body) => { posted.push([path, body]); return new Promise(() => {}); } };
 """
 
     def drawn(self, detail, then=""):
@@ -575,7 +579,7 @@ window.shell = { aside: window.shell.aside, post: (path, body) => { posted.push(
         out = self.drawn({"intake": document["intake"], "error": ""}, "window.issues.file('github:example/project#21');")
         self.assertEqual(out["posted"], [["/api/items", {"title": "Docs <i>typo</i>", "repo": "/home/example/repos/acme/anvil",
                                                          "ref": "github:example/project#21"}]])
-        self.assertIn('aria-busy="true"', out["sunk"][-2][1])
+        self.assertIn('aria-busy="true"', dict(out["sunk"])["intake"])
 
     def test_a_failure_is_a_row_naming_it_and_none_is_said(self):
         failed = dict(self.drawn({"intake": [], "error": "database is locked"})["sunk"])
@@ -1162,10 +1166,10 @@ class TheIntakeBulk(ScreenCase):
         out = self.page("show('intake'); await flush(); all(true); await flush(); R.open = [...PICKED];"
                         " R.head = [ELS['intake-all'].checked, ELS['intake-all'].indeterminate, ELS['intake-all'].disabled];"
                         " click('hidden'); await flush(); R.left = [...PICKED]; all(true); await flush(); R.hidden = [...PICKED];"
-                        " all(false); await flush(); R.none = [...PICKED];"
-                        # A row the table's column filter hides (data-tout) is not shown, so the head box leaves it.
+                        " all(false); await flush(); R.none = [...PICKED]; R.thead = ELS['intake-head'].html;"
+                        # A row the page's text filter hides is not shown, so the head box leaves it.
                         " click('hidden', 'open'); await flush();"
-                        " document.querySelectorAll = s => s === '#intake tr[data-tout]' ? [{ dataset: { id: 'iss:github:example/project#23' } }] : [];"
+                        " document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'docs', view: 'intake' } }));"
                         " all(true); await flush(); R.filtered = [...PICKED];")
         r = out["R"]
         self.assertEqual(r["open"], [self.ID.format(21), self.ID.format(23)])
@@ -1176,7 +1180,8 @@ class TheIntakeBulk(ScreenCase):
         self.assertEqual(r["none"], [])
         self.assertEqual(r["filtered"], [self.ID.format(21)])
         html = (V2 / "issues.html").read_text(encoding="utf-8")
-        self.assertIn('<th class="sel"><label class="pick"><input type="checkbox" id="intake-all" aria-label="Select every intake issue shown">', html)
+        self.assertIn('<thead id="intake-head"></thead>', html)
+        self.assertIn('class="sel"><label class="pick"><input type="checkbox" id="intake-all" aria-label="Select every intake issue shown">', r["thead"])
         self.assertIn('<tbody id="intake"><tr class="empty"><td colspan="6">', html)
 
     def test_repo_shows_one_repos_issues_and_the_head_box_picks_those_alone(self):
@@ -1230,6 +1235,50 @@ class TheIntakeBulk(ScreenCase):
         self.assertEqual((out["one"], out["group"]), ([self.ID.format(21)], []))
         self.assertEqual((out["other"], out["filter"]), (["iss:github:example/bellows#31"], []))
         self.assertEqual(out["unhide"], [self.ID.format(22)], "under Hidden x picks the hidden row it shows, for Unhide")
+
+    # sd:16106: 60 issues, #101 to #160, over the shared pager; press(sel, data) is a press on one of its buttons or a sort head.
+    MANY = [{**INTAKE_ROWS[0], "ref": f"#{n}", "key": f"github:example/project#{n}", "title": f"Issue {n}", "author": f"u{n % 7}"}
+            for n in range(101, 161)]
+    PAGER = ("const press = async (id, sel, data) => { ELS[id].listeners.click[0]({ currentTarget: ELS[id], target: { closest: s => s.includes(sel) ? { dataset: data } : null } }); await flush(); };"
+             "const turn = n => press('intake-pager', '[data-page]', { page: String(n) }), size = n => press('intake-pager', '[data-size]', { size: String(n) });"
+             "const sort = key => press('intake-head', '[data-sort]', { sort: key });"
+             "const type = async (q, view = 'intake') => { document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q, view } })); await flush(); };"
+             "const seen = () => [...ELS.intake.html.matchAll(/<tr data-id=\"iss:github:example\\/project#(\\d+)/g)].map(m => +m[1]);")
+
+    def many(self, body):
+        return self.run_page(self.PICK + self.PAGER + "show('intake'); await flush(); " + body, intake_rows=self.MANY)["R"]
+
+    def test_intake_shows_one_page_and_picks_reach_no_other(self):
+        r = self.many("R.one = seen(); R.pager = ELS['intake-pager'].html; R.tally = ELS['intake-tally'].html; all(true); await flush(); R.head = PICKED.size;"
+                      " await turn(2); R.two = seen(); R.left = [...PICKED]; R.box = [ELS['intake-all'].checked, ELS['intake-all'].indeterminate];"
+                      " C.pick('iss:github:example/project#101'); await flush(); R.off = [...PICKED];"
+                      " all(true); await flush(); R.last = PICKED.size; await size(100); R.every = seen().length; R.kept = PICKED.size;")
+        self.assertEqual(r["one"], list(range(101, 151)))
+        self.assertIn('<span class="range">1–50 of 60</span>', r["pager"])
+        self.assertIn('aria-label="Pages of issues"', r["pager"])
+        self.assertIn("60 waiting", r["tally"])
+        self.assertEqual((r["head"], r["two"]), (50, list(range(151, 161))))
+        self.assertEqual((r["left"], r["box"]), ([], [False, False]), "a pick on another page stayed in the bulk set")
+        self.assertEqual(r["off"], [], "x picked an issue on another page")
+        self.assertEqual((r["last"], r["every"], r["kept"]), (10, 60, 10))
+
+    def test_text_and_sort_act_on_every_page_and_start_at_page_one(self):
+        r = self.many("await turn(2); await type('ISSUE 10'); R.text = seen(); R.said = ELS['intake-tally'].html; await type('no such'); R.none = ELS.intake.html;"
+                      " R.nopager = ELS['intake-pager'].html; await type(''); await turn(2); await sort('title'); await sort('title'); R.desc = seen(); R.headed = ELS['intake-head'].html;"
+                      " await turn(2); await type('u0', 'issues'); R.other = seen(); click('hidden'); await flush(); click('hidden', 'open'); await flush(); R.back = seen()[0];")
+        self.assertEqual(r["text"], list(range(101, 111)))
+        self.assertIn("10 waiting", r["said"])
+        self.assertIn("No waiting issue matches “no such”.", r["none"])
+        self.assertEqual(r["nopager"], "")
+        self.assertEqual(r["desc"], list(range(160, 110, -1)))
+        self.assertIn('aria-sort="descending"', r["headed"])
+        self.assertEqual(r["other"], list(range(110, 100, -1)), "the text of Your tickets is not Intake's")
+        self.assertEqual(r["back"], 160)
+
+    def test_a_list_that_shrinks_shows_its_last_page_never_an_empty_one(self):
+        r = self.many(f"await turn(2); document.dispatchEvent(new CustomEvent('intake:read', {{ detail: {{ intake: {json.dumps(self.MANY[:20])} }} }}));"
+                      " await flush(); R.rows = seen();")
+        self.assertEqual(r["rows"], list(range(101, 121)))
 
     def test_the_repo_filter_drops_no_pick_made_on_your_tickets(self):
         """Review of sd:16087: an issue both views list, picked with x on Your tickets, left the set by Intake's filter."""

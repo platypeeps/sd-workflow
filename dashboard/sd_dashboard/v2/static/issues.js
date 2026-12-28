@@ -160,7 +160,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   function pickHidden(bar, v) {
     const p = new URLSearchParams(location.search), param = window.shell.aside.param(v);
     if (param) p.set('hidden', param); else p.delete('hidden');
-    window.shell.url(p.toString()); draw(); drawIntake();
+    IL.page = 1; window.shell.url(p.toString()); draw(); drawIntake();
     $(bar).querySelector?.(`[data-aside="hidden"][data-v="${v}"]`)?.focus();
   }
   // A Hide or Unhide that landed moves its row at once; the page then reads again (github.js), and a refusal reads again too.
@@ -192,9 +192,9 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   // button, Details' Act bar and the shell's bulk bar run it, so each says the same thing.
   // Bulk (pack sd:7787): a checkbox per row and one in the head pick rows into the shell's picked set (commands.pick, as
   // Tasks' boxes do); the shell's bulk bar offers File as item, Hide or Unhide where every picked row allows it, runs each
-  // row's own call, and names each row not changed with its reason. The head box picks the rows shown, under Open or
-  // Hidden alone, less any the table's column filter or the Shapeshift text hides; a pick no longer listed (filed, hidden,
-  // unhidden, or another view shows) is dropped, so a bulk run does not reach a row that left the list.
+  // row's own call, and names each row not changed with its reason. The head box picks the rows shown: one page, under Open
+  // or Hidden alone; a pick no longer on screen (filed, hidden, unhidden, on another page, or another view shows) is
+  // dropped, so a bulk run does not reach a row that left the screen.
   let INTAKE = [], EVERY = [], FAILED = '';
   const FILED = new Map(), REFUSED = new Map(), BUSY = new Set();
   let PICKED = new Set(); // a mirror of the shell's picked rows (shell:picked)
@@ -207,11 +207,16 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   const pickedRepo = () => (new URLSearchParams(location.search).get('inrepo') || '').toLowerCase();
   const slugOf = r => r.key.replace(/^github:|#\d+$/g, '').toLowerCase();
   const ofRepo = r => !pickedRepo() || slugOf(r) === pickedRepo();
-  const listedIntake = () => FAILED ? [] : INTAKE.filter(r => inView(r) && !FILED.has(r.key));
-  const shownIntake = () => listedIntake().filter(ofRepo);
-  // The rows the head box picks: those listed, less any the shell's table filter hides (data-tout).
-  const onScreen = () => { const out = new Set([...(document.querySelectorAll?.('#intake tr[data-tout]') || [])].map(tr => tr.dataset.id));
-    return shownIntake().filter(r => !out.has(oid(r))); };
+  // sd:16106: the list pages, so its sort and the Shapeshift text (shell:filter) are the page's own and act on every page.
+  // onScreen is the page shown: the rows drawn, the ones the head box picks, and the only ones a bulk run reaches.
+  const IL = { sort: '', dir: 1, page: 1, size: 50 };
+  let QUERY = '', HEAD = '';
+  const COLS = [['', html`<label class="pick"><input type="checkbox" id="intake-all" aria-label="Select every intake issue shown"><span></span></label><label class="all-l" for="intake-all">Select all shown</label>`, 'sel'],
+    ['ref', 'Issue'], ['title', 'Title'], ['repo', 'Repo'], ['author', 'Opened by'], ['', html`<span class="sr">File</span>`]];
+  const ofText = r => { const hay = ['GitHub', r.ref, r.title, r.repo, r.author].join(' ').toLowerCase(); return QUERY.toLowerCase().split(/\s+/).every(w => hay.includes(w)); };
+  const shownIntake = () => { const out = FAILED ? [] : INTAKE.filter(r => inView(r) && !FILED.has(r.key) && ofRepo(r) && ofText(r));
+    return IL.sort ? out.sort((a, b) => IL.dir * String(a[IL.sort] ?? '').localeCompare(String(b[IL.sort] ?? ''), undefined, { numeric: true, sensitivity: 'base' })) : out; };
+  const onScreen = () => window.shell.list.pageOf(shownIntake(), IL);
   // Many picks at once (the head box, a redraw's unpick) paint once, after the last.
   let QUIET = false, SHOWN = false; // SHOWN: Ticket Intake is the view on screen
   const picks = ids => { const C = window.shell?.commands; if (!C?.pick || !ids.length) return;
@@ -220,12 +225,15 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   // Each pick the view on screen does not draw leaves the picked set; with `all`, every intake pick does (another view shows).
   // Your tickets lists some of the same issues: while it shows, its own rows count (DRAWN), not Intake's Repo filter.
   function unpick(all = false) {
-    const shown = SHOWN ? new Set(shownIntake().map(oid)) : DRAWN, ours = new Set((all ? INTAKE : rows()).map(oid));
+    if (!PICKED.size) return;
+    const shown = SHOWN ? new Set(onScreen().map(oid)) : DRAWN, ours = new Set((all ? INTAKE : rows()).map(oid));
     picks([...PICKED].filter(id => ours.has(id) && (all || !shown.has(id))));
   }
   function paintIntake() {
     // pack sd:7794: the box with focus, read before the redraw replaces it: after, the browser has moved focus to the body.
-    const f = document.activeElement?.dataset?.intakePick, rows = shownIntake();
+    const f = document.activeElement?.dataset?.intakePick, L = window.shell.list, total = shownIntake().length, rows = onScreen(), head = `${IL.sort} ${IL.dir}`;
+    if (HEAD !== head) { HEAD = head; put($('intake-head'), L.sortHead(COLS, IL)); } // only a new order: a redraw would take the head box's focus
+    put($('intake-pager'), total ? L.pager(total, IL, 'issues') : html``);
     put($('intake'), FAILED ? html`<tr class="empty"><td colspan="6">Issue intake could not be read: ${FAILED}. Read again tries again.</td></tr>`
       : rows.length ? html`${rows.map(r => html`<tr${selected(r)}${BUSY.has(r.key) ? html` aria-busy="true"` : ''}${PICKED.has(oid(r)) ? html` data-picked` : ''}>
         <td class="sel">${pickBox(r)}</td>
@@ -234,10 +242,10 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
         <td class="repo">${r.repo}</td>
         <td class="why">${r.author}</td>
         <td class="act">${prIcon(r)}${control(r)}</td></tr>`)}`
-      : html`<tr class="empty"><td colspan="6">${pickedRepo() ? `No ${showHidden() ? 'hidden' : 'waiting'} issue in ${INTAKE.find(ofRepo)?.repo || pickedRepo()}. Repo: All shows the rest.` : showHidden() ? 'No intake issue is hidden.' : 'No third-party issue waits for an item in a repo with GitHub issues on.'}</td></tr>`);
+      : html`<tr class="empty"><td colspan="6">${QUERY ? `No ${showHidden() ? 'hidden' : 'waiting'} issue matches “${QUERY}”.` : pickedRepo() ? `No ${showHidden() ? 'hidden' : 'waiting'} issue in ${INTAKE.find(ofRepo)?.repo || pickedRepo()}. Repo: All shows the rest.` : showHidden() ? 'No intake issue is hidden.' : 'No third-party issue waits for an item in a repo with GitHub issues on.'}</td></tr>`);
     // The head box: on when every row shown is picked, mixed when some are, off with no row to pick.
-    const all = $('intake-all'), seen = onScreen(), n = seen.filter(r => PICKED.has(oid(r))).length;
-    if (all) { all.checked = !!seen.length && n === seen.length; all.indeterminate = n > 0 && n < seen.length; all.disabled = !seen.length; }
+    const all = $('intake-all'), n = rows.filter(r => PICKED.has(oid(r))).length;
+    if (all) { all.checked = !!rows.length && n === rows.length; all.indeterminate = n > 0 && n < rows.length; all.disabled = !rows.length; }
     // A redraw replaced the box that had focus: focus its replacement, so Tab and Space go on from it.
     if (f) [...($('intake').querySelectorAll?.('[data-intake-pick]') || [])].find(b => b.dataset.intakePick === f)?.focus();
   }
@@ -273,8 +281,15 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     if (e.target?.dataset?.pick !== 'inrepo') return;
     const p = new URLSearchParams(location.search);
     if (e.target.value) p.set('inrepo', e.target.value); else p.delete('inrepo');
-    window.shell.url(p.toString()); drawIntake();
+    IL.page = 1; window.shell.url(p.toString()); drawIntake();
     $('intake-filters').querySelector('select[data-pick="inrepo"]')?.focus();
+  });
+  $('intake-pager')?.addEventListener?.('click', e => { const L = window.shell.list; if (L.paging(e, IL)) L.keepFocus(e, drawIntake); });
+  $('intake-head')?.addEventListener?.('click', e => { const L = window.shell.list; if (L.sortBy(e, IL)) L.keepFocus(e, drawIntake); });
+  document.addEventListener('shell:filter', e => {
+    const q = String(e.detail?.q || '').trim();
+    if (e.detail?.view !== 'intake' || q === QUERY) return;
+    QUERY = q; IL.page = 1; if (EVERY.length) drawIntake();
   });
   let FILE_CMD = null;
   // The row's File as item runs the command, so it toasts as Details and the bulk bar do; without the shell's commands

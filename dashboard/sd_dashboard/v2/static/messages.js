@@ -3,7 +3,7 @@
 // the summary its watcher keeps, then its messages, newest thread first, each thread's replies under its first message
 // in the order they were sent. The read says which messages are new: those filed after the group's read mark, whatever
 // their sent time. Mark read posts the group's `mark`, the newest new message this page shows, so it never clears one the
-// page did not show; the store keeps the later of two marks, so a stale page moves nothing back.
+// list did not hold, on any of its pages; the store keeps the later of two marks, so a stale page moves nothing back.
 window.PAGE_AREAS = true;
 addEventListener('DOMContentLoaded', () => {
   const { html, put, plural } = window.markup;
@@ -39,19 +39,29 @@ addEventListener('DOMContentLoaded', () => {
     return [...by.values()].map(t => ({ ...t, replies: t.replies.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0) }))
       .sort((a, b) => a.last < b.last ? 1 : a.last > b.last ? -1 : 0);
   }
+  // sd:16106: a group's threads over the shared pager, a page per watcher; the pager shows once there is a second page.
+  const PAGES = {}, pageAt = g => PAGES[g.watcher] ||= { page: 1, size: S().list.SIZES[0] };
+  const firstPages = () => Object.values(PAGES).forEach(p => { p.page = 1; });
+  const paged = n => n > S().list.SIZES[0];
+  function page(g) {
+    const all = threads(shown(g)), st = pageAt(g);
+    return html`<ol class="msg-list">${S().list.pageOf(all, st).map(t => html`<li>${t.root ? one(t.root) : ''}${
+      t.replies.length ? html`<ol>${t.replies.map(r => html`<li>${one(r)}</li>`)}</ol>` : ''}</li>`)}</ol>${paged(all.length) ? S().list.pager(all.length, st, 'threads') : ''}`;
+  }
+  // A page press redraws its group's list (e.currentTarget) alone: every group stays as open or shut as the reader left it.
+  const turn = (e, g) => { if (!S().list.paging(e, pageAt(g))) return false; S().list.keepFocus(e, () => put(e.currentTarget, page(g))); return true; };
   const one = m => html`<div class="msg${m.own ? ' own' : ''}${m.new ? ' new' : ''}">
     <span class="meta"><b>${m.own ? 'You' : m.author || 'someone'}</b> · ${when(m.at)}${m.thread && m.thread !== m.source_id ? ' · reply' : ''}${
       /^https:\/\//.test(m.url || '') ? html` · <a href="${m.url}" rel="noopener noreferrer" target="_blank">open</a>` : ''}</span>
     <p class="text">${m.text}</p></div>`;
   function group(g) {
-    const ms = shown(g);
+    const ms = shown(g), n = threads(ms).length;
     return html`<details class="msg-group" data-watcher="${g.watcher}"${(all ? all === 'open' : filtered() ? ms.length : g.unread) ? html` open` : ''}>
       <summary>${g.watcher} ${g.unread ? html`<span class="count" title="${plural(g.unread, 'new message')}">${g.unread} new</span> ` : ''}<span class="n">${
-        plural(ms.length, mine ? 'mention' : 'message')}${mine && g.mention_scan ? ` in its newest ${g.mention_scan} messages` : ''}${range && !mine && !need && g.recent_cut && within(g.recent_cut) ? ', the newest; older ones in this range are not shown' : ''}${need && g.attention_cut ? ', older new ones not checked' : ''}${g.more && !filtered() ? `, ${g.more} more new after Mark read` : ''}</span></summary>
+        plural(ms.length, mine ? 'mention' : 'message')}${paged(n) && n < ms.length ? ` in ${plural(n, 'thread')}` : ''}${mine && g.mention_scan ? ` in its newest ${g.mention_scan} messages` : ''}${range && !mine && !need && g.recent_cut && within(g.recent_cut) ? ', the newest; older ones in this range are not shown' : ''}${need && g.attention_cut ? ', older new ones not checked' : ''}${g.more && !filtered() ? `, ${g.more} more new after Mark read` : ''}</span></summary>
       ${g.summary ? html`<p class="msg-summary">${g.summary}</p>` : html`<p class="why">The watcher has kept no summary.</p>`}
-      ${g.mark && !filtered() ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${g.mark}">Mark read</button></p>` : ''}
-      ${ms.length ? html`<ol class="msg-list">${threads(ms).map(t => html`<li>${t.root ? one(t.root) : ''}${
-        t.replies.length ? html`<ol>${t.replies.map(r => html`<li>${one(r)}</li>`)}</ol>` : ''}</li>`)}</ol>`
+      ${g.mark && !filtered() ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${g.mark}">Mark read${paged(n) ? ' on every page' : ''}</button></p>` : ''}
+      ${ms.length ? html`<div class="page-of" data-of="${g.watcher}">${page(g)}</div>`
         : html`<p class="why">${none(g)}</p>`}</details>`;
   }
   function draw() {
@@ -80,16 +90,18 @@ addEventListener('DOMContentLoaded', () => {
   document.addEventListener('shell:area', draw);
   $('tools').addEventListener('click', e => {
     const to = s => e.target.closest?.(s);
-    if (to('[data-mine]')) { mine = !mine; need = false; draw(); $('tools').querySelector?.('[data-mine]')?.focus(); return; }
-    if (to('[data-need]')) { need = !need; mine = false; draw(); $('tools').querySelector?.('[data-need]')?.focus(); return; }
+    if (to('[data-mine]')) { mine = !mine; need = false; firstPages(); draw(); $('tools').querySelector?.('[data-mine]')?.focus(); return; }
+    if (to('[data-need]')) { need = !need; mine = false; firstPages(); draw(); $('tools').querySelector?.('[data-need]')?.focus(); return; }
     const fold = to('[data-all]'); if (!fold) return;
     all = fold.dataset.all; draw(); $('tools').querySelector?.(`[data-all="${all}"]`)?.focus();
   });
   $('tools').addEventListener('change', e => {
     if (e.target.dataset?.pick !== 'range') return;
-    range = e.target.value; draw(); $('tools').querySelector?.('[data-pick="range"]')?.focus();
+    range = e.target.value; firstPages(); draw(); $('tools').querySelector?.('[data-pick="range"]')?.focus();
   });
   $('groups').addEventListener('click', async e => {
+    const box = e.target.closest?.('.page-of'), of = box && D?.watchers.find(g => g.watcher === box.dataset.of);
+    if (of && turn({ target: e.target, currentTarget: box }, of)) return;
     const b = e.target.closest && e.target.closest('button[data-read]');
     // A button drawn before a filter went on: its mark would clear what the view does not show.
     if (!b || filtered()) return;
