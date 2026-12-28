@@ -80,6 +80,22 @@ class WorkflowState(unittest.TestCase):
                              set())
             self.assertTrue(workflow.is_hub_fault(remote.HubUnreachable("hub.example.test", 8769, "[Errno 32] Broken pipe")))
 
+    def test_a_hub_tailscale_does_not_name_for_a_moment_is_retryable_and_a_demotion_is_not(self):
+        """sd:16241. The hub's failed `tailscale status` ended prepare as a policy block, and the lane entry with it."""
+        from sd_db import hub, remote, serve
+        def refused(state, cause):  # as a satellite rebuilds the hub's refusal
+            role = hub.Role(state, "hub", "Tailscale does not name this node", cause=cause)
+            return remote.rebuild_error(remote.describe_error(serve.fenced_by(role)))
+        unnamed = refused("unknown", "tailscale")
+        result = failure("prepare", unnamed)["workflow"]
+        self.assertEqual((result["state"], result["blocker"]["code"], result["blocker"]["retryable"]),
+                         ("retryable_failure", "hub_unavailable", True))
+        self.assertFalse(workflow.is_hub_fault(unnamed, workflow.BUILD_FAULTS))  # a new process is no cure
+        for state, cause in (("elsewhere", None), ("unknown", None)):
+            with self.subTest(state=state):
+                blocker = failure("prepare", refused(state, cause))["workflow"]["blocker"]
+                self.assertEqual((blocker["code"], blocker["retryable"]), ("prerequisite_failed", False))
+
     def test_success_adds_state_without_changing_phase_or_identity(self):
         runtime = SimpleNamespace(clock=lambda: "now")
         review = SharedReview(pathlib.Path("."), None, pathlib.Path("unused"), None, store=None,

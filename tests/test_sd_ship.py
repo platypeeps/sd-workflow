@@ -4720,12 +4720,14 @@ roles:
     def test_a_build_fault_hands_the_gate_pass_over(self):
         """sd:11885: a hub build change that ends the verb after its gate passed leaves the pass in the lane
         folder; the verb still ends `hub_unavailable`. Any other fault hands nothing over."""
-        from sd_db import remote
+        from sd_db import hub, remote
 
         self.prepare()
         calls = []
-        for error, handed in ((remote.BuildMismatch("build", "0000aaaa", "1111bbbb"), ["hand_over"]),
-                              (ship.Refusal("an ordinary refusal"), [])):
+        for error, handed, named in (
+                (remote.BuildMismatch("build", "0000aaaa", "1111bbbb"), ["hand_over"], "hub_unavailable"),
+                (hub.Fenced("not named", state="unknown", cause="tailscale"), [], "hub_unavailable"),  # sd:16241
+                (ship.Refusal("an ordinary refusal"), [], "prerequisite_failed")):
             with self.subTest(type(error).__name__):
                 calls.clear()
                 output, previous = io.StringIO(), pathlib.Path.cwd()
@@ -4739,7 +4741,7 @@ roles:
                     os.chdir(previous)
                 self.assertEqual((code, calls), (3, handed))
                 blocker = json.loads(output.getvalue())["workflow"]["blocker"]["code"]
-                self.assertEqual(blocker, "hub_unavailable" if handed else "prerequisite_failed")
+                self.assertEqual(blocker, named)
 
     def test_prepare_s_gate_reads_and_holds_in_the_lane_folder(self):
         """sd:11885: the gate prepare runs names the lane's hand-over folder."""
