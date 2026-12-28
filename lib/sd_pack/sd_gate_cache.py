@@ -40,6 +40,7 @@ and runs used. A commit that tracks a `Cargo.toml` goes there only with `sd_tmpd
 stays off it, even from a temp dir on it: with no warm folder free its build goes cold into the worktree's
 `target/`, about 4.5 GB (sd:10972). A commit that tracks a Dockerfile or a compose file never goes there:
 Docker Desktop's VM keeps handles to the paths its check bind-mounts, so the disk could not detach (sd:13435).
+Off the disk, a temp dir too long for a unix socket, as launchd's is, gives way to `/tmp` (sd:16257).
 """
 
 from __future__ import annotations
@@ -81,7 +82,7 @@ GATE_FOLDER = re.compile(r"sd-local-gate-([0-9]{1,9})-[a-z0-9_]+")
 #: keeps handles to the deleted paths, and the RAM disk can never detach (sd:13435).
 DOCKER_FILE = re.compile(r"Dockerfile(?:\.[^/]+)?|[^/]+\.Dockerfile|(?:docker-)?compose(?:\.[^/.]+)*\.ya?ml")
 #: The check's own `TMPDIR`, beside the gate's worktree: the gate's cleanup removes what the check's tests leave (sd:3032).
-# ponytail: one letter, so a socket under it fits macOS's 104-byte path cap (sd:3086); move TMPDIR to /tmp if 24 bytes stop sufficing.
+#: One letter, so a socket under it fits macOS's path cap (sd:3086); `sd_tmpdisk.LONGEST` counts on it.
 TEMPORARY = "t"
 #: An sd folder that names its owner's pid; it goes once the pid is gone. `sd_tmpdisk` holds the one pattern.
 OWNED = sd_tmpdisk.OWNED
@@ -173,11 +174,12 @@ def worktree_place(root: pathlib.Path, head: str) -> Place:
 
 
 def gate_folder(root: pathlib.Path, head: str) -> tempfile.TemporaryDirectory[str]:
-    """The gate's temporary folder at `worktree_place`, off the disk when placing it there fails (sd:11002)."""
+    """The gate's temporary folder at `worktree_place`, off the disk when placing it there fails (sd:11002), and
+    with room for a unix socket's path (`socket_room`, sd:16257)."""
     place = worktree_place(root, head)
     inherited = str(pathlib.Path(tempfile.gettempdir()).resolve())
-    return sd_tmpdisk.placed(lambda folder: tempfile.TemporaryDirectory(dir=folder, prefix=place["prefix"]),
-                             place["dir"], inherited)
+    return sd_tmpdisk.placed(lambda folder: tempfile.TemporaryDirectory(dir=sd_tmpdisk.socket_room(folder),
+                                                                        prefix=place["prefix"]), place["dir"], inherited)
 
 
 def check_temporary(parent: str) -> str:
