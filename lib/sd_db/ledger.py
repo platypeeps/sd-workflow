@@ -159,9 +159,10 @@ def exposure(
     *,
     bill: str | None = None,
     build: int | None = None,
+    plugin: str | None = None,
     month: str | None = None,
 ) -> float:
-    """The money a bill or a build has spent or holds, as one sum.
+    """The money a bill, a build or a plugin has spent or holds, as one sum.
 
     `run` and `bound` rows of `month` -- every month when `month` is None,
     which is what a budget asks, since a build is bounded for its whole
@@ -171,14 +172,14 @@ def exposure(
     month ends and dispatched a minute after is money the new month owes,
     and the old month's bucket cannot hold it from the new month's callers.
 
-    Exactly one of `bill` and `build` scopes the sum. This is the one
-    place that sums `cost` rows for a limit, for a cap and a budget alike,
+    Exactly one of `bill`, `build` and `plugin` scopes the sum. This is the
+    one place that sums `cost` rows for a limit, for a cap and a budget alike,
     so a call on the wire counts against the budget as it counts against
     the cap.
     """
-    if (bill is None) == (build is None):
-        raise ValueError("exposure takes exactly one of bill= or build=")
-    return float(_exposure_exact(connection, bill=bill, build=build, month=month))
+    if (bill, build, plugin).count(None) != 2:
+        raise ValueError("exposure takes exactly one of bill=, build= or plugin=")
+    return float(_exposure_exact(connection, bill=bill, build=build, plugin=plugin, month=month))
 
 
 def _exposure_exact(
@@ -187,9 +188,10 @@ def _exposure_exact(
     bill: str | None,
     build: int | None,
     month: str | None,
+    plugin: str | None = None,
 ) -> Decimal:
     """`exposure` as an exact decimal sum of the rows' amounts, for `_over`."""
-    column, key = ("bill", bill) if build is None else ("build", build)
+    column, key = ("build", build) if build is not None else ("plugin", plugin) if plugin is not None else ("bill", bill)
     rows = connection.execute(
         f"""
         SELECT usd

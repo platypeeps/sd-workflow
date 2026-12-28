@@ -1386,7 +1386,7 @@ class Supervise(Case):
         for name, body in self.UNREADABLE.items():
             with self.subTest(name):
                 (self.database.parent / "providers.yaml").write_bytes(body)
-                self.assertEqual(self.supervisor().attribution(), (None, None))
+                self.assertEqual(build_run.claude_entry(self.db), (None, None))
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
         self.assertEqual(self.supervisor().run(), {"run": self.bundle["id"], "outcome": None, "step": "enqueued"})
@@ -1398,7 +1398,7 @@ class Supervise(Case):
         self.press(1)
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
-        with mock.patch.object(build_run.Supervisor, "attribution", return_value=("claude", "anthropic")):
+        with mock.patch.object(build_run, "claude_entry", return_value=("claude", "anthropic")):
             ended = self.supervisor().run()
         self.assertEqual(ended, {"run": self.bundle["id"], "outcome": None, "step": "enqueued"})
         cost = self.db.execute("SELECT provider, bill, usd FROM cost WHERE pass = ?", (self.bundle["id"],)).fetchall()

@@ -886,7 +886,8 @@ def scorecard(connection: sqlite3.Connection, *, now: str | None = None) -> list
     `passes` is the count of distinct review passes the provider's cost rows
     name; `blocking` counts the `proposal` notes those passes' builds
     left; `fallthrough` counts the calls that skipped the entry, which are
-    `cost` rows carrying the provider with no build and a zero amount.
+    `cost` rows carrying the provider with no build and a zero amount. A
+    plugin's run (sd:15847) is no review pass and no skip: it is left out.
     """
     month = _now(now)[:7]
     rows = connection.execute(
@@ -906,6 +907,7 @@ def scorecard(connection: sqlite3.Connection, *, now: str | None = None) -> list
           LEFT JOIN cost
             ON cost.provider = provider.name
            AND substr(cost.timestamp, 1, 7) = ?
+           AND cost.plugin IS NULL
          GROUP BY provider.name
          ORDER BY provider.name ASC
         """,

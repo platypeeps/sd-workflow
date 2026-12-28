@@ -47,6 +47,7 @@ imports it.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil as shutil
@@ -183,6 +184,52 @@ def reported_model(final: dict) -> str | None:
     if not all(isinstance(name, str) and MODEL_NAME.fullmatch(name) for name in names):
         return None
     return MIXED.join(sorted(names))
+
+
+def _amount(value, kind) -> float | int | None:
+    """`value` when a result's number is one: finite, not negative and no `bool`; else None, unknown and never 0."""
+    try:
+        sound = isinstance(value, kind) and not isinstance(value, bool) and value >= 0 and math.isfinite(value)
+    except OverflowError:
+        sound = False
+    return value if sound else None
+
+
+def record_claude(connection, final: dict, **row) -> None:
+    """One `run` cost row from a `claude -p` result: its tokens, model and dollars, on the claude entry's bill.
+
+    `row` says whose run it is: a builder's build and pass, or a plugin (sd:15847)."""
+    usage = final.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    usd = _amount(final.get("total_cost_usd"), (int, float))
+    row = dict(source="run", tokens_in=_amount(usage.get("input_tokens"), int),
+               tokens_out=_amount(usage.get("output_tokens"), int),
+               usd=None if usd is None else float(usd), model=reported_model(final), **row)
+    provider, bill = claude_entry(connection)
+    if provider is None and bill is None:
+        record_cost(connection, **row)
+        return
+    try:
+        record_cost(connection, provider=provider, bill=bill, **row)
+    except sqlite3.IntegrityError:  # a row `claude_entry` read is gone: the cost outranks its attribution
+        record_cost(connection, **row)
+
+
+def claude_entry(connection) -> tuple[str | None, str | None]:
+    """The provider and bill a `claude -p` row names: the registry's `claude` entry (sd:10400).
+
+    No registry, one that does not read, no `claude` entry or no row to name stays unknown, (None, None): a
+    missing bill is not guessed, and the cost row is still written.
+    """
+    try:
+        entry = read_registry(connection=connection).providers.get(PROVIDER)
+        if entry is None:
+            return None, None
+        named = {table: connection.execute(f"SELECT 1 FROM {table} WHERE name = ?", (name,)).fetchone() is not None
+                 for table, name in (("provider", PROVIDER), ("bill", entry.bill))}
+    except Exception:  # noqa: BLE001 - the lookup is optional: a file `registry.parse` meets with a
+        return None, None  # `UnicodeDecodeError` or a `TypeError` must not end a run before its result
+    return (PROVIDER if named["provider"] else None), (entry.bill if named["bill"] else None)
 
 
 class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
@@ -689,38 +736,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                                (self.row["build"], self.fresh()["step"], self.ident, *build.LOSSES)).fetchone()[0]
 
     def cost(self, final: dict) -> None:
-        usage = final.get("usage")
-        usage = usage if isinstance(usage, dict) else {}
-        usd = final.get("total_cost_usd")
-        row = dict(source="run", role="author", repo=self.row["repo"], build=self.row["build"],
-                   pass_=self.ident, owner_pid=os.getpid(),
-                   tokens_in=usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
-                   tokens_out=usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None,
-                   usd=float(usd) if isinstance(usd, (int, float)) else None, model=reported_model(final))
-        provider, bill = self.attribution()
-        if provider is None and bill is None:
-            record_cost(self.db, **row)
-            return
-        try:
-            record_cost(self.db, provider=provider, bill=bill, **row)
-        except sqlite3.IntegrityError:  # a row `attribution` read is gone: the cost outranks its attribution
-            record_cost(self.db, **row)
-
-    def attribution(self) -> tuple[str | None, str | None]:
-        """The provider and bill a builder row names: `claude -p` is the registry's `claude` entry (sd:10400).
-
-        No registry, one that does not read, no `claude` entry or no row to name stays unknown, (None, None): a
-        missing bill is not guessed, and the cost row is still written.
-        """
-        try:
-            entry = read_registry(connection=self.db).providers.get(PROVIDER)
-            if entry is None:
-                return None, None
-            named = {table: self.db.execute(f"SELECT 1 FROM {table} WHERE name = ?", (name,)).fetchone() is not None
-                     for table, name in (("provider", PROVIDER), ("bill", entry.bill))}
-        except Exception:  # noqa: BLE001 - the lookup is optional: a file `registry.parse` meets with a
-            return None, None  # `UnicodeDecodeError` or a `TypeError` must not end a run before its result
-        return (PROVIDER if named["provider"] else None), (entry.bill if named["bill"] else None)
+        record_claude(self.db, final, role="author", repo=self.row["repo"], build=self.row["build"],
+                      pass_=self.ident, owner_pid=os.getpid())
 
     def unfinished(self) -> str:
         """Why a passing builder's worktree is not done: dirty, or no commit ahead of the base; empty when done."""

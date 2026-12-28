@@ -1729,18 +1729,18 @@ def record_cost(
     usd: float | None = None,
     window_minutes: int | None = None,
     used_percent: float | None = None,
-    model: str | None = None,
+    model: str | None = None, plugin: str | None = None,
 ) -> int:
-    """One cost row. `source` says what kind of number it is; `model` the one the run reported (sd:12593)."""
+    """One cost row: `source` the kind of number, `model` the one reported (sd:12593), `plugin` whose run (sd:15847)."""
     repo = paths.key(repo)
     with transaction(connection):
         cursor = connection.execute(
             "INSERT INTO cost (call_id, timestamp, provider, bill, role, repo, build, pass, "
-            "owner_pid, tokens_in, tokens_out, usd, window_minutes, used_percent, source, model) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "owner_pid, tokens_in, tokens_out, usd, window_minutes, used_percent, source, model, plugin) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (call_id, now(), provider, bill, role, repo, build, pass_,
              owner_pid, tokens_in, tokens_out, usd, window_minutes,
-             used_percent, source, model),
+             used_percent, source, model, plugin),
         )
     return int(cursor.lastrowid)
 

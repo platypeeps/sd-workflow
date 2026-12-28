@@ -1614,5 +1614,21 @@ class TheDocumentedReverses(SchemaCase):
             self.round_trip(version, broken)
 
 
+class TheCostPlugin(SchemaCase):
+    """Migration 68 (sd:15847). A cost row can name the plugin whose run it is; an older row reads NULL."""
+
+    VERSION = 68
+
+    def test_an_older_row_reads_no_plugin(self):
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        raw.execute("INSERT INTO cost (timestamp, usd, source) VALUES ('t1', 1.5, 'run')")
+        raw.commit()
+        result = self.migrate_through(self.VERSION)
+        self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
+        self.assertEqual(raw.execute("SELECT usd, plugin FROM cost").fetchall(), [(1.5, None)])
+
+
 if __name__ == "__main__":
     unittest.main()

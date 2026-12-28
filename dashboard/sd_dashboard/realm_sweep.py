@@ -123,7 +123,8 @@ def claude_binary() -> str:
     return os.environ.get("CLAUDE_BIN") or shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
 
 
-def ask(argv: list[str], cwd: Path, timeout: int, out, keep: tuple[int, ...] = ()) -> tuple[int, str, list[str]]:
+def ask(argv: list[str], cwd: Path, timeout: int, out, keep: tuple[int, ...] = (),
+        plugin: str | None = None) -> tuple[int, str, list[str]]:
     """Run claude headless, its reply to `out`, and judge the reply's last line: `RESULT: ok` is 0, anything else 1,
     so a malformed failure after an earlier ok fails the run.
 
@@ -132,7 +133,15 @@ def ask(argv: list[str], cwd: Path, timeout: int, out, keep: tuple[int, ...] = (
     `claude -p` exits 0 whatever the prompt concluded. The run gets its own process group, so a timeout stops its MCP
     children too. SD_HANDOFF_RESTORE=0: an unattended run must not consume a handoff written for a person's session.
     `keep` are descriptors the run inherits, such as the lock its caller holds.
+
+    `plugin` is the prefix of the plugin whose run it is (sd:15847). At or over its budget, or when the budget does not
+    read, no run starts. A run that starts leaves one cost row; one killed or with no cost in its reply leaves its
+    dollars unknown.
     """
+    if plugin is not None:
+        if refused := _refused(plugin):
+            return EXIT_ERROR, refused, []
+        argv = [argv[0], "--output-format", "json", *argv[1:]]
     env = {**RUN_ENV_DEFAULTS, **os.environ, **RUN_LIMITS}
     try:
         proc = subprocess.Popen(["sh", "-c", WITH_TOKEN, "claude-run", *argv], cwd=cwd, env=env, text=True,
@@ -156,7 +165,14 @@ def ask(argv: list[str], cwd: Path, timeout: int, out, keep: tuple[int, ...] = (
             proc.stdout.close()
             proc.stderr.close()
             proc.wait()
+        if plugin is not None:
+            _charge(plugin, {}, out)
         return EXIT_ERROR, f"the run passed {timeout}s and was stopped", []
+    if plugin is not None and proc.returncode not in (126, 127):  # those are the shell's: claude did not start
+        final = _result(stdout)
+        _charge(plugin, final, out)
+        if isinstance(final.get("result"), str):
+            stdout = final["result"]
     print(stdout.rstrip(), file=out)
     if proc.returncode != 0:
         tail = (stderr or stdout).strip().splitlines()[-1:] or [""]
@@ -164,6 +180,42 @@ def ask(argv: list[str], cwd: Path, timeout: int, out, keep: tuple[int, ...] = (
     last = (stdout.strip().splitlines() or [""])[-1]
     return (EXIT_OK, last, []) if RESULT_OK.match(last) else (
         EXIT_ERROR, last if last.startswith("RESULT: ") else f"the reply's last line is no RESULT: line: {last[:200]!r}", [])
+
+
+def _refused(plugin: str) -> str:
+    """Why `plugin` may start no run now, "" when it may; a budget that does not read is unknown, so it refuses."""
+    try:
+        from sd_db import connect
+
+        from . import plugin_budget
+
+        with contextlib.closing(connect(write=False)) as connection:
+            return plugin_budget.refusal(connection, plugin)
+    except Exception as error:  # noqa: BLE001 - any failure to read is named, as `held` does
+        return f"the {plugin} plugin's budget did not read, so no run started: {type(error).__name__}: {error}"
+
+
+def _result(stdout: str) -> dict:
+    """The result object `--output-format json` prints, or the list's `result` entry where `verbose` is on; {} for a
+    reply that holds neither."""
+    try:
+        said = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return {}
+    return next((entry for entry in (said if isinstance(said, list) else [said])
+                 if isinstance(entry, dict) and entry.get("type") == "result"), {})
+
+
+def _charge(plugin: str, final: dict, out) -> None:
+    """The run's one cost row. A failed write is not tried again and does not change the verdict: `out` says it."""
+    try:
+        from sd_db import build_run, connect
+
+        with contextlib.closing(connect()) as connection:
+            build_run.record_claude(connection, final, plugin=plugin)
+    except Exception as error:  # noqa: BLE001 - the run is done: its verdict outranks its cost row
+        print(f"the {plugin} run's cost, {final.get('total_cost_usd', 'unknown')} dollars, was not recorded: "
+              f"{type(error).__name__}: {error}", file=out)
 
 
 def write_record(path: Path, record: dict) -> None:

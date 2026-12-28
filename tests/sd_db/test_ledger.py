@@ -139,6 +139,8 @@ class TheCapReserves(LedgerCase):
         self.assertEqual(refused[0].scope, "bill")
         self.assertEqual([r["source"] for r in self.rows()], ["reserved"])
         self.assertEqual(exposure(self.db, bill="capped"), 8.0)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            exposure(self.db, bill="capped", plugin="hoa")
 
     def test_a_bound_alone_over_the_remaining_room_is_refused(self):
         reserve(self.db, bill="capped", bound=5.0, call_id="first", owner_pid=ME,
