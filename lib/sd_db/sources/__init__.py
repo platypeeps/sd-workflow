@@ -276,6 +276,7 @@ def run(connection: sqlite3.Connection, source: Source) -> Sitting:
                 "records": len(frozen.records),
                 "at": now(),
             },
+            resolved=True,  # a clean import is a fact, not open work (sd:16224)
         )
     return Sitting(
         source=source.name,

@@ -341,9 +341,10 @@ class SessionRecord(unittest.TestCase):
         # A re-run is the row's latest check, not a second one: one row per
         # run id, and the replaced body is gone.
         second = runner.record_check(self.db, self.run, head='c' * 40, tree='d' * 40, exit_code=1, argv=['sd-check', '--json'], checks=None)
-        rows = self.db.execute("SELECT key, timestamp, body FROM state WHERE kind = 'check'").fetchall()
+        rows = self.db.execute("SELECT key, timestamp, body, resolved_at FROM state WHERE kind = 'check'").fetchall()
         self.assertEqual([row['key'] for row in rows], [self.run])
         self.assertEqual(rows[0]['timestamp'], second['recorded_at'])
+        self.assertEqual(rows[0]['resolved_at'], second['recorded_at'])  # a check is a fact, not open work (sd:16224)
         self.assertEqual(runner.check_record(self.db, self.run), second)
         self.assertEqual((second['tree'], second['exit_code'], second['checks']), ('d' * 40, 1, None))
         self.assertNotEqual(second['recorded_at'], first['recorded_at'])
