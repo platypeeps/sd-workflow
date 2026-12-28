@@ -63,7 +63,9 @@ def month(connection, *, now: str) -> dict:
     rows = []
     for plugin in sorted({*runs, *budgets}):
         spent, budget = ledger.exposure(connection, plugin=plugin, month=this), budgets.get(plugin)
+        # A run that passes no prefix meets no stop and leaves no row, so with none recorded a stop is not known.
         state = ("no budget" if budget is None else "open" if spent < budget
+                 else "stop not confirmed" if plugin not in runs
                  else f"budget spent until {ledger.cap_period_end(this)[:10]}")
         rows.append({"plugin": plugin, "runs": runs[plugin]["runs"] if plugin in runs else 0,
                      "unknown": runs[plugin]["unknown"] if plugin in runs else 0,

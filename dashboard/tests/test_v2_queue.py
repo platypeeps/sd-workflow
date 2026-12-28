@@ -5825,12 +5825,12 @@ class TheRemovedLists(QueueView):
         out = self.run_view("")
         self.assertEqual([g for g in out["gets"] if g.startswith("/api/queue/builds")], ["/api/queue/builds"])
 
-    def blocked(self, **retry):
+    def blocked(self, lead=572, **retry):
         return {**self.RUNNER, "blocked": [{
-            "id": 572, "item": 572, "title": "Built 572", "repo": "/repos/alpha", "lead": 571, "since": NOW, "why": "parked",
+            "id": 572, "item": 572, "title": "Built 572", "repo": "/repos/alpha", "lead": lead, "since": NOW, "why": "parked",
             "worktree": "/w/r571", "prefill": "a.py:1 the blocker\nClass pass: name it.",
             "cancel": {"build": 572, "revision": "d" * 64, "allowed": True, "reason": "", "members": []},
-            "retry": {"build": 571, "revision": "e" * 64, "bundle": "blocked", "allowed": True, "reason": "", **retry}}]}
+            "retry": {"build": lead, "revision": "e" * 64, "bundle": "blocked", "allowed": True, "reason": "", **retry}}]}
 
     SEND = ("window.shell.ask = a => { OUT.ask = a; return Promise.resolve(%s); }; open('alpha'); R.html = ELS.queue.html;"
             " act('button[data-asg]', { asg: 'send', id: '572' }); await flush(); await flush(); R.said = ELS['queue-said'].textContent;")
@@ -5846,7 +5846,7 @@ class TheRemovedLists(QueueView):
                          ("finding", "a.py:1 the blocker\nClass pass: name it.", True))
         self.assertIn("/w/r571", out["ask"]["body"])
         self.assertEqual([p[:2] for p in out["posts"]], [["/api/queue/builds/retry", {
-            "build": 571, "revision": "e" * 64, "finding": "Fix the label"}]])
+            "build": 572, "revision": "e" * 64, "finding": "Fix the label"}]])
         self.assertEqual(out["R"]["said"], "sd:572's bundle sent to the builder with your finding.")
 
     def test_send_to_builder_with_no_finding_or_kept_writes_nothing_and_off_says_why(self):
@@ -5858,6 +5858,12 @@ class TheRemovedLists(QueueView):
         out = self.run_view("open('alpha'); R.html = ELS.queue.html;",
                             answers={"/api/queue/runner": [200, self.blocked(allowed=False, reason="it never ran")]})
         self.assertRegex(out["R"]["html"], r'data-asg="send" data-id="572"[^>]* disabled title="it never ran"')
+
+    def test_a_member_sends_from_its_leads_row(self):
+        """The route queues the lead with the finding and can leave this member out, so its own row does not send."""
+        out = self.run_view("open('alpha'); R.html = ELS.queue.html;", answers={"/api/queue/runner": [200, self.blocked(lead=571)]})
+        self.assertRegex(out["R"]["html"], r'data-asg="send" data-id="572"[^>]* disabled title="send it from its lead.{1,5}s row, build 571')
+        self.assertNotRegex(out["R"]["html"], r'data-asg="retry" data-id="572"[^>]* disabled')
 
 
 class TheViewMenu(QueueView):

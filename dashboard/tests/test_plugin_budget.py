@@ -190,14 +190,16 @@ class TheMonth(Budgeted):
 
     def test_each_plugin_shows_its_spend_beside_its_budget(self):
         at = "2026-12-02T10:00:00+00:00"
-        self.budget("hoa 10\nlab 3")
+        self.budget("hoa 10\nlab 3\nzip 0")
         for plugin, usd in (("hoa", 10.0), ("hoa", 0.5), ("mail", 1.25), ("mail", None)):
             self.spent(plugin, usd, at=at)
         self.spent("hoa", 99.0, at="2026-11-30T23:59:59+00:00")
         self.assertEqual(self.month(), {"error": "", "month": "2026-12", "rows": [
             {"plugin": "hoa", "runs": 2, "unknown": 0, "spent": 10.5, "budget": 10.0, "state": "budget spent until 2027-01-01"},
             {"plugin": "lab", "runs": 0, "unknown": 0, "spent": 0.0, "budget": 3.0, "state": "open"},
-            {"plugin": "mail", "runs": 2, "unknown": 1, "spent": 1.25, "budget": None, "state": "no budget"}]})
+            {"plugin": "mail", "runs": 2, "unknown": 1, "spent": 1.25, "budget": None, "state": "no budget"},
+            # None recorded: its runs may pass no prefix, so the page claims no stop.
+            {"plugin": "zip", "runs": 0, "unknown": 0, "spent": 0.0, "budget": 0.0, "state": "stop not confirmed"}]})
         self.assertEqual(metrics_screen.document(self.connection, now=self.NOW, month="2026-11")["plugins"], self.month(),
                          "the table is of this month whatever month Usage shows")
 

@@ -723,7 +723,7 @@ window.TODAY_PINNED = [];
   // Its Retry, Send to builder and Cancel, on its own row or on its parked item's Parked row (pack sd:9425).
   function asgCtl(a) {
     return html`<div class="ctl" role="group" aria-label="Build ${String(a.id)}">${ab('retry', a, 'Retry', `Retry build ${a.id}: queue its bundle again`, a.retry.allowed ? '' : a.retry.reason || 'retry is off')}${
-      ab('send', a, 'Send to builder…', `Send a finding to the builder of build ${a.id}`, a.retry.allowed ? '' : a.retry.reason || 'retry is off')}${ab('cancel', a, 'Cancel…', `Cancel build ${a.id}`, a.cancel.allowed ? '' : a.cancel.reason || 'cancel is off')}${asgBtn(a.id)}</div>`;
+      ab('send', a, 'Send to builder…', `Send a finding to the builder of build ${a.id}`, !a.retry.allowed ? a.retry.reason || 'retry is off' : a.lead !== a.id ? `send it from its lead's row, build ${a.lead}: the bundle's builder reads it there` : '')}${ab('cancel', a, 'Cancel…', `Cancel build ${a.id}`, a.cancel.allowed ? '' : a.cancel.reason || 'cancel is off')}${asgBtn(a.id)}</div>`;
   }
   // A live item (In motion's sources: worktrees and processes, herdr agents, Fix notes, lane-less sessions): its sessions in
   // the row, Open item, Show build and Fix in its actions, and its Details on a click (sd:6714).

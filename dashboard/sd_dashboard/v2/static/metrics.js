@@ -237,7 +237,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   }
   // sd:15847: each plugin's own runs this month beside its budget; ones that pass no prefix are recorded nowhere, so no row says $0.
   function plugins() {
-    const P = DOC?.plugins, edit = html`<p class="foot-note">A plugin at its budget starts no further model run until the date shown, in UTC. <a href="/settings#f-dashboard.plugin_budgets">Set budgets in Settings</a></p>`;
+    const P = DOC?.plugins, edit = html`<p class="foot-note">A plugin at its budget starts no further model run under its prefix until the date shown, in UTC. A run that names no plugin is neither counted nor stopped. <a href="/settings#f-dashboard.plugin_budgets">Set budgets in Settings</a></p>`;
     if (!P || P.error) { put($('plugins'), html`${unknownBlock(P ? P.error : 'the Metrics document did not arrive')}${edit}`); return; }
     if (!P.rows.length) { put($('plugins'), html`<p class="why">No plugin run is recorded in ${P.month}, and no budget is set.</p>${edit}`); return; }
     put($('plugins'), html`<div class="scroll-x"><table class="tbl"><caption class="sr">Plugin runs, spend and budget, ${P.month}</caption>
