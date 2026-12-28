@@ -13,6 +13,9 @@ The Plugins section (sd:12087) is the same path, with no `before`, for each regi
 names the prefixes that declare `config`, `sd config list <prefix>` reads each, and a set is
 `sd config set <prefix>.<key> <value>`, whose refusal (the manifest's `pattern`) answers 400 with sd's reason.
 
+A built-in plugin (sd:16113), one that ships in the pack's `plugins/`, is in the Built in group, on or off: `add` turns it on and
+`remove` off, with no preview, as its code is the pack's.
+
 Above the keys (sd:15418), each registered plugin is a row with its manifest's `description` and the commit the
 dashboard loaded it at (`v2.plugins.LOADED`); Install lists each `sd-plugin.json` in a repository row's checkout or one
 folder below it that no registration names, a prefix another plugin holds marked not installable. `POST
@@ -130,17 +133,29 @@ def installed(entries: list[dict]) -> list[dict]:
         root, prefix = str(entry.get("root") or ""), _text(entry.get("prefix"))
         problem = entry.get("why") if not entry.get("readable") else (
             entry.get("interfaceError") or entry.get("manifestError") or entry.get("dashboardError") or entry.get("interfaceWarning"))
-        rows.append({"prefix": prefix, "root": root, "description": _text(entry.get("description")),
+        rows.append({"prefix": prefix, "root": root, "name": _text(entry.get("name")), "builtin": bool(entry.get("builtin")),
+                     "description": _text(entry.get("description")),
                      "loaded": root in loaded,
                      "loaded_head": _text(loaded.get(root, {}).get("head")), "skipped": str(skipped.get(root) or ""),
                      "problem": str(problem or "")})
     return rows
 
 
+def built_ins_off(entries: list[dict]) -> list[dict]:
+    """Each built-in plugin `entries` leaves out (sd:16113), as `installed` rows it: this machine turned it off, or an
+    installed plugin holds its prefix, and then `why` names that plugin's folder, as an offer does."""
+    held = {entry["prefix"]: entry["root"] for entry in entries if _text(entry.get("prefix")) and not entry.get("builtin")}
+    on = {entry["root"] for entry in entries}
+    off = pack_call("sd_main_plugin", "described", [root for root in pack_call("sd_main_plugin", "shipped").values() if root not in on])
+    return [{**row, "off": True, "why": f"Not installable: prefix {row['prefix']} is held by {held[row['prefix']]}"
+             if row["prefix"] in held else ""} for row in installed(off)]
+
+
 def pending(entries: list[dict]) -> list[dict]:
     """What a restart would change (sd:15418): each plugin registered since the start (`added`), dropped since
     (`removed`), or whose checkout left the commit it was loaded at (`updated`), by folder. A folder sd could not read
-    now (a stalled volume: unreadable, with no checkout) has no head to compare, so it is no update."""
+    now (a stalled volume: unreadable, with no checkout) has no head to compare, so it is no update. A built-in has none
+    either: a changed file of it restarts the server as a changed build (`runtime.build_digests`, sd:16113)."""
     from .v2 import plugins
 
     was = {entry["root"]: entry.get("head") for entry in (*plugins.LOADED, *plugins.SKIPPED) if entry.get("root")}
@@ -506,7 +521,8 @@ def document(*, now: str, connection: sqlite3.Connection | None = None) -> dict:
         plugins, reason = _plugins(entries)
     except ValueError as failed:
         return {**doc, "plugins": None, "plugins_reason": str(failed), "installed": None, "available": None, "restart": []}
-    doc = {**doc, "plugins": plugins, "plugins_reason": reason, "installed": installed(entries), "restart": pending(entries)}
+    doc = {**doc, "plugins": plugins, "plugins_reason": reason, "installed": installed(entries),
+               "off": built_ins_off(entries), "restart": pending(entries)}
     return {**doc, "available": available(connection, entries) if connection is not None else None, "repos": repositories()}
 
 
@@ -863,6 +879,8 @@ def request_plugins(payload) -> object:
         if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
             raise ValueError("Update takes the commit its preview named: read what changes first.")
         return lambda connection: _update_at(name, commit, follow)
+    if verb == "add" and name in pack_call("sd_main_plugin", "shipped").values():
+        return lambda connection: _verb(verb, name)  # a built-in (sd:16113): the pack's own code, so no preview shows it
     if verb == "add":
         top, head = _head(name)
         # A picked mode is applied to a clone the dashboard made also when HEAD has nowhere to move (outside review,
@@ -1099,8 +1117,6 @@ def _github_keys() -> set[str]:
 
 def _list(key: str):
     """A core list's parser: text to problems."""
-    from sd_db import messages
-
     from . import places, reports_screen, usage_screen, v2
 
     return {"dashboard.rail_order": lambda text: v2.parse_rail_order(text)[1],
@@ -1108,11 +1124,7 @@ def _list(key: str):
             "dashboard.report_families": lambda text: reports_screen.parse_families(text)[1],
             # pack sd:9257, sd:9260: system's agent-meter reads these two.
             "dashboard.usage_providers": lambda text: usage_screen.parse_providers(text)[1],
-            "dashboard.status_services": lambda text: usage_screen.parse_services(text)[1],
-            # sd:11382: sd_db.messages reads the row; a plugin's own list is its watchers key (sd:15772).
-            "dashboard.message_watchers": lambda text: messages.parse_watchers(text)[1],
-            # sd:11997: the Messages read matches its names.
-            "dashboard.operator_mentions": lambda text: messages.parse_mentions(text)[1]}[key]
+            "dashboard.status_services": lambda text: usage_screen.parse_services(text)[1]}[key]
 
 
 def rows(connection) -> dict:

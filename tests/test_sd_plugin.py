@@ -155,13 +155,15 @@ class PluginFixture(unittest.TestCase):
     def config(self) -> dict[str, object]:
         return json.loads(self.config_path.read_text(encoding="utf-8"))
 
-
-class AddTests(PluginFixture):
     def listed(self) -> list[dict[str, object]]:
+        """The installed plugins `sd plugin list` names: the pack's own built-ins are `BuiltInTests`' subject (sd:16113)."""
+
         result = self.run_sd("plugin", "list", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
-        return list(json.loads(result.stdout))
+        return [entry for entry in json.loads(result.stdout) if not entry.get("builtin")]
 
+
+class AddTests(PluginFixture):
     def test_a_registration_round_trips_through_list(self) -> None:
         added = self.run_sd("plugin", "add", str(self.plugin()))
         self.assertEqual(added.returncode, 0, added.stderr)
@@ -368,11 +370,11 @@ class RefusalTests(PluginFixture):
         refused = self.run_sd("plugin", "add", str(root / "draft.json"))
         self.assertEqual((refused.returncode, refused.stdout), (1, ""), refused.stderr)
         self.assertIn(f"{root / 'draft.json'} is not a plugin folder or its sd-plugin.json", refused.stderr)
-        self.assertEqual(json.loads(self.run_sd("plugin", "list", "--json").stdout), [])
+        self.assertEqual(self.listed(), [])
         (root / "draft.json").rename(root / "sd-plugin.json")
         added = self.run_sd("plugin", "add", str(root / "sd-plugin.json"))
         self.assertEqual(added.returncode, 0, added.stderr)
-        self.assertEqual([entry["root"] for entry in json.loads(self.run_sd("plugin", "list", "--json").stdout)], [str(root)])
+        self.assertEqual([entry["root"] for entry in self.listed()], [str(root)])
 
     def test_malformed_json_refuses(self) -> None:
         root = self.tmp / "broken"
@@ -541,7 +543,7 @@ class ManifestVocabularyTests(PluginFixture):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("`dashboard.actions` is gone: nothing ran an action. A page's own route does the work now",
                               result.stderr)
-        self.assertEqual(json.loads(self.run_sd("plugin", "list", "--json").stdout), [])
+        self.assertEqual(self.listed(), [])
 
 
 class KindTests(PluginFixture):
@@ -808,7 +810,7 @@ class IssuesAndVendorTests(PluginFixture):
         (root / "agents").mkdir()
         (root / "agents" / "sd-example-agent.md").write_text("agent\n", encoding="utf-8")
         self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
-        [entry] = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        [entry] = self.listed()
         self.assertEqual((entry["skills"], entry["agents"]), (["sd-example"], ["sd-example-agent"]))
         self.assert_refused(self.plugin("upper", prefix="up", skills=["Sd_x"]), "is not ^[a-z]")
 
@@ -821,7 +823,7 @@ class IssuesAndVendorTests(PluginFixture):
         self.assert_refused(root, "is not executable")
         (root / "bin" / "sd-example-kit").chmod(0o755)
         self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
-        [entry] = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        [entry] = self.listed()
         self.assertEqual(entry["bin"], ["sd-example-kit"])
 
 
@@ -1226,6 +1228,8 @@ class ConfigTests(PluginFixture):
 
 class ListTests(PluginFixture):
     def test_listing_nothing_is_not_a_failure(self) -> None:
+        shipped = [path.parent.name for path in (REPO_ROOT / "plugins").glob("*/sd-plugin.json")]
+        self.write_config({"plugins_off": shipped})
         result = self.run_sd("plugin", "list")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("no plugins registered", result.stdout)
@@ -1234,6 +1238,153 @@ class ListTests(PluginFixture):
         for args in (("plugin",), ("plugin", "sync"), ("nonesuch",)):
             with self.subTest(args=args):
                 self.assertEqual(self.run_sd(*args).returncode, 2)
+
+
+class BuiltInTests(PluginFixture):
+    """sd:16113: a plugin that ships in the pack, `plugins/<prefix>/`, is on until this machine's `plugins_off` names it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        load_sd()
+        self.engine = importlib.import_module("sd_main_plugin")
+        self.root = str(REPO_ROOT / "plugins" / "messages")
+        self.here = mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home"), "XDG_CONFIG_HOME": str(self.config_home)})
+
+    def built_in(self) -> list[str]:
+        listed = self.run_sd("plugin", "list", "--json")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        return [entry["prefix"] for entry in json.loads(listed.stdout) if entry.get("builtin")]
+
+    def test_no_off_list_registers_every_built_in(self) -> None:
+        shipped = sorted(path.parent.name for path in (REPO_ROOT / "plugins").glob("*/sd-plugin.json"))
+        self.assertIn("messages", shipped)
+        self.assertEqual(self.built_in(), shipped, "a machine with no config")
+        own = str(self.plugin())
+        self.write_config({"plugins": [own]})
+        entries = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        self.assertEqual([entry["root"] for entry in entries],
+                         [own, *(str(REPO_ROOT / "plugins" / prefix) for prefix in shipped)], "installed roots first")
+        self.assertNotIn("builtin", entries[0])
+        self.assertIn(f"messages  {self.root}  built-in", self.run_sd("plugin", "list").stdout)
+
+    def test_every_built_in_loads_with_none_skipped(self) -> None:
+        """Through the loader the dashboard starts with, so a built-in it would skip fails the gate."""
+        entries = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        dashboard = str(REPO_ROOT / "dashboard")
+        sys.path.insert(0, dashboard)
+        self.addCleanup(sys.path.remove, dashboard)
+        plugins = importlib.import_module("sd_dashboard.v2.plugins")
+        self.addCleanup(plugins.install, [])
+        plugins.install(entries)
+        self.assertEqual(plugins.SKIPPED, [])
+        self.assertEqual([row["prefix"] for row in plugins.LOADED],
+                         [pathlib.Path(root).name for root in self.engine.shipped().values()], "the prefix is the folder's name")
+        self.assertIn("messages", [row["prefix"] for row in plugins.LOADED])
+
+    def test_off_and_on_move_one_name_and_never_the_stored_list(self) -> None:
+        own = str(self.plugin())
+        self.write_config({"plugins": [own], "google.accounts": ["alias"], "config": {"messages": {"kept": "yes"}}})
+        before = self.config()
+        off = self.run_sd("plugin", "remove", "messages")
+        self.assertEqual((off.returncode, off.stderr), (0, ""))
+        self.assertIn("turned off messages", off.stdout)
+        self.assertIn("Restart the dashboard", off.stdout)
+        self.assertEqual(self.config(), {**before, "plugins_off": ["messages"]})
+        self.assertNotIn("messages", self.built_in())
+        self.assertEqual(self.run_sd("plugin", "remove", "messages").returncode, 1, "it is off already")
+        on = self.run_sd("plugin", "add", self.root)
+        self.assertEqual((on.returncode, on.stdout), (0, "turned on messages\n"), on.stderr)
+        self.assertEqual(self.config(), before)
+        self.assertIn("messages", self.built_in())
+        again = self.run_sd("plugin", "add", self.root)
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("messages is on already", again.stderr)
+        self.assertEqual(self.config(), before)
+
+    def test_a_cut_off_turn_off_leaves_the_part_on(self) -> None:
+        self.write_config({"plugins": []})
+        before = self.config_path.read_bytes()
+        with self.here, mock.patch.object(pathlib.Path, "replace", side_effect=OSError("cut off")), \
+                contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(OSError):
+            self.engine.plugin_remove(argparse.Namespace(name="messages"))
+        self.assertEqual((self.config_path.read_bytes(), out.getvalue()), (before, ""))
+        self.assertIn("messages", self.built_in())
+
+    def test_a_built_in_that_does_not_read_is_listed_beside_an_installed_one_that_does_not(self) -> None:
+        """Neither has a prefix, and no prefix is not a held one."""
+        with mock.patch.object(self.engine, "describe", lambda root: {"root": root, "readable": False, "why": "no manifest",
+                                                                      **({"builtin": True} if root == self.root else {})}):
+            self.assertEqual([entry["root"] for entry in self.engine.described(["/example/gone", self.root])], ["/example/gone", self.root])
+
+    def test_a_built_in_whose_prefix_is_held_refuses(self) -> None:
+        """The installed plugin keeps the prefix, however it came by it, and turning the built-in on writes nothing."""
+        held = str(self.plugin("mine", prefix="messages"))
+        for config in ({"plugins": [held], "plugins_off": ["messages"]}, {"plugins": [held]}):
+            with self.subTest(config=config):
+                self.write_config(config)
+                refused = self.run_sd("plugin", "add", self.root)
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                self.assertIn(f"prefix 'messages' is already registered by {held}", refused.stderr)
+                self.assertEqual(self.config(), config)
+                self.assertEqual([entry["root"] for entry in json.loads(self.run_sd("plugin", "list", "--json").stdout)
+                                  if entry.get("prefix") == "messages"], [held])
+
+    def test_a_plugin_takes_a_built_in_s_prefix_only_while_it_is_off(self) -> None:
+        mine = self.plugin("mine", prefix="messages")
+        refused = self.run_sd("plugin", "add", str(mine))
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn(f"prefix 'messages' is already registered by {self.root}", refused.stderr)
+        self.write_config({"plugins_off": ["messages"]})
+        self.assertEqual(self.run_sd("plugin", "add", str(mine)).returncode, 0)
+
+    def test_update_leaves_the_pack_checkout_alone(self) -> None:
+        own = str(self.plugin())
+        self.write_config({"plugins": [own]})
+        entries = [{"root": own, "prefix": "pp", "readable": True, "checkout": own},
+                   {"root": self.root, "prefix": "messages", "readable": True, "builtin": True}]
+        moved: list[str] = []
+
+        def update(checkout: pathlib.Path, members: list, commit: object, roots: list) -> list[str]:
+            moved.append(str(checkout))
+            return []
+
+        with self.here, mock.patch.object(self.engine, "described", return_value=entries), \
+                mock.patch.object(self.engine, "update_checkout", update), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.engine.plugin_update(argparse.Namespace(name=None, commit=None)), 0)
+            with self.assertRaisesRegex(self.engine.Refusal, "messages is built in: it moves with the pack"):
+                self.engine.plugin_update(argparse.Namespace(name="messages", commit=None))
+        self.assertEqual(moved, [own])
+
+    def test_an_unread_config_is_no_answer_for_built_ins(self) -> None:
+        self.config_path.parent.mkdir(parents=True)
+        for text, why in (("{", "config.json"), ('{"plugins_off": "messages"}', "`plugins_off` is not a list of names"),
+                          ('{"plugins_off": [1]}', "`plugins_off` is not a list of names")):
+            self.config_path.write_text(text, encoding="utf-8")
+            for args in (("plugin", "list"), ("plugin", "remove", "messages"), ("plugin", "add", self.root)):
+                with self.subTest(text=text, args=args):
+                    result = self.run_sd(*args)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertIn(why, result.stderr)
+                    self.assertEqual(self.config_path.read_text(encoding="utf-8"), text)
+
+    def test_an_off_name_with_no_folder_is_ignored(self) -> None:
+        self.write_config({"plugins_off": ["gone"]})
+        self.assertIn("messages", self.built_in())
+        self.assertEqual(self.run_sd("plugin", "remove", "messages").returncode, 0)
+        self.assertEqual(self.config()["plugins_off"], ["gone", "messages"])
+        self.assertEqual(self.run_sd("plugin", "add", self.root).returncode, 0)
+        self.assertEqual(self.config()["plugins_off"], ["gone"], "kept: a later pack may ship it again")
+
+    def test_a_config_with_an_off_list_reads_on_the_older_shape(self) -> None:
+        """An older pack reads `plugins` alone and writes the file whole: that list never names a built-in, and any
+        other registration keeps the field."""
+        self.write_config({"plugins": [], "plugins_off": ["messages"]})
+        own = str(self.plugin())
+        self.assertEqual(self.run_sd("plugin", "add", own).returncode, 0)
+        self.assertEqual((self.config()["plugins"], self.config()["plugins_off"]), ([own], ["messages"]))
+        self.assertEqual(self.run_sd("plugin", "add", self.root).returncode, 0)
+        self.assertEqual(self.run_sd("plugin", "remove", "pp").returncode, 0)
+        self.assertEqual(self.config()["plugins"], [])
 
 
 class DescriptionTests(PluginFixture):
@@ -1538,7 +1689,7 @@ class NewTests(PluginFixture):
         root = self.tmp / "my-notes"
         self.assertEqual(self.new().returncode, 0)
         self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
-        entries = json.loads(self.run_sd("plugin", "list", "--json").stdout)
+        entries = self.listed()
         dashboard = str(REPO_ROOT / "dashboard")
         sys.path.insert(0, dashboard)
         self.addCleanup(sys.path.remove, dashboard)
@@ -1768,7 +1919,7 @@ class StalledRootTests(PluginFixture):
         self.assertFalse(worker.is_alive(), "the list waited on the stalled root past its bound")
         self.assertEqual(done, [0])
         silent = "its sd-plugin.json did not answer within 0.3s"
-        self.assertEqual([(e["root"], e["readable"], e.get("prefix")) for e in json.loads(shown.getvalue())],
+        self.assertEqual([(e["root"], e["readable"], e.get("prefix")) for e in json.loads(shown.getvalue()) if not e.get("builtin")],
                          [(stalled, False, None), (owner, True, "pp")])
         self.assertIn(f"warning: skipped plugin root {stalled}: {silent}", said.getvalue())
 
@@ -2134,11 +2285,6 @@ class LifecycleTests(PluginFixture):
         for root in (self.alpha, self.beta):
             added = self.run_sd("plugin", "add", str(root))
             self.assertEqual(added.returncode, 0, added.stderr)
-
-    def listed(self) -> list[dict[str, object]]:
-        result = self.run_sd("plugin", "list", "--json")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return list(json.loads(result.stdout))
 
     def run_in(self, *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
         return self.run_sd(*args, stdin=stdin)

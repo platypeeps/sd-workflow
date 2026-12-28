@@ -20,8 +20,10 @@ import re
 import subprocess
 import unittest
 from html.parser import HTMLParser
+from pathlib import Path
 
 from sd_dashboard.v2 import plugins, registry
+from support import page_files, with_built_ins  # type: ignore[import-not-found]
 from test_v2_tasks import (
     FETCH_JS,
     LIST_JS,
@@ -37,9 +39,10 @@ STATIC = V2 / "static"
 SHELL_CSS = (STATIC / "shell.css").read_text(encoding="utf-8")
 # The foundation's own files (test_v2_foundation pins them) are neither page nor shell code.
 FOUNDATION = ("tokens.css", "theme.js", "annunciator-strip.css", "annunciator-strip.js")
-PAGE_CSS = {p.name: p.read_text(encoding="utf-8") for p in STATIC.glob("*.css") if p.name not in ("shell.css", *FOUNDATION)}
-PAGE_JS = {p.name: p.read_text(encoding="utf-8") for p in STATIC.glob("*.js")
+PAGE_CSS = {p.name: p.read_text(encoding="utf-8") for p in page_files("css") if p.name not in ("shell.css", *FOUNDATION)}
+PAGE_JS = {p.name: p.read_text(encoding="utf-8") for p in page_files("js")
            if p.name not in ("shell.js", "markup.js", "sections.js", "read.js", *FOUNDATION)}
+PAGE_TEXT = {p.name: p.read_text(encoding="utf-8") for p in page_files("js")}
 # The ledger rules every page that draws one shares; shell.css holds the one copy (sd:2588, sd:2680).
 SHARED = (
     ".ledger { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }",
@@ -498,7 +501,7 @@ R.text = String(list.help('Drag a card.')); R.none = String(list.help(''));""")
 
     def test_no_view_text_caption_or_table_header_holds_how_to_or_legend_words(self):
         heads = []
-        for page in V2.glob("*.html"):
+        for page in page_files("html"):
             text = page.read_text(encoding="utf-8")
             heads += [(page.name, t) for t in re.findall(r"<caption[^>]*>(.*?)</caption>", text, re.S)]
             heads += [(page.name, t) for t in re.findall(r'<div class="panel-head">\s*<div>(.*?)</div>', text, re.S)]
@@ -649,7 +652,7 @@ R.days = String(list.range('days', ['1', '7', '30'], '30')); R.any = String(list
         written once, in shell.list.range; each page below calls it, and a page that draws its own fails here."""
         span = r"\d+ ?(?:h|d|w|mo|m|y|hours?|days?|weeks?|months?|years?)"
         own = re.compile(rf"""['"](?:Time r|R)ange['"],\s*(?:\[|html|[A-Z])|aria-label="(?!Help)[^"]*(?:[Rr]ange|[Ww]indow)"|data-range|<(?:button|option)[^>]*>{span}</|(?:label|id): '{span}'""")
-        files = sorted([*(V2 / "static").glob("*.js"), *V2.glob("*.html")])
+        files = sorted([*page_files("js"), *page_files("html")])
         found = {f.name: own.findall(f.read_text(encoding="utf-8")) for f in files if f.name != "shell.js"}
         self.assertEqual({name: hits for name, hits in found.items() if hits}, {})
         for old in ('<button type="button" data-range="7d">7d</button>', "fseg('range', 'Range', [{ v: '1h' }])", '<div class="chips" aria-label="Range">',
@@ -738,7 +741,7 @@ class TheSharedRules(unittest.TestCase):
 
     def test_one_ledger_layout_auto_with_no_colgroup(self):
         self.assertNotIn("table-layout", SHELL_CSS)
-        for name, text in {**PAGE_CSS, **PAGE_JS, **{p.name: p.read_text(encoding="utf-8") for p in V2.glob("*.html")}}.items():
+        for name, text in {**PAGE_CSS, **PAGE_JS, **{p.name: p.read_text(encoding="utf-8") for p in page_files("html")}}.items():
             with self.subTest(name):
                 self.assertFalse("table-layout" in text or "<colgroup" in text)
 
@@ -747,7 +750,7 @@ class OneLayoutOnEveryPage(unittest.TestCase):
     """Pack sd:7084: views switch only in the rail; a section head's actions are quiet and one size; filters sit in the
     filter row, not the toolbar."""
 
-    PAGES = {p.name: p.read_text(encoding="utf-8") for p in V2.glob("*.html")}
+    PAGES = {p.name: p.read_text(encoding="utf-8") for p in page_files("html")}
 
     def test_the_shell_draws_no_tab_row(self):
         """The rail's sub nav is the one view switch; #viewswitch is only the marker for views with no panel."""
@@ -899,9 +902,9 @@ function run(argv) {
         """Every bar in the pack's pages, with what the page's scripts draw into it, and every bar a script draws whole."""
         self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn", SHELL_CSS)
         held, bars = {}, 0
-        for path in sorted(V2.glob("*.html")):
+        for path in page_files("html"):
             page = path.read_text(encoding="utf-8")
-            scripts = [PAGE_JS[name] for name in re.findall(r'src="/ui/([\w-]+\.js)"', page) if name in PAGE_JS and name != "shell.js"]
+            scripts = [PAGE_JS[name] for name in re.findall(r'src="/ui/(?:[\w-]+/)?([\w-]+\.js)"', page) if name in PAGE_JS and name != "shell.js"]
             lines = page.splitlines()
             for at, line in enumerate(lines):
                 if not self.BAR.search(line):
@@ -939,7 +942,7 @@ class EveryFoldControlIsALink(unittest.TestCase):
     FOLD = re.compile(r"\b(Show (all|fewer|more|the first|only)|Expand all|Collapse all)\b|data-[\w-]*more|id=\"[\w-]*more\"|data-tfold")
 
     def test_no_fold_or_show_all_control_carries_btn(self):
-        sources = {**PAGE_JS, "shell.js": SHELL_JS, **{p.name: p.read_text(encoding="utf-8") for p in V2.glob("*.html")}}
+        sources = {**PAGE_JS, "shell.js": SHELL_JS, **{p.name: p.read_text(encoding="utf-8") for p in page_files("html")}}
         found, wrong = [], []
         for name, text in sources.items():
             for m in re.finditer(r"<button\b([^>]*)>(.*?)</button>", text, re.S):
@@ -964,7 +967,7 @@ class EveryDialogHasAClose(unittest.TestCase):
 
     maxDiff = None
     X = re.compile(r'data-dlg-x|\$\{(CLOSE_X|window\.shell\.closeX)\}')
-    SOURCES = {**PAGE_JS, "shell.js": SHELL_JS, **{p.name: p.read_text(encoding="utf-8") for p in V2.glob("*.html")}}
+    SOURCES = {**PAGE_JS, "shell.js": SHELL_JS, **{p.name: p.read_text(encoding="utf-8") for p in page_files("html")}}
 
     def test_each_dialog_form_carries_the_x_and_one_cancel(self):
         forms, wrong = [], []
@@ -1060,7 +1063,7 @@ class TheViewPicker(unittest.TestCase):
     """sd:5641: a page's layout menu (Tasks' List, Board, Matrix; the Queue's Table, Flow, Stages; Writing's Board, Editor) is the shell's one viewPick."""
 
     def test_each_page_with_a_view_menu_wires_it_through_the_shell(self):
-        pages = sorted(p.stem for p in V2.glob("*.html") if 'class="viewpick"' in p.read_text(encoding="utf-8"))
+        pages = sorted(p.stem for p in page_files("html") if 'class="viewpick"' in p.read_text(encoding="utf-8"))
         self.assertEqual(pages, ["tasks", "today"])  # Writing's left for the sdw plugin (pack sd:11262)
         for name in pages:
             with self.subTest(name):
@@ -1079,7 +1082,7 @@ class TheHallmarkStamp(unittest.TestCase):
     """sd:1333: every v2 stylesheet names the Hallmark run it came from; fonts.css is a font list, not a design."""
 
     def test_every_stylesheet_but_fonts_carries_a_hallmark_stamp(self):
-        for path in sorted(STATIC.glob("*.css")):
+        for path in page_files("css"):
             if path.name == "fonts.css":
                 continue
             with self.subTest(path.name):
@@ -1415,7 +1418,7 @@ class TheTableGrammar(unittest.TestCase):
         # 899px and narrower (sd:5490). The shell's hide rule must win over every page rule that gives a table row a display.
         rule = re.compile(r"([^{}@]+)\{([^{}]*)\}")
         setters = {}
-        for css in sorted(STATIC.glob("*.css")):
+        for css in page_files("css"):
             if css.name == "shell.css":
                 continue
             for sel, body in rule.findall(css.read_text(encoding="utf-8")):
@@ -1471,7 +1474,7 @@ def page_tables(page):
     """Each table the page or a script it loads draws, as (key, attributes); the key is its label, id, class or caption."""
     text = page.read_text(encoding="utf-8")
     sources = [text] + [(STATIC / f"{name}.js").read_text(encoding="utf-8")
-                        for name in re.findall(r'<script src="/ui/([\w-]+)\.js"', text)
+                        for name in re.findall(r'<script src="/ui/(?:[\w-]+/)?([\w-]+)\.js"', text)
                         if name not in SHELL_SCRIPTS and (STATIC / f"{name}.js").exists()]
     for source in sources:
         for found in TABLE.finditer(source):
@@ -1496,7 +1499,7 @@ def page_finds(page):
 class TheToolbarStandard(unittest.TestCase):
     """sd:5281: every page puts its controls on at most two rows from the shared standard, not in its head."""
 
-    PAGES = sorted(V2.glob("*.html"))
+    PAGES = page_files("html")
     HEAD = {"head", "home-head"}
     # The controls the standard moved out of the head: Shapeshift, a page's view group, its range and its filter box.
     MOVED = {"shift", "views", "range", "filter", "repo-scope", "place-switch"}
@@ -1557,7 +1560,7 @@ class TheToolbarStandard(unittest.TestCase):
             if not own or not others:
                 continue
             text = page.read_text(encoding="utf-8")
-            scripts = "".join((STATIC / f"{n}.js").read_text(encoding="utf-8") for n in re.findall(r'<script src="/ui/([\w-]+)\.js"', text)
+            scripts = "".join(PAGE_TEXT[f"{n}.js"] for n in re.findall(r'<script src="/ui/(?:[\w-]+/)?([\w-]+)\.js"', text)
                               if n not in SHELL_SCRIPTS and (STATIC / f"{n}.js").exists())
             with self.subTest(page=page.name, tables=others):
                 self.assertTrue(re.search(r"\bshell\.filter\((q|Q)\)", scripts), "the page's bar never hands its text to the shell")
@@ -1571,7 +1574,7 @@ class TheToolbarStandard(unittest.TestCase):
             text = page.read_text(encoding="utf-8")
             if "data-shift" not in text:
                 continue
-            scripts = "".join((STATIC / f"{n}.js").read_text(encoding="utf-8") for n in re.findall(r'<script src="/ui/([\w-]+)\.js"', text)
+            scripts = "".join(PAGE_TEXT[f"{n}.js"] for n in re.findall(r'<script src="/ui/(?:[\w-]+/)?([\w-]+)\.js"', text)
                               if n not in SHELL_SCRIPTS and (STATIC / f"{n}.js").exists())
             with self.subTest(page=page.name):
                 if any(a.get("data-tfilter") == "page" for _k, a in page_tables(page)):
@@ -1650,7 +1653,7 @@ class EveryToolbarHasOneOrder(unittest.TestCase):
     right. HOA's Alarms row put the column filter after Acknowledge all; Queue's Show chips, Contributions' scope radios,
     Metrics' range chips and HOA's Tasks segments each drew a segment group of another size."""
 
-    PAGES = sorted(V2.glob("*.html"))
+    PAGES = page_files("html")
     SEGMENTS = {"viewswitch", "place-switch", "vseg"}
 
     @staticmethod
@@ -1722,7 +1725,7 @@ class EverySetAsideIsOneSegmentGroup(unittest.TestCase):
         self.assertTrue(out["seg"].startswith('<div class="vseg" role="group" aria-label="Parked rows">'))
 
     def test_no_page_keeps_a_set_aside_toggle_of_its_own(self):
-        pages = [p.read_text(encoding="utf-8") for p in V2.glob("*.html")] + list(PAGE_JS.values())
+        pages = [p.read_text(encoding="utf-8") for p in page_files("html")] + list(PAGE_JS.values())
         for text in pages:
             for toggle in ("Show hidden", "show-parked", "f-hidden", "Parked only", "Hide hidden"):
                 self.assertNotIn(toggle, text)
@@ -1756,7 +1759,7 @@ class EveryPageHasOneReadAgain(unittest.TestCase):
     (window.PAGE_AGAIN) is the one re-read control on a page: no Observed cell re-reads and no page draws its own Read
     again. Every source refresh is a Refresh <what> command, so its label names what it refreshes."""
 
-    PAGES = {**PAGE_JS, **{p.name: p.read_text(encoding="utf-8") for p in V2.glob("*.html")}}
+    PAGES = {**PAGE_JS, **{p.name: p.read_text(encoding="utf-8") for p in page_files("html")}}
 
     def test_no_page_draws_a_second_read_again_control(self):
         for name, text in self.PAGES.items():
@@ -1785,7 +1788,7 @@ class EveryDisclosureHasOneArrow(unittest.TestCase):
         self.assertIn("details:not(.fpick, .usage-drop)[open] > summary::before { content: '▾'; }", SHELL_CSS)
 
     def test_no_page_draws_its_own_arrow(self):
-        for css in STATIC.glob("*.css"):
+        for css in page_files("css"):
             if css.name != "shell.css":
                 self.assertNotIn("summary::before", css.read_text(encoding="utf-8"), css.name)
 
@@ -2405,6 +2408,8 @@ view.show('cadence'); R.back = shown();""", host=True)
 #: The rail's own lines, cut out of shell.js: the groups, where a plugin page joins them, their order, and the markup.
 RAIL_GROUPS = re.search(r"^  const GROUPS = \[\n.*?^  const hrefOf = name => PAGES\[name\];$", SHELL_JS, re.S | re.M)
 RAIL_BADGES = re.search(r"^  const counts = Object\.assign.*?^  const badge = [^\n]*$", SHELL_JS, re.S | re.M)
+#: Every entry shell.js writes, served: a test that turns one off sets SHELL_PAGES itself.
+RAIL_PAGES = {name: f"/{name.lower()}" for name in re.findall(r"\['([^']+)', '[a-z-]+', '[a-z]?'(?:, '[^']*')?\]", RAIL_GROUPS.group(0).split("\n  ];")[0])} if RAIL_GROUPS else {}
 RAIL_NAV = re.search(r'<nav aria-label="Sections" id="sections">.*?\n    </nav>', SHELL_JS, re.S)
 
 
@@ -2421,7 +2426,8 @@ class TheRail(unittest.TestCase):
         groups_js, badges_js, nav_js = cuts
         script = ("var window = globalThis, OUT = { error: null };\n" + MARKUP_JS + "\nconst { html } = window.markup;\n"
                   f"var document = {{ body: {{ dataset: {{ page: {json.dumps(page)} }} }} }};\n"
-                  "const ICON = n => html`<svg data-icon=\"${n}\"></svg>`;\n" + before + "\ntry {\n"
+                  "const ICON = n => html`<svg data-icon=\"${n}\"></svg>`;\n"
+                  f"window.SHELL_PAGES = {json.dumps(RAIL_PAGES)};\n" + before + "\ntry {\n"
                   + groups_js + "\nconst page = document.body.dataset.page;\n" + badges_js
                   + "\nOUT.nav = html`" + nav_js + "`.text; OUT.feedback = FEEDBACK; OUT.button = FB_ON; OUT.usual = RAIL_DEFAULT;\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; }\n"
                   "function run() { return JSON.stringify(OUT); }\n")
@@ -2470,28 +2476,28 @@ class TheRail(unittest.TestCase):
         _, nav = self.rail("Learning")
         self.assertIn('<ul class="subnav" aria-label="Files pages">', nav)
         # The sub-entry that is the page is the current one; its entry is not.
-        self.assertRegex(nav, r'data-section="Learning" aria-current="page" data-unbuilt><span class="nm">Learning</span>')
+        self.assertRegex(nav, r'data-section="Learning" aria-current="page"><span class="nm">Learning</span>')
         self.assertNotRegex(nav, r'data-section="Files"[^>]*aria-current')
         self.assertIn('.rail nav .subnav[hidden] { display: none; }', SHELL_CSS)
 
     def test_an_entry_with_no_page_opens_its_first_sub_entry(self):
-        """sd:15969: Files has no page. A click on it answered "not built yet"; it now opens the first sub-entry, in the operator's order. An entry with a page keeps it, and one with neither stays unbuilt."""
+        """sd:15969: Files has no page. A click on it answered "not built yet"; it now opens the first sub-entry, in the operator's order. An entry with a page keeps it, and one with neither is not listed (sd:16113)."""
         pages = "window.SHELL_PAGES = { Designs: '/designs', Studio: '/studio', Activity: '/activity' };\n"
 
         def link(nav, name):
-            found = re.search(rf'<a href="([^"]*)" data-section="{name}"([^>]*)>', nav)
-            return found.group(1), "data-unbuilt" in found.group(2)
+            found = re.search(rf'<a href="([^"]*)" data-section="{name}"', nav)
+            return found and found.group(1)
 
         _, nav = self.rail(before=pages)
-        self.assertEqual(link(nav, "Files"), ("/designs", False))
-        self.assertEqual(link(nav, "Activity"), ("/activity", False), "an entry's own page wins over its sub-entries")
-        self.assertEqual(link(nav, "Watches"), ("#", True), "no page and no sub-entry: still unbuilt")
+        self.assertEqual(link(nav, "Files"), "/designs")
+        self.assertEqual(link(nav, "Activity"), "/activity", "an entry's own page wins over its sub-entries")
+        self.assertIsNone(link(nav, "Watches"), "no page and no sub-entry: no entry")
         _, ordered = self.rail(before=pages + "window.SHELL_ORDER = { Files: ['Studio'] };\n")
-        self.assertEqual(link(ordered, "Files"), ("/studio", False))
+        self.assertEqual(link(ordered, "Files"), "/studio")
         # sd:15996: a sub-entry with no page linked to an empty address, which reloads the page it is on.
-        self.assertEqual([link(nav, name) for name in ("Documents", "Designs")], [("#", True), ("/designs", False)])
+        self.assertEqual([link(nav, name) for name in ("Documents", "Designs")], [None, "/designs"])
         _, skipped = self.rail(before=pages + "window.SHELL_ORDER = { Files: ['Documents'] };\n")
-        self.assertEqual(link(skipped, "Files"), ("/designs", False), "the first sub-entry that has a page")
+        self.assertEqual(link(skipped, "Files"), "/designs", "the first sub-entry that has a page")
 
     def test_a_sub_page_keeps_its_entrys_own_views_beside_the_pages_under_it(self):
         """sd:15969: on a page under Today the list held the pages and not Today's views, so Needs you, Queue and the rest
@@ -2546,7 +2552,7 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
 
         R, said = went("{}")
         self.assertEqual(R, {"files": "/designs", "activity": "/activity", "crates": "/acorns", "key": "/acorns", "said": [], "empty": ["", ""]})
-        self.assertEqual(said, ["Empty is not built yet, and has no classic screen."] * 2, "no page and no sub-entry keeps the toast")
+        self.assertEqual(said, [], "no page and no sub-entry: no entry, no g key and nothing said (sd:16113)")
         R, _ = went("{ Files: ['Studio'], Crates: ['Barrels'] }")
         self.assertEqual((R["files"], R["crates"], R["key"]), ("/studio", "/barrels", "/barrels"))
 
@@ -2678,8 +2684,8 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertNotIn('title="1 new', closed, "a badge whose state is ok does not show")
         _, opened = self.rail("Files", before=counts)
         self.assertIn('<span class="nm">Files</span></a>', opened)
-        self.assertIn('data-section="Studio" data-unbuilt><span class="nm">Studio</span><span class="count warning" title="2 late">2', opened)
-        self.assertIn('data-section="Learning" data-unbuilt><span class="nm">Learning</span><span class="count info" title="5 due">5', opened)
+        self.assertIn('data-section="Studio"><span class="nm">Studio</span><span class="count warning" title="2 late">2', opened)
+        self.assertIn('data-section="Learning"><span class="nm">Learning</span><span class="count info" title="5 due">5', opened)
 
     def test_files_opens_the_first_of_its_pages_and_personal_its_place(self):
         pages = "window.SHELL_PAGES = { Today: '/', Documents: '/documents', Designs: '/designs' };\n"
@@ -2689,7 +2695,21 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         _, nav = self.rail(before=pages + "window.SHELL_ORDER = { Files: ['Documents'] };\n")
         self.assertIn('<a href="/documents" data-section="Files">', nav, "the operator's order picks the page")
         self.assertIn('<a href="/places?realm=personal" data-section="Personal">', nav)
-        self.assertIn('<a href="#" data-section="Notes" data-unbuilt>', nav, "a section no page serves shows as not built")
+        self.assertNotIn('data-section="Notes"', nav, "a section no page serves is not listed")
+
+    def test_a_page_under_an_entry_that_is_off_sits_by_name(self):
+        """sd:16113: with a built-in off, its entry is in no list, and a page placed under, after or before it stands by name."""
+        def pages(*off):
+            return f"window.SHELL_PAGES = {json.dumps({name: at for name, at in RAIL_PAGES.items() if name not in off})};\n"
+        area = "window.SHELL_PLUGINS = [{ label: 'Pings', route: '/pings', views: [], area: { icon: 'package', key: '', group: '%s', under: '%s', after: '%s' } }];\n"
+
+        self.assertEqual(dict(self.rail(before=pages("Messages"))[0])["Now"], [["Today", True, ["Briefs"]], "Decide"])
+        self.assertNotIn("Messages", self.rail(before=pages("Messages") + "window.SHELL_ORDER = { Now: ['Messages'] };\n")[1])
+        self.assertEqual(dict(self.rail(before=pages() + area % ("", "Messages", ""))[0])["Now"][-1], ["Messages", False, ["Pings"]])
+        self.assertEqual(dict(self.rail(before=pages("Messages") + area % ("", "Messages", ""))[0])["Areas"], ["Personal", "Pings"])
+        self.assertEqual(dict(self.rail(before=pages("Messages") + area % ("", "", "Messages"))[0])["Areas"], ["Personal", "Pings"])
+        self.assertEqual(dict(self.rail(before=pages("Messages") + area % ("Now", "", "Messages"))[0])["Now"],
+                         [["Today", True, ["Briefs"]], "Decide", "Pings"])
 
     def test_the_public_link_opens_an_issue_in_the_repository_of_the_page_shown(self):
         """Operator 2026-12-24: Feedback's public link opens the new-issue page of the page's own repository (SHELL_FEEDBACK,
@@ -2866,7 +2886,7 @@ class TheShapeshiftBar(unittest.TestCase):
     def test_no_page_carries_a_copy_of_the_bar(self):
         # Reports, Activity, Briefs and Today drew the bar in their markup and wired it in their script; the shell draws it
         # now on every page that marks row 1 (data-shift). The pages whose own bar has readings of its own keep theirs.
-        marked = [p for p in sorted(V2.glob("*.html")) if "data-shift" in p.read_text(encoding="utf-8")]
+        marked = [p for p in page_files("html") if "data-shift" in p.read_text(encoding="utf-8")]
         # sd:15772: Contributions and GitHub are the GitHub plugin's documents now, so the pack holds neither.
         for name in ("jobs", "activity", "briefs", "today", "machines", "designs", "decide"):
             self.assertIn(V2 / f"{name}.html", marked)
@@ -2874,8 +2894,8 @@ class TheShapeshiftBar(unittest.TestCase):
             self.assertFalse((V2 / f"{name}.html").exists(), name)
         for page in marked:
             text = page.read_text(encoding="utf-8")
-            files = [(page.name, text)] + [(f"{n}.js", (STATIC / f"{n}.js").read_text(encoding="utf-8"))
-                                           for n in re.findall(r'<script src="/ui/([\w-]+)\.js"', text)
+            files = [(page.name, text)] + [(f"{n}.js", PAGE_TEXT[f"{n}.js"])
+                                           for n in re.findall(r'<script src="/ui/(?:[\w-]+/)?([\w-]+)\.js"', text)
                                            if n not in SHELL_SCRIPTS and (STATIC / f"{n}.js").exists()]
             for name, body in files:
                 with self.subTest(page=page.name, file=name):
@@ -2974,7 +2994,7 @@ class TheSelect(unittest.TestCase):
         self.assertRegex(SHELL_CSS, r'(?m)^\.fpick > summary, button\[aria-haspopup="listbox"\] \{')
         self.assertIn('.fpick:has(:checked) > summary, button[aria-haspopup="listbox"]:has(> .n) {', SHELL_CSS)
         buttons = set()
-        for path in sorted(STATIC.glob("*.js")):
+        for path in page_files("js"):
             for cls in re.findall(r'<button[^>]*class="([\w-]+)"[^>]*aria-haspopup="listbox"', path.read_text(encoding="utf-8")):
                 buttons.add(cls)
         self.assertEqual(buttons, {"pick"})
@@ -2988,7 +3008,7 @@ class TheSelect(unittest.TestCase):
         # face (decision #24588). The card tiles' borderless pickers (.tile-f) are the one exception, outside the shared rule.
         redraw = re.compile(r"(?:^|;)\s*(?:background|border|appearance|border-radius|padding|outline|font|font-family|color|box-shadow)\s*:")
         found = []
-        for path in sorted(STATIC.glob("*.css")):
+        for path in page_files("css"):
             css = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S)
             for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
                 if selector.strip().startswith(":where("):
@@ -3011,7 +3031,7 @@ class TheOneViewModel(unittest.TestCase):
     page declares by name has its panel, unless the page draws the switch into #viewswitch (a view that filters one list).
     """
 
-    PAGES = {p.stem: p.read_text(encoding="utf-8") for p in V2.glob("*.html")}
+    PAGES = {p.stem: p.read_text(encoding="utf-8") for p in page_files("html")}
     # Tasks' List, Board and Matrix show one list three ways: a layout, not an area.
     # Their ids predate the switch; the page keeps a realm of the same id out of PAGE_VIEWS (tasks.js).
     # Topics is a whole page, whose one section kept its id when it left Briefs (sd:15977).
@@ -3023,7 +3043,7 @@ class TheOneViewModel(unittest.TestCase):
         document holds the panel. A script sets the list, or adds its own to it (`(window.PAGE_VIEWS || []).concat`)."""
         views: set[str] = set()
         kept: set[str] = set()
-        for name in re.findall(r'src="/ui/([\w-]+\.js)', self.PAGES[stem]):
+        for name in re.findall(r'src="/ui/(?:[\w-]+/)?([\w-]+\.js)', self.PAGES[stem]):
             js = PAGE_JS.get(name, "")
             block = re.search(r"^ *window\.PAGE_VIEWS = (\(window\.PAGE_VIEWS \|\| \[\]\)\.concat\()?([^{;\n]*\[?\n?\s*\{ id: .*?\])(\.filter\(v => [^\n]*\))?\)?;", js, re.S | re.M)
             if not block:
@@ -3042,12 +3062,13 @@ class TheOneViewModel(unittest.TestCase):
 
     def test_every_rail_page_is_read(self):
         from sd_dashboard import v2
+        with_built_ins(self)
         # A page served only under another section's route (watch.html, sd:11214) is not a rail page.
         more = {html.removesuffix(".html") for entry in v2.registry.PAGES for _, html in entry.more}
         # sd:15772: one rail page shares another's document: Learning is on documents.html.
-        self.assertEqual(set(self.PAGES) - more, {entry.html.removesuffix(".html") for entry in v2.registry.PAGES},
+        self.assertEqual(set(self.PAGES) - more, {Path(entry.html).stem for entry in v2.registry.PAGES},
                          "a page joined the rail without this test reading it")
-        self.assertEqual({entry.section: entry.html for entry in v2.registry.PAGES if entry.html != f"{entry.name}.html"},
+        self.assertEqual({entry.section: entry.html for entry in v2.registry.PAGES if Path(entry.html).name != f"{entry.name}.html"},
                          {"Learning": "documents.html"})
 
     def test_no_page_draws_tabs_outside_the_shells_view_switch(self):
@@ -3193,7 +3214,7 @@ class ThePaneWithoutDetails(unittest.TestCase):
 
     def test_only_the_pages_with_no_detail_rows_have_no_details_and_the_shell_shows_chat(self):
         v2 = V2
-        bare = sorted(p.stem for p in v2.glob("*.html") if 'id="details"' not in p.read_text(encoding="utf-8"))
+        bare = sorted(p.stem for p in page_files("html") if 'id="details"' not in p.read_text(encoding="utf-8"))
         # Queue's open lane shows in Details since sd:5921.
         # Messages (sd:11382) has no row to show in Details: its groups open in place.
         # The core's area page (sd:15783) lists no row: it links the core pages that do.

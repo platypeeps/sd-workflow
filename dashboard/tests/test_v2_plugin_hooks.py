@@ -35,6 +35,7 @@ from sd_dashboard import (
 )
 from sd_dashboard.v2 import plugins
 from sd_db import runner_exec, votes, writes
+from support import with_built_ins  # type: ignore[import-not-found]
 
 from .test_workflow_actions import BrowserSession
 
@@ -329,7 +330,8 @@ class ThePluginHooks(Hooks):
                     if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.fullmatch(r"dashboard\.(?!(?:sh|js|css|html|py|json)$)[a-z][a-z0-9_]*", node.value):
                         named.add(node.value)
         self.assertIn("dashboard.realms", named)
-        declared = {entry.key for page in v2.registry.collect(v2.registry.__path__, v2.registry.__name__) for entry in page.settings}
+        with_built_ins(self)
+        declared = {entry.key for page in v2.registry.PAGES for entry in page.settings}
         self.assertEqual(sorted(named - settings_screen.core_keys() - declared), [])
 
     def test_a_setting_takes_no_key_a_manifest_declares(self):

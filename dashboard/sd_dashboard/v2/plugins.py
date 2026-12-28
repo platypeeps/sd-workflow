@@ -6,7 +6,7 @@ the folder and its `static/` files serve at `/ui/<prefix>/<name>`. Plugin code i
 explicit `sd plugin add`, and runs in this process as a core page does.
 
 A plugin whose pages cannot serve is skipped whole, and Health names why (`SKIPPED`): its manifest does not read or
-carries an error, a module raises on import, a route or API path sits outside `/<prefix>` and `/api/<prefix>/`, a
+carries an error, a module raises on import, a route or API path sits outside `/<prefix>` and `/api/<prefix>`, a
 route, section or static name collides with a core one, its HTML is not a file inside the folder, a file does not
 read, or what `PAGE` declares beyond its routes does not check (`_undeclarable`, sd:13737): a journal command or an
 upload outside `/api/<prefix>/`, an upload at another POST's address, a setting row another page, the core or a
@@ -208,13 +208,14 @@ def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: s
         return f"section {page.section} is another plugin page's"
     for api in page.api:
         where = api.path or api.example
-        if not where.startswith(f"/api/{prefix}/") or (api.pattern and not (
+        # `/api/<prefix>` itself is the plugin's too (sd:16113), as its page `/<prefix>` is; never `/api/<prefix>x`.
+        if api.path != f"/api/{prefix}" and not where.startswith(f"/api/{prefix}/") or (api.pattern and not (
                 _within(api.pattern, f"/api/{prefix}/") and api.matches(api.example))):
-            return f"API route {api.path or api.pattern} is outside /api/{prefix}/"
+            return f"API route {api.path or api.pattern} is outside /api/{prefix}"
         if (api.read and _core_request("GET", api)) or (api.write and _core_request("POST", api)):
             return f"API route {api.path or api.pattern} answers a request that is the core's"
-    if page.count and not page.count.startswith(f"/api/{prefix}/"):
-        return f"badge read {page.count} is outside /api/{prefix}/"
+    if page.count and page.count != f"/api/{prefix}" and not page.count.startswith(f"/api/{prefix}/"):
+        return f"badge read {page.count} is outside /api/{prefix}"
     for entry in page.raw:
         where, under = entry.path or entry.pattern, f"/{prefix}/"
         if not _within(where, under) or not entry.matches(entry.path or entry.example):
@@ -466,6 +467,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
         assets.update(data)
         html.update(texts)
         loaded.append({"prefix": prefix, "root": root, "head": entry.get("head"), "name": entry.get("name"),
+                       "builtin": bool(entry.get("builtin")),
                        "area_key": "area" in (entry.get("config") or ()),
                        "routes": [page.routes[0] for page in found]})
     return tuple(pages), assets, html, loaded, skipped
