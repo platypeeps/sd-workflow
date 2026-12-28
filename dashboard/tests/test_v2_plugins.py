@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import health_screen, pack_library, v2
+from sd_dashboard import health_screen, pack_library, places, v2
 from sd_dashboard.v2 import plugins
 from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
 
@@ -205,6 +205,33 @@ class ThePluginPages(BrowserSession):
                 self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], ["its area takes an icon name, a one-letter key and a realm id"])
                 self.assertIsNone(v2.page("/ex"), "the plugin is skipped whole")
                 self.assertIn("window.SHELL_PLUGINS = [];", v2.sections().decode())
+
+    def test_a_plugins_area_setting_places_its_page_for_a_request_with_a_session(self):
+        """sd:16137: a page that declares no `Area` sits under the area `sd config set ex.area` names; an unknown one
+        leaves it under Plugins with the reason. The setting is the operator's own, so no session means no place."""
+        self.register("acme", "Acme", "/acme", AREA.format(area='Area(icon="map", realm="acme")').replace("Example Area", "Acme")
+                      .replace("/ex/area", "/acme").replace("ex.html", "acme.html"))
+        manifest = self.tmp / "ex" / "sd-plugin.json"
+        manifest.write_text(json.dumps({"prefix": "ex", "dashboard": {"pages": "pages"},
+                                        "config": {"area": {"description": "The area the page sits under"}}}), encoding="utf-8")
+        plugins.install()
+        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] in ("ex", "acme")], [])
+
+        def listed(headers):
+            places._AREA_KEYS["at"] = float("-inf")
+            body = self.request("/ui/sections.js", headers=headers)[2]
+            return next(row for row in json.loads(re.search(r"window\.SHELL_PLUGINS = (.*?);\n", body).group(1)) if row["label"] == "Example")
+
+        plain, signed = {"label": "Example", "route": "/ex", "views": []}, {"Cookie": self.cookie}
+        self.assertEqual(listed(signed), plain)
+        for value, more in (("acme", {"area": {"icon": "package", "key": "", "realm": "", "group": "", "under": "Acme", "after": "", "before": "", "type": ""}}),
+                            ("personal", {"area": {"icon": "package", "key": "", "realm": "", "group": "", "under": "Personal", "after": "", "before": "", "type": ""}}),
+                            ("nowhere", {"unplaced": "ex.area names nowhere, which is no area here. The areas are: acme, personal."})):
+            with self.subTest(value=value):
+                done = subprocess.run([str(pack_library().parent / "bin" / "sd"), "config", "set", "ex.area", value], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(listed(signed), {**plain, **more})
+                self.assertEqual(listed({}), plain)
 
     def test_a_page_whose_area_type_is_not_work_or_personal_or_names_no_area_skips_the_plugin(self):
         """sd:16132: a misspelt type read as personal, and one on a page that stands for no area was read by nothing."""

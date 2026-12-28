@@ -859,7 +859,7 @@ class Dashboard(BaseHTTPRequestHandler):
                     self.reads.release()
             self.badges.refresh_later(self._refresh_badges)
         self._send(200, v2.sections(badges, realms, documents.pinned() if session else [], order, first, feedback=session,
-                                    sample=self.sample),
+                                    sample=self.sample, placed=places.setting_areas() if session else None),
                    "text/javascript; charset=utf-8")
 
     def _refresh_badges(self):
