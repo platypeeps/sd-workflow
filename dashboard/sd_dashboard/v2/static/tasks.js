@@ -522,9 +522,9 @@ addEventListener('DOMContentLoaded', () => {
     const w = SWEEP_NAME[place()] && SWEEPS?.[place()];
     // Each realm tab carries its open tasks (sd:5524, sd:8018): a done row, cancelled ones too, is listed but not counted.
     V.areaCounts(!READ ? null : Object.fromEntries(V.areas().map(a => [a.id, listed().filter(t => t.status !== 'done' && inPlace(t, a.id || 'all')).length])));
-    // Open counts as the realm tab does: the listed rows, not the scheduled ones.
+    // Open counts as the realm tab does: the listed rows, not the scheduled nor the done ones (sd:16158).
     const held = tasks.filter(t => t.parked && inPlace(t)).length;
-    put(document.getElementById('parked-seg'), window.shell.aside.buttons('parked', 'Parked', PARKED, { open: placed().length, aside: held }));
+    put(document.getElementById('parked-seg'), window.shell.aside.buttons('parked', 'Parked', PARKED, { open: placed().filter(t => t.status !== 'done').length, aside: held }));
     put(document.getElementById('subhead'), html`${place() === 'all' ? 'All areas · ' : ''}${parked ? `${parked} parked · ` : ''}${scheduled ? `${scheduled} scheduled · ` : ''}read ${READ ? html`<time class="rel" datetime="${READ}"></time>` : 'not yet'} · ${SUB[view]}${why}${w ? html` · <span class="sweep" data-sweep="${place()}">${SWEEP_NAME[place()]} ${sweepText(w)} ${C.rowActions('sweep:' + place())}</span>` : ''}`);
   }
   // The view menu (sd:5064): one button shows the current view's icon; its menu lists the three, one checked. The shell

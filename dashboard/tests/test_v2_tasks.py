@@ -4596,6 +4596,14 @@ class TheFilterAddress(ScreenCase):
                             search=search)
         return keys(out["R"]["list"]) | keys(out["R"]["board"]), out
 
+    def test_open_counts_no_done_task_in_any_layout(self):
+        """sd:16158: a done row (903) stays in the store after a switch from List to Board; Open is the one count shown."""
+        for start in ("list", "board", "matrix"):
+            for to in ("list", "board", "matrix"):
+                with self.subTest(start=start, to=to):
+                    _, out = self.listed(f"?view={start}", f"document.dispatchEvent(new CustomEvent('tasks:view', {{ detail: '{to}' }})); await flush(); R.seg = ELS['parked-seg'].html;")
+                    self.assertRegex(re.sub(r"<[^>]+>", " ", out["R"]["seg"]), r"Open\s+3\b")
+
     def test_only_the_sorted_header_carries_aria_sort_and_a_click_moves_it(self):
         """sd:2527: each column with an order sorts through its button; aria-sort is on the sorted th alone."""
         click = "ELS['view-list'].listeners.click[0]({ target: { closest: s => s === 'button[data-sort]' ? { dataset: { sort: 'due' } } : null } });"
