@@ -266,9 +266,9 @@ addEventListener('DOMContentLoaded', () => {
     $('journal-note').hidden = !skipped && !DOC?.journal_unread;
     put($('journal-note'), html`${skipped ? `${plural(skipped, 'exec note')} no known writer left ${skipped === 1 ? 'is' : 'are'} skipped.` : ''}${skipped && DOC?.journal_unread ? ' ' : ''}${DOC?.journal_unread ? `The journal reads the latest ${String(DOC.journal_cap)} exec notes; ${String(DOC.journal_unread)} older are not read.` : ''}`);
     const undated = DOC?.undated || [];
-    const leftOut = KINDS.filter(k => k.left_out).map(k => `${k.name}: ${k.left_out}.`).join(' ');
+    const leftOut = KINDS.filter(k => k.left_out).map(k => `${k.name}: ${k.left_out}. `).join('');
     $('undated').hidden = !undated.length && !leftOut;
-    put($('undated'), html`${leftOut}${undated.length && leftOut ? ' ' : ''}${undated.length ? html`${undated.join(', ')} failed or ${undated.length === 1 ? 'was' : 'were'} interrupted with no readable log time, so ${undated.length === 1 ? 'it has' : 'they have'} no place on this timeline. Management lists every job's state.` : ''}`);
+    put($('undated'), html`${leftOut}${undated.length ? html`${undated.join(', ')} failed or ${undated.length === 1 ? 'was' : 'were'} interrupted with no readable log time, so ${undated.length === 1 ? 'it has' : 'they have'} no place on this timeline. Management lists every job's state.` : ''}`);
   }
   $('empty').addEventListener('click', e => { if (e.target.closest('[data-clear]')) clearAll(); });
   $('pager').addEventListener('click', e => {
