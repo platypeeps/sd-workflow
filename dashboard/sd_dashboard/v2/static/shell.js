@@ -244,6 +244,19 @@
   const skipFirst = () => body.prepend(skip);
   document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', skipFirst) : skipFirst();
 
+  // build (sd:15925): on a preview server alone, one strip above the page says of which items and on which data. No control.
+  // preview:start
+  const shown = window.SHELL_PREVIEW;
+  if (shown) {
+    const strip = document.createElement('p');
+    strip.className = 'since';
+    strip.textContent = `Preview of ${shown.items.map(id => `sd:${id}`).join(' and ')}, ` + (shown.data === 'live'
+      ? 'on the live data: it saves nothing.'
+      : 'on a copy of the data: an edit stays here, and a button that runs something is refused.');
+    main.prepend(strip);
+  }
+  // preview:end
+
   // A page sets window.PAGE_ATTENTION = { state, n, what } and calls shell.attention() when it changes.
   // attention:start
   const attention = a => {
@@ -331,6 +344,13 @@
   // it, as a link's ?realm= does on Tasks, and areaCounts(rows or { id: n }, view) puts each area's count beside its name;
   // null for rows a failed read did not give, so every area says it was not read and none says 0 (sd:15890).
   const AREAS = [{ id: '', label: 'All areas' }, ...(window.SHELL_AREAS || []).filter(a => a.id)], AKEY = `sd.area.${location.pathname}`, areaN = {};
+  // A link whose count holds every area's rows says ?area=all (Today's and Tasks' to Decide): that is the pick, and it leaves
+  // the address, so a reload keeps a later one.
+  if (window.PAGE_AREAS && /[?&]area=all(&|$)/.test(location.search)) {
+    try { localStorage.setItem(AKEY, ''); } catch (_) {}
+    const rest = location.search.slice(1).split('&').filter(q => q !== 'area=all').join('&');
+    try { history.replaceState(history.state, '', `${location.pathname}${rest ? `?${rest}` : ''}${location.hash}`); } catch (_) {}
+  }
   let areaNow = ''; try { areaNow = localStorage.getItem(AKEY) || ''; } catch (_) {}
   if (!window.PAGE_AREAS || !AREAS.some(a => a.id === areaNow)) areaNow = '';
   const areaBox = document.createElement('label');

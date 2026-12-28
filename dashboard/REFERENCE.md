@@ -707,6 +707,7 @@ first two learned the hard way on 2026-08-28 when the page sat on
 | `REPO_ROOT` | `~/repos` — read by `collectors.py` itself; set it in `<config>/project-dashboard/.env` |
 | `SYSTEM_TOOLS_LABEL_PREFIX` | `local.system-tools` — launchd label prefix, kept once in `<config>/shared.env`; the dashboard's LaunchAgent is `<prefix>.sd-dashboard`, and Toolbox reads cron jobs as `<prefix>.cron.<job>` |
 | `JEV_JOB_TRIAGE` | unset (on) — `0`, `off`, `false`, `no` or `disabled` switches off the failed-job Jev shadow |
+| `SD_PREVIEW` | unset — item ids, comma-separated; makes the server a preview (`preview.py`): it registers the pages of those items, refuses every write on the live database, and takes row edits alone when the config's `database` names a copy; `install` copies it into the LaunchAgent |
 
 `dashboard.sh` exports whichever of `REPO_ROOT`, `SYSTEM_TOOLS_CONFIG` and
 `JEV_JOB_TRIAGE` are set after sourcing `<config>/project-dashboard/.env`, plus

@@ -26,17 +26,20 @@ addEventListener('DOMContentLoaded', () => {
   const subKind = t => t.base || t.kind;
   const vault = t => !!t.base;
   const byCreated = (a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.id - b.id;
+  // sd:15783: the Area pick narrows Ideas, Stale ideas and Followups by each row's `place`, as Tasks'. News leads carry none.
+  const here = t => S.view.inArea({ area: t.place }), areas = rows => rows.map(t => ({ area: t.place }));
   // Which tab lists a row is shell.onDecide, the one copy Tasks asks too.
   // An idea untouched 90 days (`stale`, tasks_screen.stale_idea) waits in Stale ideas, out of the queue (sd:11220).
   const ideas = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'ideas' && !t.stale).sort(byCreated);
   const staleIdeas = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'ideas' && t.stale && !t.gone).sort(byCreated);
-  const shown = () => ideas().filter(t => !PICK || subKind(t) === PICK).sort((a, b) => (SKIPPED.get(a.id) || 0) - (SKIPPED.get(b.id) || 0));
+  const shown = () => ideas().filter(here).filter(t => !PICK || subKind(t) === PICK).sort((a, b) => (SKIPPED.get(a.id) || 0) - (SKIPPED.get(b.id) || 0));
   const followups = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'followups');
   const overdue = t => !!t.due && dayOf(t.due) < today();
   // I owe: overdue first, then the soonest due, undated last; Others owe me: the longest waited first.
   const iOwe = () => followups().filter(t => t.owed_by !== 'others').sort((a, b) =>
     (overdue(b) - overdue(a)) || (!a.due - !b.due) || String(a.due || '').localeCompare(String(b.due || '')) || a.id - b.id);
   const owedMe = () => followups().filter(t => t.owed_by === 'others').sort(byCreated);
+  const inPick = () => S.view.area() ? ' in this area' : '';
   const label = t => `#${t.id} ${t.title}`;
   const objOf = (t, type) => ({ id: `${type}:${t.id}`, type, label: label(t), row: t });
 
@@ -128,8 +131,8 @@ addEventListener('DOMContentLoaded', () => {
       e => { if (CARD && CARD.id === t.id) { CARD_FAILED = (e && e.message) || String(e); drawIdeas(); } });
   }
   function drawIdeas() {
-    const all = ideas().filter(t => !t.gone);
-    window.decideCount('ideas', ROWS ? all.length : null);
+    const every = ideas().filter(t => !t.gone), all = every.filter(here);
+    window.decideCount('ideas', ROWS ? all.length : null); S.view.areaCounts(ROWS ? areas(every) : null, 'ideas');
     const kinds = [...new Set(all.map(subKind))].sort();
     // A kind whose last idea left takes its option with it, so it filters no more (class pass of sd:11216).
     if (PICK && !kinds.includes(PICK)) PICK = '';
@@ -141,7 +144,7 @@ addEventListener('DOMContentLoaded', () => {
       ? html` · <a href="/tasks?parked=1">${aside} parked, on Tasks</a>` : ''}` : html``);
     if (!ROWS) { put($('idea-card'), html`<p class="why">${FAILED ? `The ideas were not read: ${FAILED}.` : 'Reading the ideas…'}</p>`); return; }
     // No card, no selection: the keys must not act on the idea that just left (lead review of sd:11216).
-    if (!t) { CARD = null; if (S.view.current() === 'ideas') C.select(null); put($('idea-card'), html`<p class="filtered">No idea waits${PICK ? ` under ${PICK}` : ''}.</p>`); return; }
+    if (!t) { CARD = null; if (S.view.current() === 'ideas') C.select(null); put($('idea-card'), html`<p class="filtered">No idea waits${PICK ? ` under ${PICK}` : ''}${inPick()}.</p>`); return; }
     // A row read at a new revision reads its details again, as Tasks Details does (lead review of sd:11216).
     if (!CARD || CARD.id !== t.id || CARD.revision !== t.revision) readCard(t);
     // The card is the selection while Ideas shows, so its keys p, k and d act on it.
@@ -156,7 +159,7 @@ addEventListener('DOMContentLoaded', () => {
   }
 
   function drawStale() {
-    const rows = ROWS ? staleIdeas() : [];
+    const rows = ROWS ? staleIdeas().filter(here) : [];
     const el = $('ideas-stale'); el.hidden = !rows.length;
     put($('stale-tally'), html`<span>${plural(rows.length, 'idea')} untouched 90 days</span>`);
     put($('stale-list'), rows.length ? html`<table class="ledger decisions stale" aria-labelledby="stale-h"><tbody>${rows.map(t => {
@@ -232,15 +235,16 @@ addEventListener('DOMContentLoaded', () => {
       <td class="act">${C.rowActions(o.id)}</td></tr>`;
   };
   function drawFollowups() {
-    const mine = iOwe().filter(t => !t.gone), theirs = owedMe().filter(t => !t.gone);
+    const mine = iOwe().filter(t => !t.gone && here(t)), theirs = owedMe().filter(t => !t.gone && here(t));
     window.decideCount('followups', ROWS ? mine.length + theirs.length : null);
+    S.view.areaCounts(ROWS ? areas(followups().filter(t => !t.gone)) : null, 'followups');
     const table = (id, rows, isMine, none) => rows.length ? html`<table class="ledger decisions followups" aria-labelledby="${id}"><tbody>${rows.map(t => row(t, isMine))}</tbody></table>`
       : html`<p class="filtered">${none}</p>`;
     if (!ROWS) { put($('owe-list'), html`<p class="why">${FAILED ? `The followups were not read: ${FAILED}.` : 'Reading the followups…'}</p>`); put($('owed-list'), html``); return; }
     put($('owe-tally'), html`<span>${plural(mine.length, 'followup')}${mine.some(overdue) ? `, ${mine.filter(overdue).length} overdue` : ''}</span>`);
     put($('owed-tally'), html`<span>${plural(theirs.length, 'followup')}</span>`);
-    put($('owe-list'), table('owe-h', mine, true, 'You owe no followup.'));
-    put($('owed-list'), table('owed-h', theirs, false, 'Nobody owes you a followup.'));
+    put($('owe-list'), table('owe-h', mine, true, `You owe no followup${inPick()}.`));
+    put($('owed-list'), table('owed-h', theirs, false, `Nobody owes you a followup${inPick()}.`));
   }
 
   function draw() { drawIdeas(); drawStale(); drawFollowups(); }
@@ -259,6 +263,8 @@ addEventListener('DOMContentLoaded', () => {
   // one sees; Scoring clears only its own question (review of sd:11216).
   document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'ideas') drawIdeas();
     else if (C.selected?.()?.type === 'idea') C.select(null); });
+  // A row the pick hides leaves the selection, or a key would act on it unseen (as sd:16103's picks).
+  document.addEventListener('shell:area', () => { const row = C.selected?.()?.row; if (row && !here(row)) C.select(null); draw(); });
   $('ideas-kind').addEventListener('change', e => { const F = { ikind: PICK }; S.list.pickChange(e, F, () => { PICK = F.ikind; CARD = null; drawIdeas(); }); });
   window.decideQueue = { load };
   load();

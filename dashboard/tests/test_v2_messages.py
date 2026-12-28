@@ -10,7 +10,7 @@ from unittest import mock
 
 from sd_dashboard import server
 from sd_db import messages, routine_briefs, writes
-from test_v2_tasks import MARKUP_JS, STAND_IN, V2
+from test_v2_tasks import LIST_JS, MARKUP_JS, STAND_IN, V2
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
 
@@ -109,11 +109,14 @@ class TheDigest(BrowserSession):
 
 
 class TheScript(BrowserSession):
-    def run_page(self, doc, click=False, area="", pick=None, fold=(), press=None, days=""):
+    def run_page(self, doc, click=False, area="", pick=None, fold=(), press=None, days="", pages=()):
         """The page over `doc` with `area` picked. `pick` is an area picked after the page drew, as the shell's Area pick
-        does it: the choice moves, then `shell:area` fires. `counted` is each row the page handed the pick to count."""
-        script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)}; let AREA = {json.dumps(area)}; const PICK = {json.dumps(pick)}; const FOLD = {json.dumps(fold)}; const PRESS = {json.dumps(press)}; const DAYS = {json.dumps(days)};\n" + r"""
-window.shell = { list: { range: (key, words, on) => window.markup.html`<select data-pick="${key}">${words.map(w => window.markup.html`<option value="${w}"${w === on ? window.markup.html` selected` : ''}></option>`)}</select>` }, view: { inArea: row => !AREA || row.area === AREA, areaCounts: rows => { OUT.counted = rows.map(r => [r.watcher, r.area]); } }, read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
+        does it: the choice moves, then `shell:area` fires. `counted` is each row the page handed the pick to count.
+        `pages` is (watcher, page) presses on a group's pager; R.pages is the group's list after each (sd:16106)."""
+        script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)}; let AREA = {json.dumps(area)}; const PICK = {json.dumps(pick)}; const FOLD = {json.dumps(fold)}; const PRESS = {json.dumps(press)}; const DAYS = {json.dumps(days)}; const PAGES = {json.dumps(pages)};\n" + r"""
+window.shell = { list: (() => { const { html, plural } = window.markup, ICON = () => '';
+""" + LIST_JS + r"""
+  return list; })(), view: { inArea: row => !AREA || row.area === AREA, areaCounts: rows => { OUT.counted = rows.map(r => [r.watcher, r.area]); } }, read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
   post: async (p, b) => { OUT.posts.push([p, b]); return {}; }, briefHref: n => '/items/' + n, toast: m => OUT.toasts.push(m) };
 """ + MESSAGES_JS + """
 var R = {};
@@ -124,6 +127,10 @@ var R = {};
     for (let i = 0; i < 50; i++) await null; R.picked = { sub: ELS.sub.textContent, groups: ELS.groups.html, counted: OUT.counted }; }
   R.folds = [];
   for (const all of FOLD) { ELS.tools.listeners.click[0]({ target: { closest: s => s === '[data-all]' ? { dataset: { all } } : null } }); R.folds.push(ELS.groups.html); }
+  R.pages = [];
+  for (const [watcher, page] of PAGES) { const box = Object.assign(El('box'), { dataset: { of: watcher } }), whole = ELS.groups.html;
+    ELS.groups.listeners.click[0]({ currentTarget: ELS.groups, target: { closest: s => s === '.page-of' ? box : s.includes('[data-page]') ? { dataset: { page: String(page) } } : null } });
+    R.pages.push(box.html); R.whole = ELS.groups.html === whole; }
   if (PRESS) ELS.tools.listeners.click[0]({ target: { closest: s => s === `[data-${PRESS}]` ? { dataset: {} } : null } });
   if (DAYS) ELS.tools.listeners.change[0]({ target: { value: DAYS, dataset: { pick: 'range' } } });
   if (PRESS || DAYS) R.filtered = { groups: ELS.groups.html, tools: ELS.tools.html, sub: ELS.sub.textContent };
@@ -391,6 +398,36 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
             self.assertEqual(re.findall(r'<p class="text">([^<]*)', out["groups"]), texts)
             self.assertIn(f'<option value="{days}" selected>', out["tools"])
             self.assertNotIn("data-read=", out["groups"])
+
+    def test_a_long_group_pages_its_threads_with_each_reply_under_its_first_message(self):
+        """sd:16106: 30 threads, 25 on the first page; a page press redraws that group's list alone, so no fold moves."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\nproj-quiet-watch\n")
+        first = datetime.now(timezone.utc) - timedelta(hours=2)
+        def at(minutes):
+            return (first + timedelta(minutes=minutes)).isoformat()
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            *({"id": f"{n}.0", "text": f"thread {n}", "at": at(n)} for n in range(30)),
+            {"id": "0.1", "thread": "0.0", "text": "late reply", "at": at(1.5)}]})
+        messages.add(self.connection, {"watcher": "proj-quiet-watch", "messages": [{"id": "9.9", "text": "alone", "at": at(0)}]})
+        doc = messages.read(self.connection)
+        out = self.run_page(doc, pages=[["proj-example-watch", 2], ["proj-example-watch", 9]], days="7d")
+        busy, quiet = out["groups"].split('data-watcher="proj-quiet-watch" open')
+        self.assertEqual(re.findall(r'<p class="text">thread (\d+)', busy), [str(n) for n in range(29, 4, -1)])
+        self.assertIn("31 messages in 30 threads", busy)
+        self.assertIn('aria-label="Pages of threads"', busy)
+        self.assertIn('<span class="range">1–25 of 30</span>', busy)
+        self.assertNotIn("list-pager", quiet)
+        self.assertIn(">Mark read on every page</button>", busy)
+        self.assertIn(">Mark read</button>", quiet)
+        self.assertEqual(re.findall(r'<p class="text">([^<]*)', out["pages"][0]), ["thread 4", "thread 3", "thread 2", "thread 0", "late reply", "thread 1"])
+        self.assertEqual(out["pages"][1], out["pages"][0], "a page past the last is the last")
+        self.assertTrue(out["whole"], "a page press redrew the other groups")
+        # A watcher named as an Object member pages as any other (review of sd:15783).
+        named = self.run_page(json.loads(json.dumps(doc).replace("proj-example-watch", "constructor")), pages=[["constructor", 2]], days="7d")
+        self.assertIn('<span class="range">1–25 of 30</span>', named["groups"])
+        self.assertIn("thread 4", named["pages"][0])
+        # A filter starts each group at its first page again.
+        self.assertIn('<span class="range">1–25 of 30</span>', out["filtered"]["groups"])
 
     def test_with_no_names_listed_the_chip_says_where_to_list_them(self):
         file_run(self.connection)

@@ -2769,6 +2769,16 @@ class TheAreaPick(ViewCase):
         self.assertEqual((out["R"]["now"], out["R"]["in"], out["areas"]), (["print", "print"], 1, []))
         for kept in ({"sd.area./tasks": "print"}, {"sd.area./reports": "removed-plugin"}, {"sd.area./reports": "<b>"}):
             self.assertEqual(self.run_view("R.now = view.area();", store=kept)["R"]["now"], "", kept)
+        # A link that counts every area's rows says ?area=all: it is the pick, and it leaves the address, so a reload keeps
+        # a later pick (review of sd:15783). Any other value is another page's own (Health's lamp).
+        here = "globalThis.location.search = %s; globalThis.history.replaceState = (_s, _t, to) => { OUT.to = to; };\n"
+        for search, now, to in (("?area=all", "", "/reports#view=reports"), ("?x=1&area=all&y=2", "", "/reports?x=1&y=2#view=reports"),
+                                ("?area=cred", "print", None), ("?area=allied", "print", None)):
+            with self.subTest(search=search):
+                out = self.run_view("R.now = view.area();", hash="#view=reports", store={"sd.area./reports": "print"},
+                                    before=self.AREAS + here % json.dumps(search))
+                self.assertEqual((out["R"]["now"], out.get("to")), (now, to))
+                self.assertEqual(out["STORE"]["sd.area./reports"], now)
         # Storage off (a private window): the pick still works for the visit.
         off = self.run_view("view.areaSet('print'); R.now = view.area();", store=False)
         self.assertEqual((off["R"]["now"], off["areas"]), ("print", [{"id": "print"}]))
@@ -3181,12 +3191,13 @@ class TheRowActions(unittest.TestCase):
 class ThePaneWithoutDetails(unittest.TestCase):
     """sd:5592. A page whose Details never shows a row has no Details element; the shell hides the tab and opens on Chat."""
 
-    def test_only_decide_messages_and_settings_have_no_details_and_the_shell_shows_chat(self):
+    def test_only_the_pages_with_no_detail_rows_have_no_details_and_the_shell_shows_chat(self):
         v2 = V2
         bare = sorted(p.stem for p in v2.glob("*.html") if 'id="details"' not in p.read_text(encoding="utf-8"))
         # Queue's open lane shows in Details since sd:5921.
         # Messages (sd:11382) has no row to show in Details: its groups open in place.
-        self.assertEqual(bare, ["decide", "messages", "settings"])
+        # The core's area page (sd:15783) lists no row: it links the core pages that do.
+        self.assertEqual(bare, ["decide", "messages", "place", "settings"])
         self.assertIn("if (!details) { pane.querySelector('#tab-details').hidden = true; showTab('tab-chat'); }", SHELL_JS)
         self.assertIn('.pane [role="tab"][hidden] { display: none; }', (v2 / "static" / "shell.css").read_text(encoding="utf-8"))
 

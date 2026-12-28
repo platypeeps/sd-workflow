@@ -511,7 +511,7 @@ addEventListener('DOMContentLoaded', () => {
   // sd:11216: where the ideas and followups went, with what waits on each Decide tab; no line when neither waits.
   function decideLink() {
     const n = DECIDE || { ideas: 0, followups: 0 };
-    put(document.getElementById('decide-link'), n.ideas || n.followups ? html`Ideas and followups are on Decide: <a href="/decide#view=ideas">Ideas ${n.ideas}</a> · <a href="/decide#view=followups">Followups ${n.followups}</a>` : html``);
+    put(document.getElementById('decide-link'), n.ideas || n.followups ? html`Ideas and followups are on Decide: <a href="/decide?area=all#view=ideas">Ideas ${n.ideas}</a> · <a href="/decide?area=all#view=followups">Followups ${n.followups}</a>` : html``);
   }
   function subhead() {
     decideLink();

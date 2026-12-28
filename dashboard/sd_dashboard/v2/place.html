@@ -1,12 +1,11 @@
 <!doctype html>
 <!--
   Places (sd:5663), at /places?realm=<id>: the place page of a realm (dashboard.realms) with a report family of its own id
-  (dashboard.report_families). It is HOA's and Home's Tasks, Briefs and Reports after an Overview of the realm's tiles
-  (place_tiles.py, sd:6162, sd:6164): place.js names the page
-  after the realm (SHELL_REALMS, from /ui/sections.js) and points each view at /api/place/<id>/<view> (places.py), then
-  places.js reads a view when it shows. No realm is named here: the lines are the operator's. Without ?realm= the page
-  lists the realm places. A Briefs row shows its Details in the pane, the Briefs page's own (brief-details.js, sd:5620); a
-  Tasks row the Tasks page's (task-details.js, sd:5635).
+  (dashboard.report_families), and Personal's. It is an Overview of the realm's tiles (place_tiles.py, sd:6162, sd:6164)
+  with a link to each core page that lists the area's rows: its own Tasks, Briefs and Reports drew them twice (sd:15783).
+  place.js names the page after the realm (SHELL_REALMS, from /ui/sections.js), points the view at /api/place/<id>/overview
+  and sets the area each link picks; places.js reads the view when it shows. No realm is named here: the lines are the
+  operator's. Without ?realm= the page lists the realm places. A plugin's area page keeps its own views (docs/plugins.md).
 -->
 <html lang="en">
 <head>
@@ -19,8 +18,6 @@
 <script src="/ui/markup.js"></script>
 <link rel="stylesheet" href="/ui/shell.css">
 <link rel="stylesheet" href="/ui/places.css">
-<link rel="stylesheet" href="/ui/brief-details.css">
-<link rel="stylesheet" href="/ui/task-details.css">
 </head>
 <body data-page="Places" data-scope="realm" data-scope-note="dashboard.realms">
 <script src="/ui/icons.js"></script>
@@ -38,27 +35,13 @@
 
   <section class="place-view" id="view-overview" data-place-view="overview" data-label="Overview" aria-labelledby="overview-h" hidden>
     <div class="sec-head"><div><h2 id="overview-h">Overview</h2><p>The area's apps and sites, from <code>place-tiles.conf</code>: a link, whether it answers, and the commands that run it.</p></div><p class="tally" id="overview-tally"></p></div>
+    <p class="note" id="lists" hidden><span id="lists-pick">Its rows are on the core pages, opened with this area picked:</span> <a href="/tasks" data-area-pick>Tasks</a>, <a href="/decide#view=ideas" data-area-pick>Ideas</a>, <a href="/decide#view=followups" data-area-pick>Followups</a>, <a href="/briefs?range=all" data-area-pick>Briefs</a>, <a href="/jobs#view=reports" data-area-pick>Reports</a> and <a href="/issues" data-area-pick>Tickets</a>.</p>
     <div id="overview-rows"></div>
   </section>
-  <section class="place-view" id="view-tasks" data-place-view="tasks" data-label="Tasks" data-empty="No open item in this area." aria-labelledby="tasks-h" hidden>
-    <div class="sec-head"><div><h2 id="tasks-h">Tasks</h2><p>Open items of the area's repos (<code>dashboard.realms</code>), as Tasks' Area filter lists them.</p></div><p class="tally" id="tasks-tally"></p></div>
-    <div id="tasks-rows"></div>
-  </section>
-  <section class="place-view" id="view-briefs" data-place-view="briefs" data-label="Briefs" aria-labelledby="briefs-h" hidden>
-    <div class="sec-head"><div><h2 id="briefs-h">Briefs</h2><p>Briefs of the area's repos, and briefs whose series names a job of its report family.</p></div><p class="tally" id="briefs-tally"></p></div>
-    <div id="briefs-rows"></div>
-  </section>
-  <section class="place-view" id="view-reports" data-place-view="reports" data-label="Reports" aria-labelledby="reports-h" hidden>
-    <div class="sec-head"><div><h2 id="reports-h">Reports</h2><p>Reports of the jobs in the area's report family (<code>dashboard.report_families</code> on Settings), from the newest 200.</p></div><p class="tally" id="reports-tally"></p></div>
-    <div id="reports-rows"></div>
-  </section>
-</main>
-<div class="details" id="details"><p class="why">Select a brief to see its Details.</p></div></div>
+</main></div>
 <script src="/ui/sections.js"></script>
 <script src="/ui/read.js"></script>
 <script src="/ui/commands.js"></script>
-<script src="/ui/brief-details.js"></script>
-<script src="/ui/task-details.js"></script>
 <script src="/ui/place.js"></script>
 <script src="/ui/places.js"></script>
 <script src="/ui/shell.js"></script>
