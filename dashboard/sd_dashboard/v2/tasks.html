@@ -35,7 +35,7 @@
   </div>
 
   <div id="state" hidden></div>
-  <!-- The toolbar standard (sd:5281): row 1, add or find (it filters too, sd:5539), the layouts and the count; row 2, the filters,
+  <!-- The toolbar standard (sd:5281): row 1, add or find (it filters too, sd:5539), the layouts; row 2, the filters,
        Open | Parked first (pack sd:7084). Two rows, never three (sd:9309). -->
   <div class="toolbar" id="toolbar">
     <div id="viewswitch"></div>
@@ -62,8 +62,8 @@
       <button class="btn quiet" type="button" id="start-next"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg><span class="txt">Start next</span></button>
       <button class="help" type="button" aria-label="Help: start next" data-help="<b>Start next</b> shows the next ready tasks first, then queues an unattended build of each, as Build does, grouped by repo. It offers at most 6 builders on this machine, and none while the five-minute load is above the gate's cap; a count or load that was not read queues nothing. Fix opens a Claude session instead."><svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button>
     </div>
-    <span class="count" id="task-count" aria-live="polite"></span>
   </div>
+  <span class="sr" id="task-count" aria-live="polite"></span>
   <div class="filters toolbar-2" id="filterbar" role="group" aria-label="Filters">
     <!-- pack sd:7084: the set-aside group leads the filter row, as on every page. -->
     <div class="vseg" id="parked-seg" role="group" aria-label="Tasks shown"></div>

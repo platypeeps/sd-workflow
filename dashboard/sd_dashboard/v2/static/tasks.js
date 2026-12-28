@@ -160,7 +160,7 @@ addEventListener('DOMContentLoaded', () => {
       // sd:5649: the list's optional columns, hidden by default. Not a filter: no chip, and Clear all keeps it.
       view === 'list' && LEAD ? window.shell.list.pick('cols', 'Columns', COL_OPTS, SHOW.cols, { all: 'Default', multi: true }) : ''}${
       (on() ? window.shell.list.chips(activeFilters(), laid(visible()).length, laid(placed()).length) : '')}`);
-    // sd:9309: the count sits at the right of row 1. Pack sd:9340: it counts the rows the layout shows.
+    // sd:16158: for a screen reader alone; the Open segment shows the count. Pack sd:9340: it counts the rows the layout shows.
     const n = laid(visible()).length, of = laid(placed()).length;
     document.getElementById('task-count').textContent = on() ? `${n} of ${of} tasks` : `${of} tasks`;
   }
