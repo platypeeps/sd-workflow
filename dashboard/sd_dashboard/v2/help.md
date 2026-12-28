@@ -26,7 +26,7 @@
   Add note there writes a comment, action, question, decision or proposal, and Resolve closes one; a note typed in Capture is a comment.
   A note that starts `claimed:` is refused while another session's claim, under 24 hours old, holds the item, as `sd task note` refuses it.
   Move to takes an optional reason, recorded on the move; a Done on a task whose branch has no recorded merge needs one. Priority's "not recorded" clears a priority.
-- GitHub, at `/github` from the GitHub plugin: your pull requests, open and recently merged, with Contributions, Dependabot, Tracked and Protection as its other views. Its merged and closed rows are counted on Metrics, under Settled.
+- GitHub, at `/github` from the GitHub plugin: your pull requests, open and recently merged; No ticket keeps yours that name no issue, for the owners a plugin's settings list. Contributions, Dependabot, Tracked and Protection are its other views. Its merged and closed rows are counted on Metrics, under Settled.
 - [Tickets](/issues): Your tickets, the GitHub issues and Jira rows assigned to you, filed by you or watched, and Ticket Intake, the issues to file as items.
 - Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review. Today shows "Writing: N in review, N ready to publish" while a piece waits on you at Review or Ready.
 - Research, at `/research` from the research plugin: the research repositories and their documents.
@@ -319,7 +319,7 @@ until that event is acknowledged.
 - `sd-ship` runs at most 8 automatic review passes on a branch; the next needs `--additional-review-for`. A branch whose review began before the cap of 8 keeps the cap of 15 it began under, so its 16th pass needs the request. `--restart-review REASON` starts the review again when a reviewed head is no ancestor of the branch, as after an amend; the passes it sets aside still count toward the cap.
 - The answer is one line per blocker, `N: fix|file|reject - reason`, and nothing else. Any other form or a partial answer is refused, with an example, and the question stays open. An answer saved in another form before this rule rules nothing: the next Retry blocks before it builds, and the question is open here again and says why.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
-- The Queue's External filter, off by default, shows the items whose ref names a Jira or GitHub issue (`jira:KEY-N`, `github:owner/repo#N`). Each such row, and its Details, says who filed the issue and who owns it, `unknown` when the last sync did not say.
+- The Queue's External filter, off by default, shows the suggested, parked and advisory items whose ref names a Jira or GitHub issue (`jira:KEY-N`, `github:owner/repo#N`), whatever those filters say; its count is those rows, and a press on the count shows them alone. Each such row, and its Details, says who filed the issue and who owns it, `unknown` when the last sync did not say.
 
 ## Recovery
 

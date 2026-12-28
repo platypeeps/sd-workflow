@@ -753,6 +753,16 @@ class TheNamedReaders(KeysCase):
         self.assertEqual(self.age()["shadow"], 1)
         self.assertEqual(self.urls(), ["https://jira.example.test/browse/LOG-7"])
 
+    def test_a_jira_row_a_pull_request_s_text_names_stays(self):
+        """sd:16115: the No ticket filter reads the ticket of a build from `body_keys`."""
+        for key in ("LOG-7", "LOG-70", "TEAM_OPS-7"):
+            self.closed_shadow(f"https://jira.example.test/browse/{key}")
+        self.db.execute("UPDATE shadow SET tracker = 'jira'")
+        self.closed_shadow("https://example.test/owner/repo/pull/5", reason="filed", body_keys='["LOG-7", "TEAM_OPS-7"]')
+        self.assertEqual(self.age()["shadow"], 1)
+        self.assertEqual(self.urls(), ["https://example.test/owner/repo/pull/5", "https://jira.example.test/browse/LOG-7",
+                                       "https://jira.example.test/browse/TEAM_OPS-7"])
+
     def test_a_jira_row_a_contribution_s_title_or_branch_names_stays(self):
         """`contributions._with_shadow` links the Jira rows a contribution's titles and branches name
         (`shadow_sync.jira_keys`): a pull's shadow title or branch, an item's title or `local_branch`, a
