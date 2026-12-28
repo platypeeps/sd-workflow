@@ -232,7 +232,7 @@ def assignees(node: dict) -> str | None:
 
 
 #: A Jira issue key: a project key, a dash and a number, not inside a longer word or number (sd:5315).
-JIRA_KEY = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]+-[0-9]+(?![0-9])")
+JIRA_KEY = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]+-[0-9]+(?![A-Za-z0-9])")
 
 
 def jira_keys(*texts) -> list[str]:

@@ -1196,7 +1196,7 @@ class TheLinks(SyncCase):
         from sd_db.shadow_sync import jira_keys
 
         self.assertEqual(jira_keys("LOG-12 and LOG-1", "x/LOG-12-y", None, 7), ["LOG-12", "LOG-1"])
-        for text in ("log-12", "LOG-", "-12", "L-12", "LOG_12", "aLOG-12", "1LOG-12", "", "-" * 10000):
+        for text in ("log-12", "LOG-", "-12", "L-12", "LOG_12", "aLOG-12", "1LOG-12", "LOG-12ms", "", "-" * 10000):
             with self.subTest(text=text[:20]):
                 self.assertEqual(jira_keys(text), [])
         self.assertEqual(jira_keys("LOG-123"), ["LOG-123"])
