@@ -1057,11 +1057,11 @@ class TheRowMenu(unittest.TestCase):
 
 
 class TheViewPicker(unittest.TestCase):
-    """sd:5641: a page's layout menu (Tasks' List, Board, Matrix; Writing's Board, Editor) is the shell's one viewPick."""
+    """sd:5641: a page's layout menu (Tasks' List, Board, Matrix; the Queue's Table, Flow, Stages; Writing's Board, Editor) is the shell's one viewPick."""
 
     def test_each_page_with_a_view_menu_wires_it_through_the_shell(self):
         pages = sorted(p.stem for p in V2.glob("*.html") if 'class="viewpick"' in p.read_text(encoding="utf-8"))
-        self.assertEqual(pages, ["tasks"])  # Writing's left for the sdw plugin (pack sd:11262)
+        self.assertEqual(pages, ["tasks", "today"])  # Writing's left for the sdw plugin (pack sd:11262)
         for name in pages:
             with self.subTest(name):
                 self.assertIn("window.shell.viewPick(", PAGE_JS[f"{name}.js"])

@@ -25,6 +25,15 @@ and the page reports a partial read. By model sums this month's run cost
 rows per model the run reported (`cost.model`, sd:12593); a row with none
 reads "not recorded", never a guessed model.
 
+Plugins this month (sd:15847, `plugin_budget.month`) sums the cost rows that
+name a plugin (`cost.plugin`) beside its budget, a `<prefix> <usd>` line of
+`dashboard.plugin_budgets`. It reads this UTC month whatever month Usage
+shows. A plugin whose runs pass no prefix to `realm_sweep.ask` is recorded
+nowhere, so it is not listed; one with a budget says "no run recorded". Plugin
+rows name the `claude` entry, so they raise its bill's spend; the scorecard
+leaves them out. The dollars are the run's own `total_cost_usd`: list prices
+on a subscription, not money billed.
+
 CI health reads the merge lane's gate runs (sd:5473): the last
 checkpoint of each lane entry (`reads.lane_entries`) that ended in the last 7
 days. Merged or prepared passed the gate. A failed entry is a gate failure
@@ -67,7 +76,10 @@ table in a closed `<details>`. Areas reads the last 8 local weeks: per area
 (work, personal, home, research), the items delivered and the run and bound
 dollars spent (`metrics_screen.area_weeks`). Delivered is Today's Delivered
 rule (`today.delivered`), so a task sd-ship closes counts; a publication
-counts by its `shipped_at`. The rule is `AREA_RULE`: own
+counts by its `shipped_at`. The last row, area spend per shipped item
+(sd:15847), is all of the area's dollars over those weeks by its delivered
+items: spend on work that shipped nothing counts, an unknown cost keeps its
+mark, and an area with no item shows —. The rule is `AREA_RULE`: own
 area first, then the hoa checkout, then the `dashboard.realms` realm when
 it is work or research; the rest is personal.
 

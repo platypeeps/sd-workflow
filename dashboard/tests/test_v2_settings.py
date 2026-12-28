@@ -1813,7 +1813,7 @@ class TheDashboardSettings(BrowserSession):
         writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/example-work/*\n")
         writes.set_setting(self.connection, "adversarial.model", "gpt-fixture")
         held = self.read()
-        self.assertEqual(list(held), list(setting_rows.LISTS) + [issues.CATEGORIES_SETTING, "display.timezone", "dashboard.queue_advisories", "dashboard.metrics_bill_split", "contributions.automation_logins"]
+        self.assertEqual(list(held), list(setting_rows.LISTS) + ["dashboard.plugin_budgets", issues.CATEGORIES_SETTING, "display.timezone", "dashboard.queue_advisories", "dashboard.metrics_bill_split", "contributions.automation_logins"]
                          + list(adversarial.SETTINGS) + list(adversarial.DEEP))
         self.assertEqual((held["dashboard.realms"]["value"], held["dashboard.realms"]["source"]),
                          ("realm|work|Work|/repos/example-work/*\n", "database"))
@@ -1885,6 +1885,18 @@ class TheDashboardSettings(BrowserSession):
         self.assertEqual(status, 400, answer)
         self.assertIn("line 1", answer["error"])
         self.assertEqual(writes.read_settings(self.connection, ["dashboard.report_families"]), {})
+
+    def test_a_plugin_budget_saves_and_a_line_that_does_not_parse_leaves_it(self):
+        """sd:15847: Metrics' page declares the row, one `<prefix> <usd>` line per plugin."""
+        key = "dashboard.plugin_budgets"
+        shown = self.read()[key]
+        self.assertEqual((shown["source"], shown["lines"]), ("unset", True))
+        status, _, answer = self.save(key, "hoa 10\n", shown["digest"])
+        self.assertEqual((status, answer["value"]), (200, "hoa 10"), answer)
+        status, _, answer = self.save(key, "hoa ten", answer["digest"])
+        self.assertEqual(status, 400, answer)
+        self.assertIn("line 1", answer["error"])
+        self.assertEqual(writes.read_settings(self.connection, [key]), {key: "hoa 10"})
 
     def test_a_stale_digest_refuses_with_409(self):
         shown = self.read()["dashboard.realms"]

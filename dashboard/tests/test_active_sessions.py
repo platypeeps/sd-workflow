@@ -569,7 +569,7 @@ class TodayDraws(ScreenCase):
         """pack sd:6097, sd:8930: the Queue view draws auto-pickup off as an unpressed button, no end, and its press
         posts the value read. sd:15448: it sits in the filter row and writes no status line."""
         self.grouped()
-        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all",
+        builds = {"runs": [], "error": "", "read": NOW,
                   "pickup": {"on": False, "value": None, "error": ""}}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds/pickup')"
                   f" ? [200, {{ on: true, value: 'on' }}] : p.startsWith('/api/queue/builds')"
@@ -589,7 +589,7 @@ class TodayDraws(ScreenCase):
     def test_auto_pickup_not_read_is_a_disabled_button_with_the_error_as_title(self):
         """sd:15448: a pickup read error shows as a disabled 'Auto-pickup ?' whose title is the error."""
         self.grouped()
-        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all",
+        builds = {"runs": [], "error": "", "read": NOW,
                   "pickup": {"on": False, "value": None, "error": "the <setting> row does not read"}}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                   f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
@@ -603,7 +603,7 @@ class TodayDraws(ScreenCase):
         self.grouped()
         paused = {"/repos/alpha": {"since": NOW, "by": "operator", "reason": "fixture <hold>"}}
         value = json.dumps(paused)
-        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all",
+        builds = {"runs": [], "error": "", "read": NOW,
                   "pickup": {"on": False, "value": None, "paused": paused, "paused_value": value, "error": ""}}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds/pickup')"
                   f" ? [200, {{ paused: {{}}, paused_value: null }}] : p.startsWith('/api/queue/builds')"
@@ -631,7 +631,7 @@ class TodayDraws(ScreenCase):
         hide (gamma's one suggested item) keeps its repo row, so Resume builds stays on the Queue."""
         self.grouped()
         paused = {"/repos/gamma": {"since": NOW, "by": "operator"}, "/repos/delta": {"since": NOW, "by": "operator"}}
-        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all",
+        builds = {"runs": [], "error": "", "read": NOW,
                   "pickup": {"on": False, "value": None, "paused": paused, "paused_value": json.dumps(paused),
                              "error": ""}}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
@@ -647,7 +647,7 @@ class TodayDraws(ScreenCase):
     def test_auto_pickup_on_shows_no_end(self):
         """pack sd:8930: on reads as plain on with Turn off; it names no 09:00 end."""
         self.grouped()
-        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all",
+        builds = {"runs": [], "error": "", "read": NOW,
                   "pickup": {"on": True, "value": "on", "error": ""}}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                   f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
@@ -665,7 +665,7 @@ class TodayDraws(ScreenCase):
                                 "by build-runner: health failed &lt;b&gt;after&lt;/b&gt; a merge."),
                                ({"on": False, "value": None, "since": NOW, "who": None, "reason": None, "error": ""},
                                 "by an unrecorded writer: no reason recorded.")):
-            builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
+            builds = {"runs": [], "error": "", "read": NOW, "pickup": pickup}
             answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                       f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
             out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after=self.TABLE)
@@ -679,7 +679,7 @@ class TodayDraws(ScreenCase):
         pickup = {"on": True, "value": "on", "since": NOW, "who": "operator", "reason": "back", "paused": {},
                   "lifted": [{"repo": "/repos/gamma", "at": NOW, "who": "dashboard", "reason": "<i>hold</i> over",
                               "paused_since": NOW, "paused_by": "operator"}], "error": ""}
-        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
+        builds = {"runs": [], "error": "", "read": NOW, "pickup": pickup}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                   f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
         out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after=self.TABLE)
@@ -692,7 +692,7 @@ class TodayDraws(ScreenCase):
         pickup = {"on": True, "value": "on", "since": NOW, "who": "operator", "reason": "back", "paused": {},
                   "lifted": [{"repo": "/repos/gamma", "at": NOW, "who": "dashboard", "reason": "over",
                               "paused_since": NOW, "paused_by": "operator"}], "error": ""}
-        builds = {"runs": [], "recent": [], "error": "", "read": NOW, "show": "all", "pickup": pickup}
+        builds = {"runs": [], "error": "", "read": NOW, "pickup": pickup}
         answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds')"
                   f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
         out = self.run_page(answer + self.SHOW + self.PICKUP, search="?show=", after=self.TABLE)

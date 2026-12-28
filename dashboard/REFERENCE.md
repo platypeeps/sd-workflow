@@ -183,16 +183,13 @@ It was the Queue page.
 The queue lives in the hub database, so a lane hosted on another machine shows too, folder or not; a repo with no row is not drawn.
 The page reads each lane in-process with the pack's own `sd_lane`, the read `lane list` makes, and runs `lane list` only where that read could differ.
 Today's Gate lamp shows the gate slots in use and the load.
-Each item is one row: merging (step, holder host, claim age, lease end; a passed lease lights caution), next (order, gate, the lane's early review verdict once one ran, head), building, blocked (status, step, the reason's first line, who acts), cancelled (when, head), or landed today (pull request, merge commit).
-Blocked and cancelled entries show for three days; older ones drop off.
+Each item is one row: merging (step, holder host, claim age, lease end; a passed lease lights caution), next (order, gate, the lane's early review verdict once one ran, head), building, blocked (status, step, the reason's first line, who acts), or landed today, which the page's lamps count and the Queue does not list.
+Blocked entries show for three days; older ones drop off. A cancelled entry is no row (sd:16123).
 Metrics' Lane times view (pack sd:7233, Queue's Last 7 days until then) shows each lane's median wait (enqueue to claim), median gate time (the speculative gate plus prepare) and slowest entry, enqueue to end, read from the entries' history rows.
 When a lane's median wait passes 30 min over at least 5 entries, two of them overlapping, the hosted lane run files the parallel-lanes question on that repository's `Decide: parallel lanes` item, once a week at most.
 Building rows are the builder gate logs, `gate-*.log`, in the lane folder `lane list` names, `<lane root>/<checkout name>/lane`; set `sd.lane_root` where builders write them.
 Up, down, top, hold, release and cancel run `sd-ship lane move|hold|release|cancel` and nothing else.
-Cancel asks first. A cancelled row offers Re-queue: `lane retry <item> --expected-head <head>` queues the cancelled entry again, last, at the head the row showed.
-It acts only on an item whose newest entry is that cancelled one: the page re-queues a cancel and enqueues nothing new.
-The verb refuses a moved branch, a newer entry or a merged head, and writes nothing; the page shows its reason.
-Re-queue stays off, with that reason on the row, until `sd-ship lane retry --help` names a cancelled entry.
+Cancel asks first. The page has no action for a cancelled entry (sd:16123): `sd-ship lane retry <item> --expected-head <head>` queues it again.
 A running row offers Release, which asks first, then runs `lane cancel <item> --expected-claim <token>:<step>` with the claim the row showed (sd:3337, D3 of pack sd:3174).
 At prepare the entry goes back to pending; at merge it fails, and a merge already started may still land.
 The pack checks the claim under the queue's lock: a step that moved on, a claim taken again or an entry that ended releases nothing, and the page reads again.
@@ -201,7 +198,7 @@ A blocked row offers Retry, `sd-ship lane retry <item>`: its last entry is queue
 On a repository whose `runner_merge` is manual it also offers Approve, `lane retry <item> --manual`, which asks first: it grants the merge.
 Both pass the head the row showed as `--expected-head`; the verb refuses under the queue's lock an entry that ended at another head since the read.
 Both stay hidden until `sd-ship lane retry --help` names `--expected-head`, so a pack before sd:3268 shows neither.
-The page sends its revision, which covers the pending order, the holds and each blocked or cancelled entry's head; a queue that changed since the read is refused, and the page reads it again.
+The page sends its revision, which covers the pending order, the holds and each blocked entry's head; a queue that changed since the read is refused, and the page reads it again.
 Move, hold, release and cancel pass the lane revision `lane list` prints as `--expected-revision`, so the verb checks it again under the queue's lock.
 Cancel needs it most: `lane cancel` also releases a running entry, so a Cancel on a row the runner claimed since is refused.
 Only a refusal the verb reports as written-nothing says the queue is unchanged.

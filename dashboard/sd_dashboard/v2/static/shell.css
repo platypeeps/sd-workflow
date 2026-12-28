@@ -892,7 +892,7 @@ th[aria-sort] > .sorter .i { opacity: 1; }
 .toolbar .vseg > button { min-height: 0; }
 /* sd:6693: a page's actions sit in one .tools at the row's right end, after the segments and the filters. */
 .toolbar > .tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs); margin-left: auto; }
-.toolbar > .tools:empty { display: none; }
+.toolbar > .tools:is(:empty, [hidden]) { display: none; }
 .toolbar > .count { margin-left: auto; font: 400 var(--text-xs)/1.2 var(--font-data); color: var(--color-ink-2); white-space: nowrap; }
 .toolbar > .count:empty { display: none; }
 /* A table's title line (sd:5463): its heading and help on the left, its tally (the count and the table's facts) on the right. */

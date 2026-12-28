@@ -77,7 +77,7 @@ from sd_db import build, lane_rows, provider_controls, reads, registry, reportin
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 
-from . import pack_module, waste_screen
+from . import pack_module, plugin_budget, waste_screen
 from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 from .usage_screen import by_model
@@ -1479,7 +1479,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "usage": spend,
         "trend": trend,
         "numbers": _guard(lambda: read_slow("numbers")),
-        "scorecard": _guard(lambda: _scorecard(connection, now)),
+        "scorecard": _guard(lambda: _scorecard(connection, now)), "plugins": _guard(lambda: plugin_budget.month(connection, now=now)),
         "age": _guard(lambda: _age(connection, now)),
         "observed": _guard(lambda: {"error": "", **reporting.metrics(connection, now=now)}),
         "controls": _guard(lambda: _controls(connection)),
