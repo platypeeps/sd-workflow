@@ -1,5 +1,7 @@
 """The schema inventory, the baseline, the migrations after it and the version refusals."""
 
+import contextlib
+import io
 import json
 import re
 import sqlite3
@@ -14,6 +16,7 @@ from sd_db import database
 from sd_db import schema as schema_module
 from sd_db.database import connect, schema_version, set_schema_version, tables
 from sd_db.errors import SchemaTooNew, SchemaTooOld, SdDbError
+from sd_db.jobs.cli import command_status
 from sd_db.migrate import initialise, migrate
 from sd_db.schema import BASELINE, SCHEMA_VERSION, TABLES
 
@@ -1628,6 +1631,36 @@ class TheCostPlugin(SchemaCase):
         result = self.migrate_through(self.VERSION)
         self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
         self.assertEqual(raw.execute("SELECT usd, plugin FROM cost").fetchall(), [(1.5, None)])
+
+
+class TheWrittenFacts(SchemaCase):
+    """Migration 70 (sd:16224). `sd db status` listed 24 import and check rows as open work nothing could close."""
+
+    VERSION = 70
+    #: One row of each shape on the hub, as `sources.run` and `runner.record_check` left it.
+    LEFT: list[tuple[str, str, str | None]] = [
+        *(("verified", source, json.dumps({"source": source, "hash": "ab", "records": 1, "at": "t1"}))
+          for source in ("docs/work", "register", "vault")), ("check", "0f" * 16, json.dumps({"exit_code": 0}))]
+    #: Open rows neither wrote, in the order status prints them.
+    OTHER: list[tuple[str, str, str | None]] = [
+        ("restore", "snapshot", "{}"), ("verified", "runner-delivery:r1", json.dumps({"run": "r1"})),
+        ("verified", "receipt", "not json"), ("verified", "bare", None), ("verified", "list", "[]")]
+
+    def test_status_lists_no_row_an_import_or_a_check_left(self):
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executemany("INSERT INTO state (kind, key, timestamp, body) VALUES (?, ?, 't1', ?)", self.LEFT + self.OTHER)
+        raw.execute("INSERT INTO state (kind, key, timestamp, body, resolved_at) VALUES "
+                    "('verified', 'register', 't1', '{\"source\": \"register\"}', 't2')")
+        self.migrate_through(self.VERSION)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(command_status([str(self.path)]), 0)
+        self.assertEqual([line for line in out.getvalue().splitlines() if "unresolved" in line],
+                         [f"sd-db: unresolved {kind} {key} at t1" for kind, key, _body in self.OTHER])
+        self.assertEqual(raw.execute("SELECT resolved_at FROM state WHERE resolved_at IS NOT NULL ORDER BY id").fetchall(),
+                         [("t1",)] * len(self.LEFT) + [("t2",)])
 
 
 if __name__ == "__main__":
