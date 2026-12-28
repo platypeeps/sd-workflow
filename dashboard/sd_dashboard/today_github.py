@@ -121,9 +121,12 @@ def _ticket_rule(connection) -> dict[str, set[str]]:
 
 
 def _no_ticket(row, rule, jira) -> bool:
-    """Whether the operator's pull request needs a ticket and names none; `jira` holds the keys of the Jira issues stored."""
+    """Whether the operator's pull request needs a ticket and names none; `jira` holds the keys of the Jira issues stored.
+
+    One whose text no sync has read (`body_keys` None) is not marked: its ticket can stand there (sd:16115)."""
     owner, _, name = str(row["repo"]).lower().partition("/")
     return (row["kind"] == "pull" and _mine(row) and owner in rule and name not in rule[owner] and not _closes(row)
+            and row.get("body_keys") is not None
             and not any(key in jira for key in shadow_sync.jira_keys(row.get("title"), row.get("branch"), row.get("body_keys"))))
 
 
