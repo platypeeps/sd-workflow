@@ -1019,7 +1019,7 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
                              after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
 
     def titles(self, ring, kind):
-        return re.findall(rf'<path class="{kind}" data-k="\d+" d="[^"]+"><title>([^<]*)</title>', ring)
+        return [tip.split("\n")[0] for tip in re.findall(rf'<path class="{kind}" data-k="\d+" d="[^"]+" data-tip="([^"]*)"/>', ring)]
 
     def rows(self, html):
         return [(when, re.sub(r"\s+", " ", what), label) for when, what, label in re.findall(
@@ -1067,6 +1067,20 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         self.assertIn('Meetings: Calendar, read <time datetime="2026-09-06T11:59:00.000Z">11:59</time>', earlier)
         self.assertIn("Jobs: launchd slots and the last result; 1 job that runs more often is on Jobs, not drawn", earlier)
 
+    def test_a_marks_tip_says_why_the_job_failed_and_what_is_not_kept(self):
+        """sd:16092 (operator 2026-12-27): the hover on a slot says what it was and why it may have failed."""
+        out = self.dial("DOC0.jobs_day.rows[0].why = 'log written 11:58 · triage: network, no route to host';"
+                        " DOC0.jobs_day.rows.push({ name: 'twin', state: 'idle', last_exit: 0, last_signal: null, per_day: 1, slots: [at(0)] });")
+        tips = re.findall(r'data-k="\d+" d="[^"]+" data-tip="([^"]*)"', out["ring"])
+        failed = "feed-sweep, 12:00, failed with exit 1\nWhy: log written 11:58 · triage: network, no route to host"
+        self.assertEqual([tip for tip in tips if "12:00, failed" in tip], [f"{failed}\ntwin, 12:00, last run ok"] * 2,
+                         "two jobs of one minute share a mark, so each tip names both")
+        self.assertIn("feed-sweep, 06:00\nResult not kept: launchd holds only the last one", tips)
+        self.assertIn("feed-sweep, 18:00, not run yet", tips)
+        # The row beside the ring is a link, so the same reason shows on its keyboard focus.
+        self.assertIn(f'data-tip="{failed}"', out["side"])
+        self.assertNotIn("<title>feed-sweep", out["ring"], "the browser's own tip would show over this one")
+
     def test_a_full_day_folds_the_rows_after_the_next_eight(self):
         # A machine with fifty job slots a day: the list beside the ring stays short, and the fold holds the rest.
         out = self.dial("DOC0.jobs_day.rows.push({ name: 'sweeper', state: 'idle', last_exit: 0, last_signal: null, per_day: 12,"
@@ -1083,7 +1097,7 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         out = self.dial("DOC0.builders.rows = [aRun(9, 440, 'example/docs', -1000, -800)];")
         ring = out["ring"]
         self.assertEqual(self.titles(ring, "d-run"), [], "its planned time was yesterday")
-        self.assertRegex(ring, r'<path class="d-late" data-k="\d+" d="M156\.0 86\.0A70 70 0 0 1 156\.0 226\.0L[^"]+"><title>sd:440, 13h 20m past its usual time</title>')
+        self.assertRegex(ring, r'<path class="d-late" data-k="\d+" d="M156\.0 86\.0A70 70 0 0 1 156\.0 226\.0L[^"]+" data-tip="sd:440, 13h 20m past its usual time"/>')
         self.assertIn(("22:40", "sd:440 past its usual time, example/docs", "builder"), self.rows(out["side"]))
 
     def test_the_dial_asks_no_agenda_without_the_plugin(self):
@@ -1991,6 +2005,12 @@ class Pinned(ReaderCase):
             self.assertEqual(out["R"]["views"], ["needs", "queue", "digest", "timeline"], pins)
             self.assertIsNone(out["R"]["main"], pins)
             self.assertEqual(out["R"]["heads"], 0, pins)
+
+    def test_a_pin_under_a_plugin_pages_route_is_no_view_of_today(self):
+        """sd:16092: the list keeps it for that page, which read no pin and told the operator to add the line it had."""
+        out = self.page("R.views = window.PAGE_VIEWS.map(v => v.id);",
+                        json.dumps([BOARD]) + ";\nwindow.SHELL_PLUGINS = [{ label: 'Boards', route: '/ponies' }]")
+        self.assertEqual(out["R"]["views"], ["needs", "queue", "digest", "timeline"])
 
     def test_a_pin_is_a_fifth_view_whose_frame_goes_in_on_its_first_show(self):
         pins = json.dumps([BOARD, dict(BOARD, label="Twice")])

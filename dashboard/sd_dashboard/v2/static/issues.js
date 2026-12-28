@@ -198,19 +198,26 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     return html`<button type="button" class="btn quiet sm" data-key="${r.key}"${BUSY.has(r.key) ? html` disabled` : ''}>File as item</button>
       ${REFUSED.has(r.key) ? html`<p class="refused" role="alert">${REFUSED.get(r.key)}</p>` : ''}`;
   }
-  const shownIntake = () => FAILED ? [] : INTAKE.filter(r => inView(r) && !FILED.has(r.key));
+  // sd:16087: Repo picks one repo's issues; ?inrepo= keeps it, as owner/name, case ignored: a repo's short
+  // label changes with the repos listed beside it. The head box, a bulk run and the tally follow it.
+  const pickedRepo = () => (new URLSearchParams(location.search).get('inrepo') || '').toLowerCase();
+  const slugOf = r => r.key.replace(/^github:|#\d+$/g, '').toLowerCase();
+  const ofRepo = r => !pickedRepo() || slugOf(r) === pickedRepo();
+  const listedIntake = () => FAILED ? [] : INTAKE.filter(r => inView(r) && !FILED.has(r.key));
+  const shownIntake = () => listedIntake().filter(ofRepo);
   const intakeIds = () => new Set(INTAKE.map(oid));
   // The rows the head box picks: those listed, less any the shell's table filter hides (data-tout).
   const onScreen = () => { const out = new Set([...(document.querySelectorAll?.('#intake tr[data-tout]') || [])].map(tr => tr.dataset.id));
     return shownIntake().filter(r => !out.has(oid(r))); };
   // Many picks at once (the head box, a redraw's unpick) paint once, after the last.
-  let QUIET = false;
+  let QUIET = false, SHOWN = false; // SHOWN: Ticket Intake is the view on screen
   const picks = ids => { const C = window.shell?.commands; if (!C?.pick || !ids.length) return;
     QUIET = true; try { ids.forEach(id => C.pick(id)); } finally { QUIET = false; } paintIntake(); };
   const pickBox = r => html`<label class="pick"><input type="checkbox" data-intake-pick="${oid(r)}" aria-label="Select GitHub ${r.ref}"${PICKED.has(oid(r)) ? html` checked` : ''}><span></span></label>`;
   // Each intake pick no longer shown leaves the picked set; with `all`, every intake pick does (another view shows).
+  // Your tickets lists some of the same issues: while it shows, Intake's Repo filter drops none of its picks.
   function unpick(all = false) {
-    const shown = new Set(shownIntake().map(oid)), ours = intakeIds();
+    const shown = new Set((SHOWN ? shownIntake() : listedIntake()).map(oid)), ours = intakeIds();
     picks([...PICKED].filter(id => ours.has(id) && (all || !shown.has(id))));
   }
   function paintIntake() {
@@ -224,7 +231,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
         <td class="repo">${r.repo}</td>
         <td class="why">${r.author}</td>
         <td class="act">${prIcon(r)}${control(r)}</td></tr>`)}`
-      : html`<tr class="empty"><td colspan="6">${showHidden() ? 'No intake issue is hidden.' : 'No third-party issue waits for an item in a repo with GitHub issues on.'}</td></tr>`);
+      : html`<tr class="empty"><td colspan="6">${pickedRepo() ? `No ${showHidden() ? 'hidden' : 'waiting'} issue in ${INTAKE.find(ofRepo)?.repo || pickedRepo()}. Repo: All shows the rest.` : showHidden() ? 'No intake issue is hidden.' : 'No third-party issue waits for an item in a repo with GitHub issues on.'}</td></tr>`);
     // The head box: on when every row shown is picked, mixed when some are, off with no row to pick.
     const all = $('intake-all'), seen = onScreen(), n = seen.filter(r => PICKED.has(oid(r))).length;
     if (all) { all.checked = !!seen.length && n === seen.length; all.indeterminate = n > 0 && n < seen.length; all.disabled = !seen.length; }
@@ -234,9 +241,10 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   function drawIntake() {
     unpick(); paintIntake();
     const left = INTAKE.filter(r => !FILED.has(r.key)), waiting = left.filter(r => !r.hidden).length, hiddenN = left.length - waiting;
-    put($('intake-tally'), INTAKE.length && !FAILED ? html`<span>${showHidden() ? `${hiddenN} hidden` : `${waiting} waiting`}</span>` : html``);
+    put($('intake-tally'), INTAKE.length && !FAILED ? html`<span>${shownIntake().length} ${showHidden() ? 'hidden' : 'waiting'}</span>` : html``);
     const L = window.shell?.list;
-    if (L) put($('intake-filters'), FAILED ? html`` : L.fbar(hiddenSeg(waiting, hiddenN)));
+    if (L) put($('intake-filters'), FAILED ? html`` : L.fbar(html`${hiddenSeg(waiting, hiddenN)}${
+      L.pick('inrepo', 'Repo', [...new Map(left.map(r => [slugOf(r), r.repo]))].sort((a, b) => a[1].localeCompare(b[1], undefined, { sensitivity: 'base' })).map(([v, n]) => [v, n, left.filter(r => inView(r) && slugOf(r) === v).length]), pickedRepo())}`));
     window.shell?.view?.count('intake', FAILED ? null : waiting); // the Intake tab
     window.shell?.view?.areaCounts?.(FAILED ? null : EVERY.filter(r => !FILED.has(r.key) && !r.hidden), 'intake');
     objects();
@@ -258,6 +266,13 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
         if (e.unknown) window.githubIssues?.again(); throw e; })
       .finally(() => { BUSY.delete(key); drawIntake(); });
   }
+  $('intake-filters')?.addEventListener?.('change', e => {
+    if (e.target?.dataset?.pick !== 'inrepo') return;
+    const p = new URLSearchParams(location.search);
+    if (e.target.value) p.set('inrepo', e.target.value); else p.delete('inrepo');
+    window.shell.url(p.toString()); drawIntake();
+    $('intake-filters').querySelector('select[data-pick="inrepo"]')?.focus();
+  });
   let FILE_CMD = null;
   // The row's File as item runs the command, so it toasts as Details and the bulk bar do; without the shell's commands
   // (a page stand-in) it files alone, and its refusal stays on the row.
@@ -274,9 +289,10 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     FILED.forEach((f, k) => { if (!intake.some(r => r.key === k) || !(read <= f.at)) FILED.delete(k); });
     EVERY = intake; INTAKE = intake.filter(inArea); FAILED = error; STORE = storeOff(store); REFUSED.clear(); drawIntake();
   });
-  // The shell owns the picked set and its bar; the rows and the head box show it.
-  document.addEventListener('shell:picked', e => { PICKED = new Set(e.detail || []); if (!QUIET) paintIntake(); });
-  document.addEventListener('shell:view', e => { if (e.detail?.id !== 'intake') unpick(true); });
+  // The shell owns the picked set and its bar; the rows and the head box show it. Its x key picks the selected row, which a
+  // filter may hide: that pick is dropped here, and one made on Your tickets as Intake opens.
+  document.addEventListener('shell:picked', e => { PICKED = new Set(e.detail || []); if (!QUIET) { if (SHOWN) unpick(); paintIntake(); } });
+  document.addEventListener('shell:view', e => { SHOWN = e.detail?.id === 'intake'; unpick(!SHOWN); });
   document.addEventListener('change', e => {
     const t = e.target, C = window.shell?.commands; if (!t || !C?.pick) return;
     if (t.id === 'intake-all') return picks(onScreen().map(oid).filter(id => PICKED.has(id) !== !!t.checked));

@@ -1179,6 +1179,64 @@ class TheIntakeBulk(ScreenCase):
         self.assertIn('<th class="sel"><label class="pick"><input type="checkbox" id="intake-all" aria-label="Select every intake issue shown">', html)
         self.assertIn('<tbody id="intake"><tr class="empty"><td colspan="6">', html)
 
+    def test_repo_shows_one_repos_issues_and_the_head_box_picks_those_alone(self):
+        """sd:16087: the Repo dropdown lists each repo with its count, keeps its pick in ?inrepo= and drops a hidden pick."""
+        rows = [*INTAKE_ROWS, {**INTAKE_ROWS[0], "repo": "bellows", "repo_path": "/home/example/repos/acme/bellows", "ref": "#31",
+                               "key": "github:example/bellows#31", "title": "Slow start"}]
+        repo = "const repo = async value => { ELS['intake-filters'].listeners.change[0]({ target: { dataset: { pick: 'inrepo' }, value } }); await flush(); };"
+        out = self.run_page(self.PICK + repo + "show('intake'); await flush(); R.bar = ELS['intake-filters'].html; all(true); await flush(); R.all = [...PICKED];"
+                            " await repo('example/bellows'); R.search = location.search; R.rows = ELS.intake.html; R.left = [...PICKED];"
+                            " window.shell.commands.pick('iss:github:example/project#21'); await flush(); R.key = [...PICKED]; R.tally = ELS['intake-tally'].html; R.tab = OUT.counts.intake; R.on = ELS['intake-filters'].html;"
+                            " click('hidden'); await flush(); R.none = ELS.intake.html; click('hidden', 'open'); await flush();"
+                            " await repo(''); R.cleared = location.search; R.back = ELS.intake.html;", intake_rows=rows)
+        r = out["R"]
+        self.assertIn('<option value="example/project">anvil · 2</option><option value="example/bellows">bellows · 1</option>', r["bar"])
+        self.assertEqual(len(r["all"]), 3)
+        self.assertEqual(r["search"], "?inrepo=example%2Fbellows")
+        self.assertIn("Slow start", r["rows"])
+        self.assertNotIn("Docs typo", r["rows"])
+        self.assertEqual(r["left"], ["iss:github:example/bellows#31"], "a pick the filter hides stayed in the bulk set")
+        self.assertEqual(r["key"], r["left"], "the x key picked an issue the filter hides")
+        self.assertIn("1 waiting", r["tally"])
+        self.assertEqual(r["tab"], 3, "the tab counts every waiting issue")
+        self.assertIn('<option value="example/bellows" selected>', r["on"])
+        self.assertIn("No hidden issue in bellows", r["none"])
+        self.assertNotIn("inrepo", r["cleared"])
+        self.assertIn("Docs typo", r["back"])
+
+    def test_the_repo_filter_drops_no_pick_made_on_your_tickets(self):
+        """Review of sd:16087: an issue both views list, picked with x on Your tickets, left the set by Intake's filter."""
+        repo = "ELS['intake-filters'].listeners.change[0]({ target: { dataset: { pick: 'inrepo' }, value: 'example/bellows' } }); await flush();"
+        out = self.run_page(self.PICK + "show('intake'); await flush(); " + repo + " show('issues'); await flush();"
+                            " window.shell.commands.pick('iss:github:example/project#21'); await flush(); R.picked = [...PICKED];"
+                            " document.dispatchEvent(new CustomEvent('intake:read', { detail: { intake: INTAKE_AGAIN } })); await flush(); R.reread = [...PICKED];"
+                            " show('intake'); await flush(); R.entered = [...PICKED];".replace("INTAKE_AGAIN", json.dumps(INTAKE_ROWS)),
+                            intake_rows=INTAKE_ROWS)["R"]
+        self.assertEqual(out["picked"], ["iss:github:example/project#21"])
+        self.assertEqual(out["reread"], ["iss:github:example/project#21"], "a refresh on Your tickets keeps the pick")
+        self.assertEqual(out["entered"], [], "Intake drops a pick its Repo filter hides, so no bulk run files it")
+
+    def test_a_pick_on_your_tickets_leaves_the_set_once_its_issue_is_hidden(self):
+        """Review of sd:16087: only the Repo filter is Intake's own; a hidden issue is filed by no bulk run on either view."""
+        hidden = [{**row, "hidden": row["key"] == "github:example/project#21"} for row in INTAKE_ROWS]
+        out = self.run_page(self.PICK + "show('issues'); await flush(); window.shell.commands.pick('iss:github:example/project#21'); await flush();"
+                            f" R.picked = [...PICKED]; document.dispatchEvent(new CustomEvent('intake:read', {{ detail: {{ intake: {json.dumps(hidden)} }} }}));"
+                            " await flush(); R.left = [...PICKED]; window.shell.commands.pick('iss:github:example/project#21'); await flush(); R.again = [...PICKED];", intake_rows=INTAKE_ROWS)["R"]
+        self.assertEqual((out["picked"], out["left"], out["again"]), (["iss:github:example/project#21"], [], ["iss:github:example/project#21"]),
+                         "x picks a hidden issue there again, for Unhide")
+
+    def test_repo_holds_one_github_repo_spelled_in_two_cases(self):
+        """Review of sd:16087: GitHub ignores the case of owner/name, and an issue keeps the case it was read with."""
+        rows = [INTAKE_ROWS[0], {**INTAKE_ROWS[0], "ref": "#77", "key": "github:Example/Project#77", "title": "Other case"}]
+        repo = "ELS['intake-filters'].listeners.change[0]({ target: { dataset: { pick: 'inrepo' }, value: '%s' } }); await flush();"
+        for picked in ("example/project", "Example/Project"):
+            out = self.run_page(self.PICK + "show('intake'); await flush(); " + repo % picked + " R.bar = ELS['intake-filters'].html; R.rows = ELS.intake.html;",
+                                intake_rows=rows)["R"]
+            self.assertIn('<option value="example/project" selected>anvil · 2</option>', out["bar"])
+            self.assertEqual(out["bar"].count("anvil ·"), 1)
+            self.assertIn("Other case", out["rows"])
+            self.assertIn("#21", out["rows"])
+
     def test_file_as_item_on_the_picked_rows_files_each_and_names_the_one_refused(self):
         out = self.page("show('intake'); await flush(); all(true); await flush(); R.bar = shared();"
                         " bulk('github issue.file'); await flush(); R.toast = lastToast().msg; R.rows = ELS.intake.html;"
