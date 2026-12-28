@@ -229,6 +229,15 @@
     main.prepend(strip);
   }
   // sample:end
+  // unplaced:start
+  // sd:16137: this plugin page's `<prefix>.area` setting names no area, or did not read, so the page is under Plugins.
+  const unplaced = (window.SHELL_PLUGINS || []).find(p => p && p.label === page)?.unplaced;
+  if (unplaced) {
+    const strip = document.createElement('p');
+    strip.id = 'unplaced'; strip.className = 'tile-attention'; strip.textContent = unplaced;
+    main.prepend(strip);
+  }
+  // unplaced:end
   const skip = document.createElement('a');
   skip.className = 'skip'; skip.href = `#${main.id || ''}`; skip.textContent = 'Skip to content';
   // icons.js prepends its sprite on DOMContentLoaded, so the link goes in after it and stays first.

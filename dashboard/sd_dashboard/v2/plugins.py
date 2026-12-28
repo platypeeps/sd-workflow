@@ -41,7 +41,8 @@ __all__ = ["LOADED", "SKIPPED", "install", "load", "read"]
 #: `sd plugin list --json`'s ceiling: it reads every manifest and each checkout's head.
 LIST_SECONDS = 30.0
 
-#: Each plugin read at the start: `{prefix, root, head, routes}`.
+#: Each plugin read at the start: `{prefix, root, head, name, area_key, routes}`; `area_key` says that its manifest
+#: declares the `area` key (sd:16137, `places.setting_areas`).
 LOADED: list[dict] = []
 #: Each plugin whose pages were skipped: `{prefix, root, head, why}`.
 SKIPPED: list[dict] = []
@@ -465,6 +466,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
         assets.update(data)
         html.update(texts)
         loaded.append({"prefix": prefix, "root": root, "head": entry.get("head"), "name": entry.get("name"),
+                       "area_key": "area" in (entry.get("config") or ()),
                        "routes": [page.routes[0] for page in found]})
     return tuple(pages), assets, html, loaded, skipped
 
@@ -490,6 +492,7 @@ def install(entries: list[dict] | None = None) -> None:
     SKIPPED.clear()
     places.PLUGIN_KINDS.clear()
     places.KIND_PLUGINS.clear()
+    places._AREA_KEYS["at"] = float("-inf")  # which plugins declare the key is read anew
     try:
         entries = listed() if entries is None else entries
     except ValueError as error:
