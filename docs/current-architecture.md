@@ -334,7 +334,7 @@ The merge lane:
 - After a lane merge, clean up once the builder has stopped. The runner deletes the remote branch and each local branch proven landed, and notes the item with the command that removes the worktree.
   A branch is proven landed when no worktree holds it and merging it into origin's default branch, or into a merged lane head from where it forked, changes nothing: content, not history, since a bundle may revert a commit before its squash.
   It never removes a worktree: a live builder holds it open, and a removal loses its writes. Remove the clean worktree and its build output by hand; keep unpushed unmerged work.
-  `sd-ship lane prune [--dry-run] [--json]` deletes the older proven-landed branches of one repository and names each kept branch with its reason.
+  `sd-ship lane prune [--dry-run] [--json]` removes each merged worktree whose builder stopped, deletes the older proven-landed branches of one repository and names each one it keeps with its reason. The dry run makes the same checks and names what would go.
 - Each lane runs on its lane host (`repo.lane_host`; NULL is the hub). Off that host the ship verbs refuse `lane_elsewhere`.
   docs/sd-db-reference.md § Lane host covers the move.
 - One hub holds the workflow database; a satellite reaches it over the network.
