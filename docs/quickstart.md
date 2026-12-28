@@ -86,8 +86,8 @@ This machine stands alone: no hub, no satellite, nothing on a schedule.
   Start the dashboard: <checkout>/dashboard/dashboard.sh serve, then open http://127.0.0.1:8767
   Look at it with sample data first: <checkout>/dashboard/dashboard.sh serve --sample
   File a first task: sd task add "Try sd" --priority 3
-  Set a repo up: python3 bin/sd_install.py --repo PATH
-  Later: python3 bin/sd_install.py --jobs on runs builds and merges unattended; sd db backup copies the database, which nothing backs up until then.
+  Set a repo up: python3 <checkout>/bin/sd_install.py --repo PATH
+  Later: python3 <checkout>/bin/sd_install.py --jobs on runs builds and merges unattended; sd db backup copies the database, which nothing backs up until then.
 ```
 
 Some lines show only when they apply:
