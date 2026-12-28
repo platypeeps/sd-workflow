@@ -1764,7 +1764,15 @@ class CircuitBreaker(Lane):
             folders.append(os.getcwd())
             raise KeyboardInterrupt
 
-        with mock.patch.object(sd_lane_watch, "watch_items", end), mock.patch.object(sd_lane_watch.time, "sleep", end):
+        def polled(root: pathlib.Path) -> pathlib.Path:
+            """`subprocess` sleeps between two polls of a git that is slow to exit (sd:16102)."""
+            time.sleep(0)
+            return find_main(root)
+
+        find_main = sd_lib.main_worktree_root
+        with mock.patch.object(sd_lane_watch, "watch_items", end), \
+                mock.patch.object(sd_lib, "main_worktree_root", polled), \
+                mock.patch.object(sd_lane_watch, "time", mock.Mock(sleep=end)):  # its name alone: `time` is shared
             for watch in (lambda: sd_lane_watch.watch_main(self.feature, self.environ,
                                                            argparse.Namespace(items=[self.item], mine=False)),
                           lambda: sd_lane_watch.watch(self.tmp / "lanes", once=False)):
