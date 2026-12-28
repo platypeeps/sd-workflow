@@ -420,12 +420,12 @@ def restore_built_in(config: dict[str, object], manifest: dict[str, object], roo
     off = turned_off(config)
     if prefix not in off:
         raise Refusal(f"{prefix} is on already")
-    set_off(config, [name for name in off if name != prefix])
+    set_off(config, {*off} - {prefix})
     print(f"turned on {prefix}")
     return 0
 
 
-def set_off(config: dict[str, object], names: list[str]) -> None:
+def set_off(config: dict[str, object], names: set[str]) -> None:
     """Write the off list, under the caller's `config_lock`; an emptied one goes, as a missing one says the same."""
 
     config[OFF_KEY] = sorted(names)
@@ -1325,7 +1325,7 @@ def plugin_remove(args: argparse.Namespace) -> int:
         name = pathlib.Path(root).name
         with config_lock():
             config = sd_lib.machine_config(config_path)
-            set_off(config, sorted({*turned_off(config), name}))
+            set_off(config, {*turned_off(config), name})
         print(f"turned off {name}; its settings stay")
         print(RESTART)
         return 0
