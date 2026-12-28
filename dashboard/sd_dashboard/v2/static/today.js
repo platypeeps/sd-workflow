@@ -1862,7 +1862,7 @@ window.TODAY_PINNED = [];
       { id: 'today.lane.queue', on: 'lane entry', label: 'Open in Queue', does: 'Opens its repo in the Queue view, where Cancel is.', key: 'q', risk: 'safe', executes: false,
         cli: o => `sd-ship -C ${o.repoPath} lane list`, run: o => { qOpen = repoKey(o.repoKey); qReveal(qOpen); shell.view.show('queue'); queueView(); return 'Queue opens'; } },
       // A group row (sd:5921): one act for every member.
-      { id: 'today.group.triage', on: 'item group', label: 'Triage', does: 'Opens Tasks on the past-due items, every realm.', key: 't', icon: 'list-checks', risk: 'safe', executes: false,
+      { id: 'today.group.triage', on: 'item group', label: 'Triage', does: 'Opens Tasks on the past-due items, every area.', key: 't', icon: 'list-checks', risk: 'safe', executes: false,
         primary: o => o.group === 'group:late', when: o => o.group === 'group:late' || 'only the past-due group triages',
         cli: () => 'sd today', run: go('/tasks?view=list&due=overdue&realm=all', 'Tasks opens on the past-due items') },
       { id: 'today.group.open', on: 'item group', label: 'Open', does: 'Opens the members on Tasks, Writing (posts to send) or Reports (pull requests).', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false,

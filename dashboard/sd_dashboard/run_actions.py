@@ -3,7 +3,7 @@
 Every page posts `/api/actions/run` with `{"action": <name>, ...fields}`. `ACTIONS` is the one registry: each name maps to a
 check that reads its fields against what the server holds now and answers one `Step`; a plugin page's `Page.actions`
 (`pages.Action`, sd:14967) join it while the plugin serves. The page never sends a
-command: a step's argv is fixed text and values the check found -- an installed job, a configured storage folder, a
+command: a step's argv is fixed text and values the check found -- an installed job, the storage folder, a
 mounted volume, a port number, a registered repo row, a contribution row. No step runs a shell.
 
 | action             | checked against                              | step                                          |
@@ -11,8 +11,8 @@ mounted volume, a port number, a registered repo row, a contribution row. No ste
 | job.log            | an installed job (`operations.job_state`)    | `cron-jobs.sh logs <job> 200`                 |
 | job.print          | the same; its launchd service                | `launchctl print <service>`                   |
 | build.get     | a build row's number                   | `sd builds get <n>`                      |
-| storage.du         | a configured storage folder or one inside it | `du -k -d 1 <folder>`, largest first          |
-| volume.df          | a mount point or a configured storage folder | `df -h <path>`                                |
+| storage.du         | the storage folder or a folder inside it     | `du -k -d 1 <folder>`, largest first          |
+| volume.df          | a mount point or the storage folder          | `df -h <path>`                                |
 | port.lsof          | an integer port                              | `lsof -nP -iTCP:<port> -sTCP:LISTEN`          |
 | credentials.probe  | nothing                                      | `credentials.check`, as `sd db credentials`   |
 | credentials.signin | a probe `credentials.signin` finds on disk   | its consent URL, or its login in herdr        |
@@ -197,14 +197,13 @@ def build_get(connection, values, jobs=None) -> Step:
     return Step(line=f"sd builds get {n}", argv=(_command("sd"), "builds", "get", str(n)))
 
 
-def _storage_roots(connection) -> list[Path]:
+def _storage_root() -> Path | None:
     from . import health_collectors
 
-    text, _, problem = health_collectors.storage_list(connection)
-    if text is None:
-        raise ValueError(f"The storage folders were not read ({problem or 'none configured'}); nothing ran.")
-    roots, _ = health_collectors.parse_storage(text)
-    return [Path(os.path.realpath(root)) for root in roots]
+    root, problem = health_collectors.storage_root()
+    if problem:
+        raise ValueError(f"The storage folder's setting was {problem}; nothing ran.")
+    return Path(os.path.realpath(root)) if root else None
 
 
 def _sizes(code: int, out: str) -> str:
@@ -232,11 +231,10 @@ def _sizes(code: int, out: str) -> str:
 
 
 def storage_du(connection, values, jobs=None) -> Step:
-    """A configured storage folder, or a folder directly in one: what Health's storage rows name, never another path."""
+    """This machine's storage folder, or a folder directly in it: what Health's storage rows name, never another path."""
     path = _text(_fields(values, {"path"})["path"], "folder")
     real = Path(os.path.realpath(path))
-    roots = _storage_roots(connection)
-    if not (real in roots or real.parent in roots) or not real.is_dir():
+    if _storage_root() not in (real, real.parent) or not real.is_dir():
         raise ValueError(f"{path} is not a storage folder Health reads; nothing ran.")
     return Step(line=f"du -sh {path}/* | sort -h | tail -5", argv=("du", "-k", "-d", "1", str(real)), seconds=60,
                 shape=_sizes)
@@ -245,7 +243,7 @@ def storage_du(connection, values, jobs=None) -> Step:
 def volume_df(connection, values, jobs=None) -> Step:
     path = _text(_fields(values, {"path"})["path"], "volume")
     real = os.path.realpath(path)
-    if not os.path.ismount(real) and Path(real) not in _storage_roots(connection):
+    if not os.path.ismount(real) and Path(real) != _storage_root():
         raise ValueError(f"{path} is not a mounted volume or a storage folder; nothing ran.")
     return Step(line=f"df -h {path}", argv=("df", "-h", real))
 

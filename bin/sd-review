@@ -994,6 +994,7 @@ def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: 
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
             rows = connection.execute(REBUTTED_QUERY, (since, "/".join(origin[:2]), branch, REBUTTED_ROWS, through)).fetchall()
             cited = {int(number) for body, *_rest in rows for number in re.findall(r"filed as (?:follow-up )?sd:([0-9]{1,18})\b", str(body))}
+            cited -= sd_review_material.delivered_items(root, connection, span[0], "/".join(origin[:2]), branch) if cited else set()
             open_items = frozenset(number for number in cited if connection.execute(  # one read each, as `filing_open` asks
                 "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (number,)).fetchone())
     except Exception as error:  # a failed read is unknown, not empty: say so, and review without it
@@ -1069,7 +1070,7 @@ def recorded_at(records: Sequence[Rebuttal], path: Any, summary: Any, line: Any,
 
 def tracked_as(disposition: Any, reason: Any, open_items: frozenset[int]) -> str | None:
     """`Rebuttal.filed`: "Filed" or "Parked" while the finding is tracked, "" for any other, and None for one whose
-    reason files it as an item (`FILED_REASON`) that is not open. A done or missing follow-up neither rebuts nor
+    reason files it as an item (`FILED_REASON`) that is not open. A done, missing or delivered follow-up neither rebuts nor
     tracks a defect that came back, its line changed or not (sd:15846): `rebuttals` lists it nowhere."""
     cited = FILED_REASON.search(reason) if isinstance(reason, str) else None
     if cited and int(cited[1]) not in open_items:
@@ -2167,8 +2168,8 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
         fresh = [text for text in raw if list(map(str.rstrip, text.rstrip().lstrip("\n").splitlines())) != judged]
         # a lead rebuttal whose tree changed has lost its authority (lead == ""): no shortcut for it
         if (mine := sd_lib.finding_digest({k: v for k, v in old.items() if k != "prior_review"})) and not fresh and any(
-(record.listed or record.filed is None and not opened) and record.digest == mine and record.lead != "" and recorded_at(rebutted, record.path, record.summary, record.line, list(record.instances)) is record for record in rebutted):
-            return True  # this very blocker's rebuttal, newest at every place it names (build/sd-2446 lane), lines unchanged: a reopen holds; fresh evidence never (sd:11188, sd:10087); one that filed on an item now closed holds no reopen, only silence (sd:15846)
+(record.listed or record.filed is None and answered and not opened) and record.digest == mine and record.lead != "" and recorded_at(rebutted, record.path, record.summary, record.line, list(record.instances)) is record for record in rebutted):
+            return True  # this very blocker's rebuttal, newest at every place it names (build/sd-2446 lane), lines unchanged: a reopen holds; fresh evidence never (sd:11188, sd:10087); one that filed on an item now closed holds no reopen, only a completed answer's silence (sd:15846, sd:16062)
         return all(is_rebutted(rebutted, old, text, prior, verdict=True) for text in cites)
     kept = []
     for index, old in enumerate(prior):

@@ -74,7 +74,7 @@ Each entry answers one question. A plugin can add its own pages under one.
 
 - **Activity**: what happened? The merges, runner work and jobs of the last 24 hours.
 - **Jobs**: what runs on a schedule, and what did it say? Its views are Reports, Schedules and Cadence.
-- **Machines**: are the machines well? Its views are Fleet (the hub and its satellites), This machine, Services and Sessions.
+- **Machines**: are the machines well? Its views are Overview (the hub and its satellites), This machine, Services and Sessions.
 - **Metrics**: what does it cost, and how fast is it? Spend, delivery flow, review quality, cost and attention, and the settled contributions.
 
 ### Settings and Help
@@ -96,7 +96,7 @@ The dashboards of a group are in alphabetical order, with two exceptions:
 - The core puts an entry first. Today leads Now.
 - A plugin page names the entry it follows or leads.
 
-You can set your own order. Open Settings, then Sidebar, and move a dashboard up or down in its group. An entry's sub-entries move the same way.
+You can set your own order. Open Settings, then Sidebar, and move a dashboard up or down in its group. An entry's sub-entries move the same way: they start with Overview, then follow by name.
 The order is kept in the workflow database, so every browser shows it.
 "Use the default order" puts it back.
 

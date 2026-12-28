@@ -84,7 +84,7 @@ def setting(home: Path, name: str, value: str | None = None) -> str | None:
 
 
 class TheSettingsHelp(unittest.TestCase):
-    """sd:11306: Settings' help is plain: no item ids, no tool names, and the realm and the Disk area named where they are."""
+    """sd:11306: Settings' help is plain: no item ids, no tool names, and the realm named where it is."""
 
     def test_the_lists_module_cites_no_item(self):
         text = Path(setting_rows.__file__).read_text(encoding="utf-8")
@@ -94,7 +94,6 @@ class TheSettingsHelp(unittest.TestCase):
         helps = " ".join(setting_rows.LISTS.values())
         for word in ("cswap", "usage_sources.py", "pack ", "system "):
             self.assertNotIn(word, helps)
-        self.assertIn("Machines > This machine", setting_rows.LISTS["dashboard.disk_storage"])
         self.assertIn("A realm is", setting_rows.LISTS["dashboard.realms"])
         self.assertIn("Personal", setting_rows.LISTS["dashboard.realms"])
 
@@ -1919,15 +1918,11 @@ class TheDashboardSettings(BrowserSession):
         self.assertEqual(status, 503, answer)
         self.assertEqual(writes.read_settings(self.connection, ["dashboard.realms"]), {})
 
-    def test_the_storage_folders_save_as_a_row_and_a_line_that_is_not_one_is_refused(self):
-        # sd:5109: Health's storage folders are a list row too, in disk.conf's storage|<path> grammar.
-        shown = self.read()["dashboard.disk_storage"]
-        status, _, answer = self.save("dashboard.disk_storage", "volume|/nowhere", shown["digest"])
-        self.assertEqual(status, 400, answer)
-        self.assertIn("line 1", answer["error"])
-        status, _, answer = self.save("dashboard.disk_storage", "storage|~/store", shown["digest"])
-        self.assertEqual((status, answer["value"]), (200, "storage|~/store"), answer)
-        self.assertEqual(writes.read_settings(self.connection, ["dashboard.disk_storage"]), {"dashboard.disk_storage": "storage|~/store"})
+    def test_the_storage_folder_is_no_shared_row(self):
+        """sd:16073: one row for every machine named the hub's folder; each machine reads its own sd.bulk_storage_root."""
+        self.assertNotIn("dashboard.disk_storage", self.read())
+        self.assertEqual(self.save("dashboard.disk_storage", "storage|~/store", "")[0], 400)
+        self.assertEqual(writes.read_settings(self.connection, ["dashboard.disk_storage"]), {})
 
     def categorize(self, names):
         issues.categories({"categories": names, "before": issues.listed(writes.views(self.connection))})(self.connection)
@@ -3335,6 +3330,13 @@ class TheSidebarOrder(unittest.TestCase):
         self.assertEqual(out["drawn"][3:10], ["Work", "Queue", "Tasks", "Tickets", "sub:closed", "sub:Mine", "sub:Open"], "one view is no list")
         self.assertEqual(out["drawn"][-5:], ["sub:Reports", "sub deep:All", "sub deep:Settled", "Files", "Help topics"])
         self.assertRegex(PAGE_CSS, r"\.settings li\.sub\.deep \{ padding-left: calc\(2 \* var\(--space-xl\)\); \}")
+
+    def test_overview_leads_a_dashboards_views_and_that_order_is_the_default_one(self):
+        """sd:16076: Settings lists the rail's order, and a list moved back to it is no line."""
+        out = self.run_page("await move('up', 'Tickets', 'closed', 'view'); await move('down', 'Tickets', 'closed', 'view');",
+                            before=self.PLUGINS.replace("'Open'", "'Overview'"))
+        self.assertEqual(out["drawn"][6:10], ["Tickets", "sub:Overview", "sub:closed", "sub:Mine"])
+        self.assertEqual([post["text"] for post in out["saved"]], ["order|Tickets|closed, Overview, Mine", ""])
 
     def test_the_operators_order_of_a_plugins_views_comes_first_then_the_rest_by_name(self):
         out = self.run_page("", before=self.PLUGINS + "window.SHELL_ORDER = { Tickets: ['Open', 'Gone since'], Work: ['Tickets'] };\n")
