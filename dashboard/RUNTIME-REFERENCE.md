@@ -163,6 +163,7 @@ A draft call with no answer is recorded as not known, never as no draft.
 Chat in every page's right pane (sd:5294, `chat.py`) runs `claude_env.command`, the `claude -p` line with `--tools Read,Grep,Glob`.
 `POST /api/chat` waits for the answer: the page, the scope, the selected row and its item go on stdin with the question.
 The run's directory is the selected item's repo, else the pack checkout for scope `pack`, the hoa repo for `hoa`, else this checkout; an item whose repo is not on disk gets no answer.
+It also reads the pack's `docs/` (`--add-dir`), so a setup question is answered from the troubleshooting pages, with the page's site address.
 It has 120 seconds, plus its own `perl` alarm 10 seconds later, so a run a restarted server left still ends. One run at a time: a second question is a 409.
 It writes nothing: no write, shell or web tool, no settings files (`--restricted`) and no MCP servers.
 

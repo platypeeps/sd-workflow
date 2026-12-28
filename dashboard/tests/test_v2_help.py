@@ -492,6 +492,26 @@ class TheDocsPages(unittest.TestCase):
                 # A live token, a Liquid tag or a dashboard path reads as itself, or as a 404, on the site.
                 self.assertIsNone(re.search(r"\{(live|item|count):|\{\{|\{%|\]\(/", text))
 
+    def test_help_and_each_page_a_reader_gets_stuck_on_link_the_troubleshooting_page(self):
+        first = help_screen.HELP.read_text(encoding="utf-8").split("\n## ")[1]
+        self.assertIn(f"]({help_screen.DOCS_SITE}troubleshooting.html)", first)
+        for page in ("index", "quickstart", "installation", "machines", "unattended-mac", "plugins"):
+            with self.subTest(page=page):
+                self.assertIn("](troubleshooting.md", (DOCS / f"{page}.md").read_text(encoding="utf-8"))
+        self.assertIn("- troubleshooting.md\n", (DOCS / "_config.yml").read_text(encoding="utf-8"))
+
+    def test_the_troubleshooting_index_links_every_entry_and_each_entry_has_its_parts(self):
+        index = (DOCS / "troubleshooting.md").read_text(encoding="utf-8")
+        entries = [(page.name, entry) for page in sorted(DOCS.glob("troubleshooting*.md"))
+                   for entry in re.split(r"^### ", page.read_text(encoding="utf-8"), flags=re.M)[1:]]
+        self.assertTrue(entries)
+        for page, entry in entries:
+            title = entry.split("\n", 1)[0]
+            with self.subTest(entry=title):
+                self.assertIn(f"]({page if page != 'troubleshooting.md' else ''}#{slug(title)})", index)
+                for part in ("**Why.**", "**Fix.**", "**Check.**"):
+                    self.assertIn(part, entry)
+
     def test_each_link_on_a_published_page_opens_a_published_file_and_a_heading(self):
         # GitHub Pages builds docs/ alone: a relative link out of it, or into an excluded path, is a 404.
         for page in filter(published, sorted(DOCS.glob("*.md"))):

@@ -15,15 +15,17 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import chat, claude_env
+from sd_dashboard import chat, claude_env, help_screen
 from sd_db.testing import patience
 from support import bound_from
 from test_claude_env import DOUBLE
 from test_workflow_actions import BrowserSession
 
 REPLY = "The next step is the review of sd:12.\n"
+#: The pack's documentation, the one folder a run reads outside its checkout (sd:16197).
+DOCS = Path(__file__).resolve().parents[2] / "docs"
 ARGV = ["-p", "--model", "sonnet", "--restricted", "--strict-mcp-config", "--tools", "Read,Grep,Glob",
-        "--no-session-persistence"]
+        "--add-dir", str(DOCS), "--no-session-persistence"]
 
 
 #: The longest `MODEL_TIMEOUT` a test here lets a hung run reach, and how long `bound_from` waits for its pid file.
@@ -91,6 +93,22 @@ class TheRequest(ChatCase):
         self.assertIn("Page: Today (scope: fleet)\n", stdin)
         self.assertTrue(stdin.endswith("Question:\nWhat is next?\n"), stdin)
         self.assertEqual(self.snapshot(), before)
+
+    def test_the_prompt_sends_a_setup_question_to_the_docs_first_and_asks_for_the_page_address(self):
+        self.assertEqual(self.ask()[0], 200)
+        stdin = self.stdin()
+        for part in (str(DOCS), "start from troubleshooting.md", help_screen.DOCS_SITE, "do not cover it"):
+            self.assertIn(part, stdin)
+        self.assertTrue((DOCS / "troubleshooting.md").is_file())
+
+    def test_a_docs_folder_with_a_space_stays_one_argument_and_file_issue_gets_none(self):
+        folder = self.home / "a b"
+        folder.mkdir()
+        with patch.object(chat, "DOCS", folder):
+            self.assertEqual(self.ask()[0], 200)
+        argv = (self.double / "argv").read_text().split("\n")
+        self.assertEqual(argv[argv.index("--add-dir") + 1:][:2], [str(folder), "--no-session-persistence"])
+        self.assertNotIn("--add-dir", claude_env.CLAUDE)
 
     def test_the_token_is_sourced_from_env_sh_on_the_same_line(self):
         (self.home / ".config" / "shell").mkdir(parents=True)
