@@ -3182,12 +3182,13 @@ class TheRowActions(unittest.TestCase):
 class ThePaneWithoutDetails(unittest.TestCase):
     """sd:5592. A page whose Details never shows a row has no Details element; the shell hides the tab and opens on Chat."""
 
-    def test_only_decide_messages_and_settings_have_no_details_and_the_shell_shows_chat(self):
+    def test_only_the_pages_with_no_detail_rows_have_no_details_and_the_shell_shows_chat(self):
         v2 = V2
         bare = sorted(p.stem for p in v2.glob("*.html") if 'id="details"' not in p.read_text(encoding="utf-8"))
         # Queue's open lane shows in Details since sd:5921.
         # Messages (sd:11382) has no row to show in Details: its groups open in place.
-        self.assertEqual(bare, ["decide", "messages", "settings"])
+        # The core's area page (sd:15783) lists no row: it links the core pages that do.
+        self.assertEqual(bare, ["decide", "messages", "place", "settings"])
         self.assertIn("if (!details) { pane.querySelector('#tab-details').hidden = true; showTab('tab-chat'); }", SHELL_JS)
         self.assertIn('.pane [role="tab"][hidden] { display: none; }', (v2 / "static" / "shell.css").read_text(encoding="utf-8"))
 

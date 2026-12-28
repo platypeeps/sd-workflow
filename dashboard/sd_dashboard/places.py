@@ -19,7 +19,7 @@ from readers that already exist, with no store of its own. The HOA and Home page
   whose key is the area's (`reports_screen.families`).
 
 **A realm's place page (sd:5663).** A realm whose id is also a `dashboard.report_families` key is a place, at
-`/places?realm=<id>`, its views at `/api/place/<id>/<view>`. Its Tasks are the open items `realm_of` puts in it, as
+`/places?realm=<id>`, its views at `/api/place/<id>/<view>`, which a plugin's area page draws; the core's own page links the core pages in their place (sd:15783). Its Tasks are the open items `realm_of` puts in it, as
 Tasks' realm tab; its Briefs are those whose repo is in it or whose series is a job of its family; its Reports are its
 family's. `realm_places` says which realms are places, for the rail: a realm or family line that did not read makes none.
 

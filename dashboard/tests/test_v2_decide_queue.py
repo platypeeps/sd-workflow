@@ -447,6 +447,30 @@ R.said = (cmd('followup.nudge').consequence || (() => ''))(C.get('followup:{self
         self.assertEqual(out["confirms"], ["followup.nudge"])
         self.assertIn("Nothing is sent", out["R"]["said"])
 
+    def test_the_area_pick_narrows_ideas_stale_ideas_and_followups_and_counts_each_area(self):
+        """sd:15783: an area's page listed its ideas and followups because Decide's Area pick held for Decisions alone. The
+        pick narrows both tabs, and the row a key acts on is never one the pick hides."""
+        doc = json.loads(json.dumps(self.doc))
+        for row in doc["rows"]:
+            row["place"] = "hoa" if row["id"] in (self.old, self.late) else "personal"
+        doc["rows"].append({**next(r for r in doc["rows"] if r["id"] == self.new), "id": 999, "title": "A stale idea", "stale": True})
+        self.doc = doc
+        r = self.run_page(f"""window.SHELL_AREAS = [{{ id: 'personal', label: 'Personal' }}, {{ id: 'hoa', label: 'HOA' }}];
+const read = () => [ELS['idea-card'].html, ELS['ideas-tally'].html, ELS['owe-list'].html, ELS['owed-list'].html, ELS['stale-tally'].html, OUT.counts.ideas, OUT.counts.followups];
+R.all = read(); R.areas = OUT.areaCounts;
+VIEW = 'followups'; C.select('followup:{self.mine}'); window.shell.view.areaSet('hoa'); R.hoa = read(); R.cur = C.selected() ? C.selected().id : null;
+VIEW = 'ideas'; window.shell.view.areaSet('personal'); R.own = read();""")["R"]
+        self.assertEqual(r["areas"]["ideas"], {"all": 2, "hoa": 1, "personal": 1})
+        self.assertEqual(r["areas"]["followups"], {"all": 3, "hoa": 1, "personal": 2})
+        self.assertIn("The oldest idea", r["all"][0])
+        self.assertEqual([r[k][5:] for k in ("all", "hoa", "own")], [[2, 3], [1, 1], [1, 2]])
+        self.assertIn("Reply about the date", r["hoa"][2])
+        self.assertNotIn("Send the notes", r["hoa"][2])
+        self.assertIn("Nobody owes you a followup in this area.", r["hoa"][3])
+        self.assertIsNone(r["cur"], "a followup the pick hides stayed selected, so x would close it")
+        self.assertIn("A newer idea", r["own"][0])
+        self.assertEqual([r[k][4] for k in ("all", "hoa")], ["<span>1 idea untouched 90 days</span>", "<span>0 ideas untouched 90 days</span>"])
+
     def test_a_nudge_is_off_for_a_followup_with_no_area_of_its_own(self):
         """Round 3 of build/sd-3311 (sd:11218): the draft goes to the account of the followup's own area, and the
         route refuses one with none, so the row says why instead of offering a press that fails."""

@@ -1,6 +1,6 @@
-"""Places (sd:5663): a realm with a report family of its own id is a place page, at /places?realm=<id>, with Tasks,
-Briefs and Reports as HOA's and Home's (`places`), after an Overview of the realm's tiles (`place_tiles`, sd:6162,
-sd:6164), whose buttons post /api/place/tiles. The realm and family lines are the operator's, so no realm is named
+"""Places (sd:5663): a realm with a report family of its own id is a place page, at /places?realm=<id>: an Overview of the
+realm's tiles (`place_tiles`, sd:6162, sd:6164), whose buttons post /api/place/tiles, and links to the core pages that list
+its rows (sd:15783). A plugin's area page reads its Tasks, Briefs and Reports here (`places`). The realm and family lines are the operator's, so no realm is named
 here: place.js reads the id from the address and the label from /ui/sections.js, and the rail lists each realm place
 (`places.realm_places`). Each view reads /api/place/<id>/<view>; an id that is not a realm id is a 404."""
 

@@ -2000,6 +2000,7 @@ C.run(cmd('realm-sweep.run'), C.get('sweep:personal')); await flush();""", answe
 
 
 PLACE_JS = (STATIC / "place.js").read_text(encoding="utf-8")
+PLACE_HTML = (STATIC.parent / "place.html").read_text(encoding="utf-8")
 SHELL_PLACES = re.search(r"^  // places:start\n(.*?)^  // places:end$", (STATIC / "shell.js").read_text(encoding="utf-8"), re.S | re.M)
 SHELL_ATTENTION = re.search(r"^  // attention:start\n(.*?)^  // attention:end$", (STATIC / "shell.js").read_text(encoding="utf-8"), re.S | re.M)
 SHELL_PLUGINS = re.search(r"^  // plugins:start\n(.*?)^  // plugins:end$", (STATIC / "shell.js").read_text(encoding="utf-8"), re.S | re.M)
@@ -2019,23 +2020,38 @@ class TheRealmPlaceScripts(unittest.TestCase):
         return self.run_script(STAND_IN + MARKUP_JS + f"""
 location.search = {json.dumps(search)}; window.SHELL_REALMS = {json.dumps(realms)};
 document.documentElement = {{ hasAttribute: () => false }};
-const BLOCKS = ['tasks', 'briefs', 'reports'].map(v => Object.assign(El('view-' + v), {{ dataset: {{ placeView: v, label: v }} }}));
-document.querySelectorAll = sel => sel === '[data-place-view]' ? BLOCKS : [];
+const BLOCKS = {json.dumps(re.findall(r'data-place-view="([a-z]+)"', PLACE_HTML))}.map(v => Object.assign(El('view-' + v), {{ dataset: {{ placeView: v, label: v }} }}));
+const LINKS = {json.dumps(re.findall(r'<a href="([^"]*)" data-area-pick', PLACE_HTML))}.map(href => ({{ href, dataset: {{ areaPick: '' }} }}));
+window.SHELL_AREAS = [{{ id: 'personal', label: 'Personal' }}, {{ id: 'acme', label: 'Acme' }}];
+document.querySelectorAll = sel => sel === '[data-place-view]' ? BLOCKS : sel === '[data-area-pick]' ? LINKS : [];
 var R = {{}};
 try {{
 {PLACE_JS}
 {PLACES_JS}
 R.page = document.body.dataset.page || null; R.place = document.body.dataset.place || null; R.title = document.title || null;
 R.h1 = ELS.title ? ELS.title.textContent : null; R.sub = ELS.subhead ? ELS.subhead.textContent : null;
+R.links = LINKS.map(a => [a.href, a.dataset.areaPick]); R.lists = ELS.lists ? ELS.lists.hidden : null;
 R.again = !!window.PAGE_AGAIN; R.views = window.PAGE_VIEWS || null; R.state = window.PAGE_STATE ? [window.PAGE_STATE.title, String(window.PAGE_STATE.text.text || window.PAGE_STATE.text)] : null;
 }} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
 function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
 """)
 
+    def test_an_area_page_links_its_rows_on_the_core_pages_with_the_area_picked(self):
+        """sd:15783: the page drew Tasks, Briefs and Reports the core pages list by their Area pick. It links them there."""
+        links = ["/tasks", "/decide#view=ideas", "/decide#view=followups", "/briefs?range=all", "/jobs#view=reports", "/issues"]
+        self.assertEqual(self.place("?realm=personal", [])["links"], [[href, "personal"] for href in links])
+        r = self.place("?realm=acme", [{"id": "acme", "label": "Acme", "place": "map"}])
+        self.assertEqual((r["links"], r["lists"]), ([[href, "acme"] for href in links], False))
+        # An area no plugin page stands for is in no Area pick: the core pages place its rows under Personal (placer).
+        self.assertEqual({pick for _, pick in self.place("?realm=lab", [{"id": "lab", "label": "Lab", "place": "map"}])["links"]}, {"personal"})
+        self.assertIsNot(self.place("", [])["lists"], False, "the page that lists the areas offers no area's rows")
+        for view in ("tasks", "briefs", "reports"):
+            self.assertNotIn(f'id="view-{view}"', PLACE_HTML)
+
     def test_a_realm_place_names_the_page_and_points_each_view_at_its_route(self):
         r = self.place("?realm=acme", [{"id": "acme", "label": "Acme", "place": "map"}])
         self.assertEqual((r["page"], r["place"], r["title"], r["h1"]), ("Acme", "acme", "Acme · system", "Acme"))
-        self.assertEqual(r["views"], [{"id": v, "label": v, "api": f"/api/place/acme/{v}"} for v in ("tasks", "briefs", "reports")])
+        self.assertEqual(r["views"], [{"id": "overview", "label": "overview", "api": "/api/place/acme/overview", "first": True}])
         self.assertIsNone(r["state"])
         self.assertTrue(r["again"], "a realm place declares no Read again (sd:5638)")
 
@@ -2043,19 +2059,19 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         r = self.place("?realm=acme", [{"id": "acme", "label": "Acme", "place": None}])
         self.assertIn("dashboard.report_families has no family acme", r["sub"])
         self.assertNotIn("Reports says", r["sub"])
-        self.assertEqual(len(r["views"]), 3)
+        self.assertEqual(len(r["views"]), 1)
         r = self.place("?realm=acme", [])
         self.assertEqual((r["page"], r["h1"]), ("acme", "acme"))
         self.assertIn("dashboard.realms names no area acme", r["sub"])
-        self.assertEqual(r["views"][0]["api"], "/api/place/acme/tasks")
+        self.assertEqual(r["views"][0]["api"], "/api/place/acme/overview")
         # A label the rail could not find by [data-section="..."] is left to the id.
         self.assertEqual(self.place("?realm=acme", [{"id": "acme", "label": 'A"cme', "place": "map"}])["page"], "acme")
 
     def test_personal_is_a_place_of_its_own_that_no_realm_line_names(self):
         r = self.place("?realm=personal", [])
         self.assertEqual((r["page"], r["place"], r["title"], r["h1"]), ("Personal", "personal", "Personal · system", "Personal"))
-        self.assertEqual(r["sub"], "Your own open items, briefs and reports: what no plugin's area claims.")
-        self.assertEqual([view["api"] for view in r["views"]], [f"/api/place/personal/{v}" for v in ("tasks", "briefs", "reports")])
+        self.assertEqual(r["sub"], "Your own area: what no plugin's area claims.")
+        self.assertEqual([view["api"] for view in r["views"]], ["/api/place/personal/overview"])
 
     def test_without_a_realm_the_page_lists_the_realm_places_and_reads_no_view(self):
         r = self.place("", [{"id": "acme", "label": "Acme", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}])

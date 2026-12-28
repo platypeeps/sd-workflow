@@ -40,8 +40,9 @@ from . import publishing
 
 __all__ = ["ROWS", "SOURCE", "document", "rows", "topics"]
 
-#: The most rows the page takes; one more is read to know whether the list was cut.
-ROWS = 200
+#: The most rows the page takes, of every area together (sd:15783); one more is read to know whether the list was cut.
+#: shortcut: the newest 1,000 (439 filed by 2026-12-28), page the read in the server once the page says it was cut.
+ROWS = 1000
 #: The longest lead the page shows, in characters (`routine_briefs.LEAD`).
 LEAD = 200
 #: Why no brief has a failure, a cadence or an unread state.

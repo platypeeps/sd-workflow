@@ -1,7 +1,7 @@
 // Places (sd:5663): the page of a realm with a report family of its own id, at /places?realm=<id>. It runs before places.js
 // and shell.js: it names the page after the realm (SHELL_REALMS, from /ui/sections.js, so the rail marks its entry), and
-// points each view at /api/place/<id>/<view>, which places.js reads when the view shows. A realm the list does not name
-// keeps its views: each read says why it is unknown, with the line to add. Without ?realm= the page lists the realm places.
+// points its Overview at /api/place/<id>/overview, which places.js reads when it shows. Its rows are the core pages': each
+// link there picks the area (sd:15783). Without ?realm= the page lists the realm places.
 (() => {
   const { html } = window.markup;
   const $ = id => document.getElementById(id);
@@ -24,10 +24,14 @@
   document.body.dataset.place = id;
   document.title = `${label} · system`;
   $('title').textContent = label;
-  $('subhead').textContent = own ? 'Your own open items, briefs and reports: what no plugin\'s area claims.' : !realm ? `dashboard.realms names no area ${id}, or it was not read: each view says why.`
-    : realm.place ? `The open items, briefs and reports of the area ${label}.`
+  $('subhead').textContent = own ? 'Your own area: what no plugin\'s area claims.' : !realm ? `dashboard.realms names no area ${id}, or it was not read.`
+    : realm.place ? `The area ${label}.`
     : `Not in the rail: dashboard.report_families has no family ${id}.`;
   document.querySelectorAll('[data-place-view]').forEach(b => { b.dataset.api = `/api/place/${id}/${b.dataset.placeView}`; });
+  // An area no plugin page stands for is in no Area pick: the core pages place its rows under Personal (places.placer).
+  const picked = (window.SHELL_AREAS || []).some(a => a.id === id) ? id : 'personal';
+  document.querySelectorAll('[data-area-pick]').forEach(a => { a.dataset.areaPick = picked; });
+  $('lists').hidden = false;
   // Read again (sd:5638): the shell's head button reads the shown view again (places.js, which loads after this script).
   window.PAGE_AGAIN = { title: 'Read the shown view again', run: () => window.places.again() };
 })();
