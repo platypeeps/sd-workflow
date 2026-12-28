@@ -301,7 +301,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 - **You see.** An entry reads failed in `sd-ship lane list` or in the Queue.
 - **Why.** The entry gives its own reason, such as a failed test, a review blocker or a conflict.
 - **Fix.** Read the reason first.
-  - The branch needs a change: commit it, then queue the new commit with the same `sd-ship lane enqueue` line as before. `retry` refuses a branch that moved.
+  - The branch needs a change: commit it, then run the same `sd-ship lane enqueue` line as before with `--expected-head` set to the new commit, which `git rev-parse HEAD` prints. `retry` refuses a branch that moved.
   - Nothing in the branch needs to change, such as after a network fault: `sd-ship lane retry ITEM`.
 
   Do not merge by hand on GitHub: that skips the checks and leaves the item open.
