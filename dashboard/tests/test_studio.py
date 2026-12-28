@@ -572,13 +572,25 @@ class TheActions(ScreenCase):
     def test_a_film_render_clears_what_an_interrupted_one_left_and_only_one_runs(self):
         renders = self.art / "songs" / "tune" / "illustrated-film" / "renders"
         renders.mkdir(parents=True)
-        (renders / ".rerender-0a.mp4").write_bytes(b"half")
+        left = f".rerender-{'0a' * 16}.mp4"
+        (renders / left).write_bytes(b"half")
         with studio.FILMING:
             _, answer, _ = self.film(self.RENDERS)
         self.assertEqual((answer["exit"], answer["output"]), (1, "A film render is running; nothing ran."))
-        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"last film", ".rerender-0a.mp4": b"half"})
+        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"last film", left: b"half"})
         self.film(self.RENDERS)
         self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"new film"})
+
+    def test_a_film_render_leaves_files_that_only_share_its_prefix(self):
+        """Review of sd:15997: the clean-up deleted every `.rerender-*.mp4`, so a file the operator kept went too."""
+        renders = self.art / "songs" / "tune" / "illustrated-film" / "renders"
+        renders.mkdir(parents=True)
+        others = {name: b"kept" for name in (".rerender-notes.mp4", f".rerender-{'0a' * 16}-old.mp4",
+                                             f".rerender-{'0A' * 16}.mp4", f".rerender-{'0a' * 15}.mp4")}
+        for name, body in others.items():
+            (renders / name).write_bytes(body)
+        self.film(self.RENDERS)
+        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"new film", **others})
 
     def test_a_film_whose_script_names_no_film_in_renders_runs_nothing(self):
         for render in ("npx example render", "npx example render --output", "npx example render --output ../out.mp4",

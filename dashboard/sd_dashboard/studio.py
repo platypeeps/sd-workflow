@@ -669,8 +669,9 @@ def _film(folder: Path):
         if not FILMING.acquire(blocking=False):
             return 1, "A film render is running; nothing ran."
         try:
-            for left in film.parent.glob(".rerender-*.mp4"):  # a stopped server's
-                left.unlink(missing_ok=True)
+            for left in film.parent.iterdir():  # a stopped server's, by the exact name `staged` takes
+                if re.fullmatch(r"\.rerender-[0-9a-f]{32}\.mp4", left.name):
+                    left.unlink(missing_ok=True)
             done = lib.run_group(words, cwd=folder, env=_tool_env(), timeout=FILM_SECONDS, encoding="utf-8")
             output = done.stdout + done.stderr
             if done.returncode:
