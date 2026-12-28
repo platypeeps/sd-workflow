@@ -80,8 +80,11 @@ counts by its `shipped_at`. The last row, area spend per shipped item
 (sd:15847), is all of the area's dollars over those weeks by its delivered
 items: spend on work that shipped nothing counts, an unknown cost keeps its
 mark, and an area with no item shows —. The rule is `AREA_RULE`: own
-area first, then the hoa checkout, then the `dashboard.realms` realm when
-it is work or research; the rest is personal.
+area first, then the hoa checkout, then the repo's area. An area whose plugin
+declares it of type work is work (sd:16132, `places.area_types`), research is
+itself, and the rest is personal. While a plugin is skipped its area is
+unknown, so Areas and the bill split say which one did not load and why, and
+show no figures (`places.read_area_types`); Health names it too.
 
 Phases (sd:11155) shows where the workflow spent time on each bundle the
 lane delivered in its window: today since local midnight, 7d or 30d

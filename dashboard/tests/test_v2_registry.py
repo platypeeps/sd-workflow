@@ -55,7 +55,7 @@ def rail_map() -> dict:
 
     return {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr(), "SHELL_PLUGINS": [],
             "SHELL_VIEWS": {page.section: found for page in v2.CORE if (found := plugins.page_views(v2.HERE / page.html))},
-            "SHELL_INSTALLED": [], "SHELL_AREAS": [{"id": "personal", "label": "Personal"}], "SHELL_ORDER": {}, "SHELL_FIRST_RUN": False,
+            "SHELL_INSTALLED": [], "SHELL_AREAS": [{"id": "personal", "label": "Personal", "type": "personal"}], "SHELL_ORDER": {}, "SHELL_FIRST_RUN": False,
             "SHELL_SAMPLE": False,
             # The feedback link: the new-issue page of this checkout's origin, or none where it has none.
             "SHELL_FEEDBACK": {"core": forge.feedback_url(str(HERE.parent)), "pages": {}}}
@@ -174,7 +174,7 @@ class TheRegistry(unittest.TestCase):
 
     def test_the_area_pick_names_personal_then_each_area_page_by_name(self):
         """sd:15772: SHELL_AREAS is each dashboard's Area pick: Personal, the framework's own, then each plugin page that
-        stands for a realm (pages.Area `realm`), by the page's name. A realm an area page stands for goes by that name."""
+        stands for a realm (pages.Area `realm`), by the page's name, each with its type (sd:16132). A realm an area page stands for goes by that name."""
         from types import SimpleNamespace
         from unittest import mock
 
@@ -183,17 +183,18 @@ class TheRegistry(unittest.TestCase):
         def page(section, route, area):
             return SimpleNamespace(section=section, routes=(route,), html="/nonexistent/page.html", area=area)
 
-        more = [page("Writing", "/sdw", Area(icon="pen-line", realm="sdw")), page("3D-Printing", "/print", Area(icon="box", key="p", realm="print")),
+        more = [page("Writing", "/sdw", Area(icon="pen-line", realm="sdw", type="work")), page("3D-Printing", "/print", Area(icon="box", key="p", realm="print")),
                 page("Board", "/bd", Area(icon="package", group="Work")), page("Plain", "/pl", None)]
         with mock.patch.object(v2.registry, "PAGES", [*v2.registry.PAGES[:len(v2.CORE)], *more]):
             body = v2.sections(realms=[{"id": "print", "label": "print"}, {"id": "home", "label": "Home", "place": "house"}]).decode()
         declared = {key: json.loads(value) for key, value in re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M)}
-        self.assertEqual(declared["SHELL_AREAS"], [{"id": "personal", "label": "Personal"}, {"id": "print", "label": "3D-Printing"}, {"id": "sdw", "label": "Writing"}])
+        self.assertEqual(declared["SHELL_AREAS"], [{"id": "personal", "label": "Personal", "type": "personal"}, {"id": "print", "label": "3D-Printing", "type": "personal"},
+                                                   {"id": "sdw", "label": "Writing", "type": "work"}])
         self.assertEqual(declared["SHELL_REALMS"], [{"id": "print", "label": "3D-Printing", "place": None}, {"id": "home", "label": "Home", "place": "house"}])
         self.assertEqual(declared["SHELL_PLUGINS"], [
-            {"label": "Writing", "route": "/sdw", "views": [], "area": {"icon": "pen-line", "key": "", "realm": "sdw", "group": "", "under": "", "after": "", "before": ""}},
-            {"label": "3D-Printing", "route": "/print", "views": [], "area": {"icon": "box", "key": "p", "realm": "print", "group": "", "under": "", "after": "", "before": ""}},
-            {"label": "Board", "route": "/bd", "views": [], "area": {"icon": "package", "key": "", "realm": "", "group": "Work", "under": "", "after": "", "before": ""}},
+            {"label": "Writing", "route": "/sdw", "views": [], "area": {"icon": "pen-line", "key": "", "realm": "sdw", "type": "work", "group": "", "under": "", "after": "", "before": ""}},
+            {"label": "3D-Printing", "route": "/print", "views": [], "area": {"icon": "box", "key": "p", "realm": "print", "type": "", "group": "", "under": "", "after": "", "before": ""}},
+            {"label": "Board", "route": "/bd", "views": [], "area": {"icon": "package", "key": "", "realm": "", "type": "", "group": "Work", "under": "", "after": "", "before": ""}},
             {"label": "Plain", "route": "/pl", "views": []}])
 
     def test_sections_js_names_the_views_of_every_page_a_core_one_too(self):

@@ -1159,7 +1159,7 @@ class TheLinks(SyncCase):
         self.assertEqual(len(runner.queries), 4)
         query = next(value for argv in runner.calls for value in argv if value.startswith("query="))
         self.assertIn("closingIssuesReferences(first: 10) { nodes { url } }", query)
-        self.assertIn("headRefName", query)
+        self.assertIn("headRefName body\n", query)
         rows = {key: value for key, value in self.links().items() if key.isdigit()}
         self.assertEqual(rows, {"10": ("fix/two-issues", json.dumps(list(closes))),
                                 "11": ("feature/LOG-12-retry", "[]"), "12": ("ABC-9-nothing", "[]")})
@@ -1168,6 +1168,18 @@ class TheLinks(SyncCase):
                          [{"key": "LOG-12", "url": "https://jira.example.test/browse/LOG-12",
                            "title": "ticket LOG-12", "state": "open"}])
         self.assertEqual(jira_links(self.connection, "Handle UTF-8 names", "ABC-9-nothing"), [])
+
+    def test_the_jira_keys_a_pull_request_s_text_names_are_kept(self):
+        """sd:16115: the keys, never the text; a text not read keeps the stored ones, an edited one replaces them."""
+        def stored(body):
+            pull = {**self.pull(10, branch="build/sd-42"), "updatedAt": iso(self.now), **body}
+            result = sync(self.connection, now=self.now, runner=QueryGh(lambda query: [pull] if "assignee:@me" in query else []))
+            self.assertTrue(result.ok, result.reason)
+            return self.shadow()[f"{self.BASE}/pull/10"]["body_keys"]
+        self.assertEqual(stored({"body": "LOG-12, step 2 of OPS-7.\n\nThe text."}), '["LOG-12", "OPS-7"]')
+        self.assertEqual(stored({}), '["LOG-12", "OPS-7"]')
+        self.assertEqual(stored({"body": None}), '["LOG-12", "OPS-7"]')
+        self.assertEqual(stored({"body": ""}), "[]")
 
     def test_jira_rows_reads_any_number_of_keys(self):
         """Lifetime history names thousands of keys; SQLite's expression depth (1000) must not bound them."""
@@ -1184,10 +1196,21 @@ class TheLinks(SyncCase):
         from sd_db.shadow_sync import jira_keys
 
         self.assertEqual(jira_keys("LOG-12 and LOG-1", "x/LOG-12-y", None, 7), ["LOG-12", "LOG-1"])
-        for text in ("log-12", "LOG-", "-12", "L-12", "LOG_12", "aLOG-12", "1LOG-12", "", "-" * 10000):
+        for text in ("log-12", "LOG-", "-12", "L-12", "LOG_12", "aLOG-12", "1LOG-12", "LOG-12ms", "LOG-12é", "éLOG-12", "", "-" * 10000):
             with self.subTest(text=text[:20]):
                 self.assertEqual(jira_keys(text), [])
         self.assertEqual(jira_keys("LOG-123"), ["LOG-123"])
+        self.assertEqual(jira_keys("feature/v2_LOG-12_fix", "FIX_LOG-3"), ["LOG-12", "LOG-3"])
+
+    def test_a_key_in_a_text_is_no_part_of_a_longer_name(self):
+        """sd:16115: a text names a key as a build's first line does (`build_run_lane.unkeyed`); a branch joins one with `_`."""
+        from sd_db.shadow_sync import text_keys
+
+        for text in ("a_EX-12", "A-EX-12", "EX-12-b", "EX-12_b", "EX-12b", "EX-123b", "xEX-12"):
+            with self.subTest(text=text):
+                self.assertEqual(text_keys(f"Half of {text} (step 2)"), [])
+        self.assertEqual(text_keys("Half of A_EX-12 (step 2)"), ["A_EX-12"], "another project's key, never EX-12")
+        self.assertEqual(text_keys("EX-12's (EX-13) https://example.test/browse/TEAM_OPS-12", '["EX-14"]', None), ["EX-12", "EX-13", "TEAM_OPS-12", "EX-14"])
 
     def test_an_unreadable_field_is_unknown_and_keeps_the_stored_value(self):
         later = self.now + timedelta(hours=1)
@@ -1840,6 +1863,22 @@ class TheRevisit(SyncCase):
                 self.assertEqual(runner.paths, [f"repos/{self.REPO}/pulls/3"])
                 self.assertEqual(self.states(), {url: expected})
                 self.assertEqual(self.shadow()[url]["last_seen"] > self.STALE, name == "open")
+
+    def test_a_stale_pull_s_read_keeps_the_jira_keys_its_text_names(self):
+        """sd:16115: no windowed search returns an unchanged pull request, so this read is what reaches its text."""
+        new = "https://github.com/example-org/new/pull/3"
+        ticket, done = {"body": "For LOG-12."}, {"state": "closed", "closed_at": "2026-08-20T09:00:00Z"}
+        for text, kept in ((ticket, '["LOG-12"]'), ({"body": None}, "[]"), ({}, None), ({"body": 7}, None),
+                           ({**ticket, **done}, '["LOG-12"]'), ({**ticket, **done, "merged": True}, '["LOG-12"]'),
+                           ({**ticket, "url": new}, '["LOG-12"]')):
+            with self.subTest(text):
+                self.connection.execute("DELETE FROM shadow")
+                url = text.get("url") or self.stored(3)
+                if "url" in text:
+                    self.stored(3)
+                answer = pull(3, **text)
+                sync(self.connection, now=self.now, runner=QueryGh(lambda query: [], read=lambda path, answer=answer: answer))
+                self.assertEqual(self.shadow()[url]["body_keys"], kept)
 
     def test_a_pull_read_that_cannot_settle_stays_open_and_is_named(self):
         for name, answer in (("not found", (404, {"message": "Not Found"})), ("no merged flag", (200, {

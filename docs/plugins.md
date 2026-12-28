@@ -91,6 +91,15 @@ With no `area`, the page sits in a Plugins group, before Fleet.
 | `under` | The page becomes a sub-entry of that sidebar entry, such as Files. Name a sub-entry, such as Documents, and the page sits beside it. |
 | `key` | One letter for the page's `g` shortcut. |
 | `realm` | The id of the area the page stands for. The Area dropdown on each dashboard then lists it. |
+| `type` | What kind of area `realm` is: `work` or `personal`. Left out, it is personal; the id `work` alone still reads as work until its plugin declares it. |
+
+The type of an area decides two things, whatever the area's id is:
+
+- Metrics counts the rows of a `work` area as work, in the week's areas and in each bill's split.
+- Tasks offers the Work sweep on a `work` area. The Personal sweep stays on Personal, the core's own area.
+
+`sd_dashboard.places.area_types()` gives each area's type by its id. A page reads it in `window.SHELL_AREAS`, as `type`.
+A page with another `type`, or with a `type` and no `realm`, breaks the rules, so the plugin is skipped.
 
 Your own order, from the Sidebar view of Settings, wins over `after` and `before`.
 A page's sub-menu is `window.PAGE_VIEWS` in its script, a list of `{id, label, key}`.
@@ -160,7 +169,7 @@ A name with a leading underscore is private. The ones plugins imported before th
 | `sd_dashboard.management_screen` | `LOG_BYTES`, `job_log`, `log_tail`, `unreadable` |
 | `sd_dashboard.notes_screen` | `close_session`, `mail_intake`, `workspace` |
 | `sd_dashboard.operations_screen` | `one_snapshot` |
-| `sd_dashboard.places` | `area_of`, `briefs`, `checkout`, `placer`, `realm_of`, `realms`, `reports`, `task_rows`, `tasks` |
+| `sd_dashboard.places` | `area_of`, `area_types`, `briefs`, `checkout`, `placer`, `realm_of`, `realms`, `reports`, `task_rows`, `tasks` |
 | `sd_dashboard.publish_drain` | `alive`, `iso`, `write_json` |
 | `sd_dashboard.realm_sweep` | `ACCOUNT`, `DENIED`, `EXIT_ERROR`, `EXIT_OK`, `REAP_SECONDS`, `RULE`, `WITH_TOKEN`, `account`, `alive`, `ask`, `claude_binary`, `held`, `write_record` |
 | `sd_dashboard.research_slides` | `SLIDES_TIMEOUT`, `call` |
