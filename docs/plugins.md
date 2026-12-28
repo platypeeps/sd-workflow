@@ -161,7 +161,7 @@ The table lists what the public plugin repository imports today, not every impor
 A name outside the table can change without notice. Ask for it to join the table before you rely on it.
 A plugin keeps rows of its own with `record_state(connection, "watermark", key="<prefix>:<name>", body=...)`, one row per key.
 `plugin_rows(connection, prefix, under)` reads the rows whose key starts with `<prefix>:<under>`, and `drop_plugin_rows` deletes them. Leave `under` out for all of them.
-A name with a leading underscore is private. The ones plugins imported before they had a public name, such as `_key` for `key`, still import.
+A name with a leading underscore is private.
 
 | Module | Names |
 |---|---|

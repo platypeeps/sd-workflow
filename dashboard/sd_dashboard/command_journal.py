@@ -465,7 +465,3 @@ def resume(database) -> None:
             connection.close()
     except (OSError, ValueError, SdDbError, sqlite3.Error) as problem:
         _say(f"open records were not resumed: {problem}")
-
-
-#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
-_holder, _key, _moment, _tail = holder_item, key, moment, tail
