@@ -385,6 +385,7 @@ from sd_lane_git import origin_default as origin_default
 from sd_lane_git import prepared_rebase as prepared_rebase
 from sd_lane_git import pushed_catch_up as pushed_catch_up
 from sd_lane_git import read_git as read_git
+from sd_lane_land import WOULD_REMOVE, prune_landed, reap
 from sd_lane_land import ReleaseWorld as ReleaseWorld
 from sd_lane_land import advance as advance
 from sd_lane_land import back_to_pending as back_to_pending
@@ -403,7 +404,6 @@ from sd_lane_land import note_post_merge as note_post_merge
 from sd_lane_land import other_lanes_idle as other_lanes_idle
 from sd_lane_land import owe_post_merge as owe_post_merge
 from sd_lane_land import post_merge_stamp as post_merge_stamp
-from sd_lane_land import prune_landed, reap
 from sd_lane_land import reclaim_dead as reclaim_dead
 from sd_lane_land import refuse_elsewhere as refuse_elsewhere
 from sd_lane_land import release_chain as release_chain
@@ -705,13 +705,22 @@ def term_at_job_limit() -> Iterator[None]:
 
 def lane_prune(root: pathlib.Path, environ: dict[str, str], *, dry_run: bool, as_json: bool) -> int:
     """`lane prune`: `prune_landed` against every merged lane head of the repository; a hub that does not answer
-    refuses, so nothing goes on a partial list."""
+    refuses, so nothing goes on a partial list. A dry run answers as if its worktrees were gone (sd:16174)."""
     queue = queue_for(root, environ)
     entries = on_hub(queue, lambda connection: stored(connection, queue.repository), write=False)
     heads = [str(row.get("head") or row.get("expected_head") or "") for row in entries if row.get("status") == "merged"]
     main = sd_lib.main_worktree_root(root).resolve()
-    worktrees = [] if dry_run else [said for row in entries if (said := reap(queue, row))]  # sd:6727, first
+    worktrees: list[str] = []
+    going: dict[str, str] = {}  # each worktree a dry run would remove, with its branch
+    for row in entries:  # sd:6727, before the branches
+        tree = os.path.realpath(str(row.get("worktree") or ""))
+        if tree in going or not (said := reap(queue, row, dry_run=dry_run)):
+            continue
+        worktrees.append(said)
+        if said.startswith(WOULD_REMOVE):
+            going[tree] = row["branch"]
     result = {**prune_landed(main, heads, dry_run=dry_run), "worktrees": worktrees}
+    result["kept"] = [row for row in result["kept"] if row["branch"] not in going.values()]
     if as_json:
         return succeed(result)
     for line in worktrees:

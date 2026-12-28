@@ -165,6 +165,10 @@ def local_data(tree: pathlib.Path, generated: tuple[str, ...] = ()) -> str:
     return ""
 
 
+#: How `reap` starts its line for a worktree a dry run would remove (sd:16174).
+WOULD_REMOVE = "Would remove: "
+
+
 def reap_refusal(queue: Queue, entry: dict[str, Any], tree: pathlib.Path, main: pathlib.Path, branch: str) -> str:
     """'' when `reap` may remove the merged `tree`; else why it stays."""
     head = str(entry.get("head") or "")
@@ -180,6 +184,8 @@ def reap_refusal(queue: Queue, entry: dict[str, Any], tree: pathlib.Path, main: 
         return f"it is on {branch}, not the merged branch {merged}"
     if not head or lane_git(tree, "rev-parse", "HEAD") != head:
         return f"its tip is not the merged head {head[:12]}"
+    if (tree / (lane_git(tree, "rev-parse", "--git-path", "locked") or "")).exists():  # an unread path keeps it too
+        return "it is locked"
     sd_lib.import_sd_db()
     from sd_db import repos  # noqa: PLC0415 - after the helper
     try:
@@ -190,7 +196,7 @@ def reap_refusal(queue: Queue, entry: dict[str, Any], tree: pathlib.Path, main: 
         return f"the hub was not read: {error}"
 
 
-def reap(queue: Queue, entry: dict[str, Any], note: Note | None = None) -> str:
+def reap(queue: Queue, entry: dict[str, Any], note: Note | None = None, *, dry_run: bool = False) -> str:
     """Remove a merged entry's kept worktree and its branch once its builder stopped (sd:6727); '' for nothing to do.
 
     Only the worktree the landing kept (`remove`), never the main checkout,
@@ -198,7 +204,8 @@ def reap(queue: Queue, entry: dict[str, Any], note: Note | None = None) -> str:
     one stays with the landing's note, and the next watch or prune tries
     again. `git worktree remove` without --force refuses a dirty tree and
     `update-ref -d` a moved branch on their own; the remote branch goes only
-    at the merged head, with a lease.
+    at the merged head, with a lease. `dry_run` makes the same checks and
+    says `Would remove: ...` (sd:16174).
     """
     if entry.get("status") != "merged" or not entry.get("remove") or entry.get("lane_worktree"):
         return ""
@@ -211,13 +218,17 @@ def reap(queue: Queue, entry: dict[str, Any], note: Note | None = None) -> str:
     branch = lane_git(tree, "branch", "--show-current") or ""
     if kept := reap_refusal(queue, entry, tree, main, branch):
         return f"kept {tree}: {kept}"
+    listed = lane_git(main, "ls-remote", "origin", f"refs/heads/{branch}")
+    remote = listed is not None and listed.split()[:1] == [head]
+    if dry_run:  # shortcut: git also refuses a tree with submodules; check it when a lane repository has one
+        return (f"{WOULD_REMOVE}worktree {tree}, branch {branch}{f', origin/{branch}' if remote else ''} "
+                f"(merged head {head[:12]})")
     if refused := sd_lib.remove_worktree(main, tree):
         return f"kept {tree}: {refused}"
     gone = [f"worktree {tree}"]
     if lane_git(main, "update-ref", "-d", f"refs/heads/{branch}", head) is not None:
         gone.append(f"branch {branch}")
-    listed = lane_git(main, "ls-remote", "origin", f"refs/heads/{branch}")
-    if listed and listed.split()[0] == head and lane_git(
+    if remote and lane_git(
             main, "push", "-q", f"--force-with-lease=refs/heads/{branch}:{head}", "origin", "--delete", branch) is not None:
         gone.append(f"origin/{branch}")
     said = f"Removed: {', '.join(gone)} (merged head {head[:12]}); the builder had stopped."
