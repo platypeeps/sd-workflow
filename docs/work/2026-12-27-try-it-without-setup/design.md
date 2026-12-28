@@ -151,7 +151,7 @@ Every test below is new.
 | Check for an install | None | `sd` is served from another folder | It names that folder and the update line, and exits 1. | `test_an_existing_install_is_left_alone` |
 | Clone | A spare folder | The network drops | The script removes the spare. `~/sd-workflow` does not exist yet. | `test_a_failed_clone_leaves_no_target` |
 | Clone | `~/sd-workflow` | The name holds something else | It refuses and does not touch it. | `test_a_foreign_folder_is_refused` |
-| Run `--solo` | Skills, links, database, config | It stops partway | Run the same line again. `--solo` finishes a half-made database today. | `test_a_second_run_finishes_the_install` |
+| Run `--solo` | Skills, links, database, config | It stops partway | Run the same line again. `--solo` finishes a half-made database today. | `test_a_first_run_clones_and_a_second_run_finishes_the_install` |
 
 ## Slices
 
