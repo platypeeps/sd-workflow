@@ -1264,9 +1264,8 @@ LEGACY_BLOCK_PROSE = frozenset({
 # `key: value`. Unmarked, these three lines raised `ConfigError` on every read
 # -- a second way the same block was unreadable, and one the marker fix alone
 # would have left standing; `without_legacy_prose` is how a refresh gets past it.
-#: The menu of keys, not the answers. Every key line here is written out
-#: commented -- see `consent_body` -- so this is the template a reader
-#: uncomments a line of, and the one place the key set is spelled.
+#: The menu of keys, not the answers. Every key line here is written out commented -- see `consent_body` --
+#: so this is the template a reader uncomments a line of, and the one place the key set is spelled.
 DEFAULT_BLOCK_BODY = """\
 # sd-ai-command-pack, machine-scope. Work items live under `docs/work/`; nothing
 # else in this repo belongs to the framework. The workflow these keys override
@@ -1274,6 +1273,7 @@ DEFAULT_BLOCK_BODY = """\
 # Parallel work follows its "Parallel work" section: one writer per checkout, read-only fan-out, one merge lane, a budget on every worker.
 # Generated HTML goes to `docs/dashboard/`, which is gitignored and which the
 # local dashboard discovers; a Claude artifact is published only when asked.
+# For a setup, advice or fault question about sd, read `docs/troubleshooting.md` in the pack checkout first, and cite its page on https://platypeeps.github.io/sd-workflow/ in the answer.
 #
 # Every key below is written commented out, and a commented key is unset.
 # Uncomment one to override this repository, and only then: `mode` resolves
