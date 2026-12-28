@@ -1752,11 +1752,16 @@ class RamDiskGate(Repository):
         (self.disk / sd_tmpdisk.READY).write_text("", encoding="utf-8")
         self.outer = self.root.parent / "outer"
         self.outer.mkdir()
+        self.short = self.root.parent / "short"
+        self.short.mkdir()
         self.seen = self.root.parent / "seen"
         # The run's own `sd-tests-<pid>-` folder holds both fakes; that nesting keeps the real disk away (sd:3032).
         for patch in (mock.patch.object(sd_tmpdisk, "ROOT", self.disk), roomy(self.disk),
                       mock.patch.object(sd_tmpdisk, "ismount", lambda path: path == self.disk),
                       mock.patch.object(sd_tmpdisk, "owned_inside", lambda path: False),
+                      # The fakes' paths are long: no length is too long here, and no test reaps the real `/tmp` (sd:16257).
+                      mock.patch.object(sd_tmpdisk, "SHORT", str(self.short)),
+                      mock.patch.object(sd_tmpdisk, "LONGEST", 4096),
                       mock.patch.dict(os.environ, {"TMPDIR": str(self.outer)}),
                       mock.patch.object(tempfile, "tempdir", str(self.outer))):
             patch.start()
@@ -1892,6 +1897,34 @@ class RamDiskGate(Repository):
         tree, _ = self.places()
         self.assertEqual((dead.exists(), tree.is_relative_to(self.disk)), (False, True), tree)
 
+    def test_an_off_disk_gate_under_a_long_temp_dir_goes_to_the_short_one(self) -> None:
+        """sd:16257: a Docker head stays off the disk, and launchd's long `TMPDIR` left its check no socket path."""
+        (self.root / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+        head = self.commit(self.recipe())
+        real = os.access
+        for name, writable, expected in (("writable", True, self.short), ("refused", False, self.outer)):
+            def access(path: str, mode: int, writable: bool = writable) -> bool:
+                return writable if path == str(self.short) else real(path, mode)
+            with self.subTest(name), mock.patch.object(sd_tmpdisk, "LONGEST", 0), mock.patch.object(os, "access", access):
+                self.seen.unlink(missing_ok=True)
+                self.assertEqual(sd_gate_run.check_in_worktree(self.root, head)["status"], "success")
+                self.assertEqual([place.is_relative_to(expected) for place in self.places()], [True, True], self.places())
+        self.assertEqual((list(self.short.iterdir()), list(self.outer.iterdir())), ([], []))
+
+    def test_a_dead_gates_folder_in_the_short_temp_dir_is_reaped_with_or_without_a_disk(self) -> None:
+        """sd:16257: a killed gate skips its cleanup; the next gate start removes its folder and worktree there too."""
+        head = self.commit(self.recipe())
+        for marked in (True, False):
+            with self.subTest(marked=marked), contextlib.redirect_stderr(io.StringIO()):
+                gone = subprocess.Popen([sys.executable, "-c", "pass"])
+                gone.wait()
+                dead = self.short / f"{sd_gate_cache.GATE_PREFIX}{gone.pid}-ab"
+                git(self.root, "worktree", "add", "-q", "--detach", str(dead / "tree"), head)
+                if not marked:
+                    (self.disk / sd_tmpdisk.READY).unlink()
+                sd_gate_cache.worktree_place(self.root, head)
+                self.assertEqual((dead.exists(), self.worktrees()), (False, 1))
+
     def nested_on_disk(self) -> pathlib.Path:
         """The inherited temp dir on the disk, as in a test run or a check's `t/` there; the system's per-user temp dir
         a fake folder."""
@@ -2004,6 +2037,19 @@ class StaleGateWorktrees(Repository):
         self.addCleanup(shutil.rmtree, parent, True)
         temporary = sd_gate_cache.check_temporary(parent)
         self.assertLessEqual(len(temporary) - len(tempfile.gettempdir()), 33, temporary)
+
+    def test_a_socket_fits_under_launchds_temp_dir(self) -> None:
+        """sd:16257: launchd's per-user temp dir is 56 bytes resolved, so tsx's pipe under the check's `TMPDIR` took 106
+        of the 103 macOS allows. No folder is made: the paths alone are measured."""
+        head = self.commit("check:\n\t@echo ok\n")
+        launchd = f"/private/var/folders/ab/{'c' * 30}/T"
+        with mock.patch.object(sd_tmpdisk, "ROOT", None), mock.patch.object(tempfile, "tempdir", launchd), \
+                mock.patch.object(sd_gate_cache, "reap_temporary", return_value=0), \
+                mock.patch.object(os, "access", return_value=True), \
+                mock.patch.object(tempfile, "TemporaryDirectory") as made:
+            sd_gate_cache.gate_folder(self.root, head)
+        folder = f"{made.call_args.kwargs['dir']}/{sd_gate_cache.GATE_PREFIX}99999-abcd_123/{sd_gate_cache.TEMPORARY}"
+        self.assertLessEqual(len(f"{folder}/tsx-501/99999.pipe"), 103, folder)
 
     def test_a_live_gates_worktree_and_one_that_names_no_pid_stay(self) -> None:
         head = self.commit("check:\n\t@echo ok\n")

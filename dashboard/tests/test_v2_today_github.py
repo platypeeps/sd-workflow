@@ -226,7 +226,8 @@ class TheDocument(ScreenCase):
 
     def test_each_view_has_one_filter_row_its_table_joins(self):
         """pack sd:7215: a table that names no toolbar row gets its column filter as a second row (shell.js); each view's
-        table names its view's one filter row, as Health's do."""
+        table names its view's one filter row, as Health's do. One the page filters itself (Ticket Intake, sd:16106)
+        names the row that holds the page's text filter, #toolbar (sd:5281)."""
         views = self.views()
         self.assertEqual(sorted(views), ["intake", "issues"])
         for view, body in views.items():
@@ -235,7 +236,8 @@ class TheDocument(ScreenCase):
             tables = re.findall(r"<table[^>]*>", body)
             self.assertTrue(tables, view)
             for table in tables:
-                self.assertIn(f'data-toolbar="{rows[0]}"', table, view)
+                row = "toolbar" if 'data-tfilter="page"' in table else rows[0]
+                self.assertIn(f'data-toolbar="{row}"', table, view)
         # The Pull requests table today-github.js draws names the filter row the script itself fills (#github-filters).
         drawn = re.findall(r'<table class="ledger st[^"]*"[^>]*>', PAGE_JS)
         self.assertEqual(len(drawn), 1)

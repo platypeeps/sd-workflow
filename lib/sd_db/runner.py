@@ -1013,9 +1013,11 @@ def record_check(connection, ident: str, *, head: str, tree: str, exit_code: int
             "checks": checks, "recorded_at": recorded_at}
     with transaction(connection):
         run_state(connection, ident)
-        connection.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('check', ?, ?, ?) "
-            "ON CONFLICT(key) WHERE kind = 'check' DO UPDATE SET timestamp = excluded.timestamp, body = excluded.body",
-            (ident, recorded_at, json.dumps(body, sort_keys=True)))
+        # Resolved as written: a check is a fact, not open work `sd db status` lists (sd:16224).
+        connection.execute("INSERT INTO state (kind, key, timestamp, body, resolved_at) VALUES ('check', ?, ?, ?, ?) "
+            "ON CONFLICT(key) WHERE kind = 'check' DO UPDATE SET timestamp = excluded.timestamp, body = excluded.body, "
+            "resolved_at = excluded.resolved_at",
+            (ident, recorded_at, json.dumps(body, sort_keys=True), recorded_at))
     return check_record(connection, ident)
 
 
