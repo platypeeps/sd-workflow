@@ -1280,6 +1280,14 @@ class TheIntakeBulk(ScreenCase):
         self.assertEqual((r["rows"], r["on"]), (list(range(151, 161)), "iss:github:example/project#155"))
         self.assertEqual((r["text"], r["url"]), (None, None), "a row the text hides is not selected")
 
+    def test_a_ticket_selected_on_your_tickets_is_deselected_as_intake_opens_without_it(self):
+        """Review of sd:16106: a ticket on Intake's page 2, selected on Your tickets, stayed selected as Intake opened at page 1."""
+        far = self.MANY[54]
+        out = self.run_page(self.PICK + "let SEL = null; C.select = id => { SEL = id; }; C.selected = () => SEL ? C.get(SEL) : undefined;"
+                            f" show('issues'); await flush(); window.issues.details('iss:{far['key']}'); R.on = SEL; show('intake'); await flush(); R.entered = SEL;",
+                            issues_rows=[far], intake_rows=self.MANY)["R"]
+        self.assertEqual((out["on"], out["entered"]), (f"iss:{far['key']}", None))
+
     def test_text_and_sort_act_on_every_page_and_start_at_page_one(self):
         r = self.many("await turn(2); await type('ISSUE 10'); R.text = seen(); R.said = ELS['intake-tally'].html; await type('no such'); R.none = ELS.intake.html;"
                       " R.nopager = ELS['intake-pager'].html; await type(''); await turn(2); await sort('title'); await sort('title'); R.desc = seen(); R.headed = ELS['intake-head'].html;"

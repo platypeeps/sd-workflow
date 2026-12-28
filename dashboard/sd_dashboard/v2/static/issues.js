@@ -324,7 +324,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   // The shell owns the picked set and its bar; the rows and the head box show it. Its x key picks the selected row, which a
   // filter may hide: that pick is dropped here on either view (sd:16103), and one made on Your tickets as Intake opens.
   document.addEventListener('shell:picked', e => { PICKED = new Set(e.detail || []); if (!QUIET) { unpick(); paintIntake(); } });
-  document.addEventListener('shell:view', e => { SHOWN = e.detail?.id === 'intake'; unpick(!SHOWN); });
+  document.addEventListener('shell:view', e => { SHOWN = e.detail?.id === 'intake'; unpick(!SHOWN); unselect(); });
   document.addEventListener('change', e => {
     const t = e.target, C = window.shell?.commands; if (!t || !C?.pick) return;
     if (t.id === 'intake-all') return picks(onScreen().map(oid).filter(id => PICKED.has(id) !== !!t.checked));
