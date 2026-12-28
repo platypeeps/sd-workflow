@@ -52,7 +52,7 @@ from sd_db import reads, repos, workflow
 from .documents import pipe_lines
 
 __all__ = ["placer", "AREAS", "PLUGIN_KINDS", "area_of", "area_types", "briefs", "checkout", "own_area", "owner_areas", "parse_realms", "placed_repo", "pull_url", "read_area_types", "realm_issues", "realm_of", "realm_places", "realms", "report_area", "report_realm",
-           "reports", "series_job", "task_rows", "tasks", "votes", "write_vote"]
+           "reports", "series_job", "setting_areas", "task_rows", "tasks", "votes", "write_vote"]
 
 #: The places, by family key, and their labels.
 AREAS = {"hoa": "HOA", "home": "Home"}
@@ -262,8 +262,39 @@ def placed_repo(repo: str | None, item) -> str | None:
 KIND_PLUGINS: dict[str, str] = {}
 
 
+#: Each plugin's `area` key as last read, prefix -> `(value, why it did not read)`, kept `REPOS_SECONDS`.
+_AREA_KEYS: dict = {"at": float("-inf"), "found": {}}
+
+
+def setting_areas() -> dict[str, tuple[str, str]]:
+    """Where the plugins' own `area` keys put their pages that declare no `Area` (sd:16137), prefix -> `(area id, "")`, or
+    `("", why)` for a key that names no area here or did not read; an unset key is absent. A public plugin names a
+    private area so, not in its code. Read for a plugin whose manifest declared the key at the start."""
+    import time
+
+    from . import pack_call
+    from .v2 import CORE, plugins
+    from .v2 import pages as registry
+
+    if time.monotonic() - _AREA_KEYS["at"] >= REPOS_SECONDS:
+        bare = {entry.routes[0].split("/")[1] for entry in registry.PAGES[len(CORE):] if not entry.area}
+        read: dict[str, tuple[str, str]] = {}
+        for prefix in sorted(bare & {entry["prefix"] for entry in plugins.LOADED if entry.get("area_key")}):
+            try:
+                value = pack_call("sd_main_config", "config_values", prefix).get("area", {}).get("value")
+                read[prefix] = (str(value or "").strip(), "")
+            except Exception as error:  # noqa: BLE001 - the page says why; the others keep their places
+                read[prefix] = ("", f"{prefix}.area did not read: {error}")
+        _AREA_KEYS.update(at=time.monotonic(), found=read)
+    known = {"personal", *plugin_areas()}
+    return {prefix: (value, "") if value in known else (
+                "", why or f"{prefix}.area names {value[:60]}, which is no area here. The areas are: {', '.join(sorted(known))}.")
+            for prefix, (value, why) in _AREA_KEYS["found"].items() if value or why}
+
+
 def owner_areas() -> dict[str, str]:
-    """A plugin's prefix -> its area: the one its page stands for, else that of the rail entry the page sits under.
+    """A plugin's prefix -> its area: the one its page stands for, else that of the rail entry the page sits under, else
+    the one its `area` key names (`setting_areas`).
     The one answer to which area a plugin's rows are in: Messages' watchers, Tickets' rows and an item's kind read it."""
     from .v2 import CORE
     from .v2 import pages as registry
@@ -272,7 +303,8 @@ def owner_areas() -> dict[str, str]:
     realm = {entry.section: area.realm for entry, area in pages if area.realm}
     found = ((entry.routes[0].split("/")[1], area.realm or realm.get(area.under)) for entry, area in pages)
     # A page that names no area is dropped before the plugin's pages are folded: it erased the area a first page found.
-    return {prefix: area for prefix, area in found if area}
+    named = {prefix: area for prefix, (area, _) in setting_areas().items() if area}
+    return {**named, **{prefix: area for prefix, area in found if area}}
 
 
 def plugin_areas() -> dict[str, str]:

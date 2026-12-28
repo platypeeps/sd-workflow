@@ -80,7 +80,7 @@ A page that returns its own `state` from `adopt` keeps it, so use that only for 
 
 ## Where a page appears
 
-With no `area`, the page sits in a Plugins group, before Fleet.
+With no `area`, the page sits in a Plugins group, before Fleet, or under the area that the plugin's own `area` [config key](#config-keys) names.
 `Area(icon, ...)` moves it. `icon` names one of the dashboard's icons. The other fields are optional:
 
 | Field | Effect |
@@ -131,6 +131,11 @@ sd config get hello.greeting
 
 The plugin's view in Settings edits the same keys.
 A value must match the whole `pattern`, and a pattern that does not compile refuses the manifest.
+
+A plugin that declares a key called `area` lets the operator place its pages: the value is an area's id, such as `personal`.
+Each page that declares no `Area` then sits under that area's entry, and the plugin's rows on Tickets, Messages and Activity are that area's.
+Use it where public code must not name a private area. The dashboard reads a new value within 10 seconds, with no restart.
+With no value, the page stays under Plugins. With an unknown area it stays there too, and the page names the value. An `Area` in code wins over the key.
 
 An area plugin names its own repositories in a key called `repos`: globs, comma-separated, where `~` is the home folder.
 A plugin registers its message tracking in a key called `watchers`: watcher names, comma-separated. Messages then lists those watchers under the plugin's area, and `sd reports messages add` takes their runs.
