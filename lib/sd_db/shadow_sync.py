@@ -52,6 +52,7 @@ from .database import refuse_hub_only, transaction
 from .errors import SdDbError
 from .writes import (
     close_shadow,
+    keep_body_keys,
     open_shadow_issues,
     record_state,
     restate_reasons,
@@ -158,7 +159,7 @@ query($q: String!, $n: Int!, $after: String) {
         repository { nameWithOwner }
       }
       ... on PullRequest {
-        number title url state createdAt updatedAt closedAt mergedAt headRefName
+        number title url state createdAt updatedAt closedAt mergedAt headRefName body
         reviewDecision mergeable commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
         closingIssuesReferences(first: 10) { nodes { url } }
         author { login }
@@ -232,12 +233,23 @@ def assignees(node: dict) -> str | None:
 
 
 #: A Jira issue key: a project key, a dash and a number, not inside a longer word or number (sd:5315).
-JIRA_KEY = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]+-[0-9]+(?![0-9])")
+#: `[^\W_]` is any letter or digit: branches join a key with `_`, as `v2_LOG-12_fix`, so one beside it is no part of it.
+JIRA_KEY = re.compile(r"(?<![^\W_])[A-Z][A-Z0-9]+-[0-9]+(?![^\W_])")
 
 
 def jira_keys(*texts) -> list[str]:
     """Each Jira key the texts name, in order, once. A text that is not a string names none."""
     return list(dict.fromkeys(key for text in texts if isinstance(text, str) for key in JIRA_KEY.findall(text)))
+
+
+#: A Jira key as prose names it: a project can hold `_`, and a word joined on by `_` or `-` makes another name
+#: (`A_EX-12`, `EX-12-b`), as `build_run_lane.unkeyed` reads a build's first line (sd:16115).
+TEXT_KEY = re.compile(r"(?<![\w-])[A-Z][A-Z0-9_]+-[0-9]+(?!-?\w)")
+
+
+def text_keys(*texts) -> list[str]:
+    """`jira_keys` for a title or a body, where no branch joins a key to its words."""
+    return list(dict.fromkeys(key for text in texts if isinstance(text, str) for key in TEXT_KEY.findall(text)))
 
 
 def jira_rows(connection: sqlite3.Connection, keys) -> dict[str, dict]:
@@ -581,6 +593,7 @@ def normalize(node: dict, why: str) -> dict | None:
         "closed_at": settled_at(node.get("closedAt")),
         "branch": (node.get("headRefName") or None) if isinstance(node.get("headRefName"), str) else None,
         "linked_issues": closing_issues(node) if node.get("__typename") == "PullRequest" else None,
+        "body_keys": text_keys(node["body"]) if isinstance(node.get("body"), str) else None,
         "updated_at": node.get("updatedAt") or "",
         "created_at": settled_at(node.get("createdAt")),
         "assignee": assignees(node),
@@ -758,12 +771,12 @@ def collect(watermark: str | None, now: datetime, runner=None, *, since=None,
 def store(connection: sqlite3.Connection, issues: list[dict]) -> int:
     """Write collected issues as `shadow` rows, keyed by `(tracker, url)`.
 
-    `normalize` returns fourteen keys and this writes thirteen, plus the `reason`
+    `normalize` returns every key this writes, plus the `reason`
     `collect` derives from `why` (migration 34). `updated_at` (migration 39)
     is written as `iso` spells it, or None when it does not read, which keeps
     the stored one. `created_at`, `filed`, `status` and `assignee` (migration
     40) follow the same rule, as do a pull request's `review_decision`, `checks`
-    and `mergeable` (migration 44). The one it does not write, `why`, is not an oversight;
+    and `mergeable` (migration 44) and its `body_keys` (migration 69). The one it does not write, `why`, is not an oversight;
     the `shadow` table has no column for it, and the comment above that table
     says why and where it goes instead. It goes there *before* this runs:
     `sync` passes the same `result.issues` to `contribution_sync.refresh`
@@ -785,6 +798,7 @@ def store(connection: sqlite3.Connection, issues: list[dict]) -> int:
             closed_at=issue.get("closed_at"),
             branch=issue.get("branch"),
             linked_issues=issue.get("linked_issues"),
+            body_keys=issue.get("body_keys"),
             updated_at=settled_at(issue.get("updated_at")),
             created_at=settled_at(issue.get("created_at")),
             filed=issue.get("filed"),
@@ -1023,6 +1037,8 @@ def revisit(client, url: str) -> dict:
         return {"unknown": f"{url}: the read says state {state!r}"}
     if kind == "pull" and payload["merged"]:
         state = "merged"
+    if kind == "pull" and isinstance(payload.get("body", 0), str | None):  # null is an empty text
+        answer["body_keys"] = text_keys(payload["body"])
     return {**answer, "state": state, "closed_at": None if state == "open" else settled_at(payload.get("closed_at")),
             "merged_at": settled_at(payload.get("merged_at")) if state == "merged" else None}
 
@@ -1212,6 +1228,7 @@ def _sync(
     stale = revisit_rows(connection, planned, tracker=tracker, intake=intake, before=moment - STALE_AFTER,
                          seen={row["url"] for row in result.issues}, unsettled=unsettled) if result.ok else []
     settled: dict[str, dict] = {}
+    texts: dict[str, list[str]] = {}
     unread: list[str] = []
     read: set[str] = set()
     deferred: list[str] = []
@@ -1234,6 +1251,8 @@ def _sync(
             settled[row["shadow"]] = answer
         elif row["shadow"]:
             opened.append(row["shadow"])
+        if row["shadow"] and "body_keys" in answer:
+            texts[answer.get("url") or row["shadow"]] = answer["body_keys"]
         if row["key"] and not folded:
             # The contribution stays stale: its own queue read settles an unmoved one, and an item refused the fold.
             deferred.append(row["url"])
@@ -1277,6 +1296,7 @@ def _sync(
         close_shadow(connection, tracker=tracker, closed=closing)
         settle_shadow(connection, tracker=tracker, settled=settled)
         see_shadow(connection, tracker=tracker, urls=opened)
+        keep_body_keys(connection, tracker=tracker, keys=texts)
         for slugs in result.reached:
             restate_reasons(connection, tracker=tracker, repos=slugs,
                             assigned=result.assigned, mentioned=result.mentioned)

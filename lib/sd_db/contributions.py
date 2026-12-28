@@ -1108,11 +1108,15 @@ def _freshness(heartbeats, sources) -> dict:
     return result
 
 
+def _authored(observation) -> bool | None:
+    """Whether the operator wrote it, or None when its observation does not say."""
+    operator, author = (str((observation.get(name) or {}).get("id") or "") for name in ("operator", "author"))
+    return operator == author if operator and author else None
+
+
 def _drafted(observation) -> bool:
     """Whether the observation is an open draft pull request the operator wrote (pack sd:7868)."""
-    operator = str((observation.get("operator") or {}).get("id") or "")
-    return observation.get("state") == "open" and observation.get("draft") is True and bool(operator) \
-        and str((observation.get("author") or {}).get("id") or "") == operator
+    return observation.get("state") == "open" and observation.get("draft") is True and _authored(observation) is True
 
 
 def _lane(sources, observation, url, waiting, dismissed, drafted=False) -> tuple[str, bool]:
@@ -1522,10 +1526,10 @@ def operator_pull(observation) -> bool | None:
     """
     observation = observation or {}
     operator = observation.get("operator") or {}
-    if not operator.get("id") or not (observation.get("author") or {}).get("id"):
+    wrote = _authored(observation)
+    if wrote is None:
         return None
-    if str(observation["author"]["id"]) == str(operator["id"]) \
-            or any(str(review.get("actor_id")) == str(operator["id"]) for review in observation.get("reviews") or []):
+    if wrote or any(str(review.get("actor_id")) == str(operator["id"]) for review in observation.get("reviews") or []):
         return True
     requested = observation.get("requested_reviewers")
     if requested is None:
@@ -1544,8 +1548,7 @@ def _projection_row(heartbeats, row, metadata, sources) -> dict:
     active.sort(key=lambda a: (0 if any(e["kind"] == "newly_unblocked" for s in sources if s["key"] == a["key"] for e in s["attention"]) else 1, a["key"]))
     primary = active[0] if active else {"key": source["key"], "revision": source["revision"], "event_ids": [], "reasons": []}
     waiting = bool(metadata.get("blocked_on") or metadata.get("depends_on"))
-    # An open draft the operator wrote waits on them to mark it ready, not on reviewers (pack sd:7868), linked to an
-    # item or not (sd:8116).
+    # An open draft the operator wrote waits on them to mark it ready, not on reviewers (sd:7868), item or not (sd:8116).
     drafted = _drafted(observation)
     lane, needs_you = _lane(sources, observation, url, waiting, dismissed, drafted)
     try:
@@ -1583,18 +1586,17 @@ def _projection_row(heartbeats, row, metadata, sources) -> dict:
             "tested_commit": metadata.get("tested_commit"), "evidence": metadata.get("evidence", []), "evidence_verified": verified,
             "issue_url": metadata.get("issue_url"), "target_repo": target, "draft_title": metadata.get("draft_title"),
             "draft_path": draft, "draft_verified": draft_verified, "dismissed": dismissed,
+            "authored": _authored(observation), "observed_title": observation.get("title"),
             "notification_state": {s["key"]: s["notifications"] for s in sources}}
 
 
 def _shadow_facts(connection, urls) -> dict[str, dict]:
     """What the shadow collector read of each GitHub row in `urls`, by canonical url (sd:5303, sd:5315).
 
-    `merged_at`, `closed_at`, `branch`, `linked_issues` (a list or None),
-    `title` and `updated_at`. A store before 38 lacks these columns and so holds none of them:
-    `{}`, a known answer and not a failed read. One statement reads only the
-    rows `urls` name (sd:5339): the canonical form is the stored url lowered,
-    less a trailing slash, so `json_each` matches it; one OR term per url
-    would hit SQLite's expression depth (1000), as `jira_rows` did.
+    `merged_at`, `closed_at`, `branch`, `linked_issues` (a list or None), `title` and `updated_at`. A store before 38
+    lacks these columns and so holds none of them: `{}`, a known answer and not a failed read. One statement reads only
+    the rows `urls` name (sd:5339): the canonical form is the stored url lowered, less a trailing slash, so `json_each`
+    matches it; one OR term per url would hit SQLite's expression depth (1000), as `jira_rows` did.
     """
     wanted = sorted({url for url in urls if url})
     if not wanted:
@@ -1651,11 +1653,9 @@ def _with_shadow(rows: list[dict], connection) -> None:
 def projection(connection, *, repo=None) -> list[dict]:
     """One ordered answer, including unfiled tasks and closed-unmerged PRs.
 
-    Each row's `merged_at` and `closed_at` are when GitHub merged or closed
-    it, as the shadow collector last read them, or None (sd:5303). `branch`
-    is a pull request's head branch, or None; `linked` the issues it closes
-    and the Jira rows its title or branches name, each `{url, kind, key}` with
-    kind `github` or `jira`, `[]` for none (sd:5315).
+    Each row's `merged_at` and `closed_at` are when GitHub merged or closed it, as the shadow collector last read them,
+    or None (sd:5303). `branch` is a pull request's head branch, or None; `linked` the issues it closes and the Jira
+    rows its title or branches name, each `{url, kind, key}` with kind `github` or `jira`, `[]` for none (sd:5315).
     """
     if repo is not None and not isinstance(repo, (str, list, tuple)):
         raise WorkflowError("repo filter must be an identity or list of identities")
