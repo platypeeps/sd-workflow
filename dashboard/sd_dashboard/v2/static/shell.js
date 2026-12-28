@@ -150,7 +150,7 @@
   // rail's, but for the group with no name: Settings, then Help.
   // RAIL_DEFAULT (sd:15785): each group's entries in the order before the operator's own, which Settings' Sidebar view
   // compares a moved list with (shell.railDefault): a list in that order is saved as no line.
-  const FIRST = { Now: ['Today'] }, ORDER = window.SHELL_ORDER || {}, RAIL_DEFAULT = {};
+  const FIRST = { Now: ['Today'], Today: ['Needs you', 'Queue'] }, ORDER = window.SHELL_ORDER || {}, RAIL_DEFAULT = {};
   GROUPS.forEach(([g, items]) => {
     if (!g) return;
     items.sort(([a], [b]) => a.localeCompare(b));
@@ -166,8 +166,10 @@
     items.splice(0, items.length, ...list);
   });
   // Every sub menu is one list by name (operator 2026-12-24), Overview first (sd:16076), after what the operator's own order (order|<entry>|...) names.
-  const subSort = (entry, nameOf) => (a, b) => { const mine = Array.isArray(ORDER[entry]) ? ORDER[entry] : [], at = v => (mine.indexOf(nameOf(v)) + 1) || mine.length + 1;
-    return at(a) - at(b) || (nameOf(b) === 'Overview') - (nameOf(a) === 'Overview') || nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true }); };
+  // What FIRST names for the entry leads even that (sd:16092), unless the order names it too: Settings lists no view of a core page.
+  const subSort = (entry, nameOf) => (a, b) => { const mine = Array.isArray(ORDER[entry]) ? ORDER[entry] : [], lead = FIRST[entry] || [];
+    const at = v => (mine.indexOf(nameOf(v)) + 1) || (lead.includes(nameOf(v)) ? 0 : mine.length + 1);
+    return at(a) - at(b) || lead.indexOf(nameOf(a)) - lead.indexOf(nameOf(b)) || (nameOf(b) === 'Overview') - (nameOf(a) === 'Overview') || nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true }); };
   const subsOf = name => GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort(subSort(name, i => i[0]));
   // Where the rail, the palette and the g keys open an entry: its own page, else its first sub-entry's (Files).
   const openOf = name => hrefOf(name) || subsOf(name).map(i => hrefOf(i[0])).find(Boolean);

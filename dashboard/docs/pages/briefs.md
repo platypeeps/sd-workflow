@@ -13,9 +13,8 @@ Read is every row's first action: it opens the brief's item page,
 (sd:11255): the dashboard is the one place to read it.
 
 The design reads brief mail; no mail or watchdog reader exists, so the page
-shows no unread state, follow-up flag or failure, and the Missed lamp is
-unknown with that reason. Make task opens the capture form, which files
-through `POST /api/items`.
+shows no unread state, follow-up flag or failure. Make task opens the
+capture form, which files through `POST /api/items`.
 
 Each row shows one icon per destination holding a copy (sd:5102): Drive
 and Notion, from the item's `fields.published`. Details'

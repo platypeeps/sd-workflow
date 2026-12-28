@@ -16,9 +16,9 @@ JOB_COMMAND="sd db backup"
 ```
 
 - **`JOB_COMMAND`** runs a shell command under `bash -c`.
-- **`JOB_PROMPT`** runs a prompt through `claude -p`, with
-  `--dangerously-skip-permissions` and a debug file. `JOB_MODEL` and
-  `JOB_CLAUDE_ARGS` apply to this form only.
+- **`JOB_PROMPT`** runs a prompt through `claude -p`, with a debug file.
+  `JOB_ALLOWED_TOOLS` decides its permissions, as below. That key,
+  `JOB_MODEL` and `JOB_CLAUDE_ARGS` apply to this form only.
 
 Setting neither is an error. Setting **both** is also an error, caught when the
 job file is sourced: *"pick one"*.
@@ -26,6 +26,19 @@ job file is sourced: *"pick one"*.
 The choice is a real design decision, not a style preference: a deterministic
 step belongs in `JOB_COMMAND`, and only work that needs an agent belongs in
 `JOB_PROMPT`.
+
+A prompt job runs in one of two permission modes:
+
+- **With `JOB_ALLOWED_TOOLS`** it runs restricted. `claude` gets
+  `--permission-mode dontAsk`, `--restricted` and `--strict-mcp-config`, and
+  never `--dangerously-skip-permissions` (sd:13576). It has only the tools the
+  rules name, and a call no rule allows is denied. It loads no skills, so a
+  `Skill` rule is refused, and no MCP server but those `JOB_MCP_SERVERS` names
+  (sd:14045).
+- **Without it** the job runs with `--dangerously-skip-permissions`, and the
+  log says `permissions: unrestricted`. `JOB_UNRESTRICTED=1` marks that as
+  meant: `cron-jobs.sh watchdog` flags a prompt job that sets neither key, and
+  a job that sets both is refused.
 
 @diagram jobs-anatomy
 
@@ -169,6 +182,7 @@ exactly the kind of green that hides the bug.
 ## Status
 
 **Verified in this build.** The two verbs and the refusal of both or neither;
+the two permission modes of a prompt job;
 the install set read from the config jobs folder; the six steps of one
 run and the reasons recorded for the lock trap, the descriptor limit and the
 FIFO; the binary resolution order; the three records a run leaves and that only

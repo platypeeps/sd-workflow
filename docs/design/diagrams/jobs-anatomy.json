@@ -130,7 +130,7 @@
       "id": "prompt",
       "type": "external",
       "label": "JOB_PROMPT",
-      "sublabel": "claude -p, no permissions",
+      "sublabel": "claude -p, two modes",
       "pos": [
         940,
         300

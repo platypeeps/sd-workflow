@@ -10,6 +10,7 @@ header_pages:
   - dashboard-tour.md
   - plugins.md
   - machines.md
+  - unattended-mac.md
   - configuration.md
 
 # Working notes and generated output: not site pages.
