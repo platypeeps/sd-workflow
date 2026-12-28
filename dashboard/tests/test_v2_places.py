@@ -682,10 +682,10 @@ class TheAreas(RealmFixture):
         self.plugins(typed("work", "personal", "/wk"))
         self.assertEqual(places.area_types(), {"work": "personal"}, "a declared type wins over the id")
 
-    def test_the_area_work_that_declares_no_type_yet_stays_work(self):
-        """sd:16132: an installed plugin from before the field keeps its Work column and its sweep."""
+    def test_the_area_work_that_declares_no_type_is_personal(self):
+        """sd:16149: the id `work` says nothing about the type."""
         self.plugins(plugin_page("Work", "work"))
-        self.assertEqual(places.area_types(), {"work": "work"})
+        self.assertEqual(places.area_types(), {"work": "personal"})
 
     def test_the_shell_is_told_personal_first_then_each_plugin_area_by_name(self):
         held = [{"id": "acme", "label": "The row's label", "place": "map"}, {"id": "lab", "label": "Lab", "place": None}]

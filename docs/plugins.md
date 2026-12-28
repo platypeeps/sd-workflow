@@ -91,7 +91,7 @@ With no `area`, the page sits in a Plugins group, before Fleet, or under the are
 | `under` | The page becomes a sub-entry of that sidebar entry, such as Files. Name a sub-entry, such as Documents, and the page sits beside it. |
 | `key` | One letter for the page's `g` shortcut. |
 | `realm` | The id of the area the page stands for. The Area dropdown on each dashboard then lists it. |
-| `type` | What kind of area `realm` is: `work` or `personal`. Left out, it is personal; the id `work` alone still reads as work until its plugin declares it. |
+| `type` | What kind of area `realm` is: `work` or `personal`. Left out, it is personal. |
 
 The type of an area decides two things, whatever the area's id is:
 
