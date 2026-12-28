@@ -182,6 +182,13 @@ def exposure(
     return float(_exposure_exact(connection, bill=bill, build=build, plugin=plugin, month=month))
 
 
+def plugin_runs(connection: sqlite3.Connection, month: str) -> dict[str, sqlite3.Row]:
+    """Each plugin's recorded runs in `month`, by prefix: `runs`, and `unknown`, those with no known cost (sd:15847)."""
+    return {row["plugin"]: row for row in connection.execute(
+        "SELECT plugin, COUNT(*) AS runs, COUNT(*) - COUNT(usd) AS unknown FROM cost "
+        "WHERE plugin IS NOT NULL AND source = 'run' AND substr(timestamp, 1, 7) = ? GROUP BY plugin", (month,))}
+
+
 def _exposure_exact(
     connection: sqlite3.Connection,
     *,

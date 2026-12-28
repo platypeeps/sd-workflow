@@ -59,9 +59,7 @@ def month(connection, *, now: str) -> dict:
     """Each plugin with a recorded run or a budget, in `now`'s UTC month: its runs, those of unknown cost, dollars,
     budget and state. A plugin whose runs are not recorded and that has no budget is not named, never shown as $0."""
     this, budgets = ledger.cap_month(now), read(connection)
-    runs = {row["plugin"]: row for row in connection.execute(
-        "SELECT plugin, COUNT(*) AS runs, SUM(usd IS NULL) AS unknown FROM cost "
-        "WHERE plugin IS NOT NULL AND source = 'run' AND substr(timestamp, 1, 7) = ? GROUP BY plugin", (this,))}
+    runs = ledger.plugin_runs(connection, this)
     rows = []
     for plugin in sorted({*runs, *budgets}):
         spent, budget = ledger.exposure(connection, plugin=plugin, month=this), budgets.get(plugin)
