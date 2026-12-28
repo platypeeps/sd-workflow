@@ -25,12 +25,15 @@ import concurrent.futures
 import importlib.util
 import os
 import pathlib
+import runpy
 import subprocess
 import sys
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SELECTOR = ROOT / ".github/scripts/select-tests.py"
+#: The import path each suite's modules get in the full run (sd:16200).
+SHARD_PATHS = runpy.run_path(str(ROOT / ".github/scripts/run-tests.py"))["SHARD_PATHS"]
 
 
 def always_run_modules(root: pathlib.Path) -> list[str]:
@@ -47,6 +50,10 @@ def run_module(name: str) -> tuple[str, int, float, str]:
     started = time.monotonic()
     # No test reaches the real Jev; run-tests.py says why (sd:2136).
     environment = {**os.environ, "JEV_ENABLED": "0"}
+    paths = next((paths for prefix, paths in SHARD_PATHS.items() if name.startswith(prefix)), ())
+    if paths:
+        entries = [*(str(ROOT / path) for path in paths), environment.get("PYTHONPATH", "")]
+        environment["PYTHONPATH"] = os.pathsep.join(filter(None, entries))
     result = subprocess.run([sys.executable, "-m", "unittest", name], cwd=ROOT, env=environment,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, check=False)
