@@ -1,10 +1,10 @@
 <!doctype html>
 <!--
-  Machines (sd:15977), at /machines: are the machines well? Four views, each with its own lamp strip: Fleet and Sessions
+  Machines (sd:15977), at /machines: are the machines well? Four views, each with its own lamp strip: Overview and Sessions
   (management.js, Management's until then) and This machine and Services (health.js, Health's until then).
   Data: /api/health/summary (every lamp and the badge, waiting on no walker); /api/health/<view>, one view's areas, read the
   first time its view opens and on Refresh, and with /api/health/toolbox, the other agents and drift, on This machine
-  (sd:11202); /api/management (management_screen.document), read the first time Fleet or Sessions opens and after a write.
+  (sd:11202); /api/management (management_screen.document), read the first time Overview or Sessions opens and after a write.
   Checkouts is the GitHub plugin's page (sd:15784): its lamps here open it. Schedules is on Jobs, and Credentials' lamp opens it.
   Nothing here is sample data.
 -->
@@ -40,7 +40,7 @@
     <div data-views="machines sessions"><div id="state" hidden></div></div>
     <!-- The toolbar standard (sd:5281): row 1, the shell's Shapeshift bar (sd:5539); the views and their counts sit in the rail (pack sd:7084). -->
     <div class="toolbar" id="toolbar" data-shift></div>
-    <section id="view-machines" aria-label="Fleet"></section>
+    <section id="view-machines" aria-label="Overview"></section>
     <section id="view-machine" aria-label="This machine" hidden><div id="state-machine" hidden></div><div id="body-machine"></div></section>
     <section id="view-status" aria-label="Services" hidden><div id="state-status" hidden></div><div id="body-status"></div></section>
     <section id="view-sessions" aria-label="Sessions" hidden></section>

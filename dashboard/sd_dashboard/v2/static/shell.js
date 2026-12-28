@@ -165,9 +165,9 @@
     list = [...own.map(n => list.find(i => i[0] === n)), ...list.filter(i => !own.includes(i[0]))];
     items.splice(0, items.length, ...list);
   });
-  // Every sub menu is one list by name (operator 2026-12-24), after what the operator's own order (order|<entry>|...) names.
+  // Every sub menu is one list by name (operator 2026-12-24), Overview first (sd:16076), after what the operator's own order (order|<entry>|...) names.
   const subSort = (entry, nameOf) => (a, b) => { const mine = Array.isArray(ORDER[entry]) ? ORDER[entry] : [], at = v => (mine.indexOf(nameOf(v)) + 1) || mine.length + 1;
-    return at(a) - at(b) || nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true }); };
+    return at(a) - at(b) || (nameOf(b) === 'Overview') - (nameOf(a) === 'Overview') || nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true }); };
   const subsOf = name => GROUPS.flatMap(([, list]) => list).filter(i => i[3] === name).sort(subSort(name, i => i[0]));
   // Where the rail, the palette and the g keys open an entry: its own page, else its first sub-entry's (Files).
   const openOf = name => hrefOf(name) || subsOf(name).map(i => hrefOf(i[0])).find(Boolean);
@@ -341,8 +341,8 @@
   }
   areaSel.addEventListener('change', () => areaSet(areaSel.value));
   const viewHost = document.getElementById('viewswitch'), viewPanel = v => v && document.getElementById(`view-${v.id}`);
-  // The operator's own order of the page's views: its order|<page>|... line (Settings, Sidebar); the rest read by name
-  // (operator 2026-12-24: every sub menu is alphabetical). A view that names another in `under` follows it, by name too.
+  // The operator's own order of the page's views: its order|<page>|... line (Settings, Sidebar); the rest read Overview
+  // first, then by name (operator 2026-12-24, sd:16076). A view that names another in `under` follows it, by name too.
   const viewSort = subSort(page, v => v.label);
   const VIEW_DECLARED = (window.PAGE_VIEWS || []).filter(v => /^[a-z0-9-]+$/.test(v.id) && (viewHost || viewPanel(v)));
   const VIEW_LIST = VIEW_DECLARED.filter(v => !VIEW_DECLARED.some(t => t.id === v.under)).sort(viewSort)

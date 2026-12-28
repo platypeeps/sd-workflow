@@ -2611,11 +2611,11 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
             self.assertEqual(lists(page), {"Machines": (True, under)}, page)
         self.assertEqual(lists("Machines"), {"Machines": (False, under)})
         self.assertEqual(lists("Checkouts"), {"Machines": (False, [
-            *under, ("/machines#view=machines", "Fleet"), ("/machines#view=status", "Services"),
+            ("/machines#view=machines", "Overview"), *under, ("/machines#view=status", "Services"),
             ("/machines#view=sessions", "Sessions"), ("/machines#view=machine", "This machine")])})
         self.assertEqual({name: [view["label"] for view in views[name]] for name in ("Activity", "Jobs", "Machines", "Metrics")}, {
             "Activity": ["Day", "Events"], "Jobs": ["Cadence", "Reports", "Schedules"],
-            "Machines": ["Fleet", "Services", "Sessions", "This machine"],
+            "Machines": ["Overview", "Services", "Sessions", "This machine"],
             "Metrics": ["Cost and attention", "Delivery flow", "Review quality", "Settled", "Spend"]})
 
     def test_a_saved_order_that_names_the_old_entries_changes_nothing(self):
@@ -2641,6 +2641,13 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertEqual(groups["Knowledge"][0], ["Files", False, ["Albums", "Designs", "Documents", "Learning", "Studio"]], "under: a sub-entry, by name")
         self.assertEqual(groups["Plugins"], ["Plain"], "a page with no area keeps the Plugins group")
         self.assertEqual(list(groups), ["Now", "Work", "Knowledge", "Areas", "Plugins", "Fleet", ""])
+
+    def test_a_sub_entry_named_overview_comes_first_unless_the_operators_order_names_another(self):
+        """sd:16076: Overview leads every sub-menu, then the rest by name; Settings' Sidebar order still wins."""
+        before = self.PLUGINS.replace("'Albums'", "'Overview'")
+        self.assertEqual(dict(self.rail(before=before)[0])["Knowledge"][0], ["Files", False, ["Overview", "Designs", "Documents", "Learning", "Studio"]])
+        moved = dict(self.rail(before=before + "window.SHELL_ORDER = { Files: ['Studio'] };\n")[0])
+        self.assertEqual(moved["Knowledge"][0], ["Files", False, ["Studio", "Overview", "Designs", "Documents", "Learning"]])
 
     def test_the_operators_order_moves_a_plugin_page_off_its_own_place(self):
         groups = dict(self.rail(before=self.PLUGINS + "window.SHELL_ORDER = { Work: ['Boards'], Areas: ['Zebra', 'Personal'] };\n")[0])

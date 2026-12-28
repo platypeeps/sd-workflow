@@ -3331,6 +3331,13 @@ class TheSidebarOrder(unittest.TestCase):
         self.assertEqual(out["drawn"][-5:], ["sub:Reports", "sub deep:All", "sub deep:Settled", "Files", "Help topics"])
         self.assertRegex(PAGE_CSS, r"\.settings li\.sub\.deep \{ padding-left: calc\(2 \* var\(--space-xl\)\); \}")
 
+    def test_overview_leads_a_dashboards_views_and_that_order_is_the_default_one(self):
+        """sd:16076: Settings lists the rail's order, and a list moved back to it is no line."""
+        out = self.run_page("await move('up', 'Tickets', 'closed', 'view'); await move('down', 'Tickets', 'closed', 'view');",
+                            before=self.PLUGINS.replace("'Open'", "'Overview'"))
+        self.assertEqual(out["drawn"][6:10], ["Tickets", "sub:Overview", "sub:closed", "sub:Mine"])
+        self.assertEqual([post["text"] for post in out["saved"]], ["order|Tickets|closed, Overview, Mine", ""])
+
     def test_the_operators_order_of_a_plugins_views_comes_first_then_the_rest_by_name(self):
         out = self.run_page("", before=self.PLUGINS + "window.SHELL_ORDER = { Tickets: ['Open', 'Gone since'], Work: ['Tickets'] };\n")
         self.assertEqual(out["drawn"][6:10], ["Tickets", "sub:Open", "sub:closed", "sub:Mine"])

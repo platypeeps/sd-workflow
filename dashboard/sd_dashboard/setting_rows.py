@@ -24,7 +24,7 @@ LISTS = {
                          "a task no glob matches is in Personal, the built-in realm. Ids are lower case with hyphens, "
                          "not personal, hoa, home or all."),
     "dashboard.report_families": ("Groups jobs into families on Jobs > Reports, in this "
-                                  "order; a family with a realm's id gives that realm a page. One "
+                                  "order; a family with an area's id gives that area a page. One "
                                   "family|<key>|<label>|<icon>|<job>,<job>,... line each. Families hoa and home feed the "
                                   "HOA and Home pages."),
     "dashboard.usage_providers": ("The providers the Usage dropdown shows: one name per line, "

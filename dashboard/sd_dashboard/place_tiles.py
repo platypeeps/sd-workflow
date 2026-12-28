@@ -299,7 +299,7 @@ def document(realm: str, *, now: str, config: Path | None = None, connection=Non
     try:
         tiles, problems = _read(config)
     except FileNotFoundError:
-        return {**base, "state": "read", "reason": f"No tile is set: copy {EXAMPLE.name} to {source} and name this realm's tiles."}
+        return {**base, "state": "read", "reason": f"No tile is set: copy {EXAMPLE.name} to {source} and name this area's tiles."}
     except (OSError, UnicodeDecodeError) as error:
         return {**base, "state": "unknown", "reason": f"{source} was not read: {error.__class__.__name__}"}
     tiles = [tile for tile in tiles if tile["realm"] == realm]
@@ -316,7 +316,7 @@ def document(realm: str, *, now: str, config: Path | None = None, connection=Non
                      "why": "" if here or hosted else f"{tile['folder']} is not on this machine, so its actions run elsewhere",
                      "actions": [{"label": a["label"], "command": a["command"], "help": a["help"], "last": last}
                                  for a, last in zip(tile["actions"], lasts, strict=True)]})
-    reason = "; ".join(problems) if problems else "" if rows else f"{source} names no tile for {realm}."
+    reason = "; ".join(problems) if problems else "" if rows else f"No app or site is set for this area. A tile line in {source} adds one."
     return {**base, "state": "read", "rows": rows, "problems": problems, "reason": reason}
 
 
