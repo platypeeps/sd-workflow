@@ -932,9 +932,10 @@ class TheAreasScript(unittest.TestCase):
         self.assertTrue(work["draftsHidden"])
         self.assertIn("▲ 1 waiting", work["tally"], "the tally is every area's")
 
-    def test_decide_asks_for_the_area_pick_on_decisions_alone(self):
+    def test_decide_asks_for_the_area_pick_on_each_view_with_areas(self):
+        """sd:15783: the pick narrows Ideas and Followups too; Scoring's rows carry no area."""
         script = (V2 / "static" / "decide.js").read_text(encoding="utf-8")
-        self.assertRegex(script, r"(?m)^window\.PAGE_AREAS = 'decisions';$")
+        self.assertRegex(script, r"(?m)^window\.PAGE_AREAS = \['decisions', 'ideas', 'followups'\];$")
         self.assertLess(script.index("window.PAGE_AREAS ="), script.index("window.PAGE_VIEWS ="))
 
 
