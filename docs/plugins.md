@@ -50,7 +50,7 @@ The fields of `Page` a module may set. The first four are required:
 - `settings`: rows that the plugin's Settings view lists and saves, each a `Setting`.
 - `actions`: Run actions, each an `Action(name, label, check)`. `name` is `<prefix>.<verb>`, and `check(connection, values, jobs)` answers the step to run or raises `ValueError`.
 - `raw`: GETs outside `/api/`, each an `Api` with a read alone under `/<prefix>/`: a redirect or a download.
-- `area` and `issues`: the sidebar place and the Tickets rows, both below.
+- `area`, `issues` and `events`: the sidebar place, the Tickets rows and the Activity kind, all below.
 
 The loader sets `name`, the module's own name; a module does not.
 
@@ -98,6 +98,18 @@ The sidebar lists a view named Overview first, then the rest by name. Give a sta
 
 `Page(issues=fn)` adds rows to "Your tickets" on the Tickets dashboard. `fn(read)` returns rows of `{key, title}`.
 A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`.
+
+`Page(events=fn)` adds one kind to Activity and one lane to the Timeline on Today, named after the page. Activity gives it a lamp, a filter and a count.
+`fn(read)` returns rows of `{key, time, title, state}`. A row may also carry `detail` and `url`.
+
+- `key` names the row within your plugin, once per row. Another plugin may use the same key.
+- `time` is an ISO timestamp. Without an offset it is UTC.
+- `state` is `ok`, `caution` or `warning`.
+- `url` is an http or https address; any other is dropped, and the row stays.
+
+Return the last 7 days. Activity keeps the 24 hours or 7 days that its reader asked for.
+A row with no usable time, an unknown state, no key or title, or a repeated key is left out, and Activity says how many.
+`fn` runs in a thread with a read connection of its own, `read.connection`. A read that raises, or takes more than 5 seconds, makes your kind read unknown with the reason. The other kinds still show.
 
 ## Config keys
 

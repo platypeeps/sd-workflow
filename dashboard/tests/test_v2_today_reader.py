@@ -579,6 +579,21 @@ class TheTimeline(ReaderCase):
         self.assertIn("Port the page", out["R"]["rows"])
         self.assertNotIn("pushed an alert", out["R"]["rows"])
 
+    def test_a_plugin_pages_events_are_one_more_lane(self):
+        """sd:16126: the kinds past the core's come with the document, one lane each, and the chart grows by it."""
+        flags = {"id": "page:/fl", "name": "A long page name", "icon": "tag", "left_out": "2 rows left out: 2 with no usable time"}
+        lost = {"id": "page:/gn", "name": "Gone", "icon": "box", "left_out": ""}
+        self.ACTIVITY = {**self.ACTIVITY, "pages": [flags, lost], "sources": {**self.ACTIVITY["sources"], "page:/fl": "", "page:/gn": "no answer in 5 seconds"},
+                         "events": [*self.ACTIVITY["events"], {"id": "page:/fl:a", "k": "page:/fl", "at": "2026-09-06T11:00:00Z", "s": "caution", "what": "Flag off"}]}
+        out = self.run_timeline("showTimeline(); await flush();" + self.DRAWN)
+        plot = out["R"]["plot"]
+        self.assertEqual(re.findall(r'<rect class="tick (\w+)"', plot), ["ok", "warning", "caution"])
+        self.assertIn('<text class="lane-l" x="0" y="168">A long page…<title>A long page name. 2 rows left out: 2 with no usable time</title></text>', plot)
+        self.assertIn("▨ unknown · gone not read: no answer in 5 seconds", plot)
+        self.assertIn('viewBox="0 0 900 226"', plot)
+        self.assertIn('<a href="/activity?kind=page%3A%2Ffl&amp;row=page%3A%2Ffl%3Aa">', plot)
+        self.assertIn("<td>A long page name</td>", out["R"]["rows"])
+
     def test_the_1_hour_pick_keeps_the_last_hour(self):
         """sd:11383: a 1 hour choice beside 1 day and 7 days; picking it keeps ?range=1h, the summary says "Last hour" and counts
         only that hour, the axis ticks every 10 minutes, and an event link carries the range."""

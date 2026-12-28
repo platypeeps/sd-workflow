@@ -9,6 +9,7 @@ so a rename adds the new name here and keeps the old one in `ALIASES` until the 
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import io
 import os
@@ -197,6 +198,15 @@ class TheSurface(unittest.TestCase):
                 self.assertEqual(status, 200, staged)
                 self.assertEqual(sorted(str(path.relative_to(tmp)) for path in Path(tmp).rglob("*") if path.is_file()),
                                  [f"patched/staged/{staged['sha256']}"])
+
+    def test_the_guide_names_each_field_a_page_takes(self):
+        """sd:16126: a plugin's `PAGE` passes these by name, so a renamed field breaks it as a renamed import does."""
+        from sd_dashboard.v2.pages import Page
+
+        text = DOC.read_text(encoding="utf-8")
+        fields = [field.name for field in dataclasses.fields(Page)]
+        self.assertIn("events", fields)
+        self.assertEqual([name for name in fields if f"`{name}`" not in text], [])
 
     def test_the_guide_lists_every_name_plugin_code_imports(self):
         """`docs/plugins.md` lists what a plugin may import: one table row for each module of `CODE`, with its names."""

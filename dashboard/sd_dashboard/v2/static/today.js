@@ -1397,13 +1397,15 @@ window.TODAY_PINNED = [];
   const LANES = [['landed', 'Landed', 18], ['jobs', 'Jobs', 40], ['briefs', 'Briefs', 58], ['live', 'Live', 74]];
   // The Activity kinds and their lanes, moved from Activity's Cadence view (sd:5064). A kind is unknown when every source
   // behind it failed to read: its lane is hatched with the reason, as unknown is not zero.
-  const KINDS = [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
+  const CORE_KINDS = [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
     { id: 'review', name: 'Reviews', src: ['review'] }, { id: 'command', name: 'Commands', src: ['command'] }];
-  const KIND_Y = 92, KIND_STEP = 18, TRACK_H = KIND_Y + KIND_STEP * KINDS.length + 12;
+  const KIND_Y = 92, KIND_STEP = 18;
   const SPAN = { '1h': 36e5, '24h': 864e5, '7d': 7 * 864e5 }, SPAN_SAID = { '1h': 'Last hour', '24h': 'Last 24 hours', '7d': 'Last 7 days' };
   const asked = new URLSearchParams(location.search).get('range');
   let span = asked === '1h' || asked === '7d' ? asked : '24h';
   const AV = { seen: false, doc: null, error: '', n: 0 };
+  // sd:16126: Activity's document names one more kind per plugin page that has events; each is a lane under the core's.
+  const allKinds = () => [...CORE_KINDS, ...((AV.doc || {}).pages || []).map(p => ({ id: p.id, name: p.name, src: [p.id], left: p.left_out }))];
   const kindWhy = k => AV.error || (AV.doc ? (k.src.every(s => AV.doc.sources[s]) ? k.src.map(s => AV.doc.sources[s]).join('; ') : '') : '');
   // Of overlapping reads only the newest draws; a failed one leaves no event from the last read.
   function loadActivity() {
@@ -1414,7 +1416,7 @@ window.TODAY_PINNED = [];
   const markHref = (lane, m) => lane === 'landed' || lane === 'live' ? shell.itemHref(m.item) : `?row=${encodeURIComponent(m.id)}`;
   // Activity reads 24 hours unless asked, so a 7d link carries the range, or an older event opens with no row; a 1h link
   // carries its range too, so Activity opens on the same hour (sd:11383).
-  const eventHref = e => `/activity?kind=${e.k}&row=${encodeURIComponent(e.id)}${span === '24h' ? '' : `&range=${span}`}`;
+  const eventHref = e => `/activity?kind=${encodeURIComponent(e.k)}&row=${encodeURIComponent(e.id)}${span === '24h' ? '' : `&range=${span}`}`;
   const drawRange = () => put($('track-range'), shell.list.range('range', Object.keys(SPAN), span));
   function trackHead() {
     $('track-h').textContent = `The ${SPAN_SAID[span].toLowerCase()}`;
@@ -1426,6 +1428,7 @@ window.TODAY_PINNED = [];
       put($('track-plot'), html`<p class="why">The day track was not read: ${T.error}. Read again tries again.</p>`);
       put($('flowkey'), html``); put($('track-rows'), html``); $('track-table').hidden = true; return;
     }
+    const KINDS = allKinds(), TRACK_H = KIND_Y + KIND_STEP * KINDS.length + 12;
     const t1 = Date.parse(T.until), t0 = t1 - SPAN[span], X0 = 84, W = 900;
     const x = at => (X0 + (W - X0 - 8) * (Math.max(Date.parse(at), t0) - t0) / (t1 - t0)).toFixed(1);
     const inside = at => Date.parse(at) >= t0 && Date.parse(at) <= t1;
@@ -1462,7 +1465,8 @@ window.TODAY_PINNED = [];
     const ORDER = { ok: 0, queued: 0, unknown: 0, caution: 1, warning: 2 };
     const kindLane = (k, i) => {
       const y = KIND_Y + i * KIND_STEP, why = kindWhy(k);
-      const label = html`<text class="lane-l" x="0" y="${y + 4}">${k.name}</text>`;
+      // A page's name may be longer than the 84 units left of the plot, so the lane cuts it and its title holds the whole.
+      const label = html`<text class="lane-l" x="0" y="${y + 4}">${k.name.length > 12 ? `${k.name.slice(0, 11).trimEnd()}…` : k.name}${k.name.length > 12 || k.left ? html`<title>${k.name}${k.left ? `. ${k.left}` : ''}</title>` : ''}</text>`;
       if (!AV.doc && !AV.error) return html`${label}<text class="lane-note" x="${X0}" y="${y + 4}">reading…</text>`;
       if (why) return html`${label}<rect class="unread" x="${X0}" y="${y - 7}" width="${W - 8 - X0}" height="14"/><text class="lane-note" x="${X0 + 4}" y="${y + 4}">▨ unknown · ${k.name.toLowerCase()} not read: ${why}</text>`;
       return html`${label}${evs(k).sort((a, b) => ORDER[a.s] - ORDER[b.s]).map(e => html`<a href="${eventHref(e)}"><rect class="tick ${e.s}" x="${(+x(e.at) - 1.5).toFixed(1)}" y="${y - 6}" width="3" height="12"><title>${tipAt(e.at)} · ${e.what}</title></rect></a>`)}`;

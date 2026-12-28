@@ -41,6 +41,8 @@ class Read:
     #: Closes `connection` and gives the request's read slot back, once (sd:7898): a read that then waits on no store,
     #: such as Health's walkers, calls it first. None for a read the server did not open.
     release: Any = None
+    #: The database's path, for a read that opens a connection of its own, as a page's `events` read does (sd:16126).
+    database: Any = None
 
 
 @dataclass(frozen=True)
@@ -152,6 +154,9 @@ class Page:
     #: The rows the plugin adds to Issues' Your issues (sd:15772): `issues(read)` returns `{key, title}` rows, each with
     #: `tracker`, `ref`, `url`, `state`, `reason` and `updated_at` where it has them. Each row is the plugin's area's.
     issues: Callable | None = None
+    #: The page's kind on Activity and Today's Timeline (sd:16126): `events(read)` returns `{key, time, title, state}` rows,
+    #: `state` ok, caution or warning, each with `detail` and `url` where it has them (`activity_screen.contributed`).
+    events: Callable | None = None
 
 
 def attention(states, what: dict[str, str]) -> dict:

@@ -818,7 +818,7 @@ class Dashboard(BaseHTTPRequestHandler):
         return v2.registry.Read(connection=connection, now=self.clock(), path=path, parameters=parameters,
                                 fleet=self.fleet_backend, jobs=self.operations_backend, services=self.services_backend,
                                 ports=self.ports_backend, metrics=self.metrics_backend, served_commit=self.served_commit,
-                                release=release)
+                                release=release, database=self.database)
 
     def _sections(self, context):
         """`/ui/sections.js`: the rail's map on every request, and each page's badge for a signed-in page (sd:3446).
