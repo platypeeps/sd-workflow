@@ -23,7 +23,7 @@ The [index by symptom](troubleshooting.md#index-by-symptom) lists them beside al
 - **You see.** A job that could read a folder gets `Operation not permitted`, or hangs, after `brew upgrade`. System Settings can still show the program as allowed.
 - **Why.** The grant belongs to one program file. Homebrew installs a new file at a new path. Two Homebrew Python versions share one row in the list, so a grant to one can take it from the other.
 - **Fix.** Open **System Settings > Privacy & Security**, find the row, remove the program and add the new file. Better, move the files so that the job needs no grant.
-- **Check.** Start the job through launchd and read its log. For the dashboard, `dashboard.sh grants` names the Python that cannot read.
+- **Check.** Start the job through launchd and read its log. For the dashboard, `dashboard/dashboard.sh grants` names the Python that cannot read.
 
 ### An upgraded tool waits for a click
 

@@ -9,15 +9,16 @@ Find what you see in the index, then open its entry.
 Each entry says why it happens, how to fix it and how to check the fix.
 `...` stands for a part that differs on your machine, such as a path or a name.
 
-First, try these three. They only read:
+First, try these three in the pack's folder. They only read:
 
 ```bash
-python3 ~/sd-workflow/bin/sd_install.py --status      # what is installed, and what differs
-sd today                                              # what needs you
-~/sd-workflow/dashboard/dashboard.sh health --config ~/.config/sd/dashboard.json
+python3 bin/sd_install.py --status   # what is installed, and what differs
+sd today                             # what needs you
+dashboard/dashboard.sh health --config ~/.config/sd/dashboard.json
 ```
 
-Commands here use `~/sd-workflow`, where the install line puts the pack. Use your own folder if it is elsewhere.
+Run each command that starts with `python3 bin/` or `dashboard/` in the pack's folder.
+That is `~/sd-workflow` when the install line made it; use your own folder if it is elsewhere.
 
 ## Index by symptom
 
@@ -111,7 +112,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 - **You see.** `sd is already installed from ..., so nothing changed`, or `~/sd-workflow exists and is no clone of sd`.
 - **Why.** The install line never replaces another install or a folder that it did not make.
 - **Fix.** For the first message, run the update command that it prints. For the second, move `~/sd-workflow` away and run the line again.
-- **Check.** `python3 ~/sd-workflow/bin/sd_install.py --status` names the folder that serves `sd`.
+- **Check.** `python3 bin/sd_install.py --status` names the folder that serves `sd`.
 
 ### The shell does not find sd
 
@@ -125,7 +126,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 - **You see.** `error: ... exists and is not a link to ...; move it or pass --bin-dir`.
 - **Why.** Another program or an old copy has the same name. The installer does not overwrite it.
 - **Fix.** Move that file away, or choose another folder with `--bin-dir DIR`. Run `python3 bin/sd_install.py --user` again.
-- **Check.** `python3 ~/sd-workflow/bin/sd_install.py --verify` exits 0.
+- **Check.** `python3 bin/sd_install.py --verify` exits 0.
 
 ### The pack does not update
 
@@ -133,7 +134,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 - **Why.** `--pull` only moves a clean checkout forward on `main`, so it never loses your changes.
 - **Fix.** Commit or move your changes, then `git -C ~/sd-workflow switch main` and pull again.
   On a machine that the `system` repository manages, the checkout is detached on purpose. Use `repo-sync refresh` on the hub or `repo-sync follow` on a satellite, and do not switch it.
-- **Check.** `python3 ~/sd-workflow/bin/sd_install.py --pull` ends without an error.
+- **Check.** `python3 bin/sd_install.py --pull` ends without an error.
 
 ### The database and the pack do not match
 
@@ -148,7 +149,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 - **You see.** `... is not inside a git checkout, so nothing was registered`, or a list that starts with `still missing`.
 - **Why.** Review and ship need a Git repository, a GitHub remote, a login and a reviewer.
-- **Fix.** Run `git init` in a new folder. For the list, do what each `fix:` line says. Then run `python3 ~/sd-workflow/bin/sd_install.py --repo PATH` again; a second run is safe.
+- **Fix.** Run `git init` in a new folder. For the list, do what each `fix:` line says. Then run `python3 bin/sd_install.py --repo PATH` again; a second run is safe.
 - **Check.** The run prints no `still missing` list.
 
 ### A worktree has no Python environment
@@ -171,7 +172,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 - **You see.** `OSError: [Errno 48] Address already in use`, or `Configured backend port differs from --port.`
 - **Why.** Another program, often a second dashboard, holds the port. Or `--port` and the config file name two ports.
-- **Fix.** `lsof -nP -iTCP:8767 -sTCP:LISTEN` names the program. Stop it, or put another port in `~/.config/sd/dashboard.json`, such as `{"port": 8790}`. Start with the same number: `dashboard.sh serve --port 8790`.
+- **Fix.** `lsof -nP -iTCP:8767 -sTCP:LISTEN` names the program. Stop it, or put another port in `~/.config/sd/dashboard.json`, such as `{"port": 8790}`. Start with the same number: `dashboard/dashboard.sh serve --port 8790`.
 - **Check.** The page opens at `http://127.0.0.1:` and that port.
 
 ### A button says the session ended
@@ -190,7 +191,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 ### The dashboard runs old code
 
-- **You see.** A page looks as it did before an update, a new plugin is missing, or `dashboard.sh health` exits 1.
+- **You see.** A page looks as it did before an update, a new plugin is missing, or `dashboard/dashboard.sh health` exits 1.
 - **Why.** The server reads its code and its plugins at the start.
 - **Fix.** For `serve` in a terminal, stop it with Ctrl-C and start it again. For the service, press Restart in Settings or run the line that `health` prints:
 
@@ -198,7 +199,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
   launchctl kickstart -k gui/$(id -u)/local.system-tools.sd-dashboard
   ```
 
-- **Check.** `dashboard.sh health --config ~/.config/sd/dashboard.json` exits 0.
+- **Check.** `dashboard/dashboard.sh health --config ~/.config/sd/dashboard.json` exits 0.
 
 ### A secret does not resolve
 
@@ -264,7 +265,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 - **You see.** `no reviewer resolves`, `this repository consents to nobody`, or `no provider registry at ...`.
 - **Why.** A review sends your diff to another company's model, so you must allow it first.
-- **Fix.** Allow a reviewer for one repository: `python3 ~/sd-workflow/bin/sd_install.py --repo PATH --reviewers codex`. If the registry is missing, run `python3 ~/sd-workflow/bin/sd_install.py --user` first.
+- **Fix.** Allow a reviewer for one repository: `python3 bin/sd_install.py --repo PATH --reviewers codex`. If the registry is missing, run `python3 bin/sd_install.py --user` first.
 - **Check.** `sd-review --dry-run` in that repository names the reviewer and sends nothing. [Providers](providers.md) lists the entries.
 
 ### A run waits for a gate slot
@@ -285,7 +286,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 - **You see.** `branch ... is not protected`, or `branch protection does not enforce administrators`.
 - **Why.** `sd-ship` merges only where GitHub itself refuses a merge without the checks, for you too.
-- **Fix.** Run `python3 ~/sd-workflow/bin/sd_install.py --repo PATH` in a terminal and answer yes to its offer to protect the branch. For a rule that exists, turn on **Do not allow bypassing the above settings** in GitHub under Settings, Branches.
+- **Fix.** Run `python3 bin/sd_install.py --repo PATH` in a terminal and answer yes to its offer to protect the branch. For a rule that exists, turn on **Do not allow bypassing the above settings** in GitHub under Settings, Branches.
 - **Check.** `sd-ship merge` passes that step. [No-CI mode](configuration.md#no-ci-mode) says which rules it reads.
 
 ### The repository is not known
