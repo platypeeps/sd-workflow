@@ -88,13 +88,15 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   const pickedTracker = () => new URLSearchParams(location.search).get('isstr') || '';
   const ofTracker = r => !pickedTracker() || r.tracker === pickedTracker();
   const ofType = r => !pickedType() || kindOf(r) === pickedType() || (pickedType() === 'filed' && !!r.filed);  // filed and assigned: both
-  const issueRow = r => html`<tr${selected(r)}>
+  // sd:16103: the ids Your tickets draws, filled as each row is drawn: a row a filter hides or a closed group holds is not in it.
+  let DRAWN = new Set();
+  const issueRow = r => { DRAWN.add(oid(r)); return html`<tr${selected(r)}>
         <td class="ref">${r.url ? html`<a href="${r.url}">${r.tracker} ${r.ref}</a>` : html`${r.tracker} ${r.ref}`}</td>
         <td class="what">${title(r)}${r.assigned ? html` <span class="tag real">assigned to you</span>` : ''}</td>
         <td class="repo">${r.repo}</td>
         <td class="why">${isOpen(r) ? whyOf(r) : `${r.state} · ${whyOf(r)}`}</td>
         <td class="when">${r.updated_at ? html`<time class="rel" datetime="${r.updated_at}"></time>` : ph(r)}</td>
-        <td class="act">${prIcon(r)}${actions(oid(r))}</td></tr>`;
+        <td class="act">${prIcon(r)}${actions(oid(r))}</td></tr>`; };
   // The GitHub repo groups, then the Jira category groups; a view store not read groups no Jira row and says so above them.
   function body(rows) {
     const J = rows.filter(jira), G = [...repoGroups(rows.filter(r => !jira(r))), ...(STORE ? [] : groups(J))];
@@ -111,12 +113,14 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     // Every count below is of the rows in view: the unhidden ones, or the hidden ones under Hidden.
     const pool = ISSUES.filter(r => inView(r) && ofType(r) && ofTracker(r)), open = pool.filter(isOpen), rows = closedToo() ? pool : open, L = window.shell?.list;
     const hiddenN = ISSUES.filter(r => r.hidden && (closedToo() || isOpen(r))).length, openN = ISSUES.filter(r => !r.hidden && (closedToo() || isOpen(r))).length;
+    DRAWN = new Set();
     put($('issues'), error ? html`<tr class="empty"><td colspan="6">Issues could not be read: ${error}. Read again tries again.</td></tr>`
       : html`${rows.length || (CATS.length && !showHidden()) ? body(rows)
       : html`<tr class="empty"><td colspan="6">${showHidden() ? `No ${closedToo() ? '' : 'open '}issue is hidden.`
         : `No ${closedToo() ? '' : 'open '}issue is assigned to you, filed by you or watched.`}</td></tr>`}${
         github ? html`<tr class="empty"><td colspan="6">Your GitHub issues outside the repos' issue sources were not read: ${github}. Read again tries again.</td></tr>` : ''}${
         filed ? html`<tr class="empty"><td colspan="6">The issues you filed were not all read: ${filed}. Read again tries again.</td></tr>` : ''}`);
+    if (!SHOWN) unpick();
     put($('issues-cats'), error ? html`` : html`<a class="btn quiet sm" href="/settings#f-issues.categories">Edit categories in Settings</a>`);
     put($('issues-tally'), pool.length && !error ? html`<span>${open.length} ${showHidden() ? 'hidden' : 'open'}</span>${closedToo() ? html`<span>${pool.length - open.length} closed in 7 d</span>` : ''}` : html``);
     if (L) put($('issues-filters'), error ? html`` : L.fbar(html`${hiddenSeg(openN, hiddenN)}${L.fseg('iss', 'State',
@@ -205,7 +209,6 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   const ofRepo = r => !pickedRepo() || slugOf(r) === pickedRepo();
   const listedIntake = () => FAILED ? [] : INTAKE.filter(r => inView(r) && !FILED.has(r.key));
   const shownIntake = () => listedIntake().filter(ofRepo);
-  const intakeIds = () => new Set(INTAKE.map(oid));
   // The rows the head box picks: those listed, less any the shell's table filter hides (data-tout).
   const onScreen = () => { const out = new Set([...(document.querySelectorAll?.('#intake tr[data-tout]') || [])].map(tr => tr.dataset.id));
     return shownIntake().filter(r => !out.has(oid(r))); };
@@ -214,10 +217,10 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
   const picks = ids => { const C = window.shell?.commands; if (!C?.pick || !ids.length) return;
     QUIET = true; try { ids.forEach(id => C.pick(id)); } finally { QUIET = false; } paintIntake(); };
   const pickBox = r => html`<label class="pick"><input type="checkbox" data-intake-pick="${oid(r)}" aria-label="Select GitHub ${r.ref}"${PICKED.has(oid(r)) ? html` checked` : ''}><span></span></label>`;
-  // Each intake pick no longer shown leaves the picked set; with `all`, every intake pick does (another view shows).
-  // Your tickets lists some of the same issues: while it shows, Intake's Repo filter drops none of its picks.
+  // Each pick the view on screen does not draw leaves the picked set; with `all`, every intake pick does (another view shows).
+  // Your tickets lists some of the same issues: while it shows, its own rows count (DRAWN), not Intake's Repo filter.
   function unpick(all = false) {
-    const shown = new Set((SHOWN ? shownIntake() : listedIntake()).map(oid)), ours = intakeIds();
+    const shown = SHOWN ? new Set(shownIntake().map(oid)) : DRAWN, ours = new Set((all ? INTAKE : rows()).map(oid));
     picks([...PICKED].filter(id => ours.has(id) && (all || !shown.has(id))));
   }
   function paintIntake() {
@@ -290,8 +293,8 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     EVERY = intake; INTAKE = intake.filter(inArea); FAILED = error; STORE = storeOff(store); REFUSED.clear(); drawIntake();
   });
   // The shell owns the picked set and its bar; the rows and the head box show it. Its x key picks the selected row, which a
-  // filter may hide: that pick is dropped here, and one made on Your tickets as Intake opens.
-  document.addEventListener('shell:picked', e => { PICKED = new Set(e.detail || []); if (!QUIET) { if (SHOWN) unpick(); paintIntake(); } });
+  // filter may hide: that pick is dropped here on either view (sd:16103), and one made on Your tickets as Intake opens.
+  document.addEventListener('shell:picked', e => { PICKED = new Set(e.detail || []); if (!QUIET) { unpick(); paintIntake(); } });
   document.addEventListener('shell:view', e => { SHOWN = e.detail?.id === 'intake'; unpick(!SHOWN); });
   document.addEventListener('change', e => {
     const t = e.target, C = window.shell?.commands; if (!t || !C?.pick) return;

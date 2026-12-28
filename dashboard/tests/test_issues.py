@@ -1204,26 +1204,55 @@ class TheIntakeBulk(ScreenCase):
         self.assertNotIn("inrepo", r["cleared"])
         self.assertIn("Docs typo", r["back"])
 
+    # Your tickets lists three of Intake's issues: #21 and the hidden #22 in one repo, #31 in another repo's closed group.
+    BOTH = [{**row, "tracker": "GitHub", "slug": str(row["key"])[7:].split("#")[0], "reason": "watched", "state": "open"}
+            for row in (*INTAKE_ROWS[:2], {**INTAKE_ROWS[0], "repo": "bellows", "ref": "#31", "key": "github:example/bellows#31", "title": "Slow start"})]
+    X = ("const x = async n => { C.pick('iss:github:example/' + n); await flush(); return [...PICKED]; };"
+         "const press = key => (DOC_LISTENERS.click || []).forEach(h => h({ target: { closest: s => s === '[data-cat-open]' ? { dataset: { catOpen: key } } : null } }));")
+
+    def test_x_on_your_tickets_picks_only_a_row_on_screen_and_bulk_file_posts_those_alone(self):
+        """sd:16103: x picked an issue hidden or in a closed group, and File as item then filed it out of sight."""
+        out = self.run_page(self.PICK + self.X + "show('issues'); await flush(); R.rows = ELS.issues.html; await x('project#21');"
+                            " R.hidden = await x('project#22'); R.closed = await x('bellows#31');"
+                            " bulk('github issue.file'); await flush();",
+                            issues_rows=self.BOTH, intake_rows=self.BOTH)
+        self.assertIn("Docs typo", out["R"]["rows"])
+        self.assertNotIn("Odd link", out["R"]["rows"])
+        self.assertNotIn("Slow start", out["R"]["rows"])
+        self.assertEqual(out["R"]["hidden"], [self.ID.format(21)], "x picked an issue already hidden")
+        self.assertEqual(out["R"]["closed"], [self.ID.format(21)], "x picked an issue in a closed group")
+        self.assertEqual([p[1].get("ref") for p in out["posts"]], ["github:example/project#21"])
+
+    def test_a_pick_on_your_tickets_leaves_the_set_as_its_row_leaves_the_screen(self):
+        out = self.run_page(self.PICK + self.X + "show('issues'); await flush(); R.one = await x('project#21'); press('repo:example/bellows'); await flush();"
+                            " R.group = [...PICKED]; R.other = await x('bellows#31'); click('hidden'); await flush(); R.filter = [...PICKED];"
+                            " R.unhide = await x('project#22');", issues_rows=self.BOTH, intake_rows=self.BOTH)["R"]
+        self.assertEqual((out["one"], out["group"]), ([self.ID.format(21)], []))
+        self.assertEqual((out["other"], out["filter"]), (["iss:github:example/bellows#31"], []))
+        self.assertEqual(out["unhide"], [self.ID.format(22)], "under Hidden x picks the hidden row it shows, for Unhide")
+
     def test_the_repo_filter_drops_no_pick_made_on_your_tickets(self):
         """Review of sd:16087: an issue both views list, picked with x on Your tickets, left the set by Intake's filter."""
         repo = "ELS['intake-filters'].listeners.change[0]({ target: { dataset: { pick: 'inrepo' }, value: 'example/bellows' } }); await flush();"
-        out = self.run_page(self.PICK + "show('intake'); await flush(); " + repo + " show('issues'); await flush();"
-                            " window.shell.commands.pick('iss:github:example/project#21'); await flush(); R.picked = [...PICKED];"
-                            " document.dispatchEvent(new CustomEvent('intake:read', { detail: { intake: INTAKE_AGAIN } })); await flush(); R.reread = [...PICKED];"
-                            " show('intake'); await flush(); R.entered = [...PICKED];".replace("INTAKE_AGAIN", json.dumps(INTAKE_ROWS)),
-                            intake_rows=INTAKE_ROWS)["R"]
+        out = self.run_page(self.PICK + self.X + "show('intake'); await flush(); " + repo + " show('issues'); await flush(); R.picked = await x('project#21');"
+                            f" document.dispatchEvent(new CustomEvent('intake:read', {{ detail: {{ intake: {json.dumps(self.BOTH)} }} }})); await flush(); R.reread = [...PICKED];"
+                            " show('intake'); await flush(); R.entered = [...PICKED];",
+                            issues_rows=self.BOTH, intake_rows=self.BOTH)["R"]
         self.assertEqual(out["picked"], ["iss:github:example/project#21"])
         self.assertEqual(out["reread"], ["iss:github:example/project#21"], "a refresh on Your tickets keeps the pick")
         self.assertEqual(out["entered"], [], "Intake drops a pick its Repo filter hides, so no bulk run files it")
 
+    def test_a_pick_of_a_ticket_intake_does_not_list_leaves_the_set_as_intake_opens(self):
+        out = self.run_page(self.PICK + self.X + "show('issues'); await flush(); R.picked = await x('project#21'); show('intake'); await flush(); R.entered = [...PICKED];",
+                            issues_rows=self.BOTH, intake_rows=INTAKE_ROWS[2:])["R"]
+        self.assertEqual((out["picked"], out["entered"]), ([self.ID.format(21)], []))
+
     def test_a_pick_on_your_tickets_leaves_the_set_once_its_issue_is_hidden(self):
         """Review of sd:16087: only the Repo filter is Intake's own; a hidden issue is filed by no bulk run on either view."""
-        hidden = [{**row, "hidden": row["key"] == "github:example/project#21"} for row in INTAKE_ROWS]
-        out = self.run_page(self.PICK + "show('issues'); await flush(); window.shell.commands.pick('iss:github:example/project#21'); await flush();"
-                            f" R.picked = [...PICKED]; document.dispatchEvent(new CustomEvent('intake:read', {{ detail: {{ intake: {json.dumps(hidden)} }} }}));"
-                            " await flush(); R.left = [...PICKED]; window.shell.commands.pick('iss:github:example/project#21'); await flush(); R.again = [...PICKED];", intake_rows=INTAKE_ROWS)["R"]
-        self.assertEqual((out["picked"], out["left"], out["again"]), (["iss:github:example/project#21"], [], ["iss:github:example/project#21"]),
-                         "x picks a hidden issue there again, for Unhide")
+        out = self.run_page(self.PICK + self.X + "show('issues'); await flush(); R.picked = await x('project#21');"
+                            " act('github issue.hide', 'iss:github:example/project#21'); await flush(); R.left = [...PICKED]; R.again = await x('project#21');",
+                            issues_rows=self.BOTH, intake_rows=self.BOTH)["R"]
+        self.assertEqual((out["picked"], out["left"], out["again"]), ([self.ID.format(21)], [], []))
 
     def test_repo_holds_one_github_repo_spelled_in_two_cases(self):
         """Review of sd:16087: GitHub ignores the case of owner/name, and an issue keeps the case it was read with."""
