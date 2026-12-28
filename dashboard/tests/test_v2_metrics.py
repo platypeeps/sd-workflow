@@ -3381,9 +3381,10 @@ window.PAGE_AGAIN.run(); showView('settled'); const n = R.sel.length; await flus
         drawn = self.plugins(("hoa", 2, 0, 10.5, 10.0, "budget spent until 2026-10-01"), ("lab", 0, 0, 0.0, 3.0, "open"),
                              ("mail", 2, 1, 1.25, None, "no budget"))
         rows = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in re.findall(r"<tr>(<td.*?)</tr>", drawn, re.S)]
-        self.assertEqual(rows, [["hoa", "2", "$10.50", "$10.00", "▲ budget spent until 2026-10-01"],
-                                ["lab", "no run recorded", "—", "$3.00", "open"],
-                                ["mail", "2", "$1.25 + 1 unknown", "—", "no budget"]])
+        # The state sits under the name, so a phone shows it without scrolling the table.
+        self.assertEqual(rows, [["hoa<small>▲ budget spent until 2026-10-01</small>", "2", "$10.50", "$10.00"],
+                                ["lab<small>open, no run recorded</small>", "0", "—", "$3.00"],
+                                ["mail<small>no budget</small>", "2", "$1.25 + 1 unknown", "—"]])
         self.assertIn('href="/settings#f-dashboard.plugin_budgets"', drawn)
 
     def test_plugins_this_month_with_nothing_to_show_says_so_and_a_failed_read_is_unknown(self):

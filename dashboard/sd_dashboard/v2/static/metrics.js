@@ -241,8 +241,8 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     if (!P || P.error) { put($('plugins'), html`${unknownBlock(P ? P.error : 'the Metrics document did not arrive')}${edit}`); return; }
     if (!P.rows.length) { put($('plugins'), html`<p class="why">No plugin run is recorded in ${P.month}, and no budget is set.</p>${edit}`); return; }
     put($('plugins'), html`<div class="scroll-x"><table class="tbl"><caption class="sr">Plugin runs, spend and budget, ${P.month}</caption>
-      <thead><tr><th scope="col">Plugin</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Spent</th><th scope="col" class="num">Budget</th><th scope="col">State</th></tr></thead>
-      <tbody>${P.rows.map(r => html`<tr><td class="what">${r.plugin}</td><td class="num">${r.runs ? String(r.runs) : 'no run recorded'}</td><td class="num">${r.runs ? costUnknown(r.spent, r.unknown) : '—'}</td><td class="num">${money(r.budget)}</td><td>${r.state.startsWith('budget spent') ? `${G.caution} ` : ''}${r.state}</td></tr>`)}</tbody></table></div>${edit}`);
+      <thead><tr><th scope="col">Plugin and state</th><th scope="col" class="num hide-sm">Runs</th><th scope="col" class="num">Spent</th><th scope="col" class="num">Budget</th></tr></thead>
+      <tbody>${P.rows.map(r => html`<tr><td class="what">${r.plugin}<small>${r.state.startsWith('budget spent') ? `${G.caution} ` : ''}${r.state}${r.runs ? '' : ', no run recorded'}</small></td><td class="num hide-sm">${String(r.runs)}</td><td class="num">${r.runs ? costUnknown(r.spent, r.unknown) : '—'}</td><td class="num">${money(r.budget)}</td></tr>`)}</tbody></table></div>${edit}`);
   }
   const row = (id, cells) => html`<tr data-ev="${id}" data-id="${id}" aria-selected="${id === selected ? 'true' : 'false'}">${cells}</tr>`;
   function tables() {
