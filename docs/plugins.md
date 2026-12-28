@@ -129,6 +129,16 @@ The key counts for a plugin whose page names a `realm` in its `Area`.
 A row from a matching repository belongs to that area. A row that no area claims is Personal.
 A capture typed on the area's page, or on a page under it, with no repo picked is filed as that area's own item, as `sd task add --area <id>` files one.
 
+## Model runs and their budget
+
+Start a headless `claude -p` run with `realm_sweep.ask(argv, cwd, timeout, out, plugin="<prefix>")`, where the prefix is the plugin's own.
+`argv` starts with the `claude` command, and its prompt asks for a last line of `RESULT: ok` or `RESULT: failed, <why>`.
+`ask` returns `(code, reason, [])`; code 0 is a run whose last line is `RESULT: ok`.
+With `plugin`, each run leaves one cost row, and Metrics shows the plugin's spend this month.
+The operator can set a monthly budget for the plugin in Settings (`dashboard.plugin_budgets`). At or over it, `ask` starts nothing, returns 1 and names the date the runs start again.
+It also starts nothing when the budget does not read. A run that is killed, or whose reply holds no cost, counts as a run of unknown cost and adds no dollars.
+Without `plugin`, a run is in no budget and on no list, so always pass it.
+
 ## What a plugin may import
 
 Plugin code runs in the dashboard and imports the pack's own modules: `sd_dashboard` and the database library, `sd_db`.

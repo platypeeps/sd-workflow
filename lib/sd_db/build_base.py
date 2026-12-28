@@ -1258,15 +1258,6 @@ def open_runs(connection, hosts: Collection[str | None] | None = None) -> list[d
         (SCOPE,)) if hosts is None or mine(row, hosts)]
 
 
-def ended_runs(connection, *, limit: int) -> list[dict]:
-    """The released build runs, newest first, up to `limit` (Queue's Builds panel, pack sd:6095, sd:6834)."""
-    return [dict(row) for row in connection.execute(
-        "SELECT runner_run.* FROM runner_run JOIN build ON build.id = runner_run.build "
-        "WHERE build.scope = ? AND runner_run.released_at IS NOT NULL "
-        "ORDER BY runner_run.released_at DESC, runner_run.run DESC, runner_run.build DESC LIMIT ?",
-        (SCOPE, limit))]
-
-
 def pull_url(connection, repo: str, branch: str | None, items: list[int]) -> str:
     """The pull request `sd-ship` opened for `branch`, from its ship receipt, or "" (pack sd:6020, Open PR).
 

@@ -35,7 +35,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import metrics_screen, server, v2, waste_screen
+from sd_dashboard import metrics_screen, plugin_budget, server, v2, waste_screen
 from sd_db import (
     provider_controls,
     reads,
@@ -1433,7 +1433,7 @@ class TheBillSplit(Fixture):
     def test_the_setting_is_the_pages_own_and_the_bars_draw_the_split(self):
         from sd_dashboard.v2.pages import metrics
 
-        self.assertEqual([(row.key, row.pattern) for row in metrics.PAGE.settings], [(metrics_screen.SPLIT_KEY, "on|off")])
+        self.assertEqual([(row.key, row.pattern) for row in metrics.PAGE.settings], [(metrics_screen.SPLIT_KEY, "on|off"), (plugin_budget.KEY, "")])
         self.assertIn("splitLine(b.name)", METRICS_JS)
         self.assertIn("Work and personal split not read", METRICS_JS)
 
@@ -3371,6 +3371,30 @@ window.PAGE_AGAIN.run(); showView('settled'); const n = R.sel.length; await flus
         self.assertEqual(drawn.groups(), ("1", "$2.50"))
         self.assertTrue(out["note"].startswith("Total $82.50 spent"), out["note"])
 
+    def plugins(self, *rows, **document):
+        names = ("plugin", "runs", "unknown", "spent", "budget", "state")
+        said = {"error": "", "month": "2026-09", "rows": [dict(zip(names, row, strict=True)) for row in rows], **document}
+        return self.run_page("R.p = ELS.plugins.html;", {**self.doc(), "plugins": said})["R"]["p"]
+
+    def test_plugins_this_month_shows_each_ones_spend_beside_its_budget(self):
+        """sd:15847: over its budget, with none, with one and no run, and with a run of unknown cost."""
+        drawn = self.plugins(("hoa", 2, 0, 10.5, 10.0, "budget spent until 2026-10-01"), ("lab", 0, 0, 0.0, 3.0, "open"),
+                             ("mail", 2, 1, 1.25, None, "no budget"))
+        rows = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S) for row in re.findall(r"<tr>(<td.*?)</tr>", drawn, re.S)]
+        # The state sits under the name, so a phone shows it without scrolling the table.
+        self.assertEqual(rows, [["hoa<small>▲ budget spent until 2026-10-01</small>", "2", "$10.50", "$10.00"],
+                                ["lab<small>open, no run recorded</small>", "0", "—", "$3.00"],
+                                ["mail<small>no budget</small>", "2", "$1.25 + 1 unknown", "—"]])
+        self.assertIn('href="/settings#f-dashboard.plugin_budgets"', drawn)
+
+    def test_plugins_this_month_with_nothing_to_show_says_so_and_a_failed_read_is_unknown(self):
+        drawn = self.plugins()
+        self.assertIn("No plugin run is recorded in 2026-09, and no budget is set.", drawn)
+        self.assertIn('href="/settings#f-dashboard.plugin_budgets"', drawn)
+        failed = self.plugins(error="ValueError: line 1 <b>")
+        self.assertIn("▨ Not read.</b> ValueError: line 1 &lt;b&gt;", failed)
+        self.assertIn('href="/settings#f-dashboard.plugin_budgets"', failed, "the row that does not parse is edited there")
+
     def test_by_model_says_unknown_for_runs_with_no_price_never_zero(self):
         """Lane review of sd:12593: a model whose runs all lack a price read $0.00, as a measured zero does. From
         the cost rows to the cell: unknown, a measured zero and a part-priced sum each read differently."""
@@ -3782,18 +3806,48 @@ await flush();"""
                                                              "home": {"items": 1, "usd": 1.25}}, "unplaced": 0.5}]}
         out = self.run_page("R.line = ELS['area-line'].textContent; R.body = ELS['area-body'].html;"
                             " R.note = ELS['area-note'].textContent;", doc)
-        self.assertEqual(out["R"]["line"], "Last 2 weeks: work 2 items, $6.50 · personal 0 items, $0.00"
-                                           " · home 1 item, $1.25 · research 0 items, $0.00.")
+        self.assertEqual(out["R"]["line"], "Last 2 weeks: work 2 items, $6.50, $3.25 per shipped item"
+                                           " · personal 0 items, $0.00, — per shipped item · home 1 item, $1.25, "
+                                           "$1.25 per shipped item · research 0 items, $0.00, — per shipped item.")
         self.assertIn('<td class="what">week of 2026-08-31</td><td class="num">2 · $6.50</td>', out["R"]["body"])
         self.assertIn("$0.50 not tied to an item or a repo", out["R"]["note"])
         page = (v2.HERE / "metrics.html").read_text(encoding="utf-8")
         card = re.search(r'<section class="panel" id="cost".*?</section>', page, re.S)
-        self.assertIsNotNone(card, "no Cost and attention card")
+        assert card is not None, "no Cost and attention card"
         self.assertRegex(card.group(0), r'<p class="headline" id="area-line"></p>\s*<details class="more"><summary>')
         self.assertNotRegex(card.group(0), r"<details[^>]*\bopen\b", "every details closed by default")
         doc["areas"] = {"error": "OperationalError: database is locked"}
         out = self.run_page("R.line = ELS['area-line'].textContent;", doc)
         self.assertEqual(out["R"]["line"], "Areas not read: OperationalError: database is locked")
+
+    def area_total(self, **areas) -> dict:
+        """The area line and the total row's cells, for one week of `areas` beside an empty one."""
+        doc, empty = self.doc(), {area: {"items": 0, "usd": 0.0, "unknown": 0} for area in metrics_screen.AREAS}
+        doc["areas"] = {"error": "", "areas": list(metrics_screen.AREAS), "rule": "the rule", "realms": "read",
+                        "realms_problems": [], "weeks": [
+                            {"week": "2026-08-24", "areas": empty, "unplaced": 0.0},
+                            {"week": "2026-08-31", "areas": {**empty, **areas}, "unplaced": 0.0}]}
+        out = self.run_page("R.line = ELS['area-line'].textContent; R.body = ELS['area-body'].html;", doc)["R"]
+        total = re.search(r'<tr class="total">(.*?)</tr>', out["body"], re.S)
+        assert total is not None, "no total row under the weeks"
+        return {"line": out["line"], "cells": re.findall(r"<td[^>]*>(.*?)</td>", total.group(1), re.S)}
+
+    def test_an_area_shows_its_spend_per_shipped_item(self):
+        """sd:15847: area dollars over the weeks shown / items shipped in them, work that shipped nothing included."""
+        out = self.area_total(work={"items": 4, "usd": 20.0, "unknown": 0})
+        self.assertIn("work 4 items, $20.00, $5.00 per shipped item", out["line"])
+        self.assertEqual(out["cells"][:2], ["area spend per shipped item", "$5.00"])
+
+    def test_an_area_that_shipped_nothing_shows_a_dash_and_keeps_its_dollars(self):
+        """sd:15847: never $0 and never a division by zero."""
+        out = self.area_total(home={"items": 0, "usd": 3.0, "unknown": 0})
+        self.assertIn("home 0 items, $3.00, — per shipped item", out["line"])
+        self.assertEqual(out["cells"], ["area spend per shipped item", "—", "—", "—", "—"])
+
+    def test_an_area_with_an_unknown_cost_marks_the_figure(self):
+        """sd:15847: a partial sum is never shown as the full price, and no known dollar is no figure at all."""
+        out = self.area_total(work={"items": 4, "usd": 20.0, "unknown": 2}, home={"items": 2, "usd": 0.0, "unknown": 1})
+        self.assertEqual(out["cells"], ["area spend per shipped item", "$5.00 + 2 unknown", "—", "1 unknown", "—"])
 
     def test_review_quality_shows_one_line_per_metric_with_every_details_closed(self):
         """sd:11190 layout ruling: the Review quality card leads with one headline line per metric, each

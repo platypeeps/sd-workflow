@@ -235,6 +235,15 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
       <tbody>${M.rows.map(r => html`<tr><td class="what">${r.model || 'not recorded'}${r.mixed ? html`<small>mixed run, not split</small>` : ''}</td><td class="num">${r.runs}</td>
         <td class="num">${costUnknown(r.usd, r.unpriced)}${r.unpriced ? html`<small>${plural(r.unpriced, 'run')} with no cost</small>` : ''}</td></tr>`)}</tbody></table></div>`);
   }
+  // sd:15847: each plugin's own runs this month beside its budget; ones that pass no prefix are recorded nowhere, so no row says $0.
+  function plugins() {
+    const P = DOC?.plugins, edit = html`<p class="foot-note">A plugin at its budget starts no further model run under its prefix until the date shown, in UTC. A run that names no plugin is neither counted nor stopped. <a href="/settings#f-dashboard.plugin_budgets">Set budgets in Settings</a></p>`;
+    if (!P || P.error) { put($('plugins'), html`${unknownBlock(P ? P.error : 'the Metrics document did not arrive')}${edit}`); return; }
+    if (!P.rows.length) { put($('plugins'), html`<p class="why">No plugin run is recorded in ${P.month}, and no budget is set.</p>${edit}`); return; }
+    put($('plugins'), html`<div class="scroll-x"><table class="tbl"><caption class="sr">Plugin runs, spend and budget, ${P.month}</caption>
+      <thead><tr><th scope="col">Plugin and state</th><th scope="col" class="num hide-sm">Runs</th><th scope="col" class="num">Spent</th><th scope="col" class="num">Budget</th></tr></thead>
+      <tbody>${P.rows.map(r => html`<tr><td class="what">${r.plugin}<small>${r.state.startsWith('budget spent') ? `${G.caution} ` : ''}${r.state}${r.runs ? '' : ', no run recorded'}</small></td><td class="num hide-sm">${String(r.runs)}</td><td class="num">${r.runs ? costUnknown(r.spent, r.unknown) : '—'}</td><td class="num">${money(r.budget)}</td></tr>`)}</tbody></table></div>${edit}`);
+  }
   const row = (id, cells) => html`<tr data-ev="${id}" data-id="${id}" aria-selected="${id === selected ? 'true' : 'false'}">${cells}</tr>`;
   function tables() {
     const d = DOC, C = window.shell.commands;
@@ -331,8 +340,10 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     const A = DOC?.areas;
     if (!A || A.error) { $('area-line').textContent = `Areas not read: ${A ? A.error : 'the Metrics document did not arrive'}`; put($('area-body'), html``); $('area-note').textContent = ''; return; }
     const sum = (area, k) => A.weeks.reduce((n, w) => n + (w.areas[area][k] || 0), 0);
-    $('area-line').textContent = `Last ${plural(A.weeks.length, 'week')}: ${A.areas.map(a => `${a} ${plural(sum(a, 'items'), 'item')}, ${costUnknown(sum(a, 'usd'), sum(a, 'unknown'))}`).join(' · ')}.`;
-    put($('area-body'), html`${A.weeks.map(w => html`<tr><td class="what">week of ${w.week}</td>${A.areas.map(a => html`<td class="num">${String(w.areas[a].items)} · ${costUnknown(w.areas[a].usd, w.areas[a].unknown)}</td>`)}</tr>`)}`);
+    // sd:15847: all of the area's spend over its shipped items, so work that shipped nothing counts too.
+    const each = a => sum(a, 'items') ? costUnknown(sum(a, 'usd') / sum(a, 'items'), sum(a, 'unknown')) : '—';
+    $('area-line').textContent = `Last ${plural(A.weeks.length, 'week')}: ${A.areas.map(a => `${a} ${plural(sum(a, 'items'), 'item')}, ${costUnknown(sum(a, 'usd'), sum(a, 'unknown'))}, ${each(a)} per shipped item`).join(' · ')}.`;
+    put($('area-body'), html`${A.weeks.map(w => html`<tr><td class="what">week of ${w.week}</td>${A.areas.map(a => html`<td class="num">${String(w.areas[a].items)} · ${costUnknown(w.areas[a].usd, w.areas[a].unknown)}</td>`)}</tr>`)}<tr class="total"><td class="what">area spend per shipped item</td>${A.areas.map(a => html`<td class="num">${each(a)}</td>`)}</tr>`);
     const loose = A.weeks.reduce((n, w) => n + w.unplaced, 0), looseUnknown = A.weeks.reduce((n, w) => n + (w.unplaced_unknown || 0), 0);
     const problems = A.realms_problems.length ? `: ${A.realms_problems.join('; ')}` : '';
     // sd:11368: a partial list still placed the repos its good lines match, so the totals hold work and research.
@@ -525,6 +536,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     lines();
     lamps(); spend(); months(); trends(); tables(); age();
     models();
+    plugins();
     ci();
     laneTimes();
     prWaits();
@@ -633,7 +645,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     adopt: doc => {
       DOC = doc; evidence(); CELLS = readCells(); attention();
       document.body.dataset.observed = doc.read;
-      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'repeats', 'merges', 'phases', 'waste'].map(k => [k, doc[k]]),
+      const parts = [...['usage', 'trend', 'numbers', 'scorecard', 'plugins', 'age', 'observed', 'controls', 'ci', 'lanes', 'prs', 'reviews', 'fixes', 'costs', 'asks', 'accuracy', 'areas', 'repeats', 'merges', 'phases', 'waste'].map(k => [k, doc[k]]),
         ...(doc.usage.models ? [['models', doc.usage.models]] : []),
         ...(doc.ranged ? ['spend', 'scorecard', 'ci'].map(k => [`6mo ${k}`, doc.ranged[k]]) : [])];
       const failed = parts.filter(([, p]) => p.error || p.stale);

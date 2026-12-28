@@ -129,7 +129,7 @@ An entry that stops short of a merge (`failed`, `skipped` or `prepared`)
 keeps its texts as every row does (sd:3254), so `retry` needs no body file.
 The runner writes them to private temporary files for prepare. A cancelled
 entry keeps them too, and `retry` queues it again only at the head the caller
-read (sd:3389): the system Queue page re-queues a cancel, and enqueues nothing.
+read (sd:3389).
 
 The next entry's gate runs early (sd:2586). Its prepare used to start only
 after the entry ahead merged, then catch up and gate for 10 to 20 minutes.

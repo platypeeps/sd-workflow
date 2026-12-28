@@ -489,8 +489,12 @@ class BuildsPanel(Fixture):
         build.reap(self.connection, now="2099-01-02T00:00:00Z")
         return build.run(self.connection, retry)
 
-    def panel(self, now="2099-01-02T01:00:00Z", show="all"):
-        return builds.panel(self.connection, now=now, show=show)
+    def panel(self, now="2099-01-02T01:00:00Z"):
+        return builds.panel(self.connection, now=now)
+
+    def retry_state(self, run):
+        """What a blocked build's row holds for Retry (`queue_screen.runner`), a cancelled run's too."""
+        return build.retry_state(self.connection, build.run(self.connection, run["id"]))
 
     def test_an_open_run_is_a_row_with_its_items_step_state_and_cancel(self):
         items = [self.ready(), self.ready()]
@@ -805,8 +809,6 @@ class BuildsPanel(Fixture):
             "repository": "example/alpha", "branch": run["branch"], "item": items[1],
             "pull_request": {"number": 7, "repository": "example/alpha", "base": "main", "url": url}})
         self.assertEqual(self.panel(run["created_at"])["runs"][0]["pull"], url)
-        build.end(self.connection, run["id"], "done", "landed")
-        self.assertEqual(self.panel(clock())["recent"][0]["pull"], url)
 
     def test_the_pull_request_lookup_matches_every_stored_form_of_the_repository(self):
         """A repository registered by its `~/` key still finds its remote from the absolute form a run may hold."""
@@ -827,10 +829,10 @@ class BuildsPanel(Fixture):
         def parked():
             return [item_state(self.connection, i)["item"]["status"] == "parked" for i in items]
         self.assertEqual(parked(), [True, True], "pack sd:6132: a blocked run parks its items")
-        recent = self.panel(clock())["recent"]
-        self.assertEqual((recent[0]["outcome"], recent[0]["retry"]["allowed"]), ("interrupted", True))
+        retry = self.retry_state(run)
+        self.assertEqual((run["outcome"], retry["allowed"]), ("interrupted", True))
         status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"],
-                                                               "revision": recent[0]["retry"]["revision"]})
+                                                               "revision": retry["revision"]})
         self.assertEqual(status, 200, body)
         self.assertEqual(sorted(row["item"] for row in body["queued"]), items)
         self.assertEqual([item_state(self.connection, i)["item"]["status"] for i in items], ["ready", "ready"])
@@ -839,73 +841,17 @@ class BuildsPanel(Fixture):
         self.assertEqual(queued.fetchone()[0], 2)
         self.assertEqual(len(self.kicks), 1)
         status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"],
-                                                               "revision": recent[0]["retry"]["revision"]})
+                                                               "revision": retry["revision"]})
         self.assertEqual(status, 409, body)
-
-    def test_a_parked_run_ended_days_ago_shows_under_all_with_retry_not_under_active(self):
-        """Pack sd:6834: the parked note points to Retry on the Builds panel, so All lists every ended run, however
-        old, with its Retry and build; Active lists the open runs only."""
-        run = self.blocked([self.ready()])
-        later = "2099-01-09T00:00:00Z"
-        everything = self.panel(later)
-        newest = everything["recent"][0]
-        self.assertEqual((newest["run"], newest["build"], newest["retry"]["allowed"]),
-                         (run["id"], run["build"], True))
-        self.assertEqual(everything["show"], "all")
-        active = self.panel(later, show="active")
-        self.assertEqual((active["recent"], active["show"]), ([], "active"))
-        status, _, body = self.request("/api/queue/builds?show=all", headers={"Cookie": self.cookie})
-        self.assertEqual(status, 200, body)
-        self.assertEqual(json.loads(body)["recent"][0]["run"], run["id"])
-
-    def test_a_run_parked_after_review_rounds_prefills_send_to_builder(self):
-        """Pack sd:9262: a plain Retry dropped the last round's blockers; the row carries them as the Send to builder
-        box's text, with no class pass (sd:14520). Any other ended run prefills nothing."""
-        run = self.claimed([self.ready()])
-        build.end(self.connection, run["id"], "blocked",
-                  "3 review rounds left blockers: demo.sh:231 pin check; a.py:2 b")
-        # The block holds the run until a reap reads its supervisor gone: release it as that reap does.
-        self.connection.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", (clock(), run["id"]))
-        row = self.panel(clock())["recent"][0]
-        self.assertEqual(row["prefill"], "The last review round left these blockers: demo.sh:231 pin check; a.py:2 b")
-        self.assertLessEqual(len(row["prefill"]), builds.FINDING_MAX)
-
-    def test_an_item_set_cancelled_three_times_is_one_recent_row_with_two_earlier(self):
-        """sd:12065: the newest ended run of a set of items stands for the older ones, which it counts."""
-        item, other = self.ready(), self.ready()
-        runs = [self.claimed([item])]
-        for again in range(3):
-            build.end(self.connection, runs[-1]["id"], "cancelled", "cancelled by the operator")
-            if again < 2:
-                revision = self.panel(clock())["recent"][0]["retry"]["revision"]
-                builds.retry(self.connection, runs[-1]["build"], expected_revision=revision, who="fixture")
-                runs.append(build.claim(self.connection, owner="fixture",
-                                        root=self.path.parent / "worktrees", **IDLE))
-        lone = self.claimed([other])
-        build.end(self.connection, lone["id"], "done", "landed")
-        recent = self.panel(clock())["recent"]
-        self.assertEqual({row["run"]: row.get("earlier") for row in recent}, {runs[-1]["id"]: 2, lone["id"]: 0})
-
-    def test_a_run_its_repository_removal_detached_is_a_recent_row(self):
-        """A removed repository's ended runs hold repo NULL and the old path in `detached_from` (sd:2581); one such
-        run made the whole read fail, and with it the panel's pause controls."""
-        run = self.claimed([self.ready()])
-        build.end(self.connection, run["id"], "done", "landed")
-        self.connection.execute("UPDATE runner_run SET released_at = ?, detached_from = repo, repo = NULL WHERE id = ?",
-                                (clock(), run["id"]))
-        panel = self.panel(clock())
-        self.assertEqual(panel["error"], "")
-        self.assertEqual((panel["recent"][0]["run"], panel["recent"][0]["pull"]), (run["id"], ""))
-        self.assertEqual(panel["recent"][0]["name"], "sd-workflow")
 
     def test_a_detached_cancelled_run_offers_no_retry_and_retry_refuses_it(self):
         """Retry or Send to builder on a removed repository's run would build where its item lives now, without the
-        old work: the panel offers neither, and the Retry it would post refuses (lead review of sd:12519)."""
+        old work: its state offers neither, and the Retry it would post refuses (lead review of sd:12519)."""
         run = self.claimed([self.ready()])
         build.end(self.connection, run["id"], "cancelled", "cancelled by the operator")
         self.connection.execute("UPDATE runner_run SET released_at = ?, detached_from = repo, repo = NULL WHERE id = ?",
                                 (clock(), run["id"]))
-        retry = self.panel(clock())["recent"][0]["retry"]
+        retry = self.retry_state(run)
         self.assertFalse(retry["allowed"])
         self.assertIn("was removed", retry["reason"])
         status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"], "revision": retry["revision"]})
@@ -939,10 +885,10 @@ class BuildsPanel(Fixture):
     def test_retry_refuses_a_run_that_did_not_block(self):
         run = self.claimed([self.ready()])
         build.end(self.connection, run["id"], "done", "landed")
-        recent = self.panel(clock())["recent"][0]
-        self.assertEqual((recent["outcome"], recent["retry"]["allowed"], recent["prefill"]), ("done", False, ""))
+        retry = self.retry_state(run)
+        self.assertFalse(retry["allowed"])
         status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"],
-                                                               "revision": recent["retry"]["revision"]})
+                                                               "revision": retry["revision"]})
         self.assertEqual(status, 400, body)
         self.assertIn("Retry takes a blocked or cancelled one", body["error"])
 
@@ -957,7 +903,7 @@ class BuildsPanel(Fixture):
 
 
 class SendToBuilder(Fixture):
-    claimed, panel = BuildsPanel.claimed, BuildsPanel.panel
+    claimed, retry_state = BuildsPanel.claimed, BuildsPanel.retry_state
 
     def cancelled(self, items):
         run = self.claimed(items)
@@ -969,10 +915,10 @@ class SendToBuilder(Fixture):
         its lead, and the next claim names the same branch and worktree."""
         items = [self.ready(), self.ready()]
         run = self.cancelled(items)
-        recent = self.panel(clock())["recent"][0]
-        self.assertEqual((recent["outcome"], recent["retry"]["allowed"]), ("cancelled", True))
+        retry = self.retry_state(run)
+        self.assertTrue(retry["allowed"])
         status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"],
-                                                               "revision": recent["retry"]["revision"],
+                                                               "revision": retry["revision"],
                                                                "finding": "  The label reads wrong on phones "})
         self.assertEqual(status, 200, body)
         for item in items:
@@ -985,7 +931,7 @@ class SendToBuilder(Fixture):
 
     def test_send_to_builder_refuses_an_empty_or_long_finding_and_writes_nothing(self):
         run = self.cancelled([self.ready()])
-        revision = self.panel(clock())["recent"][0]["retry"]["revision"]
+        revision = self.retry_state(run)["revision"]
         for finding in ("", "   ", 7, "x" * (builds.FINDING_MAX + 1)):
             status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"],
                                                                    "revision": revision, "finding": finding})
@@ -2094,6 +2040,19 @@ class BlockedBuildRows(Fixture):
         self.assertEqual(status, 200, body)
         self.assertEqual(self.runner(), {})
 
+    def test_a_blocked_row_holds_what_send_to_builder_shows(self):
+        """sd:16123: the Blocked build row took Send to builder from the ended rows, with the last review round's
+        blockers as the box's text (pack sd:9262) and the kept worktree. Any other blocked build prefills nothing."""
+        parked, lost = self.ready(), self.ready()
+        other = self.blocked([lost])
+        run = self.claimed([parked])
+        build.end(self.connection, run["id"], "blocked", "3 review rounds left blockers: demo.sh:231 pin check; a.py:2 b")
+        # The block holds the run until a reap reads its supervisor gone: release it as that reap does.
+        self.connection.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", (clock(), run["id"]))
+        rows = self.runner()
+        self.assertEqual((rows[parked]["prefill"], rows[parked]["worktree"]),
+                         ("The last review round left these blockers: demo.sh:231 pin check; a.py:2 b", run["work_path"]))
+        self.assertEqual((rows[lost]["prefill"], rows[lost]["worktree"]), ("", other["work_path"]))
 
     def test_a_blocked_row_not_read_keeps_the_other_rows_and_says_why(self):
         """pack sd:8665: one blocked row whose build read failed answered 500 and hid every live and blocked
