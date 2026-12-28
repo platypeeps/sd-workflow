@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import unittest
 import urllib.error
@@ -570,6 +571,27 @@ class TheActions(ScreenCase):
             while time.monotonic() < deadline:  # killed; launchd or init reaps it a moment later
                 os.kill(child, 0)
                 time.sleep(0.01)
+
+    def test_a_film_render_past_its_bound_answers_with_the_end_of_its_output(self):
+        """sd:16138: a 504 carried all the render had printed; an answer that ran carries the last OUTPUT_CHARS."""
+        from sd_dashboard.run_actions import OUTPUT_CHARS
+
+        script = f"head -c {OUTPUT_CHARS + 100} /dev/zero | tr '\\0' a\nsleep 60\n"
+        with mock.patch.object(studio, "FILM_SECONDS", 1):
+            status, answer, _ = self.film(script)
+        self.assertEqual((status, len(answer["error"])), (504, OUTPUT_CHARS))
+        self.assertRegex(answer["error"], r"^a+\nThe render ran past 1 s and was ended\. The last film is as it was\.$")
+
+    def test_a_film_render_whose_clean_up_fails_answers_and_lets_the_next_press_run(self):
+        """sd:16138: the unlink raised before the lock was freed, so each later press said a render is running."""
+        self.enterContext(mock.patch.object(studio, "FILMING", threading.Lock()))
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError(13, "Permission denied")):
+            status, answer, renders = self.film(self.RENDERS + "exit 3\n")
+        self.assertEqual((status, answer["exit"]), (200, 3), answer)
+        self.assertEqual(len(self.kept(renders)), 2)
+        _, answer, _ = self.film(self.RENDERS)
+        self.assertEqual(answer["exit"], 0, answer)
+        self.assertEqual(self.kept(renders), {"Who Pays?.mp4": b"new film"})
 
     def test_a_film_render_clears_what_an_interrupted_one_left_and_only_one_runs(self):
         renders = self.art / "songs" / "tune" / "illustrated-film" / "renders"
