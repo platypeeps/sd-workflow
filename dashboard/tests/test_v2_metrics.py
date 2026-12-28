@@ -37,6 +37,7 @@ from unittest import mock
 
 from sd_dashboard import metrics_screen, plugin_budget, server, v2, waste_screen
 from sd_dashboard.v2 import pages as registry
+from sd_dashboard.v2 import plugins
 from sd_db import (
     provider_controls,
     reads,
@@ -109,6 +110,10 @@ class Fixture(ScreenCase):
         page = registry.Page(section=realm.title(), routes=(f"/{realm}",), html="x.html", item="sd:16132",
                              area=registry.Area("box", realm=realm, type="work"))
         self.enterContext(mock.patch.object(registry, "PAGES", [*v2.CORE, page]))
+
+    def unread_plugins(self, *skipped):
+        """The plugins the server's start skipped, each a `(prefix, why)`; a list that did not read has no prefix."""
+        self.enterContext(mock.patch.object(plugins, "SKIPPED", [{"prefix": prefix, "root": "", "why": why} for prefix, why in skipped]))
 
 
 #: `kimi` calls a URL on the capped company bill; `claude` is a `start` entry on `sub`, so `sub` takes no cap.
@@ -1406,6 +1411,23 @@ class TheBillSplit(Fixture):
             split = self.doc()["usage"]["split"]
         self.assertEqual(split, {"error": "the realm list did not read: locked", "bills": {}})
 
+    def test_a_plugin_that_did_not_read_is_the_splits_error_never_personal_spend(self):
+        """sd:16132 review: a skipped plugin's area has no known type or repos, and its spend read as Personal."""
+        from sd_db import writes
+
+        self.spent("Work change", 6.5, repo=self.repo("/srv/client/example"))
+        for skipped, named in (((("", "sd plugin list exited 1: no"),), "sd plugin list exited 1: no"),
+                               ((("acme", "its manifest does not read"), ("lab", "old")), "acme: its manifest does not read; lab: old")):
+            with self.subTest(named=named):
+                self.unread_plugins(*skipped)
+                writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "on")
+                usage = self.doc()["usage"]
+                self.assertIn(named, usage["split"]["error"])
+                self.assertNotIn("bills", usage["split"])
+                self.assertEqual(usage["error"], "", "the bills themselves still read")
+                writes.set_setting(self.connection, metrics_screen.SPLIT_KEY, "off")
+                self.assertIsNone(self.doc()["usage"]["split"], "a split that is off has nothing to fail")
+
     def test_a_kept_usage_snapshot_keeps_its_own_split_so_the_two_add_up(self):
         """Review of build/sd-4171: the split was read live beside a kept, older usage month, so a cost row written
         after the snapshot showed in the split and not in the bill's total. Both come from one read now."""
@@ -1485,6 +1507,17 @@ class TheAreaWeeks(Fixture):
         found = self.doc()["areas"]
         self.assertEqual((found["error"], found["realms"]), ("", "missing"))
         self.assertEqual(found["weeks"][-1]["areas"]["personal"], {"items": 1, "usd": 6.5, "unknown": 0})
+
+    def test_a_plugin_that_did_not_read_is_the_areas_error_never_personals_items(self):
+        """sd:16132 review: a skipped plugin's area has no known type or repos, and its items read as Personal."""
+        self.shipped("Work change", repo=self.repo("/srv/client/example"), usd=6.5)
+        for skipped, named in ((("", "sd plugin list exited 1: no"), "sd plugin list exited 1: no"),
+                               (("acme", "its manifest does not read"), "acme: its manifest does not read")):
+            with self.subTest(named=named):
+                self.unread_plugins(skipped)
+                found = self.doc()["areas"]
+                self.assertIn(named, found["error"])
+                self.assertNotIn("weeks", found)
 
     def test_a_run_of_unknown_cost_is_counted_never_read_as_zero(self):
         """sd:11368: a cost row with no dollars made its area read $0, as if the run were free."""

@@ -601,7 +601,7 @@ AREA_RULE = ("An item's own area first (home, ha and hoa are home), then the hoa
 def _area(repo: str | None, kind: str, own: str | None, rules: list | None, hoa: str | None,
           types: dict[str, str]) -> str:
     """The area of an item for the area split (sd:11194), by `AREA_RULE`. An own area that is a realm id stands for
-    that realm. `types` is `places.area_types` (sd:16132). `rules` None (no realm list read) skips the realm step.
+    that realm. `types` is `places.read_area_types` (sd:16132). `rules` None (no realm list read) skips the realm step.
     Which folders are an area's is the realm list's alone: no folder name is in the code (sd:11194 review)."""
     if own in HOME_AREAS:
         return "home"
@@ -626,7 +626,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     from sd_db import today
     from sd_db.workflow import item_area
 
-    from .places import area_types, checkout, realms
+    from .places import checkout, read_area_types, realms
 
     local = _stamp(now).astimezone(zone)
     monday = local.date() - timedelta(days=local.weekday() + 7 * (AREA_WEEKS - 1))
@@ -635,7 +635,7 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
              else datetime(monday.year, monday.month, monday.day).astimezone()).astimezone(timezone.utc)
     found = realms(connection)
     rules = None if found["state"] == "error" else found["list"]  # a row never set names no realm: Personal (sd:15785)
-    hoa, types = checkout(connection)[0], area_types()
+    hoa, types = checkout(connection)[0], read_area_types()
     hours = math.ceil((_stamp(now) - since).total_seconds() / 3600) + 24
     landed = {row["id"]: row["at"] for row in today.delivered(connection, now=now, hours=hours)}
     shipped, costs = reads.area_week_rows(connection, since.strftime("%Y-%m-%dT%H:%M:%SZ"), landed)
@@ -765,14 +765,14 @@ def bill_split(connection, *, month: str) -> dict | None:
     from sd_db import writes
     from sd_db.workflow import item_area
 
-    from .places import area_types, checkout, realms
+    from .places import checkout, read_area_types, realms
 
     if (writes.read_settings(connection, [SPLIT_KEY]).get(SPLIT_KEY) or "").strip() != "on":
         return None
     found = realms(connection)
     if found["state"] == "error":
         return {"error": f"the realm list did not read: {'; '.join(found['problems'])}", "bills": {}}
-    rules, hoa, types = found["list"], checkout(connection)[0], area_types()  # read, or never set: then no realm, so Personal (sd:15785)
+    rules, hoa, types = found["list"], checkout(connection)[0], read_area_types()  # read, or never set: then no realm, so Personal (sd:15785)
     bills: dict[str, dict] = {}
     for row in reads.bill_area_rows(connection, month):
         cell = bills.setdefault(row["bill"], {"work": 0.0, "personal": 0.0, "unassigned": 0.0})
