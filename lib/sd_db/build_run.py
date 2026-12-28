@@ -206,9 +206,6 @@ def record_claude(connection, final: dict, **row) -> None:
                tokens_out=_amount(usage.get("output_tokens"), int),
                usd=None if usd is None else float(usd), model=reported_model(final), **row)
     provider, bill = claude_entry(connection)
-    if provider is None and bill is None:
-        record_cost(connection, **row)
-        return
     try:
         record_cost(connection, provider=provider, bill=bill, **row)
     except sqlite3.IntegrityError:  # a row `claude_entry` read is gone: the cost outranks its attribution
