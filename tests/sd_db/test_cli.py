@@ -169,10 +169,14 @@ class TheVerbs(CliCase):
 
     def test_status_names_the_file_size_free_pages_and_a_stray_copy_beside_the_store(self):
         """Nothing named the growth: 1.7 GB with 874 MB free and two stale copies beside it (sd:3472)."""
+        from sd_db.database import _first_lister
+
         self.sd_db("init")
         store = self.home / ".local/share/sd/sd.db"
         (store.parent / "sd.db.pre-1429").write_bytes(b"x" * 4096)
         (store.parent / "sd.db.serve.lock").write_bytes(b"")
+        self.assertTrue(_first_lister(str(store)))  # the store's own lock-holders stamp (sd:16216)
+        self.assertTrue((store.parent / "sd.db-holders").is_file())
         raw = sqlite3.connect(store, isolation_level=None)
         raw.execute("CREATE TABLE filler (body TEXT)")
         raw.execute("INSERT INTO filler SELECT zeroblob(65536) FROM (SELECT 1 UNION SELECT 2 UNION SELECT 3)")
@@ -186,6 +190,7 @@ class TheVerbs(CliCase):
                       f"{pages * size:,} bytes, that only VACUUM returns", out)
         self.assertIn("sd-db: sd.db.pre-1429 beside the store is not the store's (4,096 bytes)", out)
         self.assertNotIn("sd.db.serve.lock", out)
+        self.assertNotIn("sd.db-holders", out)
 
 
 
