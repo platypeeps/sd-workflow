@@ -22,6 +22,9 @@ is performed by hand because a stubbed header cannot show that the browser
 sent it.
 """
 
+# This module reads the whole dashboard package, so no narrowed run may skip it (sd:16200).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import os

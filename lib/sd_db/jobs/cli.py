@@ -36,7 +36,14 @@ from .. import (
 )
 from ..backup import migration_backup, unchanged_since
 from ..backup import restore as restore_snapshot
-from ..database import connect, default_path, schema_version, served_by, tables
+from ..database import (
+    HOLDERS_SUFFIX,
+    connect,
+    default_path,
+    schema_version,
+    served_by,
+    tables,
+)
 from ..errors import SdDbError
 from ..migrate import initialise, migrate
 from ..repos import (
@@ -132,7 +139,8 @@ def command_status(argv: list[str]) -> int:
             print(f"sd-db: {path.stat().st_size:,} bytes on disk; {pages} free page(s), {free:,} bytes, "
                   "that only VACUUM returns")
         from ..serve import LOCK_SUFFIX, TOKEN_SUFFIX
-        owned = {path.name + suffix for suffix in ("", "-wal", "-shm", "-journal", LOCK_SUFFIX, TOKEN_SUFFIX)}
+        owned = {path.name + suffix for suffix in
+                 ("", "-wal", "-shm", "-journal", HOLDERS_SUFFIX, LOCK_SUFFIX, TOKEN_SUFFIX)}
         for stray in sorted(path.parent.glob(path.name + "*")):
             if stray.name not in owned and stray.is_file():
                 print(f"sd-db: {stray.name} beside the store is not the store's ({stray.stat().st_size:,} bytes)")

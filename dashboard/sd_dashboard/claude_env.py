@@ -10,8 +10,10 @@ and the token goes in no argv, file or log. A machine without env.sh runs on.
 from __future__ import annotations
 
 import os
+import shlex
 import signal
 import subprocess
+from pathlib import Path
 
 #: How long `model` waits for a reply.
 MODEL_TIMEOUT = 120
@@ -22,18 +24,20 @@ SHELL_ENV = ('f="$HOME/.config/shell/env.sh"; [ ! -f "$f" ] || . "$f" >/dev/null
              'export CLAUDE_CODE_OAUTH_TOKEN="$CUSTOM_CLAUDE_CODE_OAUTH_TOKEN"; ')
 
 
-def command(tools: str, *, bound: int | None = None) -> str:
+def command(tools: str, *, bound: int | None = None, reads: Path | None = None) -> str:
     """The `sh -c` line of one `claude -p` whose only built-in tools are `tools` (`'""'` for none).
 
     launchd gives the dashboard 256 open files, and claude aborts below that need (local-cron-jobs raises it too);
     the LaunchAgent's PATH lacks ~/.local/bin, where the native installer puts claude. With `bound`, the run carries
     its own alarm, which survives the exec: it ends after `bound` seconds even when no dashboard is waiting for it.
-    `SHELL_ENV` sources ~/.config/shell/env.sh and maps its CUSTOM_ token (sd:5791).
+    `SHELL_ENV` sources ~/.config/shell/env.sh and maps its CUSTOM_ token (sd:5791). `reads` is one folder more that
+    the file tools reach under `--restricted`; with write tools in `tools`, they would write there too.
     """
     alarm = f"perl -e 'alarm shift; exec @ARGV' {int(bound)} " if bound else ""
+    folder = f"--add-dir {shlex.quote(str(reads))} " if reads else ""
     return (SHELL_ENV + 'ulimit -S -n 65536 2>/dev/null; '
             f'exec {alarm}"${{CLAUDE_BIN:-$(command -v claude || echo "$HOME/.local/bin/claude")}}" -p --model sonnet '
-            f'--restricted --strict-mcp-config --tools {tools} --no-session-persistence')
+            f'--restricted --strict-mcp-config --tools {tools} {folder}--no-session-persistence')
 
 
 CLAUDE = command('""')

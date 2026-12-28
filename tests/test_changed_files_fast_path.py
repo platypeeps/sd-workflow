@@ -966,7 +966,9 @@ class TheSelectorHere(unittest.TestCase):
         missing = [name for name in declared
                    if not (REPO_ROOT / f"{name.replace('.', '/')}.py").is_file()]
         self.assertEqual(missing, [], "a declared module is not a file")
-        self.assertEqual(set(declared), {f"tests.{name}" for name in ALWAYS_RUN_NAMES + SHAPE_NAMES})
+        # The dashboard's one joined with sd:16200: about 2 s, and it reads the whole package.
+        self.assertEqual(set(declared), {f"tests.{name}" for name in ALWAYS_RUN_NAMES + SHAPE_NAMES}
+                         | {"dashboard.tests.test_criterion_12"})
 
     def test_one_changed_file_runs_every_declared_module(self) -> None:
         """sd:12838: `make check CHANGED=<one file>` runs the fast

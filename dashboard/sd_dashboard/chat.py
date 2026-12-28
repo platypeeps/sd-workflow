@@ -12,8 +12,9 @@ server opens a connection, and `answer` runs in three steps:
    process group is killed past `claude_env.MODEL_TIMEOUT`. The line carries its own alarm (`GRACE` past that bound), so a run the
    dashboard stopped watching, after a restart, still ends.
 
-The run reads files in one checkout and does nothing else: `--restricted` drops the user, project and local settings
-files and keeps the file tools in the working directory, `--strict-mcp-config` loads no MCP server, and `--tools`
+The run reads files in one checkout and in the pack's `docs/` (`DOCS`, sd:16197), so a setup question is answered from
+the documentation in any scope, and does nothing else: `--restricted` drops the user, project and local settings files and
+keeps the file tools in the working directory and the one `--add-dir` folder, `--strict-mcp-config` loads no MCP server, and `--tools`
 names only Read, Grep and Glob. It writes, sends and merges nothing; the workflow database is only read.
 """
 
@@ -27,13 +28,16 @@ from sd_db import paths, workflow
 from sd_db.config import system_checkout
 
 from . import claude_env
+from .help_screen import DOCS_SITE, ROOT
 
-__all__ = ["ANSWER_MAX", "GRACE", "PROMPT", "TEXT_MAX", "TOOLS", "answer", "checkout", "line", "request"]
+__all__ = ["ANSWER_MAX", "DOCS", "GRACE", "PROMPT", "TEXT_MAX", "TOOLS", "answer", "checkout", "line", "request"]
 
 #: The system checkout (`SYSTEM_TOOLS_ROOT`, sd:5987): the fleet scope's, and any scope's with no checkout of its own.
 CHECKOUT = system_checkout()
 #: The built-in tools the run has: reads only.
 TOOLS = "Read,Grep,Glob"
+#: The pack's documentation, the one folder a run reads outside its checkout.
+DOCS = ROOT / "docs"
 #: The run's own alarm, past the runner's bound, so the runner's kill comes first while the dashboard waits.
 GRACE = 10
 TEXT_MAX = 4000
@@ -46,12 +50,15 @@ ASKING = threading.Lock()
 
 PROMPT = ("You answer one question the operator typed in the chat pane of their sd workflow dashboard. You may read "
           "files in the working directory with Read, Grep and Glob. You cannot run commands or change anything, so "
-          "never say you did. Answer in plain text, briefly, and say what you do not know.")
+          "never say you did. Answer in plain text, briefly, and say what you do not know.\n"
+          "For a question on setup, advice or a fault of the sd framework, first read its documentation in "
+          f"{DOCS}: start from troubleshooting.md, then the page it links. Answer from it and name the address of each "
+          f"page you used, {DOCS_SITE}<page>.html#<heading>. When they do not cover it, say so.")
 
 
 def line() -> str:
     """The run's `sh -c` line; its alarm is `GRACE` seconds past the runner's bound as it is now."""
-    return claude_env.command(TOOLS, bound=claude_env.MODEL_TIMEOUT + GRACE)
+    return claude_env.command(TOOLS, bound=claude_env.MODEL_TIMEOUT + GRACE, reads=DOCS)
 
 
 def _short(value, name: str, limit: int) -> str:
