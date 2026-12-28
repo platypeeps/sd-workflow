@@ -710,6 +710,21 @@ class TheSharedRules(unittest.TestCase):
         self.assertTrue(LAMP_ONLY.search(wide((STATIC / "annunciator-strip.css").read_text(encoding="utf-8"))),
                         "the pattern finds the strip's own lamp rules")
 
+    def test_a_disabled_quiet_button_reads_as_off(self):
+        """sd:16234: `.btn.quiet` weighs what `.btn:disabled` does and came later, so an off quiet button kept its ink."""
+        states = {".btn", ".btn:hover", ".btn.quiet", ".btn.quiet:hover", ".btn:disabled", ".btn.quiet:disabled"}
+        won = {}
+        css = re.sub(r"/\*.*?\*/", "", SHELL_CSS, flags=re.S)
+        for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+            for sel in states & {s.strip() for s in selectors.split(",")}:
+                weight = len(re.findall(r"[.:]", sel))
+                for prop, value in re.findall(r"([\w-]+):\s*([^;]+);", body):
+                    if weight >= won.get(prop, (0, ""))[0]:
+                        won[prop] = (weight, value)
+        self.assertEqual({prop: won[prop][1] for prop in ("color", "border-color", "background", "cursor")},
+                         {"color": "var(--color-muted)", "border-color": "var(--color-rule)",
+                          "background": "transparent", "cursor": "not-allowed"})
+
     def test_no_rule_lays_a_buttons_icon_label_and_count_on_lines_of_their_own(self):
         """sd:5729: shell.css's .btn is one nowrap flex line; HOA's touch rule made its toolbar buttons inline-grid, so on
         an iPad Acknowledge all stacked its icon, label and count. No rule on a .btn may make it a grid or let it wrap."""
