@@ -1262,6 +1262,16 @@ class TheIntakeBulk(ScreenCase):
         self.assertEqual(r["off"], [], "x picked an issue on another page")
         self.assertEqual((r["last"], r["every"], r["kept"]), (10, 60, 10))
 
+    def test_a_selected_issue_another_page_or_filter_takes_off_the_screen_is_deselected(self):
+        """Review of sd:16106: `. f` filed the issue selected on page 1 while page 2 showed."""
+        r = self.many("let SEL = null; C.select = id => { SEL = id; }; C.selected = () => SEL ? C.get(SEL) : undefined; const pick = n => details(`iss:github:example/project#${n}`), on = () => C.selected()?.id.split('#')[1] || null, { details } = window.issues;"
+                      " pick(101); R.on = on(); await turn(2); R.turned = on(); R.said = ELS.details.html; pick(155); await size(100); R.shown = on();"
+                      " await type('ISSUE 10'); R.text = on(); pick(105); act('github issue.hide', 'iss:github:example/project#105'); await flush(); R.hid = on();")
+        self.assertEqual((r["on"], r["turned"]), ("101", None))
+        self.assertIn("Press an issue for its details.", r["said"])
+        self.assertEqual((r["shown"], r["text"]), ("155", None))
+        self.assertEqual(r["hid"], "105", "Hide keeps its issue in Details, for Unhide")
+
     def test_text_and_sort_act_on_every_page_and_start_at_page_one(self):
         r = self.many("await turn(2); await type('ISSUE 10'); R.text = seen(); R.said = ELS['intake-tally'].html; await type('no such'); R.none = ELS.intake.html;"
                       " R.nopager = ELS['intake-pager'].html; await type(''); await turn(2); await sort('title'); await sort('title'); R.desc = seen(); R.headed = ELS['intake-head'].html;"

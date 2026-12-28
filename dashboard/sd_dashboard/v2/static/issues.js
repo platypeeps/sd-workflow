@@ -249,8 +249,15 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     // A redraw replaced the box that had focus: focus its replacement, so Tab and Space go on from it.
     if (f) [...($('intake').querySelectorAll?.('[data-intake-pick]') || [])].find(b => b.dataset.intakePick === f)?.focus();
   }
+  // A selected issue that another page, the Repo filter or the text takes off the screen is deselected, so no key acts on it unseen.
+  // One just filed or hidden stays in Details, which shows its item or Unhide.
+  function unselect() {
+    const id = SHOWN && !FAILED ? window.shell.commands?.selected?.()?.id : null, r = id && INTAKE.find(x => oid(x) === id);
+    if (!r || FILED.has(r.key) || !inView(r) || onScreen().includes(r)) return;
+    window.shell.commands.select(null); put($('details'), html`<p class="why">Press an issue for its details.</p>`);
+  }
   function drawIntake() {
-    unpick(); paintIntake();
+    unpick(); unselect(); paintIntake();
     const left = INTAKE.filter(r => !FILED.has(r.key)), waiting = left.filter(r => !r.hidden).length, hiddenN = left.length - waiting;
     put($('intake-tally'), INTAKE.length && !FAILED ? html`<span>${shownIntake().length} ${showHidden() ? 'hidden' : 'waiting'}</span>` : html``);
     const L = window.shell?.list;
