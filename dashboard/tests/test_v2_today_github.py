@@ -126,7 +126,7 @@ class TheDocument(ScreenCase):
         """sd:16098: `<plugin>.owners` names whose pull requests need a ticket, `<plugin>.exempt_repos` the repos that do not."""
         def pull(number, repo="Example-Org/svc", **columns):
             upsert_shadow(self.connection, tracker="github", url=f"{HUB}/{repo}/pull/{number}", repo=repo, number=number, kind="pull",
-                          **{"title": "Fix", "state": "open", "reason": "filed", "author": "me", "updated_at": "2026-09-06T10:00:00Z", "body_keys": [], **columns})
+                          **{"title": "Fix", "state": "open", "reason": "filed", "author": "me", "updated_at": "2026-09-06T10:00:00Z", "body_keys": [], "linked_issues": [], **columns})
         upsert_shadow(self.connection, tracker="jira", url="https://jira.example.test/browse/LOG-1", kind="issue", title="One", state="open")
         pull(1)
         pull(2, title="LOG-1 fix")
@@ -150,11 +150,12 @@ class TheDocument(ScreenCase):
         set_setting(self.connection, "work.exempt_repos", "exempt")
         self.assertEqual(marked(), (True, [1, 5, 8]))
         # sd:16115: a build names its ticket in the text alone; one that names no stored issue has none.
-        # A text no sync has read (14) says nothing.
+        # A text (14) or closing references (15) that no sync has read say nothing.
         for number, keys in ((10, ["LOG-1"]), (11, ["UTF-8", "LOG-1"]), (12, []), (13, ["LOG-9"]), (14, None)):
             pull(number, title="feat(svc): build it", branch="build/sd-42", body_keys=keys)
+        pull(15, linked_issues=None)
         self.connection.commit()
-        self.assertEqual((marked(), unknown()), ((True, [1, 5, 8, 12, 13]), [14]))
+        self.assertEqual((marked(), sorted(unknown())), ((True, [1, 5, 8, 12, 13]), [14, 15]))
 
     def test_each_row_says_whether_it_is_assigned_to_or_opened_by_the_operator(self):
         # sd:5899: Show mine keeps what is assigned to the operator or theirs; a review asked of them is not, on its own.
@@ -462,7 +463,7 @@ class TheScript(unittest.TestCase):
         self.assertIn("Every open pull request that needs a ticket has one.", clean["sections"])
         # sd:16115: a text no sync has read is unknown: said and counted, never "has one".
         unread = self.draw(doc(tickets=True, pulls=[entry(2, no_ticket=False), entry(5, no_ticket=None)]), "?ticket=none")["R"]["sections"]
-        self.assertIn("1 pull request whose text was not read", unread)
+        self.assertIn("1 pull request whose text or closed issues were not read", unread)
         self.assertNotIn("has one", unread)
         # An address that names the filter where no plugin names an owner lists every row and draws no control.
         bare = self.run_page("location.search = '?ticket=none'; show(); await flush(); R.bar = ELS['github-filters'].html; R.rows = ELS['github-sections'].html;",

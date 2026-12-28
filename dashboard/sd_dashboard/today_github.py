@@ -29,7 +29,7 @@ contribution), what the view's Show mine keeps. A review asked of them is not, o
 
 Each pull request carries `no_ticket` (sd:16098): one the operator opened, for an owner a plugin's `<prefix>.owners` setting
 names and in no repo its `<prefix>.exempt_repos` names, that closes no issue and whose title, branch and text name no Jira
-issue the shadow holds (`shadow_sync.jira_keys`), or None where no sync has read the text. `tickets` says whether any plugin names an owner.
+issue the shadow holds (`shadow_sync.jira_keys`), or None where no sync has read the text or the issues it closes. `tickets` says whether any plugin names an owner.
 
 An open pull request carries `landed`, the lane's merge of its Merge copy (`pr_close.landed`), or None: Close original
 (sd:5669) opens only on it.
@@ -123,11 +123,12 @@ def _ticket_rule(connection) -> dict[str, set[str]]:
 def _no_ticket(row, rule, jira) -> bool | None:
     """Whether the operator's pull request needs a ticket and names none; `jira` holds the keys of the Jira issues stored.
 
-    None is unknown: no sync has read its text (`body_keys` None), and its ticket can stand there (sd:16115)."""
+    None is unknown: no sync has read its text (`body_keys` None) or the issues it closes, and its ticket can stand
+    there (sd:16115)."""
     owner, _, name = str(row["repo"]).lower().partition("/")
     bare = (row["kind"] == "pull" and _mine(row) and owner in rule and name not in rule[owner] and not _closes(row)
             and not any(key in jira for key in shadow_sync.jira_keys(row.get("title"), row.get("branch"), row.get("body_keys"))))
-    return None if bare and row.get("body_keys") is None else bare
+    return None if bare and (row.get("body_keys") is None or row.get("linked_issues") is None) else bare
 
 
 def _ref(url: str) -> tuple[str, str | None, int | None]:
