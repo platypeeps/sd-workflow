@@ -167,6 +167,10 @@ class TheDocument(ScreenCase):
                 "reviews": [], "events": []}, expected_revision=contributions.snapshot(self.connection, "github:" + url)["revision"])
         self.connection.commit()
         self.assertEqual((marked(), sorted(unknown())), ((True, [1, 5, 8, 12, 13]), [14, 15, 16]))
+        # The row of 16 shows its item's title; a key there is no ticket of the pull request.
+        with mock.patch.object(contributions, "projection", side_effect=lambda *a, _read=contributions.projection, **k: [
+                {**row, "title": "LOG-1 followup"} if str(row["url"]).endswith("/16") else row for row in _read(*a, **k)]):
+            self.assertEqual(sorted(unknown()), [14, 15, 16])
 
     def test_each_row_says_whether_it_is_assigned_to_or_opened_by_the_operator(self):
         # sd:5899: Show mine keeps what is assigned to the operator or theirs; a review asked of them is not, on its own.

@@ -1586,7 +1586,7 @@ def _projection_row(heartbeats, row, metadata, sources) -> dict:
             "tested_commit": metadata.get("tested_commit"), "evidence": metadata.get("evidence", []), "evidence_verified": verified,
             "issue_url": metadata.get("issue_url"), "target_repo": target, "draft_title": metadata.get("draft_title"),
             "draft_path": draft, "draft_verified": draft_verified, "dismissed": dismissed,
-            "authored": _authored(observation),
+            "authored": _authored(observation), "observed_title": observation.get("title"),
             "notification_state": {s["key"]: s["notifications"] for s in sources}}
 
 

@@ -124,10 +124,11 @@ def _no_ticket(row, rule, jira) -> bool | None:
     """Whether the operator's pull request needs a ticket and names none; `jira` holds the keys of the Jira issues stored.
 
     None is unknown: no sync has read its text (`body_keys` None) or the issues it closes, and its ticket can stand
-    there (sd:16115). So is a row Contributions alone holds, unless its `authored` says someone else wrote it."""
+    there (sd:16115). So is a row Contributions alone holds, unless its `authored` says someone else wrote it: its `title` can be
+    its item's, so `observed_title` is read."""
     owner, _, name = str(row["repo"]).lower().partition("/")
     bare = (row["kind"] == "pull" and row.get("authored", _mine(row)) is not False and owner in rule and name not in rule[owner] and not _closes(row)
-            and not any(key in jira for key in shadow_sync.jira_keys(row.get("title"), row.get("branch"), row.get("body_keys"))))
+            and not any(key in jira for key in shadow_sync.jira_keys(row.get("observed_title", row.get("title")), row.get("branch"), row.get("body_keys"))))
     return None if bare and (row.get("body_keys") is None or row.get("linked_issues") is None) else bare
 
 
@@ -185,12 +186,13 @@ def document(connection: sqlite3.Connection, *, now: str) -> dict:
             state = row.get("external_state") or ("open" if row["lane"] in OPEN_LANES else row["lane"])
             rows[key] = {"url": row["url"], "kind": kind, "repo": slug, "number": number, "title": row.get("title"),
                          "state": state, "merged_at": row.get("merged_at"), "closed_at": row.get("closed_at"), "authored": row["authored"],
+                         "observed_title": row["observed_title"],
                          "linked_issues": [link["url"] for link in row.get("linked") or () if link.get("kind") == "github"]}
 
     try:
         rule = _ticket_rule(connection)
         jira = shadow_sync.jira_rows(connection, shadow_sync.jira_keys(
-            *(row.get(part) for row in rows.values() for part in ("title", "branch", "body_keys")))) if rule else {}
+            *(row.get(part) for row in rows.values() for part in ("title", "observed_title", "branch", "body_keys")))) if rule else {}
         found["tickets"] = bool(rule)
     except READ_ERRORS as failure:
         rule, jira, unread["tickets"] = {}, {}, str(failure) or "the tickets could not be read"
