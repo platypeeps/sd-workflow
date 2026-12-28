@@ -976,7 +976,8 @@ window.TODAY_PINNED = [];
     Object.entries((ACTIVE || {}).sources || {}).filter(([, why]) => why).forEach(([k, why]) => unread.push(`${SOURCE[k] || k} not read: ${why}`));
     if (ACTIVE && ACTIVE.error) unread.push(`Sessions not read: ${ACTIVE.error}`);
     const suggOff = (DOC.queues || {}).error || (DOC.queues || {}).suggested_error;
-    if (qShow.has('suggested') && suggOff) unread.push(`Suggested items not read: ${suggOff}`);
+    // sd:16161 review: said with Suggested off too, as External's count needs that read and is always drawn.
+    if (suggOff) unread.push(`Suggested items not read: ${suggOff}`);
     if (qShow.has('suggested') && !QV.tasks) unread.push(`Suggested items' and parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     else if (!QV.tasks) unread.push(`Parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     // pack sd:7251: a filter counts its rows in every repo, before a repo with no row shown is left out.
@@ -997,7 +998,8 @@ window.TODAY_PINNED = [];
     const listed = new Set(groups);
     const box = t => all.filter(g => listed.has(g) || (QSHOW.includes(t) && (t === 'external' ? g.ext : g.rows).some(c => ofType(c, t) && qMatch(c))))
       .reduce((s, g) => s + g.n[t], 0);
-    const n = v => v === 'suggested' || QV.tasks ? box(v) : null;
+    // sd:16161 review: External's rows come from the Suggested read too, so either one failed leaves it no count.
+    const n = v => v === 'external' && suggOff ? null : v === 'suggested' || QV.tasks ? box(v) : null;
     // sd:10915: Advisories is the setting row's toggle, not a ?show= key; its count is the open advisory items.
     const adv = DOC.advisories;
     if (adv && adv.error) unread.push(`Advisory items not read: ${adv.error}`);

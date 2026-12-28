@@ -3599,6 +3599,20 @@ class TheView(QueueView):
         self.assertIn('data-v="external"', unread["R"]["filters"])
         self.assertIsNone(unread["R"]["n"], "tasks not read: no count, never 0")
 
+    def test_external_draws_no_count_and_says_why_when_the_suggested_read_failed(self):
+        """sd:16161 review: a failed Suggested read lists no suggestion, so External counted its other rows alone (0
+        when it had none) and, with Suggested off, nothing said why. It draws no count, and the line names the read."""
+        _, answers = self.external_counts()
+        for key in ("error", "suggested_error"):
+            self.doc["queues"] = {"rows": [], "suggested": [], "error": "", "suggested_error": "", key: "database is locked"}
+            for show in ("", "external", "suggested,external"):
+                with self.subTest(key=key, show=show):
+                    out = self.run_view(self.COUNT + " R.n = shown('external'); R.parked = shown('parked');"
+                                        " R.note = ELS['queue-note'].textContent;", search=f"?show={show}", answers=answers)
+                    self.assertIsNone(out["R"]["n"])
+                    self.assertIsNotNone(out["R"]["parked"], "the tasks were read, so Parked still counts")
+                    self.assertEqual(out["R"]["note"].count("Suggested items not read: database is locked"), 1)
+
     def test_the_external_count_holds_under_filter_text_and_another_filters_count(self):
         """sd:16161: off, External counts the repos its press would list. Filter text that matches only a hidden issue
         row still counts it, and a Suggested count's view keeps the issue rows of the repos it leaves out."""
