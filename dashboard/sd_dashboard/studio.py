@@ -53,6 +53,7 @@ render in `media/final-backups`. A song's film has its own verb, `film` (sd:1599
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -686,8 +687,9 @@ def _film(folder: Path):
         except (OSError, ValueError) as problem:  # ValueError: output that is no UTF-8
             return 1, f"The render did not finish: {problem}. {kept}"
         finally:
-            staged.unlink(missing_ok=True)
-            FILMING.release()
+            FILMING.release()  # first: an unlink that raises kept it held until a restart (sd:16138)
+            with contextlib.suppress(OSError):  # the next render clears it, or says why it cannot
+                staged.unlink(missing_ok=True)
 
     return Step(line=f"cd {shlex.quote(str(folder))} && npm run render", call=call, seconds=FILM_SECONDS)
 

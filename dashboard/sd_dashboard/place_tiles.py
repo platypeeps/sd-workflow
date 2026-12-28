@@ -488,13 +488,21 @@ def _step(action: dict, folder: str) -> int | None:
     print(f"$ {action['command']}", flush=True)
     lock = os.environ.get("SD_RUN_LOCK_FD", "")
     fds = (int(lock),) if lock.isdigit() and _open(int(lock)) else ()
+    # A TERM that lands before Popen returns would raise with no child to end, so it is held until the `try` (sd:16134).
+    came: list[int] = []
+    handlers = {sig: signal.signal(sig, lambda signum, _frame: came.append(signum)) for sig in (signal.SIGTERM, signal.SIGINT)}
     child = subprocess.Popen(action["argv"], cwd=folder, stdin=subprocess.DEVNULL, start_new_session=True,
                              pass_fds=fds, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     try:
-        code = child.wait(timeout=STEP_SECONDS)
-    except subprocess.TimeoutExpired:
-        _end(child)
-        return None
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+        if came:
+            _end_refresh(came[0], None)
+        try:
+            code = child.wait(timeout=STEP_SECONDS)
+        except subprocess.TimeoutExpired:
+            _end(child)
+            return None
     except _Ended:
         _end(child)
         raise
