@@ -1272,6 +1272,14 @@ class TheIntakeBulk(ScreenCase):
         self.assertEqual((r["shown"], r["text"]), ("155", None))
         self.assertEqual(r["hid"], "105", "Hide keeps its issue in Details, for Unhide")
 
+    def test_a_row_the_url_names_shows_on_its_page_and_never_unseen(self):
+        """Review of sd:16106: a reload with the row of page 2 selected it while page 1 showed, so `. f` filed it unseen."""
+        read = f"document.dispatchEvent(new CustomEvent('intake:read', {{ detail: {{ intake: {json.dumps(self.MANY)} }} }})); await flush();"
+        r = self.many("let SEL = null, ROW = 'iss:github:example/project#155'; C.select = id => { SEL = ROW = id; }; C.selected = () => SEL ? C.get(SEL) : undefined; window.shell.row = () => ROW;"
+                      f" {read} R.rows = seen(); R.on = SEL; SEL = null; ROW = 'iss:github:example/project#155'; await type('ISSUE 10'); {read} R.text = SEL; R.url = ROW;")
+        self.assertEqual((r["rows"], r["on"]), (list(range(151, 161)), "iss:github:example/project#155"))
+        self.assertEqual((r["text"], r["url"]), (None, None), "a row the text hides is not selected")
+
     def test_text_and_sort_act_on_every_page_and_start_at_page_one(self):
         r = self.many("await turn(2); await type('ISSUE 10'); R.text = seen(); R.said = ELS['intake-tally'].html; await type('no such'); R.none = ELS.intake.html;"
                       " R.nopager = ELS['intake-pager'].html; await type(''); await turn(2); await sort('title'); await sort('title'); R.desc = seen(); R.headed = ELS['intake-head'].html;"

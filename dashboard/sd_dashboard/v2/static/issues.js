@@ -256,6 +256,13 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     if (!r || FILED.has(r.key) || !inView(r) || onScreen().includes(r)) return;
     window.shell.commands.select(null); put($('details'), html`<p class="why">Press an issue for its details.</p>`);
   }
+  // The row a reload or a link names: Intake turns to its page. False when the Repo filter or the text hides it: it is not selected.
+  function reveal(id) {
+    const r = SHOWN && !FAILED ? INTAKE.find(x => oid(x) === id) : null;
+    if (!r || FILED.has(r.key) || !inView(r) || onScreen().includes(r)) return true;
+    const at = shownIntake().indexOf(r); if (at < 0) return false;
+    IL.page = Math.floor(at / IL.size) + 1; drawIntake(); return true;
+  }
   function drawIntake() {
     unpick(); unselect(); paintIntake();
     const left = INTAKE.filter(r => !FILED.has(r.key)), waiting = left.filter(r => !r.hidden).length, hiddenN = left.length - waiting;
@@ -470,7 +477,8 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     register();
     document.addEventListener('shell:open', e => { const id = String(e.detail || ''); if (id.startsWith('iss:')) details(id); });
     // A page opened with ?row=iss:… shows its row once a read lists it.
-    ['issues:read', 'intake:read'].forEach(t => document.addEventListener(t, () => { const id = window.shell.row(); if (id?.startsWith('iss:') && rowOf(id)) details(id, false); }));
+    ['issues:read', 'intake:read'].forEach(t => document.addEventListener(t, () => { const id = window.shell.row(); if (!id?.startsWith('iss:') || !rowOf(id)) return;
+      if (reveal(id)) details(id, false); else window.shell.commands.select(null); }));
   });
   window.issues = { file, details, register };
 })();
