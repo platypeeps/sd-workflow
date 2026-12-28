@@ -124,9 +124,9 @@ def _no_ticket(row, rule, jira) -> bool | None:
     """Whether the operator's pull request needs a ticket and names none; `jira` holds the keys of the Jira issues stored.
 
     None is unknown: no sync has read its text (`body_keys` None) or the issues it closes, and its ticket can stand
-    there (sd:16115)."""
+    there (sd:16115). So is a row Contributions alone holds, unless its `authored` says someone else wrote it."""
     owner, _, name = str(row["repo"]).lower().partition("/")
-    bare = (row["kind"] == "pull" and _mine(row) and owner in rule and name not in rule[owner] and not _closes(row)
+    bare = (row["kind"] == "pull" and row.get("authored", _mine(row)) is not False and owner in rule and name not in rule[owner] and not _closes(row)
             and not any(key in jira for key in shadow_sync.jira_keys(row.get("title"), row.get("branch"), row.get("body_keys"))))
     return None if bare and (row.get("body_keys") is None or row.get("linked_issues") is None) else bare
 
@@ -184,7 +184,7 @@ def document(connection: sqlite3.Connection, *, now: str) -> dict:
         if kind and key not in rows:
             state = row.get("external_state") or ("open" if row["lane"] in OPEN_LANES else row["lane"])
             rows[key] = {"url": row["url"], "kind": kind, "repo": slug, "number": number, "title": row.get("title"),
-                         "state": state, "merged_at": row.get("merged_at"), "closed_at": row.get("closed_at"),
+                         "state": state, "merged_at": row.get("merged_at"), "closed_at": row.get("closed_at"), "authored": row["authored"],
                          "linked_issues": [link["url"] for link in row.get("linked") or () if link.get("kind") == "github"]}
 
     try:

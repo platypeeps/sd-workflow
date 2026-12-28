@@ -38,7 +38,7 @@ from unittest import mock
 
 from sd_dashboard import today_github, v2
 from sd_dashboard.v2 import pages
-from sd_db import progress, reads, repos, upsert_repo
+from sd_db import contributions, progress, reads, repos, upsert_repo
 from sd_db.writes import set_item_fields, set_setting
 from support import NOW, ScreenCase, upsert_shadow
 from test_v2_tasks import MARKUP_JS, SHELL, SHELL_JS, STAND_IN
@@ -156,6 +156,17 @@ class TheDocument(ScreenCase):
         pull(15, linked_issues=None)
         self.connection.commit()
         self.assertEqual((marked(), sorted(unknown())), ((True, [1, 5, 8, 12, 13]), [14, 15]))
+        # Contributions alone holds these, so no sync read their text: theirs (16) is unknown, another's (17) needs nothing.
+        for number, author, title in ((16, "1", "Fix"), (17, "2", "Fix"), (18, "1", "LOG-1 fix")):
+            url = f"{HUB}/example-org/svc/pull/{number}"
+            contributions.observe_pull(self.connection, url, {
+                "complete": True, "observed_at": NOW, "operator": {"id": "1", "login": "me"},
+                "author": {"id": author, "login": "x"}, "repo": "example-org/svc", "title": title, "state": "open",
+                "head": SHA, "base": SHA, "draft": False, "mergeable": "mergeable", "ci": "success", "ci_head": SHA,
+                "ci_ids": ["check:1"], "why": ["mentioned"], "blocking_labels": [], "labels": [], "requested_reviewers": [],
+                "reviews": [], "events": []}, expected_revision=contributions.snapshot(self.connection, "github:" + url)["revision"])
+        self.connection.commit()
+        self.assertEqual((marked(), sorted(unknown())), ((True, [1, 5, 8, 12, 13]), [14, 15, 16]))
 
     def test_each_row_says_whether_it_is_assigned_to_or_opened_by_the_operator(self):
         # sd:5899: Show mine keeps what is assigned to the operator or theirs; a review asked of them is not, on its own.
