@@ -36,6 +36,7 @@ from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import metrics_screen, plugin_budget, server, v2, waste_screen
+from sd_dashboard.v2 import pages as registry
 from sd_db import (
     provider_controls,
     reads,
@@ -102,6 +103,12 @@ class Fixture(ScreenCase):
 
     def doc(self):
         return metrics_screen.document(self.connection, now=NOW)
+
+    def work_area(self, realm):
+        """A plugin page that stands for the area `realm`, of type work (sd:16132)."""
+        page = registry.Page(section=realm.title(), routes=(f"/{realm}",), html="x.html", item="sd:16132",
+                             area=registry.Area("box", realm=realm, type="work"))
+        self.enterContext(mock.patch.object(registry, "PAGES", [*v2.CORE, page]))
 
 
 #: `kimi` calls a URL on the capped company bill; `claude` is a `start` entry on `sub`, so `sub` takes no cap.
@@ -1337,7 +1344,8 @@ class TheBillSplit(Fixture):
     def seed(self):
         from sd_db import writes
 
-        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/srv/client/*\n")
+        writes.set_setting(self.connection, "dashboard.realms", "realm|acme|Acme|/srv/client/*\n")
+        self.work_area("acme")
         self.spent("Work change", 6.5, repo=self.repo("/srv/client/example"))
         self.spent("Vault chore", 1.25, area="home")
         self.spent("Notes", 0.5, area="research")
@@ -1456,7 +1464,8 @@ class TheAreaWeeks(Fixture):
     def test_a_work_repo_item_and_a_home_area_item_land_in_their_own_columns(self):
         from sd_db import writes
 
-        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/srv/client/*\n")
+        writes.set_setting(self.connection, "dashboard.realms", "realm|acme|Acme|/srv/client/*\n")
+        self.work_area("acme")
         self.shipped("Work change", repo=self.repo("/srv/client/example"), usd=6.5)
         self.shipped("Vault chore", area="home", usd=1.25)
         self.shipped("Old work", repo="/srv/client/example", at="2026-06-01T10:00:00Z", usd=99)
@@ -1499,9 +1508,12 @@ class TheAreaWeeks(Fixture):
 
     def test_the_rule_reads_the_realms_setting_and_names_no_folder(self):
         # sd:11194 review: which folders are work is the operator's dashboard.realms row, not a name in the code.
-        rules = [{"id": "work", "label": "Work", "globs": ["/srv/client/*"]},
+        rules = [{"id": "acme", "label": "Acme", "globs": ["/srv/client/*"]},
                  {"id": "research", "label": "Research", "globs": ["/srv/notes/*"]}]
-        area = metrics_screen._area
+
+        def area(*row):
+            return metrics_screen._area(*row, {"acme": "work", "work": "personal"})
+
         self.assertEqual(area("/srv/client/app", "task", None, rules, None), "work")
         self.assertEqual(area("/srv/notes/one", "task", None, rules, None), "research")
         self.assertEqual(area("~/repos/research/notes", "task", None, None, None), "personal",
@@ -1511,6 +1523,8 @@ class TheAreaWeeks(Fixture):
         self.assertEqual(area("~/repos/hoa", "task", None, rules, "~/repos/hoa"), "home")
         self.assertEqual(area(None, "task", "ha", rules, None), "home")
         self.assertEqual(area(None, "task", None, rules, None), "personal")
+        # sd:16132: an item's own area is work by its type too, never by its id.
+        self.assertEqual([area(None, "task", own, rules, None) for own in ("acme", "work", "gone")], ["work", "personal", "personal"])
 
     def test_a_failed_read_is_the_parts_error(self):
         from sd_db import reads

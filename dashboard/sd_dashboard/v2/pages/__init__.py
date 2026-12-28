@@ -114,7 +114,8 @@ class Area:
     own order (Settings, Sidebar order) wins over both. `under` names a rail entry instead, and
     the page is that entry's sub-entry, as On-call is Today's; one that names a sub-entry (Reports, under Activity) sits
     beside it, under that entry's own entry, as the rail has two levels (sd:15862). `realm` is the `dashboard.realms` id the page stands for: the
-    rail then lists the page and not the realm's built-in one, and each dashboard's Area pick names the area as the page."""
+    rail then lists the page and not the realm's built-in one, and each dashboard's Area pick names the area as the page.
+    `type` says which kind of area `realm` is, `work` or `personal` (sd:16132, `places.area_types`); left out, personal."""
 
     icon: str
     key: str = ""
@@ -123,6 +124,7 @@ class Area:
     under: str = ""
     after: str = ""
     before: str = ""
+    type: str = ""
 
 
 @dataclass(frozen=True)

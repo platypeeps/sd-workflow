@@ -51,7 +51,7 @@ from sd_db import reads, repos, workflow
 
 from .documents import pipe_lines
 
-__all__ = ["placer", "AREAS", "PLUGIN_KINDS", "area_of", "briefs", "checkout", "own_area", "owner_areas", "parse_realms", "placed_repo", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_area", "report_realm",
+__all__ = ["placer", "AREAS", "PLUGIN_KINDS", "area_of", "area_types", "briefs", "checkout", "own_area", "owner_areas", "parse_realms", "placed_repo", "pull_url", "realm_issues", "realm_of", "realm_places", "realms", "report_area", "report_realm",
            "reports", "series_job", "task_rows", "tasks", "votes", "write_vote"]
 
 #: The places, by family key, and their labels.
@@ -282,6 +282,18 @@ def plugin_areas() -> dict[str, str]:
     from .v2 import pages as registry
 
     return {entry.area.realm: entry.section for entry in registry.PAGES[len(CORE):] if entry.area and entry.area.realm}
+
+
+def area_types() -> dict[str, str]:
+    """Each plugin area's type, id to `work` or `personal`, as its page's `Area(type=)` declares it (sd:16132): Metrics'
+    split and Tasks' Run sweep read it, never the id. An area whose pages declare none is personal.
+    shortcut: an undeclared `work` is work, for a plugin from before the field; drop it once sd:16133 is installed."""
+    from .v2 import CORE
+    from .v2 import pages as registry
+
+    areas = [entry.area for entry in registry.PAGES[len(CORE):] if entry.area and entry.area.realm]
+    declared = {area.realm: area.type for area in areas if area.type}
+    return {area.realm: declared.get(area.realm, "work" if area.realm == "work" else "personal") for area in areas}
 
 
 def placer(connection):
