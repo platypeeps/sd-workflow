@@ -105,7 +105,7 @@ class PluginFixture(unittest.TestCase):
                ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(SD), *args],
-            input=stdin,
+            input=stdin or "",  # never the terminal the suite runs on: `update` asks there (sd:16124)
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -2099,6 +2099,8 @@ class LifecycleTests(PluginFixture):
 
     def setUp(self) -> None:
         super().setUp()
+        # An update this process runs asks on a terminal (sd:16124), the suite's own included.
+        self.enterContext(mock.patch("sys.stdin", io.StringIO()))
         self.git("init", "--quiet", "--bare", str(self.tmp / "origin.git"), cwd=self.tmp)
         self.work = self.tmp / "work"
         self.git("clone", "--quiet", str(self.tmp / "origin.git"), str(self.work), cwd=self.tmp)
@@ -2166,6 +2168,100 @@ class LifecycleTests(PluginFixture):
             self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertEqual(self.config()["plugins"], [])
         self.assertTrue((self.alpha / "sd-plugin.json").exists(), "the checkout stays on disk")
+
+    def updated_on_a_terminal(self, answer: str, before_answer=lambda: None) -> tuple[int, str, str]:
+        """`sd plugin update aa` in this process with a terminal on stdin: the exit code, stdout and stderr."""
+        sd = load_sd()
+
+        def readline() -> str:
+            before_answer()
+            return answer
+
+        stdin = mock.Mock(isatty=mock.Mock(return_value=True), closed=False, readline=readline)
+        with mock.patch.dict(os.environ, self.environ()), mock.patch("sys.stdin", stdin), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = sd.plugin_update(argparse.Namespace(name="aa", commit=None))
+        return code, out.getvalue(), err.getvalue()
+
+    def alpha_moves(self, message: str = "alpha moves") -> str:
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "description": "Moves.",
+                                            "config": ConfigTests.DECLARED})
+        (self.work / "alpha" / "page.py").write_text("one\ntwo\n", encoding="utf-8")
+        return self.push(message)
+
+    def test_an_update_prints_the_commits_and_the_diffstat_before_head_moves(self) -> None:
+        """sd:16124: update said `old -> new` alone, after the fact."""
+        self.registered()
+        old, new = self.head(), self.alpha_moves("alpha \x1b[31mmoves")
+        seen: list[str] = []
+        code, out, err = self.updated_on_a_terminal("y\n", lambda: seen.append(self.head()))
+        self.assertEqual((code, seen, self.head()), (0, [old], new), err)
+        shown = err.split("Move ")[0]
+        self.assertIn(f"{self.checkout}: {old[:12]} -> {new[:12]}\n", shown)
+        self.assertRegex(shown, r"\n  \+ [0-9a-f]{7,} alpha \?\[31mmoves\n")
+        self.assertRegex(shown, r"\n  alpha/page\.py +\| 2 \+\+\n")
+        self.assertIn("2 files changed", shown)
+        self.assertIn("\n  changes a manifest: alpha/sd-plugin.json\n", shown)
+        self.assertIn(f"aa: {old[:12]} -> {new[:12]}", out)
+
+    def test_a_no_on_a_terminal_leaves_head_and_the_journal_untouched(self) -> None:
+        self.registered()
+        old = self.head()
+        first = self.alpha_moves()
+        self.cut_off("aa")  # HEAD is at `first`, with the journal that names the way back
+        held = self.journal().read_bytes()
+        (self.work / "alpha" / "page.py").write_text("three\n", encoding="utf-8")
+        self.push("alpha moves again")
+        for answer in ("n\n", "\n", ""):
+            with self.subTest(answer=answer):
+                code, out, err = self.updated_on_a_terminal(answer)
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn("nothing moved", err)
+                self.assertEqual((self.head(), self.branch(), self.journal().read_bytes()), (first, "main", held))
+        self.assertEqual(json.loads(held)["old"], old)
+
+    def test_a_head_that_moved_while_the_question_waited_refuses(self) -> None:
+        """The nightly run may move the checkout while a terminal waits for its answer."""
+        self.registered()
+        self.alpha_moves()
+
+        def commit() -> None:
+            self.git("commit", "--quiet", "--allow-empty", "-m", "mine", cwd=self.checkout)
+
+        code, _, err = self.updated_on_a_terminal("y\n", commit)
+        self.assertEqual(code, 1, err)
+        self.assertIn("moved while the question waited", err)
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.checkout), "mine")
+        self.assertFalse(self.journal().exists())
+
+    def test_a_run_with_no_terminal_shows_the_change_and_moves_without_asking(self) -> None:
+        """repo-sync runs this verb every night, with nothing on stdin."""
+        self.registered()
+        old, new = self.head(), self.alpha_moves()
+        updated = self.run_sd("plugin", "update", "aa", stdin="")
+        self.assertEqual((updated.returncode, self.head()), (0, new), updated.stderr)
+        self.assertIn("alpha moves", updated.stderr)
+        self.assertNotIn("[y/N]", updated.stderr)
+        back = self.run_sd("plugin", "update", "aa", "--commit", old, stdin="")
+        self.assertEqual((back.returncode, self.head()), (0, old), back.stderr)
+        self.assertRegex(back.stderr, r"\n  - [0-9a-f]{7,} alpha moves\n")
+
+    def test_an_update_with_nothing_new_prints_no_diff_and_asks_nothing(self) -> None:
+        self.registered()
+        code, out, err = self.updated_on_a_terminal("")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"aa: at {self.head()[:12]}", out)
+
+    def test_a_long_history_is_cut_and_counted(self) -> None:
+        self.registered()
+        shown = importlib.import_module("sd_main_plugin").SHOWN
+        for number in range(shown + 2):
+            self.git("commit", "--quiet", "--allow-empty", "-m", f"step {number}", cwd=self.work)
+        self.git("push", "--quiet", "origin", "HEAD:main", cwd=self.work)
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertEqual(len(re.findall(r"(?m)^  \+ ", updated.stderr)), shown)
+        self.assertIn("\n  and 2 more commits\n", updated.stderr)
 
     def test_an_ordinary_update_keeps_the_branch_so_the_next_one_finds_its_upstream(self) -> None:
         """Lane review of sd:12211: update detached HEAD at `@{u}`, so the next run could not resolve
@@ -2358,7 +2454,7 @@ class LifecycleTests(PluginFixture):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             self.assertEqual(sd.plugin_update(argparse.Namespace(name="aa", commit=None)), 0)
         self.assertEqual(self.head(), new)
-        self.assertEqual([line.split(":")[:2] for line in err.getvalue().splitlines()], [["warning", " aa"]])
+        self.assertEqual(re.findall(r"^warning: (\w+)", err.getvalue(), re.M), ["aa"])
 
     def test_a_re_run_puts_back_a_cut_off_update_to_a_newer_interface(self) -> None:
         self.registered()

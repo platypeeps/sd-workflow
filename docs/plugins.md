@@ -268,6 +268,9 @@ sd plugin remove hello              # drop it
 sd plugin api /api/hello/page       # print a page's read as JSON, with no browser
 ```
 
+`sd plugin update` first shows what changes: the commits, the files, and each `sd-plugin.json` that changes.
+On a terminal it then asks before it moves the checkout. With no terminal it moves without a question.
+
 Or open Settings, then Plugins, in the dashboard:
 
 - **Available** lists each plugin in your registered repositories that is not installed.

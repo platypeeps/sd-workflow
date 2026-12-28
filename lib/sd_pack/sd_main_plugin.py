@@ -887,6 +887,8 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     # (lead review of sd:12211).
     if target != old or commit:
         where = checkout_move(checkout, commit, branch, target)
+        if target != old:
+            agreed(checkout, old, target)
         if target != back:
             # Added to, not replaced: HEAD stays at an earlier target when git refuses this checkout.
             earlier = pending["targets"] if pending and isinstance(pending["targets"], list) else []
@@ -905,6 +907,40 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
         raise
     journal.unlink(missing_ok=True)
     return moved_lines(checkout, members, old, target)
+
+
+#: How many commits, and how many files, `update` shows before it moves a checkout.
+SHOWN = 20
+
+
+def agreed(checkout: pathlib.Path, old: str, target: str) -> None:
+    """Show what the move from `old` to `target` changes and, on a terminal, ask; a No refuses (sd:16124).
+
+    On stderr, as the question is, and indented: stdout is the result, and a caller reads the line of stderr
+    that starts with `sd: ` as the reason of a failure. A commit's subject and a path are another person's
+    text, so a character that does not print, as an escape sequence's, is a `?`.
+    """
+
+    def _shown(*args: str) -> list[str]:
+        code, out = plugin_git(checkout, *args)
+        if code:
+            raise Refusal(f"git {args[0]} in {checkout} failed, so what changes is unread and nothing moved: {out}")
+        return ["".join(c if c.isprintable() else "?" for c in line).strip() for line in out.splitlines()]
+
+    log = _shown("log", "--no-color", "--no-show-signature", "--left-right", "--format=%m %h %s", f"{old}...{target}")
+    commits = [("+" if line.startswith(">") else "-") + line[1:] for line in log]
+    more = [f"and {len(commits) - SHOWN} more commits"] if len(commits) > SHOWN else []
+    stat = _shown("diff", "--no-color", f"--stat=100,70,{SHOWN}", old, target)
+    named = _shown("diff", "--no-color", "--no-renames", "--name-only", old, target, "--", f":(glob)**/{MANIFEST_NAME}")
+    print(f"{checkout}: {old[:12]} -> {target[:12]}", file=sys.stderr)
+    for line in [*commits[:SHOWN], *more, *stat, *(f"changes a manifest: {name}" for name in named)]:
+        print(f"  {line}", file=sys.stderr)
+    if sys.stdin is None or not sys.stdin.isatty():
+        return
+    if not asked(f"Move {checkout} to {target[:12]}?"):
+        raise Refusal(f"you did not agree to the update of {checkout}, so nothing moved")
+    if clean_head(checkout) != old:
+        raise Refusal(f"{checkout} moved while the question waited, so this update stopped; run it again")
 
 
 def moved_lines(checkout: pathlib.Path, members: list[dict[str, object]], old: str, target: str) -> list[str]:

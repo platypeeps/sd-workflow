@@ -29,7 +29,8 @@ sd plugin remove <prefix|root>    # drop it; asks before deleting this machine's
 ```
 
 Plugins in one checkout share its `HEAD`, so an update moves every one of them
-and validates each; a refusal puts the checkout back. `list --json` names each
+and validates each; a refusal puts the checkout back. It shows the commits and
+the files first, and on a terminal asks before it moves. `list --json` names each
 plugin's `checkout` and `head`. After any of the three verbs, restart the
 dashboard: it reads plugins once, at its start (sd:12087).
 
