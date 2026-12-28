@@ -5945,6 +5945,21 @@ class Landing(Lane):
         self.assertEqual({name for name, tree in trees.items() if tree.exists()}, {"dirty", "locked"})
         self.assertNotIn("topic", self.remote_branches())
 
+    def test_nothing_asks_origin_between_the_ignored_file_check_and_the_removal(self) -> None:
+        """Review of sd:16174: a slow `ls-remote` after the check let an ignored file land that the removal deleted."""
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        ask, there = sd_lane.lane_git, []
+
+        def note_the_tree(where: pathlib.Path, *args: str) -> str | None:
+            if args[0] == "ls-remote":
+                there.append(tree.exists())
+            return ask(where, *args)
+        with patch_family(sd_lane, "lane_git", note_the_tree):
+            self.assertTrue(sd_lane.reap(self.store(), self.entries()[0]).startswith("Removed: worktree"))
+        self.assertEqual(there, [False])
+
     def test_a_merged_worktree_on_another_branch_at_the_merged_head_is_kept(self) -> None:
         """Review of sd:6727: a new task branch started at the merged head is not the merged branch."""
         tree, head = self.topic()

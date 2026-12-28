@@ -196,6 +196,12 @@ def reap_refusal(queue: Queue, entry: dict[str, Any], tree: pathlib.Path, main: 
         return f"the hub was not read: {error}"
 
 
+def origin_at(main: pathlib.Path, branch: str, head: str) -> bool:
+    """Whether `origin` answers that its `branch` is at `head`."""
+    listed = lane_git(main, "ls-remote", "origin", f"refs/heads/{branch}")
+    return listed is not None and listed.split()[:1] == [head]
+
+
 def reap(queue: Queue, entry: dict[str, Any], note: Note | None = None, *, dry_run: bool = False) -> str:
     """Remove a merged entry's kept worktree and its branch once its builder stopped (sd:6727); '' for nothing to do.
 
@@ -218,17 +224,17 @@ def reap(queue: Queue, entry: dict[str, Any], note: Note | None = None, *, dry_r
     branch = lane_git(tree, "branch", "--show-current") or ""
     if kept := reap_refusal(queue, entry, tree, main, branch):
         return f"kept {tree}: {kept}"
-    listed = lane_git(main, "ls-remote", "origin", f"refs/heads/{branch}")
-    remote = listed is not None and listed.split()[:1] == [head]
     if dry_run:  # shortcut: git also refuses a tree with submodules; check it when a lane repository has one
-        return (f"{WOULD_REMOVE}worktree {tree}, branch {branch}{f', origin/{branch}' if remote else ''} "
+        remote = f", origin/{branch}" if origin_at(main, branch, head) else ""
+        return (f"{WOULD_REMOVE}worktree {tree}, branch {branch}{remote} "
                 f"(merged head {head[:12]})")
+    # Ask `origin` only after this: an ignored file written while it answers would go with the tree.
     if refused := sd_lib.remove_worktree(main, tree):
         return f"kept {tree}: {refused}"
     gone = [f"worktree {tree}"]
     if lane_git(main, "update-ref", "-d", f"refs/heads/{branch}", head) is not None:
         gone.append(f"branch {branch}")
-    if remote and lane_git(
+    if origin_at(main, branch, head) and lane_git(
             main, "push", "-q", f"--force-with-lease=refs/heads/{branch}:{head}", "origin", "--delete", branch) is not None:
         gone.append(f"origin/{branch}")
     said = f"Removed: {', '.join(gone)} (merged head {head[:12]}); the builder had stopped."
