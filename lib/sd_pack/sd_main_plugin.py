@@ -36,6 +36,7 @@ from sd_main_manifest import (
     validate_channels,
     validate_config,
     validate_description,
+    validate_interface,
     validate_issues,
     validate_kinds,
     validate_manifest_keys,
@@ -335,6 +336,7 @@ def add(args: argparse.Namespace) -> int:
     manifest = read_manifest(manifest_path)
 
     plugin_root = str(manifest_path.parent)
+    warning = validate_interface(manifest)
     validate_manifest_keys(manifest)
     validate_prefix(manifest, known={})
     validate_description(manifest)
@@ -365,6 +367,8 @@ def add(args: argparse.Namespace) -> int:
         set_owners(config, prefix, {**{k: "" for k in settings(config, prefix)}, **owners})
         write_config(config, config_path)
     print(f"registered {prefix} from {plugin_root}")
+    if warning:
+        print(f"warning: {prefix}: {warning}", file=sys.stderr)
     return 0
 
 
@@ -383,6 +387,20 @@ def _dashboard_block(manifest: dict[str, object], root: str) -> dict[str, object
     return {} if pages is None else {"pages": str(pages)}
 
 
+def _interface_block(manifest: dict[str, object]) -> dict[str, object]:
+    """The interface's part of `describe`: the version used, and why the pack warns or refuses (sd:15848).
+
+    `interfaceError` is not `manifestError`: that one refuses every plugin's kinds and the installer, and a version
+    mismatch is no unreadable manifest. Only this plugin's pages stop."""
+
+    version = manifest.get("interface", 1)
+    try:
+        warning = validate_interface(manifest)
+    except Refusal as refusal:
+        return {"interfaceError": str(refusal), **({"interface": version} if type(version) is int else {})}
+    return {"interface": version, **({"interfaceWarning": warning} if warning else {})}
+
+
 def describe(root: str) -> dict[str, object]:
     """One registered root, read from its manifest now rather than recalled."""
 
@@ -395,6 +413,7 @@ def describe(root: str) -> dict[str, object]:
     prefix = manifest.get("prefix")
     if isinstance(prefix, str):
         entry["prefix"] = prefix
+    entry.update(_interface_block(manifest))
     entry.update(_dashboard_block(manifest, root))
     try:
         # A prefix edited since `add` to a reserved one would hold the backbone's settings (review of build/sd-3953).
@@ -535,6 +554,8 @@ def plugin_list(args: argparse.Namespace) -> int:
             suffix = ""
         if entry.get("head"):
             suffix += f"  head: {str(entry['head'])[:12]}"
+        if said := entry.get("interfaceError") or entry.get("interfaceWarning"):
+            suffix += f"  interface: {said}"
         if entry.get("manifestError"):
             suffix += f"  manifest: {entry['manifestError']}"
         for key in ("kinds", "config", "vendor"):
@@ -738,6 +759,7 @@ def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None
 
     manifest_path = root / MANIFEST_NAME
     manifest = read_manifest(manifest_path)
+    warning = validate_interface(manifest)
     validate_manifest_keys(manifest)
     prefix = manifest.get("prefix")
     if isinstance(was, str) and prefix != was:
@@ -757,6 +779,8 @@ def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None
     validate_workflow(manifest, kinds, store)
     if (root / LOCK_NAME).exists():
         check_lock(manifest_path)
+    if warning:
+        print(f"warning: {prefix}: {warning}", file=sys.stderr)
 
 
 #: The update journal, in the checkout's git directory: written before the checkout moves, ended when the

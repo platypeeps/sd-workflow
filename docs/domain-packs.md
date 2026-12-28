@@ -69,7 +69,7 @@ run — `sd config get <prefix>.<key>`.
 | `channels` | no | the ways the plugin delivers one message to you, each `{id, label, send}`; `send` is the command as a list, with `{title}` and `{body}` | `validate_channels` |
 | `name` | no | what the plugin is called where it is listed, in place of its prefix: one line, up to 40 characters | `validate_name` |
 | `description` | no | one line, up to 300 characters, saying what the plugin adds and for whom; `sd plugin list` and Settings show it, or No description | `validate_description` |
-| `interface` | no | the integer `sd plugin lock` pins alongside the manifest digest | `compute_lock` |
+| `interface` | no | the [interface version](plugins.md#interface-versions) the plugin was written for, 1 when left out; the pack warns or refuses on a mismatch, and `sd plugin lock` pins it | `validate_interface` |
 | `kinds` | no | notes this plugin stores, their fields and their status ladders | `validate_kinds` |
 | `store` | no | which driver holds those kinds, and where | `validate_store` |
 | `config` | no | the settings this plugin will accept, declared up front | `validate_config` |

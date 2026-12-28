@@ -163,7 +163,8 @@ def missing(names: dict) -> list[str]:
 
 class TheSurface(unittest.TestCase):
     def test_every_name_plugin_code_imports_is_there(self):
-        self.assertEqual(missing(CODE), [], "a plugin imports each of these: keep the name, or keep it as an alias")
+        self.assertEqual(missing(CODE), [], "a plugin imports each of these: keep the name, or keep it as an "
+                                             "alias; a removed one raises INTERFACE_OLDEST")
 
     def test_every_name_the_plugin_tests_import_is_there(self):
         self.assertEqual(missing(TESTS), [], "the plugin repository's tests import or patch each of these")

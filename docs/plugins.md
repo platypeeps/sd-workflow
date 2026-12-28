@@ -18,6 +18,7 @@ An installed plugin runs inside the dashboard, with your rights. Install only co
 | Key | Rule |
 |---|---|
 | `prefix` | Required. Two to eight lowercase letters, unique among your plugins. `sd` and the core settings namespaces are reserved. |
+| `interface` | The interface version the plugin was written for, a whole number. Left out, it reads as 1. See [Interface versions](#interface-versions). |
 | `name` | The display name, in place of the prefix. One line, 40 characters at most. |
 | `description` | What the plugin adds and for whom. One line, 300 characters at most. |
 | `dashboard` | `pages`: a folder inside the plugin that holds the page modules. No other key: `actions` refuses, as nothing ran one. |
@@ -25,7 +26,7 @@ An installed plugin runs inside the dashboard, with your rights. Install only co
 | `channels` | The ways the plugin delivers one message to you, each `{id, label, send}`. `send` is the command as a list, with `{title}` and `{body}`. A message that starts with a hyphen gets a space in front unless `--` stands before it. |
 | `skills`, `agents`, `bin` | Names whose files `sd_install.py --user` installs: `skills/<name>/SKILL.md`, `agents/<name>.md`, `bin/<name>`. |
 
-`kinds`, `store`, `workflow`, `issues`, `vendor` and `interface` are for plugins that keep notes of their own.
+`kinds`, `store`, `workflow`, `issues` and `vendor` are for plugins that keep notes of their own.
 [Domain packs](domain-packs.md) covers each of those blocks.
 Every path in a manifest is relative, stays inside the plugin, and must exist when you install.
 
@@ -170,6 +171,29 @@ A name with a leading underscore is private. The ones plugins imported before th
 | `sd_lib` | `BIN_ROOT`, `GIT_TIMEOUT_SECONDS`, `git_output`, `import_sd_db`, `imports_agents`, `main_worktree_root` |
 | `sd_workflow_files` | `yaml_uncommented` |
 
+## Interface versions
+
+The interface is what this page and [Domain packs](domain-packs.md) describe: the manifest, the `Page` contract, the import table and the shared `/ui/` files.
+A manifest's `interface` names the version the plugin was written for, and the pack compares it with the versions it serves:
+
+- **The pack's own version:** the plugin installs and loads.
+- **An older one the pack still serves:** it installs and loads, with a warning. `sd plugin list` and Settings show it.
+- **A newer one:** `sd plugin add` and `sd plugin update` refuse. Update the pack, or pin an older commit of the plugin with `sd plugin update <prefix> --commit SHA`.
+- **One the pack no longer serves:** both refuse. Update the plugin, by the table below.
+
+An installed plugin can fall out of range when the pack moves. Only its pages stop, and Machines names why; the other plugins go on.
+
+The version rises when a form plugins use is replaced or removed. A new manifest key, `Page` field or importable name does not raise it.
+Each pull request that raises it adds a row here. The names in the pack are `INTERFACE` and `INTERFACE_OLDEST`, in `lib/sd_pack/sd_main_base.py`:
+
+- An old form that still works beside its replacement: raise `INTERFACE`. A plugin on the old version warns.
+- An old form that is removed: raise `INTERFACE_OLDEST` past the last version that used it. Do it after the plugins moved.
+- A break that keeps no old form: raise both.
+
+| Version | What changed | What to do |
+|---|---|---|
+| 1 | The contract this page describes now. | Write `"interface": 1`. |
+
 ## A minimal example
 
 Four files in `~/code/hello/`. The manifest, `sd-plugin.json`:
@@ -177,6 +201,7 @@ Four files in `~/code/hello/`. The manifest, `sd-plugin.json`:
 ```json
 {
   "prefix": "hello",
+  "interface": 1,
   "name": "Hello",
   "description": "Adds the Hello page: one greeting line.",
   "dashboard": {"pages": "pages"},

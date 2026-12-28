@@ -338,6 +338,20 @@ class ThePluginPages(BrowserSession):
         self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"],
                          [f"../../today.html is not a file inside {folder.resolve()}"])
 
+    def test_a_retired_interface_skips_that_plugin_alone(self):
+        """sd:15848: the pack moved past `old`'s interface; `ex` keeps serving, and a newer plugin's unknown key does not
+        hide which side to update."""
+        self.register("old", "Old", "/old")
+        entries = plugins.listed()
+        for entry in entries:
+            if entry["prefix"] == "old":
+                entry.update(interfaceError="written for interface 1", manifestError="key(s) outside the closed vocabulary")
+        plugins.install(entries)
+        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "old"], ["written for interface 1"])
+        self.assertIsNone(v2.page("/old"))
+        status, _, body = self.request("/api/ex/x", headers={"Cookie": self.cookie})
+        self.assertEqual((status, json.loads(body)), (200, {"hello": "ex"}))
+
     def test_a_raising_module_and_a_core_route_are_skipped_and_named_on_health(self):
         skipped = {p["prefix"]: p["why"] for p in plugins.SKIPPED}
         self.assertEqual(sorted(skipped), ["bad", "help"])
