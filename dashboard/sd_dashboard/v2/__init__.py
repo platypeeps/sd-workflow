@@ -134,12 +134,14 @@ def page_root(label: str) -> str:
 
 
 def sections(badges: dict | None = None, realms: list | None = None, pins: list | None = None, order: dict | None = None,
-             first: bool = False, feedback: bool = True, sample: bool = False) -> bytes:
+             first: bool = False, feedback: bool = True, sample: bool = False, placed: dict | None = None) -> bytes:
     """`/ui/sections.js`: the rail's section map, as `SHELL_COUNTS` each page's kept badge from `Badges.read`, and as
     `SHELL_REALMS` the realms the dashboard.realms row names (sd:5064), each `{id, label, place}`, which Tasks and Writing
     draw as views; `place` is the icon of a realm with a report family of its id, which the rail lists as a place (sd:5663).
     `SHELL_PLUGINS` names each plugin page, `{label, route, views}`, which the rail and the palette list under Plugins (sd:12383),
-    or where the page's `pages.Area` says (sd:15772). `SHELL_INSTALLED` names each registered plugin, `{id, label}`,
+    or where the page's `pages.Area` says (sd:15772), or for a page that declares none, under the area `placed` gives its
+    plugin (`places.setting_areas`, sd:16137): the operator's own setting, which the server passes only with a session.
+    One that placed nothing is the entry's `unplaced`, the reason the page then shows. `SHELL_INSTALLED` names each registered plugin, `{id, label}`,
     each a view of Settings.
     `SHELL_VIEWS` is each page's views, `{section: [{id, label}]}` (`plugins.page_views`): the rail lists an entry's own
     views on the pages under it, where the entry's scripts do not run (sd:15969). Today's are its pins too.
@@ -158,6 +160,15 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
     #: A realm an area page stands for goes by the page's name, on every page that lists realms (sd:15772).
     named, types = places.plugin_areas(), places.area_types()
     added = registry.PAGES[len(CORE):]
+
+    def place(entry) -> dict:
+        if entry.area:
+            return {"area": asdict(entry.area)}
+        area, why = (placed or {}).get(entry.routes[0].split("/")[1], ("", ""))
+        if area:
+            return {"area": asdict(registry.Area("package", under=named.get(area, "Personal")))}
+        return {"unplaced": why} if why else {}
+
     pins = pins or []
     mine = [pin for pin in pins if not any(pin["href"].startswith(f"/documents{entry.routes[0]}/") for entry in added)]
     views = {entry.section: plugins.page_views(HERE / entry.html) for entry in registry.PAGES}
@@ -168,7 +179,7 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
                        ("SHELL_REALMS", [{"id": r["id"], "label": named.get(r["id"], r["label"]), "place": r.get("place")} for r in realms or []]),
                        ("SHELL_HERDR", herdr()),
                        ("SHELL_PLUGINS", [{"label": entry.section, "route": entry.routes[0], "views": [view["label"] for view in views[entry.section]],
-                                           **({"area": asdict(entry.area)} if entry.area else {})}
+                                           **place(entry)}
                                           for entry in added]),
                        ("SHELL_VIEWS", {section: found for section, found in views.items() if found}),
                        ("SHELL_INSTALLED", plugins.menu()),
