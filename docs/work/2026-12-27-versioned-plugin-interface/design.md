@@ -90,6 +90,7 @@ The check runs before `validate_manifest_keys`. A newer plugin with a new key th
 It also makes `sd_install.py --user` refuse.
 A version mismatch is not an unreadable manifest, so neither may stop for it.
 So `describe` skips two checks for a plugin it refuses by interface: unknown keys, and the pages block.
+While one such plugin is registered, `sd_install.py --user` removes no installed file: the manifest may list them under a key this pack does not know.
 A manifest that also breaks another block's own rule still gets `manifestError`, as today.
 
 ### Documents
