@@ -39,7 +39,8 @@ mounted volume, a port number, a registered repo row, a contribution row. No ste
 | learning.add       | books or videos, an http(s) URL, a title     | `sd store add sdw.learning <title> ...`       |
 | studio.check       | a Studio project the server finds again      | `make check` in its checkout                  |
 | studio.episode     | an episode project, a verb in its list       | `tools/episode.py <verb> <folder>`            |
-| studio.song        | a song project, a verb in its list           | `tools/song_pipeline.py <verb> <song>`        |
+| studio.song        | a song project, a verb in its list           | `tools/song_pipeline.py <verb> <song>`; for   |
+|                    |                                              | `film`, its film project's `render` script    |
 | studio.session     | a Studio project                             | claude in herdr, a note on its item           |
 
 A step is bounded (`Step.seconds`), and its output is kept to its last `OUTPUT_CHARS` characters. The answer is
