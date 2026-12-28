@@ -61,6 +61,12 @@ FREE = 1024 ** 3
 RUST_FREE = 6 * 1024 ** 3
 #: How long `gate_size` waits on `git ls-files`; past it the gate counts as a Rust one.
 GIT_SECONDS = 15
+#: Where an off-disk gate's folder goes when its temp dir is longer than `LONGEST` (sd:16257). `tempfile` makes the
+#: folder there with a random name, for this user only.
+SHORT = os.path.realpath("/tmp")  # nosec B108
+#: The longest temp dir, in bytes, that leaves room for a unix socket: macOS allows a socket path 103, the gate's
+#: folder and its `t` take up to 33, and tsx's `tsx-<uid>/<pid>.pipe` up to 30. launchd's per-user dir is 56.
+LONGEST = 40
 #: An sd folder that names its owner's pid: a gate's, a test run's (`tests/__init__.py`), or a review's prior report
 #: (`lib/sd_pack/sd_ship_review.py`, sd:3059); `sd_gate_cache.reap_temporary` removes it once the pid is gone.
 OWNED = re.compile(r"(?:sd-local-gate|sd-tests|sd-ship-verify)-([0-9]{1,9})-[a-z0-9_]+")
@@ -191,14 +197,14 @@ def owned_inside(path: os.PathLike[str] | str) -> bool:
 
 
 def reap_places(inherited: str) -> list[str]:
-    """Where a gate start reaps: the disk when it is marked, whatever its free space, then `inherited`.
+    """Where a gate start reaps: the disk when it is marked, whatever its free space, then `SHORT` and `inherited`.
 
     Only placing a folder needs room: a disk that dead gates filled is reaped, so the next gate lands on it
     again (sd:7557 review). A nested `inherited` reaps only itself, as `temporary` keeps it.
     """
-    if within(inherited) or owned_inside(inherited) or not disk_marked():
+    if within(inherited) or owned_inside(inherited):
         return [inherited]
-    return [str(ROOT), inherited]
+    return list(dict.fromkeys([*([str(ROOT)] if disk_marked() else []), SHORT, inherited]))
 
 
 def temporary(inherited: str | None = None) -> str:
@@ -240,6 +246,17 @@ def gate_temporary(inherited: str, *, rust: bool) -> str | None:
 def off_disk(inherited: str) -> str | None:
     """`inherited`, or the system's own temp dir where `inherited` lies on the disk; None: `tempfile`'s default."""
     return system_temporary() if within(inherited) else inherited
+
+
+def socket_room(place: str | None) -> str | None:
+    """`place`, or `SHORT` where `place` is too long for a unix socket under the check's `TMPDIR` (sd:16257).
+
+    A place on the disk or in an `OWNED` folder stays, as its parent cleans it up; so does any place where a
+    sandbox refuses `SHORT`.
+    """
+    if place is None or within(place) or owned_inside(place) or len(os.fsencode(place)) <= LONGEST:
+        return place
+    return SHORT if os.access(SHORT, os.W_OK) else place
 
 
 def placed(make: Callable[[str | None], _Made], place: str | None, inherited: str) -> _Made:
