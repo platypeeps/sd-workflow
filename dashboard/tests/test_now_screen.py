@@ -471,12 +471,12 @@ class NowApi(BrowserSession):
 
 class JobsBackend:
     """An operations backend double: `names` and `inspect`, the shape
-    `operations.inventory` reads, and the `cron_root` whose `logs/` holds
-    each job's log. No launchctl call is made."""
+    `operations.inventory` reads, and the `logs_dir` that holds each
+    job's log, outside any checkout (sd:16072). No launchctl call is made."""
 
     def __init__(self, root, jobs=(), refuse=""):
-        self.cron_root = Path(root) / "local-cron-jobs"
-        (self.cron_root / "logs").mkdir(parents=True, exist_ok=True)
+        self.logs_dir = Path(root) / "cron-logs"
+        self.logs_dir.mkdir(exist_ok=True)
         self.jobs = {name: (state, code, signal) for name, state, code, signal in jobs}
         self.refuse = refuse
 
@@ -493,7 +493,7 @@ class JobsBackend:
                 "_observation": name + state}
 
     def log(self, name, stamp):
-        path = self.cron_root / "logs" / f"{name}.log"
+        path = self.logs_dir / f"{name}.log"
         path.write_text("a run\n")
         os.utime(path, (stamp, stamp))
 
@@ -625,8 +625,7 @@ class FailedJobs(ScreenCase):
         row = document["rows"][0]
         self.assertEqual(row["source"], "jobs")
         self.assertEqual(row["what"], "nightly-sync failed with exit 7")
-        # Retry is what the Operations Jobs area sends: a kickstart updates the
-        # launchd record Now reads, and a hand-run of cron-jobs.sh does not.
+        # Retry is what the Operations Jobs area sends: a kickstart.
         self.assertEqual(row["retry"], "launchctl kickstart fixture/nightly-sync")
         self.assertEqual(row["detail"], "log 2026-09-27 02:15 · triage: unclear, no rule matched exit 7")
         self.assertNotIn("cli", row, "the retry line is Details' own fact")
@@ -678,11 +677,11 @@ class FailedJobs(ScreenCase):
         row = now_screen.document(self.connection, now=NOW, fleet=self.fleet, jobs=jobs)["rows"][0]
         self.assertEqual((row["id"], row["what"]), ("job:crashy:signal11", "crashy failed with SIGSEGV (11)"))
 
-    def test_a_backend_without_a_cron_root_still_lists_its_failed_jobs(self):
+    def test_a_backend_without_a_logs_folder_still_lists_its_failed_jobs(self):
         class NoRoot(JobsBackend):
             def __init__(self, root, jobs=()):
                 super().__init__(root, jobs)
-                del self.cron_root
+                del self.logs_dir
         jobs = NoRoot(self.tmp.name, jobs=[("nightly-sync", "failed", 7, None)])
         document = now_screen.document(self.connection, now=NOW, fleet=self.fleet, jobs=jobs)
         self.assertEqual(document["sources"]["jobs"], "")

@@ -1,5 +1,5 @@
 """Machines (sd:15977): are the machines well? One page of four views, which were Health's and Management's until then.
-Fleet and Sessions read `/api/management`: one reading of v1's repo table, fleet, runner, services and jobs reads, which
+Overview and Sessions read `/api/management`: one reading of v1's repo table, fleet, runner, services and jobs reads, which
 the GitHub plugin's Repos page draws too. This machine and Services read `/api/health/<view>`, one view's areas, and
 `/api/health/summary`, every area's lamp and the rail badge without waiting on a walker; `/api/health` is every area in one
 document. Jobs' Schedules and the plugin's Checkouts read `/api/health/<view>` as well, so each API keeps the name its data
@@ -68,8 +68,6 @@ def _schedules(read) -> dict:
 def schedules(connection, backend, now: str) -> dict:
     """The launchd calendar jobs, as Management > Schedules read them until sd:11304, and each job's runs over the last
     seven local days, as Reports' run cadence table drew them; each read that failed says why."""
-    from pathlib import Path
-
     from ... import management_screen, reports_screen
 
     try:
@@ -82,9 +80,9 @@ def schedules(connection, backend, now: str) -> dict:
         for job in jobs:
             job["routine"] = routine_of(connection, dirs, job.get("name") or "")
             job["about"] = about_of(dirs, job.get("name") or "")
-    days, root = reports_screen.local_days(now), getattr(backend, "cron_root", None)
+    days = reports_screen.local_days(now)
     try:
-        cadence, why = reports_screen.cadence(jobs, None if root is None else Path(root) / "logs", days), ""
+        cadence, why = reports_screen.cadence(jobs, getattr(backend, "logs_dir", None), days), ""
     except reports_screen.FAILURES as failure:
         cadence, why = None, str(failure) or "the job logs could not be read"
     return {"jobs": jobs, "error": "", "days": days, "cadence": cadence, "cadence_error": why}

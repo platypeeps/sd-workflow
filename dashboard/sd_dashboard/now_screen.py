@@ -56,12 +56,12 @@ read jobs. The read is `sd_db.operations.inventory`, the one the
 Operations Jobs area renders, so the two agree on what `failed` means: a
 non-zero last exit, or a signal the kernel sent for cause. Its backend is
 the server's `operations_backend`, and the job's log time is the mtime of
-`<cron_root>/logs/<job>.log`, the file `cron-jobs.sh` appends every run to.
+`<logs_dir>/<job>.log`, the file `cron-jobs.sh` appends every run to.
 A failed job ranks `FAILED`, above every other source's row and below a
 dark collector, and carries the retry the Operations Jobs area sends:
-`launchctl kickstart <service>`. `failed` is launchd's record of the last
-run, so only a run launchd starts can clear it; a hand-run through
-`cron-jobs.sh run` writes a newer log and leaves the row in place.
+`launchctl kickstart <service>`. `failed` follows the rule of `cron-jobs.sh
+status` (sd:16072): launchd's record of the last run, which a pass recorded
+since clears, a hand-run through `cron-jobs.sh run` too.
 
 **A job that is not failed can still want you** (sd:2014). Operations lists
 `interrupted`, `unknown` and `unloaded` jobs under attention beside `failed`,
@@ -304,13 +304,13 @@ def _utc(when) -> str | None:
     return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def job_rows(jobs: list[dict], cron_root: Path | None) -> list[dict]:
+def job_rows(jobs: list[dict], logs_dir: Path | None) -> list[dict]:
     """One row for each job `operations.inventory` reads as needing attention.
 
     The id keys on the outcome, the signal when launchd names one and the
     exit code otherwise, as the other ids key on the fact that changed. The
     log time is when the last run wrote its log; a job with no log file, an
-    unreadable one, or a backend with no `cron_root` says so rather than
+    unreadable one, or a backend with no `logs_dir` says so rather than
     guess, and still gets its row. The retry line is in `retry`, which
     Details shows and a script acts on; the detail is one plain line, and a
     row's other command is its `cli`, also for Details (sd:9316). Only a
@@ -334,7 +334,7 @@ def job_rows(jobs: list[dict], cron_root: Path | None) -> list[dict]:
         service = job.get("service")
         row = {"rank": FAILED if state == "failed" else ATTENTION, "kind": "job", "state": state, "source": "jobs",
                "service": service}
-        log = None if cron_root is None else cron_root / "logs" / f"{name}.log"
+        log = None if logs_dir is None else logs_dir / f"{name}.log"
         if state in ("failed", "interrupted"):
             logged = _log_time(log)
             retry = f"launchctl kickstart {service}" if service else "retry on Jobs, under Schedules"
@@ -519,12 +519,11 @@ def _prs(connection, today: str) -> list[dict]:
 
 
 def _jobs(connection, backend, listed: list | None = None) -> list[dict]:
-    # `cron_root` only places the log; a backend without one still lists jobs.
-    root = getattr(backend, "cron_root", None)
+    # `logs_dir` only places the log; a backend without one still lists jobs.
     jobs = operations.inventory(connection, backend=backend)["jobs"]
     if listed is not None:
         listed.extend(jobs)  # the day dial's slots, from this one inventory read (pack sd:15867)
-    return job_rows(jobs, Path(root) if isinstance(root, (str, Path)) else None)
+    return job_rows(jobs, getattr(backend, "logs_dir", None))
 
 
 def work_rows(connection: sqlite3.Connection, now: str) -> list[dict]:

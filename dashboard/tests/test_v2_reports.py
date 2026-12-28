@@ -83,7 +83,7 @@ class Jobs(JobsBackend):
         return super().inspect(name) | {"schedule": self.schedules.get(name, [{"Hour": 2, "Minute": 15}])}
 
     def write(self, name, lines):
-        (self.cron_root / "logs" / f"{name}.log").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        (self.logs_dir / f"{name}.log").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
 
 
 def run_lines(job, day, outcome="done", at="02:15:00"):
@@ -212,7 +212,7 @@ class TheDocument(ScreenCase):
         self.assertEqual(doc["cadence"]["weekly-scan"]["last"], {"day": "2026-09-06", "read": True, "runs": [1, 0]})
 
     def test_a_job_scheduled_less_often_than_weekly_names_its_last_scheduled_run_and_whether_it_was_read(self):
-        logs = self.jobs.cron_root / "logs"
+        logs = self.jobs.logs_dir
         (logs / "monthly.log").write_text("\n".join(run_lines("monthly", "2026-09-01", "FAILED rc=2")) + "\n", encoding="utf-8")
         (logs / "late-log.log").write_text("\n".join(run_lines("late-log", "2026-09-05")) + "\n", encoding="utf-8")
         (logs / "yearly.log").write_text("\n".join(run_lines("yearly", "2026-09-05")) + "\n", encoding="utf-8")
@@ -234,7 +234,7 @@ class TheDocument(ScreenCase):
 
     def test_a_manual_job_is_never_due_and_its_runs_still_count(self):
         """sd:4965: `JOB_SCHEDULE="manual"` installs no calendar; a day without a run is no gap, and a run still counts."""
-        logs = self.jobs.cron_root / "logs"
+        logs = self.jobs.logs_dir
         (logs / "by-hand.log").write_text("\n".join(run_lines("by-hand", DAYS[3])) + "\n", encoding="utf-8")
         got = reports_screen.cadence([{"name": "by-hand", "schedule": []}], logs, DAYS)["by-hand"]
         self.assertEqual((got["manual"], got["scheduled"], got["last"]), (True, [False] * 7, {"day": None, "read": False, "runs": [0, 0]}))
@@ -294,7 +294,7 @@ class TheDocument(ScreenCase):
 
     def test_a_cut_inside_one_line_longer_than_the_read_reads_no_day(self):
         # The read starts inside a line longer than TAIL_BYTES, so no whole line, and no day, was read.
-        logs = self.jobs.cron_root / "logs"
+        logs = self.jobs.logs_dir
         (logs / "wide.log").write_text("\n".join(run_lines("wide", "2026-09-06")) + "\n" + "y" * 500 + "\n", encoding="utf-8")
         with mock.patch.object(reports_screen, "TAIL_BYTES", 60):
             got = reports_screen.cadence([{"name": "wide", "schedule": [{"Weekday": 0, "Hour": 7}]}], logs, DAYS)["wide"]
@@ -815,7 +815,7 @@ R.type = C.get('r{n}').type; R.rows = ELS.rows.html;""")
         # The other cases are documents the server builds from the logs and calendars, so the page reads what it would.
         cut = self.served(tail=60)
         self.assertEqual(cut["cadence"]["weekly-scan"]["read_from"], "2026-09-06")
-        (self.jobs.cron_root / "logs" / "weekly-scan.log").unlink()
+        (self.jobs.logs_dir / "weekly-scan.log").unlink()
         no_log = self.served()
         self.jobs.schedules["weekly-scan"] = [{"Day": 1, "Hour": 3}]
         idle = self.served()

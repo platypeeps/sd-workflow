@@ -1791,7 +1791,7 @@ class SharedReview:
         if full:
             return self.history.aggregate(self.state), None
         if lead or not passes or retry:
-            return lead or prior, lead["subject"]["head"] if lead else None
+            return lead or prior, sd_ship_kind.lead_base(lead)
         verified = self.verified_pass(passes, additional)
         return verified["report"] if additional and reservation(passes[-1]) else prior, verified["head"]
 
@@ -1957,7 +1957,7 @@ class SharedReview:
             if prior:
                 prior_path = pathlib.Path(directory) / "prior-review.json"
                 prior_path.write_text(json.dumps(prior, sort_keys=True), encoding="utf-8")
-                argv += ["--resume-report" if retry or full else "--verify-report", str(prior_path)]
+                argv += ["--verify-report" if base else "--resume-report", str(prior_path)]
             result = self.execute_review(argv, head, passes)
         self.record_held(result, head, passes, self.hold_review(result, head, passes))
 

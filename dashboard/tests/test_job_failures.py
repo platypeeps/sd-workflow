@@ -193,7 +193,7 @@ class Shadow(ScreenCase):
         self.addCleanup(environment.stop)
         os.environ.pop("JEV_JOB_TRIAGE", None)
         self.jobs = JobsBackend(self.tmp.name, jobs=[("nightly-sync", "failed", 1, None), ("quiet", "idle", 0, None)])
-        (self.jobs.cron_root / "logs" / "nightly-sync.log").write_text(
+        (self.jobs.logs_dir / "nightly-sync.log").write_text(
             f"[nightly-sync] 2026-09-27T02:00:00-0600 starting (cwd: /)\n{SECRET}\nCould not resolve host: example.test\n")
 
     def document(self, jev, wait=30):

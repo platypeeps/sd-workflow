@@ -47,7 +47,7 @@ FOUND = {
 class NoJobs:
     """An operations backend with no job installed, as on a machine without the sync job: no launchctl call is made."""
 
-    cron_root = None
+    logs_dir = None
 
     def inspect(self, name):
         raise workflow.WorkflowError("job is not supported: trusted regular files are required")
