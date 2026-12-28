@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from sd_dashboard import server
@@ -108,11 +109,11 @@ class TheDigest(BrowserSession):
 
 
 class TheScript(BrowserSession):
-    def run_page(self, doc, click=False, area="", pick=None):
+    def run_page(self, doc, click=False, area="", pick=None, fold=(), press=None, days=""):
         """The page over `doc` with `area` picked. `pick` is an area picked after the page drew, as the shell's Area pick
         does it: the choice moves, then `shell:area` fires. `counted` is each row the page handed the pick to count."""
-        script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)}; let AREA = {json.dumps(area)}; const PICK = {json.dumps(pick)};\n" + r"""
-window.shell = { view: { inArea: row => !AREA || row.area === AREA, areaCounts: rows => { OUT.counted = rows.map(r => [r.watcher, r.area]); } }, read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
+        script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)}; let AREA = {json.dumps(area)}; const PICK = {json.dumps(pick)}; const FOLD = {json.dumps(fold)}; const PRESS = {json.dumps(press)}; const DAYS = {json.dumps(days)};\n" + r"""
+window.shell = { list: { range: (key, words, on) => window.markup.html`<select data-pick="${key}">${words.map(w => window.markup.html`<option value="${w}"${w === on ? window.markup.html` selected` : ''}></option>`)}</select>` }, view: { inArea: row => !AREA || row.area === AREA, areaCounts: rows => { OUT.counted = rows.map(r => [r.watcher, r.area]); } }, read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
   post: async (p, b) => { OUT.posts.push([p, b]); return {}; }, briefHref: n => '/items/' + n, toast: m => OUT.toasts.push(m) };
 """ + MESSAGES_JS + """
 var R = {};
@@ -121,6 +122,11 @@ var R = {};
   R.counted = OUT.counted;
   if (PICK !== null) { OUT.counted = null; AREA = PICK; document.dispatchEvent(new CustomEvent('shell:area', { detail: { id: PICK } }));
     for (let i = 0; i < 50; i++) await null; R.picked = { sub: ELS.sub.textContent, groups: ELS.groups.html, counted: OUT.counted }; }
+  R.folds = [];
+  for (const all of FOLD) { ELS.tools.listeners.click[0]({ target: { closest: s => s === '[data-all]' ? { dataset: { all } } : null } }); R.folds.push(ELS.groups.html); }
+  if (PRESS) ELS.tools.listeners.click[0]({ target: { closest: s => s === `[data-${PRESS}]` ? { dataset: {} } : null } });
+  if (DAYS) ELS.tools.listeners.change[0]({ target: { value: DAYS, dataset: { pick: 'range' } } });
+  if (PRESS || DAYS) R.filtered = { groups: ELS.groups.html, tools: ELS.tools.html, sub: ELS.sub.textContent };
   if (CLICK) { ELS.tools.listeners.click[0]({ target: { closest: () => ({ dataset: { mine: '1' } }) } });
     for (let i = 0; i < 50; i++) await null; R.after = ELS.groups.html; R.toolsAfter = ELS.tools.html; R.subAfter = ELS.sub.textContent;
     // A Mark read button the page drew before the filter went on, clicked after it.
@@ -154,6 +160,17 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertIn(f'data-read="proj-example-watch" data-to="{mark}"', groups)
         self.assertEqual(groups.count('class="msg new"') + groups.count('class="msg own new"'), 4)
         self.assertIn("The watcher has kept no summary.", groups)
+
+    def test_expand_all_opens_every_group_and_collapse_all_closes_each(self):
+        """sd:16089: a group opens by itself only with a new message in it."""
+        file_run(self.connection)
+        out = self.run_page(messages.read(self.connection), fold=["open", "shut"])
+        self.assertIn('data-all="open">Expand all</button>', out["tools"])
+        self.assertIn('data-all="shut">Collapse all</button>', out["tools"])
+        def opened(html):
+            return re.findall(r'<details class="msg-group" data-watcher="[^"]*"( open)?>', html)
+        self.assertEqual(opened(out["groups"]), [" open", ""])
+        self.assertEqual([opened(html) for html in out["folds"]], [[" open", " open"], ["", ""]])
 
     def test_the_area_pick_shows_one_areas_watchers_and_counts_them_all(self):
         """Pack sd:15772: each group carries its area; the pick narrows the groups and the heading's counts."""
@@ -305,6 +322,75 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         out = self.run_page(messages.read(self.connection), click=True)
         self.assertEqual(re.findall(r'<summary>.*?<span class="n">(.*?)</span></summary>', out["after"], re.S), ["2 mentions", "0 mentions"])
         self.assertIn("No message here mentions you.", out["after"])
+
+    def test_needs_me_shows_the_messages_that_wait_on_the_operator(self):
+        """sd:16090: it needs no name list, since a reply in the operator's own thread counts too."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\nproj-other-watch\n")
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": "1.1", "text": "My question", "own": True, "at": "2026-11-30T17:00:00Z"},
+            {"id": "1.2", "text": "An answer", "thread": "1.1", "author": "alex", "at": "2026-11-30T17:05:00Z"},
+            {"id": "1.3", "text": "Plain text", "at": "2026-11-30T17:10:00Z", "author": "sam"}]})
+        out = self.run_page(messages.read(self.connection), press="need")["filtered"]
+        self.assertEqual(re.findall(r'<p class="text">([^<]*)', out["groups"]), ["An answer"])
+        self.assertIn('data-need="1" aria-pressed="true"', out["tools"])
+        self.assertIn("1 need you", out["sub"])
+        self.assertNotIn("data-read=", out["groups"], "Mark read would clear what the filter hides")
+        self.assertIn("No new message here waits for you.", out["groups"])
+        self.assertEqual(re.findall(r'<details[^>]*?( open)?>', out["groups"]), [" open", ""])
+
+    def test_range_shows_the_newest_message_behind_a_full_unread_page(self):
+        """Review of sd:16090: Range filtered `messages`, which starts at the oldest unread row, so the last hour read empty."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
+        def ago(**span):
+            return (datetime.now(timezone.utc) - timedelta(**span)).isoformat()
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            *({"id": f"1.{n}", "text": "plain", "at": ago(hours=2)} for n in range(messages.PAGE_LIMIT)),
+            {"id": "2.1", "text": "just now", "at": ago(minutes=1)}]})
+        doc = messages.read(self.connection)
+        self.assertEqual(re.findall(r'<p class="text">([^<]*)', self.run_page(doc, days="1h")["filtered"]["groups"]), ["just now"])
+        day = self.run_page(doc, days="24h")["filtered"]["groups"]
+        self.assertIn("300 messages, the newest; older ones in this range are not shown", day)
+
+    def test_range_says_older_ones_are_left_out_only_when_they_fall_inside_it(self):
+        """Review of sd:16090: a full page inside the hour said so for a message two hours old."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
+        def ago(**span):
+            return (datetime.now(timezone.utc) - timedelta(**span)).isoformat()
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": "1.0", "text": "older", "at": ago(hours=2)},
+            *({"id": f"2.{n}", "text": "plain", "at": ago(minutes=5)} for n in range(messages.PAGE_LIMIT))]})
+        doc = messages.read(self.connection)
+        self.assertNotIn("not shown", self.run_page(doc, days="1h")["filtered"]["groups"])
+        self.assertIn("not shown", self.run_page(doc, days="24h")["filtered"]["groups"])
+
+    def test_needs_me_says_when_older_new_messages_were_not_read(self):
+        """Review of sd:16090: a scan that stopped short read as nothing waiting."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
+        writes.set_setting(self.connection, messages.MENTIONS_KEY, "@operator\n")
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": str(n), "text": "@operator look?" if n in (0, 5) else "plain", "at": f"2026-11-30T17:{n:02d}:00Z"} for n in range(6)]})
+        for rows, said in ((1, "1 message, older new ones not checked"), (6, "2 messages</span>")):
+            with mock.patch.object(messages, "SCAN_ROWS", rows):
+                self.assertIn(said, self.run_page(messages.read(self.connection), press="need")["filtered"]["groups"])
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": "9", "text": "plain", "at": "2026-11-30T18:00:00Z"}]})
+        with mock.patch.object(messages, "SCAN_ROWS", 1):
+            self.assertIn("None of the newest new messages waits for you; older ones were not checked.",
+                          self.run_page(messages.read(self.connection), press="need")["filtered"]["groups"])
+
+    def test_range_shows_the_messages_sent_inside_it(self):
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
+        def ago(**span):
+            return (datetime.now(timezone.utc) - timedelta(**span)).isoformat()
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": "1.1", "text": "minutes", "at": ago(minutes=20)}, {"id": "1.2", "text": "hours", "at": ago(hours=5)},
+            {"id": "1.3", "text": "days", "at": ago(days=3)}, {"id": "1.4", "text": "weeks", "at": ago(days=20)}]})
+        doc = messages.read(self.connection)
+        for days, texts in (("1h", ["minutes"]), ("24h", ["minutes", "hours"]), ("7d", ["minutes", "hours", "days"])):
+            out = self.run_page(doc, days=days)["filtered"]
+            self.assertEqual(re.findall(r'<p class="text">([^<]*)', out["groups"]), texts)
+            self.assertIn(f'<option value="{days}" selected>', out["tools"])
+            self.assertNotIn("data-read=", out["groups"])
 
     def test_with_no_names_listed_the_chip_says_where_to_list_them(self):
         file_run(self.connection)

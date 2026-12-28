@@ -19,7 +19,7 @@
     Topics, the button at the right end of its bar, opens the research topics the briefs follow, at `/briefs/topics`: Add topic, Remove, Restore and Delete.
 - [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
   On Scoring, Suggest labels asks the `fallback` provider role (`sd providers configure`) to pick an option for each selected row, up to 25 a press; it shows the pick and a reason under the provider's name and never labels: its digit or a click on it labels as before.
-- [Messages](/messages): the messages the watchers flagged, one group per watcher, to read and mark read; the newest Slack digest links at its top. The Area pick shows one area's watchers: a plugin lists its own in its `watchers` key (`sd config set <prefix>.watchers a, b`), and the core list's are Personal.
+- [Messages](/messages): the messages the watchers flagged, one group per watcher, to read and mark read; Needs me shows the new ones that name you or answer a thread you wrote in, with nothing from you since; Mentions me and Range (1 hour, 1 day, 7 days, by the time sent) narrow it too; Expand all and Collapse all act on every group; the newest Slack digest links at its top. The Area pick shows one area's watchers: a plugin lists its own in its `watchers` key (`sd config set <prefix>.watchers a, b`), and the core list's are Personal.
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
   Each item has its own page at `/items/<n>`; an old `/item/<n>` link opens it there.
   Its Details' Apply proposals queues a skill review's proposals as one build; Run registered command runs a `commands.yaml` entry on the item, its output in Activity.

@@ -6088,6 +6088,7 @@ class TheFlow(QueueView):
         self.assertRegex(css, r"\.stage-bar \{[^}]*display: flex")
         self.assertRegex(css, r"\.stage-bar > span \{[^}]*flex: 1 0 auto")
         self.assertRegex(css, r"\.flow \{[^}]*display: flex")
+        self.assertRegex(css, r"\.flow > section \{ margin-top: 0; \}", "the shell's section rhythm lowers each column after the first")
 
     def test_the_hidden_board_is_not_drawn(self):
         """`.flow` sets display, and an author rule outranks the browser's own rule for the hidden attribute: back in Table,
