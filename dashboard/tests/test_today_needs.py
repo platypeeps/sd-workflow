@@ -172,7 +172,7 @@ class TheBadge(ReportsCase):
 
     def test_with_no_seam_today_reads_queues_document(self):
         with mock.patch.object(queue_screen, "_gates", return_value={"running": 2, "cap": 3, "waiting": 1}), \
-                mock.patch.object(queue_screen, "retry_help", return_value={"retry": True, "requeue": True, "requeue_off": ""}):
+                mock.patch.object(queue_screen, "retry_help", return_value={"retry": True}):
             doc = self.today(SERVER_LANES)
         self.assertEqual((doc["sources"]["lane"], doc["lane"]["gates"]), ("", {"running": 2, "cap": 3, "waiting": 1}))
 

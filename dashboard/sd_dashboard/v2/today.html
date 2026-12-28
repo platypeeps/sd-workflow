@@ -16,7 +16,7 @@
   The flaky heads (pack sd:7663, Metrics' Flaky tests until then) are look rows on the Lane lamp, a group of two or more.
   Queue (pack sd:7234): one row per repo that opens to its working rows (live sessions from active_sessions.document, build
   runs, runner builds), its lane's merging, next and blocked entries, and with the filters on its suggested ready items,
-  advisory items, parked tasks and ended runs (sd:12211). It reads /api/queue, /api/queue/builds?show=all and /api/queue/runner when it first shows. A suggested
+  advisory items and parked tasks (sd:12211). It reads /api/queue, /api/queue/builds and /api/queue/runner when it first shows. A suggested
   row shows the Tasks page's Details (task-details.js, /api/tasks/<id>) and acts with Build (pack sd:7271).
   Snooze (sd:1896): /ui/snooze.js; a row's Snooze or Unsnooze posts /api/snooze, and Today reads again.
   The old views' addresses (#view=now|work|inbox|status) land here, #view=queues and #view=motion on Queue; Decisions moved to Decide and GitHub to GitHub (sd:5781).
@@ -63,7 +63,19 @@
     </ul></annunciator-strip>
 
     <!-- The toolbar standard (sd:5281): the shell's Shapeshift bar (sd:5539) over every view; its text filters Needs you. -->
-    <div class="toolbar" id="toolbar" data-shift></div>
+    <!-- sd:16123: qview is the Queue's view menu, as on Tasks; the shell puts its filter box before it. -->
+    <div class="toolbar" id="toolbar" data-shift>
+      <div class="tools" id="qview" hidden>
+        <div class="viewpick">
+          <button type="button" class="viewpick-btn" id="qview-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="qview-menu" aria-label="View: Table"><svg class="i" aria-hidden="true"><use href="#i-list-todo"/></svg></button>
+          <div class="actmenu viewmenu" id="qview-menu" role="menu" aria-label="View" hidden>
+            <button type="button" role="menuitemradio" data-view="table" aria-checked="true"><svg class="i" aria-hidden="true"><use href="#i-list-todo"/></svg><span>Table</span></button>
+            <button type="button" role="menuitemradio" data-view="flow" aria-checked="false"><svg class="i" aria-hidden="true"><use href="#i-kanban"/></svg><span>Flow</span></button>
+            <button type="button" role="menuitemradio" data-view="stages" aria-checked="false"><svg class="i" aria-hidden="true"><use href="#i-chart-no-axes-column"/></svg><span>Stages</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
     <!-- sd:15772: Get started, on a machine with no repository yet (SHELL_FIRST_RUN): today.js fills it. -->
     <section class="first-run" id="first-run" aria-labelledby="first-h" hidden></section>
 
@@ -115,7 +127,7 @@
            runningBand). sd:15983: it is the Queue's, above its filters, which do not filter it. -->
       <section class="running" id="running" aria-labelledby="running-h"><div class="run-head"><h2 id="running-h">Running now</h2><p class="run-sum">Reading the runs…</p></div></section>
       <div class="sec-head">
-        <h2 id="queue-h">Queue <button class="help" type="button" aria-label="Help: Queue" data-help="&lt;b&gt;What runs and what waits, one row per repo.&lt;/b&gt; A click opens a repo and closes the one that was open. Its rows, in order: working (live sessions, build runs, runner builds), merging, next and blocked (the lane entries, with the lane's own actions; an item whose pull request waits on review is blocked too, on you, on reviewers or on a required check it names, with how long it waited), suggested (up to six tasks to do next: ready, then planned, then unscheduled) and ended (ended build runs, cancelled and landed entries). The marker on the left names each row's type; its glyph is the row's state, and a repo's glyph is its worst row's. Suggested shows until you press it off; Ended builds show only once you press them. Advisories shows the advisory items (ref advisory:), hidden until you press it; the choice is kept as a setting, on every machine. Parked shows the parked tasks, hidden until you press it. Press a filter's count to show that type's rows alone; press any filter's name to show every type again. Machine, there when lanes run on more than one machine, keeps only the repos whose lane runs on the machine you pick, and each repo whose machine is not known (no lane, or a lane not read); All keeps every repo. Each repo row counts its suggested, working, building, next, review, merging, blocked, advisory and parked rows in nine boxes (building: the build runs that hold a builder now), in that order, as work moves from left to right; the suggested, advisory and parked boxes, and their labels, show only while their filter is on; each named in three letters over its box under the Detail head; review counts the pull requests waiting on a review and lights when one waits on you. Press a box to open its repo with only that box's rows, Show filters or not; press it again, or Show all, for every row. Auto-pickup, at the right end of the filter row, says on or off and turns it the other way; its title says who set it, when and why.">
+        <h2 id="queue-h">Queue <button class="help" type="button" aria-label="Help: Queue" data-help="&lt;b&gt;What runs and what waits, one row per repo.&lt;/b&gt; A click opens a repo and closes the one that was open. Its rows, in order: working (live sessions, build runs, runner builds), merging, next and blocked (the lane entries, with the lane's own actions; an item whose pull request waits on review is blocked too, on you, on reviewers or on a required check it names, with how long it waited), and suggested (up to six tasks to do next: ready, then planned, then unscheduled). The marker on the left names each row's type; its glyph is the row's state, and a repo's glyph is its worst row's. Suggested shows until you press it off. Advisories shows the advisory items (ref advisory:), hidden until you press it; the choice is kept as a setting, on every machine. Parked shows the parked tasks, hidden until you press it. Press a filter's count to show that type's rows alone; press any filter's name to show every type again. The icon beside the filter box picks the view: Table, Flow (a column per state) or Stages (a bar per repo). Machine, there when lanes run on more than one machine, keeps only the repos whose lane runs on the machine you pick, and each repo whose machine is not known (no lane, or a lane not read); All keeps every repo. Each repo row counts its suggested, working, building, next, review, merging, blocked, advisory and parked rows in nine boxes (building: the build runs that hold a builder now), in that order, as work moves from left to right; the suggested, advisory and parked boxes, and their labels, show only while their filter is on; each named in three letters over its box under the Detail head; review counts the pull requests waiting on a review and lights when one waits on you. Press a box to open its repo with only that box's rows, Show filters or not; press it again, or Show all, for every row. Auto-pickup, at the right end of the filter row, says on or off and turns it the other way; its title says who set it, when and why.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
         <p class="tally" id="queue-tally"></p>
       </div>

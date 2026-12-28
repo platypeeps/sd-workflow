@@ -1374,8 +1374,8 @@ class TheBuildRename(SchemaCase):
 
     def test_a_read_of_a_store_at_53_orders_and_joins_runs_by_rowid(self):
         """A read-only open of a store at 53 reads `runner_run` through a view, which has no
-        rowid: the Builds panel's newest-run join reads the run's id, and the ended-run and
-        last-build orders break a tie by the build, unique with `run`."""
+        rowid: the Builds panel's newest-run join reads the run's id, and the
+        last-build order breaks a tie by the build, unique with `run`."""
         import importlib
         build, today = importlib.import_module("sd_db.build"), importlib.import_module("sd_db.today")
         self.migrate_through(53)
@@ -1387,7 +1387,6 @@ class TheBuildRename(SchemaCase):
         connection = database.open_local(self.path, write=False, create=False)
         self.addCleanup(connection.close)
         self.assertEqual([row["step"] for row in today.builds(connection) if row["build"] == 2], ["reviewing"])
-        self.assertEqual([row["id"] for row in build.ended_runs(connection, limit=5)], ["r1"])
         self.assertEqual(build._last_builds(connection, [99], [1])[1]["id"], "r1")
 
     def test_a_read_of_a_store_at_53_shows_the_table_s_columns_and_no_other(self):

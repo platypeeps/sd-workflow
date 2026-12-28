@@ -7,8 +7,8 @@ with the model and the room now, and every selected item a Build would refuse, w
 refusal is a 409 and writes nothing. After the queue lands it kickstarts the `build-dispatch` job, so a claim
 takes seconds, not a slot; a kickstart that fails only says so, and the next tick claims the rows.
 
-`panel` is Queue's Builds panel: one row per open build run; under Show All, the ended build runs too, however old,
-with their outcome (pack sd:6834: a parked item's note points here for Retry). `retry` is Retry on a blocked or cancelled run: each such member's item goes back to `ready` and
+`panel` is Queue's Builds panel: one row per open build run; a blocked build is `queue_screen.runner`'s row, with its
+Retry and Send to builder (sd:16123). `retry` is Retry on a blocked or cancelled run: each such member's item goes back to `ready` and
 its build is queued again (`build.retry`, shared with `sd builds build`), in one transaction. With a `finding` it is Send to builder (pack
 sd:6020): the finding is a `build.FINDING` note on each item first, and the claim keeps the bundle under its lead, so
 the next builder resumes the same worktree and its brief names the finding. Cancel on a running build is the route that
@@ -35,7 +35,7 @@ from sd_db.database import transaction
 from sd_db.errors import SdDbError
 from sd_db.writes import SettingStale, status_under_park
 
-__all__ = ["ENDED_MAX", "JOB", "QUIET_SECONDS", "answer", "file_and_build", "fix_flaky", "kickstart", "lane_fix_state", "panel",
+__all__ = ["JOB", "QUIET_SECONDS", "answer", "file_and_build", "fix_flaky", "kickstart", "lane_fix_state", "panel",
            "pickup", "plan", "queue", "retry"]
 
 #: The local-cron-jobs job that runs `sd builds dispatch` (system, build-dispatch.job).
@@ -482,10 +482,8 @@ def lane_fix_state(connection, branch: str | None) -> dict:
             "run": run["id"]}
 
 
-def panel(connection, *, now: str, show: str = "active") -> dict:
-    """Queue's Builds panel: `runs`, each open build run, then each open teammate run (`_teammate_row`); `recent`, under `show` "all" only, the ended runs, newest
-    first, up to `ENDED_MAX` (pack sd:6834), one per set of member items: the newest, its `earlier` the older ones of
-    that set it hides (sd:12065).
+def panel(connection, *, now: str) -> dict:
+    """Queue's Builds panel: `runs`, each open build run, then each open teammate run (`_teammate_row`).
 
     `unclaimed` maps each queued build of another host's lane, whose dispatcher beats that it claims
     nothing, to "<host> claims nothing: <why>": the hub's claim leaves that row queued (review round 5).
@@ -496,36 +494,12 @@ def panel(connection, *, now: str, show: str = "active") -> dict:
         rows = [_open_row(connection, run, now) for run in build.open_runs(connection)]
         unclaimed = build.unclaimed(connection)
         rows += [_teammate_row(connection, run, now) for run in teammate.open_runs(connection)]
-        recent: list[dict] = []
-        newest: dict[object, dict] = {}
-        for row in build.ended_runs(connection, limit=ENDED_MAX) if show == "all" else []:
-            members = _members(connection, row)
-            # sd:12065: the newest ended run of a set of items is its one row; it counts the older ones it hides.
-            # A run with no member left is its own row.
-            items: object = frozenset(m["item"] for m in members) or row["id"]
-            if items in newest:
-                newest[items]["earlier"] += 1
-                continue
-            newest[items] = {"earlier": 0}
-            recent.append(newest[items])
-            # A removed repository's run holds repo NULL and the old path in `detached_from` (sd:2581).
-            home = row["repo"] or row["detached_from"] or ""
-            recent[-1].update({"run": row["id"], "build": row["build"], "repo": row["repo"],
-                               "host": build.lane_of(connection, build.run_host(row["owner"])) or "",
-                               "name": Path(home).name, "items": members,
-                               "pull": build.pull_url(connection, home, row["branch"], [m["item"] for m in members])
-                               if home else "",
-                               "outcome": row["outcome"], "detail": row["detail"] or "",
-                               "ended": row["released_at"], "step": row["step"] or "claimed", "model": row["model"] or "",
-                               "usd": round(build.run_spent(connection, row["id"]), 2), "log": row["log_path"] or "",
-                               "worktree": row["work_path"] or "", "retry": build.retry_state(connection, row),
-                               "prefill": build.parked_finding(row["detail"])})
     except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
         # The repository Pause and Resume buttons read `pickup`, which needs no run: keep them on a failed read.
-        return {"runs": [], "recent": [], "error": str(failure) or "the build runs could not be read", "read": now,
-                "show": show, "pickup": _pickup(connection, now)}
-    return {"runs": rows, "recent": recent, "unclaimed": unclaimed, "error": "", "read": now, "quiet_seconds": QUIET_SECONDS,
-            "stale_seconds": build.STALE_SECONDS, "show": show, "pickup": _pickup(connection, now)}
+        return {"runs": [], "error": str(failure) or "the build runs could not be read", "read": now,
+                "pickup": _pickup(connection, now)}
+    return {"runs": rows, "unclaimed": unclaimed, "error": "", "read": now, "quiet_seconds": QUIET_SECONDS,
+            "stale_seconds": build.STALE_SECONDS, "pickup": _pickup(connection, now)}
 
 
 def _pickup(connection, now: str) -> dict:

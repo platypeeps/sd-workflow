@@ -176,11 +176,11 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
   - Working to Building: the dispatcher claims the build once a builder slot is free and the load is under the limit.
   - Building to Next: the builder reports, the review passes, and the item is enqueued in the lane.
   - Next to Merging: the lane runner claims the first entry. The arrows and Top change the order; Hold skips an entry until Release. The lane holds an entry itself after repeated hub faults, and it waits for Release too.
-  - Merging to merged: the gate and the review pass, and the lane merges. The item is done and leaves the boxes; Ended builds lists its entry as landed.
+  - Merging to merged: the gate and the review pass, and the lane merges. The item is done and leaves the boxes and the Queue; the count landed today is on Running now.
   - Merging to Review: where merges are by hand (`runner_merge` is `manual`), the lane stops after its gate and review, and the entry waits prepared. A build in a repository with no lane waits in Review too, until you mark its draft pull request ready.
   - Review to merged: Approve queues the entry again with the merge granted, and the lane merges it at its turn.
   - Building or Merging to Blocked: the build fails, a review ends past the round cap, or the gate fails.
-  - Blocked to Working: Retry queues the build or the entry again; Fix sends the lane's finding to its builder. Cancel ends it instead.
+  - Blocked to Working: Retry queues the build or the entry again; Send to builder adds your finding to a blocked build, and Fix sends the lane's finding to its builder. Cancel ends it instead.
   - Advisory to Working: Build, as on a suggested row.
   - Parked to Suggested: Unpark brings back the status the item left, so a ready one is suggested again. Park sets an item aside; a parked item's blocked build or lane entry folds into its Parked row, which keeps the reason and the Retry.
 

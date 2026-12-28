@@ -3,10 +3,10 @@ under /classic/ when this page took `/`, was retired in sd:3402. Decisions moved
 GitHub (sd:5781). The Status view and its /api/today/status went with the tabs (sd:5921): `sd today` prints the sections.
 
 The Queue view (pack sd:7234; the Queue page until then, sd:2585) reads each repository's ship lane from /api/queue
-(`queue_screen`). Up, down, top, hold, release and cancel, a blocked row's retry and approve, a cancelled row's Re-queue
+(`queue_screen`). Up, down, top, hold, release and cancel, a blocked row's retry and approve
 and a running row's Release post /api/queue/move, which runs `sd-ship lane move|hold|release|cancel|retry` and nothing
-else. The build runs read /api/queue/builds (`builds.panel`), with ?show=all the ended runs too (pack sd:6834); a blocked
-or cancelled run's Retry posts /api/queue/builds/retry, and its Send to builder posts the same route with a `finding`
+else. The build runs read /api/queue/builds (`builds.panel`); a blocked
+build's Retry posts /api/queue/builds/retry, and its Send to builder posts the same route with a `finding`
 (pack sd:6020); a running build's Cancel posts the build cancel route that exists. Auto-pickup's On and Off post
 /api/queue/builds/pickup (`builds.pickup`, pack sd:6097). The runner builds (pack
 sd:7115, sd:7217) read /api/queue/runner (`queue_screen.runner`). Read again on the Queue view posts
@@ -29,8 +29,7 @@ def _read(read):
 def _builds(read):
     from ... import builds
 
-    shown = (read.parameters.get("show") or ["active"])[0]
-    return builds.panel(read.connection, now=read.now, show="all" if shown == "all" else "active")
+    return builds.panel(read.connection, now=read.now)
 
 
 def _runner(read):
@@ -90,7 +89,7 @@ PAGE = Page(
     routes=("/today", "/"),
     html="today.html",
     item="sd:2110",
-    api=(Api("/api/queue", _read), Api("/api/queue/move", write=_move), Api("/api/queue/builds", _builds, query=True),
+    api=(Api("/api/queue", _read), Api("/api/queue/move", write=_move), Api("/api/queue/builds", _builds),
          Api("/api/queue/builds/retry", write=_retry), Api("/api/queue/builds/pickup", write=_pickup),
          Api("/api/queue/runner", _runner), Api("/api/queue/prs/check", write=_check_prs),
          Api("/api/triage/decline", write=_decline)),

@@ -1,4 +1,4 @@
-"""Queue (sd:2585): each repository's `sd-ship lane` queue, one row per item in one of six states, and its reorder.
+"""Queue (sd:2585): each repository's `sd-ship lane` queue, one row per item in one of five states, and its reorder.
 
 Reads, per request: each managed repository's lane, what `sd-ship -C <repo> lane list` prints, read in-process
 through the pack's own `sd_lane` on the request's connection (`in_process`, sd:4955; `lane list` itself, `READERS` at a
@@ -8,7 +8,7 @@ a lane hosted on another machine has entries but no folder here; every managed r
 The pack owns the lane root (`sd_lane.lane_root`); the lane folder is `<root>/<checkout name>/lane`, as its `queue`
 path `<lane>/queue/queue.json` says, and a test holds that path to the one `lane list` prints.
 
-The six states, from each entry's `status`:
+The five states, from each entry's `status`:
 
   merging   `running`: its holder's host, its `step` and claim age (since `started_at`), and its lease's end, each as
             `lane list` prints it; a field an earlier pack did not write reads as not recorded, never guessed. A lease
@@ -21,8 +21,7 @@ The six states, from each entry's `status`:
             blocked, whatever its lane entry says: it closed after the lane stopped (sd:5847). A failed one also says
             whether its worktree still holds the head it failed at (`unchanged`), what a failed prepare answered
             (`failure`, from its log) and whether Fix may send it back to the build run that enqueued it (`fix`).
-  cancelled the newest entry of an item that was `cancelled`, in the last `BLOCKED_DAYS`, with its head.
-  landed    `merged` today, in this machine's zone, with the merge commit and the pull request its subject names.
+  landed    `merged` today, in this machine's zone: Now's lamps count it and the Queue draws no row (sd:16123).
 
 Beside the lanes, `prs` (pack sd:7859): each item whose linked pull request (its contribution `pull_url`) is open and
 waits on review, from its lane notes (`contributions.pr_waits`): who it waits on, `you`, `reviewers` or `checks` (sd:15449),
@@ -33,7 +32,7 @@ An item's newest entry is the one with the highest `enqueue_seq`, not the last o
 entry above older ones (sd:3419). `newest` is the one place that picks it.
 
 Writes: `move` runs `sd-ship -C <repo> lane move|hold|release|cancel|retry`, the queue's only writers. It compares the
-page's revision (a digest of the pending order, the holds and each blocked or cancelled entry's head) with a fresh `lane list` first
+page's revision (a digest of the pending order, the holds and each blocked entry's head) with a fresh `lane list` first
 and refuses a stale one. `move`, `hold`, `release` and `cancel` then pass the fresh list's lane revision (the pending
 order and holds, the one `lane list` prints) as `--expected-revision`, and the verb checks it again under the queue's
 lock, so a write that lands between the two checks is refused too. `cancel` needs it most: it also releases a running
@@ -54,13 +53,6 @@ Retry on a failed row whose worktree still holds the head it failed at repeats t
 code, whether the lane marks it retryable, and its next action; None is a worktree not read here. Fix sends the
 finding to the build run that enqueued the branch (`builds.lane_fix_state`), through Send to builder's route, and
 hands the failed entry back to that builder (`build.lane_fix`): `lane retry` then refuses it.
-
-Re-queue acts on a cancelled row (sd:3398): `lane retry <item> --expected-head <head>` queues the cancelled entry
-again, last, at the head the row showed (pack sd:3389). The page checks first that the item's newest entry is still that
-cancelled one, so it re-queues a cancel and enqueues nothing else (operator ruling, 2026-10-11). The verb refuses a
-moved branch (`head_moved`), a newer entry (`superseded`) and a merged head (`already_merged`), each writing nothing.
-The page offers Re-queue only when `lane retry --help` names a cancelled entry; otherwise the row says why it is off,
-and a probe that failed says so, since that is not an answer.
 
 Release acts on a running row (sd:3337, D3 of pack sd:3174): `lane cancel <item> --expected-claim <claim>` releases the
 claim the row showed, in the verb's transaction (pack sd:3330). At prepare the entry goes back to pending; at merge it
@@ -107,10 +99,10 @@ GIT_SECONDS = 5
 BUILDING_HOURS = 6
 BLOCKED_DAYS = 3
 #: What the page sends as `action`: `move`'s relative places, the two hold verbs, cancel, a blocked row's retry and
-#: approve (`retry --manual`), a cancelled row's Re-queue (`requeue`, which runs `lane retry`), and a running row's
+#: approve (`retry --manual`), a running row's
 #: Release (`reclaim`, which runs `lane cancel --expected-claim`), and a review-blocked row's Reject and enqueue
 #: (`reject`: `sd-ship adjudicate` rebuts each blocker with the operator's reason, then `lane retry`, sd:9966).
-ACTIONS = ("up", "down", "top", "hold", "release", "cancel", "retry", "approve", "requeue", "reclaim", "reject")
+ACTIONS = ("up", "down", "top", "hold", "release", "cancel", "retry", "approve", "reclaim", "reject")
 #: The prepare blocker a lane review block answers with (`sd_ship_dispositions.blocking_refusal`).
 REVIEW_BLOCKING = "review_blocking"
 #: The most a rejection's reason may hold: `sd_ship_dispositions.text`'s bound.
@@ -238,10 +230,9 @@ _help: dict = {}
 
 
 def retry_help() -> dict:
-    """What the installed pack's `lane retry` takes, from its `--help`: `retry` when it names `--expected-head` (sd:3254,
-    sd:3268), `requeue` when it also names a cancelled entry (pack sd:3389). A failed probe offers neither; `requeue_off`
-    says why Re-queue is off, and names a failed probe as one, not as a pack without it. A read answer serves the
-    process life per `sd-ship` path; a failed probe is asked again at the next read."""
+    """Whether the installed pack's `lane retry` names `--expected-head` in its `--help` (sd:3254, sd:3268): `retry`. A
+    failed probe is no. A read answer serves the process life per `sd-ship` path; a failed probe is asked again at the
+    next read."""
     found = command("sd-ship")
     kept = _help.get(found)
     if kept is not None:
@@ -249,18 +240,12 @@ def retry_help() -> dict:
     try:
         done = subprocess.run([found, "lane", "retry", "--help"], capture_output=True, text=True,
                               timeout=LIST_SECONDS, check=False)
-    except (OSError, subprocess.SubprocessError) as error:
-        return {"retry": False, "requeue": False, "requeue_off": f"sd-ship lane retry --help gave no answer ({error})."}
+    except (OSError, subprocess.SubprocessError):
+        return {"retry": False}
     if done.returncode != 0:
-        said = (done.stderr or done.stdout).strip()[-200:]
-        return {"retry": False, "requeue": False,
-                "requeue_off": f"sd-ship lane retry --help exited {done.returncode}{f': {said}' if said else ''}."}
-    retry = "--expected-head" in done.stdout
-    requeue = retry and "cancelled" in done.stdout
-    answer = {"retry": retry, "requeue": requeue, "requeue_off": None if requeue else
-              "the installed pack's lane retry takes no cancelled entry; it needs pack sd:3389. Enqueue it again from its worktree."}
-    _help[found] = dict(answer)
-    return answer
+        return {"retry": False}
+    _help[found] = answer = {"retry": "--expected-head" in done.stdout}
+    return dict(answer)
 
 
 def lane_revision(entries: list[dict]) -> str:
@@ -288,7 +273,7 @@ def revision(entries: list[dict]) -> str:
     when only the head its retry merges is another (sd:15387).
     """
     heads = [[item, row.get("expected_head"), lane_rows.merge_head(row)] for item, row in newest(entries).items()
-             if row.get("status") in (*BLOCKED, "cancelled")]
+             if row.get("status") in BLOCKED]
     return hashlib.sha256(json.dumps([lane_revision(entries), heads]).encode()).hexdigest()[:16]
 
 
@@ -297,29 +282,6 @@ def _when(stamp: str | None) -> float | None:
         return datetime.strptime(stamp or "", "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
     except ValueError:
         return None
-
-
-#: Each `(checkout, commit)`'s pull request, or None, from a git that answered: a commit's subject never changes.
-_PULLS: dict[tuple[str, str], str | None] = {}
-#: The most `_PULLS` keeps before it starts again: a day lands tens of commits.
-PULLS_KEPT = 4096
-
-
-def _pr(path: str, commit: str) -> str | None:
-    """The pull request a squash commit's subject names, `(#161)`, or None; git is asked once per commit it answers."""
-    if (path, commit) in _PULLS:
-        return _PULLS[(path, commit)]
-    try:
-        done = subprocess.run(["git", "-C", path, "log", "-1", "--format=%s", commit], capture_output=True, text=True,
-                              timeout=GIT_SECONDS, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    found = re.search(r"\(#([0-9]+)\)\s*$", done.stdout.strip())
-    if done.returncode == 0:
-        if len(_PULLS) >= PULLS_KEPT:
-            _PULLS.clear()
-        _PULLS[(path, commit)] = found[1] if found else None
-    return found[1] if found else None
 
 
 #: The most of a prepare log the page reads for prepare's answer, which comes before its stderr (pack sd:8584).
@@ -620,15 +582,15 @@ def _early(gate: dict) -> dict:
 HOTFIX_STATES = ("next", "tripped", "merging", "blocked")
 
 
-def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozenset | set = frozenset(),
+def rows(entries: list[dict], *, lane: Path, now: float, done: frozenset | set = frozenset(),
          reviews: int | None = None) -> list[dict]:
-    """The lane's rows in page order: merging, next, building, blocked, cancelled, landed.
+    """The lane's rows in page order: merging, next, building, blocked, landed.
 
     `done` holds the items that are `done` in the database: none of them is a blocked row (sd:5847). `reviews` is
     `_review_generation`'s answer; None reads each failed row's review afresh.
     """
     today = time.strftime("%Y-%m-%d", time.localtime(now))
-    merging, following, blocked, cancelled, landed = [], [], [], [], []
+    merging, following, blocked, landed = [], [], [], []
     latest = newest(entries)
     for entry in entries:
         status, item = entry.get("status"), entry.get("item")
@@ -680,22 +642,11 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
                 blocked.append({**base, "state": "blocked", "status": status, "step": entry.get("step"),
                                 "reason": reason, "who": who, "waits": waits, "finished": entry.get("finished_at"),
                                 "head": shown[:12], "expected_head": head, **failed})
-        elif status == "cancelled" and latest.get(item) is entry:
-            finished = _when(entry.get("finished_at"))
-            if finished and now - finished <= BLOCKED_DAYS * 86400:
-                # A hand-back to a builder names why, and `lane retry` refuses it (pack sd:8584, sd:8601); its first
-                # line, as a blocked row's (pack sd:8615).
-                why = ((str(entry.get("reason") or "").strip().splitlines() or ["handed back to its builder"])[0]
-                       if entry.get("handed_back") else None)
-                cancelled.append({**base, "state": "cancelled", "finished": entry.get("finished_at"),
-                                  "head": shown[:12], "expected_head": head, "reason": why})
         elif status == "merged":
             finished = _when(entry.get("finished_at"))
             if finished and time.strftime("%Y-%m-%d", time.localtime(finished)) == today:
-                commit = str(entry.get("merge_commit") or "")
-                landed.append({**base, "state": "landed", "commit": commit[:12] or None,
-                               "pr": _pr(path, commit) if commit else None, "finished": entry.get("finished_at")})
-    return merging + following + _building(lane, now) + blocked + cancelled + landed[::-1]
+                landed.append({**base, "state": "landed", "finished": entry.get("finished_at")})
+    return merging + following + _building(lane, now) + blocked + landed[::-1]
 
 
 def _load() -> dict:
@@ -730,9 +681,11 @@ def runner(connection) -> dict:
 
 def _blocked(connection, row: dict) -> dict:
     """One blocked build: its reason, its Cancel (`operations.build_state`, the route's own check) and
-    its Retry, which is its bundle lead's (`build.retry_state`, the check `build.retry` makes); off says why."""
-    from sd_db.build import blocked_members, retry_state
+    its Retry, which is its bundle lead's (`build.retry_state`, the check `build.retry` makes); off says why.
+    `worktree` and `prefill` are Send to builder's (sd:16123): the kept worktree, and the last review's blockers."""
+    from sd_db.build import blocked_members, parked_finding, retry_state
 
+    run: dict = {}
     try:
         current = operations.build_state(connection, row["build"])
         # `members`: the items a blocked lead's cancel also ends, which its confirm names; the revision holds
@@ -745,13 +698,14 @@ def _blocked(connection, row: dict) -> dict:
                      "reason": "it never ran; Cancel clears it, or build the item again from Tasks",
                      "bundle": lead["status"]}
         else:
-            retry = retry_state(connection, lead["run"])
+            run = lead["run"]
+            retry = retry_state(connection, run)
     except (SdDbError, sqlite3.Error) as failure:  # one unread row hides no other (pack sd:8665), as `_open_row`
         off = {"revision": "", "allowed": False, "reason": f"the build was not read: {failure}"}
         cancel, retry = {"build": row["build"], **off, "members": []}, {"build": row["lead"], **off}
     return {"id": row["build"], "item": row["item"], "title": row["title"], "repo": row["repo"],
             "why": row["why"] or "no reason recorded", "since": row["since"], "lead": row["lead"], "cancel": cancel,
-            "retry": retry}
+            "retry": retry, "worktree": run.get("work_path") or "", "prefill": parked_finding(run.get("detail"))}
 
 
 #: The lane states that keep an item's row in the lane: its pull request waits there, not on review (pack sd:7859).
@@ -912,7 +866,7 @@ def document(connection, *, now: str = "") -> dict:
         root = root or lane.parent.parent
         entries = answer.get("entries") or []
         # pack sd:6016: the realm tab that lists the lane, its checkout's realm (None: the realm list was not read).
-        shown = rows(entries, path=path, lane=lane, now=clock, done=closed(connection, entries), reviews=generation)
+        shown = rows(entries, lane=lane, now=clock, done=closed(connection, entries), reviews=generation)
         for row in shown:
             if row["state"] == "blocked" and row["status"] == "failed":
                 row["fix"] = lane_fix_state(connection, row["branch"])
@@ -931,13 +885,13 @@ def document(connection, *, now: str = "") -> dict:
     return {"read": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock)), "load": _load(), "gates": gates,
             "lanes": lanes, "problems": problems, "root": str(root) if root else None, "edits": EDITS,
             "managed": len(managed), "prs": pr_rows(connection, lanes, clock), "riders": rider_rows(connection),
-            **(probe if lanes else {"retry": False, "requeue": False, "requeue_off": None})}
+            **(probe if lanes else {"retry": False})}
 
 
 def move(payload: dict):
     """Check the page's request, then return the write: a best-effort revision check, then one lane verb."""
     values = dict(payload)
-    again, reclaim = values.get("action") in ("retry", "approve", "requeue", "reject"), values.get("action") == "reclaim"
+    again, reclaim = values.get("action") in ("retry", "approve", "reject"), values.get("action") == "reclaim"
     reject = values.get("action") == "reject"
     if (set(values) != {"repo", "item", "action", "revision", *(("head",) if again else ()), *(("claim",) if reclaim else ()),
                         *(("reason", "review") if reject else ())}
@@ -951,7 +905,7 @@ def move(payload: dict):
                                 and len(values["reason"].strip().encode()) <= REASON_BYTES
                                 and isinstance(values["review"], str) and re.fullmatch(r"[0-9a-f]{16}", values["review"])))):
         raise ValueError("Name the repository, the item, one of up, down, top, hold, release, cancel, retry, approve, "
-                         "requeue, reclaim or reject, the lane's revision, for retry, approve, requeue or reject the "
+                         "reclaim or reject, the lane's revision, for retry, approve or reject the "
                          "full head the row showed, for reclaim the claim it showed, and for reject the review the row "
                          f"showed and a reason of at most {REASON_BYTES} bytes.")
 
@@ -972,10 +926,6 @@ def move(payload: dict):
             raise workflow.StaleItem("The queue changed since the page read it. Read it again, then retry.")
         item, action = str(values["item"]), values["action"]
         found = newest(entries).get(values["item"])
-        if action == "requeue" and not (found and found.get("status") == "cancelled"):
-            # The operator's ruling (sd:3398): Re-queue takes back a cancel; it enqueues nothing new.
-            raise ValueError(f"sd:{item}'s newest entry in this lane is {found.get('status') if found else 'missing'}; "
-                             "Re-queue takes only a cancelled one.")
         if action == "reject":
             unknown = rebut(found, Path(str(listed.get("queue") or "")).parent.parent, values["head"],
                             values["reason"].strip(), values["review"])
@@ -1006,7 +956,7 @@ def move(payload: dict):
         if answer.get("code") in ("stale_revision", "stale_head"):
             raise workflow.StaleItem("The queue changed since the page read it. Read it again, then retry.")
         if answer.get("code") == "superseded":
-            raise workflow.StaleItem(answer.get("error") or f"sd:{item} has a newer entry than the cancelled one.")
+            raise workflow.StaleItem(answer.get("error") or f"sd:{item} has a newer entry than the one the page showed.")
         if answer.get("code") == "stale_claim":
             raise workflow.StaleItem(f"sd:{item} moved on since the page read it: its step changed, another claim holds "
                                      "it, or it ended. Nothing was released. Read it again, then retry.")
