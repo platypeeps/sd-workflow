@@ -128,7 +128,8 @@ def installed(entries: list[dict]) -> list[dict]:
     rows = []
     for entry in entries:
         root, prefix = str(entry.get("root") or ""), _text(entry.get("prefix"))
-        problem = entry.get("why") if not entry.get("readable") else entry.get("manifestError") or entry.get("dashboardError")
+        problem = entry.get("why") if not entry.get("readable") else (
+            entry.get("interfaceError") or entry.get("manifestError") or entry.get("dashboardError") or entry.get("interfaceWarning"))
         rows.append({"prefix": prefix, "root": root, "description": _text(entry.get("description")),
                      "loaded": root in loaded,
                      "loaded_head": _text(loaded.get(root, {}).get("head")), "skipped": str(skipped.get(root) or ""),
@@ -171,6 +172,10 @@ def _offer(manifest, root, held: dict) -> dict:
                  pages=isinstance(dashboard, dict) and "pages" in dashboard,
                  kinds=sorted(k for k in kinds if isinstance(k, str)) if isinstance(kinds, dict) else [],
                  config=sorted(k for k in config if isinstance(k, str)) if isinstance(config, dict) else [])
+    try:
+        pack_call("sd_main_manifest", "validate_interface", body)
+    except ValueError as error:
+        return {**offer, "why": f"Not installable: {error}"}
     if not isinstance(prefix, str) or not PREFIX.fullmatch(prefix):
         offer["why"] = "Not installable: it names no prefix of two to eight lowercase letters"
     elif prefix in held:

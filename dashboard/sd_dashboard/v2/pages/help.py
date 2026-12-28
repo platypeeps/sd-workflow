@@ -7,9 +7,9 @@ from . import Api, Page
 
 
 def _read(read):
-    from ... import help_screen
+    from ... import help_screen, sample
 
-    return help_screen.document(read.connection, now=read.now)
+    return help_screen.document(read.connection, now=read.now, live=sample.OFF_VALUE if read.machine else None)
 
 
 PAGE = Page(

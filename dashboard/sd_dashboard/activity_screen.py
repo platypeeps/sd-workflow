@@ -37,6 +37,8 @@ keeps, so the port adds no collector:
   older ones it left out, so the page says so rather than cut them silently.
   A page's command shows how it ended as its detail, from its log
   (`command_journal.said`, sd:7274), not the holder item's title.
+- **page:<address>**: the events of each plugin page that has an `events` read (sd:16126), one kind per page, which
+  `pages` names. `contributed` reads them.
 
 A source that raises is named in `sources` with its reason and adds no
 rows, so a failed read never looks like a quiet day. Nothing here writes.
@@ -47,12 +49,18 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
+import time as clock
+from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import Future
+from contextlib import closing
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sd_db import operations, reads, runner_exec
+from sd_db import connect, operations, reads, runner_exec
 from sd_db import today as today_reads
 from sd_db.errors import SdDbError
 
@@ -85,9 +93,9 @@ def _utc(stamp) -> datetime | None:
         return None
     try:
         value = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    except ValueError:
+        return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):  # the second for a zone that takes year 1 or 9999 past the calendar
         return None
-    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
 
 
 def _iso(value: datetime) -> str:
@@ -282,6 +290,90 @@ def commands(connection, end: datetime, skipped: dict, read: dict) -> list[dict]
     return out
 
 
+#: How long a page waits for a plugin page's events, from the start of that read (sd:16126).
+EVENT_SECONDS = 5.0
+#: Each plugin kind's newest read, `(when it began, its answer)`: a read that hangs keeps one thread, not one per visit.
+_asked: dict[str, tuple[float, Future]] = {}
+_asking = threading.Lock()
+
+
+def _ask(kind: str, events: Callable, read) -> tuple[float, Future]:
+    """The read of a plugin page's events that runs now, or a new one, in a thread, as a slow read cannot be stopped.
+    It has its own connection: SQLite binds one to its thread, and the request's closes when the request ends."""
+    def answer(future: Future) -> None:
+        try:
+            with closing(connect(read.database, write=False)) as connection:
+                rows = list(events(replace(read, connection=connection, release=None)) or ())
+        except BaseException as error:  # noqa: BLE001 - a plugin's exit too: the page names it, and the thread ends
+            future.set_exception(error)
+        else:
+            future.set_result(rows)
+
+    with _asking:
+        held = _asked.get(kind)
+        if held is None or held[1].done():
+            held = clock.monotonic(), Future()
+            threading.Thread(target=answer, args=(held[1],), daemon=True, name=f"sd-events {kind}").start()
+            _asked[kind] = held
+        return held
+
+
+def _event(row, held: set[str], start: datetime, end: datetime) -> tuple[str, dict | None]:
+    """A plugin's row as `(why it is left out, the event)`; a row outside the window is `("", None)`, which is no fault."""
+    if not (isinstance(row, dict) and all(isinstance(row.get(name), str) and row[name] for name in ("key", "title"))):
+        return "no key or title", None
+    stamp, url = _utc(row.get("time")), row.get("url")
+    if stamp is None:
+        return "no usable time", None
+    if row.get("state") not in ("ok", "caution", "warning"):
+        return "an unknown state", None
+    if row["key"] in held:
+        return "a key another row has", None
+    held.add(row["key"])
+    if not start <= stamp <= end:
+        return "", None
+    return "", {"id": row["key"], "at": _iso(stamp), "s": row["state"], "repo": None, "ref": "", "what": row["title"],
+                "detail": str(row.get("detail") or ""),
+                "url": url if isinstance(url, str) and re.match(r"https?://", url, re.I) else None}
+
+
+def contributed(read, start: datetime, end: datetime) -> tuple[list[dict], dict[str, str], list[dict]]:
+    """The plugin pages' events (`Page.events`, sd:16126) as `(kinds, sources, events)`.
+
+    A kind's id is its page's address, which no other page has, and an event's id starts with it, so two plugins may use
+    one key. A read that raised or took `EVENT_SECONDS` is the kind's reason in `sources`; a kind's `left_out` counts
+    the rows that could not be drawn. All reads start before the first wait, so slow ones cost one wait together."""
+    from .places import owner_areas
+    from .v2 import CORE
+    from .v2 import pages as registry
+
+    pages = [(f"page:{page.routes[0]}", page, page.events) for page in registry.PAGES[len(CORE):] if page.events is not None]
+    asked = [_ask(kind, rows, read) for kind, _, rows in pages]
+    areas = owner_areas()
+    kinds: list[dict] = []
+    sources: dict[str, str] = {}
+    events: list[dict] = []
+    for (kind, page, _), (began, answer) in zip(pages, asked, strict=True):
+        left: Counter[str] = Counter()
+        held: set[str] = set()
+        try:
+            failure = answer.exception(max(0.0, began + EVENT_SECONDS - clock.monotonic()))
+            sources[kind] = f"{type(failure).__name__}: {failure}" if failure else ""
+        except TimeoutError:
+            sources[kind] = f"no answer in {EVENT_SECONDS:g} seconds"
+        for row in [] if sources[kind] else answer.result():
+            fault, event = _event(row, held, start, end)
+            if fault:
+                left[fault] += 1
+            elif event:
+                events.append({**event, "id": f"{kind}:{event['id']}", "k": kind, "src": f"the {page.section} page",
+                               "area": areas.get(page.routes[0].split("/")[1], "personal")})
+        n = left.total()
+        kinds.append({"id": kind, "name": page.section, "icon": page.area.icon if page.area else "box",
+                      "left_out": f"{n} row{'' if n == 1 else 's'} left out: " + ", ".join(f"{m} with {why}" for why, m in left.items()) if n else ""})
+    return kinds, sources, events
+
+
 def _detail(connection, row: dict) -> str:
     """A record's detail: the runner's outcome, or for a page's command how it ended (sd:7274), else its item's
     title. The holder's title says only where the journal keeps a page's runs, so it is no detail."""
@@ -294,9 +386,9 @@ def _detail(connection, row: dict) -> str:
     return "" if row["title"] == command_journal.HOLDER_TITLE else row["title"] or ""
 
 
-def document(connection: sqlite3.Connection, *, now: str, jobs_backend=None, window: timedelta = WINDOW) -> dict:
+def document(connection: sqlite3.Connection, *, now: str, jobs_backend=None, window: timedelta = WINDOW, read=None) -> dict:
     """Every event in the `window` (24 hours) before `now`, and every journal record, newest first, and what each
-    source said."""
+    source said. `read`, the page's own, adds the plugin pages' events."""
     end = _utc(now)
     if end is None:  # the TypeError `None - window` raised, said in words: `now` is the caller's own clock stamp
         raise TypeError(f"now is not an ISO timestamp: {now!r}")
@@ -326,8 +418,14 @@ def document(connection: sqlite3.Connection, *, now: str, jobs_backend=None, win
             continue
         sources[source] = ""
         events.extend(found)
+    pages: list[dict] = []
+    if read is not None:
+        pages, answered, found = contributed(read, start, end)
+        sources.update(answered)
+        events.extend(found)
     events.sort(key=lambda event: (event["at"], event["id"]), reverse=True)
-    return {"read": _iso(end), "from": _iso(start), "to": _iso(end), "zone": _zone(connection), "kinds": list(KINDS),
+    return {"read": _iso(end), "from": _iso(start), "to": _iso(end), "zone": _zone(connection),
+            "kinds": [*KINDS, *(page["id"] for page in pages)], "pages": pages,
             "sources": sources, "undated": undated, "review_unrecorded": unrecorded["n"], "journal_skipped": skipped,
             "journal_cap": JOURNAL_CAP, "journal_unread": journal["unread"], "events": events,
             "attention": _attention(events, end - WINDOW)}

@@ -343,13 +343,14 @@ class ThePluginLifecycle(BrowserSession):
     def test_the_install_list_holds_an_unregistered_manifest_leaves_out_registered_ones_and_marks_a_clash(self):
         top = self.checkout(("demo", {"prefix": "dm", "description": "A demo page.", "dashboard": {"pages": "pages"},
                                       "config": {"greeting": {"description": "What it says."}}}),
-                            ("clash", {"prefix": "aa"}), ("plain", {"prefix": "pl"}))
+                            ("clash", {"prefix": "aa"}), ("plain", {"prefix": "pl"}), ("newer", {"prefix": "nw", "interface": 99}))
         (top / "deeper" / "two").mkdir(parents=True)
         (top / "deeper" / "two" / "sd-plugin.json").write_text('{"prefix": "dp"}', encoding="utf-8")
         upsert_repo(self.connection, str(self.tmp / "alpha"), remote="git@example.invalid:alpha.git")
         self.connection.commit()
         offered = {Path(a["root"]).name: a for a in self.read()["available"]}
-        self.assertEqual(sorted(offered), ["clash", "demo", "plain"])
+        self.assertEqual(sorted(offered), ["clash", "demo", "newer", "plain"])
+        self.assertRegex(offered["newer"]["why"], r"^Not installable: the plugin is written for interface 99 .*Update the pack")
         self.assertEqual((offered["demo"]["prefix"], offered["demo"]["description"], offered["demo"]["pages"],
                           offered["demo"]["config"], offered["demo"]["why"]), ("dm", "A demo page.", True, ["greeting"], ""))
         self.assertIsNone(offered["plain"]["description"])
@@ -3159,6 +3160,18 @@ class TheViews(PluginsPage):
         out = self.run_page("R.gone = ELS['about-bb'].html; R.kept = ELS['about-aa'].html;", self.answer("[500, {}]", doc))
         self.assertEqual(out["R"]["gone"], "<li><p>Removed. It leaves the sidebar at the next restart.</p></li>")
         self.assertIn("data-update", out["R"]["kept"])
+
+    def test_a_plugin_on_an_older_interface_shows_the_warning_and_is_loaded(self):
+        """sd:15848: from `sd plugin list`'s entry, by `installed`, to the drawn row."""
+        from sd_dashboard import settings_screen
+        from sd_dashboard.v2 import plugins
+
+        entry = {"root": "/example/alpha", "prefix": "aa", "readable": True, "interface": 1, "interfaceWarning": "written for interface 1"}
+        with mock.patch.object(plugins, "LOADED", [{"prefix": "aa", "root": "/example/alpha", "head": "a" * 40}]), \
+                mock.patch.object(plugins, "SKIPPED", []):
+            rows = settings_screen.installed([entry])
+        out = self.run_page("", self.answer("[500, {}]", {**PLUGINS_DOC, "installed": rows}))
+        self.assertIn('<p class="src">Loaded at aaaaaaaaaaaa</p><p class="src">written for interface 1</p>', out["R"]["list"])
 
     def test_a_skipped_or_not_yet_loaded_plugin_says_so_in_its_entry(self):
         doc = {**PLUGINS_DOC, "installed": [{**PLUGINS_DOC["installed"][0], "skipped": "route /aa collides with a core page", "problem": "its manifest changed"},

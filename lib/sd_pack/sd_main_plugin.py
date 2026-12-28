@@ -36,6 +36,7 @@ from sd_main_manifest import (
     validate_channels,
     validate_config,
     validate_description,
+    validate_interface,
     validate_issues,
     validate_kinds,
     validate_manifest_keys,
@@ -335,6 +336,7 @@ def add(args: argparse.Namespace) -> int:
     manifest = read_manifest(manifest_path)
 
     plugin_root = str(manifest_path.parent)
+    warning = validate_interface(manifest)
     validate_manifest_keys(manifest)
     validate_prefix(manifest, known={})
     validate_description(manifest)
@@ -365,6 +367,8 @@ def add(args: argparse.Namespace) -> int:
         set_owners(config, prefix, {**{k: "" for k in settings(config, prefix)}, **owners})
         write_config(config, config_path)
     print(f"registered {prefix} from {plugin_root}")
+    if warning:
+        print(f"warning: {prefix}: {warning}", file=sys.stderr)
     return 0
 
 
@@ -383,6 +387,20 @@ def _dashboard_block(manifest: dict[str, object], root: str) -> dict[str, object
     return {} if pages is None else {"pages": str(pages)}
 
 
+def _interface_block(manifest: dict[str, object]) -> dict[str, object]:
+    """The interface's part of `describe`: the version used, and why the pack warns or refuses (sd:15848).
+
+    `interfaceError` is not `manifestError`: that one refuses every plugin's kinds and the installer, and a version
+    mismatch is no unreadable manifest. Only this plugin's pages stop."""
+
+    version = manifest.get("interface", 1)
+    try:
+        warning = validate_interface(manifest)
+    except Refusal as refusal:
+        return {"interfaceError": str(refusal), **({"interface": version} if type(version) is int else {})}
+    return {"interface": version, **({"interfaceWarning": warning} if warning else {})}
+
+
 def describe(root: str) -> dict[str, object]:
     """One registered root, read from its manifest now rather than recalled."""
 
@@ -395,7 +413,12 @@ def describe(root: str) -> dict[str, object]:
     prefix = manifest.get("prefix")
     if isinstance(prefix, str):
         entry["prefix"] = prefix
-    entry.update(_dashboard_block(manifest, root))
+    entry.update(_interface_block(manifest))
+    # A newer interface may add a key or change the pages block. Its pages do not load here, and either refusal would
+    # refuse every plugin's kinds, or the installer, for a version mismatch (sd:15848).
+    served = "interfaceError" not in entry
+    if served:
+        entry.update(_dashboard_block(manifest, root))
     try:
         # A prefix edited since `add` to a reserved one would hold the backbone's settings (review of build/sd-3953).
         validate_prefix(manifest, known={})
@@ -428,7 +451,8 @@ def describe(root: str) -> dict[str, object]:
     try:
         # A misspelled `skills` reads as one left out, and `sd_install.py --user` would prune its files: it
         # refuses on `manifestError`. Last, so the kinds and settings above are still listed.
-        validate_manifest_keys(manifest)
+        if served:
+            validate_manifest_keys(manifest)
         entry["description"] = validate_description(manifest)  # None lists as No description (sd:15418)
         if (name := validate_name(manifest)) is not None:
             entry["name"] = name  # what Settings calls the plugin, in place of its prefix (sd:15772)
@@ -535,6 +559,8 @@ def plugin_list(args: argparse.Namespace) -> int:
             suffix = ""
         if entry.get("head"):
             suffix += f"  head: {str(entry['head'])[:12]}"
+        if said := entry.get("interfaceError") or entry.get("interfaceWarning"):
+            suffix += f"  interface: {said}"
         if entry.get("manifestError"):
             suffix += f"  manifest: {entry['manifestError']}"
         for key in ("kinds", "config", "vendor"):
@@ -738,6 +764,7 @@ def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None
 
     manifest_path = root / MANIFEST_NAME
     manifest = read_manifest(manifest_path)
+    warning = validate_interface(manifest)
     validate_manifest_keys(manifest)
     prefix = manifest.get("prefix")
     if isinstance(was, str) and prefix != was:
@@ -757,6 +784,8 @@ def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None
     validate_workflow(manifest, kinds, store)
     if (root / LOCK_NAME).exists():
         check_lock(manifest_path)
+    if warning:
+        print(f"warning: {prefix}: {warning}", file=sys.stderr)
 
 
 #: The update journal, in the checkout's git directory: written before the checkout moves, ended when the
@@ -863,6 +892,8 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     # (lead review of sd:12211).
     if target != old or commit:
         where = checkout_move(checkout, commit, branch, target)
+        if target != old:
+            agreed(checkout, old, target)
         if target != back:
             # Added to, not replaced: HEAD stays at an earlier target when git refuses this checkout.
             earlier = pending["targets"] if pending and isinstance(pending["targets"], list) else []
@@ -881,6 +912,40 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
         raise
     journal.unlink(missing_ok=True)
     return moved_lines(checkout, members, old, target)
+
+
+#: How many commits, and how many files, `update` shows before it moves a checkout.
+SHOWN = 20
+
+
+def agreed(checkout: pathlib.Path, old: str, target: str) -> None:
+    """Show what the move from `old` to `target` changes and, on a terminal, ask; a No refuses (sd:16124).
+
+    On stderr, as the question is, and indented: stdout is the result, and a caller reads the line of stderr
+    that starts with `sd: ` as the reason of a failure. A commit's subject and a path are another person's
+    text, so a character that does not print, as an escape sequence's, is a `?`.
+    """
+
+    def _shown(*args: str) -> list[str]:
+        code, out = plugin_git(checkout, *args)
+        if code:
+            raise Refusal(f"git {args[0]} in {checkout} failed, so what changes is unread and nothing moved: {out}")
+        return ["".join(c if c.isprintable() else "?" for c in line).strip() for line in out.splitlines()]
+
+    log = _shown("log", "--no-color", "--no-show-signature", "--left-right", "--format=%m %h %s", f"{old}...{target}")
+    commits = [("+" if line.startswith(">") else "-") + line[1:] for line in log]
+    more = [f"and {len(commits) - SHOWN} more commits"] if len(commits) > SHOWN else []
+    stat = _shown("diff", "--no-color", f"--stat=100,70,{SHOWN}", old, target)
+    named = _shown("diff", "--no-color", "--no-renames", "--name-only", old, target, "--", f":(glob)**/{MANIFEST_NAME}")
+    print(f"{checkout}: {old[:12]} -> {target[:12]}", file=sys.stderr)
+    for line in [*commits[:SHOWN], *more, *stat, *(f"changes a manifest: {name}" for name in named)]:
+        print(f"  {line}", file=sys.stderr)
+    if sys.stdin is None or not sys.stdin.isatty():
+        return
+    if not asked(f"Move {checkout} to {target[:12]}?"):
+        raise Refusal(f"you did not agree to the update of {checkout}, so nothing moved")
+    if clean_head(checkout) != old:
+        raise Refusal(f"{checkout} moved while the question waited, so this update stopped; run it again")
 
 
 def moved_lines(checkout: pathlib.Path, members: list[dict[str, object]], old: str, target: str) -> list[str]:

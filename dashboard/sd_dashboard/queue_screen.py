@@ -805,7 +805,7 @@ _shared: dict = {}
 _share_lock = threading.Lock()
 
 
-def shared(connection, *, now: str = "") -> dict:
+def shared(connection, *, now: str = "", machine=None) -> dict:
     """`document`, built once for the reads on one database within `SHARE_SECONDS`; each caller gets its own copy.
 
     A write through this page (`move`, `check_prs`) drops it, so the read after a write is fresh. A lane change the
@@ -813,13 +813,13 @@ def shared(connection, *, now: str = "") -> dict:
     """
     key = next((row[2] for row in connection.execute("PRAGMA database_list") if row[1] == "main"), "")
     if not key:
-        return document(connection, now=now)
+        return document(connection, now=now, machine=machine)
     # ponytail: one lock for every database file; the dashboard serves one, so no read waits on another's build.
     with _share_lock:
         kept = _shared.get(key)
         if kept is None or not 0 <= time.monotonic() - kept[0] < SHARE_SECONDS:
             started = time.monotonic()
-            kept = _shared[key] = (started, document(connection, now=now))
+            kept = _shared[key] = (started, document(connection, now=now, machine=machine))
         return copy.deepcopy(kept[1])
 
 
@@ -830,8 +830,10 @@ def forget() -> None:
         _REVIEWS.clear()  # a write here may have recorded a rebuttal: the held review reads again (sd:10814)
 
 
-def document(connection, *, now: str = "") -> dict:
-    """The page's document: the header readings and one section per repository lane."""
+def document(connection, *, now: str = "", machine=None) -> dict:
+    """The page's document: the header readings and one section per repository lane.
+
+    `machine` answers the three probes in place of this machine: `sample.MACHINE` on a sample (sd:15849)."""
     from sd_db import repos
 
     from .builds import lane_fix_state
@@ -848,9 +850,10 @@ def document(connection, *, now: str = "") -> dict:
     # machine's checkout, for display and `sd-ship -C`.
     problems = [{"repo": path, "key": managed[path]["path"], "error": "no checkout on this machine"}
                 for path in managed if path not in here]
+    probes = machine or {"gates": _gates, "load": _load, "retry": retry_help}
     with ThreadPoolExecutor(max_workers=READERS) as pool:
         # The two probes run beside the reads; the request's connection stays on this thread.
-        gates, probe = pool.submit(_gates), pool.submit(retry_help)
+        gates, probe = pool.submit(probes["gates"]), pool.submit(probes["retry"])
         answers = {path: in_process(connection, path, managed[path]["remote"]) for path in here}
         left = [path for path, answer in answers.items() if answer is None]
         answers.update(zip(left, pool.map(lane_list, left), strict=True))
@@ -882,7 +885,7 @@ def document(connection, *, now: str = "") -> dict:
                       "revision": revision(entries),
                       "runner_merge": repos.policy_merge(managed[path]["declarations"]), "host": managed[path]["lane_host"] or "hub",
                       "rows": shown})
-    return {"read": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock)), "load": _load(), "gates": gates,
+    return {"read": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock)), "load": probes["load"](), "gates": gates,
             "lanes": lanes, "problems": problems, "root": str(root) if root else None, "edits": EDITS,
             "managed": len(managed), "prs": pr_rows(connection, lanes, clock), "riders": rider_rows(connection),
             **(probe if lanes else {"retry": False})}

@@ -32,6 +32,7 @@ from sd_db import (
 )
 from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
+from sd_db.plugin_state import PACK_ROWS, drop_plugin_rows, plugin_rows
 from sd_db.ship import delivery_key
 from sd_db.writes import (
     SNOOZE_FOREVER,
@@ -284,6 +285,34 @@ class TheStateTable(WriteCase):
                 row = record_state(self.connection, "checkpoint", key="body-test", body=body)
                 stored = self.connection.execute("SELECT body FROM state WHERE id=?", (row,)).fetchone()[0]
                 self.assertEqual(json.loads(stored), body)
+
+    def test_a_plugin_reads_and_deletes_the_rows_of_its_own_prefix_alone(self):
+        """sd:15994: another plugin's rows, a pack row and a row of another kind stay."""
+        for key in ("ld:flag:a", "ld:flag:b", "ld:read:a", "ldx:flag:a", "LD:flag:a", "github", "pushed:job:1"):
+            record_state(self.connection, "watermark", key=key, body={"key": key})
+        record_state(self.connection, "heartbeat", key="ld:flag:a")
+        self.assertEqual([(row["key"], json.loads(row["body"])) for row in plugin_rows(self.connection, "ld", "flag:")],
+                         [("ld:flag:a", {"key": "ld:flag:a"}), ("ld:flag:b", {"key": "ld:flag:b"})])
+        self.assertEqual(drop_plugin_rows(self.connection, "ld", "flag:"), 2)
+        self.assertEqual([row["key"] for row in plugin_rows(self.connection, "ld")], ["ld:read:a"])
+        self.assertEqual(drop_plugin_rows(self.connection, "ld"), 1)
+        self.assertEqual(drop_plugin_rows(self.connection, "ld"), 0)
+        left = [tuple(row) for row in self.connection.execute("SELECT kind, key FROM state ORDER BY id")]
+        self.assertEqual(left, [("watermark", "ldx:flag:a"), ("watermark", "LD:flag:a"), ("watermark", "github"),
+                                ("watermark", "pushed:job:1"), ("heartbeat", "ld:flag:a")])
+
+    def test_a_prefix_that_is_no_plugins_reads_and_deletes_nothing(self):
+        """Every pack key with a `:` starts with a word `PACK_ROWS` holds, so the two message prefixes refuse too."""
+        from sd_db import today
+
+        self.assertIn(today.PUSHED, [f"{word}:" for word in PACK_ROWS])
+        record_state(self.connection, "watermark", key="pushed:job:1")
+        record_state(self.connection, "watermark", key=":odd")
+        for prefix in ("", None, "l", "ld:", "%", "LD", "ld\n", "github:", "toolongprefix", *PACK_ROWS):
+            for call in (plugin_rows, drop_plugin_rows):
+                with self.subTest(prefix=prefix, call=call.__name__), self.assertRaisesRegex(SdDbError, "plugin prefix"):
+                    call(self.connection, prefix)
+        self.assertEqual(self.connection.execute("SELECT count(*) FROM state").fetchone()[0], 2)
 
     def rows(self, kind, key):
         return self.connection.execute("SELECT id, body, resolved_at FROM state WHERE kind=? AND key IS ?",

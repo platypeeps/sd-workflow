@@ -134,7 +134,7 @@ def page_root(label: str) -> str:
 
 
 def sections(badges: dict | None = None, realms: list | None = None, pins: list | None = None, order: dict | None = None,
-             first: bool = False, feedback: bool = True) -> bytes:
+             first: bool = False, feedback: bool = True, sample: bool = False) -> bytes:
     """`/ui/sections.js`: the rail's section map, as `SHELL_COUNTS` each page's kept badge from `Badges.read`, and as
     `SHELL_REALMS` the realms the dashboard.realms row names (sd:5064), each `{id, label, place}`, which Tasks and Writing
     draw as views; `place` is the icon of a realm with a report family of its id, which the rail lists as a place (sd:5663).
@@ -148,7 +148,8 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
     but one of a document root named as a plugin page's route, which that page reads here and shows (sd:15772, sd:16092);
     the pins name the operator's own documents, so the server passes them only to a request with a session.
     `SHELL_FEEDBACK` names the repository of the core's code and of each plugin page's, so it is empty without
-    `feedback`, which the server sets only for a request with a session (sd:15865)."""
+    `feedback`, which the server sets only for a request with a session (sd:15865). `SHELL_SAMPLE` says that every row is
+    sample data (`dashboard.sh serve --sample`, sd:15849), which the shell says on every page."""
     lines = ["// The rail's section map, written by sd_dashboard/v2/__init__.py from the page registry in sd_dashboard/v2/pages/ (sd:2418),",
              "// and each page's rail badge, written on this request (sd:3446)."]
     from .. import forge, places
@@ -175,6 +176,7 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
                            named.items(), key=lambda pair: pair[1].lower()))]),
                        ("SHELL_ORDER", order or {}),
                        ("SHELL_FIRST_RUN", bool(first)),
+                       ("SHELL_SAMPLE", sample),
                        # The feedback link (operator 2026-12-24): the core's repository, and each plugin page's own.
                        ("SHELL_FEEDBACK", {"core": forge.feedback_url(page_root("")), "pages": {
                            entry.section: url for entry in added
