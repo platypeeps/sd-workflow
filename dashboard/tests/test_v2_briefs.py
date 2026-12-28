@@ -1383,6 +1383,36 @@ class TheReadMark(BriefCase):
         self.assertEqual(self.doc()["attention"]["n"], 5)
 
 
+class TheFullList(BrowserSession):
+    """Review of sd:15783: Range: All shows up to `ROWS` new briefs, and Mark all read sends each in one body, over the
+    server's 64 KB bound for a POST: the press marked nothing."""
+
+    def test_mark_all_read_takes_every_brief_the_page_can_hold(self):
+        with workflow.transaction(self.connection):
+            for n in range(briefs_screen.ROWS):
+                create_item(self.connection, kind="report", title=f"2026-09-01 - Brief {n}", status="done", source=routine_briefs.SOURCE,
+                            external_id=f"2026-09-01 - Brief {n}", fields={"brief": {
+                                "series": "Brief", "day": "2026-09-01", "at": NOW, "words": 1, "lead": "", "sha256": f"{n:064x}"}})
+        doc = json.loads(self.request("/api/briefs", headers={"Cookie": self.cookie})[2])
+        items = [{"item": b["item"], "sha256": b["sha256"]} for b in doc["briefs"] if b["new"]]
+        self.assertEqual(len(items), briefs_screen.ROWS)
+        self.assertGreater(len(json.dumps({"items": items}, separators=(",", ":"))), server.MAX_BODY)
+        status, _, answer = self.post("/api/briefs/read", {"items": items})
+        self.assertEqual((status, answer.get("error"), len(answer.get("marked", []))), (200, None, briefs_screen.ROWS))
+        self.assertEqual(briefs_screen.document(self.connection, now=NOW)["attention"]["n"], 0)
+
+    def test_the_bound_is_that_writes_alone_and_still_a_bound(self):
+        limit = next(api.limit for api in briefs_page.PAGE.api if api.path == "/api/briefs/read")
+        longest = json.dumps({"item": 2**63 - 1, "sha256": "f" * 64}) + ", "
+        self.assertGreaterEqual(limit, briefs_screen.ROWS * len(longest) + len('{"items": []}'))
+        for path, size in (("/api/briefs/read", limit), ("/api/briefs/publish", server.MAX_BODY)):
+            for over in (0, 1):
+                with self.subTest(path=path, over=over):
+                    body = {"pad": "x" * (size - len('{"pad": ""}') + over)}
+                    status, _, answer = self.post(path, body)
+                    self.assertEqual((status, answer["error"] == "A bounded request body is required."), (400, bool(over)))
+
+
 class TheAreas(BriefCase):
     """sd:15772: `/api/briefs` gives each brief its area: its series' job family's when that family is an area, else its
     repo's, else Personal."""

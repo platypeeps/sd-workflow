@@ -52,7 +52,8 @@ class Api:
     `write(payload, principal)` is a POST, with `action_route`'s contract: it returns a callable that takes a write
     connection, or raises `ValueError`. Only a write the page alone posts registers here; one v1 also posts stays in
     `action_route`. `pattern` is a full-match regex for a path with an id, and `example` a path it matches, which the
-    registry test requests. A route refuses a query string unless `query` is true.
+    registry test requests. A route refuses a query string unless `query` is true. `limit` is the most bytes a POST's
+    body may hold, as `routes.Route.limit`; 0 is the server's own bound (`server.MAX_BODY`).
     """
 
     path: str = ""
@@ -61,6 +62,7 @@ class Api:
     pattern: str = ""
     example: str = ""
     query: bool = False
+    limit: int = 0
 
     def matches(self, path: str) -> bool:
         return path == self.path if self.path else re.fullmatch(self.pattern, path) is not None

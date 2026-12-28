@@ -57,7 +57,7 @@ The loader sets `name`, the module's own name; a module does not.
 `read(read)` answers a GET with a document, or with `(status, document)`; `read.connection` is the database connection.
 `write(payload, principal)` answers a POST: it returns a callable that takes a write connection, or raises `ValueError`.
 For a path with an id, give `pattern`, a full-match regex, and `example`, a path it matches, in place of `path`.
-A route refuses a query string unless `query` is true.
+A route refuses a query string unless `query` is true. `limit` is the most bytes its POST may hold; without it the server's 64 KB bound holds.
 `Setting(key, text)` is one row. Its key is `<prefix>.<name>` or `dashboard.<name>`, and it must not repeat a manifest `config` key.
 `lines` true makes the row a list, saved whole; `pattern` is a value's full-match regex; `problems(text)` names what else is wrong with a text.
 `place_views(area)` adds an area page's Tasks, Briefs and Reports reads.
