@@ -57,6 +57,7 @@ CODE = {
     "sd_db.hub": ("configured",),
     "sd_db.operations": ("LaunchdBackend", "job_state"),
     "sd_db.paths": ("expand",),
+    "sd_db.plugin_state": ("drop_plugin_rows", "plugin_rows"),
     "sd_db.progress": ("CANCELLABLE_TASK_KINDS",),
     "sd_db.projection": ("ProjectionRefusal", "designated_rows", "mark_writing", "plan", "record_row", "request_for"),
     "sd_db.repos": ("RepoRefusal", "registered", "repo_channels", "row_for", "set_declaration"),
@@ -64,8 +65,8 @@ CODE = {
     "sd_db.untrusted": ("RULE", "wrap"),
     "sd_db.workflow": ("AREAS", "SWEEP_WAIT_QUESTION", "StaleItem", "WorkflowError", "add_item_note", "capture_task",
                        "item_area", "item_state"),
-    "sd_db.writes": ("SETTING_VALUE_LENGTH", "SettingStale", "add_note", "now", "read_settings", "set_item_fields",
-                     "set_note_body", "set_setting", "set_view", "unresolved_state"),
+    "sd_db.writes": ("SETTING_VALUE_LENGTH", "SettingStale", "add_note", "now", "read_settings", "record_state",
+                     "set_item_fields", "set_note_body", "set_setting", "set_view", "unresolved_state"),
     "sd_db.writing": ("mirror_texts", "piece_out", "piece_parked"),
     # The pack's command modules, which a plugin's own command imports beside `bin/`.
     "sd_fleet": ("agents_placeholder", "owner_slug"),

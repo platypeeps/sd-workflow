@@ -122,6 +122,8 @@ Plugin code runs in the dashboard and imports the pack's own modules: `sd_dashbo
 A plugin's own command also imports the pack's command modules, such as `sd_lib`.
 The table lists what the public plugin repository imports today, not every importable name. The pack's tests import each one, so a rename fails there and not in your plugin.
 A name outside the table can change without notice. Ask for it to join the table before you rely on it.
+A plugin keeps rows of its own with `record_state(connection, "watermark", key="<prefix>:<name>", body=...)`, one row per key.
+`plugin_rows(connection, prefix, under)` reads the rows whose key starts with `<prefix>:<under>`, and `drop_plugin_rows` deletes them. Leave `under` out for all of them.
 A name with a leading underscore is private. The ones plugins imported before they had a public name, such as `_key` for `key`, still import.
 
 | Module | Names |
@@ -155,13 +157,14 @@ A name with a leading underscore is private. The ones plugins imported before th
 | `sd_db.hub` | `configured` |
 | `sd_db.operations` | `LaunchdBackend`, `job_state` |
 | `sd_db.paths` | `expand` |
+| `sd_db.plugin_state` | `drop_plugin_rows`, `plugin_rows` |
 | `sd_db.progress` | `CANCELLABLE_TASK_KINDS` |
 | `sd_db.projection` | `ProjectionRefusal`, `designated_rows`, `mark_writing`, `plan`, `record_row`, `request_for` |
 | `sd_db.repos` | `RepoRefusal`, `registered`, `repo_channels`, `row_for`, `set_declaration` |
 | `sd_db.runner_exec` | `open_output` |
 | `sd_db.untrusted` | `RULE`, `wrap` |
 | `sd_db.workflow` | `AREAS`, `SWEEP_WAIT_QUESTION`, `StaleItem`, `WorkflowError`, `add_item_note`, `capture_task`, `item_area`, `item_state` |
-| `sd_db.writes` | `SETTING_VALUE_LENGTH`, `SettingStale`, `add_note`, `now`, `read_settings`, `set_item_fields`, `set_note_body`, `set_setting`, `set_view`, `unresolved_state` |
+| `sd_db.writes` | `SETTING_VALUE_LENGTH`, `SettingStale`, `add_note`, `now`, `read_settings`, `record_state`, `set_item_fields`, `set_note_body`, `set_setting`, `set_view`, `unresolved_state` |
 | `sd_db.writing` | `mirror_texts`, `piece_out`, `piece_parked` |
 | `sd_fleet` | `agents_placeholder`, `owner_slug` |
 | `sd_lib` | `BIN_ROOT`, `GIT_TIMEOUT_SECONDS`, `git_output`, `import_sd_db`, `imports_agents`, `main_worktree_root` |
