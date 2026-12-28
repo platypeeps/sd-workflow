@@ -488,11 +488,12 @@ window.TODAY_PINNED = [];
   // build's Retry and Send to builder post /api/queue/builds/retry (pack sd:6020, sd:16123). The view reads its
   // three documents when it first shows and on each Today read after; a source that was not read is said under the table.
   const QTYPES = ['working', 'merging', 'next', 'blocked', 'suggested', 'advisory', 'parked'], QSHOW = ['suggested', 'advisory', 'parked', 'external'];
-  // sd:13784 (operator 2026-12-12): External is a ?show= key, off by default, and no row type: off, a Jira or GitHub
-  // issue item (/api/tasks' `external`) is no suggested, parked or advisory row. Its state rows (a build, a lane
-  // entry, a PR wait) stay: they are work under way. LISTED are the types it hides.
+  // sd:13784 (operator 2026-12-12), sd:16161: External is a Show filter, off by default, over a Jira or GitHub issue
+  // item's (/api/tasks' `external`) suggested, parked and advisory rows (LISTED): on, it shows them whatever those
+  // filters say; off, none shows. Its state rows (a build, a lane entry, a PR wait) are work under way and no part of it.
   const LISTED = ['suggested', 'parked', 'advisory'];
-  const extOff = items => !qShow.has('external') && items.some(i => i != null && !!(TASKS.get(String(i)) || {}).external);
+  const isExt = items => items.some(i => i != null && !!(TASKS.get(String(i)) || {}).external);
+  const ofType = (c, t) => t === 'external' ? c.ext : c.type === t;
   // sd:12211 (operator 2026-12-04): Suggested, Advisories and Parked each show their rows and light their box; off, the box
   // counts nothing, and Parked's is not drawn (sd:15299). Parked is a ?show= key, off by default; Advisories is the setting row's toggle (sd:10915).
   const qOn = t => t === 'advisory' ? !advOff() : qShow.has(t);
@@ -832,10 +833,9 @@ window.TODAY_PINNED = [];
     // sd:13784 review, class: External must not drop a row other rows folded into. `carries` is a Parked row holding
     // its item's blocked build or lane entry (`aside`), their reasons and controls: it stays, External on or off.
     const G = new Map(), add = (repo, [type, s, tr, pr, build, approved], items = [], carries = false) => {
-      if (LISTED.includes(type) && !carries && extOff(items)) return;
       const k = repoKey(repo);
       if (!G.has(k)) G.set(k, { key: k, host: '', rows: [] });
-      G.get(k).rows.push({ type, s, tr, pr, build, approved: !!approved, items: items.filter(i => i != null).map(Number) });
+      G.get(k).rows.push({ type, s, tr, pr, build, approved: !!approved, ext: LISTED.includes(type) && isExt(items), carries, items: items.filter(i => i != null).map(Number) });
     };
     const live = new Map(), prs = ((QV.lanes || {}).prs || {}).rows || [], waits = new Set(prs.filter(p => p.item != null).map(p => Number(p.item)));
     // sd:12787 (operator 2026-12-06): each item is one row, in the box of its current state. `took` holds the items a
@@ -913,10 +913,11 @@ window.TODAY_PINNED = [];
     const pk = QV.built && QV.built.pickup, paused = new Set(pk && !pk.error ? Object.keys(pk.paused || {}).map(repoKey).filter(Boolean) : []);
     paused.forEach(k => { if (!G.has(k)) G.set(k, { key: k, host: '', rows: [] }); });
     return [...G.values()].map(g => {
-      const shown = g.rows.filter(c => (qOnly ? c.type === qOnly : !QSHOW.includes(c.type) || qOn(c.type)) && qMatch(c)).sort((a, b) => QTYPES.indexOf(a.type) - QTYPES.indexOf(b.type));
+      const ext = g.rows.filter(c => c.ext), rows = g.rows.filter(c => !c.ext || c.carries || qOn('external'));
+      const shown = rows.filter(c => (qOnly ? ofType(c, qOnly) : !QSHOW.includes(c.type) || qOn(c.type) || (c.ext && qOn('external'))) && qMatch(c)).sort((a, b) => QTYPES.indexOf(a.type) - QTYPES.indexOf(b.type));
       // pack sd:8083: a PR wait counts in review, not blocked, so no row counts twice.
-      const n = Object.fromEntries(BOXES.map(t => [t, g.rows.filter(inBox(t)).length]));
-      return { ...g, host: hosts.get(g.key) || '', paused: paused.has(g.key), shown, n, s: shown.reduce((w, c) => RANK[c.s] < RANK[w] ? c.s : w, 'queued') };
+      const n = { ...Object.fromEntries(BOXES.map(t => [t, rows.filter(inBox(t)).length])), external: ext.length };
+      return { ...g, rows, ext, host: hosts.get(g.key) || '', paused: paused.has(g.key), shown, n, s: shown.reduce((w, c) => RANK[c.s] < RANK[w] ? c.s : w, 'queued') };
     }).sort((a, b) => (a.key === '') - (b.key === '') || busy(a, b) || folder(a.key).localeCompare(folder(b.key)) || a.key.localeCompare(b.key));
   }
   // A box's rows: review holds the PR waits, each other box its type less those (pack sd:8083).
@@ -975,7 +976,8 @@ window.TODAY_PINNED = [];
     Object.entries((ACTIVE || {}).sources || {}).filter(([, why]) => why).forEach(([k, why]) => unread.push(`${SOURCE[k] || k} not read: ${why}`));
     if (ACTIVE && ACTIVE.error) unread.push(`Sessions not read: ${ACTIVE.error}`);
     const suggOff = (DOC.queues || {}).error || (DOC.queues || {}).suggested_error;
-    if (qShow.has('suggested') && suggOff) unread.push(`Suggested items not read: ${suggOff}`);
+    // sd:16161 review: said with Suggested off too, as External's count needs that read and is always drawn.
+    if (suggOff) unread.push(`Suggested items not read: ${suggOff}`);
     if (qShow.has('suggested') && !QV.tasks) unread.push(`Suggested items' and parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     else if (!QV.tasks) unread.push(`Parked tasks not read: ${QV.tasksErr || 'no answer yet'}`);
     // pack sd:7251: a filter counts its rows in every repo, before a repo with no row shown is left out.
@@ -988,14 +990,16 @@ window.TODAY_PINNED = [];
     if (!groups.some(g => g.key === qOpen)) qOpen = null;
     // sd:12211: a box whose filter goes off is no longer pressed.
     if (qTile && (qTile.repo !== qOpen || (QSHOW.includes(qTile.box) && !qOn(qTile.box)))) qTile = null;
-    // sd:13784: External is no row type, so it has no count to press.
     // sd:14284: each header count is the sum of its box over the repos the view lists (a box counts every row of
     // its repo, so filter text hides no count). A Show filter that is off counts the repos its press would list as
     // well: those with a row of its type that the filter text keeps. A tasks read that failed counts none.
-    const listed = new Set(groups), box = t => all.filter(g => listed.has(g) || (QSHOW.includes(t) && !qOn(t) && g.rows.some(c => c.type === t && qMatch(c))))
+    // sd:16161: External is no box but counts the same way. A filter that is on needs no test: its repos are listed, but
+    // for External under another filter's count (qOnly).
+    const listed = new Set(groups);
+    const box = t => all.filter(g => listed.has(g) || (QSHOW.includes(t) && (t === 'external' ? g.ext : g.rows).some(c => ofType(c, t) && qMatch(c))))
       .reduce((s, g) => s + g.n[t], 0);
-    const boxed = v => v === 'suggested' || QV.tasks ? box(v) : null;
-    const n = v => v === 'external' ? null : boxed(v);
+    // sd:16161 review: External's rows come from the Suggested read too, so either one failed leaves it no count.
+    const n = v => v === 'external' && suggOff ? null : v === 'suggested' || QV.tasks ? box(v) : null;
     // sd:10915: Advisories is the setting row's toggle, not a ?show= key; its count is the open advisory items.
     const adv = DOC.advisories;
     if (adv && adv.error) unread.push(`Advisory items not read: ${adv.error}`);
@@ -1039,7 +1043,7 @@ window.TODAY_PINNED = [];
     // pack sd:8138: a pressed box shows its rows, hidden by a Show filter or not, under a line that clears it.
     // sd:12382: a count's one-type view (qOnly) holds: the box shows only its rows of that type.
     const kids = g => { if (!qTile || qTile.repo !== g.key) return g.shown.map(c => c.tr);
-      const rows = g.rows.filter(inBox(qTile.box)).filter(c => !qOnly || c.type === qOnly).filter(qMatch).sort((a, b) => QTYPES.indexOf(a.type) - QTYPES.indexOf(b.type));
+      const rows = g.rows.filter(inBox(qTile.box)).filter(c => !qOnly || ofType(c, qOnly)).filter(qMatch).sort((a, b) => QTYPES.indexOf(a.type) - QTYPES.indexOf(b.type));
       return [html`<tr class="child tiled"><td colspan="5"><button type="button" class="linkbtn" data-tile-clear="${g.key}">${String(rows.length)} ${qTile.box} (${plural(g.rows.length, 'row')}) · Show all</button></td></tr>`, ...rows.map(c => c.tr)]; };
     // A filter shows each repo's matching rows, open or not.
     put($('queue'), groups.length ? html`${groups.map(g => html`${parent(g)}${qOpen === g.key || query ? kids(g) : ''}`)}`
@@ -1943,7 +1947,7 @@ window.TODAY_PINNED = [];
       if (e.target.closest('.n')) {
         // Lead review of sd:12211: a count press shows its type alone, so a pressed tile lets go.
         // Advisories follows qOnly here, not its setting row: the row is the fleet's (lane review of sd:12211).
-        // sd:13784 review: External is no row type, so the press keeps it as it was; the count counted under it.
+        // sd:13784 review: the other counts count issue rows while External is on, so their press keeps it as it was.
         const ext = qShow.has('external');
         qOnly = v; qTile = null; qShow.clear(); if (v !== 'advisory') qShow.add(v); if (ext) qShow.add('external'); qUrl();
         if (!QV.tasks) loadQueue(); else qAdopt();
