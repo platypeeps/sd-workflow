@@ -1855,10 +1855,16 @@ class TheRevisit(SyncCase):
 
     def test_a_stale_pull_s_read_keeps_the_jira_keys_its_text_names(self):
         """sd:16115: no windowed search returns an unchanged pull request, so this read is what reaches its text."""
-        for text, kept in (({"body": "For LOG-12."}, '["LOG-12"]'), ({"body": None}, "[]"), ({}, None)):
+        new = "https://github.com/example-org/new/pull/3"
+        ticket, done = {"body": "For LOG-12."}, {"state": "closed", "closed_at": "2026-08-20T09:00:00Z"}
+        for text, kept in ((ticket, '["LOG-12"]'), ({"body": None}, "[]"), ({}, None), ({"body": 7}, None),
+                           ({**ticket, **done}, '["LOG-12"]'), ({**ticket, **done, "merged": True}, '["LOG-12"]'),
+                           ({**ticket, "url": new}, '["LOG-12"]')):
             with self.subTest(text):
                 self.connection.execute("DELETE FROM shadow")
-                url = self.stored(3)
+                url = text.get("url") or self.stored(3)
+                if "url" in text:
+                    self.stored(3)
                 answer = pull(3, **text)
                 sync(self.connection, now=self.now, runner=QueryGh(lambda query: [], read=lambda path, answer=answer: answer))
                 self.assertEqual(self.shadow()[url]["body_keys"], kept)

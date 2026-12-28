@@ -1558,16 +1558,13 @@ def stale_shadow_rows(connection: sqlite3.Connection, *, tracker: str, outside: 
         (tracker, before, *lowered)).fetchall()
 
 
-def see_shadow(connection: sqlite3.Connection, *, tracker: str, urls, body_keys: dict | None = None) -> int:
-    """Mark the open rows of `urls` seen now, each one a direct read said is open (pack sd:5415). Returns the count.
-
-    `body_keys` holds the Jira keys such a read found in a text, by url (sd:16115); none keeps the stored ones."""
+def see_shadow(connection: sqlite3.Connection, *, tracker: str, urls) -> int:
+    """Mark the open rows of `urls` seen now, each one a direct read said is open (pack sd:5415). Returns the count."""
     stamp = now()
     with transaction(connection):
         cursor = connection.executemany(
-            "UPDATE shadow SET last_seen = ?, body_keys = COALESCE(?, body_keys) WHERE tracker = ? AND url = ? AND state = 'open'",
-            [(stamp, json.dumps(keys) if (keys := (body_keys or {}).get(url)) is not None else None, tracker, url)
-             for url in urls])
+            "UPDATE shadow SET last_seen = ? WHERE tracker = ? AND url = ? AND state = 'open'",
+            [(stamp, tracker, url) for url in urls])
     return cursor.rowcount
 
 
@@ -1604,9 +1601,7 @@ def restate_reasons(connection: sqlite3.Connection, *, tracker: str, repos: tupl
 def close_shadow(connection: sqlite3.Connection, *, tracker: str, closed: dict[str, str | None]) -> int:
     """Close the open rows of `closed`'s urls, each one a direct read said is no open issue (sd:4880).
 
-    Each url maps to the close time that read gave, or None when it gave none
-    (sd:5303). Returns the count.
-    """
+    Each url maps to the close time that read gave, or None (sd:5303). Returns the count."""
     with transaction(connection):
         cursor = connection.executemany(
             "UPDATE shadow SET state = 'closed', closed_at = ? WHERE tracker = ? AND url = ? AND state = 'open'",
@@ -1614,14 +1609,20 @@ def close_shadow(connection: sqlite3.Connection, *, tracker: str, closed: dict[s
     return cursor.rowcount
 
 
+def keep_body_keys(connection: sqlite3.Connection, *, tracker: str, keys: dict[str, list[str]]) -> None:
+    """Store the Jira keys a direct read found in each pull request's text, by url (sd:16115)."""
+    with transaction(connection):
+        connection.executemany("UPDATE shadow SET body_keys = ? WHERE tracker = ? AND lower(rtrim(url, '/')) = ?",
+                               [(json.dumps(named), tracker, url.lower().rstrip("/")) for url, named in keys.items()])
+
+
 def settle_shadow(connection: sqlite3.Connection, *, tracker: str, settled: dict[str, dict]) -> int:
     """Write what a direct read said of each open row of `settled`'s urls (pack sd:6091). Returns the count.
 
     Each url maps to `{state, closed_at, merged_at}`, and `url`, `repo` and
-    `number` when the read answered under another url: the row moved there,
-    so it takes that url; when a row already holds it, that row takes the
-    read's lifecycle and this one is dropped. A row that is no longer open
-    was written since the read, and is left alone.
+    `number` when the read answered under another url: the row takes that url,
+    or a row that already holds it takes the read's lifecycle and this one is
+    dropped. A row no longer open was written since, and is left alone.
     """
     stamp = now()
     count = 0

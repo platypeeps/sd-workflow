@@ -52,6 +52,7 @@ from .database import refuse_hub_only, transaction
 from .errors import SdDbError
 from .writes import (
     close_shadow,
+    keep_body_keys,
     open_shadow_issues,
     record_state,
     restate_reasons,
@@ -1025,8 +1026,8 @@ def revisit(client, url: str) -> dict:
         return {"unknown": f"{url}: the read says state {state!r}"}
     if kind == "pull" and payload["merged"]:
         state = "merged"
-    if kind == "pull" and state == "open" and "body" in payload:
-        answer["body_keys"] = jira_keys(payload["body"])  # a text it names no ticket in, or none at all, is `[]`
+    if kind == "pull" and isinstance(payload.get("body", 0), str | None):  # null is an empty text
+        answer["body_keys"] = jira_keys(payload["body"])
     return {**answer, "state": state, "closed_at": None if state == "open" else settled_at(payload.get("closed_at")),
             "merged_at": settled_at(payload.get("merged_at")) if state == "merged" else None}
 
@@ -1216,7 +1217,7 @@ def _sync(
     stale = revisit_rows(connection, planned, tracker=tracker, intake=intake, before=moment - STALE_AFTER,
                          seen={row["url"] for row in result.issues}, unsettled=unsettled) if result.ok else []
     settled: dict[str, dict] = {}
-    texts: dict[str, list[str] | None] = {}
+    texts: dict[str, list[str]] = {}
     unread: list[str] = []
     read: set[str] = set()
     deferred: list[str] = []
@@ -1239,7 +1240,8 @@ def _sync(
             settled[row["shadow"]] = answer
         elif row["shadow"]:
             opened.append(row["shadow"])
-            texts[row["shadow"]] = answer.get("body_keys")
+        if row["shadow"] and "body_keys" in answer:
+            texts[answer.get("url") or row["shadow"]] = answer["body_keys"]
         if row["key"] and not folded:
             # The contribution stays stale: its own queue read settles an unmoved one, and an item refused the fold.
             deferred.append(row["url"])
@@ -1282,7 +1284,8 @@ def _sync(
         written = store(connection, result.issues)
         close_shadow(connection, tracker=tracker, closed=closing)
         settle_shadow(connection, tracker=tracker, settled=settled)
-        see_shadow(connection, tracker=tracker, urls=opened, body_keys=texts)
+        see_shadow(connection, tracker=tracker, urls=opened)
+        keep_body_keys(connection, tracker=tracker, keys=texts)
         for slugs in result.reached:
             restate_reasons(connection, tracker=tracker, repos=slugs,
                             assigned=result.assigned, mentioned=result.mentioned)

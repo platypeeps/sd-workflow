@@ -90,7 +90,7 @@
       <td class="act">${window.shell.commands.rowActions(oid(r.key))}</td></tr>`;
   };
   // With closed, the window and the settled rows it could not place.
-  const unknown = () => DOC.pulls.filter(r => r.ready == null && (all() || mine(r)) && kept(r)).length;
+  const unknown = () => DOC.pulls.filter(r => r.ready == null && (all() || mine(r)) && inRepo(r) && (!bare() || r.no_ticket !== false)).length;
   // A row whose text no sync has read is not listed: its ticket can stand there (sd:16115).
   const unread = () => bare() ? listed().filter(r => r.no_ticket === null && (all() || mine(r)) && inRepo(r)).length : 0;
   const note = () => html`${unread() ? html`<p class="st-line"><span class="g-unknown">▨</span> ${plural(unread(), 'pull request')} whose text was not read, so not listed: a GitHub sync reads it</p>` : ''}${prsNote()}`;
