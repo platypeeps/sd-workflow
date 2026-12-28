@@ -5907,6 +5907,59 @@ class Landing(Lane):
         git(tree, "reset", "-q", "--hard", head)
         self.assertEqual(self.watched(1)[1][:24], "pack sd:1 Removed: workt")
 
+    def pruned(self, *, dry_run: bool) -> dict[str, Any]:
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(sd_lane.lane_prune(self.repo, self.environ, dry_run=dry_run, as_json=True), 0)
+        return json.loads(said.getvalue())
+
+    def test_a_dry_run_prune_names_the_worktrees_the_real_run_removes(self) -> None:
+        """sd:16174: the dry run said `kept topic: checked out in ...` for a merged worktree the real run removed."""
+        trees = {}
+        for item, name in enumerate(("topic", "dirty", "locked"), start=1):
+            trees[name], head = self.topic(name)
+            self.merge_lands(trees[name], item, head)
+            self.drain()
+        [first] = [entry for entry in self.entries() if entry["item"] == 1]
+        # The same tree under an older merged head: the real run finds it gone, or says so before it goes.
+        sd_lane.add_entry(self.store(), {**first, "id": sd_lane.entry_id(), "head": "0" * 40})
+        git(self.origin, "update-ref", "refs/heads/topic", first["head"])  # a remote branch the landing left
+        (trees["dirty"] / "scratch").write_text("x\n", encoding="utf-8")
+        git(self.repo, "worktree", "lock", str(trees["locked"]))
+        notes = len(self.notes)
+
+        dry = self.pruned(dry_run=True)
+        self.assertTrue(all(tree.exists() for tree in trees.values()))
+        self.assertEqual((git(self.repo, "rev-parse", "topic"), len(self.notes)), (first["head"], notes))
+        self.assertIn("topic", self.remote_branches())
+        gone = f"worktree {trees['topic']}, branch topic, origin/topic (merged head {first['head'][:12]})"
+        self.assertIn(f"Would remove: {gone}", dry["worktrees"])
+        self.assertIn(f"kept {trees['dirty']}: it has uncommitted changes", dry["worktrees"])
+        self.assertIn(f"kept {trees['locked']}: it is locked", dry["worktrees"])
+        self.assertEqual([row["branch"] for row in dry["kept"]], ["dirty", "feature", "locked"])
+
+        real = self.pruned(dry_run=False)
+        self.assertEqual([line.replace("Removed: ", "Would remove: ").removesuffix("; the builder had stopped.")
+                          for line in real["worktrees"]], dry["worktrees"])
+        self.assertEqual(real["kept"], dry["kept"])
+        self.assertEqual({name for name, tree in trees.items() if tree.exists()}, {"dirty", "locked"})
+        self.assertNotIn("topic", self.remote_branches())
+
+    def test_nothing_asks_origin_between_the_ignored_file_check_and_the_removal(self) -> None:
+        """Review of sd:16174: a slow `ls-remote` after the check let an ignored file land that the removal deleted."""
+        tree, head = self.topic()
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        ask, there = sd_lane.lane_git, []
+
+        def note_the_tree(where: pathlib.Path, *args: str) -> str | None:
+            if args[0] == "ls-remote":
+                there.append(tree.exists())
+            return ask(where, *args)
+        with patch_family(sd_lane, "lane_git", note_the_tree):
+            self.assertTrue(sd_lane.reap(self.store(), self.entries()[0]).startswith("Removed: worktree"))
+        self.assertEqual(there, [False])
+
     def test_a_merged_worktree_on_another_branch_at_the_merged_head_is_kept(self) -> None:
         """Review of sd:6727: a new task branch started at the merged head is not the merged branch."""
         tree, head = self.topic()
