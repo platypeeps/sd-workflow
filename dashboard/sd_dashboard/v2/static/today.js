@@ -2083,6 +2083,7 @@ document.addEventListener('DOMContentLoaded', () => {
       <li><b>File a task.</b> Type it in the bar above and press Enter, or open <a href="/tasks">Tasks</a>.</li>
       <li><b>Add what you need.</b> <a href="/settings#view=plugins">Settings, Plugins</a> lists the plugins you can install.</li>
       <li><b>Learn the pages.</b> <a href="/help">Help</a> says what each one is for.</li>
-    </ol>`);
+    </ol>
+    <p class="why">To see these pages with sample data first: <code>dashboard/dashboard.sh serve --sample</code>, in a terminal.</p>`);
   box.hidden = false;
 });

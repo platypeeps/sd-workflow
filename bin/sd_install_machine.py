@@ -159,6 +159,7 @@ def _next_steps(installer: Any, ctx: Any, repo: Path | None, port: int, out) -> 
     # sd:15861: the command that binds the port the config names; `serve` alone binds 8767 whatever the config holds.
     print(f"  Start the dashboard: {shlex.quote(str(ctx.checkout / 'dashboard' / 'dashboard.sh'))} serve{'' if port == 8767 else f' --port {port}'}, "
           f"then open http://127.0.0.1:{port}", file=out)
+    print(f"  Look at it with sample data first: {shlex.quote(str(ctx.checkout / 'dashboard' / 'dashboard.sh'))} serve --sample", file=out)
     print("  File a first task: sd task add \"Try sd\" --priority 3", file=out)
     if repo is None:
         print("  Set a repo up: python3 bin/sd_install.py --repo PATH", file=out)

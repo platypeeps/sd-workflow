@@ -220,6 +220,13 @@
   // Skip link: the first tab stop, ahead of the rail's 26 (review 2026-09-29, 24). main is its target.
   const main = document.querySelector('main') || body;
   if (main !== body) { main.id ||= 'main'; main.tabIndex = -1; }
+  // sample:start
+  if (window.SHELL_SAMPLE) {
+    const strip = document.createElement('p');
+    strip.id = 'sample'; strip.className = 'tile-attention'; strip.textContent = 'Sample data. Nothing here is saved.';
+    main.prepend(strip);
+  }
+  // sample:end
   const skip = document.createElement('a');
   skip.className = 'skip'; skip.href = `#${main.id || ''}`; skip.textContent = 'Skip to content';
   // icons.js prepends its sprite on DOMContentLoaded, so the link goes in after it and stays first.

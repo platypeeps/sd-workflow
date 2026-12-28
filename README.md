@@ -5,6 +5,22 @@
 [![License: MIT](https://img.shields.io/github/license/platypeeps/sd-workflow)](LICENSE)
 [![Source](https://img.shields.io/badge/source-GitHub-181717?logo=github)](https://github.com/platypeeps/sd-workflow)
 
+## Try it, or install it
+
+Look at the dashboard with sample data. It installs nothing, and Ctrl-C removes everything it made:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/platypeeps/sd-workflow/main/install.sh | sh -s -- --sample
+```
+
+Install the commands, the workflow database and the dashboard into `~/sd-workflow`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/platypeeps/sd-workflow/main/install.sh | sh
+```
+
+[docs/quickstart.md](docs/quickstart.md) says what each line does.
+
 ## Quick start, one machine
 
 The first win is a review of your own code. It needs these, and no GitHub login, `origin` or installed command:

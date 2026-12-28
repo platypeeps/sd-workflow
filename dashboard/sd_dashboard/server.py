@@ -496,6 +496,8 @@ class Dashboard(BaseHTTPRequestHandler):
     badges = None
     #: The READ_SLOTS read connections (sd:7842); `build` gives each server its own, shared by its direct listener.
     reads = None
+    #: `dashboard.sh serve --sample` (sd:15849): `_post` refuses what `sample.refused` names, and the shell says so.
+    sample = False
     #: Set once `_send` begins an answer: a failure after it cannot answer again (sd:3529).
     _started = False
 
@@ -849,7 +851,8 @@ class Dashboard(BaseHTTPRequestHandler):
                 if slot:
                     self.reads.release()
             self.badges.refresh_later(self._refresh_badges)
-        self._send(200, v2.sections(badges, realms, documents.pinned() if session else [], order, first, feedback=session),
+        self._send(200, v2.sections(badges, realms, documents.pinned() if session else [], order, first, feedback=session,
+                                       sample=self.sample),
                    "text/javascript; charset=utf-8")
 
     def _refresh_badges(self):
@@ -890,10 +893,12 @@ class Dashboard(BaseHTTPRequestHandler):
                 or not session or not re.fullmatch(r"[a-f0-9]{64}", csrf)
                 or not hmac.compare_digest(csrf, self._csrf(session))):
             return self._json(403, {"error": "Open the dashboard again before saving. The browser session, identity or origin is invalid."})
-        from . import v2
+        from . import sample, v2
         from .routes import route_for
 
         split = urlsplit(self.path)
+        if self.sample and sample.refused(split.path):
+            return self._json(403, {"error": sample.OFF})
         upload = v2.upload(split.path) if not split.query else None
         if upload is not None:
             from . import source_intake
@@ -921,6 +926,8 @@ class Dashboard(BaseHTTPRequestHandler):
             path = urlsplit(self.path)
             if path.query or path.fragment:
                 raise ValueError("Action URLs do not accept query parameters.")
+            if self.sample and sample.refused(path.path, payload):
+                return self._json(403, {"error": sample.OFF})
             action = action_route(path.path, payload, principal=context.principal,
                                  operations_backend=self.operations_backend,
                                  services_backend=self.services_backend, fleet_backend=self.fleet_backend)
@@ -1316,7 +1323,7 @@ def build(database: Path | str | None = None, *, port: int = DEFAULT_PORT,
           frontdoor: auth.FrontDoor | None = None, frontdoor_check=None,
           services_backend=None, ports_backend=None,
           peer_lookup=None, fleet_backend=None, metrics_backend=None, usage_backend=None, jev=None,
-          bind=True) -> DashboardServer:
+          bind=True, sample=False) -> DashboardServer:
     """Build the loopback server and optional, separately authenticated IP socket.
 
     `bind=False` builds both without binding: the restart probe's check, while the old server holds the ports.
@@ -1346,7 +1353,7 @@ def build(database: Path | str | None = None, *, port: int = DEFAULT_PORT,
         "peer_lookup": staticmethod(peer_lookup) if peer_lookup else None,
         "loaded_build": runtime.build_digests(),
         "served_commit": _served_commit(),
-        "badges": v2.Badges(),
+        "badges": v2.Badges(), "sample": sample,
         "reads": threading.BoundedSemaphore(READ_SLOTS),
     })
     primary = DashboardServer((host, port), handler, bind_and_activate=bind)

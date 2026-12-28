@@ -5,7 +5,24 @@ nav_order: 2
 
 # Quick start: one machine
 
-One command sets up a machine that stands alone.
+## Look first, install nothing
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/platypeeps/sd-workflow/main/install.sh | sh -s -- --sample
+```
+
+It clones the pack into a temporary folder and serves the dashboard there, with sample tasks.
+Open the address that it prints. You can file, edit and close tasks; a control that would start a job is off.
+It never opens your own database. Ctrl-C stops it and removes everything it made.
+In a clone, `dashboard/dashboard.sh serve --sample` does the same.
+
+## Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/platypeeps/sd-workflow/main/install.sh | sh
+```
+
+This line clones the pack into `~/sd-workflow` and sets up a machine that stands alone.
 You end with the commands installed, a workflow database and a dashboard in the browser.
 The command adds no scheduled job and no backup; the last section names the later step for each.
 
@@ -20,7 +37,9 @@ Two more tools are not needed yet. The command names each one that it does not f
 - `gh`, the GitHub CLI, signed in with `gh auth login`. Only shipping a change needs it.
 - A reviewer CLI, such as `codex`. Any reviewer that `providers.yaml` lists will do.
 
-## The command
+## The steps by hand
+
+`install.sh` is short; read it before you run it, or type what it runs:
 
 ```bash
 git clone https://github.com/platypeeps/sd-workflow "$HOME/sd-workflow"
@@ -28,7 +47,7 @@ cd "$HOME/sd-workflow"
 python3 bin/sd_install.py --solo
 ```
 
-To set up one of your repositories in the same run, name it:
+The install line takes no repository. By hand, name one to set it up in the same run:
 
 ```bash
 python3 bin/sd_install.py --solo ~/code/my-repo --reviewers codex
@@ -52,6 +71,8 @@ The checks run first, so a failed check writes nothing.
 7. It writes `~/.config/sd/dashboard.json` as `{"port": 8767}`, unless the file exists.
 
 A second run keeps the database and the config file, and names where each one is.
+The install line does too: it finds its clone and runs `--solo` again.
+It changes nothing when another folder already serves `sd`, or when `~/sd-workflow` is something else.
 A database file with no schema, as a run that stopped early leaves, is made whole, with or without a path.
 Without a path it also gets the first tasks.
 
@@ -63,6 +84,7 @@ After the install lines, it ends on what to run next:
 This machine stands alone: no hub, no satellite, nothing on a schedule.
   Put the commands on PATH: export PATH="<link directory>:$PATH"
   Start the dashboard: <checkout>/dashboard/dashboard.sh serve, then open http://127.0.0.1:8767
+  Look at it with sample data first: <checkout>/dashboard/dashboard.sh serve --sample
   File a first task: sd task add "Try sd" --priority 3
   Set a repo up: python3 bin/sd_install.py --repo PATH
   Later: python3 bin/sd_install.py --jobs on runs builds and merges unattended; sd db backup copies the database, which nothing backs up until then.
