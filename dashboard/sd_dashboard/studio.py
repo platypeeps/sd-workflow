@@ -639,16 +639,17 @@ def song_action(connection, values, jobs=None):
 def _film_script(folder: Path) -> tuple[list[str], Path]:
     """The `render` script of the film project `folder`, as words with no shell, and the film its `--output` names."""
     try:
-        words = shlex.split(json.loads((folder / "package.json").read_text(encoding="utf-8"))["scripts"]["render"] or "")
+        words = shlex.split(json.loads((folder / "package.json").read_text(encoding="utf-8"))["scripts"]["render"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
         raise ValueError(f"{folder.name}/package.json gives no render script ({problem}); nothing ran.") from problem
-    where, _, name = (words[words.index("--output") + 1:] or [""])[0].partition("/") if "--output" in words else ("", "", "")
-    if words[:1] != ["npx"] or words.count("--output") != 1 or where != "renders" or not file_name(name):
+    outputs = [value for flag, value in zip(words, words[1:], strict=False) if flag == "--output"]
+    name = outputs[0].removeprefix("renders/") if len(outputs) == 1 else ""
+    if words[:1] != ["npx"] or outputs != [f"renders/{name}"] or not file_name(name):
         raise ValueError(f"The render script of {folder.name}/package.json is not one npx command with "
                          "--output renders/<film>; nothing ran.")
-    renders = folder / where
-    if renders.resolve() != folder.resolve() / where:
-        raise ValueError(f"{folder.name}/{where} links to another folder; nothing ran.")
+    renders = folder / "renders"
+    if renders.resolve() != renders:
+        raise ValueError(f"{folder.name}/renders links to another folder; nothing ran.")
     return words, renders / name
 
 
@@ -660,7 +661,7 @@ def _film(folder: Path):
 
     words, film = _film_script(folder)
     staged = film.with_name(f".rerender-{uuid.uuid4().hex}.mp4")
-    words[words.index("--output") + 1] = f"{film.parent.name}/{staged.name}"
+    words[words.index("--output") + 1] = f"renders/{staged.name}"
     kept = "The last film is as it was."
 
     def call():
@@ -680,7 +681,7 @@ def _film(folder: Path):
             return 0, output
         except lib.GroupTimeout as ended:
             return None, f"{ended.stdout}{ended.stderr}\nThe render ran past {FILM_SECONDS} s and was ended. {kept}"
-        except OSError as problem:
+        except (OSError, ValueError) as problem:  # ValueError: output that is no UTF-8
             return 1, f"The render did not finish: {problem}. {kept}"
         finally:
             staged.unlink(missing_ok=True)

@@ -548,7 +548,8 @@ class TheActions(ScreenCase):
 
     def test_a_film_render_that_fails_or_writes_nothing_keeps_the_last_film(self):
         for name, script in (("fails", self.RENDERS + "exit 3\n"), ("writes nothing", "exit 0\n"),
-                             ("writes an empty file", ': > "$5"\n')):
+                             ("writes an empty file", ': > "$5"\n'),
+                             ("prints no UTF-8", self.RENDERS + "printf '\\377'\n")):
             with self.subTest(name):
                 status, answer, renders = self.film(script)
                 self.assertEqual((status, answer.get("exit")), (200, 3 if name == "fails" else 1), answer)
