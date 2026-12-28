@@ -89,12 +89,13 @@ class ThePostMergeTargetRuns(unittest.TestCase):
 
     def test_the_refresh_waits_on_the_lanes_alone_inside_the_lanes_bound(self) -> None:
         # REGRESSION sd:7209: the drain waited on every gate and lane up to 45 minutes, past the lane's 600 s,
-        # where system's post-merge skips the gate wait and bounds the rest at 420 s (system sd:5799).
+        # where system's post-merge skips the gate wait (system sd:5799). A busy lane then refused
+        # after 420 s with every lane stopped, and each later run did it again (system sd:16263): it defers.
         tool = self.tmp / "system/local-repo-sync/repo-sync.sh"
-        tool.write_text(f'echo "lanes_only=$REPO_SYNC_LANES_ONLY wait=$REPO_SYNC_DRAIN_WAIT" >> "{self.tmp}/calls"\n',
-                        encoding="utf-8")
+        tool.write_text('echo "lanes_only=$REPO_SYNC_LANES_ONLY defer=$REPO_SYNC_DEFER_BUSY wait=$REPO_SYNC_DRAIN_WAIT" '
+                        f'>> "{self.tmp}/calls"\n', encoding="utf-8")
         self.git("switch", "-q", "--detach")
-        self.assertEqual(self.post_merge()[0], "lanes_only=1 wait=420")
+        self.assertEqual(self.post_merge()[0], "lanes_only=1 defer=1 wait=60")
 
 
 if __name__ == "__main__":
