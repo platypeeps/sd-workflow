@@ -644,9 +644,9 @@ def _film_script(folder: Path) -> tuple[list[str], Path]:
         raise ValueError(f"{folder.name}/package.json gives no render script ({problem}); nothing ran.") from problem
     outputs = [value for flag, value in zip(words, words[1:], strict=False) if flag == "--output"]
     name = outputs[0].removeprefix("renders/") if len(outputs) == 1 else ""
-    if words[:1] != ["npx"] or outputs != [f"renders/{name}"] or not file_name(name):
+    if words[:1] != ["npx"] or outputs != [f"renders/{name}"] or not file_name(name) or not name.endswith(".mp4"):
         raise ValueError(f"The render script of {folder.name}/package.json is not one npx command with "
-                         "--output renders/<film>; nothing ran.")
+                         "--output renders/<film>.mp4; nothing ran.")
     renders = folder / "renders"
     if renders.resolve() != renders:
         raise ValueError(f"{folder.name}/renders links to another folder; nothing ran.")

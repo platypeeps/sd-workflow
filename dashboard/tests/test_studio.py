@@ -603,6 +603,7 @@ class TheActions(ScreenCase):
     def test_a_film_whose_script_names_no_film_in_renders_runs_nothing(self):
         for render in ("npx example render", "npx example render --output", "npx example render --output ../out.mp4",
                        "npx example render --output renders/../../x.mp4", "npx example render --output renders/.x.mp4",
+                       "npx example render --output renders/notes.txt",
                        "npx example render --output renders/a.mp4 --output renders/b.mp4", "make film --output renders/a.mp4",
                        "npx example render --output 'renders/a.mp4", "", 7, None):
             with self.subTest(render=render), self.assertRaisesRegex(ValueError, "illustrated-film/.*; nothing ran"):
