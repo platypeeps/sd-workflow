@@ -1111,7 +1111,7 @@ def age_rows(connection, *, now: datetime) -> dict[str, int]:
     (`remote.OUTCOME_BOUND`).
     `shadow`: a closed or merged row the sync has not seen since, unless any item names its url, a task-ref
     item names its issue (Tasks' `shadow_people`), a contribution key names its url (`_shadow_facts`), a
-    contribution's title or branch names its Jira key (`_with_shadow`, `_named_jira`), or it is filed by the operator (`reason` or `filed`: `repos` and `filed_view` read those); one the sync still sees would come back.
+    contribution's title, branch or text names its Jira key (`_with_shadow`, `_named_jira`), or it is filed by the operator (`reason` or `filed`: `repos` and `filed_view` read those); one the sync still sees would come back.
     `runner_run`: released, with its released lease, once every run of its build was released that long ago
     and the build is `done` with no member left to retry: a later run, and Retry, read the earlier ones; and only
     once every item the bundle built is done (Fix, Drop, the claim check), never an item's newest design run. An
@@ -1209,7 +1209,7 @@ def _named_jira(connection) -> list[int]:
     """The ids of the Jira shadow rows a contribution still names (sd:13584 blocker, ruling #139799).
 
     `contributions._with_shadow` links the Jira rows whose key a contribution's titles or branches name, by
-    `shadow_sync.jira_keys`: a pull's shadow title and branch, an item's title and `local_branch`, a
+    `shadow_sync.jira_keys`: a pull's shadow title, branch and text keys, an item's title and `local_branch`, a
     contribution key's observed title. Every such text is read here, the item's fields and the newest body
     of each contribution key whole, so a key in any of them keeps its row; the key is the url's last
     `/browse/` segment, as `shadow_sync.jira_rows` reads it. The JSON columns are read decoded, as the
@@ -1217,7 +1217,7 @@ def _named_jira(connection) -> list[int]:
     """
     low, high = _key_range("contribution:")
     texts = [text for query, args in (
-        ("SELECT title, branch FROM shadow WHERE tracker != 'jira'", ()),
+        ("SELECT title, branch, body_keys FROM shadow WHERE tracker != 'jira'", ()),
         ("SELECT title, fields FROM item", ()),
         ("SELECT body FROM state WHERE id IN (SELECT max(id) FROM state WHERE kind = 'checkpoint'"
          " AND key >= ? AND key < ? GROUP BY key)", (low, high)))

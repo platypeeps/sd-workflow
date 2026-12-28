@@ -146,15 +146,11 @@ class TheDocument(ScreenCase):
         set_setting(self.connection, "work.owners", "example-org, other-org")
         set_setting(self.connection, "work.exempt_repos", "exempt")
         self.assertEqual(marked(), (True, [1, 5, 8]))
-        # sd:16115: a build's title and branch name no ticket; an item the pull request delivers has it as its ref.
-        for number, refs in ((10, ("jira:LOG-7",)), (11, (None, "jira:LOG-8")), (12, ("github:example-org/svc#12",)), (13, (None,))):
-            pull(number, title="feat(svc): build it", branch="build/sd-42")
-            for place, ref in enumerate(refs):
-                item = self.item(f"Item {number} {place}")
-                set_item_fields(self.connection, item, source="task-ref", external_id=ref or f"plan:{number}")
-                self.note(item, f"Code delivery {HUB}/Example-Org/svc/pull/{number} at {SHA}", kind="comment")
+        # sd:16115: a build names its ticket in the text alone; a text that names none, or no stored issue, still has none.
+        for number, keys in ((10, ["LOG-1"]), (11, ["UTF-8", "LOG-1"]), (12, []), (13, ["LOG-9"]), (14, None)):
+            pull(number, title="feat(svc): build it", branch="build/sd-42", body_keys=keys)
         self.connection.commit()
-        self.assertEqual(marked(), (True, [1, 5, 8, 12, 13]))
+        self.assertEqual(marked(), (True, [1, 5, 8, 12, 13, 14]))
 
     def test_each_row_says_whether_it_is_assigned_to_or_opened_by_the_operator(self):
         # sd:5899: Show mine keeps what is assigned to the operator or theirs; a review asked of them is not, on its own.

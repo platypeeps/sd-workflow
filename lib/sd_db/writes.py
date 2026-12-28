@@ -1467,6 +1467,7 @@ def upsert_shadow(
     review_decision: str | None = None,
     checks: str | None = None,
     mergeable: str | None = None,
+    body_keys: list[str] | None = None,
 ) -> None:
     """A tracker's row, keyed by `(tracker, url)`. Seen once, then kept current.
 
@@ -1481,17 +1482,11 @@ def upsert_shadow(
     head branch and the urls of the issues it closes; None keeps the stored
     value, and `[]` says it closes none.
 
-    `updated_at` (migration 39, pack sd:5357) is when the tracker last updated
-    the row; None keeps the stored value.
-
-    `created_at`, `filed`, `status` and `assignee` (migration 40, pack sd:5496)
-    are when the tracker created the row, whether the operator filed it,
-    Jira's status name and the assignee; None keeps the stored value, and an
-    empty `assignee` says unassigned.
-
-    `review_decision`, `checks` and `mergeable` (migration 44, pack sd:6711)
-    are a pull request's review, check and merge state; None keeps the stored
-    value.
+    Of the rest None keeps the stored value too. `updated_at` (migration 39, pack sd:5357) and `created_at` are
+    the tracker's own times; `filed` is whether the operator filed the row, `status` Jira's status name, and an
+    empty `assignee` says unassigned (migration 40, pack sd:5496). `review_decision`, `checks` and `mergeable`
+    (migration 44, pack sd:6711) are a pull request's review, check and merge state, and `body_keys` (migration
+    68, sd:16115) the Jira keys its text names, `[]` for none.
 
     The conflict target is both columns, so this updates only the row this
     tracker already owns. Until sd:603 it was `url` alone and the update set
@@ -1505,8 +1500,8 @@ def upsert_shadow(
         connection.execute(
             "INSERT INTO shadow (tracker, repo, url, number, kind, title, state, "
             "author, reason, merged_at, closed_at, branch, linked_issues, updated_at, "
-            "created_at, filed, status, assignee, review_decision, checks, mergeable, first_seen, last_seen) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "created_at, filed, status, assignee, review_decision, checks, mergeable, body_keys, first_seen, last_seen) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(tracker, url) DO UPDATE SET "
             "repo = excluded.repo, number = excluded.number, kind = excluded.kind, "
             "title = excluded.title, state = excluded.state, "
@@ -1525,11 +1520,12 @@ def upsert_shadow(
             "review_decision = COALESCE(excluded.review_decision, shadow.review_decision), "
             "checks = COALESCE(excluded.checks, shadow.checks), "
             "mergeable = COALESCE(excluded.mergeable, shadow.mergeable), "
+            "body_keys = COALESCE(excluded.body_keys, shadow.body_keys), "
             "last_seen = excluded.last_seen",
             (tracker, repo, url, number, kind, title, state, author, reason, merged_at, closed_at, branch,
              None if linked_issues is None else json.dumps(list(linked_issues)), updated_at,
              created_at, None if filed is None else int(filed), status, assignee, review_decision, checks, mergeable,
-             stamp, stamp),
+             None if body_keys is None else json.dumps(list(body_keys)), stamp, stamp),
         )
 
 

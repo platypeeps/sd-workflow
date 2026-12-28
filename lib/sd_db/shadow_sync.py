@@ -158,7 +158,7 @@ query($q: String!, $n: Int!, $after: String) {
         repository { nameWithOwner }
       }
       ... on PullRequest {
-        number title url state createdAt updatedAt closedAt mergedAt headRefName
+        number title url state createdAt updatedAt closedAt mergedAt headRefName body
         reviewDecision mergeable commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
         closingIssuesReferences(first: 10) { nodes { url } }
         author { login }
@@ -581,6 +581,7 @@ def normalize(node: dict, why: str) -> dict | None:
         "closed_at": settled_at(node.get("closedAt")),
         "branch": (node.get("headRefName") or None) if isinstance(node.get("headRefName"), str) else None,
         "linked_issues": closing_issues(node) if node.get("__typename") == "PullRequest" else None,
+        "body_keys": jira_keys(node["body"]) if isinstance(node.get("body"), str) else None,
         "updated_at": node.get("updatedAt") or "",
         "created_at": settled_at(node.get("createdAt")),
         "assignee": assignees(node),
@@ -758,12 +759,12 @@ def collect(watermark: str | None, now: datetime, runner=None, *, since=None,
 def store(connection: sqlite3.Connection, issues: list[dict]) -> int:
     """Write collected issues as `shadow` rows, keyed by `(tracker, url)`.
 
-    `normalize` returns fourteen keys and this writes thirteen, plus the `reason`
+    `normalize` returns every key this writes, plus the `reason`
     `collect` derives from `why` (migration 34). `updated_at` (migration 39)
     is written as `iso` spells it, or None when it does not read, which keeps
     the stored one. `created_at`, `filed`, `status` and `assignee` (migration
     40) follow the same rule, as do a pull request's `review_decision`, `checks`
-    and `mergeable` (migration 44). The one it does not write, `why`, is not an oversight;
+    and `mergeable` (migration 44) and its `body_keys` (migration 68). The one it does not write, `why`, is not an oversight;
     the `shadow` table has no column for it, and the comment above that table
     says why and where it goes instead. It goes there *before* this runs:
     `sync` passes the same `result.issues` to `contribution_sync.refresh`
@@ -785,6 +786,7 @@ def store(connection: sqlite3.Connection, issues: list[dict]) -> int:
             closed_at=issue.get("closed_at"),
             branch=issue.get("branch"),
             linked_issues=issue.get("linked_issues"),
+            body_keys=issue.get("body_keys"),
             updated_at=settled_at(issue.get("updated_at")),
             created_at=settled_at(issue.get("created_at")),
             filed=issue.get("filed"),

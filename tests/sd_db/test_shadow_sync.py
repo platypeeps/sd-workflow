@@ -1159,7 +1159,7 @@ class TheLinks(SyncCase):
         self.assertEqual(len(runner.queries), 4)
         query = next(value for argv in runner.calls for value in argv if value.startswith("query="))
         self.assertIn("closingIssuesReferences(first: 10) { nodes { url } }", query)
-        self.assertIn("headRefName", query)
+        self.assertIn("headRefName body\n", query)
         rows = {key: value for key, value in self.links().items() if key.isdigit()}
         self.assertEqual(rows, {"10": ("fix/two-issues", json.dumps(list(closes))),
                                 "11": ("feature/LOG-12-retry", "[]"), "12": ("ABC-9-nothing", "[]")})
@@ -1168,6 +1168,18 @@ class TheLinks(SyncCase):
                          [{"key": "LOG-12", "url": "https://jira.example.test/browse/LOG-12",
                            "title": "ticket LOG-12", "state": "open"}])
         self.assertEqual(jira_links(self.connection, "Handle UTF-8 names", "ABC-9-nothing"), [])
+
+    def test_the_jira_keys_a_pull_request_s_text_names_are_kept(self):
+        """sd:16115: the keys, never the text; a text not read keeps the stored ones, an edited one replaces them."""
+        def stored(body):
+            pull = {**self.pull(10, branch="build/sd-42"), "updatedAt": iso(self.now), **body}
+            result = sync(self.connection, now=self.now, runner=QueryGh(lambda query: [pull] if "assignee:@me" in query else []))
+            self.assertTrue(result.ok, result.reason)
+            return self.shadow()[f"{self.BASE}/pull/10"]["body_keys"]
+        self.assertEqual(stored({"body": "LOG-12, step 2 of OPS-7.\n\nThe text."}), '["LOG-12", "OPS-7"]')
+        self.assertEqual(stored({}), '["LOG-12", "OPS-7"]')
+        self.assertEqual(stored({"body": None}), '["LOG-12", "OPS-7"]')
+        self.assertEqual(stored({"body": ""}), "[]")
 
     def test_jira_rows_reads_any_number_of_keys(self):
         """Lifetime history names thousands of keys; SQLite's expression depth (1000) must not bound them."""
