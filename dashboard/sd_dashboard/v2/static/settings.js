@@ -425,9 +425,11 @@ document.addEventListener('DOMContentLoaded', () => {
   // A plugin dashboard's own views (SHELL_PLUGINS `views`), in the operator's order then as declared: listed under its row
   // when it has two or more. `sub` is 1 for a sub-entry, 'view' for a view; a view's row sits one step deeper than its page's.
   const ORDER = window.SHELL_ORDER || {}, VIEWS = {}, BY_NAME = {};
+  // The rail's own default (shell.js subSort): Overview first, then by name (sd:16076).
+  const byName = (a, b) => (b === 'Overview') - (a === 'Overview') || a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
   for (const p of window.SHELL_PLUGINS || []) if ((p.views || []).length > 1) {
     const mine = Array.isArray(ORDER[p.label]) ? ORDER[p.label] : [], at = n => (mine.indexOf(n) + 1) || mine.length + 1;
-    BY_NAME[p.label] = [...p.views].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }));
+    BY_NAME[p.label] = [...p.views].sort(byName);
     VIEWS[p.label] = [...BY_NAME[p.label]].sort((a, b) => at(a) - at(b));
   }
   // sd:15785: a move saves its own list's line among the lines the row holds, and no other: a line for every list pinned
@@ -495,10 +497,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const again = [...box.querySelectorAll('button[data-move]')].filter(x => x.dataset.group === b.dataset.group && x.dataset.name === b.dataset.name && x.dataset.sub === b.dataset.sub);
     (again.find(x => x.dataset.move === b.dataset.move && !x.disabled) || again.find(x => !x.disabled))?.focus();
     // The moved list's line. An entry's holds its sub-entries, then its views: each list reads its own names from the line.
-    // The default order is the shell's for a group (railDefault), and by name for sub-entries and for views.
+    // The default order is the shell's for a group (railDefault), and Overview first, then by name, for sub-entries and for views.
     const key = b.dataset.group, own = b.dataset.sub ? subs(parents().find(x => nameOf(x) === key) || document.createElement('li')).map(nameOf) : [];
     const list = b.dataset.sub ? [...own, ...(VIEWS[key] || [])] : names(g);
-    const usual = b.dataset.sub ? [...[...own].sort((x, y) => x.localeCompare(y)), ...(BY_NAME[key] || [])] : (S.railDefault || {})[key] || [];
+    const usual = b.dataset.sub ? [...[...own].sort(byName), ...(BY_NAME[key] || [])] : (S.railDefault || {})[key] || [];
     store(text => lineSet(text, key, list.join('\n') === usual.join('\n') ? null : list));
   });
   document.getElementById('order-reset').addEventListener('click', () => store(() => '').then(ok => { if (ok) location.reload(); }));

@@ -1096,18 +1096,11 @@ def _list(key: str):
     """A core list's parser: text to problems."""
     from sd_db import messages
 
-    from . import (
-        health_collectors,
-        places,
-        reports_screen,
-        usage_screen,
-        v2,
-    )
+    from . import places, reports_screen, usage_screen, v2
 
     return {"dashboard.rail_order": lambda text: v2.parse_rail_order(text)[1],
             "dashboard.realms": lambda text: places.parse_realms(text)[1],
             "dashboard.report_families": lambda text: reports_screen.parse_families(text)[1],
-            "dashboard.disk_storage": lambda text: health_collectors.parse_storage(text)[1],
             # pack sd:9257, sd:9260: system's agent-meter reads these two.
             "dashboard.usage_providers": lambda text: usage_screen.parse_providers(text)[1],
             "dashboard.status_services": lambda text: usage_screen.parse_services(text)[1],

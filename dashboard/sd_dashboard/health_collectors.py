@@ -25,8 +25,8 @@ no answer is a reason to stay, never a pass.
 - volume use from `df -kPl`, local file systems only, so a network mount
   that does not answer cannot hold the page: the data volume (`/` where
   there is no `/System/Volumes/Data`) and every volume under `/Volumes`;
-- the folder sizes under each `storage|<path>` line of the
-  `dashboard.disk_storage` setting row (sd:5109), one `du -k -d 1` per folder
+- the folder sizes under this machine's `sd.bulk_storage_root` (sd:16073; a
+  machine that names none has no row), one `du -k -d 1`
   with what is left of the budget; a folder `du` could not finish is a row
   that says so, not a refusal of the area. A folder on a network mount
   (sd:5726: smbfs, nfs, afp, webdav, by one `mount`) gets no `du`, which
@@ -81,11 +81,9 @@ from sd_db.build_run_judge import BUILD_OUTPUT, _declared
 from sd_db.config import system_checkout
 from sd_db.teammate import CLOSED
 
-from . import documents
-
-__all__ = ["BRANCH_SECONDS", "DISK_SECONDS", "DOCTOR_SECONDS", "DU_RETRY_SECONDS", "STORAGE_KEY", "branch_scan", "disk_scan", "doctor_scan",
-           "merged_heads", "merged_tree_kept", "merged_worktrees", "parse_doctor", "parse_storage", "revision",
-           "storage_list"]
+__all__ = ["BRANCH_SECONDS", "DISK_SECONDS", "DOCTOR_SECONDS", "DU_RETRY_SECONDS", "branch_scan", "disk_scan", "doctor_scan",
+           "merged_heads", "merged_tree_kept", "merged_worktrees", "parse_doctor", "revision",
+           "storage_root"]
 
 #: Each reader's overall budget. Branches is two git calls per registered repository; Disk is df, a few git calls per repository and the du walks, which get what is left.
 BRANCH_SECONDS = 8.0
@@ -504,34 +502,18 @@ def merged_worktrees(walk: Walk, keys: list[str], heads: dict) -> dict:
     return {"trees": trees, "unread": unread, "revision": worktrees_revision(trees)}
 
 
-#: The storage folders' setting row (sd:5109).
-STORAGE_KEY = "dashboard.disk_storage"
+def storage_root() -> tuple[Path | None, str]:
+    """This machine's `sd.bulk_storage_root`, or None and why it was not read ("" when the machine names none).
 
-
-def storage_list(connection) -> tuple[str | None, str, str]:
-    """`setting_rows.text` for the storage folders: their text, its source and why it was not read.
-
-    On the caller's thread: a connection belongs to the thread that opened it, so Health reads this before the walk.
+    Its own config, never a shared row: one row named the hub's drive on every satellite (sd:16073).
     """
-    from . import setting_rows
+    from . import pack_call
 
-    return setting_rows.text(connection, STORAGE_KEY)
-
-
-def parse_storage(text: str) -> tuple[list[Path], list[str]]:
-    """The `storage|<path>` folders, and one problem per line that is not one.
-
-    `~` and `$HOME` expand; any other line is named, never guessed at.
-    """
-    roots, refused = [], []
-    for number, line, _ in documents.pipe_lines(text):
-        kind, _, value = line.partition("|")
-        value = value.strip().replace("$HOME", "~", 1) if value.strip().startswith("$HOME") else value.strip()
-        if kind.strip() != "storage" or not value:
-            refused.append(f"line {number}: {line}")
-            continue
-        roots.append(Path(value).expanduser())
-    return roots, refused
+    try:
+        value = pack_call("sd_lib", "core_setting", "bulk_storage_root")
+        return (Path(value).expanduser() if value else None), ""
+    except (ValueError, RuntimeError) as unread:  # expanduser's RuntimeError: `~name` of no user here
+        return None, f"not read: {unread}"
 
 
 def _volumes(walk: Walk) -> list[dict]:
@@ -776,26 +758,22 @@ def _storage(walk: Walk, roots: list[Path]) -> list[dict]:
     return out
 
 
-def disk_scan(connection: sqlite3.Connection, *, within: float = DISK_SECONDS, listed: tuple | None = None,
-              repo_paths: list[str] | None = None) -> dict:
-    """Volume use, each configured storage folder's sizes, merged worktrees that keep build output and build folder sizes.
+def disk_scan(connection: sqlite3.Connection, *, within: float = DISK_SECONDS, repo_paths: list[str] | None = None) -> dict:
+    """Volume use, this machine's storage folder's sizes, merged worktrees that keep build output and build folder sizes.
 
-    `listed` is `storage_list`'s answer, which Health reads on its own thread; None reads it here. `problem` says why
-    the folders were not read: then they are unknown, not "none configured".
+    `problem` says why the storage folder's setting was not read: then it is unknown, not "none".
     """
     keys = _registered(connection, repo_paths)
-    text, source, problem = listed if listed is not None else storage_list(connection)
+    root, problem = storage_root()
     walk = Walk(within, "the Disk reading")
     volumes = _volumes(walk)
     build = build_output(walk, keys)
-    roots, refused = parse_storage(text or "")
-    # Beside the storage folders, not after them: one storage du can take all that is left of the budget (sd:16026).
+    # Beside the storage folder, not after them: one storage du can take all that is left of the budget (sd:16026).
     with ThreadPoolExecutor(max_workers=1) as pool:
         sizes = pool.submit(build_sizes, walk, build["folders"])
-        storage = _storage(walk, roots)
+        storage = _storage(walk, [root] if root else [])
     build["sizes"] = sizes.result()
-    return {"volumes": volumes, "build": build, "storage": storage, "refused": refused,
-            "config": source, "problem": problem}
+    return {"volumes": volumes, "build": build, "storage": storage, "problem": problem}
 
 
 #: The heartbeat each machine's `sd services list --record` writes (sd:9757): its Disk and Services readings, keyed by
