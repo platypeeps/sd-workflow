@@ -319,7 +319,7 @@ until that event is acknowledged.
 - `sd-ship` runs at most 8 automatic review passes on a branch; the next needs `--additional-review-for`. A branch whose review began before the cap of 8 keeps the cap of 15 it began under, so its 16th pass needs the request. `--restart-review REASON` starts the review again when a reviewed head is no ancestor of the branch, as after an amend; the passes it sets aside still count toward the cap.
 - The answer is one line per blocker, `N: fix|file|reject - reason`, and nothing else. Any other form or a partial answer is refused, with an example, and the question stays open. An answer saved in another form before this rule rules nothing: the next Retry blocks before it builds, and the question is open here again and says why.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
-- The Queue's External filter, off by default, shows the items whose ref names a Jira or GitHub issue (`jira:KEY-N`, `github:owner/repo#N`). Each such row, and its Details, says who filed the issue and who owns it, `unknown` when the last sync did not say.
+- The Queue's External filter, off by default, shows the suggested, parked and advisory items whose ref names a Jira or GitHub issue (`jira:KEY-N`, `github:owner/repo#N`), whatever those filters say; its count is those rows, and a press on the count shows them alone. Each such row, and its Details, says who filed the issue and who owns it, `unknown` when the last sync did not say.
 
 ## Recovery
 

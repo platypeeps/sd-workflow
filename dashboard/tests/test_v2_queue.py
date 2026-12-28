@@ -3489,8 +3489,9 @@ class TheView(QueueView):
                             search="?show=suggested", answers=answers)
         order = re.findall(r'data-f="qshow" data-v="(\w+)"', out["R"]["filters"])
         self.assertEqual(order[-1], "external", order)
-        external = re.search(r'<button type="button" data-f="qshow" data-v="external"[^>]*>[^<]*</button>',
-                             out["R"]["filters"])
+        # sd:16161: its count, the three issue rows its press lists, as each other Show filter has one.
+        external = re.search(r'<button type="button" data-f="qshow" data-v="external"[^>]*>External'
+                             r' <span class="n">3</span></button>', out["R"]["filters"])
         assert external is not None, out["R"]["filters"]
         self.assertIn('aria-pressed="false"', external[0])
         rows = lambda html: {n: [tr for tr in html.split('<tr class="child"')[1:] if f'data-item="{n}"' in tr]  # noqa: E731
@@ -3576,6 +3577,46 @@ class TheView(QueueView):
                     self.assertEqual(out["R"]["n"], out["R"]["rows"])
                     self.assertEqual(out["R"]["n"], want[ext][v])
                     self.assertIn(f'data-v="external" aria-pressed="{str(ext).lower()}"', out["R"]["filters"])
+
+    def test_external_counts_and_shows_its_own_rows_as_each_show_filter_does(self):
+        """sd:16161: External is a Show filter as the others are: its count is the issue rows its press lists, whatever
+        Suggested and Parked say; its name shows them beside the rest, its count shows them alone."""
+        made, answers = self.external_counts()
+        issues = [made["Jira one"], made["Parked Jira"]]
+        ids = " const ids = () => { open('system'); const got = [...ELS.queue.html.matchAll(/<tr class=\"child\"[^>]*data-type=\"(\\w+)\" data-item=\"(\\d+)\"/g)].filter(m => m[1] !== 'next' && m[1] !== 'merging').map(m => Number(m[2])).sort((a, b) => a - b); open('system'); return got; };"
+        filters = " R.filters = ELS['queue-filters'].html;"
+        for show in ("", "suggested", "parked", "suggested,parked"):
+            with self.subTest(show=show):
+                out = self.run_view(self.COUNT + ids + " R.n = shown('external'); press('external'); R.on = shown('external');"
+                                    " R.with = ids(); count('external'); await flush(); R.alone = ids(); R.only = shown('external');"
+                                    + filters, search=f"?show={show}", answers=answers)
+                self.assertEqual((out["R"]["n"], out["R"]["on"], out["R"]["only"]), (2, 2, 2))
+                self.assertLessEqual(set(issues), set(out["R"]["with"]))
+                self.assertEqual(out["R"]["alone"], sorted(issues))
+                self.assertEqual(re.findall(r'data-v="(\w+)" aria-pressed="true"', out["R"]["filters"]), ["external"])
+                self.assertEqual(out["urls"][-1], {"show": "external"})
+        unread = self.run_view(self.COUNT + " R.n = shown('external');" + filters, answers={"/api/tasks": [500, {}]})
+        self.assertIn('data-v="external"', unread["R"]["filters"])
+        self.assertIsNone(unread["R"]["n"], "tasks not read: no count, never 0")
+
+    def test_the_external_count_holds_under_filter_text_and_another_filters_count(self):
+        """sd:16161: off, External counts the repos its press would list. Filter text that matches only a hidden issue
+        row still counts it, and a Suggested count's view keeps the issue rows of the repos it leaves out."""
+        from sd_dashboard import tasks_screen
+        made, _ = self.external_counts()
+        upsert_repo(self.connection, "/repos/alpha", managed=1)
+        self.connection.execute("UPDATE item SET repo = ? WHERE id = ?", ("/repos/alpha", made["Parked Jira"]))
+        answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        typed = ("document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'parked jira', view: 'queue' } }));"
+                 " await flush(); ")
+        out = self.run_view(self.COUNT + typed + "R.n = shown('external'); R.html = ELS.queue.html; press('external');"
+                            " R.on = shown('external'); R.pressed = ELS.queue.html;", search="?show=", answers=answers)
+        self.assertEqual((out["R"]["n"], out["R"]["on"]), (1, 1))
+        self.assertNotIn("Parked Jira", out["R"]["html"])
+        self.assertIn("Parked Jira", out["R"]["pressed"])
+        only = self.run_view(self.COUNT + "count('suggested'); await flush(); R.n = shown('external');",
+                             search="?show=suggested,external", answers=answers)
+        self.assertEqual(only["R"]["n"], 2)
 
     def test_an_issue_row_names_its_creator_and_owner_from_the_shadow_row(self):
         """sd:13784 ruling #127200: /api/tasks and Details carry `external` from the shadow row the ref names,
@@ -4064,6 +4105,8 @@ class TheView(QueueView):
         lane blocked) onto its Parked row; with External off (the default) that row went, and Retry, Cancel and
         Fix with it. Such a row stays; a parked issue item nothing folded into stays hidden."""
         from sd_dashboard import tasks_screen
+        while self.item("Filler, no repo") < 100:  # past the lane fixture's item numbers, which its entries take
+            pass
         built, _ = self.parked_answers(self.checkout)
         made, answers = self.parked_answers(self.checkout)
         quiet, _ = self.parked_answers(self.checkout)
@@ -4088,6 +4131,12 @@ class TheView(QueueView):
         self.assertIn("lane failed at prepare · gate failed", row(made))
         self.assertIn("by unknown · owner unknown", row(made))
         self.assertNotIn(f'data-type="parked" data-item="{quiet}"', html)
+        # sd:16161: such a row is an issue row too: External counts it and lists it with Parked off.
+        on = self.run_view(self.COUNT + "R.n = shown('external'); press('external'); open('system');"
+                           " R.html = ELS.queue.html;", answers=answers, search="?show=")
+        self.assertEqual(on["R"]["n"], 3)
+        for item in (built, made, quiet):
+            self.assertIn(f'data-type="parked" data-item="{item}"', on["R"]["html"])
 
     def test_a_hidden_advisory_parked_item_moves_none_of_its_rows_back_into_blocked(self):
         """sd:10915 review: hiding advisories dropped a parked item from the parked set too, so its blocked build and
@@ -5193,7 +5242,7 @@ class TheView(QueueView):
         out = self.run_view("R.filters = ELS['queue-filters'].html;",
                             answers={"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]})
         counts = dict(re.findall(r'data-v="(\w+)" aria-pressed="false">[^<]+<span class="n">(\d+)</span>', out["R"]["filters"]))
-        self.assertEqual(counts, {"suggested": "5", "advisory": "0", "parked": "0"})
+        self.assertEqual(counts, {"suggested": "5", "advisory": "0", "parked": "0", "external": "0"})
 
     # pack sd:7251 (#41066): a task selected once keeps its read row; a later read at another revision replaces it, so
     # its actions follow the fresh status, not the one it had when it was selected.
