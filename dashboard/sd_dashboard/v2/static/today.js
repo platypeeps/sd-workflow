@@ -781,8 +781,8 @@ window.TODAY_PINNED = [];
   function setTasks() { TD.targets(QV.tasks); TASKS = new Map((QV.tasks ? QV.tasks.rows : []).map(TD.shape).map(t => [t.key, t])); }
   // pack sd:7699: an idea kind (/api/tasks' `ideas`, reads.IDEA_KINDS) is no Queue row; ideas live on Writing.
   // sd:10915: parkedAll is every parked task, hidden advisories and watch items (sd:16261) too: the set whose blocked
-  // rows fold into Parked, so
-  // a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the ones drawn and counted.
+  // rows fold into Parked, so a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the
+  // ones drawn and counted.
   const parkedAll = () => { const ideas = new Set((QV.tasks && QV.tasks.ideas) || []); TD.targets(QV.tasks);
     return QV.tasks ? QV.tasks.rows.filter(t => t.parked && !ideas.has(t.kind)).map(TD.shape) : []; };
   const parkedTasks = () => parkedAll().filter(t => !t.watch && !advTask(t));
