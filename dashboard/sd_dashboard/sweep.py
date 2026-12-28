@@ -23,7 +23,8 @@ from pathlib import Path
 
 __all__ = ["REALMS", "judged", "lock_held", "since", "spawn", "state_dir"]
 
-#: The realms Tasks sweeps, through the mail plugin; a followup one filed carries its `<realm>-sweep:` ref.
+#: The sweeps Tasks runs through the mail plugin, one per area type (sd:16132), never an area's id: Work on each area of
+#: type work, Personal on Personal. A followup one filed carries its `<realm>-sweep:` ref.
 REALMS = ("work", "personal")
 DASHBOARD = Path(__file__).resolve().parent.parent
 

@@ -34,7 +34,7 @@ CODE = {
     "sd_dashboard.notes_screen": ("close_session", "mail_intake", "workspace"),
     "sd_dashboard.operations_screen": ("one_snapshot",),
     # `place_views` reads `briefs`, `reports` and `tasks` by name.
-    "sd_dashboard.places": ("area_of", "briefs", "checkout", "placer", "realm_of", "realms", "reports", "task_rows",
+    "sd_dashboard.places": ("area_of", "area_types", "briefs", "checkout", "placer", "realm_of", "realms", "reports", "task_rows",
                             "tasks"),
     "sd_dashboard.publish_drain": ("alive", "iso", "write_json"),
     "sd_dashboard.realm_sweep": ("ACCOUNT", "DENIED", "EXIT_ERROR", "EXIT_OK", "REAP_SECONDS", "RULE", "WITH_TOKEN",
