@@ -1853,6 +1853,16 @@ class TheRevisit(SyncCase):
                 self.assertEqual(self.states(), {url: expected})
                 self.assertEqual(self.shadow()[url]["last_seen"] > self.STALE, name == "open")
 
+    def test_a_stale_pull_s_read_keeps_the_jira_keys_its_text_names(self):
+        """sd:16115: no windowed search returns an unchanged pull request, so this read is what reaches its text."""
+        for text, kept in (({"body": "For LOG-12."}, '["LOG-12"]'), ({"body": None}, "[]"), ({}, None)):
+            with self.subTest(text):
+                self.connection.execute("DELETE FROM shadow")
+                url = self.stored(3)
+                answer = pull(3, **text)
+                sync(self.connection, now=self.now, runner=QueryGh(lambda query: [], read=lambda path, answer=answer: answer))
+                self.assertEqual(self.shadow()[url]["body_keys"], kept)
+
     def test_a_pull_read_that_cannot_settle_stays_open_and_is_named(self):
         for name, answer in (("not found", (404, {"message": "Not Found"})), ("no merged flag", (200, {
                 "html_url": f"https://github.com/{self.REPO}/pull/3", "number": 3, "state": "closed"})),

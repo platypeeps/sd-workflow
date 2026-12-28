@@ -1558,13 +1558,16 @@ def stale_shadow_rows(connection: sqlite3.Connection, *, tracker: str, outside: 
         (tracker, before, *lowered)).fetchall()
 
 
-def see_shadow(connection: sqlite3.Connection, *, tracker: str, urls) -> int:
-    """Mark the open rows of `urls` seen now, each one a direct read said is open (pack sd:5415). Returns the count."""
+def see_shadow(connection: sqlite3.Connection, *, tracker: str, urls, body_keys: dict | None = None) -> int:
+    """Mark the open rows of `urls` seen now, each one a direct read said is open (pack sd:5415). Returns the count.
+
+    `body_keys` holds the Jira keys such a read found in a text, by url (sd:16115); none keeps the stored ones."""
     stamp = now()
     with transaction(connection):
         cursor = connection.executemany(
-            "UPDATE shadow SET last_seen = ? WHERE tracker = ? AND url = ? AND state = 'open'",
-            [(stamp, tracker, url) for url in urls])
+            "UPDATE shadow SET last_seen = ?, body_keys = COALESCE(?, body_keys) WHERE tracker = ? AND url = ? AND state = 'open'",
+            [(stamp, json.dumps(keys) if (keys := (body_keys or {}).get(url)) is not None else None, tracker, url)
+             for url in urls])
     return cursor.rowcount
 
 
