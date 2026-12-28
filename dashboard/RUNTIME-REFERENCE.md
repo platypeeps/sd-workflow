@@ -141,7 +141,7 @@ the `lane retry --help` probe, beside the fleet read. A lane read that fails is 
 
 Run (sd:5886, `run_actions.py`): a button that once gave a line to copy posts `/api/actions/run` with an action name and ids.
 `run_actions.ACTIONS` is the one registry: it checks each id against the server's own rows and runs a fixed argv, never a line from the page.
-Show log and Print need an installed job; Show biggest and Show use a configured storage folder or a mount; Inspect listener a port number; Read state a tile in the tile list.
+Show log and Print need an installed job; Show biggest and Show use the machine's storage folder or a mount; Inspect listener a port number; Read state a tile in the tile list.
 Each run waits in the POST, bounded (30 s unless the action sets more), and answers 200 with its exit and the last 64 KiB of output, which Details shows.
 A refusal is a 4xx and ran nothing; a run past its bound is a 504 whose outcome is not known. The command journal keeps each run's own exit.
 Local writes use the same route: Capture idea makes the `sd store add` its line names in the server's process (`pack_call`), Write runs `repos.set_declaration` at the reading the page showed (409 when the row changed), and Post nudge runs `gh ... comment --body-file -` with the URL from the contribution row and the draft on stdin.

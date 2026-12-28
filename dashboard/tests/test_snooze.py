@@ -75,7 +75,7 @@ def volume(capacity: int, avail_kb: int) -> dict:
     return {"volumes": [{"mount": "/Volumes/data", "capacity": capacity, "avail_kb": avail_kb, "size_kb": 1024 ** 3,
                          "filesystem": "apfs"}],
             "storage": [{"root": "/data", "error": "", "folders": [{"path": "/data/runs", "kb": avail_kb}]}],
-            "config": "/config/disk.conf", "refused": [], "build": {"merged": [], "checked": 0, "unread": []}}
+            "build": {"merged": [], "checked": 0, "unread": []}}
 
 
 def credential(expires: str, *, now: str = NOW) -> dict:
