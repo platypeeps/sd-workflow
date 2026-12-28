@@ -43,7 +43,7 @@ It has one row per repo, all closed. A click opens a repo's rows under it and cl
 on the open repo closes it. The rows, in order:
 
 - working: the live items of `/api/now` (a worktree, a lane entry, a running `sd-*` command, a herdr agent or a Fix
-  note, pack sd:3466), the open build runs of `GET /api/queue/builds?show=all` (`builds.panel`: working, waiting,
+  note, pack sd:3466), the open build runs of `GET /api/queue/builds` (`builds.panel`: working, waiting,
   stalled or lost), the lead's teammate runs with worktree, branch, due time and last beat (pack sd:7221),
   a builder's gate in the lane, and the runner's queued and running builds no run holds
   (`GET /api/queue/runner`, pack sd:7115 and sd:7217);
@@ -55,8 +55,12 @@ on the open repo closes it. The rows, in order:
   soonest first, then unscheduled ones highest priority first), less any item that is live, in the lane or held by a
   build. Each row says why: `ready`, `planned for <date>` or `unscheduled P<n>`; one that is not ready shows its
   status and offers its next status, not Build. Its task is its `/api/tasks` row, read while Suggested shows, so
-  that act is on before its Details are read (pack sd:7334);
-- ended: ended build runs, and the cancelled and landed lane entries.
+  that act is on before its Details are read (pack sd:7334).
+
+An ended build run, and a cancelled or landed lane entry, is no row (sd:16123): the Queue is what moves.
+A blocked build stays, with Retry, Send to builder and Cancel. An open item in none of the lists is on Tasks.
+
+The view choice (Table, Flow, Stages) is the icon menu after the filter box, as on Tasks; it shows on this view alone.
 
 Each row's marker is its state glyph and its type in words; a repo's glyph is its worst row's.
 A repo row's detail holds nine boxes, in the flow's order (sd:12570): merging, review, next, building,
@@ -67,11 +71,11 @@ types, so a filter hides no count. Review counts the pull requests waiting on a 
 blocked rows, so no row counts twice. A box is lit only when its count is not zero; blocked lights the warning
 lamp, review the caution lamp when a PR waits on you; the cell's label says every box in words. A repo whose lane was not read says
 "lane not read" in place of the boxes, not 0.
-Suggested is on by default (pack sd:7314); All items and Ended builds are off. On, a repo that has only those rows
-shows too. `?show=` keeps the choice: no key is the default, and an empty `show=` keeps every filter off.
-All items lists no idea kind (pack sd:7699): ideas live on Writing.
+Suggested is on by default (pack sd:7314). On, a repo that has only those rows shows too. `?show=` keeps the
+choice: no key is the default, and an empty `show=` keeps every filter off.
+No list holds an idea kind (pack sd:7699): ideas live on Writing.
 Advisories (sd:10915) shows or hides the advisory items, those whose ref starts `advisory:` (one
-prefix for every filing path, sd:11244), in Suggested, All items and Parked; hidden by default. It is no `?show=` key: a press posts the
+prefix for every filing path, sd:11244), in Suggested and Parked; hidden by default. It is no `?show=` key: a press posts the
 setting row `dashboard.queue_advisories` to `/api/settings/row`, so the choice follows the operator to every
 session and machine. A read of them that failed hides none and is named under the table.
 Its button sits right after Suggested and is drawn as Suggested is (sd:11198). Each repo row's Adv box,
@@ -89,20 +93,20 @@ A pull request it could not read, or one merged while its item is open, is named
 The 30 s poll reads only the database.
 
 A live row's click shows its Details with Open item, Show build and Fix (sd:6714).
-Up, down, top, hold, release and cancel, a blocked row's Retry and Approve, a cancelled row's Re-queue and a running
+Up, down, top, hold, release and cancel, a blocked row's Retry and Approve and a running
 row's Release post `/api/queue/move`, which runs `sd-ship lane move|hold|release|cancel|retry` and nothing else.
 Each write carries the revision, head or claim the view showed, and the verb checks it again under the queue's lock,
 so a stale write is refused (409). A failure that is not a refusal answers 502 with an unknown outcome, and the view
 reads the lane again. The line above the table says the outcome in the words Needs you uses (pack sd:7315). The full rules are in `queue_screen`'s docstring.
 A build run's Cancel asks first and posts `/api/builds/<id>/cancel`; it parks the run's items, so auto-pickup
-skips them until Unpark (sd:9222), or blocks the bundle when the reap cannot confirm the stop; an ended blocked or cancelled bundle's Retry
+skips them until Unpark (sd:9222), or blocks the bundle when the reap cannot confirm the stop; a blocked build's Retry
 and Send to builder post `/api/queue/builds/retry` (pack sd:6020).
 Queue's Last 7 days moved to Metrics' Lane times view (pack sd:7233).
 
 The Timeline view is one chart on one time axis (pack sd:7681): Today's
 Landed, Jobs, Briefs and Live lanes from `/api/now`'s `track`, which carries 7
 days of marks, then one lane per Activity kind (Merges, Runs, Reviews,
-Commands) from `GET /api/activity?range=7d`, read when the view first shows
+Commands, and one per plugin page with events, sd:16126) from `GET /api/activity?range=7d`, read when the view first shows
 and on each Read again after. The 24h and 7d tiles pick the window the axis,
 the marks and the table draw; `?range=7d` keeps the longer one. A kind whose
 read failed draws a hatched lane with the reason, even in a window with no

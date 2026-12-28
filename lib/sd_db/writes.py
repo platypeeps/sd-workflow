@@ -1486,7 +1486,7 @@ def upsert_shadow(
     the tracker's own times; `filed` is whether the operator filed the row, `status` Jira's status name, and an
     empty `assignee` says unassigned (migration 40, pack sd:5496). `review_decision`, `checks` and `mergeable`
     (migration 44, pack sd:6711) are a pull request's review, check and merge state, and `body_keys` (migration
-    68, sd:16115) the Jira keys its text names, `[]` for none.
+    69, sd:16115) the Jira keys its text names, `[]` for none.
 
     The conflict target is both columns, so this updates only the row this
     tracker already owns. Until sd:603 it was `url` alone and the update set
@@ -1729,18 +1729,18 @@ def record_cost(
     usd: float | None = None,
     window_minutes: int | None = None,
     used_percent: float | None = None,
-    model: str | None = None,
+    model: str | None = None, plugin: str | None = None,
 ) -> int:
-    """One cost row. `source` says what kind of number it is; `model` the one the run reported (sd:12593)."""
+    """One cost row: `source` the kind of number, `model` the one reported (sd:12593), `plugin` whose run (sd:15847)."""
     repo = paths.key(repo)
     with transaction(connection):
         cursor = connection.execute(
             "INSERT INTO cost (call_id, timestamp, provider, bill, role, repo, build, pass, "
-            "owner_pid, tokens_in, tokens_out, usd, window_minutes, used_percent, source, model) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "owner_pid, tokens_in, tokens_out, usd, window_minutes, used_percent, source, model, plugin) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (call_id, now(), provider, bill, role, repo, build, pass_,
              owner_pid, tokens_in, tokens_out, usd, window_minutes,
-             used_percent, source, model),
+             used_percent, source, model, plugin),
         )
     return int(cursor.lastrowid)
 

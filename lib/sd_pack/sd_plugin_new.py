@@ -16,7 +16,7 @@ import sys
 import tempfile
 from typing import Any
 
-from sd_main_base import RESERVED_PREFIXES, Refusal
+from sd_main_base import INTERFACE, RESERVED_PREFIXES, Refusal
 from sd_main_manifest import NAME_LIMIT, validate_name
 
 PREFIX = re.compile(r"[a-z]{2,8}")
@@ -143,7 +143,7 @@ def plugin_new(args: Any) -> int:
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         print(f"sd plugin new: {root} exists and is not an empty folder; nothing was written", file=sys.stderr)
         return 2
-    manifest = {"prefix": prefix, "name": name,
+    manifest = {"prefix": prefix, "interface": INTERFACE, "name": name,
                 "description": f"Adds the {name} page. Replace this line: say what the plugin adds and who it is for.",
                 "dashboard": {"pages": "pages"},
                 "config": {"greeting": {"description": f"The line the {name} page shows: one line, 80 characters at most",

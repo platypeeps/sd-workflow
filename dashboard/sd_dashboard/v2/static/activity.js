@@ -15,7 +15,7 @@ addEventListener('DOMContentLoaded', () => {
   const $ = id => document.getElementById(id);
 
   // build: the sources are the document's. The design's Deploys and Mail are left out: nothing records either (sd:2212).
-  const KINDS = [
+  const CORE_KINDS = [
     { id: 'merge', name: 'Merges', icon: 'git-pull-request', src: 'sd-ship delivery notes' },
     { id: 'run', name: 'Runs', icon: 'play', src: 'runner builds and launchd jobs' },
     // build: a review is the one its merge carried, from the delivery note (sd:2211); one that never shipped is not recorded.
@@ -24,9 +24,12 @@ addEventListener('DOMContentLoaded', () => {
     // sd:15772: each message the notification hook sent, and through which channel (ntfy, a plugin's own).
     { id: 'notify', name: 'Notifications', icon: 'bell-ring', src: 'the messages sd notify sent, by channel' },
   ];
+  // sd:16126: the document names one more kind per plugin page that has events. Its id starts with page:, and `page` marks it.
+  let KINDS = CORE_KINDS;
   const SOURCES = { merge: ['merge'], run: ['run', 'job'], review: ['review'], command: ['command'], notify: ['notify'] };
   const GLYPH = { ok: '●', caution: '▲', warning: '■', queued: '◌', unknown: '▨' };
   const kindOf = id => KINDS.find(k => k.id === id);
+  const kindWord = id => kindOf(id)?.page ? kindOf(id).name : id;
   const hhmm = iso => iso.slice(11, 16);
   const ago = iso => { const m = Math.round((OBSERVED - Date.parse(iso)) / 60000); return m < 60 ? `${m}m ago` : `${Math.round(m / 60)}h ago`; };
   // The document holds the 24 hours, or the 7 days a ?range=7d link asks for (Today's Timeline, pack sd:7681), and, for the
@@ -38,8 +41,8 @@ addEventListener('DOMContentLoaded', () => {
   // A kind is unknown when every source behind it failed to read this time: unknown is not zero.
   const unknownWhy = k => {
     if (!DOC) return 'not read yet';
-    const src = SOURCES[k] || [];
-    return src.length && src.every(s => DOC.sources[s]) ? src.map(s => DOC.sources[s]).join('; ') : '';
+    const src = SOURCES[k] || [k];
+    return src.every(s => DOC.sources[s]) ? src.map(s => DOC.sources[s]).join('; ') : '';
   };
     // build: the reader (read.js, sd:2418; adopted by sd:2489) holds the guards. Of overlapping reads only the newest draws;
   // an event the read no longer lists loses its pick and runs no command; a failed load leaves no row, object or observed
@@ -47,6 +50,8 @@ addEventListener('DOMContentLoaded', () => {
   const activity = window.shell.read({
     source: () => F.range === '7d' ? '/api/activity?range=7d' : '/api/activity', what: 'the events',
     adopt: doc => {
+      KINDS = [...CORE_KINDS, ...(doc.pages || []).map(p => ({ ...p, page: true }))];
+      F.kind.forEach(k => { if (!kindOf(k)) F.kind.delete(k); }); // an address that names a page no plugin has now
       DOC = doc; EVENTS = doc.events; OBSERVED = Date.parse(doc.read); RANGE = { from: Date.parse(doc.from), to: Date.parse(doc.to) };
       document.body.dataset.observed = doc.read;
       REPOS = Object.entries(EVENTS.reduce((a, e) => (e.repo && (a[e.repo] = (a[e.repo] || 0) + 1), a), {})).sort((a, b) => b[1] - a[1]);
@@ -54,7 +59,7 @@ addEventListener('DOMContentLoaded', () => {
       Object.keys(OUTPUT).forEach(id => { if (!ids.has(id)) delete OUTPUT[id]; });
       const failed = Object.entries(doc.sources).filter(([, why]) => why);
       return { objects: EVENTS.map(objectOf),
-        state: failed.length ? { kind: 'partial', text: failed.map(([s, why]) => `${s}: ${why}`).join(' · '), source: '/api/activity' }
+        state: failed.length ? { kind: 'partial', text: failed.map(([s, why]) => `${kindWord(s)}: ${why}`).join(' · '), source: '/api/activity' }
           : !EVENTS.some(inWindow) ? { kind: 'empty', text: `No merge, run, review or command in the last ${F.range === '7d' ? '7 days' : '24 hours'}.` } : null };
     },
     clear: () => { DOC = null; EVENTS = []; REPOS = []; Object.keys(OUTPUT).forEach(id => delete OUTPUT[id]); delete document.body.dataset.observed; },
@@ -79,17 +84,18 @@ addEventListener('DOMContentLoaded', () => {
   // ---------- State (mirrored in the URL) ----------
   const F = { kind: new Set(), repo: new Set(), state: '', q: '', range: '24h' }; // 7d is a read of its own; all, every event read and the journal's older records too, only a link sets (palette.py)
   const RANGES = ['1h', '24h', '7d'];
-  let page = 1, size = 50, selected = null;
+  let page = 1, size = 50, selected = null, seek = null; // seek: the row a link names, until the events are read
   function readURL() {
     const p = new URLSearchParams(location.search);
     // A kind the page does not draw (an old link's deploy or mail) is dropped, or it would hide every row.
-    (p.get('kind') || '').split(',').filter(v => kindOf(v)).forEach(v => F.kind.add(v));
+    (p.get('kind') || '').split(',').filter(v => kindOf(v) || v.startsWith('page:')).forEach(v => F.kind.add(v));
     (p.get('repo') || '').split(',').filter(Boolean).forEach(v => F.repo.add(v));
     F.state = p.get('state') || ''; F.q = p.get('q') || ''; F.range = [...RANGES, 'all'].includes(p.get('range')) ? p.get('range') : '24h';
     const asked = Number(p.get('page'));
     page = Number.isInteger(asked) && asked > 0 ? asked : 1; // a page is a positive integer; anything else is the first page
     size = [25, 50, 100, 200].includes(+p.get('size')) ? +p.get('size') : 50;
     selected = window.shell.row() || null;
+    seek = p.get('page') ? null : selected;
   }
   function writeURL() {
     const p = new URLSearchParams();
@@ -139,7 +145,7 @@ addEventListener('DOMContentLoaded', () => {
       review: html`<span class="ph"><b>${n('review', 'caution')}</b> adjudicated</span> · <span class="ph">${n('review', 'ok')} clean</span>${DOC?.review_unrecorded ? html` · <span class="ph">${plural(DOC.review_unrecorded, 'merge')} unrecorded</span>` : ''}`,
     };
     // sd:6697: no Observed cell; the shell's Read again is the page's one re-read.
-    put($('annunciator'), cells(KINDS.map(k => cell(k, VAL[k.id] || ''))));
+    put($('annunciator'), cells(KINDS.map(k => cell(k, VAL[k.id] || html`<span class="ph"><b>${n(k.id)}</b> ${n(k.id) === 1 ? 'event' : 'events'}</span> · <span class="ph">${n(k.id, 'warning')} failed</span>`))));
   }
   $('annunciator').addEventListener('click', e => {
     const c = e.target.closest('button.cell'); if (!c) return;
@@ -162,7 +168,7 @@ addEventListener('DOMContentLoaded', () => {
       label: html`<span class="g-${s}" aria-hidden="true">${g}</span><span class="n">${count(s)}</span><span class="sr"> ${w}</span>` })))}
       ${range('range', F.range === 'all' ? [...RANGES, 'all'] : RANGES, F.range)}
       ${REPOS.length || F.repo.size ? html`<button type="button" class="pick" id="repo-btn" aria-haspopup="listbox" aria-expanded="${String(!pop.hidden)}" aria-controls="repo-pop">Repo${F.repo.size ? html` <span class="n">· ${String(F.repo.size)}</span>` : ''}</button>` : ''}
-      ${[...F.kind].map(k => tok('kind', k, kindOf(k).name))}${[...F.repo].map(r => tok('repo', r, r))}${F.q ? tok('q', '', `“${F.q}”`) : ''}`, { clear: active() }));
+      ${[...F.kind].map(k => tok('kind', k, kindOf(k)?.name || k))}${[...F.repo].map(r => tok('repo', r, r))}${F.q ? tok('q', '', `“${F.q}”`) : ''}`, { clear: active() }));
     if (held === 'f-range') $(held).focus(); // a 7-day read redraws the bar after the pick
     window.shell.view.split('timeline', EVENTS.filter(fits));
   }
@@ -233,6 +239,8 @@ addEventListener('DOMContentLoaded', () => {
   const whereOf = e => e.k === 'command' || e.k === 'run' ? (e.item ? `sd:${e.item}` : e.job || e.ref || '') : e.ref || '';
   function renderRows() {
     const all = EVENTS.filter(match);
+    // A link that names a row and no page opens on that row's page: Today's timeline lists more events than one page holds.
+    if (seek && EVENTS.length) { page = Math.floor(Math.max(0, all.findIndex(e => e.id === seek)) / size) + 1; seek = null; }
     const pages = Math.max(1, Math.ceil(all.length / size)); page = Math.min(page, pages);
     const rows = all.slice((page - 1) * size, page * size);
     const perHour = all.reduce((a, e) => (a[e.at.slice(0, 13)] = (a[e.at.slice(0, 13)] || 0) + 1, a), {});
@@ -243,7 +251,7 @@ addEventListener('DOMContentLoaded', () => {
       return html`${band}<tr data-id="${e.id}" data-changed="${e.at}" aria-selected="${String(e.id === selected)}">
         <td class="t"><time datetime="${e.at}" title="${ago(e.at)}">${hhmm(e.at)}</time></td>
         <td class="g g-${e.s}">${GLYPH[e.s] || GLYPH.unknown}<span class="sr">${e.s}</span></td>
-        <td class="k">${ICON(kindOf(e.k).icon)}${e.k}</td>
+        <td class="k">${ICON(kindOf(e.k).icon)}${kindWord(e.k)}</td>
         <td class="what"><button type="button">${e.what}<small>${sub || ''}</small></button></td>
         <td class="ref">${whereOf(e)}</td>
         <td class="act">${C.rowActions(e.id)}</td></tr>`;
@@ -261,8 +269,9 @@ addEventListener('DOMContentLoaded', () => {
     $('journal-note').hidden = !skipped && !DOC?.journal_unread;
     put($('journal-note'), html`${skipped ? `${plural(skipped, 'exec note')} no known writer left ${skipped === 1 ? 'is' : 'are'} skipped.` : ''}${skipped && DOC?.journal_unread ? ' ' : ''}${DOC?.journal_unread ? `The journal reads the latest ${String(DOC.journal_cap)} exec notes; ${String(DOC.journal_unread)} older are not read.` : ''}`);
     const undated = DOC?.undated || [];
-    $('undated').hidden = !undated.length;
-    put($('undated'), undated.length ? html`${undated.join(', ')} failed or ${undated.length === 1 ? 'was' : 'were'} interrupted with no readable log time, so ${undated.length === 1 ? 'it has' : 'they have'} no place on this timeline. Management lists every job's state.` : html``);
+    const leftOut = KINDS.filter(k => k.left_out).map(k => `${k.name}: ${k.left_out}. `).join('');
+    $('undated').hidden = !undated.length && !leftOut;
+    put($('undated'), html`${leftOut}${undated.length ? html`${undated.join(', ')} failed or ${undated.length === 1 ? 'was' : 'were'} interrupted with no readable log time, so ${undated.length === 1 ? 'it has' : 'they have'} no place on this timeline. Management lists every job's state.` : ''}`);
   }
   $('empty').addEventListener('click', e => { if (e.target.closest('[data-clear]')) clearAll(); });
   $('pager').addEventListener('click', e => {
@@ -557,6 +566,7 @@ addEventListener('DOMContentLoaded', () => {
     if (e.k === 'command') Object.assign(f, { Note: String(e.note), Item: e.item ? `sd:${e.item} · ${e.title || ''}` : '—', Command: e.command, Scope: e.scope || 'not recorded',
       Started: utc(e.started), Ended: utc(e.ended), Exit: e.exit == null ? (e.ended ? 'none recorded' : 'still running') : String(e.exit), Session: e.who || '—',
       Output: e.source === 'runner' ? 'in the retained clone (a runner record)' : e.expired ? `expired ${e.expired}` : 'Show output reads it' });
+    if (kindOf(e.k).page) Object.assign(f, { Detail: e.detail || '—', ...(e.url ? { Link: html`<a href="${e.url}" target="_blank" rel="noopener noreferrer">${e.url}</a>` } : {}) });
     f.Source = e.src;
     return f;
   }
@@ -564,14 +574,14 @@ addEventListener('DOMContentLoaded', () => {
     const e = EVENTS.find(v => v.id === id); if (!e) return;
     tbody.querySelectorAll('tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', String(tr.dataset.id === id)));
     const k = kindOf(e.k), out = OUTPUT[id];
-    put(details, html`<p class="kind"><span class="g-${e.s}" aria-hidden="true">${GLYPH[e.s] || GLYPH.unknown}</span> ${k.name.replace(/s$/, '')} · ${e.s}</p>
+    put(details, html`<p class="kind"><span class="g-${e.s}" aria-hidden="true">${GLYPH[e.s] || GLYPH.unknown}</span> ${k.page ? k.name : k.name.replace(/s$/, '')} · ${e.s}</p>
       <h2>${e.what}</h2>
       <dl>${Object.entries(facts(e)).map(([a, b]) => html`<dt>${a}</dt><dd>${b}</dd>`)}</dl>
       <h3>Act</h3>${C.bar(id)}
       ${out ? html`<h3>Output</h3>${out.error ? html`<p class="why">${out.error}</p>` : html`<p class="why">${out.state}${out.expired ? ' · the prune removed the output file' : ''}</p><pre class="cli"><code>${out.output || '(no output)'}</code></pre>`}` : ''}
       ${e.k === 'run' && e.status === 'blocked' ? html`<p class="why">Blocked means the runner stopped and wants a decision. The reason is in the build log: <code>sd builds get ${String(e.n)}</code>.</p>` : ''}`);
     C.select(id);
-    suggest([`Why did this ${e.k} happen?`, 'What else changed in this hour?', e.repo ? `Show all activity in ${e.repo}` : 'Rank what I should look at first']);
+    suggest([k.page ? `Why did this happen: ${e.what}?` : `Why did this ${e.k} happen?`, 'What else changed in this hour?', e.repo ? `Show all activity in ${e.repo}` : 'Rank what I should look at first']);
     swap();
   }
   function select(id, open) { selected = id; show(id); if (open) openPane('tab-details'); }

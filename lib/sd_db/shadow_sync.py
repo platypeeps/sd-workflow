@@ -766,7 +766,7 @@ def store(connection: sqlite3.Connection, issues: list[dict]) -> int:
     is written as `iso` spells it, or None when it does not read, which keeps
     the stored one. `created_at`, `filed`, `status` and `assignee` (migration
     40) follow the same rule, as do a pull request's `review_decision`, `checks`
-    and `mergeable` (migration 44) and its `body_keys` (migration 68). The one it does not write, `why`, is not an oversight;
+    and `mergeable` (migration 44) and its `body_keys` (migration 69). The one it does not write, `why`, is not an oversight;
     the `shadow` table has no column for it, and the comment above that table
     says why and where it goes instead. It goes there *before* this runs:
     `sync` passes the same `result.issues` to `contribution_sync.refresh`

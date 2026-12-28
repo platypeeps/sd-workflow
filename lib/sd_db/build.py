@@ -125,7 +125,6 @@ from .build_base import dispatcher_gone as dispatcher_gone
 from .build_base import dispatcher_refusal as dispatcher_refusal
 from .build_base import dispatcher_why as dispatcher_why
 from .build_base import draft_design as draft_design
-from .build_base import ended_runs as ended_runs
 from .build_base import finished_seconds as finished_seconds
 from .build_base import github_repository as github_repository
 from .build_base import hand_park as hand_park

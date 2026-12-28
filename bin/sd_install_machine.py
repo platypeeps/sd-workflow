@@ -20,7 +20,7 @@ from typing import Any
 
 #: The tasks a new workflow database starts with: the first steps, so Tasks and `sd today` have something real to show.
 FIRST_TASKS = ("Read the quick start: docs/quickstart.md in the sd checkout",
-               "Register a repository: python3 bin/sd_install.py --repo PATH",
+               "Register a repository: in the sd checkout, run python3 bin/sd_install.py --repo PATH",
                "Open Settings, Plugins in the dashboard and install what you need")
 
 
@@ -153,20 +153,23 @@ def _next_steps(installer: Any, ctx: Any, repo: Path | None, port: int, out) -> 
     """What `--solo` ends on: where the commands are, how to start the dashboard at `port`, and each tool the machine lacks."""
     search = ctx.environ.get("PATH")
     links = installer.link_directory(ctx, installer.read_receipt(ctx.receipt))
+    # The install line runs from any folder, so each command names its file in full (sd:15849).
+    script = f"python3 {shlex.quote(str(ctx.checkout / 'bin' / 'sd_install.py'))}"
     print("\nThis machine stands alone: no hub, no satellite, nothing on a schedule.", file=out)
     if str(links) not in (search or "").split(os.pathsep):
         print(f"  Put the commands on PATH: export PATH=\"{links}:$PATH\"", file=out)
     # sd:15861: the command that binds the port the config names; `serve` alone binds 8767 whatever the config holds.
     print(f"  Start the dashboard: {shlex.quote(str(ctx.checkout / 'dashboard' / 'dashboard.sh'))} serve{'' if port == 8767 else f' --port {port}'}, "
           f"then open http://127.0.0.1:{port}", file=out)
+    print(f"  Look at it with sample data first: {shlex.quote(str(ctx.checkout / 'dashboard' / 'dashboard.sh'))} serve --sample", file=out)
     print("  File a first task: sd task add \"Try sd\" --priority 3", file=out)
     if repo is None:
-        print("  Set a repo up: python3 bin/sd_install.py --repo PATH", file=out)
+        print(f"  Set a repo up: {script} --repo PATH", file=out)
     for tool, why in (("gh", "shipping a change needs `gh auth login`"), ("codex", "a second model reviews each change; "
                       "any reviewer in providers.yaml will do")):
         if shutil.which(tool, path=search) is None:
             print(f"  Not found: {tool}. {why[0].upper()}{why[1:]}.", file=out)
-    print("  Later: python3 bin/sd_install.py --jobs on runs builds and merges unattended; sd db backup copies the "
+    print(f"  Later: {script} --jobs on runs builds and merges unattended; sd db backup copies the "
           "database, which nothing backs up until then.", file=out)
 
 

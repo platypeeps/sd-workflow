@@ -326,6 +326,14 @@ cmd_serve() {
     echo "dashboard: missing installed runtime $runtime_python; run the pack's setup or set SD_DASHBOARD_PYTHON to its provisioned interpreter" >&2
     exit 1
   fi
+  if [ "${1:-}" = --sample ]; then
+    # `sample child` is the entry that writes the rows, for the sample's own parent only: pass no argument on.
+    if [ "$#" -ne 1 ]; then
+      echo "usage: dashboard.sh serve --sample (it takes no other argument)" >&2
+      exit 2
+    fi
+    exec "$runtime_python" -I "$DIR/sd_dashboard/bootstrap.py" sample
+  fi
   exec "$runtime_python" -I "$DIR/sd_dashboard/bootstrap.py" server "$@"
 }
 
@@ -419,7 +427,9 @@ usage: dashboard.sh tile <tab> | serve | preflight | install | health | grants |
   serve            Today, Backlog, Writing and item controls.
                    All reads/writes use `sd_db`. Binds loopback; optional ip_origin
                    adds a listener on this node's Tailscale IP with peer authentication.
-                   --config, --port and --database select explicit settings
+                   --config, --port and --database select explicit settings.
+                   --sample, alone, serves sample data from a temporary home
+                   on a free port; Ctrl-C removes it
   preflight        read config, the pack's library, database, LaunchAgent and
                    Tailscale Serve; print a reviewable plan and fingerprint
   install          preview by default. --apply --expected-fingerprint SHA

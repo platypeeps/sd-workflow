@@ -16,11 +16,13 @@ def _read(read):
     if set(asked) - {"range"} or len(span) != 1 or span[0] not in activity_screen.RANGES:
         return 400, {"error": f"Activity takes a range, {' or '.join(activity_screen.RANGES)}."}
     doc = activity_screen.document(read.connection, now=read.now, jobs_backend=read.jobs,
-                                   window=activity_screen.RANGES[span[0]])
+                                   window=activity_screen.RANGES[span[0]], read=read)
     from ...places import placer
 
     area = placer(read.connection)
     for event in doc["events"]:
+        if "area" in event:  # a plugin page's event has its plugin's
+            continue
         slug = f"{event['owner']}/{event['repo']}" if event.get("owner") else None
         event["area"] = area(repo=event.pop("path", None), slug=slug, job=event["id"].removeprefix("job:"))
     return doc

@@ -18,6 +18,7 @@ An installed plugin runs inside the dashboard, with your rights. Install only co
 | Key | Rule |
 |---|---|
 | `prefix` | Required. Two to eight lowercase letters, unique among your plugins. `sd` and the core settings namespaces are reserved. |
+| `interface` | The interface version the plugin was written for, a whole number. Left out, it reads as 1. See [Interface versions](#interface-versions). |
 | `name` | The display name, in place of the prefix. One line, 40 characters at most. |
 | `description` | What the plugin adds and for whom. One line, 300 characters at most. |
 | `dashboard` | `pages`: a folder inside the plugin that holds the page modules. No other key: `actions` refuses, as nothing ran one. |
@@ -25,7 +26,7 @@ An installed plugin runs inside the dashboard, with your rights. Install only co
 | `channels` | The ways the plugin delivers one message to you, each `{id, label, send}`. `send` is the command as a list, with `{title}` and `{body}`. A message that starts with a hyphen gets a space in front unless `--` stands before it. |
 | `skills`, `agents`, `bin` | Names whose files `sd_install.py --user` installs: `skills/<name>/SKILL.md`, `agents/<name>.md`, `bin/<name>`. |
 
-`kinds`, `store`, `workflow`, `issues`, `vendor` and `interface` are for plugins that keep notes of their own.
+`kinds`, `store`, `workflow`, `issues` and `vendor` are for plugins that keep notes of their own.
 [Domain packs](domain-packs.md) covers each of those blocks.
 Every path in a manifest is relative, stays inside the plugin, and must exist when you install.
 
@@ -49,7 +50,7 @@ The fields of `Page` a module may set. The first four are required:
 - `settings`: rows that the plugin's Settings view lists and saves, each a `Setting`.
 - `actions`: Run actions, each an `Action(name, label, check)`. `name` is `<prefix>.<verb>`, and `check(connection, values, jobs)` answers the step to run or raises `ValueError`.
 - `raw`: GETs outside `/api/`, each an `Api` with a read alone under `/<prefix>/`: a redirect or a download.
-- `area` and `issues`: the sidebar place and the Tickets rows, both below.
+- `area`, `issues` and `events`: the sidebar place, the Tickets rows and the Activity kind, all below.
 
 The loader sets `name`, the module's own name; a module does not.
 
@@ -98,6 +99,18 @@ The sidebar lists a view named Overview first, then the rest by name. Give a sta
 `Page(issues=fn)` adds rows to "Your tickets" on the Tickets dashboard. `fn(read)` returns rows of `{key, title}`.
 A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`.
 
+`Page(events=fn)` adds one kind to Activity and one lane to the Timeline on Today, named after the page. Activity gives it a lamp, a filter and a count.
+`fn(read)` returns rows of `{key, time, title, state}`. A row may also carry `detail` and `url`.
+
+- `key` names the row within your plugin, once per row. Another plugin may use the same key.
+- `time` is an ISO timestamp. Without an offset it is UTC.
+- `state` is `ok`, `caution` or `warning`.
+- `url` is an http or https address; any other is dropped, and the row stays.
+
+Return the last 7 days. Activity keeps the 24 hours or 7 days that its reader asked for.
+A row with no usable time, an unknown state, no key or title, or a repeated key is left out, and Activity says how many.
+`fn` runs in a thread with a read connection of its own, `read.connection`. A read that raises, or takes more than 5 seconds, makes your kind read unknown with the reason. The other kinds still show.
+
 ## Config keys
 
 A plugin declares its keys in the manifest. Nothing accepts a key that is not declared.
@@ -116,12 +129,24 @@ The key counts for a plugin whose page names a `realm` in its `Area`.
 A row from a matching repository belongs to that area. A row that no area claims is Personal.
 A capture typed on the area's page, or on a page under it, with no repo picked is filed as that area's own item, as `sd task add --area <id>` files one.
 
+## Model runs and their budget
+
+Start a headless `claude -p` run with `realm_sweep.ask(argv, cwd, timeout, out, plugin="<prefix>")`, where the prefix is the plugin's own.
+`argv` starts with the `claude` command, and its prompt asks for a last line of `RESULT: ok` or `RESULT: failed, <why>`.
+`ask` returns `(code, reason, [])`; code 0 is a run whose last line is `RESULT: ok`.
+With `plugin`, each run leaves one cost row, and Metrics shows the plugin's spend this month.
+The operator can set a monthly budget for the plugin in Settings (`dashboard.plugin_budgets`). At or over it, `ask` starts nothing, returns 1 and names the date the runs start again.
+It also starts nothing when the budget does not read. A run that is killed, or whose reply holds no cost, counts as a run of unknown cost and adds no dollars.
+Without `plugin`, a run is in no budget and on no list, so always pass it.
+
 ## What a plugin may import
 
 Plugin code runs in the dashboard and imports the pack's own modules: `sd_dashboard` and the database library, `sd_db`.
 A plugin's own command also imports the pack's command modules, such as `sd_lib`.
 The table lists what the public plugin repository imports today, not every importable name. The pack's tests import each one, so a rename fails there and not in your plugin.
 A name outside the table can change without notice. Ask for it to join the table before you rely on it.
+A plugin keeps rows of its own with `record_state(connection, "watermark", key="<prefix>:<name>", body=...)`, one row per key.
+`plugin_rows(connection, prefix, under)` reads the rows whose key starts with `<prefix>:<under>`, and `drop_plugin_rows` deletes them. Leave `under` out for all of them.
 A name with a leading underscore is private. The ones plugins imported before they had a public name, such as `_key` for `key`, still import.
 
 | Module | Names |
@@ -155,17 +180,41 @@ A name with a leading underscore is private. The ones plugins imported before th
 | `sd_db.hub` | `configured` |
 | `sd_db.operations` | `LaunchdBackend`, `job_state` |
 | `sd_db.paths` | `expand` |
+| `sd_db.plugin_state` | `drop_plugin_rows`, `plugin_rows` |
 | `sd_db.progress` | `CANCELLABLE_TASK_KINDS` |
 | `sd_db.projection` | `ProjectionRefusal`, `designated_rows`, `mark_writing`, `plan`, `record_row`, `request_for` |
 | `sd_db.repos` | `RepoRefusal`, `registered`, `repo_channels`, `row_for`, `set_declaration` |
 | `sd_db.runner_exec` | `open_output` |
 | `sd_db.untrusted` | `RULE`, `wrap` |
 | `sd_db.workflow` | `AREAS`, `SWEEP_WAIT_QUESTION`, `StaleItem`, `WorkflowError`, `add_item_note`, `capture_task`, `item_area`, `item_state` |
-| `sd_db.writes` | `SETTING_VALUE_LENGTH`, `SettingStale`, `add_note`, `now`, `read_settings`, `set_item_fields`, `set_note_body`, `set_setting`, `set_view`, `unresolved_state` |
+| `sd_db.writes` | `SETTING_VALUE_LENGTH`, `SettingStale`, `add_note`, `now`, `read_settings`, `record_state`, `set_item_fields`, `set_note_body`, `set_setting`, `set_view`, `unresolved_state` |
 | `sd_db.writing` | `mirror_texts`, `piece_out`, `piece_parked` |
 | `sd_fleet` | `agents_placeholder`, `owner_slug` |
 | `sd_lib` | `BIN_ROOT`, `GIT_TIMEOUT_SECONDS`, `git_output`, `import_sd_db`, `imports_agents`, `main_worktree_root` |
 | `sd_workflow_files` | `yaml_uncommented` |
+
+## Interface versions
+
+The interface is what this page and [Domain packs](domain-packs.md) describe: the manifest, the `Page` contract, the import table and the shared `/ui/` files.
+A manifest's `interface` names the version the plugin was written for, and the pack compares it with the versions it serves:
+
+- **The pack's own version:** the plugin installs and loads.
+- **An older one the pack still serves:** it installs and loads, with a warning. `sd plugin list` and Settings show it.
+- **A newer one:** `sd plugin add` and `sd plugin update` refuse. Update the pack, or pin an older commit of the plugin with `sd plugin update <prefix> --commit SHA`.
+- **One the pack no longer serves:** both refuse. Update the plugin, by the table below.
+
+An installed plugin can fall out of range when the pack moves. Only its pages stop, and Machines names why; the other plugins go on.
+
+The version rises when a form plugins use is replaced or removed. A new manifest key, `Page` field or importable name does not raise it.
+Each pull request that raises it adds a row here. The names in the pack are `INTERFACE` and `INTERFACE_OLDEST`, in `lib/sd_pack/sd_main_base.py`:
+
+- An old form that still works beside its replacement: raise `INTERFACE`. A plugin on the old version warns.
+- An old form that is removed: raise `INTERFACE_OLDEST` past the last version that used it. Do it after the plugins moved.
+- A break that keeps no old form: raise both.
+
+| Version | What changed | What to do |
+|---|---|---|
+| 1 | The contract this page describes now. | Write `"interface": 1`. |
 
 ## A minimal example
 
@@ -174,6 +223,7 @@ Four files in `~/code/hello/`. The manifest, `sd-plugin.json`:
 ```json
 {
   "prefix": "hello",
+  "interface": 1,
   "name": "Hello",
   "description": "Adds the Hello page: one greeting line.",
   "dashboard": {"pages": "pages"},
@@ -239,6 +289,9 @@ sd plugin update hello              # move its checkout to its upstream
 sd plugin remove hello              # drop it
 sd plugin api /api/hello/page       # print a page's read as JSON, with no browser
 ```
+
+`sd plugin update` first shows what changes: the commits, the files, and each `sd-plugin.json` that changes.
+On a terminal it then asks before it moves the checkout. With no terminal it moves without a question.
 
 Or open Settings, then Plugins, in the dashboard:
 

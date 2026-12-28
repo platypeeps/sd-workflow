@@ -6,7 +6,7 @@
 --
 --   BEGIN;
 --   ALTER TABLE shadow DROP COLUMN body_keys;
---   PRAGMA user_version = 67;
+--   PRAGMA user_version = 68;
 --   COMMIT;
 
 ALTER TABLE shadow ADD COLUMN body_keys TEXT

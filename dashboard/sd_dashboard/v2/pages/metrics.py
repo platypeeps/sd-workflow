@@ -13,6 +13,12 @@ import re
 from . import Api, Page, Setting
 
 
+def _budgets(text):
+    from ... import plugin_budget
+
+    return plugin_budget.parse(text)[1]
+
+
 def _read(read):
     from ... import metrics_screen
 
@@ -60,5 +66,10 @@ PAGE = Page(
     # sd:12604: Spend's per-bill work and personal split, off unless the operator turns it on.
     settings=(Setting("dashboard.metrics_bill_split", "Metrics' Spend splits each bill's month into work, personal and "
                       "unassigned dollars, by the realm rule its area split uses: on or off. Unset is off. The split is read with "
-                      "the month it splits, so a change shows when the page next reads that month.", "on|off"),),
+                      "the month it splits, so a change shows when the page next reads that month.", "on|off"),
+              Setting("dashboard.plugin_budgets", "Each plugin's model budget for a calendar month, in UTC: one <prefix> <usd> "
+                      "line per plugin, such as hoa 10. A plugin at or over its budget starts no further model run that "
+                      "month; a run under way finishes, so one can pass it. 0 stops every run, and a plugin with no line "
+                      "has no stop. A run its plugin starts without its prefix is neither counted nor stopped. "
+                      "Metrics shows each plugin's spend beside its budget.", lines=True, problems=_budgets)),
 )
