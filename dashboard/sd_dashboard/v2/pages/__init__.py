@@ -153,7 +153,8 @@ class Page:
     #: answers `(status, bytes, type, headers)`, such as a redirect or a download, or `(status, text)` for the error page.
     actions: tuple[Action, ...] = ()
     raw: tuple[Api, ...] = ()
-    #: Where the page sits in the rail (sd:15772); None lists it under Plugins.
+    #: Where the page sits in the rail (sd:15772); None lists it under the area its plugin's `area` key
+    #: names (sd:16137, `places.setting_areas`), else under Plugins.
     area: Area | None = None
     #: The rows the plugin adds to Issues' Your issues (sd:15772): `issues(read)` returns `{key, title}` rows, each with
     #: `tracker`, `ref`, `url`, `state`, `reason` and `updated_at` where it has them. Each row is the plugin's area's.
