@@ -23,6 +23,7 @@ from typing import Any
 from tests.clean_env import clean_environment
 from tests.test_changed_files_fast_path import (
     ALWAYS_RUN_NAMES,
+    FIXTURE_TEST,
     MARKER_LINE,
     OPTIONAL_TESTS,
     SCRIPTS,
@@ -160,6 +161,19 @@ class ThePrecheckGate(PrecheckTree):
         self.assertIn("gate_slot", report)
         self.assertEqual(ran, set(ALWAYS_RUN_NAMES) | set(OPTIONAL_TESTS))
         self.assertIn("coverage combine ran", report["checks"][0]["stdout"])
+
+    def test_a_dashboard_module_gets_the_import_path_of_its_shard(self) -> None:
+        """sd:16200: a dashboard module imports `sd_dashboard` and `support` by bare name, as in the full suite."""
+        tests = self.root / "dashboard/tests"
+        tests.mkdir(exist_ok=True)
+        (self.root / "dashboard/sd_dashboard.py").touch()
+        (tests / "support.py").touch()
+        (tests / "test_rule.py").write_text(MARKER_LINE + "\nimport sd_dashboard\nimport support\n" + FIXTURE_TEST)
+
+        report, ran = self.gate("--only", "precheck", expect=0)
+
+        self.assertIn("precheck: dashboard.tests.test_rule pass", report["precheck"]["stdout"])
+        self.assertEqual(ran, set(ALWAYS_RUN_NAMES) | {"test_rule"})
 
     def test_only_runs_one_check_without_the_precheck(self) -> None:
         (self.root / "tests/test_ls_files_form.py").write_text(MARKER_LINE + "\n" + FAILING_TEST)
