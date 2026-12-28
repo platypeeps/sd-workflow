@@ -134,6 +134,9 @@ class TheImport(RegisterCase):
         sitting = run(self.connection, self.reader())
         self.assertTrue(sitting.clean)
         self.assertEqual(sorted(self.items()), ["O27", "O28", "O29"])
+        # A clean import is a fact, not open work `sd db status` lists (sd:16224).
+        row = self.connection.execute("SELECT kind, resolved_at FROM state WHERE id = ?", (sitting.verified,)).fetchone()
+        self.assertEqual((row["kind"], row["resolved_at"] is not None), ("verified", True))
 
     def test_the_title_is_the_entry_s_own_heading(self):
         run(self.connection, self.reader())
