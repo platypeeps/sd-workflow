@@ -196,7 +196,8 @@ A copy protects rows only. A press that leaves the database is still real: a lan
 So in both modes the preview refuses each POST that the execution journal records as a command, and each Run action (`Page.commands`, `Page.actions`).
 Wrong costs one real side effect from a preview press. The risks name what is not yet verified here.
 
-The refresh is one nightly job after the backup. It loads the newest verified snapshot into a temporary file, migrates it, and renames it over the copy.
+The refresh is one nightly job after the backup. It loads the newest verified snapshot into a temporary file, migrates it, and installs it over the copy in one SQLite transaction.
+It renames no file: a running preview holds the copy open, and slice 5's test showed a renamed file keep the old rows.
 
 ### The size check
 
@@ -298,7 +299,7 @@ Each test is written by the slice that builds its step. None exists yet.
 | Read the switch | none | The database does not read | The reader raises unknown. It is never off. | `test_an_unreadable_row_is_unknown_not_off` |
 | Read the switch | none | A satellite's older pack does not know the key | It reads nothing and runs the old code. The row is not an error there. | `test_a_pack_without_the_key_ignores_the_row` |
 | Start preview | repository declaration | The write stops partway | One row write, whole or absent. Press again. | `test_a_refused_declaration_writes_nothing` |
-| Refresh the copy | the preview's database | The job stops between the load and the rename | The old copy still serves. The next run removes the temporary file and starts again. | `test_a_refresh_stopped_before_the_rename_leaves_the_old_copy` |
+| Refresh the copy | the preview's database | The job stops before the install commits | The old copy still serves. The next run starts again from the snapshot. | `test_a_refresh_stopped_before_the_commit_leaves_the_old_copy` |
 | Refresh the copy | the preview's database | The snapshot's schema is older than the code | The job migrates the temporary file first. A failed migrate keeps the old copy and reports. | `test_a_failed_migrate_keeps_the_old_copy` |
 | Refresh the copy | the live database | The job's target names the live file | It refuses a target that is the live path or a link to it | `test_the_refresh_refuses_the_live_database` |
 | Press on the preview | rows of the copy, or none | A press runs a command that leaves the database | The preview refuses a journaled command and a Run action in both modes | `test_a_preview_refuses_a_command_and_a_run_action` |
@@ -374,7 +375,7 @@ The lead of the next train owns it and notes the result on pack sd:15925. Due at
 - Accepted: until slice 8, a Build press cannot land a slice.
 - Not verified: that every write outside `Page.commands` and `Page.actions` stays inside the database. Slice 4 enumerates the POST routes and tests each.
 - Not verified: that a second `dashboard.sh install` under another label prefix and config runs beside the first. Its comment says so (`dashboard/sd_dashboard/runtime.py`); it was not run here.
-- Not verified: how the refresh loads a snapshot. `sd db restore` writes the database of the machine's home, so the job must not call it with the live home. Slice 5 picks the loader.
+- Settled by slice 5: the job calls `sd_db.preview_copy.refresh_copy`, which takes the copy's path. `sd db restore` writes the database of the machine's home, so the job never calls it.
 - Not verified: that Health's Services rows list the preview's service as eligible.
 - Not verified: that a stored pull request alert can be tied to one train. It names the repository and the pull request, not the branch.
 - The size check's pass is tied to the item id and to worktrees of open runs. A slice built outside a registered run is not counted.

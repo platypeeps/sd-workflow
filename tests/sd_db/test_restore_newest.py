@@ -22,14 +22,21 @@ from importlib import import_module
 from pathlib import Path
 from unittest import mock
 
-from sd_db import connect, create_build, create_item, upsert_repo
+from sd_db import (
+    connect,
+    create_build,
+    create_item,
+    database,
+    preview_copy,
+    upsert_repo,
+)
 from sd_db.backup import BACKUP_MANIFEST, prune_older, run
 from sd_db.errors import BackupError
 from sd_db.migrate import initialise
-from sd_db.schema import SCHEMA_VERSION
+from sd_db.schema import SCHEMA_VERSION, migrations
 from sd_db.testing import break_foreign_keys
 from sd_db.testing.wire import hub_only
-from sd_db.writes import unresolved_state
+from sd_db.writes import add_note, unresolved_state
 
 from . import support
 
@@ -944,6 +951,119 @@ class TheNewest(Case):
         self.assertIn(f"sd-db: restored {copy} (checkpoint {NOW.isoformat()})", completed.stdout)
         self.assertEqual(self.items(home), ["only"])
 
+
+
+@hub_only
+class RefreshCopy(Case):
+    """`refresh_copy`: the preview's copy follows the newest snapshot, and the live file never does (sd:15925)."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.base / "preview" / "preview.db"
+        patched = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def titles(self):
+        raw = sqlite3.connect(self.copy)
+        try:
+            self.assertEqual(raw.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(raw.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+            return [row[0] for row in raw.execute("SELECT title FROM item ORDER BY id")]
+        finally:
+            raw.close()
+
+    def first(self):
+        """A copy that holds `first`, and a newer snapshot that also holds `second`."""
+        self.mirror(self.snapshot(datetime(2026, 10, 12, 9, 0, tzinfo=UTC), title="first"))
+        preview_copy.refresh_copy([self.nas], self.copy)
+        self.assertEqual(self.titles(), ["first"])
+        return self.mirror(self.snapshot(NOW, title="second"))
+
+    def test_a_refresh_replaces_the_copy_under_a_running_preview(self):
+        newest = self.first()
+        preview = sqlite3.connect(self.copy)
+        self.addCleanup(preview.close)
+        preview.execute("PRAGMA journal_mode = WAL")
+        with preview:
+            preview.execute("UPDATE item SET title = 'pressed on the preview'")
+
+        result = preview_copy.refresh_copy([self.nas], self.copy)
+
+        self.assertEqual((result.snapshot, result.target, result.released), (newest, self.copy, []))
+        self.assertEqual([row[0] for row in preview.execute("SELECT title FROM item ORDER BY id")], ["first", "second"])
+        self.assertEqual(self.titles(), ["first", "second"])
+        copied = connect(self.copy, write=False)
+        self.addCleanup(copied.close)
+        self.assertEqual(unresolved_state(copied, "restore"), [])
+
+    def test_a_refresh_stopped_before_the_commit_leaves_the_old_copy(self):
+        """Killed inside the install, after its first pages."""
+        self.first()
+        # More pages than one step of the install copies.
+        add_note(self.open(), 1, "comment", "x" * 1_000_000)
+        self.mirror(self.snapshot(datetime(2026, 10, 14, 9, 0, tzinfo=UTC)))
+        script = """if True:
+            import importlib, os, sys
+            preview_copy = importlib.import_module("sd_db.preview_copy")
+            calls = []
+            def clock():
+                calls.append(1)
+                if len(calls) > 1:
+                    os._exit(9)
+                return 0.0
+            install = preview_copy._install_restore
+            def stopped(*args):
+                importlib.import_module("sd_db.backup").time.monotonic = clock
+                return install(*args)
+            preview_copy._install_restore = stopped
+            preview_copy.refresh_copy([sys.argv[1]], sys.argv[2])
+        """
+        completed = subprocess.run([sys.executable, "-c", script, str(self.nas), str(self.copy)], capture_output=True,
+                                   text=True, check=False, env={**os.environ, "TMPDIR": self.tmp.name})
+        self.assertEqual(completed.returncode, 9, completed.stderr)
+        self.assertEqual(self.titles(), ["first"])
+
+        preview_copy.refresh_copy([self.nas], self.copy)
+        self.assertEqual(self.titles(), ["first", "second"])
+
+    def test_a_failed_migrate_keeps_the_old_copy(self):
+        self.first()
+        previous, live = SCHEMA_VERSION - 1, self.home / ".local/share/sd/sd.db"
+        for path in live.parent.glob("sd.db*"):
+            path.unlink()
+        raw = sqlite3.connect(live)
+        for version, source in migrations():
+            if version <= previous:
+                raw.executescript(source.read_text())
+        raw.execute(f"PRAGMA user_version = {previous}")
+        raw.close()
+        # What the library of that day wrote: its own version is the current one.
+        with mock.patch.object(database, "SCHEMA_VERSION", previous), \
+                mock.patch.object(backup, "SCHEMA_VERSION", previous), \
+                mock.patch.dict(backup._check_restore.__kwdefaults__, version=previous):
+            self.mirror(self.snapshot(datetime(2026, 10, 14, 9, 0, tzinfo=UTC), title="older schema"))
+
+        with mock.patch.object(backup, "migrate_database", side_effect=sqlite3.OperationalError("no such column")), \
+                self.assertRaisesRegex(BackupError, "the old copy stays: no such column"):
+            preview_copy.refresh_copy([self.nas], self.copy)
+        self.assertEqual(self.titles(), ["first"])
+
+        preview_copy.refresh_copy([self.nas], self.copy)
+        self.assertEqual(self.titles(), ["older schema"])
+
+    def test_the_refresh_refuses_the_live_database(self):
+        self.mirror(self.snapshot(NOW, title="only"))
+        live = self.home / ".local/share/sd/sd.db"
+        create_item(self.open(), kind="task", title="after the snapshot")
+        self.copy.parent.mkdir()
+        linked, hard = self.copy.with_name("linked.db"), self.copy.with_name("hard.db")
+        linked.symlink_to(live)
+        os.link(live, hard)
+        for target in (live, live.parent / "../sd/sd.db", linked, hard, "~/.local/share/sd/sd.db"):
+            with self.subTest(target=str(target)), self.assertRaisesRegex(BackupError, "is the live database"):
+                preview_copy.refresh_copy([self.nas], target)
+        self.assertEqual(self.items(self.home), ["only", "after the snapshot"])
 
 
 @hub_only
