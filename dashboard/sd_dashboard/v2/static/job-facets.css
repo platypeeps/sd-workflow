@@ -1,4 +1,6 @@
 /* Hallmark · pre-emit critique: P5 H4 E5 S4 R5 V4 · Jobs' Facets view (sd:16400): a coverage strip over a two-line matrix; a gap is a dashed hole. Tokens only. */
+/* Two lamps fill the strip at every width; its own rule draws three columns. */
+#annunciator-facets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 /* A gap is a hole in the matrix: a dashed box around its words, apart from the lamp glyphs, which mark what to look at. */
 .hole { display: inline-block; white-space: nowrap; padding: 0 var(--space-2xs); border: var(--rule-hair) dashed var(--color-muted); border-radius: var(--radius-sm); color: var(--color-ink); }
 
@@ -20,16 +22,28 @@
 /* The matrix: a value over its detail in each cell, so it reads without hover. */
 .facet-table { font-size: var(--text-xs); }
 .facet-table th { padding-inline: var(--space-2xs); letter-spacing: 0; }
-.facet-table td { padding: var(--space-2xs); line-height: 1.3; overflow-wrap: anywhere; vertical-align: top; }
-.facet-table .job { min-width: 9rem; }
+.facet-table td { padding: var(--space-2xs); line-height: 1.3; overflow-wrap: break-word; vertical-align: top; }
+.facet-table .job { min-width: 8rem; }
+.facet-table [data-facet="result"] { min-width: 6.5rem; }
+/* What every job does alike stays quiet, so a row that says more stands out. */
+.facet-table [data-facet="speaks"] .has:last-child { color: var(--color-muted); }
 .facet-table .has { color: var(--color-ink-2); }
 .facet-table .look { color: var(--color-ink); font-weight: 600; }
 .facet-table .sub { display: block; font-size: var(--text-2xs); color: var(--color-muted); }
 .facet-table .job b { font-weight: 600; }
+/* Free text: a long path in it may break, and must not widen the table. */
+.facet-table .job .sub, .facet-table [data-facet="result"] { overflow-wrap: anywhere; }
 .facet-table .job .sub, .facet-table .has { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .details .facet-list { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: var(--space-md); }
 .details .facet-list dt { font-size: var(--text-xs); }
 .details .facet-list dd { font-family: var(--font-ui); line-height: 1.45; margin-bottom: var(--space-sm); }
+/* The shell's fold arrow sits beside Show all, under the words. */
+.whole summary { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; cursor: pointer; }
+.whole summary:focus-visible { outline: var(--rule-focus) solid var(--color-focus); }
+.whole .words { display: block; grid-column: 1 / -1; order: -1; }
+.whole:not([open]) .words { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.whole .more::after { content: "Show all"; }
+.whole[open] .more::after { content: "Show less"; }
 .list-help .narrow { display: none; }
 
 @media (pointer: coarse) { .facet-strip button { min-height: var(--row-touch); } }
@@ -38,13 +52,14 @@
 @media (max-width: 899px), (min-width: 1240px) and (max-width: 1439px) {
   .facet-table, .facet-table tbody { display: block; }
   .facet-table thead { display: none; }
-  .facet-table tbody tr[data-id] { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); grid-template-areas: none; gap: var(--space-2xs) var(--space-xs); padding: var(--space-xs); border-bottom: var(--rule-hair) solid var(--color-rule-2); }
+  .facet-table tbody tr[data-id] { display: grid; grid-auto-flow: dense; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); grid-template-areas: none; gap: var(--space-2xs) var(--space-xs); padding: var(--space-xs); border-bottom: var(--rule-hair) solid var(--color-rule-2); }
   .facet-table tbody tr[aria-selected="true"] { background: var(--color-accent-bg); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); }
   .facet-table tbody tr[aria-selected="true"] td.job { box-shadow: none; }
   .facet-table td { height: auto; padding: 0; border: 0; }
   .facet-table .job { grid-column: 1 / -1; }
   .facet-table td[data-label]::before { content: attr(data-label); display: block; font: 400 var(--text-2xs)/1.3 var(--font-label); color: var(--color-muted); }
-  .facet-table td.ok:not([data-facet="cadence"], [data-facet="status"]) { display: none; }
+  .facet-table td.ok:not([data-facet="cadence"], [data-facet="status"], [data-facet="result"]) { display: none; }
+  .facet-table td.ok[data-facet="result"] { grid-column: 1 / -1; }
   .list-help .narrow { display: inline; }
 }
 @media (forced-colors: active) {

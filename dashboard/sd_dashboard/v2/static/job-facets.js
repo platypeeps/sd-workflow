@@ -38,6 +38,9 @@
   const mark = f => f.state === 'ok' ? html`<span class="has">${f.short}</span>` : f.state === 'gap' ? html`<span class="hole">${f.short}</span>`
     : html`<span class="look"><span class="g-${f.state}" aria-hidden="true">${GLYPH[f.state]}</span> ${f.short}</span>`;
 
+  // A job's comment can fill the pane: Details show three lines of it, and all of it on a press.
+  const whole = text => text.length < 160 ? text : html`<details class="whole"><summary><span class="words">${text}</span><span class="more linkbtn"></span></summary></details>`;
+
   function lamps() {
     const all = { kind: '', facet: '', q: '' }, look = n({ ...all, show: 'look' }), gap = n({ ...all, show: 'gap' });
     const of = c => html`<span class="ph"><b>${c}</b> of ${plural(JOBS.length, 'job')}</span>`;
@@ -76,7 +79,7 @@
     const at = encodeURIComponent(j.name), left = FACETS.filter(([f]) => j.facets[f].state !== 'ok').length;
     put($('details'), html`<p class="kind">${j.ai === null ? 'Job' : j.ai ? 'AI job' : 'Script job'} · ${left ? `${left} of ${FACETS.length} facets open` : 'every facet stated'}</p><h2>${j.name}</h2>
       <p class="tally"><a href="/jobs?row=cron:${at}#view=jobs">Its schedule</a><a href="/jobs?job=${at}#view=reports">Its reports</a></p>
-      <dl class="facet-list">${FACETS.map(([f, name, ask]) => html`<dt title="${ask}">${name}</dt><dd>${j.facets[f].state === 'ok' ? '' : html`${mark(j.facets[f])} `}${j.facets[f].text}</dd>`)}</dl>`);
+      <dl class="facet-list">${FACETS.map(([f, name, ask]) => html`<dt title="${ask}">${name}</dt><dd>${j.facets[f].state === 'ok' ? '' : html`${mark(j.facets[f])} `}${f === 'owns' ? whole(j.facets[f].text) : j.facets[f].text}</dd>`)}</dl>`);
     window.shell.commands.select(id);
     if (open) window.shell.openPane('tab-details');
   }

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from textwrap import shorten
 
 from sd_db.job_file import JobFile
 
@@ -18,8 +17,6 @@ IDS = ("owns", "scope", "result", "speaks", "term", "fails", "spend", "proof")
 #: A command that runs an agent. One inside a script the command starts does not show in the file.
 AGENT = re.compile(r"\b(?:claude\b[^;&|\n]*?\s(?:-p|--print)|codex\s+exec|opencode\s+run|gemini\s+-p)\b")
 _GROUP = re.compile(r'\((?:\\.|"(?:\\.|[^"\\])*"|[^()"\\])*\)', re.S)
-#: A job file's comment can be a page long; Details show its start.
-ABOUT = 400
 _UNITS = {"": "s", "s": "s", "m": "min", "h": "h"}
 
 
@@ -94,10 +91,9 @@ def _fails(limit: str) -> dict:
         return _facet("unknown", "not read", f"JOB_TIMEOUT is “{limit}”, which this page cannot read as a time.")
     if found and int(found[1]) == 0:
         return _facet("caution", "no limit", "JOB_TIMEOUT=0: a run that hangs is never stopped, and holds the job's next runs.")
-    then = (" A run past it is stopped and exits 124. After three such runs in a row the runner pauses the schedule and"
-            " tries one run every 30 minutes until one ends another way.")
+    then = " Past it a run is stopped with exit 124. Three in a row pause the schedule, with one try every 30 minutes."
     if not found:
-        return _facet("ok", "2 h", "No JOB_TIMEOUT, so the runner's own limit holds: 2 hours, unless CRON_JOBS_JOB_TIMEOUT says otherwise." + then, "default")
+        return _facet("ok", "2 h", "No JOB_TIMEOUT: the runner's 2 hours hold, or its CRON_JOBS_JOB_TIMEOUT." + then, "default")
     short = f"{int(found[1])} {_UNITS[found[2]]}"
     return _facet("ok", short, f"One run may take {short}.{then}")
 
@@ -126,6 +122,16 @@ def _proof(values: dict[str, str], kind: str, args: str) -> dict:
                   + (" (JOB_RESULT_OK)." if kind == "prompt" else "."))
 
 
+def _speaks(every: str) -> dict:
+    """Each failed run speaks the same way; `sub` is what this file adds to that, where it names the line or the tool."""
+    text = "A failed run files a report on Today, and pushes to your phone once unless it says its data is safe."
+    if "SD_REPORT_ATTENTION" in every:
+        return _facet("ok", "on failure", text + " This job can also print SD_REPORT_ATTENTION, which files a report.", "or if it asks")
+    if "notify.sh" in every:
+        return _facet("ok", "on failure", text + " This job also names notify.sh, which can notify you.", "can notify")
+    return _facet("ok", "on failure", text)
+
+
 def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
     """Whether the job runs an agent (None for a file the runner refuses), and its facets by id; `today` is the reader's local day, YYYY-MM-DD."""
     prompt, command = job.values.get("JOB_PROMPT"), job.values.get("JOB_COMMAND")
@@ -135,13 +141,12 @@ def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
     every = "\n".join(job.values.values())
     args = job.values.get("JOB_CLAUDE_ARGS", "") if prompt else every
     kind = "prompt" if prompt else "command" if AGENT.search(args) else "script"
-    result, asks = job.headers.get("Done when"), "SD_REPORT_ATTENTION" in every
+    result = job.headers.get("Done when")
     return kind != "script", {
-        "owns": _facet("ok", "stated", shorten(job.about, ABOUT, placeholder=" …")) if job.about else _facet("gap", "no owner text", "The file has no comment that says what the job owns."),
+        "owns": _facet("ok", "stated", job.about) if job.about else _facet("gap", "no owner text", "The file has no comment that says what the job owns."),
         "scope": _scope(job.values, kind, args),
-        "result": _facet("ok", "stated", result) if result else _facet("gap", "unstated", "No “# Done when:” line: nothing says what a good run leaves behind."),
-        "speaks": _facet("ok", "on failure", "A run that fails, or prints an SD_REPORT_ATTENTION line, files a report that Today lists until you acknowledge it."
-                         " A failed run that does not say its data is safe also pushes to your phone, once until a good run. A clean run says nothing." + (" This job's file can print that line." if asks else ""), "or if it asks" if asks else ""),
+        "result": _facet("ok", result, result) if result else _facet("gap", "unstated", "No “# Done when:” line: nothing says what a good run leaves behind."),
+        "speaks": _speaks(every),
         "term": _term(job.headers.get("Review by", ""), today),
         "fails": _fails(job.values.get("JOB_TIMEOUT", "")),
         "spend": _spend(job.values, kind, args),

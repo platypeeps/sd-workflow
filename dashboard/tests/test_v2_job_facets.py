@@ -30,7 +30,7 @@ JOBS = {
     "reader": '# Reads.\nJOB_PROMPT="SECRET-PROMPT\n# Review by: 2030-01-01\n"\nJOB_ALLOWED_TOOLS="Read Bash(secret-rule a:*) Bash(secret-rule (b):*), mcp__mail__list"\n'
               'JOB_MCP_SERVERS="mail notes"\nJOB_MODEL="small"\nJOB_RESULT_OK="^RESULT: ok$"\nJOB_DISALLOWED_TOOLS="Write $SHARED"\n',
     "loose": '# Loose.\nJOB_PROMPT="go"\n',
-    "open": '# Open.\nJOB_PROMPT="go"\nJOB_UNRESTRICTED=1\nJOB_CLAUDE_ARGS="--max-budget-usd 5 --model big"\n',
+    "open": '# Open.\nJOB_PROMPT="go, then notify.sh"\nJOB_UNRESTRICTED=1\nJOB_CLAUDE_ARGS="--max-budget-usd 5 --model big"\n',
     "agent": '# Agent.\nJOB_COMMAND="cd /srv && claude --model \'mid\' --allowedTools \'Read Edit(/srv/a b)\' -p \'SECRET-PROMPT\'"\nJOB_RESULT_OK="^RESULT: ok$"\n',
     "both": '# Both.\nJOB_PROMPT="go"\nJOB_COMMAND="true"\n',
     "torn": '# Torn.\nJOB_COMMAND="true\n',
@@ -51,7 +51,7 @@ class TheFacets(health.Collectors, ScreenCase):
         about = {job["name"]: job["about"] for job in self.schedules()["jobs"]}
         self.assertEqual((about["tidy"], about["reader"], about["bare"], about["gone"]), ("Tidies the sample folder.", "Reads.", "", ""))
         self.assertEqual({k: v for k, v in self.marks("result").items() if k in ("tidy", "late", "bare")},
-                         {"tidy": ("ok", "stated", ""), "late": ("gap", "unstated", ""), "bare": ("gap", "unstated", "")})
+                         {"tidy": ("ok", "the folder is empty", ""), "late": ("gap", "unstated", ""), "bare": ("gap", "unstated", "")})
         term = self.marks("term")
         self.assertEqual(term["tidy"], ("ok", "31 Jan", "2027"))
         self.assertEqual(term["late"], ("caution", "passed", "2026-09-05"))
@@ -100,9 +100,9 @@ class TheFacets(health.Collectors, ScreenCase):
     def test_engagement_names_the_report_and_the_phone_push(self):
         """cron-jobs.sh pushes once for a failed run that did not grade its data safe, and files a report for each failure."""
         jobs = {job["name"]: job["facets"]["speaks"] for job in self.schedules()["jobs"]}
-        self.assertIn("files a report that Today lists until you acknowledge it", jobs["tidy"]["text"])
-        self.assertIn("does not say its data is safe also pushes to your phone, once", jobs["tidy"]["text"])
-        self.assertEqual((jobs["tidy"]["sub"], jobs["late"]["sub"]), ("", "or if it asks"))
+        self.assertIn("files a report on Today, and pushes to your phone once unless it says its data is safe", jobs["tidy"]["text"])
+        self.assertEqual({name: job["sub"] for name, job in jobs.items() if job["sub"]}, {"late": "or if it asks", "open": "can notify"},
+                         "a row differs only where its file names the line or the tool")
 
     def test_no_prompt_or_tool_rule_reaches_the_page(self):
         text = json.dumps(self.schedules())
@@ -127,6 +127,7 @@ class TheFacets(health.Collectors, ScreenCase):
         self.assertEqual(R["count"], "12 jobs")
         row = {name: re.findall(rf'<tr data-id="facets:{name}".*?</tr>', R["rows"], re.S)[0] for name in JOBS}
         self.assertIn('<b>tidy</b><span class="sub">Tidies the sample folder.</span>', row["tidy"])
+        self.assertIn('data-facet="result" data-label="Key result"><span class="has">the folder is empty</span>', row["tidy"], "the overview shows the result itself")
         self.assertIn('<td class="gap" data-facet="term" data-label="Term"><span class="hole">no date</span></td>', row["bare"])
         self.assertIn('<span class="hole">no owner text</span>', row["bare"])
         self.assertIn('<span class="g-caution" aria-hidden="true">▲</span> passed</span><span class="sub">2026-09-05</span>', row["late"])
@@ -173,6 +174,13 @@ R.off = pick('facets:tidy'); R.on = pick('facets:bare');""", schedules=found)
         self.assertIn("Installed, idle.", R["on"])
         self.assertIn("</span> unloaded</span>", R["off"])
         self.assertNotIn("Installed", R["off"])
+
+    def test_a_long_responsibility_folds_and_a_short_one_does_not(self):
+        long = "Moves the sample files. " * 20
+        R = self.view("""const pick = id => { ELS['facets-rows'].listeners.click[0]({ target: { closest: () => ({ dataset: { id } }) } }); return ELS.details.html; };
+R.long = pick('facets:wordy'); R.short = pick('facets:tidy');""", schedules=self.schedules({"wordy": f'# {long}\nJOB_COMMAND="true"\n', "tidy": JOBS["tidy"]}))
+        self.assertIn(f'<details class="whole"><summary><span class="words">{long.strip()}</span>', R["long"], "Show all holds every word")
+        self.assertNotIn("<details", R["short"])
 
     def test_jobs_that_were_not_read_say_why_and_draw_no_row(self):
         R = self.view("R.names = names(); R.states = OUT.states; R.lamps = ELS['annunciator-facets'].html;",
