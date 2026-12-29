@@ -299,7 +299,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, and Briefs, at `plugins/briefs/`, are built in; each is also a plugin to read as an example.
+Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, and Vault, at `plugins/vault/`, are built in; each is also a plugin to read as an example.
 
 A new install, made with `sd_install.py --solo`, starts with every built-in off. On any other machine each one is on until you turn it off.
 In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.

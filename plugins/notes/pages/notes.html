@@ -2,7 +2,7 @@
 <!--
   Notes (sd:2120), at /notes. Built from the design source's products/system/designs/pages/notes.{html,css,js}.
   Data: /api/notes (notes_screen.document: the last seven days in this machine's zone, each with its sd-ship merges, items
-  done and opened, and the daily note's text from the Obsidian vault, sd:3426), read when the page opens. No mail and no
+  done and opened, and while the built-in Vault plugin is on the daily note's text, sd:3426), read when the page opens. No mail and no
   runner runs (sd:5289). Quick notes, a dialog the date bar opens (sd:5750): /api/notes/quick lists the sdw.quick-note items (sd store list), and Keep note posts
   /api/notes/quick/add (sd store add, sd:2549). That is the page's one write.
   Nothing here is sample data.
@@ -38,8 +38,8 @@
   </div>
   <div id="state" hidden></div>
   <div id="daily"></div>
-  <!-- Vault (pack sd:7527): Operations > Resources > Vault, /api/notes/vault (sd_tile.py vault), read when the page opens. -->
-  <section class="vault-areas" aria-labelledby="vault-h"><h2 id="vault-h">Vault</h2><div id="vault"></div></section>
+  <!-- Vault (pack sd:7527): the built-in Vault plugin's /api/vault/areas, read when the page opens; hidden while it is off. -->
+  <section class="vault-areas" id="vault-areas" aria-labelledby="vault-h" hidden><h2 id="vault-h">Vault</h2><div id="vault"></div></section>
   <!-- Quick notes (sd:5750): a dialog over the day, so the day keeps the page's width. The help is a line, not a popover:
        the shell's popover sits under a modal dialog. -->
   <dialog class="palette" id="qn-dlg" aria-labelledby="qn-h">

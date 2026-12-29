@@ -906,6 +906,8 @@ def _all() -> dict:
     found = {**ACTIONS, **v2.run_actions()}
     if "Notes" not in v2.SECTIONS:  # off: the name stays in the core, as the Writing page posts it (sd:16346)
         del found["idea.capture"]
+    if "Learning" not in v2.SECTIONS:  # off: the name stays in the core until the writing plugin owns the kind (sd:15850)
+        del found["learning.add"]
     if "Briefs" not in v2.SECTIONS:  # off: only its Topics page posts them (sd:16354)
         found = {name: action for name, action in found.items() if not name.startswith("topic.")}
     return found

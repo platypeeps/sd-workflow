@@ -354,12 +354,13 @@ class TheScript(Fixture):
     """notes.js against the document `notes_screen` builds from the fixture database."""
 
     def run_page(self, body, doc=None, status=200, quick=(200, {"notes": QUICK[::-1]}), kept=(200, {"title": "2026-09-06 060000", "text": "Call the plumber"}),
-                 vault_answer=(200, {"title": "Vault", "sections": [], "rows": []})):
+                 vault_answer=(200, {"title": "Vault", "sections": [], "rows": []}), vault_on=True):
         doc = doc if doc is not None else self.doc()
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + NOTES_SHELL + READ_SHELL
+                  + f"window.SHELL_PAGES = {json.dumps({'Learning': '/vault/learning'} if vault_on else {})};"
                   + f"\nvar DOC = {json.dumps(doc)}, STATUS = {status}, QUICK = {json.dumps(list(quick))}, KEPT = {json.dumps(list(kept))}, VAULT = {json.dumps(list(vault_answer))};\n"
                   + "ANSWER = (path, body) => path === '/api/notes' ? [STATUS, DOC] : path === '/api/notes/quick' ? QUICK"
-                  + " : path === '/api/notes/quick/add' ? KEPT : path === '/api/notes/vault' ? VAULT : [404, { error: 'no answer' }];\n"
+                  + " : path === '/api/notes/quick/add' ? KEPT : path === '/api/vault/areas' ? VAULT : [404, { error: 'no answer' }];\n"
                   + COMMANDS_JS + NOTES_JS + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\n"
                   + "(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
@@ -373,7 +374,7 @@ class TheScript(Fixture):
 
     def test_the_page_opens_on_today_with_its_tally_and_names_what_is_not_read(self):
         out = self.run_page("R.daily = ELS.daily.html; R.day = ELS['day-name'].textContent; R.next = ELS.next.disabled; R.prev = ELS.prev.disabled;")
-        self.assertEqual(out["gets"], ["/api/notes/quick", "/api/notes", "/api/notes/vault"])
+        self.assertEqual(out["gets"], ["/api/notes/quick", "/api/notes", "/api/vault/areas"])
         r = out["R"]
         self.assertEqual((r["day"], r["next"], r["prev"]), ("Sunday, September 6", True, False))
         self.assertRegex(r["daily"], r'href="#merges"><b>1</b><span>merges in 1 repo</span>')
@@ -402,8 +403,8 @@ class TheScript(Fixture):
     def test_read_again_reads_the_week_the_quick_notes_and_the_vault_again(self):
         # sd:5638: the shell's Read again runs window.PAGE_AGAIN.
         out = self.run_page("await window.PAGE_AGAIN.run(); await flush();")
-        self.assertEqual(out["gets"], ["/api/notes/quick", "/api/notes", "/api/notes/vault",
-                                       "/api/notes", "/api/notes/quick", "/api/notes/vault"])
+        self.assertEqual(out["gets"], ["/api/notes/quick", "/api/notes", "/api/vault/areas",
+                                       "/api/notes", "/api/notes/quick", "/api/vault/areas"])
 
     def test_the_vault_areas_are_drawn_escaped_and_a_refused_read_says_why(self):
         """pack sd:7527: Operations > Resources > Vault is the Notes page's Vault section."""
@@ -420,13 +421,20 @@ class TheScript(Fixture):
         page = (PLUGIN / "notes.html").read_text(encoding="utf-8")
         self.assertIn('<h2 id="vault-h">Vault</h2><div id="vault"></div>', page)
 
-    def test_the_vault_route_answers_the_vault_tile(self):
-        with_built_ins(self)
-        page = next(entry for entry in v2.registry.PAGES if entry.section == "Notes")
-        route = next(api for api in page.api if api.path == "/api/notes/vault")
-        with mock.patch("sd_dashboard.reports_screen.collect", return_value={"sections": []}) as collect:
-            self.assertEqual(route.read(None), {"sections": []})
-        collect.assert_called_once_with("vault")
+    def test_off_vault_leaves_the_day_without_its_note_its_section_or_its_read(self):
+        """sd:15850: the daily note and the vault's areas come with the built-in Vault plugin."""
+        doc = notes_screen.document(self.connection, now=self.now)
+        for day in doc["days"].values():
+            day.pop("daily")
+        body = ("R.daily = ELS.daily.html; R.hidden = ELS['vault-areas']?.hidden; R.details = ELS.details.html;"
+                " R.title = window.PAGE_AGAIN.title; await window.PAGE_AGAIN.run();")
+        out = self.run_page(body, doc=doc, vault_on=False)
+        self.assertEqual(out["gets"], ["/api/notes/quick", "/api/notes", "/api/notes", "/api/notes/quick"])
+        self.assertEqual((out["R"]["hidden"], out["R"]["title"]), (True, "Read the week and the quick notes again"))
+        self.assertNotIn('role="note"', out["R"]["daily"])
+        self.assertIn('href="#merges"', out["R"]["daily"])
+        self.assertNotIn("Daily note", out["R"]["details"])
+        self.assertIs(self.run_page(body)["R"]["hidden"], False)
 
     def test_slash_writes_a_quick_note_as_the_palette_and_keys_sheet_say(self):
         """sd:3525 (review 2026-10-12, A2 F9): the palette offers / for the quick note, so the page binds it and the ? sheet lists it.
