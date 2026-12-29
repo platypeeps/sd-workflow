@@ -294,9 +294,10 @@ def dropped_note(done: dict, item: int, work: str | Path) -> str:
 
 
 def drop_item(connection, build, item: int, *, who: str, also: tuple[int, ...] = (),
-              asked: int | None = None) -> list[dict]:
+              asked: int | None = None, design: dict[str, str] | None = None) -> list[dict]:
     """The drop end to end: plan, branch, then the writes; a refused write puts the branch back. `also`: more
-    members out in the same split; `asked`: the round-cap question it resolves (`drop_plan`, sd:15113)."""
+    members out in the same split; `asked`: the round-cap question it resolves (`drop_plan`, sd:15113);
+    `design`: the question a dropped member waits on, by its id (`drop_writes`, sd:16342)."""
     try:
         plan = build.drop_reserve(connection, build.drop_plan(connection, item, also=also, asked=asked))
     except build.BuildRefused as refusal:
@@ -305,7 +306,8 @@ def drop_item(connection, build, item: int, *, who: str, also: tuple[int, ...] =
     try:  # one handler from the split's first move to the writes' commit, Ctrl-C included (rounds 2 and 11)
         split_branch(plan, done)
         notes = {one: dropped_note(done, one, plan["work"]) for one in (item, *plan["also"])}
-        return build.drop_writes(connection, plan, who=who, note=kept_note(done), left=notes)
+        return build.drop_writes(connection, plan, who=who, note=kept_note(done), left=notes,
+                                 design=design)
     except BaseException as error:
         # A COMMIT that failed outside the helper's rollback leaves the transaction open, its writes visible to
         # this connection alone: roll it back before reading whether they committed (round 11).

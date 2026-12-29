@@ -831,9 +831,11 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         return (f"the tidy round closed {', '.join(f'sd:{item}' for item in new)}, which no commit before it "
                 f"closed" if new else "")
 
-    def commits(self, span: str) -> list[tuple[str, ...]]:
-        """`(sha, message)` of each commit in `span`, merges aside, as the lane reads citations; raises `Unread`."""
-        raw = _read([*self.tools.git, "-C", str(self.work), "log", "--no-merges", "--format=%H%x1f%B%x1e", span],
+    def commits(self, span: str, path: str = "") -> list[tuple[str, ...]]:
+        """`(sha, message)` of each commit in `span`, merges aside, as the lane reads citations; those on `path`
+        alone when given; raises `Unread`."""
+        raw = _read([*self.tools.git, "-C", str(self.work), "log", "--no-merges", "--format=%H%x1f%B%x1e", span,
+                     *(["--", f":(top,literal){path}"] if path else [])],
                     env=self.env)
         return [tuple(entry.strip("\n").split("\x1f", 1)) for entry in raw.split("\x1e") if "\x1f" in entry]
 

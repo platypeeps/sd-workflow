@@ -281,7 +281,7 @@ FAKE = textwrap.dedent('''
         prompt = sys.argv[sys.argv.index("-p") + 1]
         # `rule`: the ruling round's builder writes plans/rulings.txt to the file its brief names (sd:10286).
         named = re.search(r"JSON list to `([^`]+)`", prompt)
-        if mode in ("rule_here", "rule_apart", "rule_caller", "rule_config", "rule_data") and named and (plans / "rulings.txt").exists():
+        if mode in ("rule_here", "rule_apart", "rule_caller", "rule_config", "rule_data", "own_rule") and named and (plans / "rulings.txt").exists():
             Path(named.group(1)).write_bytes((plans / "rulings.txt").read_bytes())
         items = re.findall(r"^- sd:(\\d+)", prompt, re.M)
         # The last item the brief lists once: a Retry's brief names the lead again (sd:15286).
@@ -292,6 +292,12 @@ FAKE = textwrap.dedent('''
             items = [item for item in items if item not in designs]
         if mode == "only-design":  # cites the designs alone, as a builder whose code lead asked a question
             items = [item for item in items if item in designs]
+        if mode.startswith("own"):  # one item's work alone in work.txt; `own` commits the other's apart (sd:16342)
+            other, *items = (plans / "own.txt").read_text().split()
+            if mode == "own":
+                Path("other.txt").write_text("other\\n")
+                git("add", "other.txt")
+                git("-c", "commit.gpgsign=false", "commit", "-qm", f"feat: other\\n\\nCloses: sd:{other}", "other.txt")
         # `refs`: a slice of each item, which stays open; `refs-partial`: the last item's work cites nothing (sd:16349)
         word = "Refs" if mode in ("refs", "refs-partial") else "Closes"
         trailers = "".join(f"\\n{word}: sd:{item}" for item in items)
@@ -8378,7 +8384,7 @@ class ItemCap(Case):
         drop = self.lead_capped(lambda drop: None)
         [question] = self.questions()
         drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
-                                               who=f"build run {self.bundle['id']}")
+                                               who=f"build run {self.bundle['id']}", design={})
 
     def test_past_the_cap_a_member_the_run_skipped_goes_back_to_ready(self):
         """sd:15286: the builder skipped the last member. The round-cap question on the lead held it blocked
@@ -8398,7 +8404,7 @@ class ItemCap(Case):
         drop = self.lead_capped(lambda drop: None, members=3, builder="skip")
         [question] = self.questions()
         drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
-                                               who=f"build run {self.bundle['id']}")
+                                               who=f"build run {self.bundle['id']}", design={})
         self.assertEqual(self.statuses(), ["blocked", "blocked", "ready"])
         # Review of build/sd-4688: nor does that question hold a fresh build of it.
         build.queue(self.db, [self.items[2]], who="operator")
@@ -8426,7 +8432,7 @@ class ItemCap(Case):
         drop = self.lead_capped(lambda drop: None, end=end)
         [question] = self.questions()
         drop.drop_item.assert_called_once_with(mock.ANY, build, self.items[1], also=(), asked=question["id"],
-                                               who=f"build run {self.bundle['id']}")
+                                               who=f"build run {self.bundle['id']}", design={})
 
     def test_a_split_refused_by_an_answer_says_the_answer_rules_the_bundle(self):
         """sd:15193, advisory 2: an answer given before the tick refuses the split, and the note said the
@@ -8443,6 +8449,74 @@ class ItemCap(Case):
                                (self.items[0],)).fetchone()["body"]
         self.assertNotIn("holds the whole bundle", said)
         self.assertIn(f"Question note #{question['id']} is answered: its ruling covers the whole bundle", said)
+
+    def repeating(self, owner, other, last="own_rule"):
+        """A run of two items whose reviews each block in `work.txt`, which only `owner`'s commits touch, up to the
+        cap: two fixes, the ruling round, the capped end. Then the reap and the tick's split, by the real drop."""
+        self.press(2)
+        self.write_pr()
+        owner, other = self.items[owner], self.items[other]
+        (self.plans / "own.txt").write_text(f"{other} {owner}")
+        (self.plans / "rulings.txt").write_text(json.dumps([{"blocker": 1, "ruling": "fix", "reason": "an input"}]))
+        self.plan(claude=["own", "own1", "own2", last], sd_review=["blocking"] * 4)
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("sd-review")), 4)
+        self.release()
+        # The next run is claimed a tick later, not in the second the question was asked (`open_question`'s since).
+        self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE kind = 'question'")
+        return owner, other, build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db))
+
+    def open_questions(self, item):
+        return [body for (body,) in self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'question' "
+                                                    "AND resolved_at IS NULL", (item,))]
+
+    def test_at_the_cap_the_item_with_repeat_blockers_leaves_with_a_design_question(self):
+        """sd:16342: an item that drew a blocker in one file each round up to the cap held its whole bundle on
+        one question about patches. It leaves with one design question; the other goes on to the lane."""
+        for owner, other in ((1, 0), (0, 1)):
+            with self.subTest(owner=owner):
+                self.setUp()
+                owner, other, split = self.repeating(owner, other)
+                self.assertEqual(split, [self.bundle["id"]])
+                [question] = self.open_questions(owner)
+                self.assertIn("work.txt", question)
+                self.assertIn("1. work.txt:1 a blocker", question)
+                self.assertIn(f"sd task edit {owner} --work-kind design", question)
+                self.assertIn("\nOption: Park it", question)
+                self.assertEqual(self.open_questions(other), [])
+                self.assertEqual(item_state(self.db, owner)["item"]["status"], "parked")
+                with self.assertRaisesRegex(build.BuildRefused, "waits on question note"):
+                    build.queue(self.db, [owner], who="operator")
+                self.claim_again()
+                self.assertEqual([each["item"] for each in self.bundle["members"]], [other])
+                self.write_pr()
+                self.plan(claude=["pass"], sd_review=["clean"])
+                ended = self.supervisor().run()
+                self.assertEqual(ended.get("step"), "enqueued", ended)
+                self.assertEqual(self.open_questions(other), [])
+
+    def test_a_repeat_blocker_no_one_item_owns_keeps_the_bundle_on_the_cap_question(self):
+        """sd:16342: a file two items' commits touch, or a round with no blocker there, names no item to take out:
+        the cap question holds the bundle, as before."""
+        for name in ("shared", "one round apart"):
+            with self.subTest(name):
+                self.setUp()
+                if name == "shared":
+                    owner, other, split = self.repeating(1, 0, last="rule_here")
+                else:
+                    real = build_run.Supervisor.blocked_round
+
+                    def moved(supervisor, blockers, head, real=real):
+                        if (supervisor.fresh()["review_round"] or 0) == 2:  # the third round blocks elsewhere
+                            blockers = [{**blockers[0], "path": "other.txt"}]
+                        return real(supervisor, blockers, head)
+
+                    with mock.patch.object(build_run.Supervisor, "blocked_round", moved):
+                        owner, other, split = self.repeating(1, 0)
+                self.assertEqual(split, [])
+                self.assertEqual(self.open_questions(owner), [])
+                self.assertEqual(len(self.open_questions(self.items[0])), 1)
 
     def test_all_capped_drops_nothing(self):
         """sd:15113, lane review of build/sd-4600: past the cap on every member, `capped_end` leaves no split for

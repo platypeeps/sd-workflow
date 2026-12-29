@@ -711,7 +711,8 @@ def split_capped(connection, hosts: Collection[str | None]) -> list[str]:
     """Each round-cap split a released run of this machine left (`FixSteps.capped_end`, sd:15113): the members
     the cap does not name leave the bundle in one drop and each builds alone, the capped ones on a new lead. The
     run's lease holds until the reap reads its supervisor gone, and a drop refuses a held run, so the tick runs it
-    after the reap. Its record is resolved before the drop, so a stop or a second tick drops nothing twice; a
+    after the reap. Or the members whose rounds all met one file (`FixSteps.repeats`, sd:16342): the record's
+    `design` holds the question each leaves on. Its record is resolved before the drop, so a stop or a second tick drops nothing twice; a
     refused drop leaves the question for the whole bundle, as before, and says why on the lead. The runs split."""
     split = []
     for row in connection.execute("SELECT id, key, body FROM state WHERE kind = 'checkpoint' AND resolved_at IS NULL "
@@ -727,11 +728,13 @@ def split_capped(connection, hosts: Collection[str | None]) -> list[str]:
             body = json.loads(row["body"])
         except (TypeError, ValueError):
             body = None
-        question, items = (body.get("question"), body.get("items")) if isinstance(body, dict) else (None, None)
+        body = body if isinstance(body, dict) else {}
+        question, items, design = body.get("question"), body.get("items"), body.get("design") or {}
         resolve_state(connection, row["id"])
         if ran is None or ran["outcome"] != "blocked" or not isinstance(question, int) \
                 or not isinstance(items, list) or not items \
-                or not all(isinstance(item, int) and not isinstance(item, bool) for item in items):
+                or not all(isinstance(item, int) and not isinstance(item, bool) for item in items) \
+                or not isinstance(design, dict) or not all(isinstance(text, str) for text in design.values()):
             continue
         # A member whose own question waits on the operator builds no fresh build: the queue refuses it, which
         # refused the whole split (lane review of build/sd-4589). The split's own question passes: the drop
@@ -744,7 +747,7 @@ def split_capped(connection, hosts: Collection[str | None]) -> list[str]:
         drop = bundle_drop()
         try:
             drop.drop_item(connection, build, items[0], also=tuple(items[1:]), asked=question,
-                           who=f"build run {ident}")
+                           who=f"build run {ident}", design=design)
         except (drop.DropRefused, build.BuildRefused) as refused:
             if on is not None:
                 names = ", ".join(f"sd:{item}" for item in items)
