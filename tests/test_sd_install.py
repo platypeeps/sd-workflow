@@ -2818,6 +2818,82 @@ class SoloTests(InstallerHarness):
         self.assertTrue(self.config.exists())
         self.assertIn("This machine stands alone", output)
 
+    def starter(self) -> tuple[Path, list[str]]:
+        """The machine config, and each built-in part of this checkout's `plugins/`, read from disk."""
+        return self.home / ".config" / sd_install.sibling("sd_lib").CONFIG_RELATIVE_PATH, sorted(
+            path.parent.name for path in (REPO_ROOT / "plugins").glob("*/sd-plugin.json"))
+
+    def test_a_new_install_starts_with_every_built_in_off(self):
+        """sd:16307: Starter. The list goes in before `--user`, which would else install an off part's skills."""
+        config, parts = self.starter()
+        self.assertIn("messages", parts)
+        rc, output = self.solo("--dry-run")
+        self.assertEqual(rc, 0, output)
+        self.assertIn(f"would start with the core pages; off: {', '.join(parts)}", output)
+        self.assertFalse(config.exists(), "a dry run wrote the off list")
+        config.parent.mkdir(parents=True)
+        config.write_text('{"config": {"sd": {"kept": "yes"}}}', encoding="utf-8")
+        seen = []
+        real = sd_install.cmd_user
+
+        def user(ctx, out):
+            seen.append(json.loads(config.read_text(encoding="utf-8"))["plugins_off"])
+            return real(ctx, out)
+
+        with unittest.mock.patch.object(sd_install, "cmd_user", side_effect=user):
+            rc, output = self.solo()
+        self.assertEqual(rc, 0, output)
+        self.assertEqual(seen, [parts])
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8")),
+                         {"config": {"sd": {"kept": "yes"}}, "plugins_off": parts})
+        self.assertIn(f"starting with the core pages; off: {', '.join(parts)}. "
+                      "Settings, Plugins in the dashboard turns each one on", output)
+
+    def test_solo_with_a_database_writes_no_off_list(self):
+        """A machine that has its parts keeps them: a later `--solo` neither adds the list nor puts a name back."""
+        config, _ = self.starter()
+        self.solo()
+        config.unlink()
+        rc, output = self.solo()
+        self.assertEqual(rc, 0, output)
+        self.assertFalse(config.exists())
+        self.assertNotIn("core pages", output)
+
+    def test_solo_stopped_after_the_off_list_starts_again_as_starter(self):
+        config, parts = self.starter()
+        with unittest.mock.patch.object(sd_install, "cmd_user", return_value=1):
+            self.assertEqual(self.solo()[0], 1)
+        self.assertFalse(self.database.exists())
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8")), {"plugins_off": parts})
+        self.versioned(0)  # and one that stopped inside the next step: a file with no schema
+        rc, output = self.solo()
+        self.assertEqual(rc, 0, output)
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8")), {"plugins_off": parts})
+
+    def test_a_machine_config_brought_back_from_a_backup_keeps_its_parts(self):
+        """A rebuilt machine has its old config and no database yet: Full, or the parts it had turned off."""
+        config, _ = self.starter()
+        config.parent.mkdir(parents=True)
+        for held in ({"plugins": []}, {"plugins_off": []}, {"plugins_off": ["gone"]}):
+            with self.subTest(held=held):
+                self.database.unlink(missing_ok=True)
+                config.write_text(json.dumps(held), encoding="utf-8")
+                rc, output = self.solo()
+                self.assertEqual(rc, 0, output)
+                self.assertEqual(json.loads(config.read_text(encoding="utf-8")), held)
+
+    def test_a_machine_config_that_does_not_read_stops_the_run_and_is_not_replaced(self):
+        config, _ = self.starter()
+        config.parent.mkdir(parents=True)
+        for text in ("{", "[]"):
+            with self.subTest(text=text):
+                config.write_text(text, encoding="utf-8")
+                rc, output = self.solo()
+                self.assertEqual(rc, 2, output)
+                self.assertTrue(output.startswith("error: ") and str(config) in output, output)
+                self.assertEqual(config.read_text(encoding="utf-8"), text)
+                self.assertFalse(self.database.exists())
+
     def test_the_closing_lines_name_the_port_the_config_holds_and_a_command_that_binds_it(self):
         """sd:15861: the lines named port 8767 whatever the config held. `serve` alone binds 8767 and reads no config,
         so a config with another port gets the command that binds that port, and the address to match."""

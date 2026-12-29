@@ -21,7 +21,7 @@ from typing import Any
 #: The tasks a new workflow database starts with: the first steps, so Tasks and `sd today` have something real to show.
 FIRST_TASKS = ("Read the quick start: docs/quickstart.md in the sd checkout",
                "Register a repository: in the sd checkout, run python3 bin/sd_install.py --repo PATH",
-               "Open Settings, Plugins in the dashboard and install what you need")
+               "Open Settings, Plugins in the dashboard and turn on or install what you need")
 
 
 def jobs_mode(installer: Any, ctx: Any, state: str, out) -> int:
@@ -127,6 +127,32 @@ def _database(installer: Any, ctx: Any, repo: Path | None, out) -> None:
             first_tasks(installer, ctx, out)
 
 
+def _starter(installer: Any, ctx: Any, out) -> str | None:
+    """Turn every built-in part off on a new install (sd:16307): the machine config's `plugins_off` names each folder
+    of `plugins/`. Returns why the config does not read, else None.
+
+    New means no workflow database, and a config that names no plugin and no off list: a machine rebuilt from its old
+    config keeps the parts it had. A run that stopped after this write finds its own list and leaves it.
+    """
+    lib, plugin = installer.sibling("sd_lib"), installer.sibling("sd_main_plugin")
+    if _schema(installer, ctx)[1]:
+        return None
+    path = installer.config_home(ctx.home, ctx.environ) / lib.CONFIG_RELATIVE_PATH
+    parts = sorted(plugin.shipped())
+    with contextlib.nullcontext() if ctx.dry_run else plugin.config_lock(path):
+        try:
+            config = lib.machine_config(path)
+        except lib.ConfigError as error:
+            return str(error)
+        if "plugins" in config or plugin.OFF_KEY in config:
+            return None
+        if not ctx.dry_run:
+            plugin.write_config({**config, plugin.OFF_KEY: parts}, path)
+    print(f"{'would start' if ctx.dry_run else 'starting'} with the core pages; off: {', '.join(parts)}. "
+          "Settings, Plugins in the dashboard turns each one on", file=out)
+    return None
+
+
 def _dashboard_config(installer: Any, ctx: Any, out) -> int:
     """The dashboard's local config, written once; and the port it names, which the closing lines name too.
 
@@ -176,11 +202,12 @@ def _next_steps(installer: Any, ctx: Any, repo: Path | None, port: int, out) -> 
 def solo_mode(installer: Any, ctx: Any, repo: Path | None, out, reviewers: str | None = None) -> int:
     """One machine, one command (operator 2026-12-24, sd:15772): what a machine that stands alone needs, in order.
 
-    The checks first, so an old Python, a satellite or a database of another schema stops before anything is written; then `--user`, the workflow
-    database (through `--repo` when a checkout is named), and the dashboard's local config. No hub, no satellite and no
-    scheduled job: a lone machine is its own hub (docs/sd-db.md), and `--jobs on` adds the unattended half later.
+    The checks first, so an old Python, a satellite or a database of another schema stops before anything is written; then
+    a new install's off list, before `--user` installs a part's skills; then `--user`, the workflow database (through
+    `--repo` when a checkout is named), and the dashboard's local config. No hub, no satellite and no scheduled job: a
+    lone machine is its own hub (docs/sd-db.md), and `--jobs on` adds the unattended half later.
     """
-    refused = _refusal(installer, ctx)
+    refused = _refusal(installer, ctx) or _starter(installer, ctx, out)
     if refused:
         print(f"error: {refused}", file=out)
         return 2
