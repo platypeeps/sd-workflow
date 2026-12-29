@@ -3,7 +3,7 @@
 A plugin's pages and code run in the dashboard and import the pack's own modules. A rename here broke one with no
 failing pack test: the plugin repository's tests run in its own gate, against whichever pack is installed. The lists
 below are what the plugin repository imports, read from its files; a name that leaves a list leaves a plugin broken,
-so a rename adds the new name here and keeps the old one in `ALIASES` until the plugins moved.
+so a rename adds the new name here and keeps the old one importable until the plugins moved.
 `docs/plugins.md` lists the same names.
 """
 
@@ -75,25 +75,6 @@ CODE = {
                "main_worktree_root"),
     "sd_workflow_files": ("yaml_uncommented",),
 }
-
-#: The name each public one had while plugins imported it with its underscore: `{module: {old: public}}`. An installed
-#: plugin still imports the old one, so each stays, the same object, until the plugin repository moved.
-ALIASES = {
-    "sd_dashboard.command_journal": {"_holder": "holder_item", "_key": "key", "_moment": "moment", "_tail": "tail"},
-    "sd_dashboard.documents": {"_config_dir": "config_dir"},
-    "sd_dashboard.notes_screen": {"_mail_intake": "mail_intake"},
-    "sd_dashboard.operations_screen": {"_one_snapshot": "one_snapshot"},
-    "sd_dashboard.publish_drain": {"_alive": "alive", "_iso": "iso", "_write": "write_json"},
-    "sd_dashboard.research_slides": {"_call": "call"},
-    "sd_dashboard.source_intake": {"_name": "stored_name", "_state": "state_dir"},
-    "sd_dashboard.sweep": {"_held": "lock_held", "_judged": "judged", "_since": "since"},
-    "sd_dashboard.tasks_screen": {"_has_lead": "has_lead", "_owed_by": "owed_by"},
-    "sd_dashboard.v2.github_routes": {"_contributions": "read_contributions"},
-}
-
-#: An old name a plugin test patches on the pack's module before it calls the pack's own code: that code calls the old
-#: name, which calls the public one, so a patch of either reaches it.
-PATCHED = {("sd_dashboard.source_intake", "_state")}
 
 #: What the plugin repository's tests import or patch beside those: the pack's names, then its test helpers, which
 #: those tests import from `dashboard/tests/` by name. A name with an underscore here is one a test patches.
@@ -172,32 +153,20 @@ class TheSurface(unittest.TestCase):
 
     def test_no_name_plugin_code_imports_starts_with_an_underscore(self):
         private = [f"{where}.{name}" for where, wanted in CODE.items() for name in wanted if name.startswith("_")]
-        self.assertEqual(private, [], "give it a public name and list the old one in ALIASES")
+        self.assertEqual(private, [], "give it a public name")
 
-    def test_each_old_name_is_still_the_public_one(self):
-        """An installed plugin imports the old name: it is the same object, never a copy that drifts. `PATCHED` names
-        pass the call on instead (`test_a_patch_of_either_staging_name_moves_what_the_pack_stages`)."""
-        for where, names in ALIASES.items():
-            found = module(where)
-            for old, public in names.items():
-                with self.subTest(name=f"{where}.{old}"):
-                    self.assertIn(public, CODE[where])
-                    if (where, old) not in PATCHED:
-                        self.assertIs(getattr(found, old, None), getattr(found, public))
-
-    def test_a_patch_of_either_staging_name_moves_what_the_pack_stages(self):
-        """The plugin tests patch `source_intake._state` and stage a file through the pack's `stage`. The pack's own code
-        follows the patch under the old name and the public one; else such a test stages in the real state folder."""
+    def test_a_patch_of_the_staging_name_moves_what_the_pack_stages(self):
+        """The plugin tests patch `source_intake.state_dir` and stage a file through the pack's `stage`. The pack's own
+        code follows the patch; else such a test stages in the real state folder."""
         from sd_dashboard import source_intake
 
-        for name in ("_state", "state_dir"):
-            with self.subTest(patched=name), tempfile.TemporaryDirectory() as tmp, \
-                    mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(Path(tmp) / "real")}), \
-                    mock.patch.object(source_intake, name, lambda tmp=tmp: Path(tmp) / "patched"):
-                status, staged = source_intake.stage("a.md", "4", io.BytesIO(b"text"))
-                self.assertEqual(status, 200, staged)
-                self.assertEqual(sorted(str(path.relative_to(tmp)) for path in Path(tmp).rglob("*") if path.is_file()),
-                                 [f"patched/staged/{staged['sha256']}"])
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(Path(tmp) / "real")}), \
+                mock.patch.object(source_intake, "state_dir", lambda: Path(tmp) / "patched"):
+            status, staged = source_intake.stage("a.md", "4", io.BytesIO(b"text"))
+            self.assertEqual(status, 200, staged)
+            self.assertEqual(sorted(str(path.relative_to(tmp)) for path in Path(tmp).rglob("*") if path.is_file()),
+                             [f"patched/staged/{staged['sha256']}"])
 
     def test_the_guide_names_each_field_a_page_takes(self):
         """sd:16126: a plugin's `PAGE` passes these by name, so a renamed field breaks it as a renamed import does."""

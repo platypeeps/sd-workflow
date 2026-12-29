@@ -27,6 +27,7 @@ from unittest import mock
 from sd_db import hub, initialise, registry, satellite
 from sd_db.database import Patient
 from sd_db.errors import RegistryError
+from sd_db.schema import SCHEMA_VERSION, TABLES
 
 from .test_wire import SD, Served, environment
 
@@ -152,6 +153,20 @@ class TheSatelliteCheck(unittest.TestCase):
         self.config.parent.mkdir(parents=True, exist_ok=True)
         self.config.write_text(json.dumps({"hub": "127.0.0.1", "port": served.port,
                                            "token_file": str(served.token_file)}))
+
+    def test_status_on_a_satellite_says_free_pages_are_the_hubs(self):
+        """sd:16204: the wire refuses `PRAGMA freelist_count`, which ended `sd db status` at its table count."""
+        served = self.serve()
+        self.name_hub(served)
+        done = subprocess.run([sys.executable, str(SD), "db", "status"], capture_output=True, text=True, timeout=60,
+                              env={**environment(self.root), "HOME": str(self.home),
+                                   "XDG_DATA_HOME": str(self.home / ".local/share")})
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertNotIn("refused", done.stdout)
+        self.assertIn(f"sd-db: schema version {SCHEMA_VERSION}, ", done.stdout)
+        self.assertIn(f"sd-db: {len(TABLES)} table(s)\n"
+                      f"sd-db: disk size and free pages are read on the hub only (127.0.0.1:{served.port})\n", done.stdout)
+        self.assertIn("key value(s) absolute under this home", done.stdout)  # the reads after it run too
 
     def test_a_missing_hub_json_is_one_missing_and_apply_writes_it(self):
         port = closed_port()

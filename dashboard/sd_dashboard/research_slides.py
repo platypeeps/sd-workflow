@@ -1,7 +1,7 @@
 """One workspace-mcp tool call, through `local-mail-intake`'s client, so the dashboard holds no Google token.
 
 Import to Slides (pack sd:5525) made it and left for the research plugin (sd:13594). The call stays here under its name:
-the hoa and home plugins' attachments import `research_slides.call` (`_call` before sd:15864) and `SLIDES_TIMEOUT`,
+the hoa and home plugins' attachments import `research_slides.call` and `SLIDES_TIMEOUT`,
 and Publish now stages a Drive update under `attachments`.
 """
 
@@ -40,7 +40,3 @@ def call(url: str, tool: str, arguments: dict, what: str) -> str:
             raise LookupError(f"{error.__class__.__name__}: {error}") from None
     finally:
         notes_screen.close_session(url, client)
-
-
-#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
-_call = call
