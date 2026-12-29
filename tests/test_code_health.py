@@ -1432,7 +1432,7 @@ OVERSIZED: dict[str, int] = {
 
 
 def governed_files(root: pathlib.Path = REPO_ROOT) -> dict[str, int]:
-    """Tracked Python under `bin/`, `lib/` and `dashboard/`, by line count.
+    """Tracked Python under `bin/`, `lib/`, `dashboard/` and `plugins/`, by line count.
 
     Wider than `sources()`: a line count needs no parse, so `lib/sd_db/` and
     `dashboard/` are held too. Tests stay out: a table of cases grows by one
@@ -1442,7 +1442,7 @@ def governed_files(root: pathlib.Path = REPO_ROOT) -> dict[str, int]:
     """
 
     counts = {}
-    for path in tracked("bin", "lib", "dashboard", root=root):
+    for path in tracked("bin", "lib", "dashboard", "plugins", root=root):
         name = path.relative_to(root)
         if "tests" in name.parts or not (path.suffix == ".py" or _is_python_script(path)):
             continue
@@ -1609,7 +1609,8 @@ class LintPaths(unittest.TestCase):
 MYPY_RATCHETS = {
     # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
     ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,
-    ("dashboard",): 1141,
+    # The built-in plugins are dashboard pages (sd:16113).
+    ("dashboard", "plugins"): 1141,
 }
 
 MYPY_SUMMARY = re.compile(r"^(?:Found (\d+) errors? in \d+ files? \(checked (\d+) source files?\)"
@@ -1670,7 +1671,7 @@ class MypyRatchet(unittest.TestCase):
         self.assertIsNotNone(recipe, "Makefile has no lint recipe")
         self.assertIn("-m unittest tests.test_code_health.MypyRatchet", recipe[1])
         covered = {path for paths in MYPY_RATCHETS for path in paths}
-        self.assertLessEqual({"lib/sd_db", "lib/_build.py", "tests/sd_db", "dashboard"}, covered)
+        self.assertLessEqual({"lib/sd_db", "lib/_build.py", "tests/sd_db", "dashboard", "plugins"}, covered)
 
     def test_a_count_needs_a_clean_summary_over_every_file(self):
         def run(code, stdout, stderr=""):

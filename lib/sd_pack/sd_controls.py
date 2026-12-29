@@ -15,6 +15,7 @@ from typing import Any
 
 import sd_handoff_rows
 import sd_lib
+import sd_main_plugin
 from sd_notes import ITEM_HELP, item_id
 from sd_work import WorkRefusal, _belongs_to
 
@@ -232,7 +233,9 @@ def run(args: argparse.Namespace) -> int:
 
 
 def run_messages(args: argparse.Namespace) -> int:
-    """`sd reports messages add FILE` (sd:11382): one watcher run, all or nothing; a refused file exits 2."""
+    """`sd reports messages add FILE` (sd:11382): one watcher run, all or nothing; a refused file exits 2,
+    as the run does while Messages is off (sd:16113)."""
+    sd_main_plugin.refuse_off("messages", "Messages")
     sd_db = sd_handoff_rows.library()
     try:
         from sd_db import messages

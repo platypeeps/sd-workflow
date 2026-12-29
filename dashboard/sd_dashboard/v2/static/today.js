@@ -1524,7 +1524,7 @@ window.TODAY_PINNED = [];
     ((DOC.builders || {}).rows || []).forEach(b => {
       const start = +new Date(b.started), eta = b.eta ? +new Date(b.eta) : null, over = eta != null && now >= eta, arc = span(start, eta == null ? now : eta);
       const item = b.items[0], id = item ? `sd:${item.item}` : `run ${b.run}`, late = b.teammate ? 'over budget' : 'past its usual time';
-      marks.push({ band: 'run', arc, late: over ? span(eta, now) : null, cls: over ? 'd-run' : 'd-run open', at: eta == null ? start : eta, past: false, g: over ? 'caution' : 'queued',
+      marks.push({ band: 'run', arc, late: over ? span(eta, now) : null, cls: 'd-run', at: eta == null ? start : eta, past: false, g: over ? 'caution' : 'queued',
         title: `${id}, started ${clockAt(b.started)}, ${eta == null ? `no due time: ${b.eta_why}` : `due ${clockAt(b.eta)}`}`, lateTitle: over ? `${id}, ${mins(now - eta)} ${late}` : '',
         what: `${id} ${eta == null ? 'running, no due time' : over ? late : 'due'}, ${b.repo}`, next: `${id} is due`, label: b.teammate ? 'teammate' : 'builder', href: item ? shell.itemHref(item.item) : '' });
     });
@@ -1574,7 +1574,7 @@ window.TODAY_PINNED = [];
       put($('dial-ring'), html`<svg class="dial" width="${2 * c}" height="${2 * c}" viewBox="0 0 ${2 * c} ${2 * c}" role="img" aria-label="The day as a 24-hour ring, midnight at the top. The list beside it holds the same facts.">
         <defs><pattern id="dial-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="d-hatch" x1="0" y1="0" x2="0" y2="6"/></pattern>
           <pattern id="dial-hatch-c" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="d-hatch-c" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>
-        ${bands.map((b, i) => html`<circle class="d-rim" cx="${c}" cy="${c}" r="${inner(b) - (i ? 1 : 0)}"/>${unread[b] ? html`<circle class="d-unread" data-band="${b}" cx="${c}" cy="${c}" r="${inner(b) + B / 2}" stroke-width="${B}"><title>${{ run: 'Builder runs', job: 'Job slots', meet: 'Meetings' }[b]} not read: ${unread[b]}</title></circle>` : ''}`)}
+        ${bands.map((b, i) => html`<circle class="d-rim" cx="${c}" cy="${c}" r="${inner(b) - (i ? 1 : 0)}"/><circle class="d-band" data-band="${b}" cx="${c}" cy="${c}" r="${inner(b) + B / 2}" stroke-width="${B}"/>${unread[b] ? html`<circle class="d-unread" data-band="${b}" cx="${c}" cy="${c}" r="${inner(b) + B / 2}" stroke-width="${B}"><title>${{ run: 'Builder runs', job: 'Job slots', meet: 'Meetings' }[b]} not read: ${unread[b]}</title></circle>` : ''}`)}
         <circle class="d-rim" cx="${c}" cy="${c}" r="${R}"/>${here.min ? html`<path class="d-gone" d="M${pt(R, 0)}A${R} ${R} 0 ${here.min > 720 ? 1 : 0} 1 ${pt(R, here.min)}"><title>The part of the day that has passed</title></path>` : ''}
         ${Array.from({ length: 24 }, (_, h) => html`<path class="d-tick" d="M${pt(R, h * 60)}L${pt(R + (h % 6 ? 3 : 6), h * 60)}"/>`)}
         <text x="${c}" y="${c - R - 9}" text-anchor="middle">00</text><text x="${c + R + 9}" y="${c + 4}" text-anchor="start">06</text><text x="${c}" y="${c + R + 19}" text-anchor="middle">12</text><text x="${c - R - 9}" y="${c + 4}" text-anchor="end">18</text>
@@ -1584,10 +1584,12 @@ window.TODAY_PINNED = [];
         <text class="d-clock" x="${c}" y="${c + 3}" text-anchor="middle">${clockAt(DOC.now)}</text><text x="${c}" y="${c + 19}" text-anchor="middle">read${zone ? `, ${zone}` : ''}</text></svg>`);
     };
     DIAL.ring();
+    // Each ring is named with its colour, outside in, marks or none; then its other styles, when drawn (sd:16306).
     // `d-late` is a second arc on an overdue run, so it is asked of the mark's `late`, not of its class.
     const styles = new Set(marks.flatMap(m => [m.arc && m.cls, m.late && 'd-late']));
-    markKey('dial-marks', 'dial', [...[['d-meet', 'Meeting'], ['d-meet tent', 'Meeting, maybe or not answered'], ['d-meet no', 'Declined meeting'], ['d-job', 'Job'], ['d-job failed', 'Failed job'],
-      ['d-run open', 'Running builder'], ['d-run', 'Overdue builder, up to its due time'], ['d-late', 'Time past due']].filter(([cls]) => styles.has(cls))
+    const NAMED = { meet: ['Meetings', ['d-meet tent', 'Meeting, maybe or not answered'], ['d-meet no', 'Declined meeting']], job: ['Jobs', ['d-job failed', 'Failed job']], run: ['Builders', ['d-late', 'Builder past due']] };
+    markKey('dial-marks', 'dial', [...[...bands].reverse().flatMap(b => { const [name, ...more] = NAMED[b];
+      return [[`d-${b}`, name], ...more.filter(([cls]) => styles.has(cls))]; })
       .map(([cls, what]) => [html`<rect class="${cls}" x="2" y="2" width="10" height="10"/>`, what]), ...(here.min ? [[html`<path class="d-gone" d="M0 7H14"/>`, 'Day so far']] : [])]);
     const row = m => { const cells = html`<time>${m.allDay ? 'all day' : clockAt(m.at)}</time><span class="${m.g ? `g g-${m.g}` : 'g'}" aria-hidden="true">${m.g ? GLYPH[m.g] : ''}</span><span class="what">${m.what}</span><span class="band-l">${m.label}</span>`;
       return html`<li${m.declined ? html` class="declined"` : ''}>${m.href ? html`<a href="${m.href}" data-k="${m.k}"${m.more ? html` data-tip="${dialTip(m)}"` : ''}>${cells}</a>` : html`<span class="row" data-k="${m.k}">${cells}</span>`}</li>`; };

@@ -86,7 +86,7 @@
   // sd:11305: the three GitHub-fed sections overlap by name, so each rail link says its scope in one line.
   const SCOPE = { GitHub: 'Pull requests, the contributions you owe or wait on, Dependabot alerts and branch protection',
     Tickets: 'Jira tickets and GitHub issues assigned to you, filed by you or watched' };
-  // build: a page that is built sets window.SHELL_PAGES; a section missing from it shows as not built yet.
+  // window.SHELL_PAGES holds the address of each page this server serves (sd:3446).
   // Feedback (sd:15969): the server names SHELL_FEEDBACK's `core` only for a request with a session, which filing needs. FEEDBACK
   // is the dialog's public link: a plugin page's own repository, else the core's; a plugin with no origin has none.
   const FB = window.SHELL_FEEDBACK || {}, fbPlugin = (window.SHELL_PLUGINS || []).some(p => p.label === document.body.dataset.page);
@@ -99,6 +99,10 @@
   // entry or another plugin's top entry. A page that names a realm takes that realm's place.
   const plugin = new Set((window.SHELL_PLUGINS || []).map(p => p && p.label));
   const areas = (window.SHELL_PLUGINS || []).filter(p => p && p.area && typeof p.label === 'string' && p.label && !/["\\]/.test(p.label) && /^\/(?![/\\])/.test(p.route));
+  // sd:16113: an entry whose page is not served, a built-in turned off or a plugin not installed, is in no list below: no
+  // rail entry, no palette line, no g key, and no place for another page to sit under or beside.
+  const served = new Set([...Object.keys(PAGES), ...areas.map(a => a.label)]);
+  for (const group of GROUPS) group[1] = group[1].filter(([n], at, items) => served.has(n) || items.some(i => i[3] === n && served.has(i[0])));
   const core = new Set(GROUPS.flatMap(([, items]) => items.map(([n]) => n)));
   const joined = [], PLACED = []; // PLACED: [entry, after, before, group], a plugin page's own position
   // sd:15862: the rail has two levels, so only a top entry draws sub-entries. `above` is each core sub-entry's own top
@@ -156,9 +160,9 @@
     items.sort(([a], [b]) => a.localeCompare(b));
     const lead = FIRST[g] || [];
     let list = [...lead.map(n => items.find(i => i[0] === n)).filter(Boolean), ...items.filter(i => !lead.includes(i[0]))];
-    for (const [name, after, before] of PLACED.filter(p => p[3] === g)) {
+    for (const [name, after, before] of PLACED.filter(p => p[3] === g && list.some(i => i[0] === (p[1] || p[2])))) {
       const moved = list.splice(list.findIndex(i => i[0] === name), 1)[0], at = list.findIndex(i => i[0] === (after || before));
-      list.splice(at < 0 ? list.length : at + (after ? 1 : 0), 0, moved);
+      list.splice(at + (after ? 1 : 0), 0, moved);
     }
     RAIL_DEFAULT[g] = list.filter(i => !i[3]).map(i => i[0]);
     const own = [...new Set(Array.isArray(ORDER[g]) ? ORDER[g] : [])].filter(n => list.some(i => i[0] === n));
@@ -196,7 +200,7 @@
     </div>
     <nav aria-label="Sections" id="sections">${GROUPS.filter(([, items]) => items.some(i => !i[3])).map(([g, items]) => html`
       <div>${g ? html`<span class="label">${g}</span>` : ''}<ul>${items.filter(i => !i[3]).map(([name, icon, key]) => {
-        const under = subsOf(name), href = openOf(name) || '#';
+        const under = subsOf(name), href = openOf(name);
         // sd:15772: the pages that sit under this entry (pages.Area `under`) are its sub-entries, each with its badge. They show
         // while the entry is open (it or one of them is the shown page), as a page's views do (operator 2026-12-24). Closed,
         // the entry carries the worst badge among its own and those it hides, each named, so a count is not lost with the list.
@@ -205,10 +209,10 @@
         const held = all.find(c => c.state === 'warning') || all[0];
         // sd:15969: on a page under it the entry's own views stay in the list, as links (SHELL_VIEWS, /ui/sections.js); on the
         // entry's own page the view switch (view:start) adds them.
-        const rows = [...under.map(([n]) => ({ n, href: hrefOf(n) || '#', page: true })), ...(open && name !== page ? (window.SHELL_VIEWS || {})[name] || [] : [])
+        const rows = [...under.map(([n]) => ({ n, href: hrefOf(n), page: true })), ...(open && name !== page ? (window.SHELL_VIEWS || {})[name] || [] : [])
           .map(v => ({ n: v.label, href: `${hrefOf(name)}#view=${v.id}` }))].sort(subSort(name, r => r.n));
-        return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}${href === '#' ? html` data-unbuilt` : ''}>${ICON(icon)}<span class="nm">${name}</span>${badge(held || counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a>${
-          under.length ? html`<ul class="subnav" aria-label="${name} pages"${open ? '' : html` hidden`}>${rows.map(r => html`<li><a href="${r.href}"${r.page ? html` data-section="${r.n}"` : ''}${r.page && r.n === page ? html` aria-current="page"` : ''}${r.href === '#' ? html` data-unbuilt` : ''}><span class="nm">${r.n}</span>${r.page ? badge(counts[r.n]) : ''}</a></li>`)}</ul>` : ''}</li>`;
+        return html`<li><a href="${href}" data-section="${name}"${SCOPE[name] ? html` title="${SCOPE[name]}"` : ''}${name === page ? html` aria-current="page"` : ''}>${ICON(icon)}<span class="nm">${name}</span>${badge(held || counts[name])}${key ? html`<kbd>g ${key}</kbd>` : ''}</a>${
+          under.length ? html`<ul class="subnav" aria-label="${name} pages"${open ? '' : html` hidden`}>${rows.map(r => html`<li><a href="${r.href}"${r.page ? html` data-section="${r.n}"` : ''}${r.page && r.n === page ? html` aria-current="page"` : ''}><span class="nm">${r.n}</span>${r.page ? badge(counts[r.n]) : ''}</a></li>`)}</ul>` : ''}</li>`;
       })}</ul></div>`)}
     </nav>
     <div class="foot">
@@ -306,10 +310,6 @@
   const menu = rail.querySelector('#open-menu');
   const setMenu = open => { menu.setAttribute('aria-expanded', open); open ? rail.setAttribute('data-menu', '') : rail.removeAttribute('data-menu'); };
   menu.addEventListener('click', () => setMenu(menu.getAttribute('aria-expanded') !== 'true'));
-  rail.addEventListener('click', e => {
-    const a = e.target.closest('a[data-unbuilt]');
-    if (a) { e.preventDefault(); toast(`${a.dataset.section} is not ${window.SHELL_PAGES ? 'built yet, and has no classic screen' : 'in this mockup round'}.`); }
-  });
 
   // ---------- View switch: a page's sub-sections ----------
   // view:start
@@ -1667,8 +1667,7 @@
 
   function go(name) {
     const href = openOf(name);
-    if (href) { location.href = href; return; }
-    toast(`${name} is not ${window.SHELL_PAGES ? 'built yet, and has no classic screen' : 'in this mockup round'}.`);
+    if (href) location.href = href;
   }
 
   // ---------- List grammar: sort, pages, filter chips (foundation patterns.md, Lists) ----------

@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from sd_dashboard import server, v2
 from sd_db import services, upsert_repo, writes
+from support import page_files  # type: ignore[import-not-found]
 from test_now_screen import JobsBackend, fleet_document, repo
 from test_v2_registry import rail_map  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession
@@ -85,7 +86,7 @@ class TheDefault(BrowserSession):
 
     def test_no_page_or_script_names_a_retired_address_or_the_vault_copy(self):
         """sd:11236, sd:11255: what the page tells the operator to open still exists."""
-        for file in sorted([*V2.glob("*.html"), *(V2 / "static").glob("*.js")]):
+        for file in [*page_files("html"), *page_files("js")]:
             self.assertFalse("/classic/contributions" in file.read_text(encoding="utf-8"), file.name)
         self.assertFalse("Obsidian" in (V2 / "briefs.html").read_text(encoding="utf-8"), "briefs.html")
 
@@ -99,14 +100,14 @@ class TheDefault(BrowserSession):
     def test_a_brief_link_opens_its_items_page(self):
         # sd:11229 replaced the sd:11307 ruling: a brief opens on its formatted item page, /items/<n>, as every item
         # does, so no script links the old /item/<n> page; the brief links keep their own names.
-        for script in (V2 / "static").glob("*.js"):
+        for script in page_files("js"):
             self.assertEqual(script.read_text(encoding="utf-8").count("/item/"), 0, script.name)
         shell = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
         self.assertIn("const briefHref = itemHref;", shell)
         for name, needle in (("brief-details.js", "run: o => shell.openBrief(o.item)"),
                              ("commands.js", 'href="${S.briefHref(r.brief_item)}">brief sd:')):
             self.assertIn(needle, (V2 / "static" / name).read_text(encoding="utf-8"), name)
-        for script in (V2 / "static").glob("*.js"):
+        for script in page_files("js"):
             text = script.read_text(encoding="utf-8").replace("const briefHref = itemHref;", "")
             self.assertIsNone(re.search(r"itemHref\([^)]*brief|openItem\([^)]*\).*brief|brief[^\n]*itemHref", text),
                               script.name)
@@ -123,7 +124,7 @@ class TheDefault(BrowserSession):
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
         # No session: the map alone, with no feedback address (sd:15865).
         self.assertEqual({key: json.loads(value) for key, value in declared.items()}, dict(rail_map(), SHELL_FEEDBACK={}))
-        for script in (V2 / "static").glob("*.js"):
+        for script in page_files("js"):
             self.assertNotIn("SHELL_PAGES =", script.read_text(encoding="utf-8"), script.name)
 
     def test_a_session_gets_the_operators_rail_order_and_the_first_run_and_no_other_request_does(self):

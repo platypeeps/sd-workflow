@@ -195,18 +195,23 @@ function sections(S) {
   const declares = a => [a.pages ? 'pages' : '', a.kinds.length ? `kinds: ${a.kinds.join(', ')}` : '',
     a.config.length ? `settings: ${a.config.join(', ')}` : ''].filter(Boolean).join(', ') || 'no pages, kinds or settings';
   const served = p => p.skipped ? `Not served: ${p.skipped}` : !p.loaded ? 'Not loaded yet'
-    : p.loaded_head ? `Loaded at ${p.loaded_head.slice(0, 12)}` : 'Loaded, from a folder outside git';
+    : p.loaded_head ? `Loaded at ${p.loaded_head.slice(0, 12)}` : p.builtin ? 'Loaded' : 'Loaded, from a folder outside git';
   function drawPlugins(doc) {
-    const named = p => PLUGINS.find(x => x.id === p.prefix)?.label || p.prefix || p.root;
+    const named = p => PLUGINS.find(x => x.id === p.prefix)?.label || p.name || p.prefix || p.root;
+    // sd:16113: a plugin that ships in the pack is turned off and on, with no update of its own and nothing to preview.
+    const control = p => p.why ? html`<div class="control"><span class="src">${p.why}</span></div>`
+      : p.builtin ? html`<div class="control act"><button class="btn quiet" type="button" data-turn="${p.off ? 'on' : 'off'}" data-root="${p.root}" data-label="${named(p)}">Turn ${p.off ? 'on' : 'off'}</button></div>`
+      : html`<div class="control act"><button class="btn quiet" type="button" data-update="${p.root}" data-label="${p.prefix || p.root}">Update</button>
+      <button class="btn quiet" type="button" data-remove="${p.root}" data-label="${p.prefix || p.root}">Remove</button></div>`;
     const about = (p, own) => html`<li>
       <div class="what">${own ? '' : html`<h3>${PLUGINS.some(x => x.id === p.prefix) ? html`<a href="#view=p-${p.prefix}">${named(p)}</a>` : named(p)}</h3>`}<p>${p.description || 'No description'}</p>
-      ${own ? html`<p class="src">${p.root}</p>` : ''}<p class="src">${served(p)}</p>${p.problem ? html`<p class="src">${p.problem}</p>` : ''}</div>
-      <div class="control act"><button class="btn quiet" type="button" data-update="${p.root}" data-label="${p.prefix || p.root}">Update</button>
-      <button class="btn quiet" type="button" data-remove="${p.root}" data-label="${p.prefix || p.root}">Remove</button></div></li>`;
-    const all = [...doc.installed || []].sort((a, b) => named(a).localeCompare(named(b)));
-    put(document.getElementById('plugin-list'), html`${all.map(p => about(p, false))}`);
+      ${own ? html`<p class="src">${p.root}</p>` : ''}<p class="src">${p.off ? `Off${p.loaded ? ' after the next restart' : ''}` : served(p)}</p>${p.problem ? html`<p class="src">${p.problem}</p>` : ''}</div>
+      ${control(p)}</li>`;
+    const all = [...doc.installed || [], ...doc.off || []].sort((a, b) => named(a).localeCompare(named(b)));
+    put(document.getElementById('plugin-list'), html`${all.filter(p => !p.builtin).map(p => about(p, false))}`);
+    put(document.getElementById('plugin-builtin'), html`${all.filter(p => p.builtin).map(p => about(p, false))}`);
     for (const p of PLUGINS) {
-      const mine = all.filter(x => x.prefix === p.id), none = !document.querySelector(`#plugins-${p.id} li, #dashboard-${p.id} li`);
+      const mine = all.filter(x => x.prefix === p.id && !x.why), none = !document.querySelector(`#plugins-${p.id} li, #dashboard-${p.id} li`);
       put(document.getElementById(`about-${p.id}`), mine.length ? html`${mine.map(x => about(x, true))}` : html`<li><p>Removed. It leaves the sidebar at the next restart.</p></li>`);
       document.getElementById(`keys-${p.id}-note`).textContent = none ? 'This plugin declares no settings.' : 'A field saves at once; a list saves on Save.';
     }
@@ -227,6 +232,15 @@ function sections(S) {
   // As in save: only a 4xx says nothing changed; no answer or a 5xx leaves the outcome unknown.
   const failed = (done, err) => err.status && err.status < 500 ? `Not ${done}: ${err.message}` : `Outcome unknown: ${err.message}`;
   const DONE = { add: 'Installed', update: 'Updated', remove: 'Removed', clone: 'Added', forget: 'Removed' };
+  async function turn(way, name, label) {
+    const out = document.getElementById('plugins-out');
+    out.textContent = `Turning ${way} ${label}…`;
+    try {
+      await S.post('/api/settings/plugins', { verb: way === 'on' ? 'add' : 'remove', name });
+      out.textContent = `Turned ${way} ${label}.`;
+    } catch (err) { out.textContent = failed(`turned ${way}`, err); }
+    await read({}, ['plugins']);
+  }
   // A row names its plugin by folder: two folders can hold one prefix (sd:2540), and sd takes a prefix as the earlier.
   // What the gate's dialog says, as plain lines: the commit, what changes, which files run here, and the manifest's commands.
   const few = (list, n = list.length, more = 0) => [...list.slice(0, n).map(x => `  ${x}`), ...(list.length > n || more ? [`  … ${list.length - n + more} more`] : [])];
@@ -318,6 +332,7 @@ function sections(S) {
   const on = (id, f) => document.getElementById(id).addEventListener('click', f);
   on('main', e => {
     const gone = e.target.closest?.('[data-forget]'); if (gone) return verb('forget', gone.dataset.forget, gone.dataset.label);
+    const sw = e.target.closest?.('[data-turn]'); if (sw) return turn(sw.dataset.turn, sw.dataset.root, sw.dataset.label);
     const up = e.target.closest?.('[data-update]'), rm = e.target.closest?.('[data-remove]');
     if (up) verb('update', up.dataset.update, up.dataset.label); else if (rm) verb('remove', rm.dataset.remove, rm.dataset.label);
   });
