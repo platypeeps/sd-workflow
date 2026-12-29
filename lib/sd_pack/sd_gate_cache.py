@@ -175,11 +175,20 @@ def worktree_place(root: pathlib.Path, head: str) -> Place:
 
 def gate_folder(root: pathlib.Path, head: str) -> tempfile.TemporaryDirectory[str]:
     """The gate's temporary folder at `worktree_place`, off the disk when placing it there fails (sd:11002), and
-    with room for a unix socket's path (`socket_room`, sd:16257)."""
+    with room for a unix socket's path (`socket_room`, sd:16257).
+
+    It takes the user's own group, and what the check makes in it inherits that: macOS gives a new folder its
+    parent's group, `/tmp`'s is `wheel`, and outside its groups a user's `chmod` drops the setgid bit (sd:16380).
+    """
     place = worktree_place(root, head)
     inherited = str(pathlib.Path(tempfile.gettempdir()).resolve())
-    return sd_tmpdisk.placed(lambda folder: tempfile.TemporaryDirectory(dir=sd_tmpdisk.socket_room(folder),
-                                                                        prefix=place["prefix"]), place["dir"], inherited)
+
+    def make(folder: str | None) -> tempfile.TemporaryDirectory[str]:
+        made = tempfile.TemporaryDirectory(dir=sd_tmpdisk.socket_room(folder), prefix=place["prefix"])
+        os.chown(made.name, -1, os.getegid())
+        return made
+
+    return sd_tmpdisk.placed(make, place["dir"], inherited)
 
 
 def check_temporary(parent: str) -> str:
