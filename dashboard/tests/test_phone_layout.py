@@ -15,12 +15,12 @@ import re
 import unittest
 from pathlib import Path
 
-from sd_dashboard import v2
+from sd_dashboard import pack_library, v2
 
 STATIC = Path(v2.__file__).resolve().parent / "static"
 SHELL_CSS = (STATIC / "shell.css").read_text(encoding="utf-8")
 TODAY_CSS = (STATIC / "today.css").read_text(encoding="utf-8")
-DECISIONS_CSS = (STATIC / "decisions.css").read_text(encoding="utf-8")
+DECISIONS_CSS = (pack_library().parent / "plugins" / "decide" / "pages" / "static" / "decisions.css").read_text(encoding="utf-8")
 TASKS_CSS = (STATIC / "tasks.css").read_text(encoding="utf-8")
 # The Build dialog is Tasks' and Today's (commands.build, pack sd:7271); its item list is styled with the Details.
 TASK_DETAILS_CSS = (STATIC / "task-details.css").read_text(encoding="utf-8")

@@ -656,10 +656,15 @@ def work_needs(work: list[dict], live: set[int], today: str) -> list[dict]:
     ready, late, idle, due, alone = [], [], [], [], []
     # sd:11216: a followup is Decide's Followups' row, not Today's: the overdue ones the operator owes are one line
     # that links the tab, and none of them is a row here.
-    # A followup a run filed (sd:11218) is Tasks' and stays a work row here.
-    owed = [row for row in work if row.get("item_kind") == "followup" and not row.get("machine")
+    # A followup a run filed (sd:11218) is Tasks' and stays a work row here, and with the Decide plugin off (sd:16357) so
+    # does each one the operator owes.
+    from . import v2
+
+    tab = "Decide" in v2.SECTIONS
+    owed = [row for row in work if tab and row.get("item_kind") == "followup" and not row.get("machine")
             and row.get("owed_by") is None and _late_days(row, today) is not None]
-    work = [row for row in work if row.get("item_kind") != "followup" or row.get("machine")]
+    work = [row for row in work if row.get("item_kind") != "followup" or row.get("machine")
+            or not tab and row.get("owed_by") is None]
     for row in work:
         row = {**row, "source": "tasks", "at": row.get("since")}
         if row["state"] == "in_progress" and row["item"] in live:
@@ -829,17 +834,18 @@ def triage_rows(connection: sqlite3.Connection) -> list[dict]:
     """The decision queues (`triage.QUEUES`) as one queued Needs you row (sd:8013): how many rows wait in each, each linking its home.
 
     None waiting raises no row; a read that failed is a dark row, never an empty queue. Today's Decisions (question
-    notes) are apart: these are store rows waiting on a stage move. Topics are decided on Briefs' own page, so they go with
-    that plugin (sd:16354).
+    notes) are apart: these are store rows waiting on a stage move. Topics are decided on Briefs' own page and news leads on
+    Decide, so each goes with its plugin (sd:16354, sd:16357).
     """
     from sd_db import records
 
     from . import v2
     from .triage import QUEUES
 
+    home = {"topic": "Briefs", "lead": "Decide"}
     try:
         links = [{"label": label, "n": n, "href": href} for kind, stage, label, href in QUEUES
-                 if (kind != "topic" or "Briefs" in v2.SECTIONS) and (n := len(records.list_rows(connection, kind, stage=stage)))]
+                 if (kind not in home or home[kind] in v2.SECTIONS) and (n := len(records.list_rows(connection, kind, stage=stage)))]
     except (SdDbError, sqlite3.Error, ValueError) as failure:
         return [dark_row("queues", str(failure) or "the decision queues could not be read")]
     if not links:
@@ -857,9 +863,12 @@ def decide_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
     """Today's "to decide" bar (sd:11222): up to `DAILY_IDEAS` ideas from Decide's queue, one row linking the Ideas tab.
 
     The count is the tab's (`tasks_screen.ideas_waiting`), so the two agree; none waiting raises no row, and a read that
-    failed is a dark row, never an empty queue."""
+    failed is a dark row, never an empty queue. With the Decide plugin off (sd:16357) there is no queue to link."""
+    from . import v2
     from .tasks_screen import ideas_waiting
 
+    if "Decide" not in v2.SECTIONS:
+        return []
     try:
         waiting = ideas_waiting(connection, now=now)
     except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:

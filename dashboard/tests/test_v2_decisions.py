@@ -1,7 +1,7 @@
 """Today's Decisions section (sd:3012): a pending decision with one button per option.
 
 What this slice promises: a decision is a `question` note with one `Option: <text>`
-line per choice; `/api/decisions` lists each unresolved one, with the item's
+line per choice; `/api/decide/decisions` lists each unresolved one, with the item's
 revision; a click posts `/api/decisions/answer` with the item and note, which writes a `decision`
 note through `workflow.add_item_note` and resolves the question through
 `workflow.resolve_item_note`, in one transaction under the revision the page
@@ -25,19 +25,21 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import decisions, places, v2
+from sd_dashboard import decisions, pack_library, places, v2
 from sd_dashboard.v2 import pages as registry
 from sd_dashboard.v2.pages import Area, Page, Read
 from sd_db import draft, records, workflow, writes
 from sd_db.errors import SdDbError
 from sd_db.writes import create_build
-from support import NOW, ScreenCase, before_5648
+from support import NOW, ScreenCase, before_5648, with_built_ins
 from test_v2_tasks import MARKUP_JS, SHELL, STAND_IN
 from test_v2_today import OSASCRIPT
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
-PAGE_JS = (V2 / "static" / "decisions.js").read_text(encoding="utf-8") if (V2 / "static" / "decisions.js").exists() else ""
+#: Decide is a built-in plugin (sd:16357): its page serves once `sd plugin list` names it.
+PLUGIN = pack_library().parent / "plugins" / "decide" / "pages"
+PAGE_JS = (PLUGIN / "static" / "decisions.js").read_text(encoding="utf-8")
 
 ASKED = "Which store holds quick notes?\nThe page keeps them for the visit today.\nOption: A pack store kind\nOption: Workflow database rows"
 
@@ -553,30 +555,34 @@ class TheApproval(ScreenCase):
 
 
 class TheRoutes(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     def test_reverse_goes_through_the_server_and_a_second_tap_is_stale(self):
-        """Pack sd:6015: /api/decisions/reverse with the item revision the page read."""
+        """Pack sd:6015: /api/decide/decisions/reverse with the item revision the page read."""
         ids = seed(self)
         revision = workflow.item_state(self.connection, ids["item"])["revision"]
         ruling = decisions.answer(self.connection, ids["item"], ids["asked"], "A pack store kind",
                                   expected_revision=revision, who="cli")["ruling"]["id"]
         self.connection.commit()
         # sd:15863: the read takes `rulings=all` for every session, and no other query.
-        self.assertEqual([self.request(f"/api/decisions?{query}", headers={"Cookie": self.cookie})[0]
+        self.assertEqual([self.request(f"/api/decide/decisions?{query}", headers={"Cookie": self.cookie})[0]
                           for query in ("rulings=all", "rulings=some", "other=1")], [200, 400, 400])
-        status, _, body = self.request("/api/decisions", headers={"Cookie": self.cookie})
+        status, _, body = self.request("/api/decide/decisions", headers={"Cookie": self.cookie})
         row = json.loads(body)["rulings"][0]["rulings"][0]
         payload = {"item": ids["item"], "note": ruling, "revision": row["revision"]}
-        status, _, state = self.post("/api/decisions/reverse", payload)
+        status, _, state = self.post("/api/decide/decisions/reverse", payload)
         self.assertEqual(status, 200, state)
-        self.assertEqual(self.post("/api/decisions/reverse", payload)[0], 409)
+        self.assertEqual(self.post("/api/decide/decisions/reverse", payload)[0], 409)
         for bad in ({**payload, "revision": "x"}, {k: v for k, v in payload.items() if k != "note"}, {**payload, "who": 1}):
             with self.subTest(payload=bad):
-                self.assertEqual(self.post("/api/decisions/reverse", bad)[0], 400)
+                self.assertEqual(self.post("/api/decide/decisions/reverse", bad)[0], 400)
 
 
     def test_the_list_and_the_answer_go_through_the_server_and_a_second_click_is_stale(self):
         ids = seed(self)
-        status, _, body = self.request("/api/decisions", headers={"Cookie": self.cookie})
+        status, _, body = self.request("/api/decide/decisions", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
         row = json.loads(body)["decisions"][0]
         payload = {"item": ids["item"], "note": ids["asked"], "revision": row["revision"], "option": row["options"][1]}
@@ -626,7 +632,7 @@ class TheScript(unittest.TestCase):
         doc = json.dumps({"decisions": [decision_row()]})
         out = self.run_page("R.rows = ELS.decisions.html; R.tally = ELS['decisions-tally'].html;",
                             f"(path, body) => [200, {doc}]")
-        self.assertEqual(out["gets"], ["/api/decisions"])
+        self.assertEqual(out["gets"], ["/api/decide/decisions"])
         rows = out["R"]["rows"]
         self.assertEqual(rows.count('data-option="'), 2)
         self.assertIn('data-note="7" data-option="0"', rows)
@@ -641,7 +647,7 @@ class TheScript(unittest.TestCase):
         doc = json.dumps({"decisions": [decision_row(options=["Leave as is", "Map it to its report (Recommended)"],
                                                      recommended=1)]})
         out = self.run_page("R.rows = ELS.decisions.html; click(7, 1); await flush();",
-                            f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                            f"""(path, body) => path === '/api/decide/decisions' ? [200, {doc}]
                                 : [200, {{ revision: '{"b" * 64}', ruling: {{ id: 99, kind: 'decision', body: 'x' }} }}]""")
         rows = out["R"]["rows"]
         self.assertIn('<span class="advice">Recommended: Map it to its report</span>', rows)
@@ -681,7 +687,7 @@ class TheScript(unittest.TestCase):
     def test_a_click_posts_the_option_and_revision_and_the_row_says_what_was_ruled(self):
         doc = json.dumps({"decisions": [decision_row(), decision_row(note=8, options=["Yes", "No"])]})
         out = self.run_page("click(7, 1); await flush(); R.rows = ELS.decisions.html;",
-                            f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                            f"""(path, body) => path === '/api/decide/decisions' ? [200, {doc}]
                                 : [200, {{ revision: '{"b" * 64}', ruling: {{ id: 99, kind: 'decision', body: 'Ruling on note #7: Free text <i>' }} }}]""")
         self.assertEqual(out["posts"], [["/api/decisions/answer", {"item": 3012, "note": 7, "revision": "a" * 64, "option": "Free text <i>"}, 64]])
         rows = out["R"]["rows"]
@@ -689,7 +695,7 @@ class TheScript(unittest.TestCase):
         self.assertIn("note #99", rows)
         # The other decision on the same item now carries the revision the answer returned, so its click is not stale.
         out = self.run_page("click(7, 1); await flush(); click(8, 0); await flush();",
-                            f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                            f"""(path, body) => path === '/api/decide/decisions' ? [200, {doc}]
                                 : [200, {{ revision: '{"b" * 64}', ruling: {{ id: 99, kind: 'decision', body: 'x' }} }}]""")
         self.assertEqual(out["posts"][1], ["/api/decisions/answer", {"item": 3012, "note": 8, "revision": "b" * 64, "option": "Yes"}, 64])
 
@@ -699,7 +705,7 @@ class TheScript(unittest.TestCase):
         submit = ("const submit = (note, value) => ELS.decisions.listeners.submit[0]({ preventDefault() {}, target: { closest: s => s === 'form.answer'"
                   " ? { dataset: { note: String(note) }, elements: { answer: { value } } } : null } });\n")
         out = self.run_page(submit + "R.rows = ELS.decisions.html; submit(7, '  '); await flush(); submit(7, ' Keep both <b> '); await flush(); R.after = ELS.decisions.html;",
-                            f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                            f"""(path, body) => path === '/api/decide/decisions' ? [200, {doc}]
                                 : [200, {{ revision: '{"b" * 64}', ruling: {{ id: 99, kind: 'decision', body: 'x' }} }}]""")
         rows = out["R"]["rows"]
         self.assertEqual(rows.count('<form class="answer" data-note="'), 2)
@@ -715,7 +721,7 @@ class TheScript(unittest.TestCase):
         submit = ("const submit = (note, value) => ELS.decisions.listeners.submit[0]({ preventDefault() {}, target: { closest: s => s === 'form.answer'"
                   " ? { dataset: { note: String(note) }, elements: { answer: { value } } } : null } });\n")
         out = self.run_page(submit + "R.rows = ELS.decisions.html; submit(7, '1: fix - a\\n2: reject - why'); await flush();",
-                            f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                            f"""(path, body) => path === '/api/decide/decisions' ? [200, {doc}]
                                 : [200, {{ revision: '{"b" * 64}', ruling: {{ id: 99, kind: 'decision', body: 'x' }} }}]""")
         rows = out["R"]["rows"]
         self.assertEqual(rows.count('data-option="'), 2)
@@ -729,18 +735,18 @@ class TheScript(unittest.TestCase):
     def test_a_stale_answer_reads_the_list_again_and_says_why(self):
         doc = json.dumps({"decisions": [decision_row()]})
         out = self.run_page("click(7, 0); await flush(); R.note = ELS['decisions-note'].textContent; R.hidden = ELS['decisions-note'].hidden;",
-                            f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                            f"""(path, body) => path === '/api/decide/decisions' ? [200, {doc}]
                                 : [409, {{ error: 'item 3012 changed; reload it before applying this change', reload: true }}]""")
-        self.assertEqual(out["gets"], ["/api/decisions", "/api/decisions"])
+        self.assertEqual(out["gets"], ["/api/decide/decisions", "/api/decide/decisions"])
         self.assertIn("Not recorded: item 3012 changed", out["R"]["note"])
         self.assertFalse(out["R"]["hidden"])
 
     def test_a_refused_answer_stays_in_its_row(self):
         doc = json.dumps({"decisions": [decision_row()]})
         out = self.run_page("click(7, 0); await flush(); R.rows = ELS.decisions.html;",
-                            f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                            f"""(path, body) => path === '/api/decide/decisions' ? [200, {doc}]
                                 : [400, {{ error: 'note 7 offers no option Option lines' }}]""")
-        self.assertEqual(out["gets"], ["/api/decisions"])
+        self.assertEqual(out["gets"], ["/api/decide/decisions"])
         self.assertIn("Not recorded: note 7 offers no option Option lines", out["R"]["rows"])
         self.assertEqual(out["R"]["rows"].count('data-option="'), 2)
 
@@ -762,7 +768,7 @@ class TheDraftsScript(unittest.TestCase):
         doc = json.dumps({"decisions": [], "drafts": [draft_row()]})
         out = self.run_page(self.TAP + "R.rows = ELS.drafts.html; R.hidden = ELS['drafts-sec'].hidden; tap(6361, false); await flush();"
                             " R.after = ELS.drafts.html;",
-                            f"""(path, body) => path === '/api/decisions' ? [200, {doc}] : [200, {{ revision: '{"b" * 64}' }}]""")
+                            f"""(path, body) => path === '/api/decide/decisions' ? [200, {doc}] : [200, {{ revision: '{"b" * 64}' }}]""")
         self.assertEqual(out["posts"], [["/api/items/6361/status", {"status": "ready", "revision": "a" * 64}, 64]])
         rows = out["R"]["rows"]
         self.assertFalse(out["R"]["hidden"])
@@ -783,14 +789,14 @@ class TheDraftsScript(unittest.TestCase):
     def test_a_stale_mark_ready_reads_again_and_a_refusal_stays_in_its_row(self):
         doc = json.dumps({"decisions": [], "drafts": [draft_row()]})
         stale = self.run_page(self.TAP + "tap(6361, false); await flush(); R.note = ELS['decisions-note'].textContent;",
-                              f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                              f"""(path, body) => path === '/api/decide/decisions' ? [200, {doc}]
                                   : [409, {{ error: 'item 6361 changed; reload it', reload: true }}]""")
-        self.assertEqual(stale["gets"], ["/api/decisions", "/api/decisions"])
+        self.assertEqual(stale["gets"], ["/api/decide/decisions", "/api/decide/decisions"])
         self.assertIn("Not marked ready: item 6361 changed", stale["R"]["note"])
         refused = self.run_page(self.TAP + "tap(6361, false); await flush(); R.rows = ELS.drafts.html;",
-                                f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                                f"""(path, body) => path === '/api/decide/decisions' ? [200, {doc}]
                                     : [400, {{ error: 'item 6361 has 1 open draft question(s)' }}]""")
-        self.assertEqual(refused["gets"], ["/api/decisions"])
+        self.assertEqual(refused["gets"], ["/api/decide/decisions"])
         self.assertIn("Not marked: item 6361 has 1 open draft question(s)", refused["R"]["rows"])
 
     def test_no_draft_hides_the_group(self):
@@ -839,10 +845,10 @@ class TheRulingsScript(TheScript):
         out = self.run_page(
             "R.first = ELS.rulings.html; ELS.rulings.listeners.click[0]({ target: { closest: s => s === 'button[data-more]'"
             " ? { disabled: false } : null } }); await flush(); await flush(); R.every = ELS.rulings.html;",
-            f"(path, body) => [200, path === '/api/decisions' ? {first} : {every}]")
+            f"(path, body) => [200, path === '/api/decide/decisions' ? {first} : {every}]")
         self.assertIn('<button type="button" class="linkbtn" data-more>Show 3 older sessions · 40 rulings</button>',
                       out["R"]["first"])
-        self.assertEqual(out["gets"], ["/api/decisions", "/api/decisions?rulings=all"])
+        self.assertEqual(out["gets"], ["/api/decide/decisions", "/api/decide/decisions?rulings=all"])
         self.assertNotIn("data-more", out["R"]["every"])
         self.assertEqual(len(re.findall('<details class="ruling-group"', out["R"]["every"])), 2)
 
@@ -851,10 +857,10 @@ class TheRulingsScript(TheScript):
         out = self.run_page(
             "ELS.rulings.listeners.click[0]({ target: { closest: s => s === 'button[data-reverse]'"
             " ? { dataset: { reverse: '41' }, disabled: false } : null } }); await flush(); await flush();",
-            f"(path, body) => path === '/api/decisions' ? [200, {doc}] : [200, {{ revision: 'c', reversal: {{ id: 50 }} }}]")
+            f"(path, body) => path === '/api/decide/decisions' ? [200, {doc}] : [200, {{ revision: 'c', reversal: {{ id: 50 }} }}]")
         self.assertEqual([post[:2] for post in out["posts"]],
-                         [["/api/decisions/reverse", {"item": 6015, "note": 41, "revision": "a" * 64}]])
-        self.assertEqual(out["gets"], ["/api/decisions", "/api/decisions"])
+                         [["/api/decide/decisions/reverse", {"item": 6015, "note": 41, "revision": "a" * 64}]])
+        self.assertEqual(out["gets"], ["/api/decide/decisions", "/api/decide/decisions"])
 
 
 class TheAreasScript(unittest.TestCase):
@@ -905,7 +911,7 @@ class TheAreasScript(unittest.TestCase):
         self.assertNotIn("Phone layout", work["rulings"])
         self.assertIn("<span>1 in 1 session</span>", work["rulingsTally"])
         self.assertEqual(re.findall(sessions, personal["rulings"]), [("6668b6c0", "1 ruling"), ("older", "2 rulings")])
-        self.assertEqual(out["gets"], ["/api/decisions"], "a pick read the list again")
+        self.assertEqual(out["gets"], ["/api/decide/decisions"], "a pick read the list again")
 
     def test_the_tally_and_each_areas_count_stay_every_areas(self):
         out = self.page("read('all'); await area('work'); read('work');")
@@ -917,7 +923,7 @@ class TheAreasScript(unittest.TestCase):
         self.assertEqual((every["n"], work["n"]), (3, 1))
 
     def test_a_ruled_question_leaves_its_areas_count(self):
-        answer = (f"(path, body) => path === '/api/decisions' ? [200, {json.dumps(self.doc())}]"
+        answer = (f"(path, body) => path === '/api/decide/decisions' ? [200, {json.dumps(self.doc())}]"
                   f" : [200, {{ revision: '{'b' * 64}', ruling: {{ id: 99, kind: 'decision', body: 'Ruling on note #8: Yes' }} }}]")
         out = self.page("click(8, 0); await flush(); read('ruled');", answer)
         self.assertEqual(json.loads(out["R"]["ruled"]["areas"]), {"all": 2, "work": 1, "personal": 1})
@@ -934,18 +940,19 @@ class TheAreasScript(unittest.TestCase):
 
     def test_decide_asks_for_the_area_pick_on_each_view_with_areas(self):
         """sd:15783: the pick narrows Ideas and Followups too; Scoring's rows carry no area."""
-        script = (V2 / "static" / "decide.js").read_text(encoding="utf-8")
+        script = (PLUGIN / "static" / "decide.js").read_text(encoding="utf-8")
         self.assertRegex(script, r"(?m)^window\.PAGE_AREAS = \['decisions', 'ideas', 'followups'\];$")
         self.assertLess(script.index("window.PAGE_AREAS ="), script.index("window.PAGE_VIEWS ="))
 
 
 class TheAreasRead(ScreenCase):
-    """sd:15772: /api/decisions gives each question, draft and ruling the area of its item's repo, for the Area pick."""
+    """sd:15772: /api/decide/decisions gives each question, draft and ruling the area of its item's repo, for the Area pick."""
 
     def read(self, *pages):
-        _, route = v2.api("/api/decisions")
+        with_built_ins(self)
+        _, route = v2.api("/api/decide/decisions")
         with mock.patch.object(registry, "PAGES", [*v2.CORE, *pages]), mock.patch.object(places, "plugin_repos", return_value={}):
-            return route.read(Read(connection=self.connection, now=NOW, path="/api/decisions"))
+            return route.read(Read(connection=self.connection, now=NOW, path="/api/decide/decisions"))
 
     def seeded(self):
         """A question and a ruling on a Work repo's item, a drafted item there, and a question on an item with no repo."""

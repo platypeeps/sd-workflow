@@ -42,7 +42,7 @@ from sd_db import (
     writes,
 )
 from sd_db import votes as sd_votes
-from support import NOW, ScreenCase, before_5648
+from support import NOW, ScreenCase, before_5648, with_built_ins
 from test_now_screen import JobsBackend
 from test_v2_tasks import SHELL, STAND_IN, without_targets
 from test_v2_today import OSASCRIPT
@@ -192,6 +192,7 @@ class Tasks(Fixture):
         """sd:13827: a vault idea whose `area:` is a topic (Observability, no area id) and whose `fields.kind` a
         registered plugin declares sits in that plugin's checkout realm; a kind no plugin declares is Personal's
         (operator 2026-12-25: it was Home's too), and an idea with a valid own area keeps its area."""
+        with_built_ins(self)
         self.realms_row("realm|work|Work|/repos/writing*\n")
         market = self.item("A market note", kind="idea", fields={"kind": "market", "area": "Observability"})
         stray = self.item("A stray note", kind="idea", fields={"kind": "other", "area": "Observability"})
@@ -854,7 +855,7 @@ class TheAreas(RealmFixture):
 
     def test_an_item_put_in_an_area_asks_under_that_area_on_decide(self):
         """Decide placed a question by its item's repo alone; Tasks takes the item's own area first. One rule."""
-        from sd_dashboard.v2.pages import Read, decide
+        from sd_dashboard.v2.pages import Read
 
         self.plugins(self.ACME, self.HOME)
         moved, chore = self.item("Tune the gate latch", kind="task", repo=self.other), self.item("Clean the gutters twice", kind="task")
@@ -863,7 +864,10 @@ class TheAreas(RealmFixture):
         workflow.edit_item(self.connection, chore, {"area": "home"}, who="test")
         asked = {item: self.note(item, "Which?\nOption: A (Recommended)\nOption: B", kind="question")
                  for item in (moved, chore, self.other_item, errand)}
-        found = {row["note"]: row["area"] for row in decide._decisions(Read(connection=self.connection, now=NOW))["decisions"]}
+        with mock.patch.object(registry, "PAGES", new=[]):  # the read alone: the areas stay the two fixture pages
+            with_built_ins(self)
+            _, decide = v2.api("/api/decide/decisions")
+        found = {row["note"]: row["area"] for row in decide.read(Read(connection=self.connection, now=NOW))["decisions"]}
         self.assertEqual([found[asked[item]] for item in (moved, chore, self.other_item, errand)],
                          ["acme", "home", "personal", "personal"])
 
@@ -2141,8 +2145,8 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         for view in ("tasks", "briefs", "reports"):
             self.assertNotIn(f'id="view-{view}"', PLACE_HTML)
 
-    def test_off_an_area_page_draws_no_briefs_link(self):
-        """sd:16354: with the Briefs plugin off the link would open a 404. The words around it close up."""
+    def test_off_an_area_page_draws_no_briefs_or_decide_link(self):
+        """sd:16354, sd:16357: with the Briefs or Decide plugin off its links would open a 404. The words around them close up."""
         [line] = re.findall(r'<p class="note" id="lists".*?</p>', PLACE_HTML)
         r = self.run_script(STAND_IN + MARKUP_JS + f"""
 window.SHELL_PAGES = {{ Tasks: '/tasks' }};
@@ -2151,7 +2155,7 @@ document.body.dataset.place = 'acme'; document.documentElement = {{ hasAttribute
 const NODES = [...{json.dumps(line)}.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\\/a>([^<]*)/g)].flatMap(m => {{
   const text = {{ data: m[3], remove() {{ text.gone = true; }} }}, a = {{ href: m[1], data: m[2], nextSibling: text, remove() {{ a.gone = true; }} }};
   return [a, text]; }});
-document.querySelectorAll = sel => sel === '[data-area-pick][href^="/briefs"]' ? NODES.filter(n => (n.href || '').startsWith('/briefs')) : [];
+document.querySelectorAll = sel => {{ const at = (/^\\[data-area-pick\\]\\[href\\^="([^"]+)"\\]$/.exec(sel) || [])[1]; return at ? NODES.filter(n => (n.href || '').startsWith(at)) : []; }};
 var R = {{}};
 try {{
 {PLACES_JS}
@@ -2159,7 +2163,7 @@ R.text = NODES.filter(n => !n.gone).map(n => n.data).join('');
 }} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
 function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
 """)
-        self.assertEqual(r["text"], "Tasks, Ideas, Followups, Reports and Tickets.")
+        self.assertEqual(r["text"], "Tasks, Reports and Tickets.")
 
     def test_a_realm_place_names_the_page_and_points_each_view_at_its_route(self):
         r = self.place("?realm=acme", [{"id": "acme", "label": "Acme", "place": "map"}])

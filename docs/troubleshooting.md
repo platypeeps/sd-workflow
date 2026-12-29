@@ -225,7 +225,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 ### A built-in page is off
 
-- **You see.** Messages, Designs, Notes, Briefs or Learning is not in the sidebar and its address, such as `/messages`, is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`. With Notes off, Capture idea on the Writing page answers `Choose one of` and a list of actions. With Briefs off, Today shows no briefs line and Jobs has no Cadence view. With Vault off, Learning is gone, and Notes shows no daily note and no Vault section.
+- **You see.** Messages, Designs, Notes, Briefs, Decide or Learning is not in the sidebar and its address, such as `/messages`, is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`. With Notes off, Capture idea on the Writing page answers `Choose one of` and a list of actions. With Briefs off, Today shows no briefs line and Jobs has no Cadence view. With Vault off, Learning is gone, and Notes shows no daily note and no Vault section. With Decide off, Tasks lists the ideas and followups.
 - **Why.** The built-in plugin is off on this machine: a new install starts that way, or someone turned it off. Its settings and rows stay.
 - **Fix.** In Settings, under Plugins, press **Turn on** beside it under Built in; Learning is in Vault. Then restart the dashboard.
 - **Check.** `sd plugin list` shows it as built-in, and the page is in the sidebar. Run the refused command again: it wrote nothing.

@@ -436,10 +436,11 @@
   // and data-api when the view reads its own document. A view reads each time it shows, not only the first ('shell:view'
   // first), since nothing else reads it again. The wall display (data-kiosk on the root element, home-kiosk.js) stays on
   // the Overview: it declares no views.
-  // sd:16354: with the Briefs plugin off, the area's Briefs view goes, and so does a link to that page with its comma.
-  if (window.SHELL_PAGES && !window.SHELL_PAGES.Briefs) {
-    document.querySelectorAll('[data-place-view="briefs"], [data-place-panel="briefs"]').forEach(el => el.remove());
-    document.querySelectorAll('[data-area-pick][href^="/briefs"]').forEach(a => { if (a.nextSibling?.data === ', ') a.nextSibling.remove(); a.remove(); });
+  // sd:16354: with the Briefs plugin off, the area's Briefs view goes. With it or Decide off (sd:16357), so does each
+  // link to that page with its comma.
+  if (window.SHELL_PAGES && !window.SHELL_PAGES.Briefs) document.querySelectorAll('[data-place-view="briefs"], [data-place-panel="briefs"]').forEach(el => el.remove());
+  for (const page of ['Briefs', 'Decide']) if (window.SHELL_PAGES && !window.SHELL_PAGES[page]) {
+    document.querySelectorAll(`[data-area-pick][href^="/${page.toLowerCase()}"]`).forEach(a => { if (a.nextSibling?.data === ', ') a.nextSibling.remove(); a.remove(); });
   }
   const blocks = [...document.querySelectorAll('[data-place-view]')];
   // Each panel with its view and its read: a view's [data-place-panel] blocks, or the view itself when it has none.
