@@ -429,10 +429,15 @@ def _open_alerts(connection: sqlite3.Connection, job: str = JOB) -> dict[str, in
     return {json.loads(row["fields"])["report"]["attention_basis"]: row["id"] for row in rows}
 
 
-def _seen(connection: sqlite3.Connection, key: str = SEEN_KEY) -> set[str]:
+def last_read(connection: sqlite3.Connection, key: str = SEEN_KEY) -> dict:
+    """The newest read's record, `{seen, complete, unread}` as `alert` writes it; {} before the first."""
     row = connection.execute("SELECT body FROM state WHERE kind = 'heartbeat' AND key = ? ORDER BY id DESC LIMIT 1",
                              (key,)).fetchone()
-    return set(json.loads(row["body"]).get("seen") or []) if row else set()
+    return json.loads(row["body"]) if row else {}
+
+
+def _seen(connection: sqlite3.Connection, key: str = SEEN_KEY) -> set[str]:
+    return set(last_read(connection, key).get("seen") or [])
 
 
 def _clear(connection: sqlite3.Connection, item: int) -> bool:

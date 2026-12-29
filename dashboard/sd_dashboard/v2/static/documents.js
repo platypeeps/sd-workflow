@@ -7,29 +7,11 @@ const { html, put, plural } = window.markup;
 const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 const shq = s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`; // shell-safe: single quotes, so $(), backticks and \ stay literal
 const shPath = p => (p.startsWith('~/') ? `~/${shq(p.slice(2))}` : shq(p)); // ~ stays outside the quotes, so the shell expands it
-// The tab carries the list's count (sd:5524); the panel is the list's section, view-documents. Books (sd:6260) reads its
-// own document when it first shows; learning.js draws it.
-// sd:15772: Learning is a page of its own on this HTML, at /learning: books, articles, courses and videos in one list (operator
-// 2026-12-24). The older /books and /videos addresses open it, /videos on its videos; so does an old /documents#view= link.
-const LISTS = { documents: 'Documents', learning: 'Learning' };
-const old = /^#view=(books|videos)$/.exec(location.hash);
-if (old && location.pathname === '/documents') location.replace(old[1] === 'videos' ? '/learning?kind=video' : '/learning');
-if (location.pathname === '/videos') history.replaceState(history.state, '', '/learning?kind=video');
-if (location.pathname === '/books') history.replaceState(history.state, '', '/learning');
-const LISTED = location.pathname === '/learning' ? 'learning' : 'documents';
-window.PAGE_AREAS = LISTED;
-window.PAGE_VIEWS = [{ id: LISTED, label: LISTS[LISTED], ...(LISTED === 'documents' ? {} : { api: `/api/documents/${LISTED}` }) }];
-for (const id of Object.keys(LISTS)) document.getElementById(`view-${id}`).hidden = id !== LISTED;
-if (LISTED !== 'documents') {
-  document.body.dataset.page = LISTS[LISTED]; document.title = `${LISTS[LISTED]} · system`;
-  document.querySelector('h1').textContent = LISTS[LISTED];
-  document.getElementById('subhead').textContent = "From the vault's Learning base.";
-  document.getElementById('shift').placeholder = 'Search';
-}
-// sd:6260: Books shares #details, so this list draws Details only while its view shows, and again when it shows again.
-const onDocs = () => LISTED === 'documents';
+// The tab carries the list's count (sd:5524); the panel is the list's section, view-documents.
+window.PAGE_AREAS = 'documents';
+window.PAGE_VIEWS = [{ id: 'documents', label: 'Documents' }];
 // build: the page claims nothing for the rail until /api/documents answers; load() sets it from the rows.
-if (onDocs()) window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'documents not read' };
+window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'documents not read' };
 // build: the reading arrives by fetch, not as data/documents-data.js globals. OBSERVED is its time; ROOTS and DOCS its rows.
 let OBSERVED = Date.now(), ROOTS = [], LABEL = {}, DOCS = [], STORE = '', DOC = null, FOLD = false;
 const KINDS = ['report', 'research', 'design', 'dashboard'];
@@ -176,7 +158,7 @@ function render() {
   window.shell?.view.split('documents', DOCS.filter(fits).map(d => ({ area: ROOTS.find(r => r.key === d.key)?.area })));
   // A filter that hides the selected row moves the selection to the first shown row, or clears it (design.md, Page contract).
   // No selection counts too: after an empty filter clears it, the next non-empty list selects its first row again.
-  if (onDocs()) shell.reconcile({ rows: tbody.querySelectorAll('tr[data-id]'), current: selected, select: id => show(id),
+  shell.reconcile({ rows: tbody.querySelectorAll('tr[data-id]'), current: selected, select: id => show(id),
     clear: () => { selected = null; put(details, html`<p class="why">No document matches these filters, so nothing is selected.</p>`); } });
   writeURL();
   const stale = DOCS.filter(d => d.stale && !d.hidden).length;
@@ -309,7 +291,7 @@ function registerCommands() {
 document.addEventListener('shell:open', e => { if (DOCS.some(d => d.id === e.detail)) select(e.detail, true); });
 document.addEventListener('shell:view', () => { L.page = 1; if (DOC) render(); });
 document.addEventListener('shell:view', e => {
-  if (!onDocs() || !DOC) return;
+  if (!DOC) return;
   const id = DOCS.some(d => d.id === selected) && ordered().some(d => d.id === selected) ? selected : shownPage()[0]?.id;
   if (id) show(id); else unselect();
 });
@@ -562,7 +544,6 @@ document.addEventListener('DOMContentLoaded', () => {
     first: () => shownPage()[0]?.id,
     select: id => select(id, false),
     unselect,
-    active: onDocs,
   });
-  if (onDocs()) load();
+  load();
 });
