@@ -314,12 +314,12 @@ class TheLearningScript(ScreenCase):
     BAR = ("window.shell.view.panel = () => window.shell.view.current();\n"
            "window.shell.filter = q => { OUT.shift = q; document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q, view: 'learning' } })); };\n")
 
-    def run_view(self, body, docs, search="", before="", wrap=""):
+    def run_view(self, body, docs, search="", before="", wrap="", after=""):
         """learning.js with the shell's view switch and Area pick; each read answers from `docs`, through `wrap` when a test
-        changes an answer."""
+        changes an answer. `after` runs once learning.js has loaded, before the page starts."""
         script = (STAND_IN + f"location.origin = 'http://dash.example.test'; location.pathname = '/vault/learning'; location.search = {json.dumps(search)};\n"
                   + "var ROW = null;\n" + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + SHELL_MORE + before + VIEW_SHELL + self.BAR + READ_SHELL
-                  + f"\nANSWER = p => ({json.dumps(docs)})[p] || [404, {{ error: 'no ' + p }}];\n" + wrap + COMMANDS_JS + LEARNING_JS
+                  + f"\nANSWER = p => ({json.dumps(docs)})[p] || [404, {{ error: 'no ' + p }}];\n" + wrap + COMMANDS_JS + LEARNING_JS + after
                   + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n" + self.FIRST
                   + body + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
                   + "function run() { OUT.R = R; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]); return JSON.stringify(OUT); }\n")
@@ -395,6 +395,14 @@ pick('kind', ''); R.all = ELS['learning-rows'].html;""", self.learning())
         out = self.run_view("R.rows = ELS['learning-rows'].html; R.picked = ELS['learning-filters'].html;", self.learning(), search="?kind=video")
         self.assertEqual(sorted(re.findall(r'<button type="button">([^<]+)</button>', out["R"]["rows"])), ["A Talk", "Queues - A Primer"])
         self.assertIn('<option value="video" selected>video · 2</option>', out["R"]["picked"])
+
+    def test_a_search_in_the_address_filters_the_first_draw(self):
+        """sd:15850: shell.js sends the `?q=` text while it still loads, so before `window.shell` exists."""
+        early = ("\n{ const kept = window.shell; window.shell = undefined;\n"
+                 "  document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'retro', view: 'learning' } }));\n"
+                 "  window.shell = kept; }\n")
+        out = self.run_view("R.rows = ELS['learning-rows'].html;", self.learning(), search="?q=retro", after=early)
+        self.assertEqual(re.findall(r'<button type="button">([^<]+)</button>', out["R"]["rows"]), ["Agile Retrospectives"])
 
     def test_the_state_filter_and_the_search_fields_words_narrow_the_list(self):
         """The shell's search bar (sd:5539) sends its text, and every word of it narrows the list."""

@@ -130,9 +130,10 @@ window.PAGE_VIEWS = [{ id: 'learning', label: 'Learning', api: '/api/vault/learn
       select: key => select(id, key, false),
       unselect: () => unselect(id) });
   }
-  // The text filter is the shell's Shapeshift bar (sd:5539). ?q= can set it before the first read, which then draws with it.
+  // The text filter is the shell's Shapeshift bar (sd:5539). ?q= sets it before the first read, which then draws with it. The
+  // shell sends that text while it still loads, before window.shell exists, so the view comes from the event.
   document.addEventListener('shell:filter', e => {
-    const id = current(), v = V[id];
+    const id = e.detail.view, v = V[id];
     if (!v || v.F.q === e.detail.q) return;
     v.F.q = e.detail.q; v.L.page = 1;
     if (v.reader) draw(id);
