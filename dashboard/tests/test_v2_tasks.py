@@ -5054,7 +5054,9 @@ class TheItemPage(ScreenCase):
         slices = [{"state": state, "title": title, "why": why, "repo": "example", "at": at} for state, title, why, at in (
             ("building", "feat/one", "", NOW), ("waiting", "feat: <b>two</b>", "failed in the lane", None),
             ("landed", "feat: three", "", NOW), ("landed", "feat: four", "", NOW))]
-        shown = {"error": "", "state": "here", "slices": slices, "places": [
+        size = {"state": "big", "why": ["2,310 lines not on main"], "advice": "Land what is reviewed now.", "lines": 2310, "paths": 12,
+                "commits": 1, "landed_at": NOW, "waiting": 1, "gate_seconds": 840, "pulls": ["example/<b>#7"], "unread": ["feat/one: <i>no</i>"]}
+        shown = {"error": "", "state": "here", "slices": slices, "size": size, "places": [
             {"repo": "example", "address": "http://127.0.0.1:8768/today?a=1&b=2", "error": ""},
             {"repo": "second", "address": None, "error": ""}, {"repo": "third", "address": None, "error": "no start"}]}
         self.details[str(plan)]["preview"] = shown
@@ -5063,14 +5065,20 @@ class TheItemPage(ScreenCase):
         self.assertLess(page.index("preview-h"), page.index("body-h"))
         for part in ("On in this preview only.", '<a href="http://127.0.0.1:8768/today?a=1&amp;b=2" rel="noopener noreferrer">',
                      "second runs no preview.", "The preview of third was not read: no start",
-                     "1 building, 1 waiting, 2 landed", "feat: &lt;b&gt;two&lt;/b&gt;", "Waiting: failed in the lane"):
+                     "1 building, 1 waiting, 2 landed", "feat: &lt;b&gt;two&lt;/b&gt;", "Waiting: failed in the lane",
+                     'Size <span class="n">Getting big</span>', "2,310 lines not on main. Land what is reviewed now.",
+                     "<dd>2,310 in 12 paths and 1 commit</dd>", "<dt>Slices that wait for review</dt><dd>1</dd>", "<dd>14 min</dd>",
+                     "example/&lt;b&gt;#7", "Not read: feat/one: &lt;i&gt;no&lt;/i&gt;"):
             self.assertIn(part, page)
         self.assertEqual((out["gets"], out["posts"]), ([f"/api/tasks/{plan}"], []))
         self.assertNotIn("<button", page)
         for state, words in (("everyone", "On for everyone."), ("off", "Off.")):
-            self.details[str(plan)]["preview"] = {**shown, "state": state, "places": [], "slices": []}
+            self.details[str(plan)]["preview"] = {**shown, "state": state, "places": [], "slices": [], "size": {
+                "state": "fine", "why": [], "advice": "", "lines": 0, "paths": 0, "commits": 0, "landed_at": None, "waiting": 0,
+                "gate_seconds": None, "pulls": [], "unread": []}}
             page = self.run_item(f"/items/{plan}")["R"]["item"]
-            for part in (words, "No repository names an address for this preview.", "No slice yet."):
+            for part in (words, "No repository names an address for this preview.", "No slice yet.", 'Size <span class="n">Fine</span>',
+                         "<dt>Last landing</dt><dd>none yet</dd>"):
                 self.assertIn(part, page)
         self.details[str(plan)]["preview"] = {"error": "sd.preview was not read"}
         self.assertIn("The preview switch was not read: sd.preview was not read", self.run_item(f"/items/{plan}")["R"]["item"])

@@ -6,27 +6,41 @@ every POST. On a copy it answers only the POSTs in `ROWS`, whose handlers write 
 nothing else: any other may start a process, call out, write a file or open the live database by its default path. So a
 new route is refused until someone has read its handler and listed it; `test_preview_mode` enumerates them all.
 
-`panel` is what a preview item's own page says of it, on any server (sd:16350): its switch, its addresses and its slices.
+`panel` is what a preview item's own page says of it, on any server (sd:16350): its switch, its addresses, its slices and
+its size. The size (sd:16351) recommends and never blocks; `size_rows` is Today's row for each item whose size is not fine.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 
-from sd_db import activity_reads, reads, repos, teammate
+from sd_db import activity_reads, pr_attention, reads, repos, teammate
 from sd_db.errors import SdDbError
 from sd_db.protection import github_slug
 
 from . import pack_module
-from .lane_runs import _instant
+from .lane_runs import _instant, _span
+from .places import PULL
 
-__all__ = ["ROWS", "live", "mode", "panel", "refusal"]
+__all__ = ["ROWS", "live", "mode", "panel", "refusal", "size_rows"]
 
 #: The item whose switch shows preview mode's own unfinished parts, the panel first; its last slice removes this.
 TRAIN = 15925
 #: A slice's states, in the panel's order.
 STATES = ("building", "lane", "waiting", "landed")
+#: Why a slice waits when its run ended and the lane has no entry for it: the ones the size check counts.
+UNQUEUED = "built, not in the lane"
+
+#: Each figure's two seeds, where a preview item gets big and where it is too big: lines not on main, days of open work
+#: with no landing, slices that wait for review, and pull requests that wait for a person in a team's repository.
+LINES, DAYS, WAITING, PULLS = (2000, 8000), (1, 3), (3, 6), (2, 4)
+ADVICE = {"big": "Land what is reviewed now. Split what is left by area into slices that land in order.",
+          "too_big": "Pause new work on this item until no slice waits for review."}
+#: The policy modes of a repository whose main reaches others: a person reviews its pull requests.
+TEAM = ("org", "external")
 
 #: Left out on purpose: `/stage`, `/park` and `/revive` queue Drive copies, `/experiment` goes to Notion, Settings
 #: and the repository settings write through `sd`'s own connection, and Notes writes the vault.
@@ -75,27 +89,34 @@ def refusal(shown: dict | None, path: str, payload: dict | None = None) -> str:
     return "This preview runs nothing outside its copy of the data. Press it on the live dashboard."
 
 
-def panel(connection, item: int) -> dict | None:
+def _places(connection, lib) -> dict[str, list[tuple]]:
+    """By preview item id, each repository whose `preview` declaration names it: `(path, its item there or None, place)`."""
+    found: dict[str, list[tuple]] = {}
+    for row in repos.registered(connection):
+        if '"preview"' not in (row["declarations"] or ""):
+            continue
+        value = (repos.declarations(connection, row["path"]) or {}).get("preview") or {}
+        trains = value.get("trains") if isinstance(value, dict) else None
+        if not isinstance(trains, dict):
+            continue
+        problems = lib.declaration_problems("preview", value)
+        place = {"repo": repos.short(row["path"]), "address": None if problems else value.get("address"), "error": "; ".join(problems)}
+        for item, member in trains.items():
+            found.setdefault(item, []).append((row["path"], None if problems else member, place))
+    return found
+
+
+def panel(connection, item: int, now: str) -> dict | None:
     """The Preview panel of `item`'s page (sd:16350); None for an item no switch and no `preview` declaration names, and
     for every item while `TRAIN` is off. A switch that does not read is `error`: unknown, never off.
 
     `state` is `item`'s own switch: `everyone` (the `sd.preview` row), `here` (this server's `SD_PREVIEW`) or `off`.
     The row is the live store's, as the pages registry reads it, never `connection`'s: a copy's is up to a day old.
     `places` is each repository whose declaration names `item`, with its address, None where it runs no preview.
+    `size` is `_size`'s.
     """
     lib = pack_module("sd_lib")
-    places, items = [], {item}
-    for row in repos.registered(connection):
-        if '"preview"' not in (row["declarations"] or ""):
-            continue
-        value = (repos.declarations(connection, row["path"]) or {}).get("preview") or {}
-        trains = value.get("trains") if isinstance(value, dict) else None
-        if not isinstance(trains, dict) or str(item) not in trains:
-            continue
-        problems = lib.declaration_problems("preview", value)
-        if not problems:
-            items.add(trains[str(item)])
-        places.append({"repo": repos.short(row["path"]), "address": None if problems else value.get("address"), "error": "; ".join(problems)})
+    places = _places(connection, lib).get(str(item), [])
     try:
         everyone = str(item) in (lib.core_setting("preview") or "").split(",")
         here = str(item) in lib.preview_items()
@@ -103,12 +124,127 @@ def panel(connection, item: int) -> dict | None:
             return None
     except (lib.ConfigError, SdDbError) as problem:
         return {"error": str(problem)}
-    return {"error": "", "state": "everyone" if everyone else "here" if here else "off", "places": places,
-            "slices": _slices(connection, items)}
+    slices, size = _measured(connection, lib, item, places, now)
+    return {"error": "", "state": "everyone" if everyone else "here" if here else "off",
+            "places": [place for _, _, place in places], "slices": slices, "size": size}
 
 
-def _slices(connection, items: set[int]) -> list[dict]:
+def size_rows(connection, now: str) -> list[dict]:
+    """Today's row for each open preview item whose size is not fine (sd:16351); none while `TRAIN` is off, and then nothing
+    is measured. A switch or a declaration that does not read raises. `problem` is the state, so a snooze ends when it changes."""
+    lib = pack_module("sd_lib")
+    if not lib.preview_on(TRAIN):
+        return []
+    places = _places(connection, lib)
+    named = {*places, *lib.preview_items(), *(lib.core_setting("preview") or "").split(",")}
+    out = []
+    for item in sorted(int(name) for name in named if re.fullmatch(r"[1-9][0-9]{0,17}", name)):
+        row = reads.item_by_id(connection, item)
+        if row is None or row["status"] in ("done", "cancelled"):
+            continue
+        size = _measured(connection, lib, item, places.get(str(item), []), now)[1]
+        if size["state"] == "fine":
+            continue
+        unknown = size["state"] == "unknown"
+        said = {"big": "is getting big", "too_big": "is too big", "unknown": "size not read"}[size["state"]]
+        out.append({"id": f"preview:{item}", "kind": "item", "item": item, "repo": repos.short(row["repo"]),
+                    "state": said.removeprefix("is "), "what": f"Preview #{item} {said}: {row['title']}",
+                    "detail": "; ".join(size["unread"] if unknown else size["why"]) + (f". {size['advice']}" if size["advice"] else ""),
+                    "source": "tasks", "problem": [item, size["state"]]})
+    return out
+
+
+def _measured(connection, lib, item: int, places: list[tuple], now: str) -> tuple[list[dict], dict]:
+    """The slices and the size of the preview item `item`, `places` being its own of `_places`."""
+    items = {item, *(member for _, member, _ in places if member)}
+    runs = activity_reads.item_runs(connection, items)
+    slices = _slices(connection, items, runs)
+    row = reads.item_by_id(connection, item)
+    paths = {path for path, _, _ in places} | ({row["repo"]} if row and row["repo"] else set())
+    return slices, _size(connection, lib, runs, slices, paths, now)
+
+
+def _tree(connection, lib, run, bundles: set[tuple]) -> tuple[int, set[str], int]:
+    """The lines, the paths and the commits an open run's worktree has over its base, files git does not track yet included,
+    as review counts them. A side branch's base is its bundle's branch while that is open too, so no line counts twice."""
+    material, root = pack_module("sd_review_material"), Path(run["work_path"])
+    if not root.is_dir():
+        raise ValueError("its worktree is not on this machine")
+    into = teammate._into(connection, dict(run))
+    base = f"refs/heads/{into}" if (run["repo"], into) in bundles else lib.branch_base(root)
+    paths, lines = material.changed(root, ["--merge-base", base])
+    new = material.untracked(root)
+    commits = int(material.read_git_material(root, ["rev-list", "--count", f"{base}..HEAD"]))
+    return lines + sum(material.count_lines(root / name) for name in new if not (root / name).is_symlink()), {*paths, *new}, commits
+
+
+def _pulls(connection, paths: set[str]) -> list[str]:
+    """The operator's pull requests that wait for a reviewer in each of `paths` that is a team's repository, as `owner/name#7`.
+
+    From the states the last shadow sync read, which stay there when the operator acknowledges an alert. They name the
+    repository and not the item, and a pull request waits only 24 hours after it opened (`pr_attention.REVIEW_WAIT`)."""
+    team = set()
+    for path in paths:
+        if repos.policy(connection, path).get("mode") in TEAM and (row := repos.row_for(connection, path)):
+            team.add("/".join(github_slug(row["remote"]) or ()).lower())
+    found = set()
+    for basis in pr_attention._seen(connection) if team else ():
+        state, _, url = str(basis).partition(" ")
+        pull = PULL.fullmatch(url.lower())
+        if state == "waiting_on_reviewers" and pull and f"{pull[1]}/{pull[2]}" in team:
+            found.add((f"{pull[1]}/{pull[2]}", int(url.rpartition("/")[2])))
+    return [f"{slug}#{number}" for slug, number in sorted(found)]
+
+
+def _size(connection, lib, runs, slices: list[dict], repositories: set[str], now: str) -> dict:
+    """How much of a preview item is not on main (sd:16351): its figures, `state` (`fine`, `big`, `too_big` or `unknown`),
+    `why`, one text per figure past a seed, and `advice`. It recommends and blocks nothing.
+
+    `unread` names each figure that did not read: the rest can still say big, and never fine. The days count from the
+    last landing, or from the start of the oldest open slice when that is later, so a quiet month is not a late landing.
+    """
+    unread: list[str] = []
+    lines, commits, paths = 0, 0, set()
+    trees = {run["work_path"]: run for run in runs if run["released_at"] is None}
+    bundles = {(run["repo"], run["branch"]) for run in trees.values()}
+    for run in trees.values():
+        try:
+            more, names, ahead = _tree(connection, lib, run, bundles)
+        except (OSError, ValueError, subprocess.SubprocessError, SdDbError, lib.ConfigError) as problem:
+            unread.append(f"{run['branch']}: {problem}")
+            continue
+        lines, commits = lines + more, commits + ahead
+        paths |= {(run["repo"], name) for name in names}
+    try:
+        pulls = _pulls(connection, repositories)
+    except (SdDbError, ValueError, TypeError, AttributeError) as problem:
+        pulls = []
+        unread.append(f"pull requests: {problem}")
+    last = next((one for one in slices if one["state"] == "landed" and one["at"]), None)
+    opened = [_instant(one["since"]) for one in slices if one["state"] != "landed"]
+    starts = [at for at in opened if at]
+    days = 0
+    if len(starts) < len(opened):
+        unread.append("an open slice does not say when it started")
+    elif starts:
+        ended = _instant(last["at"]) if last else None
+        days = (datetime.fromisoformat(now) - max(min(starts), ended or min(starts))).days
+    waiting = sum(one["why"] == UNQUEUED for one in slices)
+    figures = ((lines, LINES, f"{lines:,} lines not on main"),
+               (days, DAYS, f"no landing in {days} {'day' if days == 1 else 'days'} of open work"),
+               (waiting, WAITING, f"{waiting} slices wait for review"),
+               (len(pulls), PULLS, f"{len(pulls)} pull requests wait for a reviewer"))
+    state = ("fine", "big", "too_big")[max(sum(figure >= seed for seed in seeds) for figure, seeds, _ in figures)]
+    if state == "fine" and unread:
+        state = "unknown"
+    return {"state": state, "why": [text for figure, seeds, text in figures if figure >= seeds[0]], "advice": ADVICE.get(state, ""),
+            "lines": lines, "paths": len(paths), "commits": commits, "landed_at": last and last["at"], "waiting": waiting,
+            "gate_seconds": last and last["seconds"], "pulls": pulls, "unread": unread}
+
+
+def _slices(connection, items: set[int], runs) -> list[dict]:
     """The slices of a preview item, `items` being it and its item in each further repository: `{state, title, why, repo, at}`.
+    A landed one also has its lane run's `seconds`, and any other `since`, when its work started; each None when not read.
 
     A merged lane entry is one that landed. Any other slice is a branch, at its newest step: its lane entry, or a run
     that started after that entry. A run that ended with nothing to land is none, and so is a cancelled entry.
@@ -121,6 +257,8 @@ def _slices(connection, items: set[int]) -> list[dict]:
     merged: dict[tuple[str, str], dict] = {}
     ahead: dict[tuple[str, str], dict] = {}
     queued: dict[tuple[str, str], datetime] = {}
+    first: dict[tuple[str, str], datetime] = {}
+    closed: dict[tuple[str, str], datetime] = {}
 
     def slice_(state: str, title: str, repo: str | None, at, why: str = "") -> dict:
         return {"state": state, "title": title, "why": why, "repo": repo, "at": at if _instant(at) else None}
@@ -132,21 +270,30 @@ def _slices(connection, items: set[int]) -> list[dict]:
         ahead.pop(slot, None)
         if at := _instant(entry.get("enqueued_at")):
             queued[slot] = at
+        if status == "merged":
+            first.pop(slot, None)
+            if ended := _instant(entry.get("finished_at")):
+                closed[slot] = ended
+        elif at:
+            first.setdefault(slot, at)
         if key not in mine or status == "cancelled":
             continue
         named = str(entry.get("title") or branch or f"sd:{entry.get('item')}"), repository.partition("/")[2]
         if status == "merged":
-            landed.append(slice_("landed", *named, entry.get("finished_at")))
+            landed.append({**slice_("landed", *named, entry.get("finished_at")),
+                           "seconds": _span(_instant(entry.get("started_at")), _instant(entry.get("finished_at")))})
             merged[slot] = landed[-1]
         elif status in reads.LANE_RESERVED:
             ahead[slot] = slice_("lane", *named, entry.get("enqueued_at"), status)
         else:
             ahead[slot] = slice_("waiting", *named, entry.get("finished_at"), f"{status.replace('_', ' ')} in the lane")
     carried = {**merged, **ahead}
-    for run in activity_reads.item_runs(connection, items):
+    for run in runs:
         registered = repos.row_for(connection, run["repo"]) if run["repo"] else None
         slug = github_slug(registered["remote"]) if registered else None
         slot, started = ("/".join(slug or ()).lower(), run["branch"]), _instant(run["created_at"])
+        if started and not (slot in closed and closed[slot] >= started):
+            first[slot] = min(first.get(slot, started), started)
         if started and slot in queued and queued[slot] >= started:
             continue
         if run["released_at"] is None:
@@ -156,6 +303,8 @@ def _slices(connection, items: set[int]) -> list[dict]:
             since, ended = _instant(bundle["at"]) if bundle else None, _instant(run["released_at"])
             if since and ended and since >= ended:
                 continue
-            ahead[slot] = slice_("waiting", run["branch"], repos.short(run["repo"]), run["released_at"], "built, not in the lane")
+            ahead[slot] = slice_("waiting", run["branch"], repos.short(run["repo"]), run["released_at"], UNQUEUED)
+    for slot, one in ahead.items():
+        one["since"] = first[slot].isoformat() if slot in first else one["at"]
     landed.sort(key=lambda one: _instant(one["at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     return sorted([*ahead.values(), *landed], key=lambda one: STATES.index(one["state"]))

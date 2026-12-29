@@ -32,6 +32,9 @@ gate failed at, then passed at, in the last 7 days (`metrics_screen.flaky`). Two
 row that opens to them. A head's Details name its repo, head, failures and pass, with Open item and Snooze;
 the group's Snooze all 1w writes one snooze per head, and a new failure at a head shows it again. A lane read
 that failed is a partial lane row, so the lamp reads unknown.
+An open preview item whose size is not fine is a look row (sd:16351, `now_screen.preview_rows`): why, what to do, and
+Open item. A size that did not read is a queued row. A snoozed one shows again when its state changes. While preview
+mode's own switch, 15925, is off, Today measures nothing and draws none.
 
 ## Queue view
 
