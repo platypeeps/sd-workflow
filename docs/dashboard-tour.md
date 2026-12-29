@@ -52,7 +52,7 @@ What you keep and read.
   - **Documents**: every document and generated report on disk.
   - **Learning**: one list of books, articles, courses and videos.
   - **Studio**: the creative projects and their files.
-- **Notes**: the last seven days, with merges, items and the daily note.
+- **Notes**: the last seven days, with merges, items and the daily note. It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Skills**: the skills the pack ships, and the repositories watched for ideas.
 - **Watches**: the company and product watches.
 
