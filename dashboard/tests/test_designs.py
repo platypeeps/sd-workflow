@@ -18,8 +18,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import SplitResult
 
 from sd_dashboard import designs
+from support import with_built_ins  # type: ignore[import-not-found]
 
 
 def tree(base: Path) -> None:
@@ -146,9 +148,10 @@ class Policy(unittest.TestCase):
 
 
 class Served(unittest.TestCase):
-    """The real `_design`, `_send` and `end_headers`, writing into a buffer."""
+    """The Designs page's raw route through the real `_raw`, `_send` and `end_headers`, writing into a buffer."""
 
     def setUp(self):
+        with_built_ins(self)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "ui-design"
         tree(self.root)
@@ -170,12 +173,14 @@ class Served(unittest.TestCase):
         return handler
 
     def get(self, handler, tail, address=None):
-        """`_design` for `tail` under the address a session is handed (`designs.TOKEN`), or under `address`."""
+        """The answer for `tail` under the address a session is handed (`designs.TOKEN`), or under `address`."""
+        from sd_dashboard import v2
         from sd_dashboard.server import Dashboard
 
         handler.wfile = io.BytesIO()
         handler._headers_buffer = []
-        Dashboard._design(handler, f"{designs.TOKEN}/{tail}" if address is None else address)
+        path = "/designs/" + (f"{designs.TOKEN}/{tail}" if address is None else address)
+        Dashboard._raw(handler, None, None, SplitResult("", "", path, "", ""), {}, *v2.raw(path), None)
         head, _, body = handler.wfile.getvalue().partition(b"\r\n\r\n")
         lines = head.decode("latin-1").split("\r\n")
         sent = {}

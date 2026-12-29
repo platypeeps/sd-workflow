@@ -412,10 +412,11 @@ class TheCopy(unittest.TestCase):
         """A new source has to be listed here, with its draw inside a marked element or the reason it needs none."""
         found = {str(path.relative_to(SERVER)) for path in SERVER.rglob("*.py") if CREDENTIAL.search(path.read_text(encoding="utf-8"))}
         self.assertEqual(sorted(found ^ set(DRAWN)), [], "a server module names a credential that this table does not, or the reverse")
+        scripts = {path.name: path.read_text(encoding="utf-8") for path in page_files("js")}
         for module, draws in DRAWN.items():
             for script, holds in draws if isinstance(draws, list) else []:
                 with self.subTest(module, script=script):
-                    js = (STATIC / script).read_text(encoding="utf-8")
+                    js = scripts[script]
                     self.assertRegex(js, holds)
                     self.assertEqual(re.findall(rf'(?<!=")\$\{{[^{{}}]*?(?:{holds}).*', unmarked(js)), [])
 

@@ -1378,7 +1378,7 @@ class TheTableGrammar(unittest.TestCase):
                            ("documents.js", "window.shell?.view.split('documents', DOCS.filter(fits).map(d => ({ area: ROOTS.find(r => r.key === d.key)?.area })));"),
                            # Learning (books, articles, courses and videos in one list) reads its own document when it shows.
                            ("documents.js", "window.PAGE_VIEWS = [{ id: LISTED, label: LISTS[LISTED], ...(LISTED === 'documents' ? {} : { api: `/api/documents/${LISTED}` }) }];")]:
-            self.assertIn(call, (STATIC / page).read_text(encoding="utf-8"), page)
+            self.assertIn(call, PAGE_TEXT[page], page)
 
     def test_a_kept_state_that_is_malformed_falls_back_field_by_field(self):
         out = run_tables("""R.bad = tstate({ sort: 3, dir: 7, q: null, f: ['x'], closed: 'Mon' });
@@ -1576,7 +1576,7 @@ class TheToolbarStandard(unittest.TestCase):
                 continue
             text = page.read_text(encoding="utf-8")
             scripts = "".join(PAGE_TEXT[f"{n}.js"] for n in re.findall(r'<script src="/ui/(?:[\w-]+/)?([\w-]+)\.js"', text)
-                              if n not in SHELL_SCRIPTS and (STATIC / f"{n}.js").exists())
+                              if n not in SHELL_SCRIPTS and f"{n}.js" in PAGE_TEXT)
             with self.subTest(page=page.name, tables=others):
                 self.assertTrue(re.search(r"\bshell\.filter\((q|Q)\)", scripts), "the page's bar never hands its text to the shell")
         self.assertIn("const shiftQ = () => shiftIn ? (shiftMode === 'filter' ? shiftIn.value.trim() : '') : pageQ;", SHELL_JS)
@@ -1590,7 +1590,7 @@ class TheToolbarStandard(unittest.TestCase):
             if "data-shift" not in text:
                 continue
             scripts = "".join(PAGE_TEXT[f"{n}.js"] for n in re.findall(r'<script src="/ui/(?:[\w-]+/)?([\w-]+)\.js"', text)
-                              if n not in SHELL_SCRIPTS and (STATIC / f"{n}.js").exists())
+                              if n not in SHELL_SCRIPTS and f"{n}.js" in PAGE_TEXT)
             with self.subTest(page=page.name):
                 if any(a.get("data-tfilter") == "page" for _k, a in page_tables(page)):
                     self.assertIn("addEventListener('shell:filter'", scripts)
@@ -2904,14 +2904,14 @@ class TheShapeshiftBar(unittest.TestCase):
         marked = [p for p in page_files("html") if "data-shift" in p.read_text(encoding="utf-8")]
         # sd:15772: Contributions and GitHub are the GitHub plugin's documents now, so the pack holds neither.
         for name in ("jobs", "activity", "briefs", "today", "machines", "designs", "decide"):
-            self.assertIn(V2 / f"{name}.html", marked)
+            self.assertIn(f"{name}.html", [page.name for page in marked])
         for name in ("contributions", "github"):
             self.assertFalse((V2 / f"{name}.html").exists(), name)
         for page in marked:
             text = page.read_text(encoding="utf-8")
             files = [(page.name, text)] + [(f"{n}.js", PAGE_TEXT[f"{n}.js"])
                                            for n in re.findall(r'<script src="/ui/(?:[\w-]+/)?([\w-]+)\.js"', text)
-                                           if n not in SHELL_SCRIPTS and (STATIC / f"{n}.js").exists()]
+                                           if n not in SHELL_SCRIPTS and f"{n}.js" in PAGE_TEXT]
             for name, body in files:
                 with self.subTest(page=page.name, file=name):
                     self.assertNotIn('class="shift"', body)
