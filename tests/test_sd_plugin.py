@@ -1687,11 +1687,11 @@ class NewTests(PluginFixture):
 
     def test_a_starter_the_dashboard_would_skip_refuses_with_the_loader_s_own_reason(self) -> None:
         """sd:15862: `new` took any prefix and name the manifest takes, and the dashboard's loader then skipped the page:
-        `sd plugin new notes` wrote a page at /notes, the core's, and said to open it. The loader's own check reads the
+        `sd plugin new notes` wrote a page at /notes, then the core's, and said to open it. The loader's own check reads the
         starter before it is put in place, so the reason is the one Settings would show, no list of the core's names
         is kept here, and a refusal leaves nothing behind, as the one for a reserved prefix does."""
         (self.tmp / "tasks").mkdir()
-        for folder, options, why in (("notes", (), "route /notes collides with a core page"),
+        for folder, options, why in (("settings", (), "route /settings collides with a core page"),
                                      ("tasks", (), "route /tasks collides with a core page"),
                                      ("my-notes", ("--name", "Tasks"), "section Tasks collides with a core page")):
             with self.subTest(folder=folder):
@@ -1700,10 +1700,10 @@ class NewTests(PluginFixture):
                 self.assertEqual(made.stderr.splitlines(), [
                     f"sd plugin new: the dashboard would skip this plugin: {why}; pass --prefix or --name"])
         # Nothing at the target: no folder made, and one that was there and empty is empty still.
-        self.assertEqual(sorted(path.name for path in self.tmp.iterdir() if path.name in ("notes", "tasks", "my-notes")), ["tasks"])
+        self.assertEqual(sorted(path.name for path in self.tmp.iterdir() if path.name in ("settings", "tasks", "my-notes")), ["tasks"])
         self.assertEqual(list((self.tmp / "tasks").iterdir()), [])
         # The remedy it names: the same folder with another prefix and name.
-        self.assertEqual(self.new("notes", "--prefix", "mynotes", "--name", "My Notes").returncode, 0)
+        self.assertEqual(self.new("settings", "--prefix", "mynotes", "--name", "My Notes").returncode, 0)
 
     def test_a_check_that_cannot_run_leaves_the_starter_and_says_so(self) -> None:
         """A machine with no dashboard to ask (no `sd_db` built yet) still gets its starter, and reads why nothing checked it."""

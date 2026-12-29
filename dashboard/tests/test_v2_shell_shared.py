@@ -1023,7 +1023,7 @@ function run() { return JSON.stringify(OUT); }
     def test_the_x_is_an_icon_button_named_close(self):
         self.assertIn("const CLOSE_X = html`<button class=\"icon-btn dlg-x\" type=\"button\" data-dlg-x aria-label=\"Close\">${ICON('x')}</button>`;", SHELL_JS)
         self.assertIn('<button class="icon-btn dlg-x" type="button" data-dlg-x aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>',
-                      (V2 / "notes.html").read_text(encoding="utf-8"))
+                      next(page for page in page_files("html") if page.name == "notes.html").read_text(encoding="utf-8"))
 
 
 class TheBulkBar(unittest.TestCase):

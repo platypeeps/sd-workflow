@@ -1,5 +1,11 @@
 # Notes
 
+It is a built-in plugin (sd:16346), in the pack's `plugins/notes/`. Turned off
+in Settings, under Plugins, its page, its reads and its write answer 404 after
+a restart, and `idea.capture`, which the Writing page posts, refuses as an
+unknown action. `sd_dashboard/notes_screen.py` stays in the core, as Run
+actions and other plugins import it.
+
 Notes is at `/notes` (sd:2120): the last seven days, a day at a time, each
 with its merges, the items that reached done and the count opened. `GET /api/notes` (`notes_screen.document`) reads sd.db only and writes
 nothing. A day is this machine's day; times show in the viewer's own zone.

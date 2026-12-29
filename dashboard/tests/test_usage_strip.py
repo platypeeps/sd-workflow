@@ -20,7 +20,7 @@ from unittest import mock
 
 from sd_dashboard import now_screen, setting_rows, settings_screen, usage_screen
 from sd_db.writes import record_state, set_setting
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, page_files
 from test_service_status import status
 from test_v2_tasks import MARKUP_JS, SHELL_JS, V2
 from test_v2_today import OSASCRIPT
@@ -382,11 +382,11 @@ class TheStripInTheUsageDropdown(ScreenCase):
     def test_the_menu_anchors_to_the_page_head_and_stays_inside_the_gutters(self):
         """Lead review of 8f483c6: on Contributions at 375 px the action slot wraps left, and a menu anchored to the
         slot's right end ran past the screen's left edge. The menu anchors to the page head, which spans the gutters."""
-        static = V2 / "static"
+        styles = {path.name: path for path in page_files("css")}
         rule = re.compile(r"([^{}]+)\{([^{}]*)\}")
 
         def rules(name):
-            return rule.findall(re.sub(r"/\*.*?\*/", "", (static / name).read_text(encoding="utf-8"), flags=re.S))
+            return rule.findall(re.sub(r"/\*.*?\*/", "", styles[name].read_text(encoding="utf-8"), flags=re.S))
 
         placed = re.compile(r"\bposition:\s*(relative|absolute|fixed|sticky)")
         for name in ("shell.css", "contributions.css", "notes.css"):

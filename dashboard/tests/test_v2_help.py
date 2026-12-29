@@ -701,7 +701,8 @@ class TheCoverage(ScreenCase):
     #: Rail entries a plugin fills (pack sd:11262, sd:11260): help.md names their address in text, as a link to a page
     #: the plugin may not serve on this machine is refused.
     PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/songs/studio", "Home": "/home", "HOA": "/hoa",
-              "Research": "/research", "GitHub": "/github", "Messages": "/messages", "Designs": "/designs"}
+              "Research": "/research", "GitHub": "/github", "Messages": "/messages", "Designs": "/designs",
+              "Notes": "/notes"}
 
     def test_help_md_names_each_renamed_page_by_its_new_name(self):
         """sd:15772: Issues is Tickets, Intake is Skills, and Learning is a page; GitHub is a plugin's page, so no link."""

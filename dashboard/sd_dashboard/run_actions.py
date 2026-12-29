@@ -19,7 +19,7 @@ mounted volume, a port number, a registered repo row, a contribution row. No ste
 | check.run          | a Health check row id this module knows      | the row's read, see `CHECKS`                  |
 | skill.scan         | nothing                                      | `sd skill scan`                               |
 | needs.sweep        | nothing                                      | `sd reports sweep`                            |
-| idea.capture       | `notes_screen.quick_text`'s rules            | `sd store add sdw.blog-idea <text> ...`       |
+| idea.capture       | `quick_text`'s rules, while Notes serves     | `sd store add sdw.blog-idea <text> ...`       |
 | declaration.write  | a registered repo row, the page's `before`   | `repos.set_declaration`, as `repo declare`    |
 | skill.run          | a skill on disk, a registered repo row       | claude `/<skill>` in herdr (`fix_session`)    |
 | skill.adopt        | an owner/repo[/path] source                  | claude adopts it with `sd-skill-adopt`, herdr |
@@ -903,7 +903,10 @@ def _all() -> dict:
     """The core's actions and each page's own (`Page.actions`, sd:14967)."""
     from . import v2
 
-    return {**ACTIONS, **v2.run_actions()}
+    found = {**ACTIONS, **v2.run_actions()}
+    if "Notes" not in v2.SECTIONS:  # off: the name stays in the core, as the Writing page posts it (sd:16346)
+        del found["idea.capture"]
+    return found
 
 
 def _tool_env() -> dict:

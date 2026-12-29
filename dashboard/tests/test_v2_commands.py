@@ -15,14 +15,11 @@ from __future__ import annotations
 import re
 import unittest
 from collections import defaultdict
-from pathlib import Path
 
-from sd_dashboard import v2
+from support import page_files  # type: ignore[import-not-found]
 
-V2 = Path(v2.__file__).resolve().parent
-STATIC = V2 / "static"
 SHARED = "commands.js"
-SCRIPTS = {p.name: p.read_text(encoding="utf-8") for p in sorted(STATIC.glob("*.js"))}
+SCRIPTS = {p.name: p.read_text(encoding="utf-8") for p in page_files("js")}
 # A declaration names its id and then the type it is on: `{ id: 'jobs.retry', on: 'job', …`.
 DECLARED = re.compile(r"\bid: '([^'$`]+)',\s*on:")
 # What only the shared declaration may write: each command's route or CLI line, and the answer wording.
@@ -72,10 +69,10 @@ class OneDeclaration(unittest.TestCase):
                    # sd:14362: Decide's Ideas takes the shared bulk Decline for the news leads.
                    "decide-queue.js": ["decide.html"]}
         def scripts(page):
-            return re.findall(r'<script src="/ui/([^"]+)"', page.read_text(encoding="utf-8"))
+            return re.findall(r'<script src="/ui/(?:[a-z]+/)?([^"/]+)"', page.read_text(encoding="utf-8"))
         for name in users:
             with self.subTest(script=name):
-                pages = [page for page in V2.glob("*.html") if f'src="/ui/{name}"' in page.read_text(encoding="utf-8")]
+                pages = [page for page in page_files("html") if name in scripts(page)]
                 self.assertEqual(sorted(page.name for page in pages), modules.get(name, [name.replace(".js", ".html")]))
                 for page in pages:
                     self.assertLess(scripts(page).index(SHARED), scripts(page).index(name), page.name)

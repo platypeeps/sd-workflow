@@ -1,6 +1,6 @@
 """Notes: what happened each day, behind the default UI's Notes page (sd:2120).
 
-The page is `v2/notes.html`; it holds no rows. It reads one JSON document,
+The page is the built-in plugin `plugins/notes/` (sd:16346); it holds no rows. It reads one JSON document,
 `/api/notes`, built here for the last `DAYS` days, each a day in this
 machine's own time zone, from records the library already keeps:
 

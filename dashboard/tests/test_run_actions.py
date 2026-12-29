@@ -19,6 +19,7 @@ from unittest.mock import patch
 from sd_dashboard import fix_session, health_collectors, run_actions
 from sd_db import contributions, repos, upsert_repo
 from sd_db.workflow import WorkflowError
+from support import with_built_ins  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession
 
 STUB = """#!/bin/sh
@@ -305,6 +306,7 @@ class TheBounds(Run):
 class TheWrites(Run):
     def setUp(self):
         super().setUp()
+        with_built_ins(self)  # Capture idea goes with Notes (sd:16346)
         root = Path(self.tmp.name).resolve()
         self.home = root / "home"
         (self.home / ".claude" / "skills" / "demo").mkdir(parents=True)
