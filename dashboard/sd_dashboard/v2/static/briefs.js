@@ -20,10 +20,12 @@ addEventListener('DOMContentLoaded', () => {
   // BRIEFS: { id (the stem), item, subj, src, series, day, at (null when not known), words, lead }. READ: when the server read them.
   let BRIEFS = [], SOURCES = [], READ = null, READER = null, LOADED = false;
   const DAY_MS = 864e5;
-  const RANGES = { '24h': 1, '7d': 7, '30d': 30 };
-  // build: the reference had one fixed week of sample mail; the range here is the last 1, 7 or 30 days before the read.
+  const RANGES = { '24h': 1, '7d': 7, '30d': 30, all: 0 };
+  // build: the reference had one fixed week of sample mail; the range here is the last 1, 7 or 30 days before the read,
+  // or All, the days the read holds a brief for: an area's page links here for every brief of the area (sd:15783).
   let range = '7d';
-  const days = () => { const end = Date.parse((READ || new Date().toISOString()).slice(0, 10) + 'T00:00:00Z');
+  const days = () => { if (range === 'all') return [...new Set(BRIEFS.map(b => b.day))].sort();
+    const end = Date.parse((READ || new Date().toISOString()).slice(0, 10) + 'T00:00:00Z');
     return Array.from({ length: RANGES[range] }, (_, i) => new Date(end - (RANGES[range] - 1 - i) * DAY_MS).toISOString().slice(0, 10)); };
   let DAYS = [];
   const inRange = b => b.day >= DAYS[0] && b.day <= DAYS[DAYS.length - 1];
@@ -41,7 +43,7 @@ addEventListener('DOMContentLoaded', () => {
     // A source is the free end of a file name and may hold a comma, so each one is its own `src` (review 39d6c524a35c).
     p.getAll('src').filter(Boolean).forEach(v => F.src.add(v));
     F.day = /^\d{4}-\d{2}-\d{2}$/.test(p.get('day') || '') ? p.get('day') : ''; F.q = p.get('q') || ''; F.fresh = p.get('new') === '1';
-    range = RANGES[p.get('range')] ? p.get('range') : '7d';
+    range = Object.hasOwn(RANGES, p.get('range')) ? p.get('range') : '7d';
     page = Math.max(1, Math.floor(+p.get('page')) || 1); size = [25, 50, 100, 200].includes(+p.get('size')) ? +p.get('size') : 50;
   }
   function writeURL() {
@@ -71,7 +73,7 @@ addEventListener('DOMContentLoaded', () => {
     const n = ranged().length, srcs = new Set(ranged().map(b => b.src)).size;
     // No read behind the lamp is unknown, never ok: a refused or failed read is not zero briefs.
     const got = !!READER && READER.state !== 'error', floor = capped() && BRIEFS.length && oldest() >= DAYS[0];
-    const count = got ? html`<span class="ph">${floor ? 'at least ' : ''}<b>${n}</b> in ${range === '24h' ? '24 hours' : `${RANGES[range]} days`}</span> · <span class="ph">${plural(srcs, 'source')}</span>` : html`<span class="ph"><b>not read</b></span>`;
+    const count = got ? html`<span class="ph">${floor ? 'at least ' : ''}<b>${n}</b> in ${range === 'all' ? 'all' : range === '24h' ? '24 hours' : `${RANGES[range]} days`}</span> · <span class="ph">${plural(srcs, 'source')}</span>` : html`<span class="ph"><b>not read</b></span>`;
     const read = READ ? html`<span class="ph"><b>${hhmm(READ)}</b> UTC</span> · <span class="ph">${dayLabel(READ.slice(0, 10))}</span>` : html`<span class="ph"><b>not yet</b></span>`;
     put(document.getElementById('annunciator'), cells([
       { state: got ? 'ok' : 'unknown', label: 'Briefs', mark: I('inbox'), val: count },

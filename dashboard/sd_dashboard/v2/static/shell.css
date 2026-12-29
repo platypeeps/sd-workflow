@@ -301,9 +301,10 @@ body[data-pane="min"] .pane-grip { display: none; }
 }
 .btn:hover { background: var(--color-ink-2); border-color: var(--color-ink-2); }
 .btn:active { transform: translateY(1px); }
-.btn:disabled { background: transparent; color: var(--color-muted); border-color: var(--color-rule); cursor: not-allowed; }
 .btn.quiet { background: transparent; color: var(--color-ink); border-color: var(--color-rule); }
 .btn.quiet:hover { border-color: var(--color-ink-2); }
+/* sd:16234: after .btn.quiet and as heavy as its hover, or an off quiet button keeps its ink. */
+.btn:disabled, .btn.quiet:disabled { background: transparent; color: var(--color-muted); border-color: var(--color-rule); cursor: not-allowed; }
 .btn.sm { min-height: 2rem; padding: 0 var(--space-sm); font-size: var(--text-xs); }
 /* Read again (sd:5638): busy while its read is pending; at the head's end it keeps its height where a page stretches the head. */
 .btn[aria-busy="true"] { cursor: progress; }
@@ -715,7 +716,8 @@ label.cap-pick { min-height: var(--row-touch); font-size: var(--text-sm); } /* F
   body[data-rail="min"] .shell, body[data-pane="min"] .shell { grid-template-columns: minmax(0, 1fr); }
   body[data-rail="min"][data-pane="min"] .shell { grid-template-columns: minmax(0, 1fr); }
   body[data-rail="min"] .rail { padding: var(--space-xs) var(--space-md); }
-  body[data-rail="min"] .rail .mark span, body[data-rail="min"] .cmd .txt { display: initial; }
+  body[data-rail="min"] .cmd .txt { display: initial; }
+  .rail .mark span { display: none; } /* sd:16234: with it the bar's last button ran past the screen's edge */
   body[data-rail="min"] .rail .cmd { padding: 0 var(--space-sm); }
   main { padding: var(--space-md) var(--space-md) var(--space-2xl); }
   /* sd:11966: a filter segment wraps its buttons on a phone; Queue's Show ran past the edge at 375 px.
@@ -724,7 +726,7 @@ label.cap-pick { min-height: var(--row-touch); font-size: var(--text-sm); } /* F
   body :is(.toolbar-2, .filters) .fseg > button { min-height: calc(var(--filter-h) - 2px); }
 }
 @media (max-width: 599px) {
-  .cmd kbd, .cmd .txt { display: none; }
+  .cmd kbd, body .rail .cmd .txt { display: none; }
   .rail[data-menu] nav { grid-template-columns: minmax(0, 1fr); }
   .pane { height: 86dvh; }
 }

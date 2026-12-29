@@ -53,6 +53,7 @@ from sd_db import reads, repos, workflow
 from sd_db.protection import github_slug
 from sd_db.reads import PULL, UNKNOWN, shadow_people
 from sd_db.records import DOCUMENT_VIEWS
+from sd_db.runner import WATCH_SOURCE
 from sd_db.sources.vault import SOURCE as VAULT
 from sd_db.workflow import WorkflowError
 from sd_db.writes import parked_since, status_under_park
@@ -395,6 +396,8 @@ def _rows(connection, rows, found, *, now: str, label=None) -> list[dict]:
             "external": issue_people(people, state["item"]),
             # sd:10915: an advisory item, so a refresh hides one filed after /api/now's `advisories.ids` read.
             "advisory": row["source"] == "task-ref" and str(row["external_id"] or "").startswith(ADVISORY_REFS),
+            # sd:16261: a watched repository's digest item, which the Queue's Parked leaves out and Tasks' Parked lists.
+            "watch": row["source"] == WATCH_SOURCE,
             # sd:11977: a converted work row keeps its folder's repository, as edit_item refuses the move.
             "repo_locked": workflow.folder_row(row),
             # sd:11216: Decide's Ideas shows the oldest first and each card's age; Followups splits on who owes it.
@@ -939,7 +942,3 @@ def _park_builds(connection, row, allowed: list[str]) -> bool:
         return "ready" in allowed
     return record["from"] == "blocked" and (
         build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None)
-
-
-#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
-_has_lead, _owed_by = has_lead, owed_by

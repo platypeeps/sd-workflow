@@ -454,6 +454,9 @@ class ThePluginLifecycle(BrowserSession):
         self.addCleanup(lambda: os.close(os.open(manifest, os.O_RDWR | os.O_NONBLOCK)))
         plugin = pack_module("sd_main_plugin")
         self.enterContext(mock.patch.object(plugin, "root_read_seconds", lambda: 0.3))
+        in_turn = plugin._read_in_turn  # beta reads before the wait starts, so load cannot make it miss the bound (sd:16249)
+        self.enterContext(mock.patch.object(plugin, "_read_in_turn", lambda root, deadline, read: (
+            in_turn(root, deadline, read) if Path(root).name == "alpha" else read())))
         for _ in range(10):
             rows = {Path(p["root"]).name: p for p in self.read()["installed"] or []}
             self.assertIn("did not answer within", rows["alpha"]["problem"])

@@ -1346,8 +1346,8 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
                 options = re.findall(r'<option value="([^"]*)"', select.group(0))
                 # A picked kind stays a value: a done or parked idea or followup is Tasks' (class pass of sd:11216).
                 self.assertFalse({"idea", "followup", "base:blog-idea"} & set(options) - {search.partition("=")[2]}, options)
-                self.assertIn('<a href="/decide#view=ideas">Ideas 2</a>', out["R"]["link"])
-                self.assertIn('<a href="/decide#view=followups">Followups 1</a>', out["R"]["link"])
+                self.assertIn('<a href="/decide?area=all#view=ideas">Ideas 2</a>', out["R"]["link"])
+                self.assertIn('<a href="/decide?area=all#view=followups">Followups 1</a>', out["R"]["link"])
         self.assertEqual(out["areaCounts"][""]["personal"], 2, "the seeded task and work row; its followup is Decide's")
 
     def test_a_followup_a_run_filed_stays_on_the_tasks_board(self):
@@ -3000,6 +3000,16 @@ R.parked = ELS['view-board'].html; R.url = OUT.urls[OUT.urls.length - 1];""")
         self.assertIn("parked=1", out["R"]["url"])
         self.assertNotIn('data-v="all"', out["R"]["seg"])
         self.assertEqual(out["attention"][-1], self.doc["attention"])
+
+    def test_parked_still_lists_a_watch_item_the_queue_leaves_out(self):
+        """sd:16261: the Queue drops a parked watch item, so Tasks' Parked is where it shows."""
+        self.connection.execute("UPDATE item SET source = 'skill-intake-watch' WHERE id = ?", (self.park(),))
+        self.connection.commit()
+        self.doc = self.read()
+        self.assertEqual([row["watch"] for row in self.doc["rows"] if row["parked"]], [True])
+        self.assertFalse(any(row["watch"] for row in self.doc["rows"] if not row["parked"]))
+        out = self.run_page("R.board = ELS['view-board'].html;", search="?parked=1")
+        self.assertIn("Parked by the prune", out["R"]["board"])
 
     def test_parked_is_read_from_the_address_old_and_new(self):
         self.park()

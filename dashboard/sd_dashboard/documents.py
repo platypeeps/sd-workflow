@@ -571,7 +571,3 @@ def documents(root: Root) -> list[dict]:
         })
     found.sort(key=lambda d: d["modified"], reverse=True)
     return found
-
-
-#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
-_config_dir = config_dir

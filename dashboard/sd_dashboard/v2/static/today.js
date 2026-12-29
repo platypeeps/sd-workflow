@@ -780,11 +780,12 @@ window.TODAY_PINNED = [];
   // TASKS, from the /api/tasks read, and the build targets its rows name.
   function setTasks() { TD.targets(QV.tasks); TASKS = new Map((QV.tasks ? QV.tasks.rows : []).map(TD.shape).map(t => [t.key, t])); }
   // pack sd:7699: an idea kind (/api/tasks' `ideas`, reads.IDEA_KINDS) is no Queue row; ideas live on Writing.
-  // sd:10915: parkedAll is every parked task, hidden advisories too: it is the set whose blocked rows fold into Parked, so
-  // a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the ones drawn and counted.
+  // sd:10915: parkedAll is every parked task, hidden advisories and watch items (sd:16261) too: the set whose blocked
+  // rows fold into Parked, so a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the
+  // ones drawn and counted.
   const parkedAll = () => { const ideas = new Set((QV.tasks && QV.tasks.ideas) || []); TD.targets(QV.tasks);
     return QV.tasks ? QV.tasks.rows.filter(t => t.parked && !ideas.has(t.kind)).map(TD.shape) : []; };
-  const parkedTasks = () => parkedAll().filter(t => !advTask(t));
+  const parkedTasks = () => parkedAll().filter(t => !t.watch && !advTask(t));
   // sd:9258: a parked task with no repo is no row (pack sd:7731), so no row object; sd:14284: no count either.
   const parkedItems = () => new Map(parkedTasks().filter(t => t.repo_path).map(t => [t.key, t]));
   // sd:11198: the Adv box's rows: every open advisory task with a repo, no idea kind, whatever the filter says.
@@ -1462,7 +1463,7 @@ window.TODAY_PINNED = [];
       ${D.more ? html`<li>and ${plural(D.more, 'more repo')}</li>` : ''}
       ${D.failed.map(f => html`<li class="g-warning"><b>${f.what}</b> · ${f.why} · ${f.fix}</li>`)}
       ${D.unknown ? html`<li class="g-warning">Failed jobs and blocked lane entries unknown: ${D.unknown}. Read again tries again.</li>` : ''}
-      ${D.questions ? html`<li><a href="/decide">${plural(D.questions, 'question')} ${D.questions === 1 ? 'waits' : 'wait'}</a></li>` : ''}</ul>
+      ${D.questions ? html`<li><a href="/decide?area=all">${plural(D.questions, 'question')} ${D.questions === 1 ? 'waits' : 'wait'}</a></li>` : ''}</ul>
       ${D.prs.length ? html`<details><summary>${plural(D.prs.length, 'merged item')}</summary><ul class="prs">${D.prs.map(p => html`<li><a href="${shell.itemHref(p.item)}">#${p.item} ${p.title}</a> · ${p.repo}${p.pr ? ` · PR #${p.pr}` : ''}</li>`)}</ul></details>` : ''}`);
   }
 
