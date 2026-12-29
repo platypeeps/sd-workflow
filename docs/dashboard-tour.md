@@ -61,7 +61,7 @@ What you keep and read.
 An area groups the rows that belong together, such as the rows of one set of repositories.
 
 - **Personal** is built in and always there. It holds every row that no other area claims.
-  It has an Overview, then Tasks, Briefs and Reports.
+  Its page is an Overview with links to Tasks, Ideas, Followups, Briefs, Reports and Tickets, each opened on Personal's rows.
 - Every other area comes from a plugin. The area exists only while its plugin is installed.
 
 [Plugins](plugins.md) says how a plugin declares an area and its repositories.

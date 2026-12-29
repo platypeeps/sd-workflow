@@ -87,6 +87,7 @@ def load_sd():
 
 load_sd()  # puts `lib/sd_pack` on the path
 PACK = importlib.import_module("sd_main_base")
+PLUGIN = importlib.import_module("sd_main_plugin")
 
 
 class PluginFixture(unittest.TestCase):
@@ -100,6 +101,12 @@ class PluginFixture(unittest.TestCase):
         self.tmp = pathlib.Path(self._tmp.name).resolve()
         self.config_home = self.tmp / "config"
         self.config_path = self.config_home / "sd-ai-command-pack" / "config.json"
+
+    def only_silent(self, silent: str) -> None:
+        """Read every root but `silent` before the wait on the bound starts, so load cannot make one miss it (sd:16249)."""
+        in_turn = PLUGIN._read_in_turn
+        self.enterContext(mock.patch.object(PLUGIN, "_read_in_turn", lambda root, deadline, read: (
+            in_turn(root, deadline, read) if root == silent else read())))
 
     def run_sd(self, *args: str, timeout: float | None = None, stdin: str | None = None
                ) -> subprocess.CompletedProcess[str]:
@@ -1733,6 +1740,7 @@ class StalledRootTests(PluginFixture):
         self.enterContext(patch_family(sd, "ROOT_READ_SECONDS", 0.3))
         self.enterContext(patch_family(sd, "root_read_seconds", lambda: sd.ROOT_READ_SECONDS))  # the message names the bound; load must not move it
         stalled, owner = str(self.stalled()), str(self.owner())
+        self.only_silent(stalled)
         said, found = io.StringIO(), {}
 
         def scan() -> None:
@@ -1754,6 +1762,7 @@ class StalledRootTests(PluginFixture):
         self.enterContext(patch_family(sd, "ROOT_READ_SECONDS", 0.3))
         self.enterContext(patch_family(sd, "root_read_seconds", lambda: sd.ROOT_READ_SECONDS))  # the message names the bound; load must not move it
         stalled, owner = str(self.stalled()), str(self.owner())
+        self.only_silent(stalled)
         said, shown, done = io.StringIO(), io.StringIO(), []
         args = argparse.Namespace(json=True)
 
@@ -1886,6 +1895,7 @@ class SharedPrefixTests(PluginFixture):
         sd = load_sd()
         self.enterContext(patch_family(sd, "ROOT_READ_SECONDS", 0.3))
         first, second = str(self.kinded("first")), str(self.kinded("second"))
+        self.only_silent(first)
         read = sd.read_manifest
 
         def slow_read(path: pathlib.Path) -> dict[str, object]:

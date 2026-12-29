@@ -139,12 +139,12 @@
   // a brief leaves it off and joins them, as the server's renderer does.
   function markdown(source, { breaks = false } = {}) {
     const lines = String(source ?? '').replace(/^---\r?\n(?:[\s\S]*?\r?\n)??---(?:\r?\n|$)/, '').replace(/\r\n/g, '\n').split('\n');
-    const out = []; let para = [], kind = null, items = [];
+    const out = []; let para = [], kind = null, items = [], start = 1; // start: the number of a list's first step
     const flushPara = () => {
       if (para.length) out.push(html`<p>${breaks ? para.map((l, i) => i ? html`<br>${inline(l)}` : inline(l)) : inline(para.join(' '))}</p>`);
       para = [];
     };
-    const flushList = () => { if (items.length) out.push(kind === 'ol' ? html`<ol>${items}</ol>` : html`<ul>${items}</ul>`); items = []; kind = null; };
+    const flushList = () => { if (items.length) out.push(kind === 'ol' ? html`<ol${start === 1 ? '' : html` start="${start}"`}>${items}</ol>` : html`<ul>${items}</ul>`); items = []; kind = null; };
     const flush = () => { flushPara(); flushList(); };
     for (let i = 0; i < lines.length;) {
       const line = lines[i], s = line.trim();
@@ -163,12 +163,13 @@
         while (i < lines.length && lines[i].trim().startsWith('>')) quoted.push(lines[i++].trim().replace(/^>+/, '').trim());
         out.push(html`<blockquote><p>${inline(quoted.join(' '))}</p></blockquote>`); continue;
       }
-      const bullet = /^\s*[-*+]\s+(.*)$/.exec(line), ordered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+      const bullet = /^\s*[-*+]\s+(.*)$/.exec(line), ordered = /^\s*(\d{1,9})[.)]\s+(.*)$/.exec(line);
       if (bullet || ordered) {
         flushPara();
         const now = bullet ? 'ul' : 'ol';
         if (kind && kind !== now) flushList();
-        kind = now; items.push(html`<li>${inline((bullet || ordered)[1])}</li>`); i++; continue;
+        if (ordered && !items.length) start = Number(ordered[1]);
+        kind = now; items.push(html`<li>${inline(bullet ? bullet[1] : ordered[2])}</li>`); i++; continue;
       }
       flushList(); para.push(s); i++;
     }

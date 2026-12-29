@@ -6,6 +6,7 @@ posts /api/briefs/publish, its untick /api/briefs/unpublish (sd:5489), and Publi
 
 from __future__ import annotations
 
+from ...briefs_screen import READ_BYTES
 from . import Api, Page
 
 RECOMMENDATIONS = r"/api/briefs/([1-9][0-9]{0,18})/recommendations"
@@ -72,7 +73,7 @@ PAGE = Page(
     api=(Api("/api/briefs", _read),
          Api(pattern=RECOMMENDATIONS, example="/api/briefs/7/recommendations", read=_recommendations),
          Api("/api/briefs/publish", write=_publish), Api("/api/briefs/unpublish", write=_unpublish),
-         Api("/api/briefs/publish-now", write=_drain), Api("/api/briefs/read", write=_mark_read),
+         Api("/api/briefs/publish-now", write=_drain), Api("/api/briefs/read", write=_mark_read, limit=READ_BYTES),
          Api(pattern=r"/api/briefs/publish-now/drain-[A-Za-z0-9._-]+",
              example="/api/briefs/publish-now/drain-x-20261018T000000Z", read=_drain_status)),
 )

@@ -448,7 +448,9 @@ The reserved `sd` namespace declares these settings:
   assigns to you the GitHub issue of an item in progress in a `file` repository. A row every machine reads; absence is off.
   A machine with no database refuses `set`. It grants nothing; docs/sd-db-reference.md § Ticket guard has the cases.
 - `sd.preview`: the preview items whose unfinished work is on for everyone, as item ids, comma-separated, such as
-  `15925,16000`. `SD_PREVIEW` adds ids for one process and removes none. Absence names none, and nothing reads it yet.
+  `15925,16000`. `SD_PREVIEW` adds ids for one process and removes none. Absence names none. A dashboard page
+  whose `Page.preview` is one of them registers when the server starts. A server that starts with `SD_PREVIEW` set is
+  a preview: a strip names the items and the data, live data is read-only, and a copy takes row edits alone.
   A row every machine reads; a row that does not read is unknown, never off. It grants nothing.
 
 Installation supplies no grant. A new operator must state their own policy; never copy another user's personal permission.
