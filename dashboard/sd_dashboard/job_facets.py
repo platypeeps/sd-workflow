@@ -108,7 +108,10 @@ def _agent(words: list[str]) -> list[str] | None:
         if any(MANY in word for word in given):
             raise Unread("the agent's arguments come from a value the file does not set")
         return None
-    if program == MANY or ({ONE, MANY} & set(program) and RUNS & set(given)) or any(RUNS & set(words[i + 1:]) for i, name in enumerate(names) if name in AGENTS):
+    # After a wrapper such as exec or timeout, any word may be the program.
+    first = len(names) if program in WRAPPERS else 1
+    if MANY in names[:min(first, 2)] or any(RUNS & set(words[i + 1:]) for i, name in enumerate(names)
+                                            if name in AGENTS or i < first and {ONE, MANY} & set(name)):
         raise Unread("the command starts its agent through another program or a variable")
     return None
 

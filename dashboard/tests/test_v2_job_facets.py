@@ -193,7 +193,9 @@ class TheFacets(health.Collectors, ScreenCase):
                            'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--dangerously-skip-permissions"')], ["not read", "not read", "not read", "all tools"])
 
     def test_a_command_that_hides_its_program_is_not_read_and_a_plain_script_still_is(self):
-        lines = {"JOB_COMMAND='\"$AGENT\" -p go'": None, "JOB_COMMAND='$AGENT -p go'": None, "JOB_COMMAND='$RUN'": None, "JOB_COMMAND='eval claude -p go'": None, "JOB_COMMAND='sh -c \"$RUN\"'": None, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
+        lines = {"JOB_COMMAND='\"$AGENT\" -p go'": None, "JOB_COMMAND='$AGENT -p go'": None, "JOB_COMMAND='$RUN'": None, "JOB_COMMAND='eval claude -p go'": None, """JOB_COMMAND='exec "${CLAUDE_BIN:-claude}" -p go'""": None,
+                 """JOB_COMMAND='timeout 60 "$AGENT" -p go'""": None, """JOB_COMMAND='env A=1 $AGENT -p go'""": None, "JOB_COMMAND='exec $RUN'": None,
+                 """JOB_COMMAND='exec python3 "$HOME/x.py" $ARGS'""": False, "JOB_COMMAND='sh -c \"$RUN\"'": None, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
                  "JOB_COMMAND=$(claude -p go)": None, "JOB_COMMAND=$(cat (x) \"a)\")": None, "JOB_COMMAND=`claude -p go`": None,
                  "JOB_COMMAND='\"${SD_ROOT:-$HOME/sd}/bin/sd\" builds dispatch'": False, "JOB_COMMAND='sh \"$ROOT/a.sh\" -p'": False,
                  "OUT=$(JOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true": False}
