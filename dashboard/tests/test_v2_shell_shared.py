@@ -1376,8 +1376,7 @@ class TheTableGrammar(unittest.TestCase):
                            ("intake.js", "window.shell.view?.count('catalog', DOC ? v.length : null);"),
                            ("management.js", "shell.view.count('repos', rows.length);"),
                            ("documents.js", "window.shell?.view.split('documents', DOCS.filter(fits).map(d => ({ area: ROOTS.find(r => r.key === d.key)?.area })));"),
-                           # Learning (books, articles, courses and videos in one list) reads its own document when it shows.
-                           ("documents.js", "window.PAGE_VIEWS = [{ id: LISTED, label: LISTS[LISTED], ...(LISTED === 'documents' ? {} : { api: `/api/documents/${LISTED}` }) }];")]:
+                           ("learning.js", "window.shell.view.split(id, fits(id)); else window.shell.view.count(id, null);")]:
             self.assertIn(call, PAGE_TEXT[page], page)
 
     def test_a_kept_state_that_is_malformed_falls_back_field_by_field(self):
@@ -3065,10 +3064,6 @@ class TheOneViewModel(unittest.TestCase):
                 continue
             # A view that names another view's panel (panel: 'reports', sd:5461) has no panel of its own.
             own = {m.group(1) for m in re.finditer(r"\{ id: '([a-z0-9-]+)'[^}]*\}", block.group(2)) if "panel:" not in m.group(0)}
-            # Documents' one view is the list its address names (`id: LISTED`), each a panel of documents.html (sd:15772).
-            lists = re.search(r"const LISTS = \{([^}]*)\};", js)
-            if lists and "{ id: LISTED," in block.group(2):
-                own |= set(re.findall(r"(\w+): '", lists.group(1)))
             if not block.group(1):
                 views, kept = set(), set()
             views |= own
@@ -3080,11 +3075,10 @@ class TheOneViewModel(unittest.TestCase):
         with_built_ins(self)
         # A page served only under another section's route (watch.html, sd:11214) is not a rail page.
         more = {html.removesuffix(".html") for entry in v2.registry.PAGES for _, html in entry.more}
-        # sd:15772: one rail page shares another's document: Learning is on documents.html.
         self.assertEqual(set(self.PAGES) - more, {Path(entry.html).stem for entry in v2.registry.PAGES},
                          "a page joined the rail without this test reading it")
         self.assertEqual({entry.section: entry.html for entry in v2.registry.PAGES if Path(entry.html).name != f"{entry.name}.html"},
-                         {"Learning": "documents.html"})
+                         {})
 
     def test_no_page_draws_tabs_outside_the_shells_view_switch(self):
         found = [(name, m.group(0)) for name, text in [*((f"{k}.html", v) for k, v in self.PAGES.items()), *PAGE_JS.items()]
