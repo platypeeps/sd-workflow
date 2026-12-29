@@ -605,6 +605,22 @@ class Write(Fleet):
                 code, _ = self.run_stamp([(root, url)], cwd=root, ask=ask, dry_run=False)
                 self.assertEqual((code, snapshot(root)), (sd_fleet.EXIT_REFUSED, before))
 
+    def test_local_settings_with_a_duplicate_key_are_refused_and_left_whole(self) -> None:
+        """sd:16280 lane review: the parser keeps the last of two equal keys, so a rewrite dropped the first."""
+        block = f"{sd_install.BLOCK_BEGIN}\n    mode: guest\n{sd_install.BLOCK_END}\n"
+        for name, text in (("top", '{"env": {"A": "1"}, "env": {"B": "2"}}\n'),
+                           ("nested", '{"permissions": {"allow": ["Bash(a)"], "allow": ["Bash(b)"]}}\n')):
+            with self.subTest(name):
+                root, url = self.repo(name, local=block)
+                settings = root / sd_fleet.LOCAL_SETTINGS_PATH
+                settings.parent.mkdir()
+                settings.write_text(text, encoding="utf-8")
+                before = snapshot(root)
+                code, out = self.run_stamp([(root, url)], cwd=root, dry_run=False)
+                self.assertEqual(settings.read_text(encoding="utf-8"), text)
+                self.assertEqual((code, snapshot(root)), (sd_fleet.EXIT_REFUSED, before))
+                self.assertIn(f"{sd_fleet.LOCAL_SETTINGS_PATH}: unreadable (duplicate JSON object key)", out)
+
     def test_master_without_origin_head_is_a_default_branch(self) -> None:
         root, remote_url = self.repo("old")
         git(root, "branch", "-m", "main", "master")

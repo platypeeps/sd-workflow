@@ -650,9 +650,12 @@ def settings_text(current: str | None) -> str:
     Additive only: every other key and rule stays, except that a second
     copy of a baseline rule goes. A file that already carries every rule
     once comes back byte for byte. Raises ValueError on a file
-    that is not a settings object.
+    that is not a settings object, or that repeats a key: the parser
+    keeps the last copy, so a rewrite would drop the others (sd:16280).
     """
-    data = {} if current is None else json.loads(current)
+    from sd_ship_dispositions import unique_object  # noqa: PLC0415 - the ship modules load only for a stamp
+
+    data = {} if current is None else json.loads(current, object_pairs_hook=unique_object)
     if not isinstance(data, dict):
         raise ValueError("not a JSON object")
     permissions = data.setdefault("permissions", {})

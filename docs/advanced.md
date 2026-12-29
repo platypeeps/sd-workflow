@@ -38,6 +38,7 @@ no tracked file of ours, so it gets the untracked
 `.claude/settings.local.json` instead. A write in a guest or minimal
 repository lays the untracked files, names the tracked ones as refused and
 exits 3. Any other refusal, or a remote that does not answer, writes nothing.
+A settings file that is not valid JSON, or that repeats a key, is refused.
 The file-name rules start `Read(//**/`, anchored at the filesystem root, so
 they cover the project and secrets outside it such as `~/.netrc`; a single
 `/` would anchor at the project only.
