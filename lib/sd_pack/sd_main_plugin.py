@@ -328,12 +328,13 @@ def module(prefix: str, name: str) -> ModuleType:
 
 
 @contextlib.contextmanager
-def config_lock() -> Iterator[None]:
+def config_lock(path: pathlib.Path | None = None) -> Iterator[None]:
     """Hold the machine config from its read to `write_config` (sd:15418): `flock` on its folder, as each write
     replaces the file. Hold it for no question and no read of a plugin's files without a time limit: the next one waits.
+    `path` is the config of another home than this process's, as the installer's `--home` names.
     """
 
-    folder = sd_lib.machine_config_path().parent
+    folder = (path or sd_lib.machine_config_path()).parent
     folder.mkdir(parents=True, exist_ok=True)
     handle = os.open(folder, os.O_RDONLY)
     try:
