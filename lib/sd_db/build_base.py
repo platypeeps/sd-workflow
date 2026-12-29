@@ -173,14 +173,15 @@ def worded(*bodies: str) -> tuple[str, ...]:
 #: The bundle statuses Retry and Send to builder take: each keeps its worktree.
 AGAIN = ("blocked", "cancelled")
 #: A lane entry that failed only because prepare's merge of origin/<base> conflicted goes back to its builder on
-#: its own, under its lead, with this finding (pack sd:6940); `CONFLICT_REBUILDS` times, then the operator decides.
+#: its own, under its lead, with this finding (pack sd:6940); `CONFLICT_REBUILDS` times a build, then the operator
+#: decides (sd:16343).
 #: `REBUILD` is the note's stable prefix the rebuild count matches; the base it names follows it (pack sd:7008).
 CONFLICT = re.compile(r"\bmerging (origin/\S+) into \S+ conflicts\b")
 #: The lane entry a `lane_failed` run's detail names, as `build_run.watch` writes it: `lane entry <id> <status>: ...`.
 #: `None` is a watch that read no id, not an id (pack sd:8665).
 LANE_ENTRY = re.compile(r"^lane entry (?!None )(\S+) ")
 REBUILD = FINDING + "the lane's merge of "
-CONFLICT_REBUILDS = 2
+CONFLICT_REBUILDS = 1
 #: The model a bundle runs on (Q60): Sonnet only when every member's `fields.work_kind` is `mechanical`.
 OPUS, SONNET = "opus", "sonnet"
 #: The fields a supervisor may write on its own open run.

@@ -18,6 +18,7 @@ from .backup import BULK_PATTERN
 from .build_run_base import (
     CAP_ASKED,
     CONFLICT_FIX,
+    CONFLICT_FIXES,
     EFFORT,
     ESCALATE_AFTER,
     FIX,
@@ -150,9 +151,8 @@ class FixSteps:
     def conflict_fix(self, reason: str, head: str) -> str | dict:
         """One fix round for a head enqueue refused `MERGE_CONFLICT` (sd:12837), or the blocked end past its bound.
 
-        No review round: it is counted by its own notes on the lead, up to `build.CONFLICT_REBUILDS`, as the
-        lane's conflict rebuild was, so a run at its review bound still recovers. It keeps the last blocking
-        round's record (`round_file`, its head) as it was: the ruling round's rulings stay applied to it.
+        No review round: it is counted by its own notes on the lead, up to `CONFLICT_FIXES`, so a run at its review
+        bound still recovers. It keeps the last blocking round's record (`round_file`, its head) as it was: the ruling round's rulings stay applied to it.
         """
         done = self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ?",
                                (self.lead, CONFLICT_FIX + "%")).fetchone()[0]
@@ -161,11 +161,11 @@ class FixSteps:
         # the same child, so its note, already counted, does not count twice. A note whose answer was lost
         # (`unknown`) passed the bound before it was sent: `once` asks the hub, as `precheck_fix` does (sd:13128).
         mark = f"conflict:{(self.last or {}).get('pid')}"
-        if mark not in self.marks and mark not in self.unknown and done >= build.CONFLICT_REBUILDS:
+        if mark not in self.marks and mark not in self.unknown and done >= CONFLICT_FIXES:
             return self.finish("blocked", f"sd-ship lane enqueue refused after {done} conflict fix rounds: {reason}")
         self.once(mark, lambda: add_note(
             self.db, self.lead, "comment",
-            f"{CONFLICT_FIX}{min(done + 1, build.CONFLICT_REBUILDS)} of {build.CONFLICT_REBUILDS} at {head[:12]}: "
+            f"{CONFLICT_FIX}{min(done + 1, CONFLICT_FIXES)} of {CONFLICT_FIXES} at {head[:12]}: "
             f"{reason}"[:build.FINDING_MAX]))
         self.blockers = [{"path": "enqueue check", "line": "-", "summary": reason}]
         part = self.conflict_file.with_name(f".{self.conflict_file.name}.{os.getpid()}.part")

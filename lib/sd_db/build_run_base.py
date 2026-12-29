@@ -115,9 +115,10 @@ HUB_UNAVAILABLE = "hub_unavailable"
 #: The refusal code of an enqueue whose head conflicts with main (`sd_lane.MERGE_CONFLICT`, sd:12837): the
 #: builder merges main in a fix round, as a lane conflict's rebuild would have it do.
 MERGE_CONFLICT = "merge_conflict"
-#: How the lead's note for one such fix round starts: the count of them is that fix's own bound,
-#: `build.CONFLICT_REBUILDS`, as the lane's conflict rebuild had; it spends no review round.
+#: How the lead's note for one such fix round starts: the count of them has a bound of its own,
+#: `CONFLICT_FIXES`; it spends no review round.
 CONFLICT_FIX = "Enqueue conflict fix: "
+CONFLICT_FIXES = 2
 #: How the lead's note for one fix round of an enqueue check starts, the run's id next: no review ran, so it
 #: spends no review round (sd:12987); its notes bound it per run.
 PRECHECK_FIX = "Enqueue check fix: run "

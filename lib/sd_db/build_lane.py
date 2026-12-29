@@ -990,7 +990,7 @@ def _rebuild(connection, read: dict, reason: str, stamp: str, base: str, entry: 
     """Queue a bundle whose lane entry conflicted with main again under its lead, as Send to builder does, so the
     next builder merges main into the same branch (pack sd:6940). Each member still `in_progress` goes back to
     `ready`; one the operator moved stays out. A lead moved or left out of delivery, or past `CONFLICT_REBUILDS`
-    on the lead's item, queues nothing: the run stays `lane_failed` for the operator.
+    for this build, queues nothing: the run stays `lane_failed` for the operator.
 
     The branch's newest lane entry, the one the watch read (`entry`), is handed back to the builder as Fix hands
     it, so `lane retry` refuses it while the builder holds the worktree (pack sd:8601). One not read, another
@@ -1003,8 +1003,10 @@ def _rebuild(connection, read: dict, reason: str, stamp: str, base: str, entry: 
                  f"Build run {read['id']}: no rebuild after the lane's merge of {base} conflicted, since "
                  + left_with_commits([member["item"] for member in away], read["branch"]))
         return
-    done = connection.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ?",
-                              (members[0]["item"], REBUILD + "%")).fetchone()[0]
+    # Counted since the build's first run: a rebuild an earlier build of the item had is not this one's.
+    done = connection.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ? AND timestamp >= "
+                              "(SELECT MIN(created_at) FROM runner_run WHERE build = ?)",
+                              (members[0]["item"], REBUILD + "%", read["build"])).fetchone()[0]
     if done >= CONFLICT_REBUILDS:
         return
     if waiting := _waiting(connection, members, behind):

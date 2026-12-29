@@ -313,7 +313,7 @@ until that event is acknowledged.
 
 - The lane's catch-up merge of main voids a ruling made on the old head: the lead rules again.
 - A merged change to the review tool, or a change to CLAUDE.local.md, voids a review: the item is reviewed again.
-- A semantic conflict with main returns the item to its builder.
+- A lane prepare that meets a conflict with main returns the build to its builder once, the conflicting files named. A second conflict fails the entry, and so does the first one on a branch no build made: then use Fix or Retry.
 
 ## What blocks a review, what is advisory
 

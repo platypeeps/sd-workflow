@@ -90,6 +90,7 @@ from .build_run_base import (
 )
 from .build_run_base import BRIEF as BRIEF
 from .build_run_base import CONFLICT_FIX as CONFLICT_FIX
+from .build_run_base import CONFLICT_FIXES as CONFLICT_FIXES
 from .build_run_base import CUT as CUT
 from .build_run_base import ENQUEUE_TRIES as ENQUEUE_TRIES
 from .build_run_base import ESCALATE_AFTER as ESCALATE_AFTER

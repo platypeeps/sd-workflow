@@ -6107,7 +6107,7 @@ class Supervise(Case):
     def test_a_usage_limit_in_a_conflict_fix_resumes_that_conflict_fix(self):
         """Review of sd:12837: the conflict's blocker lived in memory alone, so the claim after a limit found
         no round's blockers at round 0 and skipped the fix: the next enqueue met the conflict again and
-        spent another of its `CONFLICT_REBUILDS`. The claim resumes the conflict fix itself."""
+        spent another of its `CONFLICT_FIXES`. The claim resumes the conflict fix itself."""
         self.press()
         self.write_pr()
         self.plan(claude=["pass", "rate_limited"], sd_review=["clean"], sd_ship=["default", "conflict"])
@@ -7625,30 +7625,30 @@ class Supervise(Case):
         self.assertIn("conflicts with origin/main in work.txt", fix[fix.index("-p") + 1])
 
     def test_enqueue_merge_conflicts_past_their_bound_end_the_run_blocked(self):
-        """The conflict fix is bounded as the lane's rebuild was (`build.CONFLICT_REBUILDS`), then the
+        """The conflict fix is bounded as the lane's rebuild was (`build_run.CONFLICT_FIXES`), then the
         operator decides."""
         self.press()
         self.write_pr()
-        tries = build.CONFLICT_REBUILDS + 1
+        tries = build_run.CONFLICT_FIXES + 1
         self.plan(claude=["pass", *["fix1"] * tries], sd_review=["clean"] * (tries + 1),
                   sd_ship=["default", "conflict", "default"] * tries)
         ended = self.supervisor().run()
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("conflicts with origin/main in work.txt", ended["blocked"])
-        self.assertEqual(len(self.calls("claude")), 1 + build.CONFLICT_REBUILDS)
+        self.assertEqual(len(self.calls("claude")), 1 + build_run.CONFLICT_FIXES)
 
     def test_conflict_fixes_that_leave_the_head_unchanged_end_blocked_at_the_bound(self):
         """Lead ruling on sd:12837: a conflict fix that kept the head skipped the bound, as each was marked
         by its head, and looped. Every attempt counts, the head moved or not."""
         self.press()
         self.write_pr()
-        tries = build.CONFLICT_REBUILDS + 2
+        tries = build_run.CONFLICT_FIXES + 2
         self.plan(claude=["pass", *["unchanged"] * tries], sd_review=["clean"] * (tries + 1),
                   sd_ship=["default", "conflict", "default"] * tries)
         ended = self.supervisor().run()
         self.assertEqual(ended["outcome"], "blocked", ended)
-        self.assertIn(f"after {build.CONFLICT_REBUILDS} conflict fix rounds", ended["blocked"])
-        self.assertEqual(len(self.calls("claude")), 1 + build.CONFLICT_REBUILDS)
+        self.assertIn(f"after {build_run.CONFLICT_FIXES} conflict fix rounds", ended["blocked"])
+        self.assertEqual(len(self.calls("claude")), 1 + build_run.CONFLICT_FIXES)
 
     def test_a_lost_answer_on_the_last_conflict_fix_note_still_runs_that_fix(self):
         """sd:13128: the note of the last allowed conflict fix committed, its answer lost; the replay counts
@@ -7657,14 +7657,14 @@ class Supervise(Case):
 
         def note(connection, item, kind, body, *args, **kwargs):
             real(connection, item, kind, body, *args, **kwargs)
-            last = f" {build.CONFLICT_REBUILDS} of {build.CONFLICT_REBUILDS} "
+            last = f" {build_run.CONFLICT_FIXES} of {build_run.CONFLICT_FIXES} "
             if body.startswith(build_run.CONFLICT_FIX) and last in body and not faults:
                 faults.append(body)
                 raise remote.UnknownOutcome("r" * 26, "lost")
 
         self.press()
         self.write_pr()
-        tries = build.CONFLICT_REBUILDS
+        tries = build_run.CONFLICT_FIXES
         self.plan(claude=["pass", *["fix1"] * tries], sd_review=["clean"] * (tries + 1),
                   sd_ship=["default", "conflict", "default"] * tries)
         supervisor = self.supervisor()
@@ -11984,19 +11984,39 @@ class Tick(Case):
                 self.assertEqual(self.db.execute("SELECT status FROM build WHERE item = ?",
                                                  (child,)).fetchone()[0], "done")
 
-    def test_conflict_rebuilds_stop_at_their_cap(self):
-        """pack sd:6940: past `CONFLICT_REBUILDS` the bundle stays lane_failed for the operator."""
+    def test_a_lane_conflict_queues_one_fix_run_and_a_second_fails_the_entry(self):
+        """sd:16343: a prepare that meets a conflict queues one fix run for its build, the conflicting paths in its
+        finding. A second conflict after that run ends it lane_failed, its entry failed, for the operator."""
         run = self.enqueued()
-        for n in range(build.CONFLICT_REBUILDS):  # each enqueue is a new lane entry
-            self.entries[self.items[0]] = {"id": f"e{n}", "status": "failed", "reason": self.CONFLICT}
-            claimed = self.tick()["claimed"][0]
-            build.write(self.db, claimed, step="enqueuing")
-            self.assertTrue(build.enqueued(self.db, claimed))
-        self.tick()
-        self.assertEqual(self.tick()["claimed"], [])
+        with self.db:  # an earlier build's fix run spends none of this build's
+            self.db.execute("INSERT INTO note(item, kind, body, timestamp) VALUES (?, 'comment', ?, "
+                            "'2020-01-01T00:00:00+00:00')", (self.items[0], build.REBUILD + "origin/main conflicted"))
+        reason = self.CONFLICT.replace("conflicts;", "conflicts in lib/a.py, docs/b.md;")
+        self.entries[self.items[0]] = {"id": "e0", "status": "failed", "reason": reason}
+        claimed = self.tick()["claimed"]
+        self.assertEqual([build.run(self.db, ident)["build"] for ident in claimed], [run["build"]])
+        build.write(self.db, claimed[0], step="enqueuing")
+        self.assertTrue(build.enqueued(self.db, claimed[0]))
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": reason}
+        self.assertEqual([self.tick()["claimed"], self.tick()["claimed"]], [[], []], "no second fix run")
+        self.assertEqual(build.run(self.db, claimed[0])["outcome"], "lane_failed")
+        self.assertNotIn("handed_back", self.stored("e1"))
         self.assertEqual(self.statuses(), ["in_progress"])
         self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?",
                                          (run["build"],)).fetchone()[0], "done")
+        findings = [row["body"] for row in self.db.execute("SELECT body FROM note WHERE item = ?", self.items)
+                    if row["body"].startswith(build.REBUILD)]
+        self.assertEqual(len(findings), 2, findings)
+        self.assertIn("conflicts in lib/a.py, docs/b.md", findings[1])
+
+    def test_a_lane_conflict_of_a_hand_branch_queues_nothing(self):
+        """sd:16343: an entry no build enqueued has no builder to go back to, so it stays failed."""
+        self.enqueued()
+        self.store({"id": "h1", "status": "failed", "reason": self.CONFLICT}, "feature/by-hand")
+        self.entries = {}
+        self.assertEqual(self.tick()["claimed"], [])
+        self.assertNotIn("handed_back", self.stored("h1"))
+        self.assertEqual(self.stored("h1")["status"], "failed")
 
     def test_every_lane_end_short_of_a_merge_ends_the_run(self):
         """Review round 1: the lane's own list of ends short of a merge, and a cancel, each end the run."""
