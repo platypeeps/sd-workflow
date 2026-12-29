@@ -98,7 +98,7 @@ def _agent(words: list[str]) -> list[str] | None:
         return None
     program, given = names[0], words[1:]
     if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c", word) for word in given):
-        if any(word == ONE or agents(word) for word in given):
+        if any(word == ONE or agents(word) for word in ([" ".join(given)] if program == "eval" else given)):
             raise Unread(f"the command may start an agent inside {'eval' if program == 'eval' else f'{program} -c'}")
         return None
     if program in AGENTS:

@@ -88,7 +88,19 @@ class TheJobFile(unittest.TestCase):
 
     def test_two_less_than_signs_in_a_text_are_no_heredoc(self):
         job = job_file.read('# a << b\nA="b << c"\nB=\'d <<E\'\nread -r C <<<x\nD="$(e)"\n')
-        self.assertEqual(job.values, {"A": "b << c", "B": "d <<E", "D": "$(e)"})
+        self.assertEqual(job.values, {"A": "b << c", "B": "d <<E", "D": job_file.RUN})
+
+    def test_the_words_inside_a_substitution_are_no_settings(self):
+        """Quotes pair anew in each `$( )`, and its output is known only to a run."""
+        inner = "\nJOB_MODEL=X\n# Review by: 2030-01-01\nend"
+        for value in (f"""\"$(printf '%s' "say:{inner}")\"""", f"""$(printf '%s' "say:{inner}")""", f"""\"a $(b "$(c "d{inner}")" (e)) f\"""", f"`b '{inner}'`", f"\"`b '{inner}'`\""):
+            with self.subTest(value=value):
+                job = job_file.read(f"A={value}\nB=1\n")
+                self.assertEqual((sorted(job.values), job.headers, "X" in job.values["A"], job.values["B"]), (["A", "B"], {}, False, "1"))
+        self.assertEqual(job_file.read("""A="x $(y "z") w"\nB=$((1 + 2))s\n""").values, {"A": f"x {job_file.RUN} w", "B": f"{job_file.RUN}s"})
+        for text in ("A=$(b", "A=`b", 'A="$(b "c)"\n', "A=(b c)\n", "A=" + "$(" * 9 + ")" * 9):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "not told|never closed"):
+                job_file.read(text)
 
     def test_an_open_quote_is_no_answer(self):
         with self.assertRaisesRegex(ValueError, "a quote opened on line 2 is never closed"):

@@ -2,8 +2,8 @@
 
 `cron-jobs.sh` sources the file. This reads the same words: its comment lines, the two header lines
 `# Done when: <text>` and `# Review by: YYYY-MM-DD`, and each variable it sets as bash unquotes it, with a `$NAME` that the
-file sets above filled in and any other left as written. `commands` splits a shell command into words. Stdlib only:
-`dashboard/collectors.py` loads it by path, without the rest of `sd_db`.
+file sets above filled in, any other left as written, and `$_` for the output of a `$( )`. `commands` splits a shell
+command into words. Stdlib only: `dashboard/collectors.py` loads it by path, without the rest of `sd_db`.
 """
 
 from __future__ import annotations
@@ -11,20 +11,29 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-_STRING = r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\""""
-#: What stands in a `$( )`, parentheses four deep.
-_INSIDE = rf"""(?:{_STRING}|[^()'"\\])*"""
-for _ in range(4):
-    _INSIDE = rf"""(?:{_STRING}|[^()'"\\]|\({_INSIDE}\))*"""
-_WORD = rf"""(?:{_STRING}|\$\({_INSIDE}\)|[^\s;&|<>()'"\\])*"""
-#: Strings are matched whole, so a `#` or a `NAME=` inside one is its text. `open` is a quote with no end.
+
+def _nested() -> tuple[str, str]:
+    """The patterns of a string and of a substitution, `$( )` or a pair of backticks, each in the other as bash pairs them,
+    four deep. A deeper one, or one with no end, matches neither."""
+    string, substitution = r"""\\.|'[^']*'|"(?:\\.|[^"\\$`])*\"""", r"`(?:\\.|[^`\\])*`"
+    for _ in range(4):
+        inside = rf"""(?:{string}|{substitution}|[^()'"\\`])*"""
+        substitution = rf"""\$\((?:{string}|{substitution}|[^()'"\\`]|\({inside}\))*\)|`(?:\\.|[^`\\])*`"""
+        string = rf"""\\.|'[^']*'|"(?:\\.|{substitution}|\$(?!\()|[^"\\$`])*\""""
+    return string, substitution
+
+
+_STRING, _SUBSTITUTION = _nested()
+_WORD = rf"""(?:{_STRING}|{_SUBSTITUTION}|\$(?!\()|[^\s;&|<>()'"\\$`])*"""
+#: Strings and substitutions are matched whole, so a `#` or a `NAME=` inside one is its text. `open` is a quote with no end.
 _PARTS = re.compile(rf"""(?<![^\s;&|()])(?:(?P<comment>\#[^\n]*)|(?P<name>[A-Za-z_]\w*)(?P<more>\+?)=(?P<word>{_WORD}))
-                         |\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?P<open>['"])|(?<!<)<<(?!<)""", re.S | re.X)
-#: A string with a command in it; from there on quotes may not pair as they look, so `<<` in any string counts.
+                         |{_STRING}|{_SUBSTITUTION}|(?P<open>['"])|(?<!<)<<(?!<)""", re.S | re.X)
 _NESTED, _HEREDOC = re.compile(r"\$\(|`"), re.compile(r"(?<!<)<<(?!<)")
-_PIECES = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)|([^'"\\]+)""", re.S)
-#: Inside double quotes: an escaped character, else a variable's name. Bare text holds no backslash.
-_FILLED = re.compile(r'''\\([$`"\\\n])|\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})''')
+_PIECES = re.compile(rf"""'(?P<single>[^']*)'|\\(?P<escaped>.)|(?P<double>"(?:\\.|{_SUBSTITUTION}|[^"\\])*")|(?P<bare>(?:{_SUBSTITUTION}|[^'"\\])+)""", re.S)
+#: Inside double quotes: an escaped character, a substitution, else a variable's name. Bare text holds no backslash of its own.
+_FILLED = re.compile(rf"""\\(?P<escaped>[$`"\\\n])|(?P<run>{_SUBSTITUTION})|\$(?:(?P<name>[A-Za-z_]\w*)|\{{(?P<braced>[A-Za-z_]\w*)\}})""", re.S)
+#: What `read` leaves for the output of a substitution: a variable that no file sets.
+RUN = "$_"
 #: What `commands` puts for a value only a run knows: within one word (quoted), or as any number of words (not quoted).
 ONE, MANY = "\0", "\1"
 _VARIABLE = re.compile(r"""\$(?:\w+|[?$!#*@-]|\{(?:[^{}"'`$\\]|\$\w+)*\}|\(\([^()]*\)\))""")
@@ -40,31 +49,37 @@ class JobFile(NamedTuple):
 
 def _unquoted(word: str, values: dict[str, str]) -> str:
     def plain(found: re.Match[str]) -> str:
-        return found[1].strip("\n") if found[1] else values.get(found[2] or found[3], found[0])
+        if found["escaped"]:
+            return found["escaped"].strip("\n")
+        return RUN if found["run"] else values.get(found["name"] or found["braced"], found[0])
 
     def piece(found: re.Match[str]) -> str:
-        single, double, escaped, bare = found.groups()
-        if single is not None:
-            return single
-        return escaped.strip("\n") if escaped is not None else _FILLED.sub(plain, bare if double is None else double)
+        if found["single"] is not None:
+            return found["single"]
+        if found["escaped"] is not None:
+            return found["escaped"].strip("\n")
+        return _FILLED.sub(plain, found["bare"] or found["double"][1:-1])
     return _PIECES.sub(piece, word)
 
 
 def read(text: str) -> JobFile:
-    """`text` as a `JobFile`; ValueError for a quote left open, which bash refuses too, and for a file with a heredoc,
-    whose text is not told from the file's own lines."""
-    about, headers, nested = [], {}, False
+    """`text` as a `JobFile`; ValueError for a quote left open, which bash refuses too, for a file with a heredoc,
+    whose text is not told from the file's own lines, and for a value whose end is not told."""
+    about, headers = [], {}
     values: dict[str, str] = {}
+
+    def refuse(at: int, why: str) -> None:
+        raise ValueError("it has a heredoc, which this page does not read" if _HEREDOC.search(text[at:].split("\n", 1)[0]) else why)
+
     for part in _PARTS.finditer(text):
         bare = "" if part["comment"] else re.sub(r"\\.", "", part[0], flags=re.S)
-        nested = nested or bool(_NESTED.search(bare))
-        if _HEREDOC.search(bare) and (nested or bare == "<<"):
+        if bare == "<<" or _NESTED.search(bare) and _HEREDOC.search(bare):
             raise ValueError("it has a heredoc, which this page does not read")
         if part["open"]:
-            raise ValueError(f"a quote opened on line {text.count(chr(10), 0, part.start()) + 1} is never closed")
+            refuse(part.start(), f"a quote opened on line {text.count(chr(10), 0, part.start()) + 1} is never closed")
         if part["name"]:
-            if text[part.end():part.end() + 1] == "(" or "`" in re.sub(_STRING, "", part["word"], flags=re.S):
-                raise ValueError(f"the value of {part['name']} uses a shell form this page does not read")
+            if text[part.end():part.end() + 1] in tuple("($`"):
+                refuse(part.start(), f"the end of the value of {part['name']} is not told")
             values[part["name"]] = (values.get(part["name"], "") if part["more"] else "") + _unquoted(part["word"], values)
         elif part["comment"] and text[part.start() - 1:part.start()] in ("", "\n"):
             header = _HEADER.match(part["comment"])
