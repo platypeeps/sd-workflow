@@ -28,7 +28,3 @@ def one_snapshot(connection):
         yield
     finally:
         connection.execute("COMMIT")
-
-
-#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
-_one_snapshot = one_snapshot

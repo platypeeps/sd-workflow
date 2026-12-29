@@ -1,6 +1,6 @@
 // Places: the HOA and Home pages' views (Overview | Tasks | Briefs | Reports; HOA adds Alarms, Votes and Phone line,
 // restored by sd:11624), a realm place's (sd:5663,
-// place.js: Overview | Tasks | Briefs | Reports) and Tasks' place views.
+// place.js: Overview, with links to the core pages for its rows, sd:15783) and Tasks' place views.
 // Data: a place view with data-api reads its own document when it is shown, /api/<place>/<view> (sd_dashboard/places.py).
 // Overview is the page's own read, and so is HOA's Tasks: hoa.js draws it from /api/hoa, which the annunciator and the badge
 // read anyway, with the Tasks page's Details (task-details.js, sd:5671). Which rows are a place's is decided once (places.area_of): Tasks' HOA and Home views filter on the `area` each

@@ -444,7 +444,3 @@ if __name__ == "__main__":
     if len(sys.argv) != 4 or sys.argv[1] != "run":
         sys.exit("usage: publish_drain.py run <state file> <lock descriptor>")
     sys.exit(run(Path(sys.argv[2]), int(sys.argv[3])))
-
-
-#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
-_alive, _iso, _write = alive, iso, write_json

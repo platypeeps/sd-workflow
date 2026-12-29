@@ -221,7 +221,7 @@ machine; the entry's commits reach it through `origin`.
 
 A hub fault is retried (sd:3239). A hub upgrade broke a satellite's sessions
 mid-prepare, and the entries failed for good. When `sd-ship` names the
-blocker `hub_unavailable` (`sd_ship_workflow.HUB_FAULTS`), the runner puts the
+blocker `hub_unavailable` (`sd_ship_workflow.is_hub_fault`), the runner puts the
 entry back as pending with its `hub_retries` count and stops: the next entry
 would meet the same hub. The next run starts after the satellite's
 self-install, in a new process. A catch-up merge prepare made is accepted

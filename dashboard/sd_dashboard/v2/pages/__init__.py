@@ -19,6 +19,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
+from ... import pack_module
+
 __all__ = ["Action", "Api", "Area", "PAGES", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
 
 
@@ -54,7 +56,8 @@ class Api:
     `write(payload, principal)` is a POST, with `action_route`'s contract: it returns a callable that takes a write
     connection, or raises `ValueError`. Only a write the page alone posts registers here; one v1 also posts stays in
     `action_route`. `pattern` is a full-match regex for a path with an id, and `example` a path it matches, which the
-    registry test requests. A route refuses a query string unless `query` is true.
+    registry test requests. A route refuses a query string unless `query` is true. `limit` is the most bytes a POST's
+    body may hold, as `routes.Route.limit`; 0 is the server's own bound (`server.MAX_BODY`).
     """
 
     path: str = ""
@@ -63,6 +66,7 @@ class Api:
     pattern: str = ""
     example: str = ""
     query: bool = False
+    limit: int = 0
 
     def matches(self, path: str) -> bool:
         return path == self.path if self.path else re.fullmatch(self.pattern, path) is not None
@@ -159,6 +163,9 @@ class Page:
     #: The rows the plugin adds to Issues' Your issues (sd:15772): `issues(read)` returns `{key, title}` rows, each with
     #: `tracker`, `ref`, `url`, `state`, `reason` and `updated_at` where it has them. Each row is the plugin's area's.
     issues: Callable | None = None
+    #: The preview item the page belongs to (sd:15925): it registers, when the server starts, only where the switch
+    #: names that item (`sd_lib.preview_on`). A switch that does not read raises: unknown, never off. 0 is always there.
+    preview: int = 0
     #: The page's kind on Activity and Today's Timeline (sd:16126): `events(read)` returns `{key, time, title, state}` rows,
     #: `state` ok, caution or warning, each with `detail` and `url` where it has them (`activity_screen.contributed`).
     events: Callable | None = None
@@ -191,13 +198,15 @@ def place_views(area: str, kinds=("tasks", "briefs", "reports")) -> tuple[Api, .
 
 
 def collect(paths, package: str) -> tuple[Page, ...]:
-    """Every module's `PAGE` under `paths`, in module-name order; a module without one fails the import."""
+    """Every module's `PAGE` under `paths`, in module-name order, less one whose `preview` item is not on; a module
+    without one fails the import."""
     found = []
     for module in sorted(name for _, name, _ in pkgutil.iter_modules(paths)):
         page = getattr(importlib.import_module(f"{package}.{module}"), "PAGE", None)
         if not isinstance(page, Page):
             raise ImportError(f"{package}.{module} defines no PAGE: every module in the page registry is one page")
-        found.append(replace(page, name=module))
+        if not page.preview or pack_module("sd_lib").preview_on(page.preview):
+            found.append(replace(page, name=module))
     return tuple(found)
 
 

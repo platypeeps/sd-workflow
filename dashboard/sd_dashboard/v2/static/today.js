@@ -1455,7 +1455,7 @@ window.TODAY_PINNED = [];
       ${D.more ? html`<li>and ${plural(D.more, 'more repo')}</li>` : ''}
       ${D.failed.map(f => html`<li class="g-warning"><b>${f.what}</b> · ${f.why} · ${f.fix}</li>`)}
       ${D.unknown ? html`<li class="g-warning">Failed jobs and blocked lane entries unknown: ${D.unknown}. Read again tries again.</li>` : ''}
-      ${D.questions ? html`<li><a href="/decide">${plural(D.questions, 'question')} ${D.questions === 1 ? 'waits' : 'wait'}</a></li>` : ''}</ul>
+      ${D.questions ? html`<li><a href="/decide?area=all">${plural(D.questions, 'question')} ${D.questions === 1 ? 'waits' : 'wait'}</a></li>` : ''}</ul>
       ${D.prs.length ? html`<details><summary>${plural(D.prs.length, 'merged item')}</summary><ul class="prs">${D.prs.map(p => html`<li><a href="${shell.itemHref(p.item)}">#${p.item} ${p.title}</a> · ${p.repo}${p.pr ? ` · PR #${p.pr}` : ''}</li>`)}</ul></details>` : ''}`);
   }
 

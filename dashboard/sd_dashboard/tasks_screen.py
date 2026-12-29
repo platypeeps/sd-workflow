@@ -942,7 +942,3 @@ def _park_builds(connection, row, allowed: list[str]) -> bool:
         return "ready" in allowed
     return record["from"] == "blocked" and (
         build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None)
-
-
-#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
-_has_lead, _owed_by = has_lead, owed_by

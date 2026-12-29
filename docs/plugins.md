@@ -50,6 +50,7 @@ The fields of `Page` a module may set. The first four are required:
 - `settings`: rows that the plugin's Settings view lists and saves, each a `Setting`.
 - `actions`: Run actions, each an `Action(name, label, check)`. `name` is `<prefix>.<verb>`, and `check(connection, values, jobs)` answers the step to run or raises `ValueError`.
 - `raw`: GETs outside `/api/`, each an `Api` with a read alone under `/<prefix>/`: a redirect or a download.
+- `preview`: the id of a work item still in progress. The page loads only where the preview switch names that item; left out, it always loads.
 - `area`, `issues` and `events`: the sidebar place, the Tickets rows and the Activity kind, all below.
 
 The loader sets `name`, the module's own name; a module does not.
@@ -58,7 +59,7 @@ The loader sets `name`, the module's own name; a module does not.
 `read(read)` answers a GET with a document, or with `(status, document)`; `read.connection` is the database connection.
 `write(payload, principal)` answers a POST: it returns a callable that takes a write connection, or raises `ValueError`.
 For a path with an id, give `pattern`, a full-match regex, and `example`, a path it matches, in place of `path`.
-A route refuses a query string unless `query` is true.
+A route refuses a query string unless `query` is true. `limit` is the most bytes its POST may hold; without it the server's 64 KB bound holds.
 `Setting(key, text)` is one row. Its key is `<prefix>.<name>` or `dashboard.<name>`, and it must not repeat a manifest `config` key.
 `lines` true makes the row a list, saved whole; `pattern` is a value's full-match regex; `problems(text)` names what else is wrong with a text.
 `place_views(area)` adds an area page's Tasks, Briefs and Reports reads.
@@ -161,7 +162,7 @@ The table lists what the public plugin repository imports today, not every impor
 A name outside the table can change without notice. Ask for it to join the table before you rely on it.
 A plugin keeps rows of its own with `record_state(connection, "watermark", key="<prefix>:<name>", body=...)`, one row per key.
 `plugin_rows(connection, prefix, under)` reads the rows whose key starts with `<prefix>:<under>`, and `drop_plugin_rows` deletes them. Leave `under` out for all of them.
-A name with a leading underscore is private. The ones plugins imported before they had a public name, such as `_key` for `key`, still import.
+A name with a leading underscore is private.
 
 | Module | Names |
 |---|---|

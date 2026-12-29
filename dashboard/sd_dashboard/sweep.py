@@ -121,7 +121,3 @@ def judged(out: dict, state: Path, record: dict | None) -> dict:
                   "reason": f"the sweep started at {began} ended without a record of its own; see {out['start_log']}"}
     out["last"] = record
     return out
-
-
-#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
-_held, _judged, _since = lock_held, judged, since
