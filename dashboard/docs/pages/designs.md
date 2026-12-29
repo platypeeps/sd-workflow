@@ -1,5 +1,9 @@
 # Designs
 
+It is a built-in plugin (sd:16320), in the pack's `plugins/designs/`. Turned
+off in Settings, under Plugins, its page, its reads and every design file
+answer 404 after a restart; what you hid stays hidden.
+
 Designs is at `/designs` (sd:2126): the design's lamps, filter and ledger
 over every drawn page in the ui-design checkout, grouped by product, plus one
 row per product with a brief and no page. `GET /api/designs`

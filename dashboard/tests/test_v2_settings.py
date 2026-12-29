@@ -522,7 +522,7 @@ class ThePluginLifecycle(BrowserSession):
 
 class TheBuiltIns(BrowserSession):
     """sd:16113: a plugin that ships in the pack's `plugins/` is on with no step. Settings lists it under Built in and
-    turns it off and on; what is served moves at the restart."""
+    turns it off and on; what is served moves at the restart. Messages stands for every one."""
 
     def setUp(self):
         super().setUp()
@@ -535,9 +535,12 @@ class TheBuiltIns(BrowserSession):
         plugins.install()
 
     def read(self):
+        """Settings' read, its plugin lists without the other built-ins."""
         status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
-        return json.loads(body)
+        doc = json.loads(body)
+        others = set(map(str, pack_module("sd_main_plugin").shipped().values())) - {self.root}
+        return {**doc, **{key: [row for row in doc[key] if row["root"] not in others] for key in ("installed", "off", "restart")}}
 
     def statuses(self):
         return [self.request(path, headers={"Cookie": self.cookie})[0] for path in ("/messages", "/api/messages", "/ui/messages/messages.js")]
@@ -578,7 +581,7 @@ class TheBuiltIns(BrowserSession):
         with mock.patch.object(pack_module("sd_main_plugin"), "checkout_of") as commit:
             self.assertEqual(self.read()["restart"], [])
         commit.assert_not_called()
-        self.assertEqual(health_screen._plugin_rows(self.plugins.LOADED, [])[0], "messages, built in")
+        self.assertIn("messages, built in", health_screen._plugin_rows(self.plugins.LOADED, [])[0])
 
     def test_an_installed_plugin_with_the_prefix_keeps_it_and_the_built_in_says_who_holds_it(self):
         self.verb("remove")

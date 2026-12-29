@@ -651,8 +651,6 @@ class Dashboard(BaseHTTPRequestHandler):
                 return self._error(403, sample.OFF_PAGE, path)
         if path.startswith("/documents/"):
             return self._document(path[len("/documents/") :])
-        if path.startswith("/designs/"):
-            return self._design(path[len("/designs/") :])
         if path.startswith("/lane-shots/"):
             return self._lane_shot(path[len("/lane-shots/") :])
         if path.startswith("/research/deck/"):
@@ -665,6 +663,11 @@ class Dashboard(BaseHTTPRequestHandler):
         if served is not None and not served.store:
             return served.handler(self, context, match, split, None, None)
         parameters = parse_qs(split.query, keep_blank_values=True)
+        from . import v2
+
+        raw = None if path.startswith("/api/") else v2.raw(path)
+        if raw is not None and not raw[1].session:  # no session, so no store and no read slot (sd:16320)
+            return self._raw(context, None, split, parameters, *raw, None)
         if not self.reads.acquire(timeout=READ_WAIT):
             if self._session(context):
                 self.badges.remember(path, None, self.clock())  # a counted read that could not run is unknown (sd:3446)
@@ -689,8 +692,6 @@ class Dashboard(BaseHTTPRequestHandler):
         try:
             if path.startswith("/studio/files/"):
                 return self._studio_file(context, connection, path[len("/studio/files/"):])
-            from . import v2
-
             if path.startswith("/api/"):
                 registered = v2.api(path)
                 if registered is not None:
@@ -699,7 +700,6 @@ class Dashboard(BaseHTTPRequestHandler):
                 if served is None:
                     return self._json(404, {"error": NO_ROUTE})
                 return served.handler(self, context, match, split, parameters, connection)
-            raw = v2.raw(path)
             if raw is not None:
                 return self._raw(context, connection, split, parameters, *raw, release)
             body = route(connection, path, parameters, now=self.clock())
@@ -1020,7 +1020,7 @@ class Dashboard(BaseHTTPRequestHandler):
     def _raw(self, context, connection, split, parameters, page, entry, release) -> None:
         """A page's raw GET (sd:14967): its own bytes, type and headers, or its status and text as the error page."""
         from . import v2
-        if not self._session(context):
+        if entry.session and not self._session(context):
             return self._page(403, f"Reload the page to open {page.section}: {SESSION_ENDED}")
         if split.query and not entry.query:
             return self._page(400, f"{page.section} does not accept query parameters.")
@@ -1065,36 +1065,6 @@ class Dashboard(BaseHTTPRequestHandler):
         name = key.replace("/", "-") + "-deck.pptx"
         self._send(200, body, "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                    overrides={"Content-Disposition": f'attachment; filename="{name}"'})
-
-    def _design(self, tail: str) -> None:
-        """One file from the ui-design checkout, at its path in the tree.
-
-        A page gets the sandboxing policy; an asset keeps the dashboard's policy
-        and relaxes only its resource policy, so the sandboxed page may load it.
-        """
-        from .designs import (
-            ASSET_HEADERS,
-            FONT_HEADERS,
-            POLICY,
-            read,
-            resolve,
-            unlocked,
-        )
-
-        # sd:15861: no session check can stand here, as a sandboxed mockup's own loads carry no cookie; the address's
-        # token does. A request without it gets the 404 of every other miss.
-        path = unlocked(tail)
-        found = None if path is None else resolve(path)
-        if found is None:
-            return self._page(404, "No such design file.")
-        target, kind = found
-        try:
-            body = read(target)
-        except OSError as problem:
-            return self._page(503, str(problem))
-        if kind.startswith("text/html"):
-            return self._send(200, body, kind, policy=POLICY)
-        self._send(200, body, kind, overrides=FONT_HEADERS if kind.startswith("font/") else ASSET_HEADERS)
 
     def _studio_file(self, context, connection, tail: str) -> None:
         """sd:6920: one gallery file from a Studio project's root, an image under a sandbox (`studio.policy`, sd:7513); a
