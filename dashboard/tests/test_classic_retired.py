@@ -17,7 +17,7 @@ from pathlib import Path
 
 from sd_dashboard import activity_screen, server
 from sd_db import runner_exec
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, page_files
 from test_workflow_actions import BrowserSession
 
 PACKAGE = Path(server.__file__).resolve().parent
@@ -29,8 +29,8 @@ RETIRED_AREAS = ("jobs", "ports", "progress", "repos", "reports", "commands")
 def sources():
     """Every server module, page template and page script: where a link to a retired screen could live."""
     yield from PACKAGE.rglob("*.py")
-    yield from (PACKAGE / "v2").glob("*.html")
-    yield from (PACKAGE / "v2" / "static").glob("*.js")
+    yield from page_files("html")
+    yield from page_files("js")
 
 
 class TheRetiredScreens(ScreenCase):
@@ -46,7 +46,7 @@ class TheRetiredScreens(ScreenCase):
         # A bare "/classic/" or "?area=" names no screen. No Operations area is kept (pack sd:7525).
         found = []
         for path in sources():
-            text, name = path.read_text(encoding="utf-8"), path.relative_to(PACKAGE).as_posix()
+            text, name = path.read_text(encoding="utf-8"), path.name
             for match in re.finditer(r"/classic/([A-Za-z0-9_${}-]+)", text):
                 found.append(f"{name}: {match[0]}")
             for match in re.finditer(r"/operations\?area=([^\"'&#\s`).]+)", text):
@@ -59,7 +59,7 @@ class TheRetiredScreens(ScreenCase):
         serves = re.compile(r"/(?:protection|operations|queue|backlog|review)\b[^.\n]*\b(?:serves|opens|answers 301)")
         found = []
         for path in sources():
-            text, name = path.read_text(encoding="utf-8"), path.relative_to(PACKAGE).as_posix()
+            text, name = path.read_text(encoding="utf-8"), path.name
             for number, line in enumerate(text.splitlines(), 1):
                 if link.search(line) or serves.search(line):
                     found.append(f"{name}:{number}")

@@ -168,7 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
     plugin = groups.add_parser("plugin", help="register, update, remove and list plugins")
     verbs = plugin.add_subparsers(dest="verb", required=True)
 
-    adder = verbs.add_parser("add", help=f"register the plugin whose {MANIFEST_NAME} is at PATH")
+    adder = verbs.add_parser("add", help=f"register the plugin whose {MANIFEST_NAME} is at PATH, or turn on the built-in one PATH names")
     adder.add_argument("path", help=f"plugin checkout, or the {MANIFEST_NAME} itself")
     adder.set_defaults(handler=add)
 

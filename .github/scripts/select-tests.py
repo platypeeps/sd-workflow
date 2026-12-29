@@ -51,7 +51,7 @@ A test module is selected when its source names the changed path, its file
 name, or its module stem, as a whole token; `bin/sd` by its path alone, and
 a package's `__init__.py` or `__main__.py` by the package's name, since
 `sd` and `__main__` are words in nearly every test. A change under `bin/`,
-`dashboard/`, `lib/sd_pack/` or `lib/sd_db/` also selects the tests that
+`dashboard/`, `plugins/`, `lib/sd_pack/` or `lib/sd_db/` also selects the tests that
 name any file there that imports it, followed to a fixed point. Inside the
 library a function-level import is a cycle breaker: its module is an
 importer, but the walk goes no further through it; and the package
@@ -156,7 +156,7 @@ PACKAGE = f"{LIBRARY}__init__.py"
 DOCS_MODULE = "tests.test_doc_citations"
 
 # Source trees whose Python modules import one another.
-IMPORTING_TREES = ("bin", "dashboard", "lib/sd_pack", "lib/sd_db")
+IMPORTING_TREES = ("bin", "dashboard", "lib/sd_pack", "lib/sd_db", "plugins")
 
 #: The folders an absolute import is looked up in: the ones a script or a
 #: test runs with on its path (`bin/` and `lib/sd_pack/` beside the scripts,
@@ -820,7 +820,7 @@ def test_importers(modules: dict[str, str], chosen: set[str]) -> set[str]:
 #: leaves out is a test outside the dashboard that reaches it with none of the area's names: neither the
 #: package, a changed path, a command that loads the dashboard, that command's verb as a quoted word, nor
 #: a test module of those. The nightly full run answers.
-AREA_PATHS = ("dashboard/sd_dashboard/", "dashboard/tests/")
+AREA_PATHS = ("dashboard/sd_dashboard/", "dashboard/tests/", "plugins/")
 #: The area's test modules, by the prefix of their names, and its package as a test writes it.
 AREA_TESTS = "dashboard.tests."
 AREA_PACKAGE = "sd_dashboard"

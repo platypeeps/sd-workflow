@@ -50,8 +50,8 @@ from sd_main_manifest import (
 )
 
 
-def registry(config: dict[str, object]) -> list[str]:
-    """The registered plugin roots. A config without plugins simply lacks it."""
+def installed_roots(config: dict[str, object]) -> list[str]:
+    """The stored list, `plugins`: what `add` and `dropped` write back. A config without plugins simply lacks it."""
 
     plugins = config.get("plugins")
     if plugins is None:
@@ -59,6 +59,45 @@ def registry(config: dict[str, object]) -> list[str]:
     if not isinstance(plugins, list) or not all(isinstance(p, str) for p in plugins):
         raise Refusal("machine config `plugins` is not a list of paths")
     return [str(p) for p in plugins]
+
+
+#: The machine config's list of built-in prefixes that are off here (sd:16113). A missing one names nothing, so every
+#: built-in is on; a name this pack ships no folder for is ignored and kept.
+OFF_KEY = "plugins_off"
+
+
+def turned_off(config: dict[str, object]) -> list[str]:
+    off = config.get(OFF_KEY)
+    if off is None:
+        return []
+    if not isinstance(off, list) or not all(isinstance(p, str) for p in off):
+        raise Refusal(f"machine config `{OFF_KEY}` is not a list of names")
+    return [str(p) for p in off]
+
+
+def shipped() -> dict[str, str]:
+    """Prefix -> root of each built-in plugin: a folder of this checkout's own `plugins/`, on or off."""
+
+    top = pathlib.Path(__file__).resolve().parents[2] / "plugins"
+    return {path.parent.name: str(path.parent) for path in sorted(top.glob(f"*/{MANIFEST_NAME}"))}
+
+
+def registry(config: dict[str, object]) -> list[str]:
+    """The plugin roots that are on: the installed ones, then each built-in this machine has not turned off.
+
+    In that order an installed plugin that holds a built-in's prefix keeps it, in `scan` and in `described`. The off
+    list alone decides for a built-in, a stored root that is one's folder included."""
+
+    ours, off = shipped(), turned_off(config)
+    return [*(root for root in installed_roots(config) if root not in ours.values()),
+            *(root for prefix, root in ours.items() if prefix not in off)]
+
+
+def refuse_off(prefix: str, name: str) -> None:
+    """Refuse a verb of the built-in `prefix`, which people call `name`, while it is off here; before it writes."""
+
+    if prefix in turned_off(sd_lib.machine_config()):
+        raise UsageError(f"{name} is off on this machine, so nothing was written: turn it on in Settings, Plugins")
 
 
 #: Root -> the prefix it registered with: the settings a remove may delete are that prefix's, not the
@@ -331,9 +370,22 @@ def named_manifest(path: str, does: str) -> pathlib.Path:
     return root / MANIFEST_NAME if root.is_dir() else root
 
 
+def refuse_foreign_built_in(root: pathlib.Path) -> None:
+    """Refuse another pack checkout's built-in (sd:16113): installed, it would hold the prefix and serve that
+    checkout's code in place of this pack's own. A machine may run `sd` from a tree that is not the reader's clone."""
+
+    ours = shipped()
+    if str(root) not in ours.values() and root.parent.name == "plugins" and (
+            root.parents[1] / "lib" / "sd_pack" / "sd_main_plugin.py").is_file():
+        own = f"turn on this pack's own with `sd plugin add {root.name}`" if root.name in ours else "update this pack to get it"
+        raise Refusal(f"{root} is another pack checkout's built-in: {own}")
+
+
 def add(args: argparse.Namespace) -> int:
-    manifest_path = named_manifest(args.path, "`add` registers")
+    # A built-in goes by its name, as in `remove`: its folder is the running pack's, wherever that is.
+    manifest_path = named_manifest(shipped().get(args.path, args.path), "`add` registers")
     manifest = read_manifest(manifest_path)
+    refuse_foreign_built_in(manifest_path.parent)
 
     plugin_root = str(manifest_path.parent)
     warning = validate_interface(manifest)
@@ -355,10 +407,12 @@ def add(args: argparse.Namespace) -> int:
         config_path = sd_lib.machine_config_path()
         config = sd_lib.machine_config(config_path)
         roots = registry(config)
+        if plugin_root in shipped().values():
+            return restore_built_in(config, manifest, plugin_root)
         if plugin_root in roots:
             raise Refusal(f"{plugin_root} is already registered")
         prefix = validate_prefix(manifest, known=registered(roots))
-        config["plugins"] = sorted({*roots, plugin_root})
+        config["plugins"] = sorted({*installed_roots(config), plugin_root})
         config[PREFIXES_KEY] = {**recorded_prefixes(config), plugin_root: prefix}
         # A key already filed under the prefix was written by an earlier registration: this one does not own it,
         # and a record that names this root is an earlier registration's too, as the root was not registered.
@@ -370,6 +424,27 @@ def add(args: argparse.Namespace) -> int:
     if warning:
         print(f"warning: {prefix}: {warning}", file=sys.stderr)
     return 0
+
+
+def restore_built_in(config: dict[str, object], manifest: dict[str, object], root: str) -> int:
+    """`add` for a built-in, under its `config_lock`: the prefix leaves the off list, unless an installed plugin holds it."""
+
+    prefix = validate_prefix(manifest, known=registered([r for r in installed_roots(config) if r != root]))
+    off = turned_off(config)
+    if prefix not in off:
+        raise Refusal(f"{prefix} is on already")
+    set_off(config, {*off} - {prefix})
+    print(f"turned on {prefix}")
+    return 0
+
+
+def set_off(config: dict[str, object], names: set[str]) -> None:
+    """Write the off list, under the caller's `config_lock`; an emptied one goes, as a missing one says the same."""
+
+    config[OFF_KEY] = sorted(names)
+    if not names:
+        del config[OFF_KEY]
+    write_config(config, sd_lib.machine_config_path())
 
 
 def _dashboard_block(manifest: dict[str, object], root: str) -> dict[str, object]:
@@ -404,7 +479,9 @@ def _interface_block(manifest: dict[str, object]) -> dict[str, object]:
 def describe(root: str) -> dict[str, object]:
     """One registered root, read from its manifest now rather than recalled."""
 
-    where = checkout_of(pathlib.Path(root)) if pathlib.Path(root).is_dir() else {}
+    # A built-in has no checkout of its own to name: its commit is the pack's (sd:16113).
+    where: dict[str, object] = {"builtin": True} if root in shipped().values() else (
+        checkout_of(pathlib.Path(root)) if pathlib.Path(root).is_dir() else {})
     try:
         manifest = read_manifest(pathlib.Path(root) / MANIFEST_NAME)
     except Refusal as refusal:
@@ -470,6 +547,7 @@ def described(roots: list[str]) -> list[dict[str, object]]:
 
     A root still silent after ROOT_READ_SECONDS is listed unreadable, with a
     warning, instead of holding the whole list behind one stalled open().
+    A built-in is left out while an installed plugin holds its prefix (sd:16113).
     """
 
     answers: queue.Queue[tuple[int, dict[str, object] | BaseException]] = queue.Queue()
@@ -498,7 +576,8 @@ def described(roots: list[str]) -> list[dict[str, object]]:
         if index not in entries:
             print(f"warning: skipped plugin root {root}: {silent}", file=sys.stderr)
             entries[index] = {"root": root, "readable": False, "why": silent}
-    return [entries[index] for index in range(len(roots))]
+    held = {entry["prefix"] for entry in entries.values() if entry.get("prefix") and not entry.get("builtin")}
+    return [entry for _, entry in sorted(entries.items()) if not (entry.get("builtin") and entry.get("prefix") in held)]
 
 
 def plugin_api(args: argparse.Namespace) -> int:
@@ -548,8 +627,9 @@ def plugin_list(args: argparse.Namespace) -> int:
         print("no plugins registered")
         return 0
     for entry in entries:
+        mark = "  built-in" if entry.get("builtin") else ""
         if not entry["readable"]:
-            print(f"?  {entry['root']}  UNREADABLE: {entry['why']}")
+            print(f"?  {entry['root']}{mark}  UNREADABLE: {entry['why']}")
             continue
         if entry.get("dashboardError"):
             suffix = f"  dashboard: {entry['dashboardError']}"
@@ -575,7 +655,7 @@ def plugin_list(args: argparse.Namespace) -> int:
         workflow = entry.get("workflow")
         if isinstance(workflow, dict):
             suffix += f"  workflow: {', '.join(sorted(workflow))}"
-        print(f"{entry.get('prefix', '?')}  {entry['root']}{suffix}")
+        print(f"{entry.get('prefix', '?')}  {entry['root']}{mark}{suffix}")
         print(f"    {entry.get('description') or 'No description'}")
     return 0
 
@@ -1072,18 +1152,23 @@ RESTART = "Restart the dashboard to serve the change: Health names its kickstart
 
 
 def plugin_update(args: argparse.Namespace) -> int:
-    """Move each named plugin's checkout to its upstream, or to `--commit`, and validate every plugin in it."""
+    """Move each named plugin's checkout to its upstream, or to `--commit`, and validate every plugin in it.
 
-    roots = registry(sd_lib.machine_config())
-    entries = described(roots)
+    A built-in is no member of any: it moves with the pack, whose checkout this never touches (sd:16113)."""
+
+    entries = described(registry(sd_lib.machine_config()))
+    # The built-ins' too: a plugin that renames its prefix to one of theirs is refused.
+    roots = [str(entry["root"]) for entry in entries]
     if args.name:
         chosen = [resolve_plugin(args.name, entries)]
+        if chosen[0].get("builtin"):
+            raise Refusal(f"{args.name} is built in: it moves with the pack, so there is nothing to update")
     elif args.commit:
         raise UsageError("--commit needs NAME: one commit belongs to one checkout")
     else:
-        chosen = entries
+        chosen = [entry for entry in entries if not entry.get("builtin")]
     if not chosen:
-        print("no plugins registered")
+        print("no plugins to update")
         return 0
     checkouts: list[str] = []
     code = 0
@@ -1097,8 +1182,7 @@ def plugin_update(args: argparse.Namespace) -> int:
     moved = False
     for top in checkouts:
         try:
-            for line in update_checkout(pathlib.Path(top), [e for e in entries if e.get("checkout") == top],
-                                        args.commit, roots):
+            for line in update_checkout(pathlib.Path(top), [e for e in entries if e.get("checkout") == top], args.commit, roots):
                 print(line)
             moved = True
         except Refusal as refusal:
@@ -1214,7 +1298,7 @@ def dropped(config: dict[str, object], root: str, owned: str | None, filed: dict
             delete: bool) -> None:
     """`config` without `root`'s registration and, when `delete`, without the `filed` keys it owns."""
 
-    config["plugins"] = [r for r in registry(config) if r != root]
+    config["plugins"] = [r for r in installed_roots(config) if r != root]
     kept_prefixes = {k: v for k, v in recorded_prefixes(config).items() if k != root}
     if kept_prefixes:
         config[PREFIXES_KEY] = kept_prefixes
@@ -1243,12 +1327,21 @@ def plugin_remove(args: argparse.Namespace) -> int:
     and a registration is one machine's. No record says which other machines
     register the plugin, so a remove here cannot know it is the last one; it
     names each row and `sd config unset --shared`, which deletes one.
+    A built-in is turned off instead: its prefix joins the off list and its settings stay (sd:16113).
     """
 
     config_path = sd_lib.machine_config_path()
     entries = described(registry(sd_lib.machine_config(config_path)))
     entry = resolve_plugin(args.name, entries)
     root = str(entry["root"])
+    if entry.get("builtin"):
+        name = pathlib.Path(root).name
+        with config_lock():
+            config = sd_lib.machine_config(config_path)
+            set_off(config, {*turned_off(config), name})
+        print(f"turned off {name}; its settings stay")
+        print(RESTART)
+        return 0
     owned, filed = removable_settings(entry, entries, sd_lib.machine_config(config_path))
     prefix = owned or entry.get("prefix")
     count = len(filed)

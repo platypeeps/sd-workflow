@@ -23,6 +23,7 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2 import pages, plugins
+from support import with_built_ins  # type: ignore[import-not-found]
 from test_v2_shell_shared import run_js  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
 
@@ -47,8 +48,8 @@ ROWS_ONLY = {
 }
 
 
-def posts() -> set[str]:
-    """Every POST address the core answers: each table route's, with each word its pattern lists, and each page's."""
+def posts(built_in=()) -> set[str]:
+    """Every POST address the pack answers: each table route's, with each word its pattern lists, and each page's, core or `built_in`."""
     found = set()
     for held in routes.ROUTES.values():
         for route in (route for route in held if route.method == "POST"):
@@ -56,7 +57,7 @@ def posts() -> set[str]:
             while any("(" in text for text in spelled):
                 spelled = {one for text in spelled for one in _spell(text)}
             found |= {path for path in spelled if routes.route_for("POST", path)[0] is route}
-    for page in v2.CORE:
+    for page in (*v2.CORE, *built_in):
         found |= {entry.path or entry.example for entry in page.api if entry.write}
         found |= {entry.path for entry in page.uploads}
     return found
@@ -165,6 +166,7 @@ class TheMode(unittest.TestCase):
 
     def start(self, **environment):
         """`main`'s own start of a served dashboard, with the server it builds and what it resumed."""
+        self.addCleanup(plugins.install, [])  # the start loads the built-in plugins
         listening = mock.Mock(server_address=("127.0.0.1", 8767), restart_probe=None, piece_sweep=None)
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home), **environment}), mock.patch.object(runtime, "installed_library"), \
                 mock.patch.object(command_journal, "resume") as resume, \
@@ -197,7 +199,9 @@ class TheDoor(BrowserSession):
         self.addCleanup(v2.extend, (), {}, {})
         scope: dict = {}
         exec(TRIAL.format(preview=0), scope)  # noqa: S102  # nosec B102 - this file's own fixture page
-        v2.extend((scope["PAGE"],), {}, {})
+        with_built_ins(self)
+        self.built_in = v2.registry.PAGES[len(v2.CORE):]
+        v2.extend((*self.built_in, scope["PAGE"]), {}, {})
 
     def preview(self, data):
         self.listening.RequestHandlerClass.preview = {"items": [15925], "data": data}
@@ -214,7 +218,7 @@ class TheDoor(BrowserSession):
     def test_a_live_mode_preview_refuses_every_post(self):
         self.preview("live")
         before = self.snapshot()
-        for path in (*sorted(posts()), "/api/trial/save", "/api/nowhere"):
+        for path in (*sorted(posts(self.built_in)), "/api/trial/save", "/api/nowhere"):
             with self.subTest(path=path):
                 status, _, answer = self.post(path, {"title": "A task"})
                 self.assertEqual((status, answer), (403, {"error": "This preview shows the live data and saves nothing."}))
@@ -223,7 +227,7 @@ class TheDoor(BrowserSession):
 
     def test_a_preview_refuses_a_command_and_a_run_action(self):
         self.preview("copy")
-        every = posts()
+        every = posts(self.built_in)
         self.assertGreater(len(every), 90, "the enumeration lost its routes")
         self.assertEqual({path for path in every if not self.refused(path)}, ROWS_ONLY)
         commands = {path for path in every if command_journal.command(path)}
@@ -252,7 +256,7 @@ class TheDoor(BrowserSession):
 
     def test_with_no_variable_every_address_reaches_its_handler(self):
         self.assertIsNone(self.listening.RequestHandlerClass.preview)
-        self.assertEqual({path for path in posts() if self.refused(path)}, set())
+        self.assertEqual({path for path in posts(self.built_in) if self.refused(path)}, set())
 
     def test_sections_js_names_the_preview_and_nothing_on_the_live_server(self):
         self.assertIn("window.SHELL_PREVIEW = null;", self.request("/ui/sections.js")[2])

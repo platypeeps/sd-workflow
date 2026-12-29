@@ -20,6 +20,7 @@ from unittest.mock import patch
 from sd_dashboard import feedback, v2
 from sd_dashboard.v2 import plugins
 from sd_db import upsert_repo, workflow
+from support import page_files  # type: ignore[import-not-found]
 from test_v2_shell_shared import CAPTURE, run_js  # type: ignore[import-not-found]
 from test_v2_tasks import SHELL_JS, TASK_DETAILS_JS  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
@@ -250,7 +251,7 @@ class TheDialog(unittest.TestCase):
 def written_labels() -> list[tuple[str, str, str, str]]:
     """Each rule of the dashboard's stylesheets that draws an attribute: its media, the last part of its selector, where, and its content."""
     found = []
-    for path in sorted(SERVER.rglob("*.css")):
+    for path in page_files("css"):
         css, inside = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S), []
         for before, brace in re.findall(r"([^{}]*)([{}])", css):
             if brace == "{":
@@ -315,7 +316,7 @@ class TheCopy(unittest.TestCase):
                     self.assertIn(kept, copy)
 
     def test_every_selector_of_the_dashboards_styles_matches_the_copy_as_it_matched_the_page(self):
-        css = "\n".join(re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S) for path in sorted(STATIC.glob("*.css")))
+        css = "\n".join(re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S) for path in page_files("css"))
         css = re.sub(r"@font-face\s*\{[^}]*\}", "", css)
         selectors = " ".join(re.findall(r"[^{}]*(?=\{)", css))
         named = sorted({(name, how if equals else "any", text)
@@ -391,7 +392,7 @@ class TheCopy(unittest.TestCase):
     def test_each_attribute_the_dashboards_styles_draw_is_copied(self):
         """Read from disk, so a new use that the copy's rule does not know fails here, not as an empty label in a snapshot."""
         labels = written_labels()
-        sheets = "".join(re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S) for path in SERVER.rglob("*.css"))
+        sheets = "".join(re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S) for path in page_files("css"))
         self.assertEqual(sum(content.count("attr(") for *_, content in labels), sheets.count("attr("), "a style uses attr() outside a content the copy's rule knows, or in a list of selectors")
         self.assertGreater(len(labels), 0)
         for _, selector, where, content in labels:

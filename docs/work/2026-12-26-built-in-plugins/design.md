@@ -75,7 +75,7 @@ Rejected: a mode setting, `starter` or `full`. It cannot say which single part i
 | Root | A checkout the operator registered | `plugins/<prefix>/` of the pack that runs |
 | Manifest | `sd-plugin.json` | The same file and keys. No new key. The prefix is the folder's name. |
 | Registry | Its root is in `plugins` | No entry. `registry` adds each shipped built-in that is not named off, after the installed roots. |
-| Turn on | `sd plugin add ROOT`, or Install | The same verb and control. It takes the prefix out of the off list. |
+| Turn on | `sd plugin add ROOT`, or Install | The same verb and control, by name: `sd plugin add NAME`. It takes the prefix out of the off list. |
 | Turn off | `sd plugin remove`, or Remove | The same verb and control. It puts the prefix in the off list. |
 | Update | `sd plugin update` moves its checkout | It moves with the pack. A plain update skips it. A named one refuses. |
 | Loader checks | All of `_problem` and `_undeclarable` | All of them. A built-in passes as a stranger's plugin does. |

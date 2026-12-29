@@ -23,7 +23,7 @@ from pathlib import Path
 from tests.clean_env import clean_environment
 
 ROOT = Path(__file__).resolve().parent.parent
-CORE = ("bin/", "lib/", "dashboard/", "hooks/")
+CORE = ("bin/", "lib/", "dashboard/", "hooks/", "plugins/")
 SELF = "tests/test_operator_neutral.py"
 
 #: Rule name: (pattern, the path prefixes it reads, or None for every tracked file).

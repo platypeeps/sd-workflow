@@ -8,13 +8,22 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from sd_dashboard import server
+from sd_dashboard import pack_library, server
 from sd_db import messages, routine_briefs, writes
-from test_v2_tasks import LIST_JS, MARKUP_JS, STAND_IN, V2
+from support import with_built_ins  # type: ignore[import-not-found]
+from test_v2_tasks import LIST_JS, MARKUP_JS, STAND_IN
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
 
-MESSAGES_JS = (V2 / "static" / "messages.js").read_text(encoding="utf-8")
+#: Messages is a built-in plugin (sd:16113): its page serves once `sd plugin list` names it.
+ROOT = pack_library().parent / "plugins" / "messages"
+MESSAGES_JS = (ROOT / "pages" / "static" / "messages.js").read_text(encoding="utf-8")
+
+
+class MessagesSession(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
 
 
 def file_run(connection):
@@ -29,7 +38,7 @@ def file_run(connection):
     connection.execute("UPDATE message SET url = 'javascript:alert(1)' WHERE source_id = '2.1'")
 
 
-class ThePage(BrowserSession):
+class ThePage(MessagesSession):
     def test_the_route_reads_the_groups_and_mark_read_moves_forward_only(self):
         file_run(self.connection)
         status, headers, body = self.request("/messages")
@@ -59,7 +68,7 @@ class ThePage(BrowserSession):
             self.assertEqual(self.post("/api/messages/read", bad)[0], 400, bad)
 
 
-class TheAreas(BrowserSession):
+class TheAreas(MessagesSession):
     """Pack sd:15772: a plugin registers its watchers with its `watchers` key; each group names its area."""
 
     def test_a_plugins_row_adds_its_watchers_and_a_list_of_no_area_is_personal(self):
@@ -90,7 +99,7 @@ def file_brief(case, stem):
                               who="test", at="2026-11-30T12:00:00Z")["item"]
 
 
-class TheDigest(BrowserSession):
+class TheDigest(MessagesSession):
     """sd:13441: the newest Slack Daily Digest brief, linked at the top of the page."""
 
     def read(self):

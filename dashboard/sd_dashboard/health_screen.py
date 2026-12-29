@@ -997,7 +997,7 @@ RUN_ONCE = {"startup": "Run-once", "scheduled": "Scheduled"}
 
 def _plugin_rows(loaded: list[dict], skipped: list[dict]) -> tuple[str, list[dict]]:
     """sd:12087: the dashboard row's plugin heads as one fact, and a warning row per plugin whose pages were skipped."""
-    heads = ", ".join(f"{p['prefix']} at {str(p.get('head') or 'no commit')[:12]}" for p in loaded) or "none"
+    heads = ", ".join(f"{p['prefix']}, built in" if p.get("builtin") else f"{p['prefix']} at {str(p.get('head') or 'no commit')[:12]}" for p in loaded) or "none"
     rows = [{"id": f"plugin:{p['prefix'] or p['root'] or 'list'}", "state": "warning", "type": "plugin",
              "what": f"{p['prefix'] or p['root'] or 'Plugins'} · pages skipped", "detail": p["why"],
              "kind": "Plugin pages · this dashboard", "facts": {"Prefix": p["prefix"] or "—", "Root": p["root"] or "—"},

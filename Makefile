@@ -313,7 +313,7 @@ LINT_BIN := $(shell git ls-files --deduplicate -- bin)
 # The helper modules `bin/` imports moved to `lib/sd_pack/` (sd:11310): mypy
 # holds them to bin's budget, clean, and bandit audits them with bin/.
 LINT_PACK := $(shell git ls-files --deduplicate -- lib/sd_pack)
-LINT_RUFF_PATHS := $(LINT_BIN) dashboard lib tests
+LINT_RUFF_PATHS := $(LINT_BIN) dashboard lib plugins tests
 LINT_MYPY_PATHS := $(LINT_BIN) $(LINT_PACK)
 
 .PHONY: lint-ruff-paths lint-mypy-paths
@@ -324,9 +324,9 @@ lint-mypy-paths:
 
 # Pass STRICT=1 to turn missing-tool skips below into hard errors, so the
 # ShellCheck lane cannot skip. Ruff and mypy cover the paths named in LINT_RUFF_PATHS and
-# LINT_MYPY_PATHS above: Ruff over the tracked bin/ files, dashboard/, lib/ and tests/,
+# LINT_MYPY_PATHS above: Ruff over the tracked bin/ files, dashboard/, lib/, plugins/ and tests/,
 # mypy over the tracked bin/ and lib/sd_pack/ files. mypy's error count over
-# lib/sd_db/ with tests/sd_db, and over dashboard/, may not rise: MYPY_RATCHETS in
+# lib/sd_db/ with tests/sd_db, and over dashboard/ with plugins/, may not rise: MYPY_RATCHETS in
 # tests/test_code_health.py holds it (sd:3485), and lint runs that check, so a
 # new type error there fails lint (sd:11367). The installer
 # package and the shipped payload that step 3e removed are not in either.
@@ -373,7 +373,7 @@ precheck: lint audit docs-lint
 # sd:13609: bandit covers lib/sd_db and the dashboard package too. B608 is
 # skipped in lib/sd_db alone: its SQL takes values as parameters, and what
 # it interpolates are column and table names from constants.
-BANDIT_PATHS = bin $(LINT_PACK) lib/_build.py dashboard/sd_dashboard
+BANDIT_PATHS = bin $(LINT_PACK) lib/_build.py dashboard/sd_dashboard plugins
 audit:
 	@if [ -x "$(VENV_BIN)/bandit" ]; then \
 		"$(VENV_BIN)/bandit" -q -r --severity-level medium $(BANDIT_PATHS) \

@@ -8,6 +8,7 @@ world -- GitHub, launchd, a home directory -- comes from `sd_db.testing`.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import subprocess
 import tempfile
@@ -36,6 +37,34 @@ from sd_db.testing import patience
 from sd_db.writes import now
 
 NOW = "2026-09-06T12:00:00Z"
+
+
+def page_files(suffix: str) -> list[Path]:
+    """Each v2 page file of `suffix` (`html`, `js`, `css`), a built-in plugin's among them (sd:16113): the core's page rules hold for both."""
+    v2 = Path(__file__).resolve().parents[1] / "sd_dashboard" / "v2"
+    folders = [v2, *sorted((Path(__file__).resolve().parents[2] / "plugins").glob("*/pages"))]
+    return sorted(path for folder in folders for path in (folder if suffix == "html" else folder / "static").glob(f"*.{suffix}"))
+
+
+def with_built_ins(case) -> None:
+    """Every built-in plugin served for `case` (sd:16113), as the server's start does where none is off."""
+    from sd_dashboard import pack_module
+    from sd_dashboard.v2 import plugins
+
+    pack = pack_module("sd_main_plugin")
+    case.addCleanup(plugins.install, [])
+    plugins.install([pack.describe(root) for root in pack.shipped().values()])
+    case.assertEqual(plugins.SKIPPED, [])
+
+
+def built_ins_off() -> None:
+    """This test's machine config with every built-in plugin off (sd:16113), for a test about its own fixture plugins."""
+    from sd_dashboard import pack_module
+
+    path = Path(os.environ["XDG_CONFIG_HOME"]) / "sd-ai-command-pack" / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    held = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    path.write_text(json.dumps({**held, "plugins_off": sorted(pack_module("sd_main_plugin").shipped())}), encoding="utf-8")
 
 
 class ScreenCase(unittest.TestCase):
