@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sd_db import activity_reads, pr_attention, reads, repos, teammate
+from sd_db import paths as keys
+from sd_db.brief import checked_out_branch
 from sd_db.errors import SdDbError
 from sd_db.protection import github_slug
 
@@ -165,21 +167,25 @@ def _measured(connection, lib, item: int, places: list[tuple], now: str) -> tupl
 
 
 def _tree(connection, lib, run, bundles: set[tuple]) -> tuple[int, set[str], int]:
-    """The lines, the paths and the commits an open run's worktree has over its base, files git does not track yet included,
-    as review counts them. A side branch's base is its bundle's branch while that is open too, so no line counts twice."""
-    material, root = pack_module("sd_review_material"), Path(run["work_path"])
+    """The lines, the paths and the commits a run's worktree has over its base, files git does not track yet included, as
+    review counts them. A side branch's base is its bundle's branch while that counts too, so no line counts twice.
+    An ended run's worktree may be gone or hold another branch: its own branch is then read in its repository."""
+    material, root, branch = pack_module("sd_review_material"), Path(run["work_path"]), ""
+    if run["released_at"] is not None and checked_out_branch(root) != run["branch"]:
+        root, branch = keys.expand(run["repo"]), f"refs/heads/{run['branch']}"
     if not root.is_dir():
-        raise ValueError("its worktree is not on this machine")
+        raise ValueError(f"its {'repository' if branch else 'worktree'} is not on this machine")
     into = teammate._into(connection, dict(run))
     base = f"refs/heads/{into}" if (run["repo"], into) in bundles else lib.branch_base(root)
-    paths, lines = material.changed(root, ["--merge-base", base])
-    new = material.untracked(root)
-    commits = int(material.read_git_material(root, ["rev-list", "--count", f"{base}..HEAD"]))
+    paths, lines = material.changed(root, ["--merge-base", base, *([branch] if branch else [])])
+    new = [] if branch else material.untracked(root)
+    commits = int(material.read_git_material(root, ["rev-list", "--count", f"{base}..{branch or 'HEAD'}"]))
     return lines + sum(material.count_lines(root / name) for name in new if not (root / name).is_symlink()), {*paths, *new}, commits
 
 
-def _pulls(connection, paths: set[str]) -> list[str]:
-    """The operator's pull requests that wait for a reviewer in each of `paths` that is a team's repository, as `owner/name#7`.
+def _pulls(connection, paths: set[str]) -> tuple[list[str], bool]:
+    """The operator's pull requests that wait for a reviewer in each of `paths` that is a team's repository, as
+    `owner/name#7`, and whether the sync read them all: a cut one keeps what it saw, and absence from it proves nothing.
 
     From the states the last shadow sync read, which stay there when the operator acknowledges an alert. They name the
     repository and not the item, and a pull request waits only 24 hours after it opened (`pr_attention.REVIEW_WAIT`)."""
@@ -187,13 +193,17 @@ def _pulls(connection, paths: set[str]) -> list[str]:
     for path in paths:
         if repos.policy(connection, path).get("mode") in TEAM and (row := repos.row_for(connection, path)):
             team.add("/".join(github_slug(row["remote"]) or ()).lower())
+    if not team:
+        return [], True
+    read = pr_attention.last_read(connection)
     found = set()
-    for basis in pr_attention._seen(connection) if team else ():
+    for basis in read.get("seen") or ():
         state, _, url = str(basis).partition(" ")
         pull = PULL.fullmatch(url.lower())
         if state == "waiting_on_reviewers" and pull and f"{pull[1]}/{pull[2]}" in team:
             found.add((f"{pull[1]}/{pull[2]}", int(url.rpartition("/")[2])))
-    return [f"{slug}#{number}" for slug, number in sorted(found)]
+    return ([f"{slug}#{number}" for slug, number in sorted(found)],
+            read.get("complete") is True and "waiting_on_reviewers" not in read["unread"])
 
 
 def _size(connection, lib, runs, slices: list[dict], repositories: set[str], now: str) -> dict:
@@ -205,19 +215,22 @@ def _size(connection, lib, runs, slices: list[dict], repositories: set[str], now
     """
     unread: list[str] = []
     lines, commits, paths = 0, 0, set()
-    trees = {run["work_path"]: run for run in runs if run["released_at"] is None}
-    bundles = {(run["repo"], run["branch"]) for run in trees.values()}
+    # Ending a run lands nothing: its branch counts until its slice does.
+    unlanded = {one["run"] for one in slices if one["state"] != "landed"}
+    trees = {(run["repo"], run["branch"]): run for run in runs if run["released_at"] is None or run["id"] in unlanded}
     for run in trees.values():
         try:
-            more, names, ahead = _tree(connection, lib, run, bundles)
+            more, names, ahead = _tree(connection, lib, run, set(trees))
         except (OSError, ValueError, subprocess.SubprocessError, SdDbError, lib.ConfigError) as problem:
             unread.append(f"{run['branch']}: {problem}")
             continue
         lines, commits = lines + more, commits + ahead
         paths |= {(run["repo"], name) for name in names}
     try:
-        pulls = _pulls(connection, repositories)
-    except (SdDbError, ValueError, TypeError, AttributeError) as problem:
+        pulls, whole = _pulls(connection, repositories)
+        if not whole:
+            unread.append("pull requests: the last GitHub sync did not read them all")
+    except (SdDbError, ValueError, TypeError, AttributeError, KeyError) as problem:
         pulls = []
         unread.append(f"pull requests: {problem}")
     last = next((one for one in slices if one["state"] == "landed" and one["at"]), None)
@@ -244,7 +257,8 @@ def _size(connection, lib, runs, slices: list[dict], repositories: set[str], now
 
 def _slices(connection, items: set[int], runs) -> list[dict]:
     """The slices of a preview item, `items` being it and its item in each further repository: `{state, title, why, repo, at}`.
-    A landed one also has its lane run's `seconds`, and any other `since`, when its work started; each None when not read.
+    A landed one also has its lane run's `seconds`, and any other `since`, when its work started, and
+    `run`, the id of its branch's newest run; each None when not read.
 
     A merged lane entry is one that landed. Any other slice is a branch, at its newest step: its lane entry, or a run
     that started after that entry. A run that ended with nothing to land is none, and so is a cancelled entry.
@@ -259,6 +273,7 @@ def _slices(connection, items: set[int], runs) -> list[dict]:
     queued: dict[tuple[str, str], datetime] = {}
     first: dict[tuple[str, str], datetime] = {}
     closed: dict[tuple[str, str], datetime] = {}
+    newest: dict[tuple[str, str], str] = {}
 
     def slice_(state: str, title: str, repo: str | None, at, why: str = "") -> dict:
         return {"state": state, "title": title, "why": why, "repo": repo, "at": at if _instant(at) else None}
@@ -292,6 +307,7 @@ def _slices(connection, items: set[int], runs) -> list[dict]:
         registered = repos.row_for(connection, run["repo"]) if run["repo"] else None
         slug = github_slug(registered["remote"]) if registered else None
         slot, started = ("/".join(slug or ()).lower(), run["branch"]), _instant(run["created_at"])
+        newest[slot] = run["id"]
         if started and not (slot in closed and closed[slot] >= started):
             first[slot] = min(first.get(slot, started), started)
         if started and slot in queued and queued[slot] >= started:
@@ -306,5 +322,6 @@ def _slices(connection, items: set[int], runs) -> list[dict]:
             ahead[slot] = slice_("waiting", run["branch"], repos.short(run["repo"]), run["released_at"], UNQUEUED)
     for slot, one in ahead.items():
         one["since"] = first[slot].isoformat() if slot in first else one["at"]
+        one["run"] = newest.get(slot)
     landed.sort(key=lambda one: _instant(one["at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     return sorted([*ahead.values(), *landed], key=lambda one: STATES.index(one["state"]))

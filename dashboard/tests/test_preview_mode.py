@@ -510,7 +510,7 @@ class TheSize(PreviewCase):
 
     def waits(self, count, start=0):
         for number in range(start, count):
-            self.run_of(self.train, f"built-{number}", created=NOW, released=NOW, outcome="done")
+            self.open_run(f"built-{number}", released=NOW, outcome="done")
 
     def today(self):
         self.connection.commit()
@@ -536,6 +536,33 @@ class TheSize(PreviewCase):
         found = self.size()
         self.assertEqual((found["lines"], found["paths"], found["state"], found["unread"]), (5, 2, "fine", []))
 
+    def test_a_run_that_ended_counts_until_its_branch_lands(self):
+        self.tree("start")
+        repo = "~/main"
+        upsert_repo(self.connection, repo, remote="git@github.com:Example/third.git")
+        work = self.tree("one", 8000)
+        self.run_of(self.train, "one", repo=repo, created=NOW, released=NOW, outcome="done", work=work)
+
+        def counted(lines, state, paths=1):
+            found = self.size()
+            self.assertEqual((found["lines"], found["paths"], found["state"], found["unread"]), (lines, paths, state, []))
+
+        (work / "left").write_text("not committed\n")
+        counted(8001, "too_big", 2)
+        self.git("add", ".", cwd=work)
+        self.git("commit", "-qm", "feat: left", cwd=work)
+        self.git("switch", "-qc", "next", cwd=work)  # another run took the worktree
+        (work / "alien").write_text("line\n" * 50)
+        counted(8001, "too_big", 2)
+        self.git("worktree", "remove", "--force", str(work))
+        counted(8001, "too_big", 2)
+        self.entry("a", "pending", item=self.train, branch="one", repository="example/third", at=NOW)
+        counted(8001, "too_big", 2)
+        self.entry("a2", "merged", item=self.train, branch="one", repository="example/third", at=NOW, finished_at=NOW)
+        counted(0, "fine", 0)
+        self.run_of(self.train, "deleted", repo=repo, created=NOW, released=NOW, outcome="done", work=work)
+        self.assertEqual(self.size()["state"], "unknown", "no worktree and no branch to read")
+
     def test_the_days_without_a_landing_recommend_on_each_side_of_both_seeds(self):
         for hours, state, why in ((23, "fine", []), (24, "big", ["no landing in 1 day of open work"]), (71, "big", ["no landing in 2 days of open work"]),
                                   (72, "too_big", ["no landing in 3 days of open work"])):
@@ -549,7 +576,7 @@ class TheSize(PreviewCase):
 
     def test_open_work_counts_from_its_own_start_not_from_an_old_landing_or_its_last_step(self):
         self.entry("first", "merged", item=self.train, branch="one", finished_at="2026-01-02T00:00:00Z")
-        self.run_of(self.train, "two", created=NOW, released=NOW, outcome="done")
+        self.open_run("two", released=NOW, outcome="done")
         self.assertEqual(self.size()["state"], "fine", "work that starts after a quiet month is not late")
         started = (datetime.fromisoformat(NOW) - timedelta(days=3)).isoformat()
         self.run_of(self.train, "three", created=started, released=started, outcome="done")
@@ -567,8 +594,9 @@ class TheSize(PreviewCase):
         self.assertEqual(self.size()["why"], ["6 slices wait for review"])
 
     def test_a_team_repository_counts_the_pull_requests_that_wait_for_a_person(self):
-        def seen(*bases):
-            writes.record_state(self.connection, "heartbeat", key=pr_attention.SEEN_KEY, timestamp=NOW, body={"seen": list(bases)})
+        def seen(*bases, **read):
+            writes.record_state(self.connection, "heartbeat", key=pr_attention.SEEN_KEY, timestamp=NOW,
+                                body={"seen": list(bases), "complete": True, "unread": [], **read})
 
         def waits(count, repo="Example/example"):
             return [f"waiting_on_reviewers https://github.com/{repo}/pull/{number}" for number in range(1, count + 1)]
@@ -582,6 +610,18 @@ class TheSize(PreviewCase):
                 found = self.size()
                 self.assertEqual((found["pulls"], found["state"]), ([f"example/example#{n}" for n in range(1, count + 1)], state))
         self.assertEqual(found["why"], ["4 pull requests wait for a reviewer"])
+        for read in ({"complete": False}, {"unread": ["waiting_on_reviewers"]}, {"complete": None}):
+            with self.subTest(read=read):
+                seen(*waits(1), **read)
+                found = self.size()
+                self.assertEqual((found["pulls"], found["state"], found["unread"]),
+                                 (["example/example#1"], "unknown", ["pull requests: the last GitHub sync did not read them all"]))
+                seen(*waits(2), **read)
+                self.assertEqual(self.size()["state"], "big", "what did read is enough to recommend")
+        self.connection.execute("DELETE FROM state")
+        self.assertEqual(self.size()["state"], "unknown", "no sync read them yet")
+        seen()
+        self.assertEqual(self.size()["state"], "fine")
         self.connection.execute("UPDATE state SET body = '[]' WHERE key = ?", (pr_attention.SEEN_KEY,))
         self.assertEqual(self.size()["state"], "unknown")
 
