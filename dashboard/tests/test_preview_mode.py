@@ -3,6 +3,7 @@ preview's one POST door refuses."""
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -20,10 +21,13 @@ from sd_dashboard import (
     routes,
     runtime,
     server,
+    tasks_screen,
     v2,
 )
 from sd_dashboard.v2 import pages, plugins
-from support import with_built_ins  # type: ignore[import-not-found]
+from sd_db import build, connect, repos, teammate, upsert_repo, writes
+from sd_db.migrate import initialise
+from support import NOW, ScreenCase, with_built_ins  # type: ignore[import-not-found]
 from test_v2_shell_shared import run_js  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
 
@@ -284,6 +288,175 @@ document.createElement = () => ({{}});
 
     def test_the_live_server_draws_none(self):
         self.assertEqual(self.strip(None), [])
+
+
+class ThePanel(ScreenCase):
+    """An item page's Preview panel (sd:16350): what `/api/tasks/<id>` says of a preview item, and only behind sd:15925's switch."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": self.tmp.name, "SD_PREVIEW": "15925"}))
+        self.checkout, self.other = "/repos/example", "/repos/second"
+        for path, name in ((self.checkout, "example"), (self.other, "second")):
+            upsert_repo(self.connection, path, remote=f"git@github.com:Example/{name}.git")
+        self.train, self.member, self.plain = (self.item(title) for title in ("A large change", "Its half elsewhere", "A plain task"))
+
+    def declare(self, path, value):
+        repos.set_declaration(self.connection, path, "preview", value)
+
+    def served(self):
+        self.declare(self.checkout, {"kind": "served", "start": ["serve"], "address": "http://127.0.0.1:8768/today",
+                                     "trains": {str(self.train): self.train}})
+
+    def entry(self, ident, status, *, item, branch, repository="example/example", at="2026-01-02T00:00:00Z", **more):
+        body = {"id": ident, "item": item, "status": status, "title": f"feat: {ident}", "branch": branch, "repository": repository,
+                "enqueued_at": at, **more}
+        self.connection.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"lane:v1:{repository}:{ident}", NOW, json.dumps(body)))
+
+    def run_of(self, item, branch, *, repo=None, created="2026-01-01T00:00:00+00:00", released=None, outcome=None, parent=None,
+               scope=teammate.SCOPE, status="done"):
+        held = self.connection.execute("INSERT INTO build (item, role, status, scope, parent) VALUES (?, 'author', ?, ?, ?)",
+                                       (item, status, scope, parent)).lastrowid
+        if parent is None:
+            self.connection.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at, "
+                "released_at, outcome) VALUES (?, ?, 1, ?, ?, 'operator', '/w', '/w', ?, ?, ?, ?)",
+                (f"run-{held}", held, repo or self.checkout, branch, created, created, released, outcome))
+        return held
+
+    def switch(self, value):
+        """`sd.preview` in the live store, the one `sd` opens by default; the panel is served from another file, a copy."""
+        live = Path(self.tmp.name) / ".local/share/sd/sd.db"
+        if not live.exists():
+            live.parent.mkdir(parents=True)
+            initialise(live)
+        with contextlib.closing(connect(live)) as connection:
+            writes.set_setting(connection, "sd.preview", value)
+
+    def panel(self, item=None):
+        self.connection.commit()
+        return tasks_screen.details(self.connection, item or self.train, now=NOW)["preview"]
+
+    def slices(self):
+        return [(one["state"], one["title"], one["why"]) for one in self.panel()["slices"]]
+
+    def test_off_says_nothing_and_on_names_the_state_the_address_and_no_slice(self):
+        self.served()
+        self.assertEqual(self.panel(), {"error": "", "state": "off", "slices": [], "places": [
+            {"repo": "example", "address": "http://127.0.0.1:8768/today", "error": ""}]})
+        self.assertIsNone(self.panel(self.plain), "no declaration and no switch names it")
+        for named in ("", "16000", str(self.train)):
+            with self.subTest(named=named), mock.patch.dict(os.environ, {"SD_PREVIEW": named}):
+                self.assertIsNone(self.panel())
+
+    def test_the_state_is_the_items_own_switch(self):
+        with mock.patch.dict(os.environ, {"SD_PREVIEW": f"15925,{self.train}"}):
+            self.assertEqual(self.panel()["state"], "here")
+            self.switch(f"9{self.train},{self.train}")
+            self.assertEqual(self.panel()["state"], "everyone")
+        self.assertEqual(self.panel()["state"], "everyone")
+        self.switch(f"9{self.train}")
+        self.assertIsNone(self.panel(), "an id that ends in this one is another item")
+
+    def test_on_a_copy_the_switch_is_the_live_one(self):
+        """The registry of pages reads the live row, so the panel does: the copy's row is up to a day old."""
+        self.switch(str(self.train))  # turned on after the copy was taken
+        self.assertEqual((self.panel() or {}).get("state"), "everyone")
+        writes.set_setting(self.connection, "sd.preview", str(self.train))
+        self.switch(None)  # turned off after it
+        self.assertIsNone(self.panel())
+        self.served()
+        self.assertEqual(self.panel()["state"], "off")
+
+    def test_a_switch_that_does_not_read_is_unknown_not_off(self):
+        self.served()
+        store = Path(self.tmp.name) / ".local/share/sd/sd.db"
+        store.parent.mkdir(parents=True)
+        store.write_bytes(b"this is no database" * 100)
+        with mock.patch.dict(os.environ, {"SD_PREVIEW": ""}):
+            self.assertIn("the workflow database did not open", self.panel()["error"])
+
+    def test_each_repository_says_its_address_none_or_why_it_does_not_read(self):
+        self.declare(self.checkout, {"kind": "none", "trains": {str(self.train): self.train}})
+        self.declare(self.other, {"kind": "served", "start": ["serve"], "address": "javascript:alert(1)",
+                                  "trains": {str(self.train): self.member}})
+        found = self.panel()
+        self.assertEqual(found["places"][0], {"repo": "example", "address": None, "error": ""})
+        self.assertEqual((found["places"][1]["repo"], found["places"][1]["address"]), ("second", None))
+        self.assertIn("address is an http or https URL", found["places"][1]["error"])
+
+    def test_the_slices_are_building_in_the_lane_waiting_and_landed(self):
+        self.served()
+        self.declare(self.other, {"kind": "none", "trains": {str(self.train): self.member}})
+        self.entry("first", "merged", item=self.train, branch="one", finished_at="2026-01-02T01:00:00Z")
+        self.entry("second", "merged", item=self.plain, slices=[self.train], branch="two", finished_at="2026-01-03T01:00:00Z")
+        self.entry("half", "merged", item=self.member, branch="one", repository="example/second", finished_at="2026-01-04T01:00:00Z")
+        self.entry("queued", "pending", item=self.train, branch="three")
+        self.entry("refused", "failed", item=self.train, branch="four")
+        self.entry("dropped", "cancelled", item=self.train, branch="five")
+        self.entry("alien", "running", item=self.plain, branch="six")
+        self.run_of(self.train, "seven")
+        self.run_of(self.train, "eight", released="2026-01-05T00:00:00+00:00", outcome="done")
+        self.run_of(self.train, "nine", released="2026-01-05T00:00:00+00:00", outcome="blocked")
+        self.run_of(self.train, "ten", released="2026-01-05T00:00:00+00:00", outcome="done", status="cancelled")
+        self.assertEqual(self.slices(), [
+            ("building", "seven", ""), ("lane", "feat: queued", "pending"), ("waiting", "feat: refused", "failed in the lane"),
+            ("waiting", "eight", "built, not in the lane"),
+            ("landed", "feat: half", ""), ("landed", "feat: second", ""), ("landed", "feat: first", "")])
+
+    def test_a_branch_is_one_slice_at_its_newest_step(self):
+        self.served()
+        done = {"released": "2026-01-01T01:00:00+00:00", "outcome": "done"}
+        self.run_of(self.train, "one", scope=build.SCOPE)  # a build run holds on while the lane has its branch
+        self.entry("a", "running", item=self.train, branch="one")
+        self.run_of(self.train, "two", **done)  # landed under another item: not waiting
+        self.entry("b", "merged", item=self.plain, branch="two", finished_at="2026-01-02T01:00:00Z")
+        self.run_of(self.train, "three", **done)  # the same branch name in another repository is another slice
+        self.entry("c", "merged", item=self.plain, branch="three", repository="example/second", finished_at="2026-01-02T01:00:00Z")
+        self.entry("d", "failed", item=self.train, branch="four")  # built again after the lane refused it
+        self.run_of(self.train, "four", created="2026-01-03T00:00:00+00:00")
+        self.run_of(self.train, "five", **done)  # two sessions on one branch
+        self.run_of(self.train, "five", **done)
+        self.entry("e", "failed", item=self.train, branch="six")
+        self.entry("f", "merged", item=self.train, branch="six", finished_at="2026-01-02T02:00:00Z")
+        lead = self.run_of(self.plain, "seven")  # a bundle's run is its lead's
+        self.run_of(self.train, "seven", parent=lead)
+        self.assertEqual(sorted(self.slices()), [
+            ("building", "four", ""), ("building", "seven", ""), ("landed", "feat: f", ""), ("lane", "feat: a", "running"),
+            ("waiting", "five", "built, not in the lane"), ("waiting", "three", "built, not in the lane")])
+
+    def test_a_side_branch_is_a_slice_of_the_branch_it_merges_into(self):
+        """`teammate start --into`: the side branch lands with its bundle, as `teammate.unlanded` reads it."""
+        self.served()
+        done = {"released": "2026-01-01T01:00:00+00:00", "outcome": "done"}
+
+        def side(branch, into, **run):
+            held = self.run_of(self.train, branch, **run)
+            self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)", (
+                self.train, NOW, f"Teammate run run-{held} started by operator: worktree /w, branch {branch}, budget 60 min; merges into {into}"))
+
+        side("side-landed", "one", **done)
+        self.entry("a", "merged", item=self.plain, slices=[self.train], branch="one", finished_at="2026-01-02T01:00:00Z")
+        side("side-queued", "two", **done)
+        self.entry("b", "pending", item=self.train, branch="two")
+        side("side-late", "one", created="2026-01-02T02:00:00+00:00", released="2026-01-02T03:00:00+00:00", outcome="done")
+        side("side-open", "one")
+        side("side-alien", "three", **done)  # that branch landed without this item
+        self.entry("c", "merged", item=self.plain, branch="three", finished_at="2026-01-02T01:00:00Z")
+        side("side-dropped", "four", **done)
+        self.entry("d", "cancelled", item=self.train, branch="four", finished_at="2026-01-02T01:00:00Z")
+        side("side-elsewhere", "five", **done)  # the bundle's name in another repository
+        self.entry("e", "merged", item=self.train, branch="five", repository="example/second", finished_at="2026-01-02T01:00:00Z")
+        self.assertEqual(sorted((state, title) for state, title, _ in self.slices()), [
+            ("building", "side-open"), ("landed", "feat: a"), ("landed", "feat: e"), ("lane", "feat: b"),
+            ("waiting", "side-alien"), ("waiting", "side-dropped"), ("waiting", "side-elsewhere"), ("waiting", "side-late")])
+
+    def test_a_lane_row_with_no_title_branch_or_time_still_shows(self):
+        self.served()
+        for ident in ("x", "y"):
+            self.entry(ident, "merged", item=self.train, branch=None, title=None, finished_at=7)
+        self.assertEqual([(one["title"], one["at"]) for one in self.panel()["slices"]], [("sd:%d" % self.train, None)] * 2)
 
 
 if __name__ == "__main__":
