@@ -192,6 +192,16 @@ class TheFacets(health.Collectors, ScreenCase):
                           ('JOB_ALLOWED_TOOLS="$TOOLS"', 'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="$ARGS"', 'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--allowedTools Bash"',
                            'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--dangerously-skip-permissions"')], ["not read", "not read", "not read", "all tools"])
 
+    def test_a_command_that_hides_its_program_is_not_read_and_a_plain_script_still_is(self):
+        lines = {"JOB_COMMAND='\"$AGENT\" -p go'": None, "JOB_COMMAND='$AGENT -p go'": None, "JOB_COMMAND='$RUN'": None, "JOB_COMMAND='sh -c \"$RUN\"'": None, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
+                 "JOB_COMMAND=$(claude -p go)": None, "JOB_COMMAND=$(cat (x) \"a)\")": None, "JOB_COMMAND=`claude -p go`": None,
+                 "JOB_COMMAND='\"${SD_ROOT:-$HOME/sd}/bin/sd\" builds dispatch'": False, "JOB_COMMAND='sh \"$ROOT/a.sh\" -p'": False,
+                 "OUT=$(JOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true": False}
+        jobs = {line: self.schedules({"job": line + "\n"})["jobs"][0] for line in lines}
+        self.assertEqual({line: job["ai"] for line, job in jobs.items()}, lines)
+        self.assertEqual({line: job["facets"]["spend"]["short"] for line, job in jobs.items()}, {line: "not read" if ai is None else "no model" for line, ai in lines.items()})
+        self.assertEqual({job["facets"]["fails"]["short"] for line, job in jobs.items() if lines[line] is False}, {"2 h"}, "a value set inside $( ) is not the file's")
+
     def test_a_variable_the_command_uses_counts_and_a_script_that_names_an_agent_stays_a_script(self):
         used = 'BASE="--allowedTools Read"\nARGS="$BASE --max-budget-usd 5"\nJOB_COMMAND="claude ${ARGS} -p go"\n'
         files = {"used": used, "names": 'JOB_COMMAND="ls ~/.claude; claude plugin update \\"\\$x\\" && echo \'run claude -p\'"\n', "nested": "JOB_COMMAND='sh -c \"ls ~/.claude\"'\n"}
@@ -295,6 +305,13 @@ await again(mend('typo')); R.cleared = [names(), head()];""", search="?facet=ter
         R = self.view(self.AGAIN + """R.before = names().includes('late'); shell.view.show('jobs'); mend('late')(DOC.schedules.jobs);
 shell.view.show('facets'); await flush(); R.after = names().includes('late');""", search="?facet=term&show=look")
         self.assertEqual((R["before"], R["after"]), (True, False))
+
+    def test_times_count_from_this_views_own_reading(self):
+        """Reports and Schedules set the page's clock to their readings, which may be older."""
+        R = self.view(self.AGAIN + """const at = () => document.body.dataset.observed; R.read = at() === DOC.read && !!DOC.read;
+shell.view.show('jobs'); document.body.dataset.observed = '2020-01-01T00:00:00Z'; shell.view.show('facets'); R.back = at() === DOC.read;
+await flush(); STATUS = 500; await window.PAGE_AGAIN.run(); await flush(); R.failed = at() === undefined;""")
+        self.assertEqual((R["read"], R["back"], R["failed"]), (True, True, True))
 
     def test_the_first_read_does_not_select_a_job_the_filter_hides(self):
         R = self.view(self.AGAIN + "R.names = names(); R.head = head();", search="?facet=term&show=look&row=facets:tidy")

@@ -11,7 +11,12 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-_WORD = r"""(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s;&|<>()'"\\])*"""
+_STRING = r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\""""
+#: What stands in a `$( )`, parentheses four deep.
+_INSIDE = rf"""(?:{_STRING}|[^()'"\\])*"""
+for _ in range(4):
+    _INSIDE = rf"""(?:{_STRING}|[^()'"\\]|\({_INSIDE}\))*"""
+_WORD = rf"""(?:{_STRING}|\$\({_INSIDE}\)|[^\s;&|<>()'"\\])*"""
 #: Strings are matched whole, so a `#` or a `NAME=` inside one is its text. `open` is a quote with no end.
 _PARTS = re.compile(rf"""(?<![^\s;&|()])(?:(?P<comment>\#[^\n]*)|(?P<name>[A-Za-z_]\w*)(?P<more>\+?)=(?P<word>{_WORD}))
                          |\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?P<open>['"])|(?<!<)<<(?!<)""", re.S | re.X)
@@ -22,7 +27,7 @@ _PIECES = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)|([^'"\\]+)""", re.S
 _FILLED = re.compile(r'''\\([$`"\\\n])|\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})''')
 #: What `commands` puts for a value only a run knows: within one word (quoted), or as any number of words (not quoted).
 ONE, MANY = "\0", "\1"
-_VARIABLE = re.compile(r"""\$(?:\w+|[?$!#*@-]|\{[^{}"'`$\\]*\}|\(\([^()]*\)\))""")
+_VARIABLE = re.compile(r"""\$(?:\w+|[?$!#*@-]|\{(?:[^{}"'`$\\]|\$\w+)*\}|\(\([^()]*\)\))""")
 _REDIRECT = re.compile(r"&>>?|<<<|<<|<>|>>|>\||>&|<&|<|>")
 _HEADER = re.compile(r"#\s*(Done when|Review by):(.*)")
 
@@ -58,6 +63,8 @@ def read(text: str) -> JobFile:
         if part["open"]:
             raise ValueError(f"a quote opened on line {text.count(chr(10), 0, part.start()) + 1} is never closed")
         if part["name"]:
+            if text[part.end():part.end() + 1] == "(" or "`" in re.sub(_STRING, "", part["word"], flags=re.S):
+                raise ValueError(f"the value of {part['name']} uses a shell form this page does not read")
             values[part["name"]] = (values.get(part["name"], "") if part["more"] else "") + _unquoted(part["word"], values)
         elif part["comment"] and text[part.start() - 1:part.start()] in ("", "\n"):
             header = _HEADER.match(part["comment"])

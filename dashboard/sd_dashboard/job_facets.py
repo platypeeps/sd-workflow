@@ -98,8 +98,8 @@ def _agent(words: list[str]) -> list[str] | None:
         return None
     program, given = names[0], words[1:]
     if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c", word) for word in given):
-        if any(agents(word) for word in given):
-            raise Unread(f"the command starts its agent inside {'eval' if program == 'eval' else f'{program} -c'}")
+        if any(word == ONE or agents(word) for word in given):
+            raise Unread(f"the command may start an agent inside {'eval' if program == 'eval' else f'{program} -c'}")
         return None
     if program in AGENTS:
         starts = AGENTS[program]
@@ -108,21 +108,19 @@ def _agent(words: list[str]) -> list[str] | None:
         if any(MANY in word for word in given):
             raise Unread("the agent's arguments come from a value the file does not set")
         return None
-    if ({ONE, MANY} & set(program) and RUNS & set(given)) or any(RUNS & set(words[i + 1:]) for i, name in enumerate(names) if name in AGENTS):
+    if program == MANY or ({ONE, MANY} & set(program) and RUNS & set(given)) or any(RUNS & set(words[i + 1:]) for i, name in enumerate(names) if name in AGENTS):
         raise Unread("the command starts its agent through another program or a variable")
     return None
 
 
 def agents(command: str) -> list[list[str]]:
-    """Each agent the shell `command` runs unattended. A command that names none is read no further."""
-    if not any(name in command.lower() for name in AGENTS):
-        return []
+    """Each agent the shell `command` runs unattended."""
     try:
         return [agent for words in commands(command) if (agent := _agent(words))]
     except Unread:
         raise
     except ValueError as failure:
-        raise Unread(f"the command names an agent, but {failure}") from failure
+        raise Unread(f"the command may run an agent, but {failure}") from failure
 
 
 def _arguments(agent: list[str]) -> list[str]:

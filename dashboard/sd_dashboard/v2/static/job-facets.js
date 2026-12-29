@@ -18,7 +18,7 @@
   const asked = new URLSearchParams(location.search), one = (key, of) => (Object.hasOwn(of, asked.get(key)) ? asked.get(key) : '');
   const F = { kind: one('kind', KINDS), show: one('show', SHOW), facet: FACETS.some(f => f[0] === asked.get('facet')) ? asked.get('facet') : '',
     q: (asked.get('q') || '').trim().toLowerCase() }; // the shell's bar reads ?q= too
-  let JOBS = [], known = false, selected = null, reader = null;
+  let JOBS = [], known = false, selected = null, reader = null, read = '';
 
   function cadence(j) {
     const words = human(j.schedule), next = nextRun(j.schedule), at = next ? html`<time class="rel" datetime="${next}" data-future></time>` : '';
@@ -114,9 +114,11 @@
     host?.querySelector?.(`[data-f="${f}"][data-v="${v}"]`)?.focus(); // the redraw replaced the pressed control
   }
 
+  // The page's views share one clock: the times here count from this view's own reading.
+  const clock = () => { if (!shown()) return; if (read) document.body.dataset.observed = read; else delete document.body.dataset.observed; };
   function adopt(doc) {
     const s = doc.schedules || {}, source = '/api/health/jobs';
-    known = Array.isArray(s.jobs);
+    known = Array.isArray(s.jobs); read = doc.read || ''; clock();
     JOBS = (known ? s.jobs : []).map(j => ({ ...j, id: `facets:${j.name}`, facets: { ...j.facets, cadence: cadence(j), status: status(j) } }));
     // What wants a look leads, then the jobs with the most gaps.
     const rank = j => FACETS.reduce((sum, [id]) => sum + (j.facets[id].state === 'ok' ? 0 : j.facets[id].state === 'gap' ? 1 : 100), 0);
@@ -132,10 +134,10 @@
     if (e.detail.id !== 'facets') { if (!reader) count(); return; }
     window.PAGE_AGAIN = { title: 'Read the jobs again', run: () => reader.load() };
     window.PAGE_LIST = { when: shown, rows: () => $('facets-rows').querySelectorAll('tr[data-id]'), current: () => selected, select: id => select(id), clear: clearAll };
-    address(); // another view of the page wrote its own query
+    clock(); address(); // another view of the page wrote its own query
     if (reader) { select(selected); reader.load(); return; } // a retry on Schedules may have changed a row
     reader = window.shell.read({ source: '/api/health/jobs', what: 'the jobs', slot: 'state-facets', active: shown,
-      adopt, clear: () => { JOBS = []; known = false; }, draw, current: () => selected, first: () => listed()[0]?.id, select, unselect });
+      adopt, clear: () => { JOBS = []; known = false; read = ''; clock(); }, draw, current: () => selected, first: () => listed()[0]?.id, select, unselect });
     reader.load();
   });
 })();
