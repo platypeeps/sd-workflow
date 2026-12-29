@@ -34,6 +34,10 @@ A base row's Details show its stage select, declared fields and body.
 `POST /api/items/<id>/stage` and `POST /api/items/<id>` send a base row to `records.edit_row` under its kind's rules;
 every other row keeps its handler.
 
+The item's own page draws the document's `preview` as a read-only Preview panel (`preview.panel`, sd:16350): the
+item's switch, its addresses and its slices. It is `null` for an item no switch and no `preview` declaration names,
+and for every item while preview mode's own switch, 15925, is off.
+
 An item's Experiments field (sd:4639) shows its designation for the team experiments database (pack sd:3982).
 `POST /api/items/<id>/experiment` sends the values `sd task edit <id> --experiment` takes to `projection.designate`;
 a pack without the projection turns the field off. Published links the row once a drain records its URL.
