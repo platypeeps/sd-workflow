@@ -498,7 +498,8 @@ for review, for example from an iPad over the dashboard's Tailscale address.
 The checkout is `DESIGNS_ROOT`; unset, the page lists nothing.
 The listing shows every `.html` page under `products/`, one section per product.
 
-The page is `/designs`, the v2 Designs page. It reads
+The page is `/designs`, a built-in plugin in `plugins/designs/`; turned off, it
+and every design file answer 404. It reads
 `GET /api/designs` (`designs.ledger`): each drawn page's kind, last commit and
 screenshot state, and each product with a brief and no page. History, Retake
 screenshots and Read brief are copy-only lines the dashboard does not run.
@@ -514,7 +515,7 @@ the sandboxed page loads its own files with no cookie, so the address is the
 check, and no page on another site can include a data script. Its relative
 links, such as `../../../foundation/tokens.css`, therefore resolve to files in
 the same checkout. `designs.resolve()` is the one rule, and the listing and the
-server both call it:
+page's raw route both call it:
 
 - each path segment starts with a letter or a digit, so `..`, `.git` and dotfiles are refused;
 - the extension must be in `designs.TYPES`, which also sets the content type;

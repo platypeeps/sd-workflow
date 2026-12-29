@@ -16,22 +16,26 @@ import json
 import re
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import designs, places, server, v2
+from sd_dashboard import designs, pack_library, places, server, v2
+from sd_dashboard.v2 import plugins
 from sd_db import writes
+from support import built_ins_off, with_built_ins  # type: ignore[import-not-found]
 from test_designs import tree, v2_tree
 from test_v2_read import READ_SHELL
-from test_v2_registry import Registers
-from test_v2_shell_shared import cell_grammar
+from test_v2_shell_shared import TheRail, cell_grammar
 from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
-PAGE_JS = (V2 / "static" / "designs.js").read_text(encoding="utf-8")
+#: Designs is a built-in plugin (sd:16320): its page serves once `sd plugin list` names it.
+PLUGIN = pack_library().parent / "plugins" / "designs"
+PAGE_JS = (PLUGIN / "pages" / "static" / "designs.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 
 PAGES = "products/system/designs/pages"
@@ -79,6 +83,7 @@ COMMANDS = [
 class ThePage(BrowserSession):
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name) / "ui-design"
@@ -94,7 +99,7 @@ class ThePage(BrowserSession):
         self.assertIn("<title>Designs · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "designs.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "designs/designs.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
@@ -103,6 +108,45 @@ class ThePage(BrowserSession):
         # sd:3402 retired the classic listing; `test_classic_retired` holds the 404.
         self.assertEqual(self.request("/classic/designs")[0], 404)
         self.assertEqual(self.request(f"{designs.served()}products/system/designs/v1-today.html")[0], 200)
+
+    def off(self):
+        """Every built-in plugin turned off, and the dashboard started again."""
+        built_ins_off()
+        plugins.install()
+
+    def test_off_each_address_the_page_declares_answers_404(self):
+        """sd:16320: Designs is a built-in plugin. The addresses are the page's own: its route, reads, write and files."""
+        [page] = [page for page in v2.registry.PAGES if page.section == "Designs"]
+        assets = re.findall(r'"(/ui/[^"?]*designs\.(?:js|css))', self.request("/designs")[2])
+        self.assertEqual(len(assets), 2)
+        # A design file stands for the raw route: its declared example names no file, so it answers 404 either way.
+        reads = [*page.routes, *(entry.path for entry in page.api if entry.read), f"{designs.served()}foundation/tokens.css", *assets]
+
+        def answers():
+            return ([self.request(path, headers={"Cookie": self.cookie})[0] for path in reads],
+                    [self.post(entry.path, {})[0] for entry in page.api if entry.write])
+
+        self.assertEqual(answers(), ([200] * len(reads), [400]))
+        self.off()
+        self.assertEqual(answers(), ([404] * len(reads), [404]))
+
+    def test_off_the_rail_draws_no_designs_entry_and_files_opens_documents(self):
+        """sd:16320: the rail's markup from the served sections: the Files entry and the Designs one under it, by address."""
+        def rail():
+            _, nav = TheRail().rail(before=self.request("/ui/sections.js")[2])
+            return re.findall(r'<a href="([^"]*)" data-section="(Files|Designs)"', nav)
+
+        self.assertEqual(rail(), [("/designs", "Files"), ("/designs", "Designs")])
+        self.off()
+        self.assertEqual(rail(), [("/documents", "Files")])
+
+    def test_a_design_file_takes_no_session_no_store_and_no_read_slot(self):
+        """sd:16320: a mockup's many files load beside the page's reads, so none waits on a read slot or a store."""
+        address = f"{designs.served()}foundation/tokens.css"
+        with mock.patch.object(server.sd_db, "connect", side_effect=AssertionError("a design file opened the store")), \
+                mock.patch.object(self.listening.RequestHandlerClass, "reads", threading.Semaphore(0)), mock.patch.object(server, "READ_WAIT", 0):
+            self.assertEqual(self.request(address)[0], 200)
+            self.assertEqual(self.request("/documents")[0], 503, "a page's own read waits for a slot")
 
     def test_a_design_file_answers_only_at_the_address_a_session_was_handed(self):
         """sd:15861: the ledger answered at a fixed address with no session and a cross-origin resource policy, so a
@@ -498,14 +542,10 @@ window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""",
         self.assertIn("shell.read({", PAGE_JS)
 
 
-class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "designs", "Designs", "/designs", ("/api/designs", "/api/designs/view")
-
-
 class TheToolbar(unittest.TestCase):
     """sd:5281: the Designs page's top controls are one toolbar row: the views, then the shell's Shapeshift bar (sd:5539)."""
 
-    HTML = (V2 / "designs.html").read_text(encoding="utf-8")
+    HTML = (PLUGIN / "pages" / "designs.html").read_text(encoding="utf-8")
 
     def test_the_views_then_the_filter_share_one_row_and_no_count_sits_on_the_title_line(self):
         row = re.search(r'<div class="toolbar" id="toolbar" data-shift>(.*?)\n    </div>', self.HTML, re.S)

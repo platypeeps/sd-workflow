@@ -49,7 +49,7 @@ The fields of `Page` a module may set. The first four are required:
 - `uploads`: raw upload routes, each an `Upload(path, suffixes, limit)` under `/api/<prefix>/`. The core stages the bytes and the page's POST names them.
 - `settings`: rows that the plugin's Settings view lists and saves, each a `Setting`.
 - `actions`: Run actions, each an `Action(name, label, check)`. `name` is `<prefix>.<verb>`, and `check(connection, values, jobs)` answers the step to run or raises `ValueError`.
-- `raw`: GETs outside `/api/`, each an `Api` with a read alone under `/<prefix>/`: a redirect or a download.
+- `raw`: GETs outside `/api/`, each an `Api` with a read alone under `/<prefix>/`: a redirect, a download or a file. It answers a page's session alone. `session=False` on that `Api` opens it to a request with no session, such as a sandboxed page's own loads: it then gets no database connection, and its address must hold a token that only a read with a session hands out.
 - `preview`: the id of a work item still in progress. The page loads only where the preview switch names that item; left out, it always loads.
 - `area`, `issues` and `events`: the sidebar place, the Tickets rows and the Activity kind, all below.
 
@@ -299,7 +299,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages is the first, at `plugins/messages/`; it is also a plugin to read as an example.
+Messages, at `plugins/messages/`, and Designs, at `plugins/designs/`, are built in; each is also a plugin to read as an example.
 
 A new install, made with `sd_install.py --solo`, starts with every built-in off. On any other machine each one is on until you turn it off.
 In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.

@@ -57,7 +57,9 @@ class Api:
     connection, or raises `ValueError`. Only a write the page alone posts registers here; one v1 also posts stays in
     `action_route`. `pattern` is a full-match regex for a path with an id, and `example` a path it matches, which the
     registry test requests. A route refuses a query string unless `query` is true. `limit` is the most bytes a POST's
-    body may hold, as `routes.Route.limit`; 0 is the server's own bound (`server.MAX_BODY`).
+    body may hold, as `routes.Route.limit`; 0 is the server's own bound (`server.MAX_BODY`). `session` false is for a raw
+    read (`Page.raw`) alone (sd:16320): it answers with no session and gets no database connection, so its address must
+    be one that only a read with a session hands out, as a design file's is.
     """
 
     path: str = ""
@@ -67,6 +69,7 @@ class Api:
     example: str = ""
     query: bool = False
     limit: int = 0
+    session: bool = True
 
     def matches(self, path: str) -> bool:
         return path == self.path if self.path else re.fullmatch(self.pattern, path) is not None
@@ -153,8 +156,9 @@ class Page:
     commands: tuple[Any, ...] = ()
     uploads: tuple[Upload, ...] = ()
     settings: tuple[Setting, ...] = ()
-    #: Its Run actions, and its GETs outside `/api/` (sd:14967), under `/<prefix>/`, for a page's session alone. A raw read
-    #: answers `(status, bytes, type, headers)`, such as a redirect or a download, or `(status, text)` for the error page.
+    #: Its Run actions, and its GETs outside `/api/` (sd:14967), under `/<prefix>/`, for a page's session alone
+    #: unless `Api.session` is false. A raw read answers `(status, bytes, type, headers)`, such as a redirect or a
+    #: download, or `(status, text)` for the error page.
     actions: tuple[Action, ...] = ()
     raw: tuple[Api, ...] = ()
     #: Where the page sits in the rail (sd:15772); None lists it under the area its plugin's `area` key

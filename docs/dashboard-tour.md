@@ -48,7 +48,7 @@ The work items and where they stand.
 What you keep and read.
 
 - **Files**: what is made and kept. It has four sub-entries:
-  - **Designs**: the design pages the dashboard serves.
+  - **Designs**: the drawn pages of your design checkout. It is a built-in plugin: Settings, under Plugins, turns it off.
   - **Documents**: every document and generated report on disk.
   - **Learning**: one list of books, articles, courses and videos.
   - **Studio**: the creative projects and their files.
