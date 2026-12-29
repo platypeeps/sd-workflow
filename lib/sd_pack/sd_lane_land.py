@@ -26,6 +26,7 @@ from sd_lane_base import (
     BIN,
     BLOCKED,
     BUSY_REFUSAL,
+    DEFERRED_REFRESH,
     HUB_RETRIES,
     HUB_STOP_PREFIX,
     HUB_UNAVAILABLE,
@@ -704,6 +705,7 @@ def release_ruling(queue: Queue, item: int, main: pathlib.Path) -> Callable[[str
 
 #: How `make_post_merge` answers a target that passed.
 POST_MERGE_PASSED = "make post-merge passed"
+POST_MERGE_DEFERRED = "make post-merge deferred"
 
 
 def post_merge_stamp(row: dict[str, Any]) -> str:
@@ -719,9 +721,10 @@ def post_merge_stamp(row: dict[str, Any]) -> str:
 
 
 def note_post_merge(rows: list[dict[str, Any]], ran: str, main: pathlib.Path) -> str:
-    """Note each row's item with `ran`, a comment when the target passed, else a followup naming its merge;
+    """Note each row's item with `ran`, a comment when the target passed or
+    the hub's follow job took it, else a followup naming its merge;
     `ran` with any failure."""
-    kind = "comment" if ran.startswith(POST_MERGE_PASSED) else "action"
+    kind = "comment" if ran.startswith((POST_MERGE_PASSED, POST_MERGE_DEFERRED)) else "action"
     for row in rows:
         try:
             stamp = post_merge_stamp(row) if kind == "action" else ""
@@ -799,7 +802,8 @@ def make_post_merge(main: pathlib.Path, environ: dict[str, str], moved: str) -> 
     and its rollback record (sd:3647). A failure or the `POST_MERGE_SECONDS`
     bound is reported; the run group ends the target's children at the bound.
     A refresh that refused on a busy lane (`BUSY_REFUSAL`) moved nothing, so
-    it answers `NOT_STARTED` and the next run tries again (sd:11538).
+    it answers `NOT_STARTED` and the next run tries again (sd:11538). One left to
+    the hub's follow job (`DEFERRED_REFRESH`) moved nothing either: no pass (sd:16292).
     """
     pinned = not lane_git(main, "branch", "--show-current") and lane_git(main, "rev-parse", "--verify", "HEAD")
     makefile = main / "Makefile"
@@ -831,7 +835,10 @@ def make_post_merge(main: pathlib.Path, environ: dict[str, str], moved: str) -> 
             return f"make post-merge timed out after {POST_MERGE_SECONDS}s in {main}"
         except OSError as error:
             return f"make post-merge did not start in {main}: {error}"
-    return f"{POST_MERGE_PASSED} in {main}" if done.returncode == 0 else post_merge_failed(main, done)
+    if done.returncode:
+        return post_merge_failed(main, done)
+    deferred = DEFERRED_REFRESH.search(done.stdout or "")
+    return f"{POST_MERGE_DEFERRED} in {main}: {deferred.group(0)[:600]}" if deferred else f"{POST_MERGE_PASSED} in {main}"
 
 
 def post_merge_failed(main: pathlib.Path, done: subprocess.CompletedProcess) -> str:
