@@ -515,21 +515,23 @@ def unserved(connection, item: int) -> str:
     """Why a fresh build of `item` waits for a checkout, or "" (sd:16344): an item of another repository it waited
     on is done, and the checkout of that repository, which this machine's commands run from, does not hold the
     commit that delivered it. A done with no recorded commit holds nothing; its own repository neither, as a
-    build branches from its main."""
-    row = connection.execute("SELECT repo, fields FROM item WHERE id = ?", (item,)).fetchone()
-    try:
-        named = [*item_blocked_by(row), *hygiene.cleared_waits(row)]
-    except ValueError:
-        return ""  # `waiting_on` refuses it
-    for other in dict.fromkeys(named):
-        done = connection.execute("SELECT repo FROM item WHERE id = ? AND status = 'done'", (other,)).fetchone()
-        if done is None or done["repo"] is None or paths.same(done["repo"], row["repo"]):
-            continue
-        commit = next(iter(reads.deliveries(connection.execute(
-            "SELECT kind, body, session FROM note WHERE item = ? ORDER BY id", (other,)))), "")
-        if commit and not serves(done["repo"], commit):
-            return (f"Build waits for commit {commit} of sd:{other}: the checkout of {done['repo']} does not hold "
-                    f"it yet; it starts once that checkout does (sd:16344)")
+    build branches from its main. An open design it waits on rides with it, so what holds that holds it too."""
+    ridden = aboard(connection, _needed(connection, [item])) - {item}
+    for one in (item, *sorted(ridden)):
+        row = connection.execute("SELECT repo, fields FROM item WHERE id = ?", (one,)).fetchone()
+        try:
+            named = [*item_blocked_by(row), *hygiene.cleared_waits(row)]
+        except ValueError:
+            continue  # `waiting_on` refuses it
+        for other in dict.fromkeys(named):
+            done = connection.execute("SELECT repo FROM item WHERE id = ? AND status = 'done'", (other,)).fetchone()
+            if done is None or done["repo"] is None or paths.same(done["repo"], row["repo"]):
+                continue
+            commit = next(iter(reads.deliveries(connection.execute(
+                "SELECT kind, body, session FROM note WHERE item = ? ORDER BY id", (other,)))), "")
+            if commit and not serves(done["repo"], commit):
+                return (f"Build waits for commit {commit} of sd:{other}: the checkout of {done['repo']} does not "
+                        f"hold it yet; it starts once that checkout does (sd:16344)")
     return ""
 
 
@@ -558,11 +560,13 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
     held row holds the rest.
 
     A row whose dependency's merge no checkout here serves yet waits first (`unserved`, sd:16344), an urgent or
-    P1 one too: it would build on the old code, so it leads no pass.
+    P1 one too: it would build on the old code, so it leads no pass. That wait alone holds a written design: the
+    code bundle it rides waits for the lane (review of build/sd-5245).
     """
     from .draft import item_text  # noqa: PLC0415 -- draft imports this module
     behind = {row["id"]: why for row in rows if (why := unserved(connection, row["item"]))}
-    every, rows = rows, [row for row in rows if row["id"] not in behind]
+    every, rows = rows, [row for row in rows if row["id"] not in behind and not (
+        work_kind(connection, row["item"]) == DESIGN_KIND and draft_design(connection, row["item"]) is not None)]
     held: dict[int, str] = {}
     lanes: dict[str, list] = {}
     pulls: dict[str, list[tuple[int, str]]] = {}

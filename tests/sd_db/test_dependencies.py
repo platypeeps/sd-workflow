@@ -641,6 +641,49 @@ class TheBuild(DependencyCase):
         git("checkout", "-q", "--detach", merge)
         self.assertEqual(self.claim()["repo"], A)
 
+    def served_design(self):
+        """`served`, its item done, and a ready written design that waits on it: `(git, first, merge, design)`."""
+        git, first, merge = self.served()
+        design = self.item(fields={"work_kind": "design"})
+        [ran] = build.queue(self.db, [design], who="operator")
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (ran["id"],))
+        add_note(self.db, design, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (design,))
+        self.wait(design, first)
+        change_status(self.db, first, "done", who="operator", reason=f"delivered at {merge} on main")
+        return git, first, merge, design
+
+    def test_a_written_design_waits_for_the_checkout_and_holds_the_code_that_needs_it(self):
+        """Review of build/sd-5245: a ride is no row the hold read, so a written design joined a code bundle
+        before the checkout held the merge it waits on. Held, it also holds the code that waits on it: queued,
+        not blocked. Code apart from it builds."""
+        git, first, merge, design = self.served_design()
+        needs, free = self.item(), self.item()
+        build.queue(self.db, [design], who="operator")
+        self.wait(needs, design)
+        build.queue(self.db, [needs, free], who="operator")
+        bundle = self.claim()
+        self.assertEqual([member["item"] for member in bundle["members"]], [free])
+        for item in (design, needs):
+            self.assertEqual(self.count("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ?", item,
+                                        f"Build waits for commit {merge} of sd:{first}: %"), 1)
+        build.end(self.db, bundle["id"], "cancelled", "fixture")
+        self.db.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", (NOW, bundle["id"]))
+        self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (NOW, bundle["id"]))
+        self.assertIsNone(self.claim(), "both stay queued")
+        git("checkout", "-q", "--detach", merge)
+        self.assertEqual(sorted(member["item"] for member in self.claim()["members"]), sorted([design, needs]))
+
+    def test_auto_pickup_leaves_a_written_design_ready_until_the_checkout_holds_its_merge(self):
+        """Review of build/sd-5245: queued, the claim would only hold it, as the code it holds."""
+        git, _, merge, design = self.served_design()
+        free = self.item()
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=NOW)
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE), now=NOW), [free])
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
+        git("checkout", "-q", "--detach", merge)
+        self.assertEqual(sorted(build.pickup(self.db, build.room(self.db, **IDLE), now=NOW)), [design, free])
+
     def test_what_no_serving_checkout_holds_back(self):
         """No recorded commit, one repository, or no checkout on this machine: a hold on any would never end. A
         commit the checkout has not fetched holds, as one it is behind."""
