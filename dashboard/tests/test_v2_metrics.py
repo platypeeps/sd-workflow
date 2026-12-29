@@ -168,10 +168,30 @@ class TheDocument(Fixture):
         self.connection.commit()
         doc = self.doc()
         self.assertEqual(doc["usage"]["meter"], [
-            {"provider": "claude", "bill": None, "window_minutes": 10080, "used_percent": 76.0, "timestamp": "2026-09-06T11:38:00Z"},
-            {"provider": "codex", "bill": None, "window_minutes": 300, "used_percent": 12.0, "timestamp": "2026-09-06T11:50:00Z"},
-            {"provider": "codex", "bill": None, "window_minutes": 10080, "used_percent": 91.5, "timestamp": "2026-09-06T11:50:00Z"}])
+            {"provider": "claude", "bill": None, "window_minutes": 10080, "used_percent": 76.0, "name": "", "timestamp": "2026-09-06T11:38:00Z"},
+            {"provider": "codex", "bill": None, "window_minutes": 300, "used_percent": 12.0, "name": "", "timestamp": "2026-09-06T11:50:00Z"},
+            {"provider": "codex", "bill": None, "window_minutes": 10080, "used_percent": 91.5, "name": "", "timestamp": "2026-09-06T11:50:00Z"}])
         self.assertEqual(doc["attention"]["state"], "caution", doc["attention"])
+
+    def heartbeat(self, provider, **body):
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('heartbeat', ?, ?, ?)",
+                                (f"usage:{provider}", NOW, json.dumps({"status": "ok", "read_at": "2026-09-06T11:50:00Z", **body})))
+        self.connection.commit()
+
+    def test_claudes_listed_week_and_its_active_accounts_are_one_reading(self):
+        """sd:16424: the claude reading lists its seven days, and its active account carries them again: one row, the
+        account's. Without an account that has a share, the listed week is the reading; another window stays."""
+        listed = [{"name": "seven_day", "window_minutes": 10080, "used_percent": 90},
+                  {"name": "five_hour", "window_minutes": 300, "used_percent": 7}]
+        for name, account, week in (("active", {"active": True, "pct": 91}, 91.0), ("not active", {"pct": 91}, 90.0),
+                                    ("no share", {"active": True}, 90.0)):
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM state WHERE kind = 'heartbeat'")
+                self.heartbeat("claude", windows=listed, accounts=[{"number": 1, "fetchedAt": "2026-09-06T11:49:00Z", **account}])
+                doc = self.doc()
+                self.assertEqual([(row["window_minutes"], row["used_percent"]) for row in doc["usage"]["meter"]],
+                                 [(300, 7.0), (10080, week)])
+                self.assertEqual(doc["attention"]["n"], 1, "the badge counts the week once")
 
     def test_a_meter_reading_past_the_usage_strips_age_is_not_current(self):
         """sd:13866 lane review: an interrupted collector left its last reading as the current budget and lit the badge.
@@ -3318,6 +3338,30 @@ window.PAGE_AGAIN.run(); showView('settled'); const n = R.sel.length; await flus
         self.assertRegex(lamps, r'data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown".*?no gate run')
         self.assertEqual(out["attention"][-1], {"state": "caution", "n": 1, "what": "readings past a threshold"})
         self.assertIsNone(out["states"][-1])
+
+    def test_two_windows_of_one_length_are_told_apart_by_name(self):
+        """sd:16424: a provider with two weekly windows drew two tiles and two bars with one label and one id, so a
+        click on either showed one of them. Each carries its window's name; a lone window keeps the plain label."""
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('heartbeat', 'usage:kimi', ?, ?)", (
+            NOW, json.dumps({"status": "ok", "read_at": "2026-09-06T11:50:00Z", "windows": [
+                {"name": "general", "window_minutes": 240, "used_percent": 5},
+                {"name": "general weekly", "window_minutes": 10080, "used_percent": 20},
+                {"name": "video <b>", "window_minutes": 10080, "used_percent": 30}]})))
+        self.connection.commit()
+        r = self.run_page("""R.lamps = ELS.annunciator.html; R.windows = ELS.windows.html;
+open('win:kimi:10080:general weekly'); R.general = ELS.details.html; open('win:kimi:10080:video <b>'); R.video = ELS.details.html;""")["R"]
+        for label, at in (("claude week", "claude:10080"), ("kimi general weekly", "kimi:10080:general weekly"),
+                          ("kimi video &lt;b&gt;", "kimi:10080:video &lt;b&gt;")):
+            self.assertEqual(r["lamps"].count(label), 1, label)
+            self.assertEqual(r["lamps"].count(f'data-ev="win:{at}"'), 1, at)
+            self.assertEqual(r["windows"].count(f'data-ev="win:{at}"'), 1, at)
+        self.assertNotIn("kimi week", r["lamps"])
+        cells = re.findall(r'data-cell="(w-[^"]+)"', r["lamps"])
+        self.assertEqual((len(cells), len(set(cells))), (3, 3), "a click finds its tile by this id")
+        self.assertIn("<small>general weekly · 10080 min window</small>", r["windows"])
+        self.assertIn("<small>240 min window</small>", r["windows"])
+        self.assertIn("20%", r["general"])
+        self.assertIn("30%", r["video"])
 
     def test_the_spend_lamp_counts_a_row_on_no_bill(self):
         """pack sd:7219: a start session's row may name no bill; the month lamp read it as $0.00."""
