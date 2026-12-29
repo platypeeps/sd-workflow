@@ -19,6 +19,7 @@ from unittest import mock
 
 from sd_dashboard import health_screen, pack_library, places, v2
 from sd_dashboard.v2 import plugins
+from support import built_ins_off  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
 
 PAGE = '''from sd_dashboard.v2.pages import Api, Page
@@ -60,6 +61,7 @@ class ThePluginPages(BrowserSession):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home"),
                                                        "XDG_CONFIG_HOME": str(self.tmp / "config")}))
+        built_ins_off()
         for prefix, section, route, body in (("ex", "Example", "/ex", None), ("bad", "Bad", "/bad", "raise RuntimeError('boom')\n"),
                                              ("help", "Plugin Help", "/help", None)):
             self.register(prefix, section, route, body)
@@ -411,6 +413,21 @@ class ThePluginPages(BrowserSession):
         self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], ["route /tasks is outside /ex"])
         self.assertIsNone(v2.api("/api/ex/x"))
 
+    def test_an_api_and_a_badge_read_at_the_prefixs_own_address_load_and_a_longer_name_does_not(self):
+        """sd:16113: `/api/<prefix>` is the plugin's, as `/<prefix>` is its page; `/api/<prefix>x` is another's."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        source = PAGE.format(prefix="ex", section="Example", route="/ex", more="ex.html")
+        (folder / "ex.py").write_text(source.replace('"/api/ex/x"', '"/api/ex"').replace("more=", 'count="/api/ex", more='), encoding="utf-8")
+        plugins.install()
+        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], [])
+        status, _, body = self.request("/api/ex", headers={"Cookie": self.cookie})
+        self.assertEqual((status, json.loads(body)), (200, {"hello": "ex"}))
+        for old, new, why in (('"/api/ex/x"', '"/api/exx"', "API route /api/exx is outside /api/ex"),
+                              ("more=", 'count="/api/exx", more=', "badge read /api/exx is outside /api/ex")):
+            (folder / "ex.py").write_text(source.replace(old, new), encoding="utf-8")
+            plugins.install()
+            self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], [why])
+
     def test_a_badge_read_outside_the_prefix_and_a_static_name_the_core_holds_are_skipped(self):
         """sd:15862: two refusals no test named. The rail runs a page's badge read for it, so one outside
         `/api/<prefix>/` ran a core read in the plugin's name; and a static file published under a core asset's name
@@ -419,7 +436,7 @@ class ThePluginPages(BrowserSession):
         source = PAGE.format(prefix="ex", section="Example", route="/ex", more="ex.html")
         (folder / "ex.py").write_text(source.replace("more=", 'count="/api/tasks", more='), encoding="utf-8")
         plugins.install()
-        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], ["badge read /api/tasks is outside /api/ex/"])
+        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], ["badge read /api/tasks is outside /api/ex"])
         self.assertIsNone(v2.page("/ex"), "the plugin is skipped whole")
         (folder / "ex.py").write_text(source.replace("more=", 'count="/api/ex/x", more='), encoding="utf-8")
         plugins.install()
@@ -451,7 +468,7 @@ class ThePluginPages(BrowserSession):
         for old, new, why in (
                 ('"/ex/[0-9]+"', '"/ex/[0-9]+|/zz/page"', "address /ex/[0-9]+|/zz/page is outside /ex/"),
                 ('Api("/api/ex/x", _x)', 'Api(pattern="/api/ex/x|/api/zz/secret", example="/api/ex/x", read=_x)',
-                 "API route /api/ex/x|/api/zz/secret is outside /api/ex/"),
+                 "API route /api/ex/x|/api/zz/secret is outside /api/ex"),
                 ("more=", 'raw=(Api(pattern="/ex/ok|/zz/secret", example="/ex/ok", read=_x),), more=', "raw route /ex/ok|/zz/secret is outside /ex/"),
                 ("more=", 'raw=(Api(pattern="/ex/ok|/item/[0-9]+", example="/ex/ok", read=_x),), more=', "raw route /ex/ok|/item/[0-9]+ is outside /ex/"),
                 # Closing review (sd:15862): the prefix's own slash made optional matches `/exother`, outside it.
@@ -502,7 +519,7 @@ class ThePluginPages(BrowserSession):
                  "API route /api/items/x|/api/items/[0-9]+/status answers a request that is the core's"),
                 # A branch outside the prefix is refused for that, before the table is read (outside review, sd:15862).
                 ('Api(pattern="/api/items/x|/api/notes/[0-9]+/resolve", example="/api/items/x", write=_x)',
-                 "API route /api/items/x|/api/notes/[0-9]+/resolve is outside /api/items/")):
+                 "API route /api/items/x|/api/notes/[0-9]+/resolve is outside /api/items")):
             with self.subTest(route=route):
                 module.write_text(mine.replace(api, route), encoding="utf-8")
                 plugins.install()

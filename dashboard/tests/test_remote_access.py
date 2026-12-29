@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from sd_dashboard import auth, runtime, server
+from sd_dashboard.v2 import plugins
 from sd_db import workflow
 from support import ScreenCase
 
@@ -239,6 +240,7 @@ class RemoteAccess(ScreenCase):
             server.build(self.path, port=0, frontdoor=self.frontdoor)
 
     def test_production_callback_reloads_the_explicit_boundary_on_every_invocation(self):
+        self.addCleanup(plugins.install, [])  # the start loads the built-in plugins
         config_path = Path(self.tmp.name) / "dashboard.json"
         config_path.write_text(json.dumps(dict(self.config, port=8767)))
         listening = Mock(server_address=("127.0.0.1", 8767))

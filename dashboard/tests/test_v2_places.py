@@ -2259,7 +2259,7 @@ function run() {{ return JSON.stringify({{ R: DRAWN, error: null }}); }}
                    {"label": "Acme", "route": "/acme", "area": self.area("map")},
                    {"label": "Acme Site", "route": "/acme/site", "area": self.area("globe", under="Acme")},
                    {"label": "Acme Yard", "route": "/acme/yard", "area": self.area("trees", under="Acme Site")}]
-        r = self.rail(plugins, groups, {"Today": "/"})
+        r = self.rail(plugins, groups, {"Today": "/", "Files": "/files", "Documents": "/documents", "Activity": "/activity", "Reports": "/jobs"})
         got = dict(r["groups"])
         drawn = {top[0]: sorted(entry[0] for _, items in r["groups"] for entry in items if len(entry) > 3 and entry[3] == top[0])
                  for _, items in r["groups"] for top in items if len(top) < 4 or not top[3]}

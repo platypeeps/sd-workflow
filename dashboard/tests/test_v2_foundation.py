@@ -14,6 +14,7 @@ import re
 import unittest
 
 from sd_dashboard import documents
+from support import page_files  # type: ignore[import-not-found]
 from test_v2_tasks import V2
 
 STATIC = V2 / "static"
@@ -51,7 +52,7 @@ class FoundationCopies(unittest.TestCase):
     def test_no_page_stylesheet_redefines_a_foundation_token(self):
         tokens = set(DECLARED.findall((STATIC / "tokens.css").read_text(encoding="utf-8")))
         self.assertGreater(len(tokens), 50, "tokens.css declares the foundation tokens")
-        for sheet in sorted(STATIC.glob("*.css")):
+        for sheet in page_files("css"):
             if sheet.name == "tokens.css":
                 continue
             with self.subTest(sheet=sheet.name):

@@ -438,3 +438,28 @@ class TheVerb(unittest.TestCase):
         self.assertIn("not on the watch list", refused.stderr)
         self.assertEqual(sd("{not json").returncode, 2)
         self.assertEqual(db.execute("SELECT count(*) FROM message").fetchone()[0], 1)
+
+    def test_a_verb_of_a_part_that_is_off_refuses_and_writes_nothing(self):
+        """sd:16113: a run's rows are never dropped in silence, and never filed for a page that is not there."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        store = home / ".local/share/sd/sd.db"
+        store.parent.mkdir(parents=True)
+        initialise(store)
+        db = connect(store)
+        self.addCleanup(db.close)
+        writes.set_setting(db, messages.WATCHERS_KEY, LIST)
+        config = home / "config/sd-ai-command-pack/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"plugins_off": ["messages"]}', encoding="utf-8")
+        run = home / "run.json"
+        run.write_text(json.dumps({"watcher": "proj-example-watch", "messages": [msg(1)]}), encoding="utf-8")
+        done = subprocess.run([sys.executable, str(PACK / "bin/sd"), "reports", "messages", "add", str(run)],
+                              env={**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
+                                   "PYTHONPATH": str(PACK / "lib")},
+                              capture_output=True, text=True, check=False, timeout=60)
+        self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+        self.assertEqual(done.stderr, "sd: Messages is off on this machine, so nothing was written: "
+                                      "turn it on in Settings, Plugins\n")
+        self.assertEqual(db.execute("SELECT count(*) FROM message").fetchone()[0], 0)

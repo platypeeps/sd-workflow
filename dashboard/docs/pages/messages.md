@@ -2,7 +2,12 @@
 
 Messages is at `/messages` (sd:11382): the original messages the Slack
 watchers read, one group per watcher on the watch list. The list is the
-setting row `dashboard.message_watchers`, one name per line, on Settings.
+setting row `dashboard.message_watchers`, one name per line, on the Messages
+view of Settings.
+
+It is a built-in plugin (sd:16113), in the pack's `plugins/messages/`. Turned
+off in Settings, under Plugins, its page and its reads answer 404 after a
+restart, and `sd reports messages` refuses; its rows and settings stay.
 
 A line under the heading links the newest Slack Daily Digest brief
 (sd:13441), the routine brief `<YYYY-MM-DD> - Slack Daily Digest`, at

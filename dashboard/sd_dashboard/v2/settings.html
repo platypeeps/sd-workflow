@@ -6,7 +6,7 @@
   Data: /api/settings (settings_screen.document, sd:3989) for the Fleet section, the sd.* keys one value serves on every
   machine, as sd config list reads them; a change posts /api/settings/fleet, which writes as sd config set does. Plugins (sd:12087) is
   the same for each registered plugin's declared keys, posted to /api/settings/plugin. Above them (sd:15418) each registered
-  plugin with its description and loaded commit, its Update and Remove, and below the Install list and a folder field; each
+  plugin with its description and loaded commit, its Update and Remove, then each built-in one (sd:16113) with its Turn off or Turn on, and below the Install list and a folder field; each
   posts /api/settings/plugins, and a change waiting for a restart shows a Restart control that posts /api/settings/restart.
   Sweeps (sd:5109) holds
   the sweep.<realm>.* settings the Tasks Run sweep reads, and Dashboard (sd:5109) the dashboard lists and the adversarial
@@ -94,6 +94,11 @@
     <p class="note" id="plugins-note">Reading sd config…</p>
     <p><button class="btn" type="button" id="plugin-get">Install a plugin</button></p>
     <ul class="settings" id="plugin-list"></ul>
+  </section>
+  <section class="group" aria-labelledby="builtin-h">
+    <h2 class="label" id="builtin-h">Built in</h2>
+    <p class="note">These ship with the dashboard and update with it. One that is off has no page and runs nothing; its settings and data stay.</p>
+    <ul class="settings" id="plugin-builtin"></ul>
   </section>
   <section class="group" aria-labelledby="install-h">
     <h2 class="label" id="install-h">Available</h2>

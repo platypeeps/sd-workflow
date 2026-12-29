@@ -686,7 +686,8 @@ A brief has no vault copy: the dashboard is the one place to read it (sd:11255).
 The file is a JSON object: `watcher`, `summary` and `messages`; each message has `id`, `text` and `at` (with a zone),
 and optionally `thread`, `author`, `own` and an `https://` `url`.
 
-- The watcher must be on the setting row `dashboard.message_watchers`, by exact name; Settings edits it.
+- The watcher must be on the setting row `dashboard.message_watchers`, by exact name; Settings edits it, on the Messages plugin's view.
+- Messages is a built-in plugin. While it is off on this machine, the verb refuses, exits 2 and writes nothing.
 - One bad message refuses the run and writes nothing; the run exits 2.
 - A message filed before, the same source and id, adds nothing, so a repeated window is harmless.
 - `sd_db.messages` holds the `message` rows (migration 052); the summary is a `heartbeat` row, the read mark a `view` row.
