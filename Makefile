@@ -433,7 +433,8 @@ gate-env:
 # The lane ends the target at 600 s, so the refresh waits on the lanes alone,
 # not on gates run by hand, and at most 60 s, as system's post-merge does
 # (system sd:5799, sd:16263): no lane starts an entry while it waits. Past
-# that it defers and exits 0, and the hub's follow job refreshes later.
+# that it defers and exits 0: the hub's follow job refreshes at the next gap,
+# and the lane keeps the target owed until a run of it passes (sd:16292).
 # Without these its drain waited up to 45 minutes on gates and other lanes,
 # and the lane killed it at 600 s with nothing moved (sd:7209).
 SYSTEM_REPO ?= $(HOME)/repos/system

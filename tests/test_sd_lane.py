@@ -11989,20 +11989,23 @@ class PostMergeOwed(RefusingHub):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual(self.runs(), 3, "a pass is not run again")
 
-    def test_a_refresh_deferred_to_the_hubs_follow_job_is_not_recorded_as_a_pass(self) -> None:
+    def test_a_refresh_deferred_to_the_hubs_follow_job_stays_owed_until_a_run_passes(self) -> None:
         """REGRESSION sd:16292: a refresh past its bound leaves the follow job's marker and exits 0 with nothing
-        moved, and the lane recorded a pass. It says deferred, settles no followup, and no run tries it again."""
+        moved, and the lane recorded a pass. The entry stays owed, only the first try notes, and the run after
+        the follow job's refresh passes and settles."""
         line = ("repo-sync.sh refresh: deferred, nothing moved: still waiting for lane system after 60s; "
                 "the hub's follow job refreshes at the next gap (/state/refresh-deferred)")
         (self.repo / "Makefile").write_text(
             f'post-merge:\n\t@echo ran >> post-merge.out; echo "{line}"\n', encoding="utf-8")
-        said = f"make post-merge deferred in {self.repo}: {line}"
         answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
-        self.assertEqual((answer["post_merge"], self.noted(), self.note_kinds[-1]), (said, [1], "comment"))
-        mark = self.entries()[0]["post_merge"]
-        self.assertEqual((mark["ran"], "settle" in mark), (said, False))
+        self.assertEqual(answer["post_merge"], f"make post-merge waited for a busy lane in {self.repo}: {line}")
         sd_lane.run_lane(self.repo, self.environ, self.ship)
-        self.assertEqual(self.runs(), 1, "the follow job owns it now")
+        self.assertEqual((self.entries()[0]["post_merge"], self.runs(), self.noted(), self.note_kinds[-1]),
+                         (sd_lane.POST_MERGE_OWED, 2, [1], "action"))
+        (self.repo / "Makefile").write_text("post-merge:\n\t@echo ran >> post-merge.out\n", encoding="utf-8")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.entries()[0]["post_merge"]["ran"], self.runs(), self.noted(), self.note_kinds[-1]),
+                         (f"make post-merge passed in {self.repo}", 3, [1, 1], "comment"))
 
     def test_any_other_refusal_or_failure_is_recorded_once_with_a_followup(self) -> None:
         """Failure table, other failure (sd:11538): only the busy-lane wait is owed again. A refusal for another

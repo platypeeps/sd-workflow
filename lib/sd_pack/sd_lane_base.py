@@ -187,7 +187,7 @@ NOT_STARTED = ("make post-merge unknown", "make post-merge did not start", "make
 #: nothing moved. Any other refusal or failure is a failure (sd:11538).
 BUSY_REFUSAL = re.compile(r"^repo-sync\.sh refresh: refused, nothing moved: still waiting for [^\n]+ after \d+s$",
                           re.MULTILINE)
-#: The line it prints on exit 0 when the refresh is left to the hub's follow job: nothing moved, so no pass (sd:16292).
+#: The line it prints on exit 0 when it leaves the refresh to the hub's follow job: a busy lane too, no pass (sd:16292).
 DEFERRED_REFRESH = re.compile(r"^repo-sync\.sh refresh: deferred, nothing moved: [^\n]+$", re.MULTILINE)
 #: After this long a run starts no new entry (sd:3287): one started just inside it, the longest entry seen,
 #: then `make post-merge` and five minutes of the run's own reads and landings end before the job TERMs the
