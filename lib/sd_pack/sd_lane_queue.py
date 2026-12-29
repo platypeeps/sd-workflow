@@ -39,6 +39,7 @@ from sd_lane_base import (
     Note,
     Queue,
     _key_range,
+    _members,
     add_entry,
     breaker_way_out,
     enqueue_order,
@@ -130,14 +131,14 @@ def refuse_close_holders(entries: list[dict[str, Any]], ended: list[dict[str, An
     """Refuse ending `ended`, the failures that name `item` a close, while another item still reads them
     (`ended_entries`): their owner, whose newest entry one is, or an open member they hold."""
     sd_lib.import_sd_db()  # as in `ended_entries`
-    from sd_db.reads import lane_delivered, stale_lane_ended  # noqa: PLC0415
+    from sd_db.reads import lane_carried, stale_lane_ended  # noqa: PLC0415
 
     for owner in dict.fromkeys(row.get("item") for row in ended):
         if {id(row) for row in stale_lane_ended(entries, owner, order)[:1]} & set(map(id, ended)):
             raise LaneError(f"sd:{owner}'s newest entry is the failure that holds sd:{item}; "
                             f"end it with `sd-ship lane cancel {owner}`")
-    for other in dict.fromkeys(one for row in ended for one in lane_delivered(row)):
-        standing = [row for row in entries if row.get("status") != "cancelled" and other in lane_delivered(row)]
+    for other in dict.fromkeys(one for row in ended for one in lane_carried(row)):
+        standing = [row for row in entries if row.get("status") != "cancelled" and other in lane_carried(row)]
         newest = max(standing, key=lambda row: order.get(row["id"], 0))
         if other != item and other not in free and any(newest is row for row in ended):
             raise LaneError(f"these failed entries hold sd:{other}'s work too, and it is open: cancelling them "
@@ -153,12 +154,12 @@ def ended_entries(entries: list[dict[str, Any]], item: int, order: dict[str, int
     or set aside: the cancel would release that work with no word (review of sd:14949). An item with a prepared
     entry of its own ends none of them: `cancel` takes that entry instead (lane prepare of sd:14949)."""
     sd_lib.import_sd_db()  # `update` already required it; the call puts the checkout's `lib/` first
-    from sd_db.reads import lane_delivered, stale_lane_ended  # noqa: PLC0415
+    from sd_db.reads import lane_carried, stale_lane_ended  # noqa: PLC0415
 
     ended = stale_lane_ended(entries, item, order)
     if ended or stale_prepared(entries, item):  # its own prepared entry is the cancel's, not a bundle's failure
         return ended
-    rode = {id(row): row for row in entries if item in lane_delivered(row)}
+    rode = {id(row): row for row in entries if item in lane_carried(row)}
     # Each read as `item`'s own, so the one rule judges them; `ref` maps a copy back to its stored row.
     copies = [{**row, "item": item, "ref": ref} for ref, row in rode.items()]
     ended = [rode[copy["ref"]] for copy in stale_lane_ended(copies, item, order)]
@@ -206,10 +207,10 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     def read_first(connection: Any) -> None:
         import sd_ship_squash  # noqa: PLC0415
         sd_lib.import_sd_db()  # `update` already required it, as in `ended_entries`
-        from sd_db.reads import lane_delivered  # noqa: PLC0415
+        from sd_db.reads import lane_carried  # noqa: PLC0415
         order.update(enqueue_order(connection, queue.repository))
-        rode = [one for row in stored(connection, queue.repository) if item in lane_delivered(row)
-                for one in lane_delivered(row) if isinstance(one, int)]
+        rode = [one for row in stored(connection, queue.repository) if item in lane_carried(row)
+                for one in lane_carried(row) if isinstance(one, int)]
         free.clear()
         free.update(found[0] for found in connection.execute(
             "SELECT id, status, fields FROM item WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(rode),))
@@ -1032,7 +1033,7 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     if last.get("enqueued_on") == this_host() and worktree.is_dir():
         head = caught_up(worktree, head)
     # A live entry on the branch or of a close refuses before the push, not at the append (sd:11087).
-    refuse_live(read_queue(queue), item, last["branch"], last.get("closes"))
+    refuse_live(read_queue(queue), item, last["branch"], sorted(_members(last)))
     holder = worktree if worktree.is_dir() and lane_git(worktree, "cat-file", "-e", f"{head}^{{commit}}") is not None \
         else root
     check_contribution(holder, queue, item, last["body"], head)  # a policy declared since the entry (sd:12016)
@@ -1040,8 +1041,8 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
               f"sd:{item}'s head {head} is not on `origin` or in this checkout; run the retry on "
               f"{last.get('enqueued_on')}, or enqueue again from a worktree that has it",
               None, lambda tip: tip_past(root, last["branch"], tip, head))
-    keep = ("repository", "item", "branch", "title", "body", "acceptance", "claim", "closes", "cited", "enqueued_on",
-            "worktree")
+    keep = ("repository", "item", "branch", "title", "body", "acceptance", "claim", "closes", "slices", "cited",
+            "enqueued_on", "worktree")
     entry = {**{key: last.get(key) for key in keep}, "id": entry_id(), "expected_head": head,
              "authority": authority, **resumes(last, head),
              "status": "pending", "enqueued_at": stamp_now(), **session_field(environ)}  # watch --mine (sd:11249)
@@ -1207,7 +1208,7 @@ def note_ended(row: dict[str, Any], root: pathlib.Path, note: Note | None = None
     if log:  # the reason is cut; the step's log holds the whole answer, a blocking finding's full text included
         body += f"; full text: {log}"
     written: dict[str, str] = {}
-    for item in dict.fromkeys([row.get("item"), *(row.get("closes") or ())]):
+    for item in sorted(_members(row), key=lambda each: each != row.get("item")):  # its own item first
         try:
             written[f"sd:{item}"] = (note or default_note)(int(item), body, sd_lib.main_worktree_root(root),
                                                             kind=kind)

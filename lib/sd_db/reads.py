@@ -1812,10 +1812,10 @@ def lane_entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def item_lane_entries(connection: sqlite3.Connection, item: int) -> list[tuple[str, int, dict]]:
-    """Each lane entry, in every repository's lane, that delivers `item` (`lane_delivered`): its key, its first row id
+    """Each lane entry, in every repository's lane, that holds `item` (`lane_carried`): its key, its first row id
     (the order the hub took it, as `sd_lane.enqueue_order` reads it) and its latest body, oldest first.
 
-    A row whose body is not a JSON object, or whose `id`, `item` or `closes` is not the shape the lane writes (a
+    A row whose body is not a JSON object, or whose `id`, `item`, `closes` or `slices` is not the shape the lane writes (a
     text id, an integer item or none, a list of integers or none), is skipped: it is no entry of this item's to
     judge, and one malformed row must not stop every move to done (pack sd:8850).
     """
@@ -1831,7 +1831,7 @@ def lane_entries_by_item(connection: sqlite3.Connection) -> dict[int, list[tuple
     found: dict[int, list[tuple[str, int, dict]]] = {}
     for row in lane_rows(connection):
         if row.entry is not None and _lane_shaped(row.entry):
-            for item in lane_delivered(row.entry):
+            for item in lane_carried(row.entry):
                 if item is not None:
                     found.setdefault(item, []).append((row.key, row.first, row.entry))
     for entries in found.values():
@@ -1855,8 +1855,8 @@ def _lane_shaped(entry: Any) -> bool:
 
     return (isinstance(entry, dict) and isinstance(entry.get("id"), str) and bool(entry["id"])
             and (entry.get("item") is None or whole(entry["item"]))
-            and (entry.get("closes") is None or (isinstance(entry["closes"], list)
-                                                 and all(whole(each) for each in entry["closes"]))))
+            and all(entry.get(name) is None or (isinstance(entry[name], list) and all(map(whole, entry[name])))
+                    for name in ("closes", "slices")))
 
 
 def lane_delivered(entry: dict) -> list:
@@ -1866,6 +1866,12 @@ def lane_delivered(entry: dict) -> list:
     push, and `teammate.start` checks a new run's items against it.
     """
     return list(dict.fromkeys([entry.get("item"), *(entry.get("closes") or ())]))
+
+
+def lane_carried(entry: dict) -> list:
+    """The items a lane entry holds: each it delivers, then each its `slices` name, which its merge leaves open
+    (sd:16349)."""
+    return list(dict.fromkeys([*lane_delivered(entry), *(entry.get("slices") or ())]))
 
 
 def undelivered_lane(connection: sqlite3.Connection, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1953,7 +1959,7 @@ def launch_notes(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Ro
         (len(prefix), prefix)).fetchall()
 
 
-__all__ += ["LANE_LIVE", "LANE_RESERVED", "LANE_TRIPPED", "breaker_hold", "build_runs", "item_lane_entries", "lane_delivered",
+__all__ += ["LANE_LIVE", "LANE_RESERVED", "LANE_TRIPPED", "breaker_hold", "build_runs", "item_lane_entries", "lane_carried", "lane_delivered",
             "lane_entries", "lane_reviewers", "launch_notes", "stale_lane_ended", "undelivered_lane"]
 
 

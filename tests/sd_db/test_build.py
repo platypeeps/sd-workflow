@@ -29,6 +29,7 @@ from sd_db import (
     ship,
     today,
     workflow,
+    writes,
 )
 from sd_db.database import connect
 from sd_db.errors import BackupError, SdDbError
@@ -461,7 +462,8 @@ class Queue(Case):
                   cancel="member") -> bool:
             self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
             if own is not None:
-                entry(member, **{"status": "merged", "expected_head": "m0", "claim": "deliver", **own})
+                entry((own := dict(own)).pop("item", member),
+                      **{"status": "merged", "expected_head": "m0", "claim": "deliver", **own})
             for older in before:
                 entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h0", "step": "prepare",
                                **older})
@@ -515,6 +517,9 @@ class Queue(Case):
             ("the lead's merge names no claim", {}, {"claim": None}, {}),
             ("the merge is another item's that closes the lead", {}, {"item": member + 1000, "closes": [lead]}, {}),
             ("the member's own merge behind it is associate-only", {}, None, {"own": {"claim": "associate-only"}}),
+            # Review of sd:16349: a mixed bundle's `deliver` merge that landed a slice of the member did not deliver it.
+            ("the merge behind it landed a slice of the member alone", {}, None,
+             {"own": {"item": member + 2000, "slices": [member]}}),
             ("landed", {"landed": True}, None, {}),
             ("no head", {"expected_head": None}, None, {}),
             ("the lead merged the bundle's own head", {"expected_head": "h2"}, None, {}),
@@ -5624,6 +5629,60 @@ class StaleClaims(Case):
         with self.db:  # one that ran before its cancel owns the item: the older run waits on nothing
             self.db.execute("UPDATE build SET run_count = 1 WHERE id = ?", (newer,))
         self.assertEqual(self.release(), [item])
+
+    def test_a_slice_a_lane_retry_merged_returns_to_ready(self):
+        """sd:16349: the lane failed a slice's entry, so the run ended; a lane Retry then merged it, and no run was
+        left to return the item. The ended run held the claim for good."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        run = self.claim()
+        self.assertTrue(build.enqueued(self.db, run["id"], [item], slices=[item]))
+        read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        self.assertTrue(build.lane_failed(self.db, read, "lane entry e1 failed: gate failed"))
+        entry = {"id": "e1", "item": item, "closes": [], "claim": "associate-only", "branch": read["branch"]}
+        for status, released in (("failed", []), ("pending", []), ("merged", [item])):
+            with self.subTest(status=status):
+                with self.db:
+                    self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)", (
+                        "lane:v1:example/repo:e1", later(build.clock(), 60), json.dumps({**entry, "status": status})))
+                self.assertEqual(self.release(), released)
+        self.assertEqual(self.statuses([item]), ["ready"])
+
+    def test_a_merge_readies_a_blocked_slice_only_when_it_answers_that_block(self):
+        """Review of sd:16349: a merge older than the block, of another branch or of an entry that names no slice
+        says nothing of it; an item blocked again by hand after its merge stays blocked."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        run = self.claim()
+        build.end(self.db, run["id"], "blocked", "the review found a blocker")
+        self.assertEqual(self.statuses([item]), ["blocked"])
+        good = {"id": "e1", "item": self.item(), "closes": [], "slices": [item], "claim": "deliver", "branch": run["branch"],
+                "status": "merged", "finished_at": later(build.clock(), 60)}
+        for wrong in ({"finished_at": later(build.clock(), -3600)}, {"finished_at": None}, {"branch": "build/sd-0"},
+                      {"slices": [], "closes": [item]}, {"status": "failed"}, {"delivery_pending": True}, {}):
+            with self.subTest(wrong=wrong):
+                with self.db:
+                    self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                    ("lane:v1:example/repo:e1", build.clock(), json.dumps({**good, **wrong})))
+                self.assertEqual(build.ready_slices(self.db), [] if wrong else [item])
+        self.assertEqual(self.statuses([item]), ["ready"])
+        transition(self.db, item, "blocked", who="operator")
+        self.assertEqual(build.ready_slices(self.db), [])
+
+    def test_a_merge_leaves_a_slice_the_operator_moved_or_parked(self):
+        """sd:16349: the merge readies only an item still in_progress, and a park it holds stays."""
+        moved, parked = self.item(), self.item()
+        build.queue(self.db, [moved, parked], who="operator")
+        run = self.claim()
+        self.assertTrue(build.enqueued(self.db, run["id"], [moved, parked], slices=[moved, parked]))
+        transition(self.db, moved, "done", who="operator")
+        workflow.edit_item(self.db, parked, {"parked": True}, who="operator", park_reason="hold")
+        read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        self.assertTrue(build.merged(self.db, read))
+        self.assertFalse(build.merged(self.db, read), "a second tick on the same read moves nothing")
+        self.assertEqual(self.statuses([moved]), ["done"])
+        row = self.db.execute("SELECT status, fields FROM item WHERE id = ?", (parked,)).fetchone()
+        self.assertEqual((row["status"], writes.status_under_park(row)), ("parked", "ready"))
 
     def test_a_live_lane_entry_keeps_a_hand_enqueued_claim(self):
         item = self.claimed()

@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 from collections.abc import Collection
+from datetime import datetime
 from typing import Any
 
 from . import paths, reads, writes
@@ -55,6 +56,7 @@ from .build_base import (
     _url_waits,
     aboard,
     asked_since,
+    branch_run,
     design_left,
     draft_design,
     github_repository,
@@ -99,6 +101,7 @@ from .build_queue import (
     lane_failed_beside,
     lane_said,
     lead_asks,
+    left,
     left_with_commits,
     queue,
     retry,
@@ -749,10 +752,12 @@ def enqueuing(connection, ident: str) -> bool:
 
 #: The result of a member a run delivered: these words around the run's id, then what holds the branch.
 DELIVERED = ("build run ", " enqueued in ")
+#: How the result of a member the branch holds only a slice of ends: `merged` returns its item to ready (sd:16349).
+SLICE = "; the merge leaves the item ready"
 
 
 def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *, held_by: str = "the lane",
-             uncited: bool = False) -> bool:
+             uncited: bool = False, slices: Collection[int] = ()) -> bool:
     """The `enqueued` step: the lease released and the members `done`, the items left `in_progress` for the lane.
 
     `delivered` is the items the lane entry delivers; the merge leaves a
@@ -762,7 +767,9 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
     unparked, with the note `skip_note` writes and no followup (sd:11248,
     the operator's ruling over sd:8960's `planning`). Not `done`: each
     reader of a lane-step run's `done` members takes them as delivered.
-    None delivers every member. The run stays open,
+    None delivers every member. `slices` is those of `delivered` the branch
+    holds only part of (`delivery_hold`): marked, so `merged` returns each
+    item, `in_progress` until then, to `ready` (sd:16349). The run stays open,
     `released_at` and `outcome` null, until step 7 ends it; `reap` skips it
     meanwhile. One compare-and-set on the run, open and not yet at a lane
     step; False, with no row changed, for a late supervisor whose run was
@@ -792,7 +799,8 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
         for member in members:
             if member not in skipped:
                 connection.execute("UPDATE build SET status = 'done', ended = ?, result = ? WHERE id = ?",
-                                   (stamp, f"{DELIVERED[0]}{ident}{DELIVERED[1]}{held_by}", member["id"]))
+                                   (stamp, f"{DELIVERED[0]}{ident}{DELIVERED[1]}{held_by}"
+                                           f"{SLICE if member['item'] in slices else ''}", member["id"]))
         for member in skipped:
             missing = f"build run {ident} enqueued no commit with a `Closes: sd:{member['item']}` trailer"
             if waits_on_operator(connection, member["item"], since):
@@ -841,10 +849,22 @@ def merged(connection, read: dict) -> bool:
     The compare-and-set matches the row read, at `enqueued` and open; the
     process columns of the supervisor that enqueued it are cleared, so the
     tick spawns a fresh one and the reap judges it as any step.
+
+    In the same transaction each item the branch held only a slice of
+    (`SLICE`), still `in_progress`, returns to `ready` for its next slice
+    (sd:16349); the lane closes the delivered ones itself.
     """
     with transaction(connection):
         check = run_host(read["owner"]) is None and picked(connection, read["build"])
-        return _after_merge(connection, read, "checking" if check else "cleaning")
+        if not _after_merge(connection, read, "checking" if check else "cleaning"):
+            return False
+        for member in _members(connection, read["build"], "done"):
+            row = connection.execute("SELECT item.status, item.fields, build.result FROM item JOIN build "
+                                     "ON build.item = item.id WHERE build.id = ?", (member["id"],)).fetchone()
+            if (row["result"] or "").endswith(SLICE) and writes.status_under_park(row) == "in_progress":
+                transition(connection, member["item"], "ready", who="build",
+                           reason=f"build run {read['id']}: a slice of it merged")
+        return True
 
 
 def _after_merge(connection, read: dict, step: str) -> bool:
@@ -1101,36 +1121,109 @@ def outside_rebuild(connection, lead: int, cited: Collection[int]) -> list[int]:
 
 
 def delivery_hold(connection, build: int, members: list[int], cited: Collection[int],
-                  asked_since: str) -> tuple[list[int], list[int], list[int], str | None]:
-    """How a build's delivery reads when it is queued: (`delivered`, `asked`, `outside`, why it may not ship or
-    None). The one rule the supervisor's enqueue (`Supervisor.enqueuing`) and `sd-ship lane enqueue --build`
+                  asked_since: str, referred: Collection[int] = (),
+                  ) -> tuple[list[int], list[int], list[int], list[int], str | None]:
+    """How a build's delivery reads when it is queued: (`delivered`, `slices`, `asked`, `outside`, why it may not
+    ship or None). The one rule the supervisor's enqueue (`Supervisor.enqueuing`) and `sd-ship lane enqueue --build`
     (sd:11280) ask, read from the branch's citations alone: a `Refs:` line keeps an item open, but the tree still
     carries what its commits wrote, so no body line hides a design from these checks (lead review of sd:11280).
 
     `delivered`: each member a trailer cites (`cited`) but one with a question since the run started, or a design
-    whose ruling was taken back (`asked`, `waits_on_operator`); `outside`: each cited item outside a rebuilt
+    whose ruling was taken back (`asked`, `waits_on_operator`); `slices`: each other member a commit's `Refs:`
+    trailer names (`referred`), which the merge leaves open (sd:16349), but an asked one, or a design: that ships
+    whole; `outside`: each cited item outside a rebuilt
     bundle (`outside_rebuild`). A delivery holds when every cited member was asked, when a delivered member
     waits on a design it leaves out (`design_left`), when an asked design rides the branch with its design.md
     written under the old ruling, or when it delivers only design (class pass of sd:10096)."""
     delivered = [item for item in members if item in cited]
-    asked = [item for item in delivered if waits_on_operator(connection, item, asked_since)]
-    delivered = [item for item in delivered if item not in asked]
-    if not delivered and asked:
-        return delivered, asked, [], (f"every cited item has an open question since the run started: "
-                                      f"{', '.join(f'sd:{item}' for item in asked)}")
-    left = design_left(connection, delivered, members)
+    designs = aboard(connection, members)
+    slices = [item for item in members if item in referred and item not in cited and item not in designs]
+    asked = [item for item in [*delivered, *slices] if waits_on_operator(connection, item, asked_since)]
+    delivered, slices = ([item for item in named if item not in asked] for named in (delivered, slices))
+    if not delivered and not slices and asked:
+        return delivered, slices, asked, [], (f"every cited item has an open question since the run started: "
+                                              f"{', '.join(f'sd:{item}' for item in asked)}")
+    left = design_left(connection, [*delivered, *slices], members)
     if left:
-        return delivered, asked, [], f"{left}; rule on the design or commit its design.md"
+        return delivered, slices, asked, [], f"{left}; rule on the design or commit its design.md"
     stale = sorted(aboard(connection, asked))
     if stale:
-        return delivered, asked, [], (f"design {', '.join(f'sd:{item}' for item in stale)} waits on the operator "
-                                      f"again, and the branch holds its design.md written under the old ruling; "
-                                      f"rule on it")
+        return delivered, slices, asked, [], (f"design {', '.join(f'sd:{item}' for item in stale)} waits on the "
+                                              f"operator again, and the branch holds its design.md written under "
+                                              f"the old ruling; rule on it")
     if delivered and aboard(connection, delivered) == set(delivered):
-        return delivered, asked, [], (f"the branch delivers only design "
-                                      f"{', '.join(f'sd:{item}' for item in delivered)}, and a design ships with "
-                                      f"code; settle what held the code items")
-    return delivered, asked, outside_rebuild(connection, build, cited), None
+        return delivered, slices, asked, [], (f"the branch delivers only design "
+                                              f"{', '.join(f'sd:{item}' for item in delivered)}, and a design ships "
+                                              f"with code; settle what held the code items")
+    return delivered, slices, asked, outside_rebuild(connection, build, cited), None
+
+
+def branch_slices(connection, branch: str, cited: Collection[int], referred: Collection[int]) -> list[int]:
+    """The items a lane entry on `branch` lands a slice of (`delivery_hold`), of the build bundle whose newest run
+    published it; none for a branch no build published (sd:16349)."""
+    ran = branch_run(connection, branch)
+    if ran is None:
+        return []
+    newest = run(connection, ran["id"])
+    members = [member["item"] for member in newest["members"]]
+    return delivery_hold(connection, newest["build"], members, cited, newest["asked_since"],
+                         set(referred) - left(connection, branch, members))[1]
+
+
+def ready_slices(connection) -> list[int]:
+    """Return to ready each blocked item whose blocked build's branch a hand enqueue then merged as a slice; the items
+    (sd:16349). The run had ended, so `merged` never sees that merge.
+
+    The merge answers the block only when the item's newest uncancelled entry names it a slice, is on that
+    build's branch and finished after the build ended. The build goes to `done` in the same transaction, so a
+    second tick, or an item blocked again by hand, moves nothing."""
+    rows = connection.execute(
+        "SELECT build.id, build.item, build.ended, runner_run.id AS run, runner_run.branch FROM build "
+        "JOIN item ON item.id = build.item JOIN runner_run ON runner_run.build = COALESCE(build.parent, build.id) "
+        "WHERE build.scope = ? AND build.status = 'blocked' AND item.status IN ('blocked', ?) "
+        "AND build.id = (SELECT MAX(id) FROM build AS newer WHERE newer.item = build.item AND newer.scope = build.scope) "
+        "AND runner_run.run = (SELECT MAX(run) FROM runner_run AS newer WHERE newer.build = runner_run.build) "
+        "ORDER BY build.item", (SCOPE, writes.PARKED)).fetchall()
+    lanes = reads.lane_entries_by_item(connection) if rows else {}
+    readied = []
+    for row in rows:
+        entry = next((entry for _key, _first, entry in reversed(lanes.get(row["item"], []))
+                      if entry.get("status") != "cancelled"), {})
+        if (entry.get("status") != "merged" or entry.get("delivery_pending") or entry.get("branch") != row["branch"]
+                or row["item"] not in (entry.get("slices") or ()) or not _later(entry.get("finished_at"), row["ended"])):
+            continue
+        try:
+            with transaction(connection):
+                if connection.execute(
+                        "UPDATE build SET status = 'done', result = ? WHERE id = ? AND status = 'blocked' AND ended = ?",
+                        (f"lane entry {entry['id']} merged a slice of it after the run ended", row["id"],
+                         row["ended"])).rowcount != 1:
+                    continue
+                item = connection.execute("SELECT status, fields FROM item WHERE id = ?", (row["item"],)).fetchone()
+                if writes.status_under_park(item) == "blocked":
+                    transition(connection, row["item"], "ready", who="build",
+                               reason=f"lane entry {entry['id']} merged a slice of it, from build run {row['run']}")
+                    readied.append(row["item"])
+        except writes.TransitionRefused:
+            continue  # a row only its source moves: one refusal must not stop the tick
+    return readied
+
+
+def _later(stamp: Any, than: Any) -> bool:
+    """Whether ISO time `stamp` is at or after `than`; False when either does not read."""
+    try:
+        return datetime.fromisoformat(stamp) >= datetime.fromisoformat(than)
+    except (TypeError, ValueError):
+        return False
+
+
+def landed(connection, branch: str) -> bool:
+    """Whether the newest lane entry on `branch` merged; False when it does not read."""
+    try:
+        _lane_entry(connection, branch, takes=("merged",))
+    except BuildRefused:
+        return False
+    return True
 
 
 def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:

@@ -70,18 +70,21 @@ def follow_build(refused: BuildRefused, reads: int, again: list[str] | None, wri
 
 
 def delivering_entry(connection: Any, repository: str, item: int, *, cancelled: bool = False) -> dict[str, Any] | None:
-    """The newest entry not cancelled that delivers `item`: its own, or a bundle's that `closes` it, whoever
+    """The newest entry not cancelled that holds `item`: its own, or a bundle's that `closes` it or lands a slice, whoever
     enqueued it (`--mine` too, lead review round 4 of sd:11249). With `cancelled`, a cancelled one too: `--mine`
     reads an operator's cancel as the item's end (lead review round 6 of sd:11249); enqueue refuses a second live
     entry, so none older still runs behind it.
 
     A bundle's entry is keyed by its lead; each other member rides in
     `closes`, so `newest_entry` alone found none for it (review of sd:10908).
+    An entry that holds `item` as a slice alone comes back as the `associate-only` claim it is for that item:
+    its merge leaves the item open, so a build that blocked after it speaks (`build_ended_last`, sd:16349).
     """
     order = enqueue_order(connection, repository)
-    return max((row for row in stored(connection, repository) if (cancelled or row.get("status") != "cancelled")
-                and str(item) in {str(row.get("item")), *(str(number) for number in row.get("closes") or ())}),
-               key=lambda row: order.get(row["id"], 0), default=None)
+    found = max((row for row in stored(connection, repository) if (cancelled or row.get("status") != "cancelled")
+                 and item in _members(row)),
+                key=lambda row: order.get(row["id"], 0), default=None)
+    return found if found is None or item in _members({**found, "slices": None}) else {**found, "claim": "associate-only"}
 
 
 def newest_build(connection: Any, item: int) -> dict[str, Any] | None:

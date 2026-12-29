@@ -202,18 +202,22 @@ class LaneSteps:
         # A rebuild of a lane-failed bundle can hold that bundle's trailers (`start_point`), and the start read
         # them once: one a revert hid there, revived since, would close an item no one selected. Read again
         # here, each outside the bundle stays open (class pass of build/sd-1808).
-        delivered, asked, outside, held = build.delivery_hold(self.db, self.row["build"], [self.lead, *self.others],
-                                                               cited, self.row["asked_since"])
+        # A member a `Refs:` trailer alone names has a slice on the branch: it lands, its item stays open (sd:16349).
+        delivered, slices, asked, outside, held = build.delivery_hold(
+            self.db, self.row["build"], [self.lead, *self.others], cited, self.row["asked_since"],
+            self.referred(head))
+        lands = [*delivered, *slices]
         if held:  # all asked delivers nothing to retry; any other hold names what to settle first
-            return self.finish("blocked", f"{held}, then Retry" if delivered else held)
+            return self.finish("blocked", f"{held}, then Retry" if lands else held)
         if outside:
             self.once("outside", lambda: add_note(
                 self.db, self.lead, "comment", f"Build run {self.ident}: {self.row['branch']} has commits that "
                 f"close {', '.join(f'sd:{item}' for item in outside)}, outside this bundle; a `Refs:` line in the "
                 f"body keeps each open"))
-        if asked or outside:
-            # The lane closes every open item a branch trailer cites; a `Refs:` line keeps these open.
-            kept = with_refs(body, [*asked, *outside])
+        if asked or outside or slices:
+            # The lane closes every open item a branch trailer cites; a `Refs:` line keeps these open. A delivering
+            # enqueue also refuses an open item the Summary names and no line does (`closing_set_incomplete`).
+            kept = with_refs(body, [*asked, *outside, *slices])
             if kept is None:
                 return self.finish("blocked", f"the body at {self.body} ends inside a code fence or a comment, "
                                               f"so no `Refs:` line added after it keeps an item open; close it, "
@@ -221,21 +225,21 @@ class LaneSteps:
             if kept != body:
                 body = kept
                 self.body.write_text(body, encoding="utf-8")
-        if not delivered:
-            return self.finish("blocked", "the branch delivers no item: no commit has a `Closes: sd:N` trailer "
-                                          "for one of the run's items")
+        if not lands:
+            return self.finish("blocked", "the branch delivers no item: no commit has a `Closes: sd:N` trailer, "
+                                          "or a `Refs: sd:N` one for a slice, for one of the run's items")
         stacked = None if unmanaged else self.stacked()
         if stacked:  # the lane merges only into the default base (sd:14233)
             return self.finish("blocked", f"stacked on {stacked[0]}: land by hand; {self.row['branch']} holds the "
                                           f"head of {stacked[1]}, and the lane merges only into "
                                           f"{self.default_base().removeprefix('origin/')}")
         if not unmanaged:
-            entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
+            entry = lane_entry(self.tools.ship, self.work, lands, branch=self.row["branch"], env=self.env,
                                branchless=build.lane_failed_start(self.db, self.row["build"]) is None)
             # Only this run's branch's entry is its own (`lane_entry`): a rebuild that starts at a failed
             # bundle's head (`start_point`) shares that head with the old failed entry (review of build/sd-1808).
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered, head)
+                return self.lane_done(entry, lands, slices, head)
         try:
             title = self.title.read_text(encoding="utf-8").strip()
         except (OSError, ValueError):  # missing or not UTF-8: refused just below
@@ -251,18 +255,20 @@ class LaneSteps:
         if unmanaged:
             return self.publish(head, title, delivered)
         out = self.out("enqueue")
-        items = [arg for item in delivered for arg in ("--item", str(item))]
+        # An associate-only claim closes nothing and takes one item; any other slice rides it (sd:16349).
+        items = [arg for item in delivered or slices[:1] for arg in ("--item", str(item))]
+        claim = "--deliver" if delivered else "--associate-only"
         for attempt in range(1, ENQUEUE_TRIES + 1):
             self.empty(out, "enqueue")
             # The run is each delivered item's whole delivery, so it is the last pull request: `--deliver`.
-            self.child([*self.tools.ship, "-C", str(self.work), "lane", "enqueue", *items, "--deliver", "--title",
+            self.child([*self.tools.ship, "-C", str(self.work), "lane", "enqueue", *items, claim, "--title",
                         title, "--body-file", str(self.body), "--expected-head", head], cwd=self.work, name="enqueue")
             try:
                 answer = json.loads(out.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 answer = None
             if isinstance(answer, dict) and answer.get("ok") is True:
-                return self.lane_done(answer, delivered, head)
+                return self.lane_done(answer, lands, slices, head)
             # pack sd:10420: the enqueue imports an earlier version's queue file first, and then refuses an item
             # that file queued or ended at this head; the shared queue says whether that entry is this head, read
             # as before the enqueue: an entry the lane failed is the run's, for the watch to end, not to requeue.
@@ -270,14 +276,14 @@ class LaneSteps:
             # an unread one leaves it to the next enqueue, which refuses an item already queued at this head.
             again = isinstance(answer, dict) and answer.get("code") == HUB_UNAVAILABLE and attempt < ENQUEUE_TRIES
             try:
-                entry = lane_entry(self.tools.ship, self.work, delivered, branch=self.row["branch"], env=self.env,
+                entry = lane_entry(self.tools.ship, self.work, lands, branch=self.row["branch"], env=self.env,
                                    branchless=build.lane_failed_start(self.db, self.row["build"]) is None)
             except Unread:
                 if not again:
                     raise
                 entry = None
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered, head)
+                return self.lane_done(entry, lands, slices, head)
             if not again:  # sd:11504: only a hub that did not answer is asked again, once it answers
                 break
             if not self.hub_back():
@@ -307,21 +313,21 @@ class LaneSteps:
                 if time.monotonic() >= stop:
                     return False
 
-    def unfinished_aside(self, head: str, delivered: list[int]) -> bool:
+    def unfinished_aside(self, head: str, lands: list[int]) -> bool:
         """Whether a member the run skipped may have unfinished work on the branch (`uncited`, review of
         sd:11248); False when it skipped none."""
         members = [self.lead, *self.others]
-        return any(item not in delivered for item in members) and self.uncited(head, members)
+        return any(item not in lands for item in members) and self.uncited(head, members)
 
-    def lane_done(self, entry: dict, delivered: list[int], head: str) -> str | dict:
-        if build.enqueued(self.db, self.ident, delivered, uncited=self.unfinished_aside(head, delivered)):
-            add_note(self.db, delivered[0], "comment",
+    def lane_done(self, entry: dict, lands: list[int], slices: list[int], head: str) -> str | dict:
+        if build.enqueued(self.db, self.ident, lands, slices=slices, uncited=self.unfinished_aside(head, lands)):
+            add_note(self.db, lands[0], "comment",
                      f"Build run {self.ident} enqueued {self.row['branch']} in the lane"
                      f"{' as entry ' + str(entry.get('id')) if entry.get('id') else ''}")
             return "enqueued"
         if self.fresh()["cancel_requested"]:
             return self.finish("blocked", f"a cancel was asked after the lane entry was written; cancel it with "
-                                          f"`sd-ship lane cancel {delivered[0]}`")
+                                          f"`sd-ship lane cancel {lands[0]}`")
         raise Lost
 
     def publish(self, head: str, title: str, delivered: list[int]) -> str | dict:

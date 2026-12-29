@@ -13,6 +13,21 @@ import sd_lib
 from sd_lane_base import HUB_UNAVAILABLE, LaneError, lane_git
 
 
+def entry_slices(connection: Any, entry: dict[str, Any], commits: list[tuple[str, str]],
+                 parents: dict[str, tuple[str, ...]]) -> dict[str, list[int]]:
+    """`entry`'s `slices`, or {}: the members of the build on its branch whose work it lands and whose item its merge
+    leaves open (`build.branch_slices`), so a watch, a claim and a second enqueue find each (sd:16349). An item a
+    delivering claim names is closed, and no slice."""
+    import sd_ship_body  # noqa: PLC0415
+    sd_lib.import_sd_db()
+    from sd_db import build  # noqa: PLC0415
+    found = build.branch_slices(connection, entry["branch"], sd_ship_body.cited_ids(entry["body"], commits, parents),
+                                sd_ship_body.trailer_refs(commits, parents))
+    closing = {entry["item"], *entry["closes"]} if entry["claim"] == "deliver" else set()
+    slices = [item for item in found if item not in closing]
+    return {"slices": slices} if slices else {}
+
+
 def refuse_teammate(connection: Any, entry: dict[str, Any]) -> None:
     """Refuse an entry delivering an item an open teammate run holds (`sd_ship_body.refuse_teammate_held`, pack sd:7221):
     the claimed item, each `--item` and each cited close; `sd-ship merge` checks the set again before it publishes.

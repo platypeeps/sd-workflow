@@ -1020,7 +1020,7 @@ def _closed_lanes(connection, cutoff: str) -> list[str]:
     stays at any age: without one, that repository's manual merges leave the share. By row id, not by
     stamp: a skewed clock orders nothing here. Read under the caller's write lock.
     """
-    from .reads import lane_delivered
+    from .reads import lane_carried
 
     rows = connection.execute(
         "SELECT newest.key, newest.timestamp, newest.body FROM state AS newest WHERE newest.id IN ("
@@ -1039,8 +1039,8 @@ def _closed_lanes(connection, cutoff: str) -> list[str]:
         if isinstance(entry, dict) and isinstance(entry.get("repository"), str):
             serving[entry["repository"].lower()] = key
         try:
-            named = {item for item in lane_delivered(entry) if item is not None} if isinstance(entry, dict) else None
-        except TypeError:  # a `closes` that is not a list
+            named = {item for item in lane_carried(entry) if item is not None} if isinstance(entry, dict) else None
+        except TypeError:  # a `closes` or `slices` that is not a list
             named = None
         if named is None:
             continue  # names nothing readable: it keeps nothing and goes nowhere

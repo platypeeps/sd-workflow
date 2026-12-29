@@ -157,8 +157,8 @@ def design_left(connection, items) -> str | None:
 def lane_holding(connection, item: int) -> str | None:
     """Why a lane entry still delivers `item`, or None (pack sd:7288).
 
-    A pending, running or prepared entry delivers its item and its closes
-    (`reads.lane_delivered`). A merged entry that claimed delivery owes each
+    A pending, running or prepared entry holds its item, closes and slices
+    (`reads.lane_carried`). A merged entry that claimed delivery owes each
     of them a close until a status note on it records `delivered at` the
     merge commit, the sentence every delivering transition writes
     (`reads.done_delivered_at`), or the comment a second delivery of a done
@@ -173,9 +173,10 @@ def lane_holding(connection, item: int) -> str | None:
             entry = json.loads(row["body"])
         except (TypeError, ValueError):
             entry = None
-        if not isinstance(entry, dict) or not isinstance(entry.get("closes") or [], list):
+        if not isinstance(entry, dict) or not all(
+                isinstance(entry.get(name) or [], list) for name in ("closes", "slices")):
             return f"lane entry {row['key']} is unreadable, so whether it delivers item {item} is unknown"
-        if item not in reads.lane_delivered(entry):
+        if item not in reads.lane_carried(entry):
             continue
         status, where = entry.get("status"), f"lane entry {entry.get('id')} of sd:{entry.get('item')}"
         if status in reads.LANE_LIVE:
@@ -183,7 +184,7 @@ def lane_holding(connection, item: int) -> str | None:
         if status == reads.LANE_TRIPPED:  # it lands once released (pack sd:13602)
             return (f"item {item} is delivered by tripped {where}; release it with `sd-ship lane release` "
                     "or cancel it with `sd-ship lane cancel`")
-        if entry.get("claim") != "deliver" or status not in ("merged", "failed"):
+        if entry.get("claim") != "deliver" or status not in ("merged", "failed") or item not in reads.lane_delivered(entry):
             continue
         commit = entry.get("merge_commit")
         if status == "failed":

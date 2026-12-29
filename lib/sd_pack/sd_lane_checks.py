@@ -53,7 +53,7 @@ from sd_lane_base import (
     this_host,
 )
 from sd_lane_git import at_head, catch_up_of, caught_up, read_git
-from sd_lane_owners import refuse_delivered, refuse_unowned_manual
+from sd_lane_owners import entry_slices, refuse_delivered, refuse_unowned_manual
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,
@@ -135,9 +135,10 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
         check_convention(worktree, title, base, head, queue.environ, skip, queue=queue, items=(item, *closes))
         check_contribution(worktree, queue, item, body, head)
         check_docs(worktree, body, base)
+        commits = unreverted(worktree, head, branch_commits(worktree, base, head, skip), base)
+        parents = branch_parents(worktree, base, head)
+        entry.update(on_hub(queue, lambda connection: entry_slices(connection, entry, commits, parents), write=False))
         if claim == "deliver":  # an associate-only claim closes nothing (sd:3365)
-            commits = unreverted(worktree, head, branch_commits(worktree, base, head, skip), base)
-            parents = branch_parents(worktree, base, head)
             cited, left = on_hub(queue, lambda connection: (
                 cited_closes(connection, item, body, commits, closes, parents, branch),
                 left_cited(connection, branch, body, commits, parents)))
@@ -155,7 +156,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
         as_prepare(sd_ship_body.refuse_long_body, entry["body"], item)  # with the sections added above (sd:15936)
-        refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
+        refuse_live(fresh, item, branch, [*entry["closes"], *entry.get("slices", ())])  # cited closes too, before the push
         on_hub(queue, lambda connection: refuse_delivered(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
@@ -190,13 +191,11 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str],
                expected_head: str | None = None) -> dict[str, Any]:
     """`lane enqueue --build N` (sd:11280): the long form's arguments, read from build N's newest run.
 
-    The worktree and branch are the run's; the title and body its files
-    (`build_files`); the items each member a `Closes: sd:N` trailer of the
-    branch cites, the lead's first, as the supervisor reads its delivery;
-    the head the lead pass `sd-review` or the run recorded on the branch
-    (`sd_lib.lead_review_key`), so a worktree that moved since refuses
-    `head_moved` in `enqueue_entry`, as `--expected-head` does. The claim
-    is `--deliver`: a build is each member's whole delivery.
+    The worktree and branch are the run's; the title and body its files (`build_files`); the items each member a
+    `Closes: sd:N` trailer of the branch cites, the lead's first, as the supervisor reads its delivery; the head
+    the lead pass `sd-review` or the run recorded on the branch (`sd_lib.lead_review_key`), so a worktree that
+    moved since refuses `head_moved` in `enqueue_entry`, as `--expected-head` does. The claim is `deliver`, or
+    `associate-only` with one item when the commits hold slices alone (`build_delivery`, sd:16349).
 
     `expected_head` names a lead fix commit past that pass (sd:12115): it
     stands for the pass's head, and the lane reviews it in full unless a
@@ -262,36 +261,37 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str],
     import sd_ship_body  # noqa: PLC0415
     commits = unreverted(worktree, head, branch_commits(worktree, base, head,
                                                         imported(worktree, base, head, environ)), base)
-    cited = set(sd_ship_body.cited_ids(body, commits, branch_parents(worktree, base, head)))
+    parents = branch_parents(worktree, base, head)
+    cited, referred = set(sd_ship_body.cited_ids(body, commits, parents)), sd_ship_body.trailer_refs(commits, parents)
     members = [member["item"] for member in run["members"]]
-    items = on_hub(queue, lambda connection: build_delivery(connection, run, members, cited, body), write=False)
+    items, claim = on_hub(queue, lambda db: build_delivery(db, run, members, cited, referred, body), write=False)
     if not items:
-        raise LaneError(f"no commit of {branch} up to {head[:12]} has a `Closes: sd:N` trailer for one of build "
-                        f"{build_id}'s items; nothing was queued")
-    return {"worktree": worktree, "items": items, "title": title, "body_file": body_file, "expected_head": head}
+        raise LaneError(f"no commit of {branch} up to {head[:12]} has a `Closes: sd:N` trailer, or a `Refs: sd:N` one "
+                        f"for a slice, for one of build {build_id}'s items; nothing was queued")
+    return {"worktree": worktree, "items": items, "claim": claim, "title": title, "body_file": body_file,
+            "expected_head": head}
 
 
 def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cited: set[int],
-                   body: str) -> list[int]:
-    """The items `--build` claims. First the supervisor's own rule, `build.delivery_hold` (`Supervisor.enqueuing`),
-    over every member the branch cites, whatever the body says: a `Refs:` line keeps an item open but does not
-    take its design.md out of the tree (lead review of sd:11280). A hold there refuses.
+                   referred: set[int], body: str) -> tuple[list[int], str]:
+    """The items `--build` names, and its claim. First the supervisor's own rule, `build.delivery_hold`
+    (`Supervisor.enqueuing`), over every member the branch cites, whatever the body says: a `Refs:` line keeps an
+    item open but does not take its design.md out of the tree (lead review of sd:11280). A hold there refuses.
 
-    Then the lane's reading of the body: a member a `Refs:` line keeps open, or one the operator cancelled on
-    its own (`build.left`), is no item; naming one with --item would close or refuse it. A member the
-    supervisor found asked, or an item outside a rebuilt bundle, refuses unless a `Refs:` line keeps it open:
-    the supervisor writes that line itself, and this reads the body as it is. A member whose design the
-    lane's set leaves out refuses too."""
+    Then the lane's reading of the body: a member a `Refs:` line keeps open, or one the operator cancelled on its own
+    (`build.left`), is no item. A member the supervisor found asked, or an item outside a rebuilt bundle, refuses
+    unless a `Refs:` line, which the supervisor writes itself, keeps it open; so does a design the set leaves out."""
     import sd_ship_body  # noqa: PLC0415
     require_sd_db()
     from sd_db import build  # noqa: PLC0415
-    _delivered, asked, outside, hold = build.delivery_hold(connection, run["build"], members, cited,
-                                                            run["asked_since"])
+    _delivered, slices, asked, outside, hold = build.delivery_hold(
+        connection, run["build"], members, cited, run["asked_since"],
+        referred - build.left(connection, str(run["branch"]), members))
     if hold:
         raise LaneError(f"{hold}, then enqueue again; nothing was queued")
     kept = sd_ship_body.referenced_ids(body) | build.left(connection, str(run["branch"]), members)
     items = [item for item in members if item in cited and item not in kept]
-    held = [item for item in [*asked, *outside] if item not in kept]
+    held = [item for item in [*asked, *outside] if item in cited and item not in kept]
     if held:
         named = ", ".join(f"sd:{item}" for item in held)
         raise LaneError(f"{named}: a question since the run started, or outside the rebuilt bundle; the branch "
@@ -305,7 +305,7 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
         raise LaneError(f"the branch delivers only design {', '.join(f'sd:{item}' for item in items)} once the "
                         f"body's `Refs:` lines and lone cancels keep the rest open, and a design ships with "
                         f"code; nothing was queued")
-    return items
+    return (items, "deliver") if items else (slices[:1], "associate-only")
 
 
 def session_field(environ: dict[str, str]) -> dict[str, str]:
@@ -873,7 +873,8 @@ def side_pass(worktree: pathlib.Path, head: str,
     first = publish_git(worktree, "rev-list", "--first-parent", f"--max-count={len(commits)}", head)
     line = set(first.stdout.split()) if first and first.returncode == 0 else {sha for sha, _ in commits}
     proved = {sha: _undone(worktree, sha, sides[sha], commits, line) for sha, message in commits
-              if sha in sides and sd_ship_body.cited_ids("", [(sha, message)])}
+              if sha in sides and (sd_ship_body.cited_ids("", [(sha, message)]) or
+                                   sd_ship_body.trailer_refs([(sha, message)]))}
     return ([(sha, "" if proved.get(sha) else message) for sha, message in commits],
             {sha for sha, verdict in proved.items() if verdict is not None})
 
@@ -1040,7 +1041,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
 
     A `revert:` commit that names no sha escapes `sd_ship_body.kept_commits`:
     system sd:8242 closed though the branch undid its commit and fixes. A
-    commit with a `Closes:` line counts as undone when the files it
+    commit with a `Closes:` or `Refs:` line counts as undone when the files it
     changed read at `head` as before it, or as at `head`'s merge base
     with `origin/<base>`, and a revert put them there. The second read
     catches a cited commit stacked on an earlier one, or one main moved
@@ -1300,7 +1301,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
     kept = []
     moved: dict[str, str] = {}
     for index, (sha, message) in enumerate(listed):
-        if (sha not in settled and "Closes:" in message
+        if (sha not in settled and ("Closes:" in message or sd_ship_body.trailer_refs([(sha, message)]))
               and any(sd_ship_body.reverts_another(later) for _, later in commits[:index])):
             names = [name for name in fields("diff-tree", "--no-commit-id", "--name-only", "-z", "-r", sha) or [] if name]
             # The cited commit's own renames, new name to old: a failed read keeps the commit.

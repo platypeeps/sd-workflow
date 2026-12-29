@@ -599,11 +599,12 @@ def interactive_builders(connection: Any, now: str, key: Any) -> tuple[list[dict
 
 
 def cited(worktree: Path, base: str, head: str, body: str,
-          environ: dict[str, str] | None = None) -> set[int] | None:
+          environ: dict[str, str] | None = None, *, refs: bool = False) -> set[int] | None:
     """The items the lane reads the branch as delivering, as `lane enqueue --deliver` reads them; None when unread.
 
     `sd_ship_body.cited_ids` over the commits `head` adds to `base` and the
-    body: each `Closes: sd:N` trailer, less a reverted commit's.
+    body: each `Closes: sd:N` trailer, less a reverted commit's. With `refs`,
+    the items the same commits only refer to (`trailer_refs`, sd:16349).
     """
     import sd_lane
     import sd_ship_body
@@ -614,7 +615,7 @@ def cited(worktree: Path, base: str, head: str, body: str,
         parents = sd_lane.branch_parents(worktree, branch, head)
     except sd_lane.LaneError:
         return None
-    return set(sd_ship_body.cited_ids(body, commits, parents))
+    return sd_ship_body.trailer_refs(commits, parents) if refs else set(sd_ship_body.cited_ids(body, commits, parents))
 
 
 def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str, *,
