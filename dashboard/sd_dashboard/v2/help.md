@@ -114,6 +114,7 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
 
 - A hub refresh publishes the hub-pin tag. The pin now: {live:hub_pin}.
 - The hub and each satellite run repo-sync-follow every 5 minutes and move to the pin.
+- The hub-pin tag also moves a satellite's plugin checkouts: the follow run fast-forwards each registered one to the commit the tag names, never past it. One that is dirty, detached, on another branch or locked stays, and the job's log names it. A plugin merge alone does not move the tag, so it arrives with the next move of `system` or the pack.
 - machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
 - Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
 - `~/.claude/CLAUDE.md` is generated: `agent-prompt.sh` writes `system`'s `prompt/shared.md`, then the config repository's `agent-prompt/local.md` overlay. Edit those, not the generated file.
