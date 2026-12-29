@@ -128,7 +128,7 @@ class TheFacets(health.Collectors, ScreenCase):
         row = {name: re.findall(rf'<tr data-id="facets:{name}".*?</tr>', R["rows"], re.S)[0] for name in JOBS}
         self.assertIn('<b>tidy</b><span class="sub">Tidies the sample folder.</span>', row["tidy"])
         self.assertIn('data-facet="result" data-label="Key result"><span class="has">the folder is empty</span>', row["tidy"], "the overview shows the result itself")
-        self.assertIn('<td class="gap" data-facet="term" data-label="Term"><span class="hole">no date</span></td>', row["bare"])
+        self.assertIn('<td class="gap" data-facet="term" data-label="Term" data-sort-value=""><span class="hole">no date</span></td>', row["bare"])
         self.assertIn('<span class="hole">no owner text</span>', row["bare"])
         self.assertIn('<span class="g-caution" aria-hidden="true">▲</span> passed</span><span class="sub">2026-09-05</span>', row["late"])
         self.assertIn('<span class="g-unknown" aria-hidden="true">▨</span> not read', row["gone"])
@@ -174,6 +174,19 @@ R.off = pick('facets:tidy'); R.on = pick('facets:bare');""", schedules=found)
         self.assertIn("Installed, idle.", R["on"])
         self.assertIn("</span> unloaded</span>", R["off"])
         self.assertNotIn("Installed", R["off"])
+
+    def test_term_and_fails_sort_as_a_date_and_a_time(self):
+        """The shell sorts a cell by data-sort-value, else by its words, where 2 Apr comes before 8 Mar and 10 min before 2 h."""
+        R = self.view("R.rows = ELS['facets-rows'].html;")
+        keys = {name: dict(re.findall(r'data-facet="(term|fails)"[^>]* data-sort-value="([^"]*)"', re.findall(rf'<tr data-id="facets:{name}".*?</tr>', R["rows"], re.S)[0])) for name in JOBS}
+        self.assertEqual(keys["tidy"], {"term": "2027-01-31", "fails": "600"})
+        self.assertEqual(keys["late"], {"term": "2026-09-05", "fails": "7200"})
+        self.assertEqual(keys["typo"], {"term": "", "fails": ""}, "what is not read sorts last")
+        self.assertGreater(int(keys["bare"]["fails"]), 10 ** 6, "no limit is the longest")
+
+    def test_a_path_in_a_jobs_words_breaks_at_its_separators(self):
+        R = self.view("R.rows = ELS['facets-rows'].html;", schedules=self.schedules({"path": '# Reads samples/long_name.md.\nJOB_COMMAND="true"\n'}))
+        self.assertIn('<span class="sub">Reads samples/<wbr>long_<wbr>name.<wbr>md.</span>', R["rows"])
 
     def test_a_long_responsibility_folds_and_a_short_one_does_not(self):
         long = "Moves the sample files. " * 20

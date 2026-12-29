@@ -35,6 +35,8 @@
   const n = f => listed({ ...F, ...f }).length;
   const filtering = () => !!(F.kind || F.show || F.facet || F.q);
 
+  // A long path breaks after a separator, not inside a word.
+  const paths = text => text.split(/(?<=[/._])(?=\w)/).map((part, i) => html`${i ? html`<wbr>` : ''}${part}`);
   const mark = f => f.state === 'ok' ? html`<span class="has">${f.short}</span>` : f.state === 'gap' ? html`<span class="hole">${f.short}</span>`
     : html`<span class="look"><span class="g-${f.state}" aria-hidden="true">${GLYPH[f.state]}</span> ${f.short}</span>`;
 
@@ -65,8 +67,8 @@
   function rows() {
     const list = listed();
     put($('facets-count'), html`${window.shell.list.count(list.length, JOBS.length, 'job')}`);
-    put($('facets-rows'), html`${list.length ? list.map(j => html`<tr data-id="${j.id}" aria-selected="${String(j.id === selected)}"><td class="job"><b>${j.name}</b><span class="sub">${j.facets.owns.state === 'ok' ? j.about : mark(j.facets.owns)}</span></td>${
-      FACETS.slice(1).map(([id, name]) => { const f = j.facets[id]; return html`<td class="${f.state}" data-facet="${id}" data-label="${name}">${mark(f)}${f.sub ? html`<span class="sub">${f.sub}</span>` : ''}</td>`; })}</tr>`)
+    put($('facets-rows'), html`${list.length ? list.map(j => html`<tr data-id="${j.id}" aria-selected="${String(j.id === selected)}"><td class="job"><b>${j.name}</b><span class="sub">${j.facets.owns.state === 'ok' ? paths(j.about) : mark(j.facets.owns)}</span></td>${
+      FACETS.slice(1).map(([id, name]) => { const f = j.facets[id]; return html`<td class="${f.state}" data-facet="${id}" data-label="${name}"${f.sort != null ? html` data-sort-value="${f.sort}"` : ''}>${mark(f)}${f.sub ? html`<span class="sub">${f.sub}</span>` : ''}</td>`; })}</tr>`)
       : JOBS.length ? html`<tr><td colspan="${FACETS.length}" class="empty">No job matches. Clear all shows every job.</td></tr>` : ''}`);
   }
   function draw() { lamps(); strip(); filters(); rows(); }

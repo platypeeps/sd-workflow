@@ -2,7 +2,7 @@
 operations, cadence, key result, engagement, term, status), then failure handling, spend limits and proof.
 
 Read from the job's file alone (`sd_db.job_file`); cadence and status are launchd's, and the page words them. A facet is
-`{state, short, sub, text}`: `ok` states it, `gap` does not, `caution` states something to look at, `unknown` was not
+`{state, short, sub, text, sort}`: `ok` states it, `gap` does not, `caution` states something to look at, `unknown` was not
 read. Counts and MCP server names stand for the scope: no prompt, command or tool rule leaves here.
 """
 
@@ -20,8 +20,9 @@ _GROUP = re.compile(r'\((?:\\.|"(?:\\.|[^"\\])*"|[^()"\\])*\)', re.S)
 _UNITS = {"": "s", "s": "s", "m": "min", "h": "h"}
 
 
-def _facet(state: str, short: str, text: str, sub: str = "") -> dict:
-    return {"state": state, "short": short, "sub": sub, "text": text}
+def _facet(state: str, short: str, text: str, sub: str = "", sort: str | None = None) -> dict:
+    """`sort` is the column's sort value where `short` does not sort as what it means; "" sorts last."""
+    return {"state": state, "short": short, "sub": sub, "text": text, "sort": sort}
 
 
 def unread(why: str) -> dict:
@@ -73,29 +74,29 @@ def _scope(values: dict[str, str], kind: str, args: str) -> dict:
 
 def _term(review: str, today: str) -> dict:
     if not review:
-        return _facet("gap", "no date", "No “# Review by:” line: nothing says when to ask if this job should still run.")
+        return _facet("gap", "no date", "No “# Review by:” line: nothing says when to ask if this job should still run.", sort="")
     try:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", review):
             raise ValueError
         day = dt.date.fromisoformat(review)
     except ValueError:
-        return _facet("caution", "bad date", f"“# Review by: {review}” is not a date. Write it as YYYY-MM-DD.")
+        return _facet("caution", "bad date", f"“# Review by: {review}” is not a date. Write it as YYYY-MM-DD.", sort="")
     if review < today:
-        return _facet("caution", "passed", f"The review date passed: {review}. Keep the job with a new date, or remove it.", review)
-    return _facet("ok", f"{day.day} {day:%b}", f"Review it by {review}.", str(day.year))
+        return _facet("caution", "passed", f"The review date passed: {review}. Keep the job with a new date, or remove it.", review, review)
+    return _facet("ok", f"{day.day} {day:%b}", f"Review it by {review}.", str(day.year), review)
 
 
 def _fails(limit: str) -> dict:
     found = re.fullmatch(r"(\d{1,9})([smh]?)", limit)
     if limit and not found:
-        return _facet("unknown", "not read", f"JOB_TIMEOUT is “{limit}”, which this page cannot read as a time.")
+        return _facet("unknown", "not read", f"JOB_TIMEOUT is “{limit}”, which this page cannot read as a time.", sort="")
     if found and int(found[1]) == 0:
-        return _facet("caution", "no limit", "JOB_TIMEOUT=0: a run that hangs is never stopped, and holds the job's next runs.")
+        return _facet("caution", "no limit", "JOB_TIMEOUT=0: a run that hangs is never stopped, and holds the job's next runs.", sort="999999999")
     then = " Past it a run is stopped with exit 124. Three in a row pause the schedule, with one try every 30 minutes."
     if not found:
-        return _facet("ok", "2 h", "No JOB_TIMEOUT: the runner's 2 hours hold, or its CRON_JOBS_JOB_TIMEOUT." + then, "default")
+        return _facet("ok", "2 h", "No JOB_TIMEOUT: the runner's 2 hours hold, or its CRON_JOBS_JOB_TIMEOUT." + then, "default", "7200")
     short = f"{int(found[1])} {_UNITS[found[2]]}"
-    return _facet("ok", short, f"One run may take {short}.{then}")
+    return _facet("ok", short, f"One run may take {short}.{then}", sort=str(int(found[1]) * {"m": 60, "h": 3600}.get(found[2], 1)))
 
 
 def _spend(values: dict[str, str], kind: str, args: str) -> dict:
