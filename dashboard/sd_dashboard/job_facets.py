@@ -16,6 +16,8 @@ from sd_db.job_file import JobFile
 IDS = ("owns", "scope", "result", "speaks", "term", "fails", "spend", "proof")
 #: A command that runs an agent. One inside a script the command starts does not show in the file.
 AGENT = re.compile(r"\b(?:claude\b[^;&|\n]*?\s(?:-p|--print)|codex\s+exec|opencode\s+run|gemini\s+-p)\b")
+#: The runner reads these for a JOB_PROMPT only (docs/design/jobs.md), so none says what a JOB_COMMAND does.
+PROMPT_ONLY = {"JOB_CLAUDE_ARGS", "JOB_MODEL", "JOB_ALLOWED_TOOLS", "JOB_DISALLOWED_TOOLS", "JOB_MCP_SERVERS", "JOB_UNRESTRICTED", "JOB_RESULT_OK"}
 _GROUP = re.compile(r'\((?:\\.|"(?:\\.|[^"\\])*"|[^()"\\])*\)', re.S)
 _UNITS = {"": "s", "s": "s", "m": "min", "h": "h"}
 
@@ -47,6 +49,9 @@ def _flag(text: str, name: str) -> list[str]:
 
 
 def _scope(values: dict[str, str], kind: str, args: str) -> dict:
+    allowlist, unrestricted = values.get("JOB_ALLOWED_TOOLS", ""), values.get("JOB_UNRESTRICTED", "")
+    if unrestricted and (allowlist or unrestricted != "1"):
+        return _facet("caution", "refused", "The runner refuses this file, so the job does not run: JOB_UNRESTRICTED may only be 1, and never beside JOB_ALLOWED_TOOLS.")
     where = f" It starts in {values.get('JOB_DIR') or '$HOME'}."
     if kind == "script":
         return _facet("ok", "script", "A plain command, run as you. The runner limits nothing it touches." + where)
@@ -63,11 +68,11 @@ def _scope(values: dict[str, str], kind: str, args: str) -> dict:
     denied = _tools(values.get("JOB_DISALLOWED_TOOLS", ""))
     named = {tool for tool in denied if not tool.startswith("$")}
     also = f" It blocks rules of {_plural(len(named), 'tool')}{' and a shared list' if named != denied else ''}." if denied else ""
-    if values.get("JOB_ALLOWED_TOOLS"):
-        count, servers = _plural(len(_tools(values["JOB_ALLOWED_TOOLS"])), "tool"), values.get("JOB_MCP_SERVERS", "").split()
+    if allowlist:
+        count, servers = _plural(len(_tools(allowlist)), "tool"), values.get("JOB_MCP_SERVERS", "").split()
         return _facet("ok", count, f"An AI prompt that may use {count} and nothing else. MCP servers: {', '.join(servers) or 'none'}.{also}{where}",
                       _plural(len(servers), "MCP server") if servers else "AI prompt")
-    if values.get("JOB_UNRESTRICTED") == "1":
+    if unrestricted:
         return _facet("caution", "all tools", f"An AI prompt with every permission check off, by choice (JOB_UNRESTRICTED=1).{also}{where}", "AI prompt")
     return _facet("gap", "no limit", f"An AI prompt with no JOB_ALLOWED_TOOLS, so it runs with every permission check off.{also}{where}", "AI prompt")
 
@@ -102,7 +107,7 @@ def _fails(limit: str) -> dict:
 def _spend(values: dict[str, str], kind: str, args: str) -> dict:
     if kind == "script":
         return _facet("ok", "no model", "The file names no model, so it spends nothing on one. A model that its script starts does not show here.")
-    models = ([values["JOB_MODEL"]] if values.get("JOB_MODEL") else []) or _flag(args, "model")
+    models = ([values["JOB_MODEL"]] if kind == "prompt" and values.get("JOB_MODEL") else []) or _flag(args, "model")
     model, caps = ", ".join(models) or "default", _flag(args, "max-budget-usd")
     if caps:
         return _facet("ok", f"${caps[0]}", f"Model: {model}. A run stops at ${caps[0]} (--max-budget-usd).", model)
@@ -126,9 +131,9 @@ def _proof(values: dict[str, str], kind: str, args: str) -> dict:
 def _speaks(every: str) -> dict:
     """Each failed run speaks the same way; `sub` is what this file adds to that, where it names the line or the tool."""
     text = "A failed run files a report on Today, and pushes to your phone once unless it says its data is safe."
-    if "SD_REPORT_ATTENTION" in every:
+    if re.search(r"\bSD_REPORT_ATTENTION\b", every):
         return _facet("ok", "on failure", text + " This job can also print SD_REPORT_ATTENTION, which files a report.", "or if it asks")
-    if "notify.sh" in every:
+    if re.search(r"(?<![\w.-])notify\.sh(?![\w-]|\.\w)", every):
         return _facet("ok", "on failure", text + " This job also names notify.sh, which can notify you.", "can notify")
     return _facet("ok", "on failure", text)
 
@@ -138,8 +143,9 @@ def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
     prompt, command = job.values.get("JOB_PROMPT"), job.values.get("JOB_COMMAND")
     if bool(prompt) == bool(command):
         return None, unread(f"the file sets {'both' if prompt else 'neither'} JOB_PROMPT {'and' if prompt else 'nor'} JOB_COMMAND, and the runner refuses it")
-    # A command may be put together from the file's other variables, so each value counts.
-    every = "\n".join(job.values.values())
+    # A command may be put together from the file's other variables, so each value counts that the runner reads for this
+    # verb. A tool the job is denied is no tool it uses.
+    every = "\n".join(value for name, value in job.values.items() if name not in (PROMPT_ONLY if command else {"JOB_DISALLOWED_TOOLS"}))
     args = job.values.get("JOB_CLAUDE_ARGS", "") if prompt else every
     kind = "prompt" if prompt else "command" if AGENT.search(args) else "script"
     result = job.headers.get("Done when")

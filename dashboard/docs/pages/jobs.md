@@ -30,8 +30,8 @@ Two header lines in the file are facets of their own:
 
 A facet is stated, a gap (a dashed box), something to look at (`▲`, `■`), or not
 read (`▨`, with the reason). The line per facet counts the jobs that state it
-and lists the others. `?kind=ai|script`, `?show=gap|look` and `?facet=<id>` open
-the view filtered. The read sends counts and MCP server names, never a prompt or
+and lists the others. `?kind=ai|script`, `?show=gap|look`, `?facet=<id>` and
+`?q=<text>` open the view filtered. The read sends counts and MCP server names, never a prompt or
 a tool rule. A model or a limit inside a script that a job starts is not seen.
 The view writes nothing.
 

@@ -44,8 +44,8 @@ class TheFacets(health.Collectors, ScreenCase):
     def schedules(self, files=JOBS):
         return health_page.schedules(self.connection, self.backend(files), NOW)
 
-    def marks(self, facet):
-        return {job["name"]: (job["facets"][facet]["state"], job["facets"][facet]["short"], job["facets"][facet]["sub"]) for job in self.schedules()["jobs"]}
+    def marks(self, facet, files=JOBS):
+        return {job["name"]: (job["facets"][facet]["state"], job["facets"][facet]["short"], job["facets"][facet]["sub"]) for job in self.schedules(files)["jobs"]}
 
     def test_the_two_header_lines_are_facets_and_no_part_of_the_jobs_words(self):
         about = {job["name"]: job["about"] for job in self.schedules()["jobs"]}
@@ -90,6 +90,31 @@ class TheFacets(health.Collectors, ScreenCase):
         self.assertEqual({job["name"]: job["ai"] for job in self.schedules()["jobs"] if job["name"] in ("tidy", "agent", "reader", "gone")},
                          {"tidy": False, "agent": True, "reader": True, "gone": None})
 
+    def test_a_command_job_is_not_credited_with_a_prompt_jobs_limits(self):
+        """The runner reads each of these variables for a JOB_PROMPT only (docs/design/jobs.md), so none is a limit or a model here."""
+        ignored = ('JOB_CLAUDE_ARGS="--max-budget-usd 5 --allowedTools Read --model big"\nJOB_MODEL="small"\nJOB_ALLOWED_TOOLS="Read Bash(notify.sh:*)"\n'
+                   'JOB_DISALLOWED_TOOLS="Write"\nJOB_MCP_SERVERS="mail"\n')
+        files = {"agent": f'JOB_COMMAND="claude -p go"\n{ignored}', "own": f'TOOLS="--allowedTools Edit"\nJOB_COMMAND="claude $TOOLS -p go"\n{ignored}',
+                 "script": 'JOB_COMMAND="true"\nJOB_CLAUDE_ARGS="claude -p"\n'}
+        self.assertEqual(self.marks("scope", files), {"agent": ("gap", "no limit", "AI command"), "own": ("ok", "1 tool", "AI command"), "script": ("ok", "script", "")})
+        self.assertEqual(self.marks("spend", files), {"agent": ("gap", "no cap", "default"), "own": ("gap", "no cap", "default"), "script": ("ok", "no model", "")})
+        self.assertEqual({sub for _, _, sub in self.marks("speaks", files).values()}, {""})
+
+    def test_tool_settings_the_runner_refuses_are_a_caution_not_a_limit(self):
+        """`load_job` refuses the file for either verb, so no run has the tools it names."""
+        files = {"pair": 'JOB_PROMPT="go"\nJOB_ALLOWED_TOOLS=Read\nJOB_UNRESTRICTED=1\n', "command": 'JOB_COMMAND="true"\nJOB_ALLOWED_TOOLS=Read\nJOB_UNRESTRICTED=1\n',
+                 "word": 'JOB_PROMPT="go"\nJOB_UNRESTRICTED=yes\n'}
+        self.assertEqual(self.marks("scope", files), dict.fromkeys(files, ("caution", "refused", "")))
+        self.assertIn("The runner refuses this file", self.schedules(files)["jobs"][0]["facets"]["scope"]["text"])
+
+    def test_a_longer_name_is_not_the_notification_it_holds(self):
+        files = {name: f'JOB_COMMAND="{command}"\n' for name, command in {
+            "line": "echo SD_REPORT_ATTENTION: look", "longer": "echo $MY_SD_REPORT_ATTENTION_OFF", "tool": "sh /srv/notify.sh -b", "end": "sh notify.sh",
+            "other": "sh /srv/dont-notify.sh", "copy": "cat notify.sh.bak"}.items()}
+        files["denied"] = 'JOB_PROMPT="go"\nJOB_DISALLOWED_TOOLS="Bash(notify.sh:*)"\n'
+        self.assertEqual({name: sub for name, (_, _, sub) in self.marks("speaks", files).items()},
+                         {"line": "or if it asks", "longer": "", "tool": "can notify", "end": "can notify", "other": "", "copy": "", "denied": ""})
+
     def test_a_file_not_read_is_unknown_with_its_reason_never_a_gap(self):
         jobs = {job["name"]: job for job in self.schedules()["jobs"]}
         for name, why in (("gone", "no job file gone.job in "), ("torn", "a quote opened on line 2 is never closed"), ("both", "sets both JOB_PROMPT and JOB_COMMAND")):
@@ -115,7 +140,8 @@ class TheFacets(health.Collectors, ScreenCase):
         shell = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
         helpers = re.findall(r"^  function fseg\(.*?^  function help\(", shell, re.S | re.M)[0].rsplit("\n", 1)[0].rsplit("  // sd:5733", 1)[0]
         pre = (f"PANELS.push('facets');\n(() => {{ const {{ html, plural }} = window.markup, num = String;\n{helpers}\n"
-               "window.shell.list = { ...window.shell.list, fseg, tok: ftok, fbar, count }; window.shell.filter = () => {}; })();\n"
+               "window.shell.list = { ...window.shell.list, fseg, tok: ftok, fbar, count }; window.shell.filter = () => {};\n"
+               "window.shell.row = () => new URLSearchParams(location.search).get('row'); })();\n"
                + SCRIPT.read_text(encoding="utf-8")
                + "\nconst press = (host, f, v) => ELS[host].listeners.click[0]({ currentTarget: null, target: { closest: s => s === '[data-f]' ? { dataset: { f, v } } : null } });\n"
                "const names = () => [...ELS['facets-rows'].html.matchAll(/data-id=\"facets:([^\"]+)\"/g)].map(m => m[1]);\n")
@@ -150,6 +176,42 @@ press('filters-facets', 'show', 'gap'); R.ai = names(); press('facet-strip', 'fa
         R = self.view("press('filters-facets', 'kind', 'ai'); press('filters-facets', 'show', 'gap'); press('facet-strip', 'facet', 'cadence'); R.rows = ELS['facets-rows'].html; R.details = ELS.details.html;")
         self.assertIn("No job matches.", R["rows"])
         self.assertIn("Select a job to see its facets.", R["details"])
+
+    #: What Details show, and a second read of the jobs that `change` edits.
+    AGAIN = """const head = () => (ELS.details.html.match(/<h2>([^<]*)/) || [])[1] || ELS.details.html;
+const again = async change => { change(DOC.schedules.jobs); await window.PAGE_AGAIN.run(); await flush(); };
+const mend = name => jobs => { for (const f of Object.values(jobs.find(j => j.name === name).facets)) f.state = 'ok'; };
+"""
+
+    def test_a_refresh_that_takes_the_selected_job_out_of_the_list_moves_or_clears_details(self):
+        two = {name: JOBS[name] for name in ("late", "typo")}
+        R = self.view(self.AGAIN + """R.before = [names(), head()]; await again(mend('late')); R.moved = [names(), head()];
+await again(mend('typo')); R.cleared = [names(), head()];""", search="?facet=term&show=look&row=facets:late", schedules=self.schedules(two))
+        self.assertEqual([sorted(R["before"][0]), R["before"][1]], [["late", "typo"], "late"])
+        self.assertEqual(R["moved"], [["typo"], "typo"])
+        self.assertEqual(R["cleared"][0], [])
+        self.assertIn("Select a job to see its facets.", R["cleared"][1])
+
+    def test_the_first_read_does_not_select_a_job_the_filter_hides(self):
+        R = self.view(self.AGAIN + "R.names = names(); R.head = head();", search="?facet=term&show=look&row=facets:tidy")
+        self.assertNotIn("tidy", R["names"])
+        self.assertEqual(R["head"], R["names"][0])
+
+    def test_the_text_filter_stays_in_the_address(self):
+        R = self.view("R.names = names(); press('filters-facets', 'kind', 'script'); R.url = OUT.url; press('filters-facets', 'q', ''); R.off = OUT.url;", search="?q=Tidies")
+        self.assertEqual(R["names"], ["tidy"], "a link's text filters the first read")
+        self.assertEqual((R["url"], R["off"]), ("kind,script,q,tidies", "kind,script"))
+
+    def test_no_installed_job_is_a_read_that_found_none(self):
+        R = self.view("R.lamps = ELS['annunciator-facets'].html; R.states = OUT.states;", schedules=self.schedules({}))
+        self.assertNotIn("not read", R["lamps"])
+        self.assertIn("none installed", R["lamps"])
+        self.assertIn("No scheduled job is installed", json.dumps(R["states"]))
+
+    def test_jobs_that_are_no_list_are_an_error_the_page_names(self):
+        R = self.view("R.states = OUT.states; R.lamps = ELS['annunciator-facets'].html;", schedules={"jobs": {"tidy": 1}})
+        self.assertIn("The jobs were not read: the answer held no jobs.", json.dumps(R["states"]))
+        self.assertIn("not read", R["lamps"])
 
     def test_a_link_opens_the_view_filtered(self):
         R = self.view("R.names = names();", search="?kind=ai&show=look")

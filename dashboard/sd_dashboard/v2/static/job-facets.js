@@ -16,8 +16,9 @@
   // What each Show choice keeps; with a facet picked it asks that facet alone.
   const SHOW = { gap: s => s === 'gap', look: s => s in GLYPH }, KINDS = { ai: j => j.ai === true, script: j => j.ai === false };
   const asked = new URLSearchParams(location.search), one = (key, of) => (Object.hasOwn(of, asked.get(key)) ? asked.get(key) : '');
-  const F = { kind: one('kind', KINDS), show: one('show', SHOW), facet: FACETS.some(f => f[0] === asked.get('facet')) ? asked.get('facet') : '', q: '' };
-  let JOBS = [], selected = null, reader = null;
+  const F = { kind: one('kind', KINDS), show: one('show', SHOW), facet: FACETS.some(f => f[0] === asked.get('facet')) ? asked.get('facet') : '',
+    q: (asked.get('q') || '').trim().toLowerCase() }; // the shell's bar reads ?q= too
+  let JOBS = [], known = false, selected = null, reader = null;
 
   function cadence(j) {
     const words = human(j.schedule), next = nextRun(j.schedule), at = next ? html`<time class="rel" datetime="${next}" data-future></time>` : '';
@@ -46,8 +47,8 @@
   function lamps() {
     const all = { kind: '', facet: '', q: '' }, look = n({ ...all, show: 'look' }), gap = n({ ...all, show: 'gap' });
     const of = c => html`<span class="ph"><b>${c}</b> of ${plural(JOBS.length, 'job')}</span>`;
-    put($('annunciator-facets'), cells(!JOBS.length ? [{ state: 'unknown', label: 'Jobs', val: html`<span class="ph"><b>not read</b></span>` }] : [
-      { state: look ? 'caution' : 'ok', label: 'To look at', button: true, pressed: F.show === 'look', attrs: html` data-f="show" data-v="look"`, val: of(look), tip: 'Jobs with a passed or unreadable review date, a failed run, no time limit, every permission check off, or a file that was not read' },
+    put($('annunciator-facets'), cells(!JOBS.length ? [{ state: known ? '' : 'unknown', label: 'Jobs', val: html`<span class="ph"><b>${known ? 'none installed' : 'not read'}</b></span>` }] : [
+      { state: look ? 'caution' : 'ok', label: 'To look at', button: true, pressed: F.show === 'look', attrs: html` data-f="show" data-v="look"`, val: of(look), tip: 'Jobs with a passed or unreadable review date, a failed run, no time limit, every permission check off, or a file that was not read or the runner refuses' },
       { label: 'With gaps', button: true, pressed: F.show === 'gap', attrs: html` data-f="show" data-v="gap"`, val: of(gap), tip: 'Jobs with one facet or more that nothing states' },
     ]));
   }
@@ -74,24 +75,24 @@
   function draw() { lamps(); strip(); filters(); rows(); }
 
   const unselect = () => { selected = null; window.shell.commands.select(null); put($('details'), html`<p class="why">Select a job to see its facets.</p>`); };
-  function select(id, open) {
-    const j = JOBS.find(x => x.id === id); if (!j) return;
-    selected = id;
+  // The selection is a job the filter lists: another id selects the first one left, or none (design.md, Page contract).
+  function select(asked, open) {
+    const list = listed(), j = list.find(x => x.id === asked) || list[0];
+    if (!j) { unselect(); return; }
+    const id = selected = j.id;
     $('facets-rows').querySelectorAll('tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', String(tr.dataset.id === id)));
     const at = encodeURIComponent(j.name), left = FACETS.filter(([f]) => j.facets[f].state !== 'ok').length;
     put($('details'), html`<p class="kind">${j.ai === null ? 'Job' : j.ai ? 'AI job' : 'Script job'} · ${left ? `${left} of ${FACETS.length} facets open` : 'every facet stated'}</p><h2>${j.name}</h2>
       <p class="tally"><a href="/jobs?row=cron:${at}#view=jobs">Its schedule</a><a href="/jobs?job=${at}#view=reports">Its reports</a></p>
       <dl class="facet-list">${FACETS.map(([f, name, ask]) => html`<dt title="${ask}">${name}</dt><dd>${j.facets[f].state === 'ok' ? '' : html`${mark(j.facets[f])} `}${f === 'owns' ? whole(j.facets[f].text) : j.facets[f].text}</dd>`)}</dl>`);
     window.shell.commands.select(id);
-    if (open) window.shell.openPane('tab-details');
+    if (open && id === asked) window.shell.openPane('tab-details');
   }
 
-  const address = () => window.shell.url(['kind', 'show', 'facet'].filter(k => F[k]).map(k => [k, F[k]]));
-  // A filter that hides the selected job selects the first one left (design.md, Page contract).
+  const address = () => window.shell.url(['kind', 'show', 'facet', 'q'].filter(k => F[k]).map(k => [k, F[k]]));
   function update() {
     draw(); address();
-    const list = listed();
-    if (!list.length) unselect(); else if (!list.some(j => j.id === selected)) select(list[0].id);
+    if (!listed().some(j => j.id === selected)) select(selected);
   }
   function clearAll() {
     if (!filtering()) return false;
@@ -111,26 +112,27 @@
   }
 
   function adopt(doc) {
-    const s = doc.schedules || { jobs: null, error: 'the answer held no jobs' }, source = '/api/health/jobs';
-    JOBS = (s.jobs || []).map(j => ({ ...j, id: `facets:${j.name}`, facets: { ...j.facets, cadence: cadence(j), status: status(j) } }));
+    const s = doc.schedules || {}, source = '/api/health/jobs';
+    known = Array.isArray(s.jobs);
+    JOBS = (known ? s.jobs : []).map(j => ({ ...j, id: `facets:${j.name}`, facets: { ...j.facets, cadence: cadence(j), status: status(j) } }));
     // What wants a look leads, then the jobs with the most gaps.
     const rank = j => FACETS.reduce((sum, [id]) => sum + (j.facets[id].state === 'ok' ? 0 : j.facets[id].state === 'gap' ? 1 : 100), 0);
     JOBS.sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name));
     return { objects: JOBS.map(j => ({ id: j.id, type: 'job facets', label: j.name })),
-      state: !s.jobs ? { kind: 'error', text: `The jobs were not read: ${s.error}. Reload retries it.`, source } : JOBS.length ? null : { kind: 'empty', title: 'No jobs', text: 'No scheduled job is installed on this machine.', source } };
+      state: !known ? { kind: 'error', text: `The jobs were not read: ${s.error || 'the answer held no jobs'}. Reload retries it.`, source } : JOBS.length ? null : { kind: 'empty', title: 'No jobs', text: 'No scheduled job is installed on this machine.', source } };
   }
   for (const id of ['annunciator-facets', 'facet-strip', 'filters-facets']) $(id).addEventListener('click', press);
   $('facets-rows').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true); });
-  document.addEventListener('shell:open', e => { if (shown()) select(e.detail, true); });
+  document.addEventListener('shell:open', e => { if (shown() && listed().some(j => j.id === e.detail)) select(e.detail, true); });
   document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if (e.detail.view === 'facets' && q !== F.q) { F.q = q; update(); } });
   document.addEventListener('shell:view', e => {
     if (e.detail.id !== 'facets') return;
     window.PAGE_AGAIN = { title: 'Read the jobs again', run: () => reader.load() };
     window.PAGE_LIST = { when: shown, rows: () => $('facets-rows').querySelectorAll('tr[data-id]'), current: () => selected, select: id => select(id), clear: clearAll };
     address(); // another view of the page wrote its own query
-    if (reader) { if (selected) select(selected); else unselect(); return; }
+    if (reader) { select(selected); return; }
     reader = window.shell.read({ source: '/api/health/jobs', what: 'the jobs', slot: 'state-facets', active: shown,
-      adopt, clear: () => { JOBS = []; }, draw, current: () => selected, first: () => listed()[0]?.id, select, unselect });
+      adopt, clear: () => { JOBS = []; known = false; }, draw, current: () => selected, first: () => listed()[0]?.id, select, unselect });
     reader.load();
   });
 })();
