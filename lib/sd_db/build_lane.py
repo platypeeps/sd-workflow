@@ -764,10 +764,9 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
     unparked, with the note `skip_note` writes and no followup (sd:11248,
     the operator's ruling over sd:8960's `planning`). Not `done`: each
     reader of a lane-step run's `done` members takes them as delivered.
-    None delivers every member. `slices` is the members the branch holds
-    part of (`delivery_hold`): `done` too, and marked, so the item stays
-    `in_progress` while the lane holds the branch and `merged` returns it
-    to `ready` (sd:16349). The run stays open,
+    None delivers every member. `slices` is those of `delivered` the branch
+    holds only part of (`delivery_hold`): marked, so `merged` returns each
+    item, `in_progress` until then, to `ready` (sd:16349). The run stays open,
     `released_at` and `outcome` null, until step 7 ends it; `reap` skips it
     meanwhile. One compare-and-set on the run, open and not yet at a lane
     step; False, with no row changed, for a late supervisor whose run was
@@ -793,8 +792,7 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
         since = asked_since(connection, lead, run["run"])
         connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL", (stamp, ident))
         members = _members(connection, lead)
-        skipped = [member for member in members
-                   if delivered is not None and member["item"] not in (*delivered, *slices)]
+        skipped = [member for member in members if delivered is not None and member["item"] not in delivered]
         for member in members:
             if member not in skipped:
                 connection.execute("UPDATE build SET status = 'done', ended = ?, result = ? WHERE id = ?",

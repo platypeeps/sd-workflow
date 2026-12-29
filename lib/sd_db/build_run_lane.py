@@ -239,7 +239,7 @@ class LaneSteps:
             # Only this run's branch's entry is its own (`lane_entry`): a rebuild that starts at a failed
             # bundle's head (`start_point`) shares that head with the old failed entry (review of build/sd-1808).
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered, slices, head)
+                return self.lane_done(entry, lands, slices, head)
         try:
             title = self.title.read_text(encoding="utf-8").strip()
         except (OSError, ValueError):  # missing or not UTF-8: refused just below
@@ -268,7 +268,7 @@ class LaneSteps:
             except (OSError, ValueError):
                 answer = None
             if isinstance(answer, dict) and answer.get("ok") is True:
-                return self.lane_done(answer, delivered, slices, head)
+                return self.lane_done(answer, lands, slices, head)
             # pack sd:10420: the enqueue imports an earlier version's queue file first, and then refuses an item
             # that file queued or ended at this head; the shared queue says whether that entry is this head, read
             # as before the enqueue: an entry the lane failed is the run's, for the watch to end, not to requeue.
@@ -283,7 +283,7 @@ class LaneSteps:
                     raise
                 entry = None
             if entry and entry.get("status") != "cancelled" and entry.get("expected_head") == head:
-                return self.lane_done(entry, delivered, slices, head)
+                return self.lane_done(entry, lands, slices, head)
             if not again:  # sd:11504: only a hub that did not answer is asked again, once it answers
                 break
             if not self.hub_back():
@@ -319,9 +319,8 @@ class LaneSteps:
         members = [self.lead, *self.others]
         return any(item not in lands for item in members) and self.uncited(head, members)
 
-    def lane_done(self, entry: dict, delivered: list[int], slices: list[int], head: str) -> str | dict:
-        lands = [*delivered, *slices]
-        if build.enqueued(self.db, self.ident, delivered, slices=slices, uncited=self.unfinished_aside(head, lands)):
+    def lane_done(self, entry: dict, lands: list[int], slices: list[int], head: str) -> str | dict:
+        if build.enqueued(self.db, self.ident, lands, slices=slices, uncited=self.unfinished_aside(head, lands)):
             add_note(self.db, lands[0], "comment",
                      f"Build run {self.ident} enqueued {self.row['branch']} in the lane"
                      f"{' as entry ' + str(entry.get('id')) if entry.get('id') else ''}")

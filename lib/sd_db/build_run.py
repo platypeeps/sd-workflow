@@ -610,8 +610,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
 
     def uncited(self, head: str, members: list[int]) -> bool:
         """Whether a commit `head` adds, merges aside, cites no member and names no slice of one (`referred`): it
-        may hold a skipped member's unfinished work, and Retry rebuilds only the members still blocked, so none is skipped (review of sd:11248). True
-        when the commits do not read: the block then holds every member."""
+        may hold a skipped member's unfinished work, and Retry rebuilds only the members still blocked, so none is
+        skipped (review of sd:11248). True when the commits do not read: the block then holds every member."""
         try:
             commits = self.commits(f"{self.base()}..{head}")
         except Unread:

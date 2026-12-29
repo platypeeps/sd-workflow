@@ -5602,7 +5602,7 @@ class StaleClaims(Case):
         item = self.item()
         build.queue(self.db, [item], who="operator")
         run = self.claim()
-        self.assertTrue(build.enqueued(self.db, run["id"], [], slices=[item]))
+        self.assertTrue(build.enqueued(self.db, run["id"], [item], slices=[item]))
         read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
         self.assertTrue(build.lane_failed(self.db, read, "lane entry e1 failed: gate failed"))
         entry = {"id": "e1", "item": item, "closes": [], "claim": "associate-only", "branch": read["branch"]}
@@ -5619,7 +5619,7 @@ class StaleClaims(Case):
         moved, parked = self.item(), self.item()
         build.queue(self.db, [moved, parked], who="operator")
         run = self.claim()
-        self.assertTrue(build.enqueued(self.db, run["id"], [], slices=[moved, parked]))
+        self.assertTrue(build.enqueued(self.db, run["id"], [moved, parked], slices=[moved, parked]))
         transition(self.db, moved, "done", who="operator")
         workflow.edit_item(self.db, parked, {"parked": True}, who="operator", park_reason="hold")
         read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
