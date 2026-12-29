@@ -257,6 +257,10 @@ class TheSetup(unittest.TestCase):
         # The active hub is the `sd.hub_name` setting; a local fence answers for its own machine.
         self.assertIn("`sd config get sd.hub_name`", text)
 
+    def test_hub_and_satellites_says_the_pin_moves_plugin_checkouts(self):
+        # sd:16252: the hub-pin tag names plugin commits as well, and a satellite follows them.
+        self.assertIn("The hub-pin tag also moves a satellite's plugin checkouts", section("Hub and satellites"))
+
     def test_local_models_name_each_server_its_setup_and_what_the_workflow_uses(self):
         # sd:12653: what runs locally, how to set it up, and what the workflow can and cannot use.
         text = section("Local models", DOCS / "configuration.md")
