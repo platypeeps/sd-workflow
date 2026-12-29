@@ -118,7 +118,7 @@ class TheDigest(MessagesSession):
 
 
 class TheScript(BrowserSession):
-    def run_page(self, doc, click=False, area="", pick=None, fold=(), press=None, days="", pages=()):
+    def run_page(self, doc, click=False, area="", pick=None, fold=(), press=None, days="", pages=(), before=""):
         """The page over `doc` with `area` picked. `pick` is an area picked after the page drew, as the shell's Area pick
         does it: the choice moves, then `shell:area` fires. `counted` is each row the page handed the pick to count.
         `pages` is (watcher, page) presses on a group's pager; R.pages is the group's list after each (sd:16106)."""
@@ -127,7 +127,7 @@ window.shell = { list: (() => { const { html, plural } = window.markup, ICON = (
 """ + LIST_JS + r"""
   return list; })(), view: { inArea: row => !AREA || row.area === AREA, areaCounts: rows => { OUT.counted = rows.map(r => [r.watcher, r.area]); } }, read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
   post: async (p, b) => { OUT.posts.push([p, b]); return {}; }, briefHref: n => '/items/' + n, toast: m => OUT.toasts.push(m) };
-""" + MESSAGES_JS + """
+""" + before + MESSAGES_JS + """
 var R = {};
 (async () => { try { (WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f()); for (let i = 0; i < 50; i++) await null;
   R.sub = ELS.sub.textContent; R.digest = ELS.digest.html; R.digestHidden = ELS.digest.hidden; R.groups = ELS.groups.html; R.tools = ELS.tools.html;
@@ -451,6 +451,10 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertFalse(out["digestHidden"])
         self.assertIn('<a href="/items/42">Slack digest 2026-11-29</a>', out["digest"])
         self.assertIn('class="count"', out["digest"])
+        # sd:16354: with the Briefs plugin off nothing marks a brief read, so the mark could never clear.
+        out = self.run_page({**doc, "digest": {"item": 42, "date": "2026-11-29", "new": True}}, before="window.SHELL_PAGES = { Messages: '/messages' };")
+        self.assertIn("Slack digest 2026-11-29", out["digest"])
+        self.assertNotIn('class="count"', out["digest"])
         out = self.run_page({**doc, "digest": {"item": 42, "date": "2026-11-29", "new": False}})
         self.assertNotIn('class="count"', out["digest"])
         out = self.run_page({**doc, "digest": None})

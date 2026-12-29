@@ -27,15 +27,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import briefs_screen, places, review_screen, server, v2
-from sd_dashboard.v2.pages import briefs as briefs_page
+from sd_dashboard import briefs_screen, pack_library, places, review_screen, server, v2
+from sd_dashboard.v2 import plugins
 from sd_db import create_item, review, routine_briefs, workflow
 from sd_db.writes import set_setting
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, built_ins_off, with_built_ins
 from test_run_actions import Run
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
-from test_v2_shell_shared import cell_grammar
+from test_v2_shell_shared import TheRail, cell_grammar
 from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
@@ -56,13 +56,22 @@ TOPIC = plugin("topic", {"active": "ready", "candidate": "planning", "parked": "
                {"retire": "retired"})
 
 V2 = Path(v2.__file__).resolve().parent
-BRIEFS_JS = (V2 / "static" / "briefs.js").read_text(encoding="utf-8")
+#: Briefs is a built-in plugin (sd:16354): its pages serve once `sd plugin list` names it.
+PLUGIN = pack_library().parent / "plugins" / "briefs" / "pages"
+BRIEFS_JS = (PLUGIN / "static" / "briefs.js").read_text(encoding="utf-8")
 CADENCE_JS = (V2 / "static" / "cadence.js").read_text(encoding="utf-8")
-TOPICS_JS = (V2 / "static" / "topics.js").read_text(encoding="utf-8")
+TOPICS_JS = (PLUGIN / "static" / "topics.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
 BRIEF_DETAILS_JS = (V2 / "static" / "brief-details.js").read_text(encoding="utf-8")
 REPO = "/repos/system"
+
+
+def served(path):
+    """The Briefs page's API entry at `path`, as the plugin registers it."""
+    return next(api for page in v2.registry.PAGES if page.section == "Briefs" for api in page.api if api.path == path)
+
+
 FOLDER = "Briefs/system"
 
 #: The brief commands this port declares: id, object type, label, key, risk.
@@ -245,6 +254,7 @@ class TheTopics(BriefCase):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.topics = seed_topics(self.connection)
 
     def test_topics_come_from_the_topic_rows_active_first_with_their_newest_memory_and_source_count(self):
@@ -294,6 +304,7 @@ class TheTopicActions(Run):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.topics = seed_topics(self.connection)
         self.connection.commit()
         vault = mock.patch.dict(os.environ, {"OBSIDIAN_VAULT": str(Path(self.tmp.name).resolve() / "vault")})
@@ -380,7 +391,79 @@ class TheItemPage(BriefCase):
         launched.assert_not_called()
 
 
+class Off(BrowserSession):
+    """sd:16354: Briefs is a built-in plugin. Off, its addresses are gone and no core page draws a link to it."""
+
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
+    def off(self):
+        """Every built-in plugin turned off, and the dashboard started again."""
+        built_ins_off()
+        plugins.install()
+
+    def test_off_each_address_the_page_declares_answers_404(self):
+        """The addresses are the page's own: its routes, reads, writes and files."""
+        [page] = [page for page in v2.registry.PAGES if page.section == "Briefs"]
+        assets = sorted({path for route in ("/briefs", "/briefs/topics")
+                         for path in re.findall(r'"(/ui/[^"?]*(?:briefs|topics)\.(?:js|css))', self.request(route)[2])})
+        self.assertEqual(len(assets), 3)
+        reads = [*page.routes, *(pattern for pattern, _ in page.more), "/api/briefs", *assets]
+        examples = [entry.example for entry in page.api if entry.example]
+        writes = [entry.path for entry in page.api if entry.write]
+        self.assertEqual((len(reads), len(examples), len(writes)), (6, 2, 4))
+
+        def answers():
+            return ([self.request(path, headers={"Cookie": self.cookie})[0] for path in reads],
+                    [self.post(path, {})[0] for path in writes])
+
+        self.assertEqual(answers(), ([200] * 6, [400] * 4))
+        self.off()
+        self.assertEqual(answers(), ([404] * 6, [404] * 4))
+        for path in examples:  # on, each answers 404 too, in the words of the read: no such brief, no such run
+            status, _, body = self.request(path, headers={"Cookie": self.cookie})
+            self.assertEqual((status, json.loads(body)), (404, {"error": "Nothing at this address."}), path)
+
+    def test_off_the_rail_draws_no_briefs_entry(self):
+        """The rail's markup from the served sections, by address."""
+        def rail():
+            _, nav = TheRail().rail(before=self.request("/ui/sections.js")[2])
+            return re.findall(r'<a href="([^"]*)" data-section="(Briefs)"', nav)
+
+        self.assertEqual(rail(), [("/briefs", "Briefs")])
+        self.off()
+        self.assertEqual(rail(), [])
+
+    def test_off_a_topic_action_refuses_as_unknown(self):
+        """The Topics page posts them, so they go with Briefs."""
+        names = ("topic.add", "topic.remove", "topic.restore", "topic.delete")
+        on = [self.post("/api/actions/run", {"action": name})[2]["error"] for name in names]
+        self.assertFalse([error for error in on if "Choose one of" in error], on)
+        self.off()
+        for name in names:
+            status, _, out = self.post("/api/actions/run", {"action": name, "title": "Agents"})
+            self.assertEqual(status, 400, out)
+            self.assertRegex(out["error"], r"^Choose one of .*; nothing ran\.$")
+            self.assertNotIn("topic.", out["error"])
+
+    def test_off_jobs_declares_no_cadence_view(self):
+        """The rail and Settings list a page's views from the served sections: Cadence reads `/api/briefs`."""
+        def views():
+            body = self.request("/ui/sections.js")[2]
+            return [view["id"] for view in json.loads(re.findall(r"^window\.SHELL_VIEWS = (.*);$", body, re.M)[0])["Jobs"]]
+
+        on = views()
+        self.assertIn("cadence", on)
+        self.off()
+        self.assertEqual(views(), [view for view in on if view != "cadence"])
+
+
 class ThePage(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     def test_the_route_answers_under_the_shared_policy(self):
         status, headers, body = self.request("/briefs")
         self.assertEqual(status, 200)
@@ -388,7 +471,7 @@ class ThePage(BrowserSession):
         self.assertIn("<title>Briefs · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "item-view.js", "brief-details.js", "briefs.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "item-view.js", "brief-details.js", "briefs/briefs.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
         self.assertNotIn("resource=briefs", body)
@@ -399,7 +482,7 @@ class ThePage(BrowserSession):
         self.assertIn("<title>Topics · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         self.assertEqual(re.findall(r'<script src="/ui/([^"?]+)', body),
-                         ["theme.js", "markup.js", "icons.js", "sections.js", "read.js", "commands.js", "topics.js", "shell.js"])
+                         ["theme.js", "markup.js", "icons.js", "sections.js", "read.js", "commands.js", "briefs/topics.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
         self.assertNotIn("/briefs/topics", v2.SECTIONS.values(), "the rail lists no Topics entry")
@@ -1022,7 +1105,7 @@ R.hook = typeof window.SHELL_CAPTURE;""")
     def test_the_list_is_the_one_view_with_the_range_and_the_topics_button_in_its_filter_row(self):
         """sd:15977: Topics left Briefs for a page of its own, which the bar's last control opens; the Range dropdown leads the
         row (pack sd:7084). `#view=topics` names no view now, so the shell shows the list, as for any view it does not know."""
-        page = (V2 / "briefs.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "briefs.html").read_text(encoding="utf-8")
         self.assertNotIn("view-topics", page)
         self.assertRegex(page, r'<div class="filters toolbar-2"[^\n]*id="filters"></div><a class="btn quiet sm" href="/briefs/topics">Topics</a></div>')
         self.assertNotIn("view-cadence", page)
@@ -1072,6 +1155,13 @@ R.gets = OUT.gets.slice(); window.PAGE_AGAIN.run(); await flush();""", pre="wind
         self.assertEqual((r["gets"], out["gets"]), (["/api/briefs"], ["/api/briefs", "/api/briefs"]), "a second show reads nothing; Read again does")
         idle = self.run_page("", js=CADENCE_JS, pre="window.shell.view.current = () => 'reports';\n")
         self.assertEqual(idle["gets"], [], "the view reads only once it shows")
+
+    def test_off_jobs_draws_no_cadence_view_and_reads_no_briefs(self):
+        """sd:16354: with the Briefs plugin off nothing answers `/api/briefs`, so the view is not one of the page's."""
+        out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id);", js=CADENCE_JS,
+                            pre="window.SHELL_PAGES = { Jobs: '/jobs' }; window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }];\n"
+                                "window.shell.view.current = () => 'cadence';\n")
+        self.assertEqual((out["R"]["views"], out["gets"]), (["reports"], []))
 
     def test_cadence_writes_its_own_address_back_when_it_shows_again(self):
         """Batch review of sd:15969: Reports wrote its filter into the address, and a bookmark of Cadence lost its range."""
@@ -1124,12 +1214,12 @@ window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""",
         self.assertEqual(ids(r["back"]), ids(r["all"]))
 
     def test_the_topics_page_keeps_its_range_in_the_address_and_leads_back_to_briefs(self):
-        page = (V2 / "topics.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "topics.html").read_text(encoding="utf-8")
         self.assertIn('<body data-page="Briefs"', page, "the rail marks Briefs: Topics has no entry of its own")
         self.assertIn('<a href="/briefs">Back to Briefs</a>', page)
         self.assertIn('data-cmd="topic.add" data-obj="topics">Add topic', page)
         self.assertRegex(page, r'<section id="view-topics" aria-labelledby="top-h">')
-        self.assertIn(".ledger tbody tr[data-topic] { display: flex; flex-wrap: wrap; }", (V2 / "static" / "briefs.css").read_text(encoding="utf-8"),
+        self.assertIn(".ledger tbody tr[data-topic] { display: flex; flex-wrap: wrap; }", (PLUGIN / "static" / "briefs.css").read_text(encoding="utf-8"),
                       "on a phone a brief's row grid drew a topic's cells over each other")
         _, doc = self.topics_page({"2026-08-20 - Intel Brief": ["agents"]})
         out = self.run_topics("""R.views = window.PAGE_VIEWS || null; R.range = ELS.range.html;
@@ -1387,6 +1477,10 @@ class TheFullList(BrowserSession):
     """Review of sd:15783: Range: All shows up to `ROWS` new briefs, and Mark all read sends each in one body, over the
     server's 64 KB bound for a POST: the press marked nothing."""
 
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     def test_mark_all_read_takes_every_brief_the_page_can_hold(self):
         with workflow.transaction(self.connection):
             for n in range(briefs_screen.ROWS):
@@ -1402,7 +1496,7 @@ class TheFullList(BrowserSession):
         self.assertEqual(briefs_screen.document(self.connection, now=NOW)["attention"]["n"], 0)
 
     def test_the_bound_is_that_writes_alone_and_still_a_bound(self):
-        limit = next(api.limit for api in briefs_page.PAGE.api if api.path == "/api/briefs/read")
+        limit = served("/api/briefs/read").limit
         longest = json.dumps({"item": 2**63 - 1, "sha256": "f" * 64}) + ", "
         self.assertGreaterEqual(limit, briefs_screen.ROWS * len(longest) + len('{"items": []}'))
         for path, size in (("/api/briefs/read", limit), ("/api/briefs/publish", server.MAX_BODY)):
@@ -1417,8 +1511,12 @@ class TheAreas(BriefCase):
     """sd:15772: `/api/briefs` gives each brief its area: its series' job family's when that family is an area, else its
     repo's, else Personal."""
 
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     def read(self):
-        return briefs_page._read(types.SimpleNamespace(connection=self.connection, now=NOW))
+        return served("/api/briefs").read(types.SimpleNamespace(connection=self.connection, now=NOW))
 
     def test_a_brief_is_in_the_area_of_its_series_job_else_its_repos(self):
         self.assertEqual({brief["repo"] for brief in self.doc()["briefs"]}, {REPO}, "the read names each brief's repo")
@@ -1442,6 +1540,10 @@ class TheAreas(BriefCase):
 
 
 class TheRegistration(Registers, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     page, section, route, api = "briefs", "Briefs", "/briefs", ("/api/briefs", "/api/briefs/7/recommendations", "/api/briefs/publish", "/api/briefs/unpublish",
                                                                 "/api/briefs/publish-now", "/api/briefs/read", "/api/briefs/publish-now/drain-x-20261018T000000Z")
 

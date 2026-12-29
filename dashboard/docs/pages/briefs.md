@@ -1,5 +1,15 @@
 # Briefs
 
+It is a built-in plugin (sd:16354), in the pack's `plugins/briefs/`, with the
+Topics page at `/briefs/topics`. Turned off in Settings, under Plugins, both
+pages, their reads, their writes and their files answer 404 after a restart,
+and each `topic.*` Run action refuses as unknown. The core then draws nothing
+that needs them: no briefs line, chip or lane on Today and no Topics link in
+its decision queues, no Cadence view on Jobs, no Briefs view or link on an area
+page, and no Mark read on a brief's item page, which still opens.
+`sd_dashboard/briefs_screen.py` stays in the core, as Today and the area pages
+read it, and so does `brief-details.js`, which an area's Briefs view draws.
+
 Briefs is at `/briefs` (sd:2112): the routine briefs the workflow database
 holds (sd:3459), as a ledger over 24 hours, 7 or 30 days; the lanes per series
 are Jobs' Cadence view (sd:15977). `GET /api/briefs` (`briefs_screen.document`) reads them through the

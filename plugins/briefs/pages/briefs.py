@@ -2,19 +2,23 @@
 review's brief lists its recommendations from `/api/briefs/<item>/recommendations` (sd:5064, `review_screen`). Publish to
 posts /api/briefs/publish, its untick /api/briefs/unpublish (sd:5489), and Publish now /api/briefs/publish-now, whose run is read at /api/briefs/publish-now/<id> (sd:5102). Mark read posts
 /api/briefs/read, and the rail badge counts the new briefs (sd:11229). Topics is this page's second document, at /briefs/topics
-(sd:15977): Briefs opens it, and the rail lists no entry for it."""
+(sd:15977): Briefs opens it, and the rail lists no entry for it.
+
+A built-in plugin since sd:16354. `sd_dashboard.briefs_screen` stays in the core, as Today and the area pages read it, and
+so do the `topic.*` Run actions, which go with this page (`run_actions._all`)."""
 
 from __future__ import annotations
 
-from ...briefs_screen import READ_BYTES
-from . import Api, Page
+from sd_dashboard.briefs_screen import READ_BYTES
+from sd_dashboard.command_journal import Command
+from sd_dashboard.v2.pages import Api, Page
 
 RECOMMENDATIONS = r"/api/briefs/([1-9][0-9]{0,18})/recommendations"
 
 
 def _read(read):
-    from ... import briefs_screen
-    from ...places import placer, series_job
+    from sd_dashboard import briefs_screen
+    from sd_dashboard.places import placer, series_job
 
     doc, area = briefs_screen.document(read.connection, now=read.now), placer(read.connection)
     for brief in doc["briefs"]:
@@ -25,7 +29,7 @@ def _read(read):
 def _recommendations(read):
     import re
 
-    from ... import review_screen
+    from sd_dashboard import review_screen
 
     item = int(re.fullmatch(RECOMMENDATIONS, read.path)[1])
     if item > review_screen.MAX_ID:
@@ -34,31 +38,31 @@ def _recommendations(read):
 
 
 def _publish(payload, principal):
-    from ... import publishing
+    from sd_dashboard import publishing
 
     return publishing.brief_request(payload)
 
 
 def _unpublish(payload, principal):
-    from ... import publishing
+    from sd_dashboard import publishing
 
     return publishing.brief_unrequest(payload)
 
 
 def _mark_read(payload, principal):
-    from ... import briefs_screen
+    from sd_dashboard import briefs_screen
 
     return briefs_screen.read_request(payload)
 
 
 def _drain(payload, principal):
-    from ... import publish_drain
+    from sd_dashboard import publish_drain
 
     return publish_drain.brief_request(payload)
 
 
 def _drain_status(read):
-    from ... import publish_drain
+    from sd_dashboard import publish_drain
 
     return publish_drain.status(read.path.rsplit("/", 1)[1])
 
@@ -76,4 +80,6 @@ PAGE = Page(
          Api("/api/briefs/publish-now", write=_drain), Api("/api/briefs/read", write=_mark_read, limit=READ_BYTES),
          Api(pattern=r"/api/briefs/publish-now/drain-[A-Za-z0-9._-]+",
              example="/api/briefs/publish-now/drain-x-20261018T000000Z", read=_drain_status)),
+    commands=(Command(r"/api/briefs/publish-now", "Publish now", lambda match, payload: f"brief sd:{payload.get('item')}",
+                      run="drain"),),
 )
