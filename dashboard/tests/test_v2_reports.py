@@ -384,17 +384,17 @@ class ThePage(BrowserSession):
         self.assertIn("<title>Jobs · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "snooze.js", "commands.js", "report-details.js", "reports.js", "health.js", "cadence.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "snooze.js", "commands.js", "report-details.js", "reports.js", "health.js", "job-facets.js", "cadence.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
-    def test_the_page_holds_three_views_and_a_lamp_strip_for_each(self):
-        """sd:15977: Reports, Schedules and Cadence are three scripts on one document, under one heading and one lead."""
+    def test_the_page_holds_four_views_and_a_lamp_strip_for_each(self):
+        """sd:15977: Reports, Schedules, Facets (sd:16400) and Cadence are four scripts on one document, under one heading and one lead."""
         page = (V2 / "jobs.html").read_text(encoding="utf-8")
         self.assertEqual(v2.SECTIONS.get("Jobs"), "/jobs")
-        self.assertEqual([(v["id"], v["label"]) for v in v2.plugins.page_views(V2 / "jobs.html")], [("cadence", "Cadence"), ("reports", "Reports"), ("jobs", "Schedules")])
-        self.assertEqual(re.findall(r'<section id="view-(\w+)"', page), ["reports", "jobs", "cadence"])
-        self.assertEqual(re.findall(r'<annunciator-strip[^>]*data-views="(\w+)"', page), ["reports", "jobs", "cadence"])
+        self.assertEqual([(v["id"], v["label"]) for v in v2.plugins.page_views(V2 / "jobs.html")], [("cadence", "Cadence"), ("facets", "Facets"), ("reports", "Reports"), ("jobs", "Schedules")])
+        self.assertEqual(re.findall(r'<section id="view-(\w+)"', page), ["reports", "jobs", "facets", "cadence"])
+        self.assertEqual(re.findall(r'<annunciator-strip[^>]*data-views="(\w+)"', page), ["reports", "jobs", "facets", "cadence"])
         self.assertEqual((page.count("<h1"), page.count('id="sub"')), (1, 1))
         self.assertIn('<div data-views="reports"><div id="state" hidden></div></div>', page, "Reports' read state shows on Reports alone")
         for gone in ("/reports", "/briefs/cadence"):

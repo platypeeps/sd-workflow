@@ -2636,7 +2636,7 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
             ("/machines#view=machines", "Overview"), *under, ("/machines#view=status", "Services"),
             ("/machines#view=sessions", "Sessions"), ("/machines#view=machine", "This machine")])})
         self.assertEqual({name: [view["label"] for view in views[name]] for name in ("Activity", "Jobs", "Machines", "Metrics")}, {
-            "Activity": ["Day", "Events"], "Jobs": ["Cadence", "Reports", "Schedules"],
+            "Activity": ["Day", "Events"], "Jobs": ["Cadence", "Facets", "Reports", "Schedules"],
             "Machines": ["Overview", "Services", "Sessions", "This machine"],
             "Metrics": ["Cost and attention", "Delivery flow", "Review quality", "Settled", "Spend"]})
 

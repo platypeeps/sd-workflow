@@ -113,18 +113,20 @@ HERE = pathlib.Path(__file__).resolve().parent
 os.environ["GIT_OPTIONAL_LOCKS"] = "0"
 
 
-def _config():
-    """The pack's `lib/sd_db/config.py`, loaded by path (sd:5987): the shared config rule, without the cost of
-    importing all of `sd_db` into a tile that runs under a deadline."""
-    spec = importlib.util.spec_from_file_location("sd_tile_config", HERE.parent / "lib" / "sd_db" / "config.py")
+def _library(name):
+    """The pack's `lib/sd_db/<name>.py`, loaded by path (sd:5987): `config`, the shared config rule, and `job_file`,
+    without the cost of importing all of `sd_db` into a tile that runs under a deadline."""
+    path = HERE.parent / "lib" / "sd_db" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"sd_tile_{name}", path)
     if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {HERE.parent / 'lib/sd_db/config.py'}")
+        raise ImportError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-system_tools_config = _config()
+system_tools_config = _library("config")
+job_file = _library("job_file")
 #: The system checkout, which holds the tools these collectors read (`SYSTEM_TOOLS_ROOT`, sd:5987).
 SYSTEM = system_tools_config.system_checkout()
 
@@ -1076,8 +1078,10 @@ def collect_toolbox():
     for jf in cron_job_files():
         text = jf.read_text(errors="replace")
         sched = (re.search(r'JOB_SCHEDULE="([^"]*)"', text) or [None, ""])[1]
-        desc = " ".join(line.lstrip("# ").strip() for line in text.split("\n")
-                        if line.startswith("#"))[:220]
+        try:
+            desc = job_file.read(text).about[:220]
+        except ValueError as failure:
+            desc = f"not read: {failure}"
         name = jf.stem
         label = f"{LABEL_PREFIX}.cron.{name}"
         pid, rc = loaded.get(label, (None, None))

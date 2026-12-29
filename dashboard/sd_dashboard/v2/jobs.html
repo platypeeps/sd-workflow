@@ -1,10 +1,11 @@
 <!doctype html>
 <!--
-  Jobs (sd:15977), at /jobs: what runs on a schedule, and what it said. Three views, each drawn by its own script, which adds
+  Jobs (sd:15977), at /jobs: what runs on a schedule, and what it said. Four views, each drawn by its own script, which adds
   the views whose panel this document holds and reads its document when its view first shows:
     Schedules  health.js, /api/health/jobs: each launchd job and the credentials the jobs need (Health's Jobs view until then).
     Reports    reports.js, /api/reports: the newest 200 database reports (sd:2121). It owns the badge and the head's count, so it
                reads when the page opens. Writes: report acknowledge, its Undo, resolve and job retry.
+    Facets     job-facets.js, /api/health/jobs (sd:16400): what each job's file states about itself, a row per job. Read-only.
     Cadence    cadence.js, /api/briefs: each brief source's days (the Brief Cadence page until then).
   Each view has its own lamp strip, and the shell shows the strip of the view on screen (data-views). Nothing here is sample data.
 -->
@@ -22,6 +23,7 @@
 <link rel="stylesheet" href="/ui/annunciator-strip.css">
 <link rel="stylesheet" href="/ui/health.css">
 <link rel="stylesheet" href="/ui/reports.css">
+<link rel="stylesheet" href="/ui/job-facets.css">
 <link rel="stylesheet" href="/ui/cadence.css">
 <link rel="stylesheet" href="/ui/report-details.css">
 </head>
@@ -39,6 +41,7 @@
     <h2 class="sr">Status lights</h2>
     <annunciator-strip data-views="reports"><ul class="annunciator" id="annunciator" aria-label="Job families"></ul></annunciator-strip>
     <annunciator-strip data-views="jobs" hidden><ul class="annunciator" id="annunciator-health" aria-label="Areas"></ul></annunciator-strip>
+    <annunciator-strip data-views="facets" hidden><ul class="annunciator" id="annunciator-facets" aria-label="Facets"></ul></annunciator-strip>
     <annunciator-strip data-views="cadence" hidden><ul class="annunciator" id="annunciator-cadence" aria-label="Brief sources"></ul></annunciator-strip>
     <div data-views="reports"><div id="state" hidden></div></div>
     <!-- The toolbar standard (sd:5281): row 1, the shell's Shapeshift bar (sd:5539); the views and their counts sit in the rail (pack sd:7084). -->
@@ -59,6 +62,21 @@
     </section>
     <section id="view-jobs" aria-label="Schedules" hidden><div id="state-jobs" hidden></div><div id="body-jobs"></div></section>
     <div id="snoozed" data-views="jobs" hidden></div>
+    <section id="view-facets" aria-labelledby="facets-h" hidden>
+      <div class="sec-head">
+        <h2 id="facets-h">Facets <button class="help" type="button" aria-label="Help: Facets" data-help="<b>What each installed job states about itself.</b> Its file gives the responsibility (its comment), the scope, the key result (<code># Done when:</code>), the term (<code># Review by: YYYY-MM-DD</code>), the time limit, the spend and the proof; launchd gives the cadence and the status. The bars count the jobs that state a facet; press one to list the jobs where it is open. A model or a limit inside a script that a job starts does not show here.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p class="tally" id="facets-count"></p>
+      </div>
+      <div id="state-facets" hidden></div>
+      <ul class="facet-strip" id="facet-strip" aria-label="How many jobs state each facet"></ul>
+      <div class="filters toolbar-2" id="filters-facets"></div>
+      <table class="ledger facet-table" aria-labelledby="facets-h" data-tfilter="page" data-toolbar="toolbar">
+        <thead><tr><th scope="col">Job</th><th scope="col">Scope</th><th scope="col">Cadence</th><th scope="col">Result</th><th scope="col">Engages</th><th scope="col">Term</th><th scope="col">Status</th><th scope="col">Failure</th><th scope="col">Spend</th><th scope="col">Proof</th></tr></thead>
+        <tbody id="facets-rows"></tbody>
+      </table>
+      <p class="list-help"><span class="key"><span class="hole">dashed</span> nothing states it</span><span class="key"><span class="g-caution" aria-hidden="true">▲</span> look at it</span><span class="key"><span class="g-warning" aria-hidden="true">■</span> the last run failed</span><span class="key"><span class="g-unknown" aria-hidden="true">▨</span> not read</span><span class="narrow">Here each job lists its cadence, its status and its open facets; tap it for all ten.</span></p>
+    </section>
     <section id="view-cadence" class="cadence" aria-labelledby="cad-h" hidden>
       <div class="sec-head">
         <h2 id="cad-h">Cadence <button class="help" type="button" aria-label="Help: Cadence" data-help="<b>One lane per source.</b> A source is the brief's series; series that share the text before their first comma are one source. Each tick is one brief at the time it was first filed. A blank day is a quiet day, not a fault. A source opens its briefs on Briefs; a tick opens that brief.">
@@ -81,6 +99,7 @@
 <script src="/ui/report-details.js"></script>
 <script src="/ui/reports.js"></script>
 <script src="/ui/health.js"></script>
+<script src="/ui/job-facets.js"></script>
 <script src="/ui/cadence.js"></script>
 <script src="/ui/shell.js"></script>
 </body>

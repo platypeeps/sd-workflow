@@ -1,7 +1,7 @@
 # Jobs
 
 Jobs is at `/jobs` (sd:15977): what runs on a schedule, and what each run said.
-Its views are Reports, which opens first, Schedules and Cadence. Each is drawn
+Its views are Reports, which opens first, Schedules, Facets and Cadence. Each is drawn
 by its own script, which adds the views whose panel the document holds, reads
 when its view first shows, and leaves the address, the keys and Details to the
 view on screen. Each view has its own lamp strip. Reports owns the page's badge
@@ -14,6 +14,26 @@ jobs with Run now, Cancel, Show log and Print, and each job's last seven local
 days from its log; a job's Details link its reports. Under it, Credentials, the
 logins the jobs need. [Machines](machines.md) has the areas, the filters, Snooze
 and Ignore, which this view shares.
+
+## Facets
+
+`#view=facets` (sd:16400), `job-facets.js` over `GET /api/health/jobs`: a row
+per installed job and a column per facet a standing job should state. They are
+the ROCKETS seven (responsibility, operations and scope, cadence, key result,
+engagement, term, status), then failure handling, spend limits and proof.
+`lib/sd_db/job_file.py` reads the job's file as text and never runs it;
+`job_facets.py` turns it into facets. launchd gives the cadence and the status.
+Two header lines in the file are facets of their own:
+
+    # Done when: <what a good run leaves behind>
+    # Review by: YYYY-MM-DD
+
+A facet is stated, a gap (a dashed box), something to look at (`▲`, `■`), or not
+read (`▨`, with the reason). The line per facet counts the jobs that state it
+and lists the others. `?kind=ai|script`, `?show=gap|look` and `?facet=<id>` open
+the view filtered. The read sends counts and MCP server names, never a prompt or
+a tool rule. A model or a limit inside a script that a job starts is not seen.
+The view writes nothing.
 
 ## Cadence
 

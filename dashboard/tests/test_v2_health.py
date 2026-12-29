@@ -3811,7 +3811,7 @@ class TheRoutinePanel(Collectors, ScreenCase):
         said = {job["name"]: job["about"] for job in found["jobs"]}
         self.assertEqual(said["digest"][:60], "Sends the day's digest. Reads <the> store. " + "x" * 17)
         self.assertEqual((len(said["digest"]), said["bare"], said["unfiled"]), (220, "", ""))
-        self.assertEqual(health_page.about_of(backend.jobs_dirs, "digest"), said["digest"])
+        self.assertEqual(health_page.stated(backend.jobs_dirs, "digest", NOW[:10])["about"], said["digest"])
         doc = {**self.run_doc(), "schedules": found}
         pick = "PANEL().listeners.click[0]({ target: { closest: s => s === 'tbody tr[data-id]' ? { dataset: { id: 'cron:%s' } } : null } }); await flush();"
         out = self.run_page(pick % "digest" + " R.digest = ELS.details.html;" + pick % "bare" + " R.bare = ELS.details.html;", doc, view="jobs")

@@ -1,0 +1,54 @@
+/* Hallmark · pre-emit critique: P5 H4 E5 S4 R5 V4 · Jobs' Facets view (sd:16400): a coverage strip over a two-line matrix; a gap is a dashed hole. Tokens only. */
+/* A gap is a hole in the matrix: a dashed box around its words, apart from the lamp glyphs, which mark what to look at. */
+.hole { display: inline-block; white-space: nowrap; padding: 0 var(--space-2xs); border: var(--rule-hair) dashed var(--color-muted); border-radius: var(--radius-sm); color: var(--color-ink); }
+
+/* The strip: a line per facet, two columns where they fit; the bar is the share of jobs that state it. */
+.facet-strip { list-style: none; margin: 0 0 var(--space-md); padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); column-gap: var(--space-lg); }
+.facet-strip li { min-width: 0; }
+.facet-strip button { display: grid; grid-template-columns: 6rem minmax(1rem, 1fr) 4.5rem 3.5rem; align-items: center; gap: var(--space-xs); width: 100%; min-height: 1.75rem; padding: 0 var(--space-xs); border: 0; border-bottom: var(--rule-hair) solid var(--color-rule-2); background: transparent; color: var(--color-ink-2); font: 400 var(--text-xs)/1.2 var(--font-data); text-align: left; cursor: pointer; }
+.facet-strip .nm { font-family: var(--font-ui); color: var(--color-ink); }
+.facet-strip .n, .facet-strip .open { text-align: right; white-space: nowrap; }
+.facet-strip .n { color: var(--color-muted); }
+.facet-strip svg { display: block; width: 100%; height: 0.5rem; }
+.facet-strip .all { fill: var(--color-well); }
+.facet-strip .has { fill: var(--color-series-2); }
+.facet-strip button:hover { background: var(--color-well); }
+.facet-strip button:hover .all { fill: var(--color-rule); }
+.facet-strip button[aria-pressed="true"] { background: var(--color-accent-bg); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); }
+.facet-strip button:focus-visible { outline: var(--rule-focus) solid var(--color-focus); outline-offset: calc(-1 * var(--rule-focus)); }
+
+/* The matrix: a value over its detail in each cell, so it reads without hover. */
+.facet-table { font-size: var(--text-xs); }
+.facet-table th { padding-inline: var(--space-2xs); letter-spacing: 0; }
+.facet-table td { padding: var(--space-2xs); line-height: 1.3; overflow-wrap: anywhere; vertical-align: top; }
+.facet-table .job { min-width: 9rem; }
+.facet-table .has { color: var(--color-ink-2); }
+.facet-table .look { color: var(--color-ink); font-weight: 600; }
+.facet-table .sub { display: block; font-size: var(--text-2xs); color: var(--color-muted); }
+.facet-table .job b { font-weight: 600; }
+.facet-table .job .sub, .facet-table .has { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.details .facet-list { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: var(--space-md); }
+.details .facet-list dt { font-size: var(--text-xs); }
+.details .facet-list dd { font-family: var(--font-ui); line-height: 1.45; margin-bottom: var(--space-sm); }
+.list-help .narrow { display: none; }
+
+@media (pointer: coarse) { .facet-strip button { min-height: var(--row-touch); } }
+/* A job is a block with its cadence, its status and what is open, and Details hold the rest: on one column, and where the
+   docked pane leaves the ten columns too little room (1240 to 1439). */
+@media (max-width: 899px), (min-width: 1240px) and (max-width: 1439px) {
+  .facet-table, .facet-table tbody { display: block; }
+  .facet-table thead { display: none; }
+  .facet-table tbody tr[data-id] { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); grid-template-areas: none; gap: var(--space-2xs) var(--space-xs); padding: var(--space-xs); border-bottom: var(--rule-hair) solid var(--color-rule-2); }
+  .facet-table tbody tr[aria-selected="true"] { background: var(--color-accent-bg); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); }
+  .facet-table tbody tr[aria-selected="true"] td.job { box-shadow: none; }
+  .facet-table td { height: auto; padding: 0; border: 0; }
+  .facet-table .job { grid-column: 1 / -1; }
+  .facet-table td[data-label]::before { content: attr(data-label); display: block; font: 400 var(--text-2xs)/1.3 var(--font-label); color: var(--color-muted); }
+  .facet-table td.ok:not([data-facet="cadence"], [data-facet="status"]) { display: none; }
+  .list-help .narrow { display: inline; }
+}
+@media (forced-colors: active) {
+  .facet-strip .all { fill: Canvas; stroke: CanvasText; }
+  .facet-strip .has { fill: CanvasText; }
+  .facet-strip button[aria-pressed="true"] { outline: var(--rule-focus) solid Highlight; outline-offset: calc(-1 * var(--rule-focus)); }
+}
