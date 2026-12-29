@@ -12007,6 +12007,17 @@ class PostMergeOwed(RefusingHub):
         self.assertEqual((self.entries()[0]["post_merge"]["ran"], self.runs(), self.noted(), self.note_kinds[-1]),
                          (f"make post-merge passed in {self.repo}", 3, [1, 1], "comment"))
 
+    def test_a_failed_health_check_after_a_deferred_refresh_leaves_the_entry_owed(self) -> None:
+        """REGRESSION sd:16292: the target's health check runs after a deferral too. Its failure hid the deferral,
+        so the entry was recorded failed and no later run tried the refresh again."""
+        line = "repo-sync.sh refresh: deferred, nothing moved: still waiting for lane system after 60s"
+        (self.repo / "Makefile").write_text(
+            f'post-merge:\n\t@echo ran >> post-merge.out; echo "{line}"\n\t@exit 1\n', encoding="utf-8")
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(answer["post_merge"], f"make post-merge waited for a busy lane in {self.repo}: {line}")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.entries()[0]["post_merge"], self.runs()), (sd_lane.POST_MERGE_OWED, 2))
+
     def test_any_other_refusal_or_failure_is_recorded_once_with_a_followup(self) -> None:
         """Failure table, other failure (sd:11538): only the busy-lane wait is owed again. A refusal for another
         reason, the same words not at a line's start, or a failure that names no refusal, is recorded failed,

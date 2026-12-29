@@ -834,11 +834,12 @@ def make_post_merge(main: pathlib.Path, environ: dict[str, str], moved: str) -> 
             return f"make post-merge timed out after {POST_MERGE_SECONDS}s in {main}"
         except OSError as error:
             return f"make post-merge did not start in {main}: {error}"
-    if done.returncode:
-        return post_merge_failed(main, done)
+    # Before the exit code: the target's health check runs after a deferral too, and its failure is not this merge's.
     deferred = DEFERRED_REFRESH.search(done.stdout or "")
     if deferred:
         return f"{NOT_STARTED[2]} in {main}: {deferred.group(0)[:600]}"
+    if done.returncode:
+        return post_merge_failed(main, done)
     return f"{POST_MERGE_PASSED} in {main}"
 
 
