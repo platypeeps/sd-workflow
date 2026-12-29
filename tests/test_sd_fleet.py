@@ -569,6 +569,42 @@ class Write(Fleet):
         self.assertTrue((root / "CLAUDE.local.md").is_file())
         self.assertEqual(git(root, "status", "--porcelain", "--untracked-files=no"), before)
 
+    def test_a_guest_or_minimal_checkout_gets_its_local_files_and_no_tracked_one(self) -> None:
+        """sd:16280: the class refusal is about tracked files, so it must not hold back the untracked ones."""
+        def old(mode: str) -> str:
+            return f"mine\n\n{sd_install.BLOCK_BEGIN}\n    mode: {mode}\n{sd_install.BLOCK_END}\n"
+
+        shapes = (("guest", remote(), old("guest")), ("minimal", remote(), old("minimal")),
+                  ("fork", remote(fork=True), None), ("visitor", remote(admin=False), None))
+        for name, ask, local in shapes:
+            with self.subTest(name):
+                root, url = self.repo(name, local=local)
+                into = self.worktree(root, "chore/stamp")
+                if local:
+                    (into / "CLAUDE.local.md").write_text(local, encoding="utf-8")
+                code, _ = self.run_stamp([(root, url)], cwd=into, ask=ask, dry_run=False)
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED)  # the tracked files are still refused, and said so
+                block = (into / "CLAUDE.local.md").read_text(encoding="utf-8")
+                self.assertIn("# Parallel work follows", block)
+                self.assertEqual(block.startswith("mine\n"), bool(local))
+                self.assertEqual(set(snapshot(into)) - {".git"},
+                                 {"README.md", "CLAUDE.local.md", sd_fleet.LOCAL_SETTINGS_PATH})
+                [again] = self.plan([(root, url)], cwd=into, ask=ask, dry_run=False)
+                self.assertEqual(again["changes"], [])
+
+    def test_any_other_refusal_still_writes_nothing(self) -> None:
+        """A remote that did not answer names no class, and a half-open block or a bad exemption file is a fault."""
+        guest = f"{sd_install.BLOCK_BEGIN}\n    mode: guest\n"
+        shapes = (("silent", lambda endpoint, root: (None, "gh: no network"), None, {}),
+                  ("half-open", remote(), guest, {}),
+                  ("bad-exempt", remote(), f"{guest}{sd_install.BLOCK_END}\n", {sd_fleet.FLEET_PATH: "{nope"}))
+        for name, ask, local, files in shapes:
+            with self.subTest(name):
+                root, url = self.repo(name, files, local=local)
+                before = snapshot(root)
+                code, _ = self.run_stamp([(root, url)], cwd=root, ask=ask, dry_run=False)
+                self.assertEqual((code, snapshot(root)), (sd_fleet.EXIT_REFUSED, before))
+
     def test_master_without_origin_head_is_a_default_branch(self) -> None:
         root, remote_url = self.repo("old")
         git(root, "branch", "-m", "main", "master")

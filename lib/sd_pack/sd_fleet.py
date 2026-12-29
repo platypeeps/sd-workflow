@@ -40,7 +40,9 @@ names the commit it read so the reader can tell.
 A write takes no path (R10-D6): it stamps the checkout the caller stands in,
 which must be a checkout of an auto repository. Tracked files are written only
 on a feature branch; on the default branch the write lays the untracked files
-and says the rest needs a worktree.
+and says the rest needs a worktree. A guest or minimal repository gets its
+untracked files on any branch, beside the refusal of the tracked ones
+(sd:16280); any other refusal writes nothing.
 
 Employer repositories -- any owner not in `configured_owners` -- are adapted, never
 changed in their settings: they keep their protection, so they get no
@@ -380,6 +382,8 @@ class Plan:
     refused: list[str] = dataclasses.field(default_factory=list)
     #: `branch_protection`'s state, or "" where it was not asked.
     protection: str = ""
+    #: The `refused` line that only says this class takes no tracked file; a write still lays the local ones (sd:16280).
+    class_refusal: str = ""
 
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.root, "slug": self.slug, "base": self.base, "protection": self.protection or None,
@@ -989,6 +993,7 @@ def _plan_repo(root: pathlib.Path, remote: str | None, *, pin: str, tree: Tree,
         if mode in sd_lib.SETTLED_MODES:
             plan.refused.append(f"tracked files: the local block says mode {mode}; a {mode} repository "
                                 "carries none of the framework's files")
+            plan.class_refusal = plan.refused[-1]
         else:
             answer = sd_lib.remote_permits_full(root, ask=ask)
             if answer.full or sd_lib.coownership_only(answer):
@@ -998,8 +1003,10 @@ def _plan_repo(root: pathlib.Path, remote: str | None, *, pin: str, tree: Tree,
                 tracked_changes(plan, tree, propose, pin=pin, owned=owned and answer.full,
                                 self_install=self_install, protection=protection, ci=ci)
             else:
-                plan.refused.append(f"tracked files: {answer.reason}; the stamp writes only where the "
+                plan.refused.append(f"tracked files: {answer.reason}; the stamp writes them only where the "
                                     "remote permits full mode, or where co-ownership alone says no")
+                if answer.answered:  # a remote that did not answer names no class
+                    plan.class_refusal = plan.refused[-1]
     if guest:
         guest_settings(plan, root, tracked, propose)
 
@@ -1226,7 +1233,7 @@ def write_here(rows: list[tuple[pathlib.Path, str | None]], cwd: pathlib.Path, p
         if held:
             plan.adapted.append(f"tracked files not written ({', '.join(held)}): this checkout is on its "
                                 "default branch; run from a worktree on a feature branch")
-    if not plan.refused:
+    if all(line == plan.class_refusal for line in plan.refused):
         apply(plan, root)
     return plan
 
