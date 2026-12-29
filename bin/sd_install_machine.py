@@ -127,30 +127,26 @@ def _database(installer: Any, ctx: Any, repo: Path | None, out) -> None:
             first_tasks(installer, ctx, out)
 
 
-def _starter(installer: Any, ctx: Any, out) -> str | None:
+def _starter(installer: Any, ctx: Any, out) -> None:
     """Turn every built-in part off on a new install (sd:16307): the machine config's `plugins_off` names each folder
-    of `plugins/`. Returns why the config does not read, else None.
+    of `plugins/`.
 
-    New means no workflow database, and a config that names no plugin and no off list: a machine rebuilt from its old
-    config keeps the parts it had. A run that stopped after this write finds its own list and leaves it.
+    New means no workflow database and no machine config. A config with no off list says that every part is on, as Turn
+    on takes an emptied list out, so a machine rebuilt from its old config keeps the parts it had. A run that stopped
+    after this write finds its own list and leaves it.
     """
     lib, plugin = installer.sibling("sd_lib"), installer.sibling("sd_main_plugin")
     if _schema(installer, ctx)[1]:
-        return None
+        return
     path = installer.config_home(ctx.home, ctx.environ) / lib.CONFIG_RELATIVE_PATH
     parts = sorted(plugin.shipped())
     with contextlib.nullcontext() if ctx.dry_run else plugin.config_lock(path):
-        try:
-            config = lib.machine_config(path)
-        except lib.ConfigError as error:
-            return str(error)
-        if "plugins" in config or plugin.OFF_KEY in config:
-            return None
+        if os.path.lexists(path):  # a link whose target is away is a config too
+            return
         if not ctx.dry_run:
-            plugin.write_config({**config, plugin.OFF_KEY: parts}, path)
+            plugin.write_config({plugin.OFF_KEY: parts}, path)
     print(f"{'would start' if ctx.dry_run else 'starting'} with the core pages; off: {', '.join(parts)}. "
           "Settings, Plugins in the dashboard turns each one on", file=out)
-    return None
 
 
 def _dashboard_config(installer: Any, ctx: Any, out) -> int:
@@ -207,10 +203,11 @@ def solo_mode(installer: Any, ctx: Any, repo: Path | None, out, reviewers: str |
     `--repo` when a checkout is named), and the dashboard's local config. No hub, no satellite and no scheduled job: a
     lone machine is its own hub (docs/sd-db.md), and `--jobs on` adds the unattended half later.
     """
-    refused = _refusal(installer, ctx) or _starter(installer, ctx, out)
+    refused = _refusal(installer, ctx)
     if refused:
         print(f"error: {refused}", file=out)
         return 2
+    _starter(installer, ctx, out)
     code = installer.cmd_user(ctx, out)
     if code:
         return code

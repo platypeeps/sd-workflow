@@ -66,7 +66,7 @@ The checks run first, so a failed check writes nothing.
 4. It reads the schema version of a workflow database that is already there.
    One behind or ahead of the checkout ends the run with what to do: the installer never migrates one.
 5. On a new install, it starts with the core pages and turns every built-in part off, such as Messages.
-   New means no workflow database yet, and no plugin setting in the machine config. Nothing is removed:
+   New means no workflow database and no machine config yet, so a machine rebuilt from its old config keeps its parts. Nothing is removed:
    [Settings, Plugins](plugins.md#built-in-plugins) turns each part on.
 6. It runs the `--user` install. This renders the skills and links the commands into `~/.local/bin`.
 7. It creates the workflow database at `~/.local/share/sd/sd.db`.

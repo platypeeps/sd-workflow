@@ -2831,8 +2831,6 @@ class SoloTests(InstallerHarness):
         self.assertEqual(rc, 0, output)
         self.assertIn(f"would start with the core pages; off: {', '.join(parts)}", output)
         self.assertFalse(config.exists(), "a dry run wrote the off list")
-        config.parent.mkdir(parents=True)
-        config.write_text('{"config": {"sd": {"kept": "yes"}}}', encoding="utf-8")
         seen = []
         real = sd_install.cmd_user
 
@@ -2844,8 +2842,7 @@ class SoloTests(InstallerHarness):
             rc, output = self.solo()
         self.assertEqual(rc, 0, output)
         self.assertEqual(seen, [parts])
-        self.assertEqual(json.loads(config.read_text(encoding="utf-8")),
-                         {"config": {"sd": {"kept": "yes"}}, "plugins_off": parts})
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8")), {"plugins_off": parts})
         self.assertIn(f"starting with the core pages; off: {', '.join(parts)}. "
                       "Settings, Plugins in the dashboard turns each one on", output)
 
@@ -2871,16 +2868,33 @@ class SoloTests(InstallerHarness):
         self.assertEqual(json.loads(config.read_text(encoding="utf-8")), {"plugins_off": parts})
 
     def test_a_machine_config_brought_back_from_a_backup_keeps_its_parts(self):
-        """A rebuilt machine has its old config and no database yet: Full, or the parts it had turned off."""
+        """A rebuilt machine has its old config and no database yet: Full, or the parts it had turned off. A config with
+        neither list says that every part is on, as Turn on takes an emptied off list out (review of sd:16307)."""
         config, _ = self.starter()
         config.parent.mkdir(parents=True)
-        for held in ({"plugins": []}, {"plugins_off": []}, {"plugins_off": ["gone"]}):
+        for held in ({}, {"config": {"sd": {"kept": "yes"}}}, {"plugins": []}, {"plugins_off": ["gone"]}):
             with self.subTest(held=held):
                 self.database.unlink(missing_ok=True)
                 config.write_text(json.dumps(held), encoding="utf-8")
                 rc, output = self.solo()
                 self.assertEqual(rc, 0, output)
                 self.assertEqual(json.loads(config.read_text(encoding="utf-8")), held)
+
+    def test_a_part_turned_on_stays_on_when_the_machine_is_rebuilt_from_its_config(self):
+        """Review of sd:16307: the rebuild read the config `sd plugin add messages` left as a new install's."""
+        config, parts = self.starter()
+        self.solo()
+        for part in parts:
+            done = subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "sd"), "plugin", "add", part], text=True,
+                                  env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config")),
+                                  capture_output=True, check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        saved = config.read_text(encoding="utf-8")
+        self.database.unlink()
+        rc, output = self.solo()
+        self.assertEqual(rc, 0, output)
+        self.assertEqual(config.read_text(encoding="utf-8"), saved)
+        self.assertNotIn("core pages", output)
 
     def test_a_machine_config_that_does_not_read_stops_the_run_and_is_not_replaced(self):
         config, _ = self.starter()
@@ -2889,10 +2903,10 @@ class SoloTests(InstallerHarness):
             with self.subTest(text=text):
                 config.write_text(text, encoding="utf-8")
                 rc, output = self.solo()
-                self.assertEqual(rc, 2, output)
+                self.assertEqual(rc, 1, output)  # `--user` refuses it, before it writes
                 self.assertTrue(output.startswith("error: ") and str(config) in output, output)
                 self.assertEqual(config.read_text(encoding="utf-8"), text)
-                self.assertFalse(self.database.exists())
+                self.assertEqual([path.name for path in self.home.iterdir()], [".config"])
 
     def test_the_closing_lines_name_the_port_the_config_holds_and_a_command_that_binds_it(self):
         """sd:15861: the lines named port 8767 whatever the config held. `serve` alone binds 8767 and reads no config,
