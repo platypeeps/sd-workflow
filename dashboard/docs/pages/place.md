@@ -11,7 +11,8 @@ the realms as `SHELL_REALMS`, each with `place`, the family's icon or null.
 The page has an Overview, then HOA's and Home's Tasks, Briefs and Reports
 views (`places.js`, `places.py`). `place.js` names the page after the realm
 and points each view at `GET /api/place/<id>/overview`, `/tasks`,
-`/briefs` or `/jobs`, read only when shown:
+`/briefs` or `/jobs`, read only when shown. With the Briefs plugin off the
+Briefs view and the Overview's Briefs link are not drawn (sd:16354):
 
 - Overview (sd:6162, sd:6164): the realm's tiles from
   `<config>/project-dashboard/place-tiles.conf` (`place_tiles.py`;

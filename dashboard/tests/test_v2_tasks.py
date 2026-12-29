@@ -5086,6 +5086,16 @@ class TheItemPage(ScreenCase):
         # Opened, it is read; Make task and Open source stay on.
         self.assertEqual(out["R"]["off"], ["read already", "", ""])
 
+    def test_off_an_unread_brief_opens_with_no_mark_read(self):
+        """sd:16354: with the Briefs plugin off nothing answers `/api/briefs/read`, so opening a brief posts no mark and
+        the page offers none; the brief's other actions stay."""
+        item = self.brief()
+        with patch.object(type(self), "ITEM_JS", "window.SHELL_PAGES = { Tasks: '/tasks' };\n" + self.ITEM_JS):
+            out = self.run_item(f"/items/{item}", "R.ids = REG.map(c => c.id).filter(id => id.startsWith('item.brief.'));")
+        self.assertEqual((out["posts"], out["toasts"]), ([], []))
+        self.assertEqual(out["R"]["ids"], ["item.brief.task", "item.brief.source"])
+        self.assertIn('aria-label="Brief actions"', out["R"]["item"])
+
     def test_opening_an_unread_brief_reads_it_again_so_details_writes_at_its_new_revision(self):
         """Lane review of sd:11229: the read mark moves the brief's revision, and the page kept the one read before it,
         so the next Details write was refused as stale. The page reads the item again after the mark."""

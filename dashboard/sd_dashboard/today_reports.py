@@ -16,6 +16,8 @@ Two lists, read from the workflow database and from nothing else:
   seen in either place stays seen in both. A brief whose text grows (an `extend`) reads as new again, since its word
   count is its problem. No new store: the snooze is the existing one.
 
+With the Briefs plugin off (sd:16354) no brief is read, and `briefs` is empty with no reason: Today then draws nothing of it.
+
 A read that fails is its reason (`problems_error`, `briefs_error`), never an empty list. Nothing here writes.
 """
 
@@ -132,12 +134,16 @@ def briefs(connection: sqlite3.Connection, *, now: str, snoozes: dict) -> tuple[
 def document(connection: sqlite3.Connection, *, now: str, snoozes: dict) -> dict:
     """`problems`, `problems_more`, `problems_capped`, `problems_error`; `briefs`, `briefs_more`, `briefs_error`,
     `briefs_skipped`."""
+    from . import v2
+
     out = {"problems": [], "problems_more": 0, "problems_capped": False, "problems_error": "",
            "briefs": [], "briefs_more": 0, "briefs_error": "", "briefs_skipped": 0}
     try:
         out["problems"], out["problems_more"], out["problems_capped"] = problems(connection, datetime.fromisoformat(now.replace("Z", "+00:00")))
     except (SdDbError, sqlite3.Error, ValueError, KeyError) as failure:
         out["problems_error"] = str(failure) or "the reports could not be read"
+    if "Briefs" not in v2.SECTIONS:
+        return out
     try:
         out["briefs"], out["briefs_more"], out["briefs_skipped"] = briefs(connection, now=now, snoozes=snoozes)
     except (SdDbError, sqlite3.Error, ValueError, KeyError, TypeError) as failure:

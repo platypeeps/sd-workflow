@@ -71,10 +71,11 @@ addEventListener('DOMContentLoaded', () => {
     const unread = groups.reduce((n, g) => n + g.unread, 0), match = groups.reduce((n, g) => n + shown(g).length, 0);
     $('sub').textContent = D.watchers.length ? `${plural(groups.length, 'watcher')} · ${unread} new${
       filtered() ? ` · ${match} ${mine ? 'mention you' : need ? 'need you' : 'in this range'}; Mark read works with the filters off` : ''}` : 'No watchers listed';
-    // sd:13441: the newest Slack Daily Digest brief, one line under the heading; none filed, no line.
+    // sd:13441: the newest Slack Daily Digest brief, one line under the heading; none filed, no line. Its new mark goes
+    // with the Briefs plugin, which holds the read mark that clears it (sd:16354).
     const G = D.digest;
     $('digest').hidden = !G;
-    put($('digest'), G ? html`<a href="${S().briefHref(G.item)}">Slack digest ${G.date}</a>${G.new ? html` <span class="count">new</span>` : ''}` : html``);
+    put($('digest'), G ? html`<a href="${S().briefHref(G.item)}">Slack digest ${G.date}</a>${G.new && (!window.SHELL_PAGES || window.SHELL_PAGES.Briefs) ? html` <span class="count">new</span>` : ''}` : html``);
     put($('tools'), html`<button class="chip" type="button" data-need="1" aria-pressed="${String(need)}" title="New messages that name you or answer a thread you wrote in, with nothing from you since">Needs me</button>${
       S().list.range('range', ['', ...Object.keys(HOURS)], range)}${M.names ? html`<button class="chip" type="button" data-mine="1" aria-pressed="${String(mine)}">Mentions me</button>${
       M.problems.length ? html` <span class="why">The mention list has lines it skips: ${M.problems.join('; ')}.</span>` : ''}`

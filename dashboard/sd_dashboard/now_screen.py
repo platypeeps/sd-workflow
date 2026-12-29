@@ -817,15 +817,17 @@ def triage_rows(connection: sqlite3.Connection) -> list[dict]:
     """The decision queues (`triage.QUEUES`) as one queued Needs you row (sd:8013): how many rows wait in each, each linking its home.
 
     None waiting raises no row; a read that failed is a dark row, never an empty queue. Today's Decisions (question
-    notes) are apart: these are store rows waiting on a stage move.
+    notes) are apart: these are store rows waiting on a stage move. Topics are decided on Briefs' own page, so they go with
+    that plugin (sd:16354).
     """
     from sd_db import records
 
+    from . import v2
     from .triage import QUEUES
 
     try:
         links = [{"label": label, "n": n, "href": href} for kind, stage, label, href in QUEUES
-                 if (n := len(records.list_rows(connection, kind, stage=stage)))]
+                 if (kind != "topic" or "Briefs" in v2.SECTIONS) and (n := len(records.list_rows(connection, kind, stage=stage)))]
     except (SdDbError, sqlite3.Error, ValueError) as failure:
         return [dark_row("queues", str(failure) or "the decision queues could not be read")]
     if not links:

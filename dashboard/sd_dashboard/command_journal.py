@@ -100,8 +100,6 @@ COMMANDS = (
     Command(r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/start", "Start service", _group),
     Command(r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/stop", "Stop service", _group),
     Command(r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/restart", "Restart service", _group),
-    Command(r"/api/briefs/publish-now", "Publish now", lambda match, payload: f"brief sd:{payload.get('item')}",
-            run="drain"),
     Command(r"/api/documents/publish-now", "Publish now", key("root", "file"), run="drain"),
     Command(r"/api/research/intake", "Add sources", key("target")),
     Command(r"/api/adversarial", "Adversarial review", key("kind", "target", "item"), run="review"),
