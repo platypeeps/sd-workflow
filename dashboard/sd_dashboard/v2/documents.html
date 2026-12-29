@@ -6,11 +6,6 @@
   /documents/<key>/<file> serves, with its title, h1 and stand line, its derived kind and its render state), read when the page opens.
   Pin, Hide and Tag write the workflow database's view state through POST /api/documents/view (sd:3428), and so do Rename
   root and Hide root (sd:3986). Nothing here is sample data.
-  Books (sd:6260) and Videos (sd:6261) are views beside the list: /api/documents/books and /api/documents/videos
-  (learning_screen: the vault's learning rows whose content-type is book, article or course, or youtube or video, or whose title
-  is "YYYY-MM-DD - YouTube - <channel> - <title>"), each read when its view first shows, drawn by learning.js into the
-  one Details pane. The search field above filters the shown view; the facets are the Documents list's and hide while
-  another view shows.
 -->
 <html lang="en">
 <head>
@@ -75,25 +70,6 @@
       <div id="pager"></div>
       <div id="list-help"></div>
     </section>
-
-    <section id="view-learning" aria-labelledby="learning-h">
-      <div id="state-learning" hidden></div>
-      <div class="sec-head">
-        <h2 id="learning-h">Learning <button class="help" type="button" aria-label="Help: Learning" data-help="<b>The vault's Learning base.</b> Each row is a learning note: a book, an article, a course or a video. Kind picks one of them. The state is the row's stage, and Open item moves it in Tasks.">
-          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
-        <p class="tally" id="learning-tally"></p>
-        <div class="tools"><button class="btn quiet" type="button" data-cmd="book.add" data-obj="books">Add book…</button>
-          <button class="btn quiet" type="button" data-cmd="video.add" data-obj="videos">Add video…</button></div>
-      </div>
-      <div class="filters toolbar-2" id="learning-filters"></div>
-      <table class="ledger" aria-labelledby="learning-h" data-tfilter="page" data-toolbar="toolbar">
-        <thead id="learning-head"></thead>
-        <tbody id="learning-rows"></tbody>
-      </table>
-      <p class="empty" id="learning-empty" hidden></p>
-      <div id="learning-pager"></div>
-      <div id="learning-help"></div>
-    </section>
   </main>
 
   <div class="details" id="details"><p class="why">Select a document to see its facts and what can be done with it.</p></div>
@@ -102,7 +78,6 @@
 <script src="/ui/read.js"></script>
 <script src="/ui/commands.js"></script>
 <script src="/ui/documents.js"></script>
-<script src="/ui/learning.js"></script>
 <script src="/ui/shell.js"></script>
 </body>
 </html>

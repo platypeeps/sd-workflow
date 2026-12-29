@@ -51,9 +51,9 @@ What you keep and read.
 - **Files**: what is made and kept. It has four sub-entries:
   - **Designs**: the drawn pages of your design checkout. It is a built-in plugin: Settings, under Plugins, turns it off.
   - **Documents**: every document and generated report on disk.
-  - **Learning**: one list of books, articles, courses and videos.
+  - **Learning**: one list of books, articles, courses and videos. Its built-in plugin is Vault: Settings, under Plugins, turns it off.
   - **Studio**: the creative projects and their files.
-- **Notes**: the last seven days, with merges, items and the daily note. It is a built-in plugin: Settings, under Plugins, turns it off.
+- **Notes**: the last seven days, with merges, items and, while Vault is on, the daily note. It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Skills**: the skills the pack ships, and the repositories watched for ideas.
 - **Watches**: the company and product watches.
 

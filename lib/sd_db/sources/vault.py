@@ -1,10 +1,9 @@
-"""What the vault's `item` rows and the registered plugins share: `SOURCE`, the plugin list and the vault root.
+"""What the vault's `item` rows and the registered plugins share: `SOURCE` and the plugin list.
 
 The vault import is gone (sd:4627): every plugin keeps its rows in the
 database (`store.driver: db`), and the vault holds only one HTML page per base.
 Rows the import landed keep `source` `vault`, so `SOURCE` stays the name that
-finds them. What remains is how the readers of those rows find the plugins and
-the vault root.
+finds them. What remains is how the readers of those rows find the plugins.
 
 **The plugin declares what a row is (sd:1425).** Each manifest's `workflow`
 block names the kinds kept as rows, maps every ladder word of each to one of
@@ -33,9 +32,6 @@ from . import MigrationRefused
 #: `source` of the rows the vault import landed.
 SOURCE = "vault"
 
-#: Where the vault is. `$OBSIDIAN_VAULT`, else a default under `~/Documents`.
-DEFAULT_VAULT = "~/Documents/Obsidian Vault"
-
 #: How long `sd plugin list --json` may take. The pack bounds each root's read
 #: at five seconds, so this is far past any healthy answer.
 LIST_SECONDS = 120
@@ -44,11 +40,6 @@ DUE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 #: Frontmatter keys a row keeps elsewhere: `status` is `stage`, `mirror-hash` was the note mirror's.
 NOT_FIELDS = frozenset({"status", "mirror-hash"})
-
-
-def vault_root(environ: dict[str, str] | None = None) -> Path:
-    env = os.environ if environ is None else environ
-    return Path(os.path.expanduser(env.get("OBSIDIAN_VAULT") or DEFAULT_VAULT))
 
 
 def plugin_entries(*, home: Path | str, environ: dict[str, str] | None = None) -> list[dict[str, Any]]:
