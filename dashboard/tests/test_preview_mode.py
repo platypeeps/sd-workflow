@@ -3,6 +3,7 @@ preview's one POST door refuses."""
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -24,7 +25,8 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2 import pages, plugins
-from sd_db import build, repos, teammate, upsert_repo, writes
+from sd_db import build, connect, repos, teammate, upsert_repo, writes
+from sd_db.migrate import initialise
 from support import NOW, ScreenCase, with_built_ins  # type: ignore[import-not-found]
 from test_v2_shell_shared import run_js  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
@@ -323,6 +325,15 @@ class ThePanel(ScreenCase):
                 (f"run-{held}", held, repo or self.checkout, branch, created, created, released, outcome))
         return held
 
+    def switch(self, value):
+        """`sd.preview` in the live store, the one `sd` opens by default; the panel is served from another file, a copy."""
+        live = Path(self.tmp.name) / ".local/share/sd/sd.db"
+        if not live.exists():
+            live.parent.mkdir(parents=True)
+            initialise(live)
+        with contextlib.closing(connect(live)) as connection:
+            writes.set_setting(connection, "sd.preview", value)
+
     def panel(self, item=None):
         self.connection.commit()
         return tasks_screen.details(self.connection, item or self.train, now=NOW)["preview"]
@@ -342,11 +353,21 @@ class ThePanel(ScreenCase):
     def test_the_state_is_the_items_own_switch(self):
         with mock.patch.dict(os.environ, {"SD_PREVIEW": f"15925,{self.train}"}):
             self.assertEqual(self.panel()["state"], "here")
-            writes.set_setting(self.connection, "sd.preview", f"9{self.train},{self.train}")
+            self.switch(f"9{self.train},{self.train}")
             self.assertEqual(self.panel()["state"], "everyone")
         self.assertEqual(self.panel()["state"], "everyone")
-        writes.set_setting(self.connection, "sd.preview", f"9{self.train}")
+        self.switch(f"9{self.train}")
         self.assertIsNone(self.panel(), "an id that ends in this one is another item")
+
+    def test_on_a_copy_the_switch_is_the_live_one(self):
+        """The registry of pages reads the live row, so the panel does: the copy's row is up to a day old."""
+        self.switch(str(self.train))  # turned on after the copy was taken
+        self.assertEqual((self.panel() or {}).get("state"), "everyone")
+        writes.set_setting(self.connection, "sd.preview", str(self.train))
+        self.switch(None)  # turned off after it
+        self.assertIsNone(self.panel())
+        self.served()
+        self.assertEqual(self.panel()["state"], "off")
 
     def test_a_switch_that_does_not_read_is_unknown_not_off(self):
         self.served()
@@ -404,6 +425,32 @@ class ThePanel(ScreenCase):
         self.assertEqual(sorted(self.slices()), [
             ("building", "four", ""), ("building", "seven", ""), ("landed", "feat: f", ""), ("lane", "feat: a", "running"),
             ("waiting", "five", "built, not in the lane"), ("waiting", "three", "built, not in the lane")])
+
+    def test_a_side_branch_is_a_slice_of_the_branch_it_merges_into(self):
+        """`teammate start --into`: the side branch lands with its bundle, as `teammate.unlanded` reads it."""
+        self.served()
+        done = {"released": "2026-01-01T01:00:00+00:00", "outcome": "done"}
+
+        def side(branch, into, **run):
+            held = self.run_of(self.train, branch, **run)
+            self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)", (
+                self.train, NOW, f"Teammate run run-{held} started by operator: worktree /w, branch {branch}, budget 60 min; merges into {into}"))
+
+        side("side-landed", "one", **done)
+        self.entry("a", "merged", item=self.plain, slices=[self.train], branch="one", finished_at="2026-01-02T01:00:00Z")
+        side("side-queued", "two", **done)
+        self.entry("b", "pending", item=self.train, branch="two")
+        side("side-late", "one", created="2026-01-02T02:00:00+00:00", released="2026-01-02T03:00:00+00:00", outcome="done")
+        side("side-open", "one")
+        side("side-alien", "three", **done)  # that branch landed without this item
+        self.entry("c", "merged", item=self.plain, branch="three", finished_at="2026-01-02T01:00:00Z")
+        side("side-dropped", "four", **done)
+        self.entry("d", "cancelled", item=self.train, branch="four", finished_at="2026-01-02T01:00:00Z")
+        side("side-elsewhere", "five", **done)  # the bundle's name in another repository
+        self.entry("e", "merged", item=self.train, branch="five", repository="example/second", finished_at="2026-01-02T01:00:00Z")
+        self.assertEqual(sorted((state, title) for state, title, _ in self.slices()), [
+            ("building", "side-open"), ("landed", "feat: a"), ("landed", "feat: e"), ("lane", "feat: b"),
+            ("waiting", "side-alien"), ("waiting", "side-dropped"), ("waiting", "side-elsewhere"), ("waiting", "side-late")])
 
     def test_a_lane_row_with_no_title_branch_or_time_still_shows(self):
         self.served()

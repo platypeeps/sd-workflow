@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
-from sd_db import activity_reads, reads, repos, writes
+from sd_db import activity_reads, reads, repos, teammate
 from sd_db.errors import SdDbError
 from sd_db.protection import github_slug
 
@@ -80,6 +80,7 @@ def panel(connection, item: int) -> dict | None:
     for every item while `TRAIN` is off. A switch that does not read is `error`: unknown, never off.
 
     `state` is `item`'s own switch: `everyone` (the `sd.preview` row), `here` (this server's `SD_PREVIEW`) or `off`.
+    The row is the live store's, as the pages registry reads it, never `connection`'s: a copy's is up to a day old.
     `places` is each repository whose declaration names `item`, with its address, None where it runs no preview.
     """
     lib = pack_module("sd_lib")
@@ -96,7 +97,7 @@ def panel(connection, item: int) -> dict | None:
             items.add(trains[str(item)])
         places.append({"repo": repos.short(row["path"]), "address": None if problems else value.get("address"), "error": "; ".join(problems)})
     try:
-        everyone = str(item) in (writes.read_settings(connection, ["sd.preview"]).get("sd.preview") or "").split(",")
+        everyone = str(item) in (lib.core_setting("preview") or "").split(",")
         here = str(item) in lib.preview_items()
         if not (everyone or here or places) or not lib.preview_on(TRAIN):
             return None
@@ -111,10 +112,13 @@ def _slices(connection, items: set[int]) -> list[dict]:
 
     A merged lane entry is one that landed. Any other slice is a branch, at its newest step: its lane entry, or a run
     that started after that entry. A run that ended with nothing to land is none, and so is a cancelled entry.
+    A side branch (`teammate.start`'s `into`) is part of the branch it merges into once an entry of the item has that
+    one, queued or landed since the run ended (`teammate.unlanded`'s rule).
     """
     held = reads.lane_entries_by_item(connection)
     mine = {key for item in items for key, _, _ in held.get(item, ())}
     landed: list[dict] = []
+    merged: dict[tuple[str, str], dict] = {}
     ahead: dict[tuple[str, str], dict] = {}
     queued: dict[tuple[str, str], datetime] = {}
 
@@ -133,10 +137,12 @@ def _slices(connection, items: set[int]) -> list[dict]:
         named = str(entry.get("title") or branch or f"sd:{entry.get('item')}"), repository.partition("/")[2]
         if status == "merged":
             landed.append(slice_("landed", *named, entry.get("finished_at")))
+            merged[slot] = landed[-1]
         elif status in reads.LANE_RESERVED:
             ahead[slot] = slice_("lane", *named, entry.get("enqueued_at"), status)
         else:
             ahead[slot] = slice_("waiting", *named, entry.get("finished_at"), f"{status.replace('_', ' ')} in the lane")
+    carried = {**merged, **ahead}
     for run in activity_reads.item_runs(connection, items):
         registered = repos.row_for(connection, run["repo"]) if run["repo"] else None
         slug = github_slug(registered["remote"]) if registered else None
@@ -146,6 +152,10 @@ def _slices(connection, items: set[int]) -> list[dict]:
         if run["released_at"] is None:
             ahead[slot] = slice_("building", run["branch"], repos.short(run["repo"]), run["created_at"])
         elif run["outcome"] == "done":
+            bundle = carried.get((slot[0], teammate._into(connection, dict(run)) or ""))
+            since, ended = _instant(bundle["at"]) if bundle else None, _instant(run["released_at"])
+            if since and ended and since >= ended:
+                continue
             ahead[slot] = slice_("waiting", run["branch"], repos.short(run["repo"]), run["released_at"], "built, not in the lane")
     landed.sort(key=lambda one: _instant(one["at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     return sorted([*ahead.values(), *landed], key=lambda one: STATES.index(one["state"]))
