@@ -20,6 +20,7 @@ from unittest import mock
 
 from sd_db import (
     build,
+    build_claim,
     draft,
     operations,
     recovery,
@@ -5480,6 +5481,35 @@ class StaleClaims(Case):
         self.assertEqual(self.release(), [item])
         self.assertIn("last build none", self.db.execute(
             "SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", (item,)).fetchone()[0])
+
+    def test_a_held_claim_is_judged_without_the_write_lock(self):
+        """sd:16295: a tick judged every held claim under `BEGIN IMMEDIATE`, one after the other, and that kept the
+        write lock past the 5 s every cron writer waits."""
+        self.claimed(who="operator")
+        stale = self.claimed(who="build")
+        locked = []
+        real = build_claim._claim_held
+
+        def judged(connection, item, cutoff):
+            locked.append((item == stale, connection.in_transaction))
+            return real(connection, item, cutoff)
+        with mock.patch.object(build_claim, "_claim_held", judged):
+            self.assertEqual(self.release(), [stale])
+        self.assertEqual(locked, [(False, False), (True, False), (True, True)])
+
+    def test_a_claim_taken_between_the_two_reads_holds(self):
+        item = self.claimed(who="build")
+        real = build_claim._claim_held
+
+        def judged(connection, one, cutoff):
+            held = real(connection, one, cutoff)
+            if not connection.in_transaction:
+                transition(self.db, one, "ready", who="operator")
+                transition(self.db, one, "in_progress", who="operator")
+            return held
+        with mock.patch.object(build_claim, "_claim_held", judged):
+            self.assertEqual(self.release(), [])
+        self.assertEqual(self.statuses([item]), ["in_progress"])
 
     def test_a_hand_claim_no_build_followed_stays(self):
         """sd:12399: a study claimed by hand, with no build ever, is held by its owner, reason or not."""

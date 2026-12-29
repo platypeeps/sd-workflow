@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 
 import sd_controls  # noqa: E402
+import sd_main  # noqa: E402
 import sd_work  # noqa: E402
 
 PROVIDERS = """bills:
@@ -139,6 +140,25 @@ class Controls(unittest.TestCase):
         cut = self.cli(*run, "--end", "9999")
         self.assertEqual((cut.returncode, cut.stdout), (1, ""))
         self.assertIn("before the end offset 9999; nothing was recorded", cut.stderr)
+
+    def test_reports_ingest_waits_out_a_lock_past_the_busy_timeout(self):
+        """sd:16295: six cron jobs lost their report to one busy timeout; `patient` sends the refused BEGIN again."""
+        import sd_db
+
+        real = sd_db.connect
+        holder = real(home=self.home)
+        self.addCleanup(holder.close)
+
+        def brief(**options):
+            connection = real(home=self.home, **options)
+            connection.execute("PRAGMA busy_timeout = 20")
+            return connection
+        args = sd_main.build_parser().parse_args(self.ingest("locked", 1, "broke\n"))
+        holder.execute("BEGIN IMMEDIATE")
+        with (patch.object(sd_db, "connect", brief), contextlib.redirect_stdout(io.StringIO()),
+              patch("sd_db.database.time.sleep", lambda _seconds: holder.execute("ROLLBACK"))):
+            self.assertEqual(sd_controls.run(args), 0)
+        self.assertEqual(len(self.reports()), 1)
 
     def test_reports_sweep_previews_then_closes_and_names_why(self):
         """sd:9759: `sd reports sweep` runs the Needs you sweep; --dry-run lists what would close and writes nothing."""
