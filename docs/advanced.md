@@ -34,9 +34,11 @@ It lays the Claude Code settings baseline too: `permissions.deny`
 rules that stop Claude Code's file tools reading secret files, listed in
 `SECRET_READ_DENY` in `lib/sd_pack/sd_fleet.py`. An owned or co-owned repository
 carries them in a tracked `.claude/settings.json`. A guest repository takes
-no tracked file of ours, so its plan proposes the untracked
-`.claude/settings.local.json` instead; a guest plan carries a refusal, so a
-write lays nothing there and the operator copies the file by hand.
+no tracked file of ours, so it gets the untracked
+`.claude/settings.local.json` instead. A write in a guest or minimal
+repository lays the untracked files, names the tracked ones as refused and
+exits 3. Any other refusal, or a remote that does not answer, writes nothing.
+A settings file that is not valid JSON, or that repeats a key, is refused.
 The file-name rules start `Read(//**/`, anchored at the filesystem root, so
 they cover the project and secrets outside it such as `~/.netrc`; a single
 `/` would anchor at the project only.
