@@ -16,6 +16,8 @@ import sys
 import tempfile
 from typing import Any
 
+import sd_lib
+import sd_main_plugin
 from sd_main_base import INTERFACE, RESERVED_PREFIXES, Refusal
 from sd_main_manifest import NAME_LIMIT, validate_name
 
@@ -97,13 +99,12 @@ def _put(root: pathlib.Path, relative: str, text: str) -> pathlib.Path:
 
 
 def _skipped(files: dict[str, str]) -> str:
-    """Why the dashboard would skip the starter `files` make, or "" (sd:15862): its loader's own check of this one
-    plugin, built in a temporary folder. Nothing is at the target yet, and the core's page addresses and section
-    names are listed nowhere but in the core."""
+    """Why the dashboard would skip the starter `files` make, or "" (sd:15862): its loader's own check of this
+    plugin, built in a temporary folder, after the ones that are on here, as they hold their pages' names (sd:16346).
+    Nothing is at the target yet, and the core's page addresses and section names are listed nowhere but in the core."""
     import importlib
 
     import sd_handoff_rows
-    import sd_main_plugin
 
     sd_handoff_rows.library()
     dashboard = str(pathlib.Path(__file__).resolve().parents[2] / "dashboard")
@@ -113,8 +114,9 @@ def _skipped(files: dict[str, str]) -> str:
         with tempfile.TemporaryDirectory() as built:
             for relative, text in files.items():
                 _put(pathlib.Path(built), relative, text)
-            pages.install([sd_main_plugin.describe(built)])
-        return next((str(row["why"]) for row in pages.SKIPPED), "")
+            on = sd_main_plugin.described(sd_main_plugin.registry(sd_lib.machine_config()))
+            pages.install([*on, sd_main_plugin.describe(built)])
+        return next((str(row["why"]) for row in pages.SKIPPED if row["root"] == built), "")
     finally:
         sys.path.remove(dashboard)
 
@@ -128,6 +130,10 @@ def plugin_new(args: Any) -> int:
         return 2
     if prefix in RESERVED_PREFIXES:  # `sd plugin add` refuses these, so the starter could never be registered
         print(f"sd plugin new: {prefix!r} is reserved by the backbone; pass --prefix", file=sys.stderr)
+        return 2
+    held = sd_main_plugin.scan(sd_main_plugin.registry(sd_lib.machine_config()), prefix)
+    if prefix in held:  # `add` refuses it too, a built-in's while that is on (sd:16346)
+        print(f"sd plugin new: prefix {prefix!r} is already registered by {held[prefix][0].parent}; pass --prefix", file=sys.stderr)
         return 2
     # Every quote: the script holds the name in a '...' string and in a `...` template, the page module in a "..." one.
     # The rest is the manifest's own rule for a name (sd:15862): what `sd plugin add` refuses is not written here.

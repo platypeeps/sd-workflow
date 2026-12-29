@@ -1,21 +1,23 @@
 """Notes (sd:2120): the last week, a day at a time: merges and items done and opened, from the records Activity reads,
 and each day's daily note from the Obsidian vault (sd:3426). The inbox mail and the runner runs left the page (sd:5289).
 Quick notes (sd:2549) are `sdw.quick-note` store items, listed and kept through `sd store` (notes_screen).
-Vault (pack sd:7527) is the view Operations > Resources showed: `sd_tile.py vault`, the vault's areas and inbox."""
+Vault (pack sd:7527) is the view Operations > Resources showed: `sd_tile.py vault`, the vault's areas and inbox.
+
+A built-in plugin since sd:16346. `sd_dashboard.notes_screen` stays in the core, as `run_actions` and other plugins import it."""
 
 from __future__ import annotations
 
-from . import Api, Page
+from sd_dashboard.v2.pages import Api, Page
 
 
 def _read(read):
-    from ... import notes_screen
+    from sd_dashboard import notes_screen
 
     return notes_screen.document(read.connection, now=read.now)
 
 
 def _quick(read):
-    from ... import notes_screen
+    from sd_dashboard import notes_screen
 
     try:
         return {"notes": notes_screen.quick_notes()}
@@ -26,13 +28,13 @@ def _quick(read):
 
 
 def _vault(read):
-    from ... import reports_screen
+    from sd_dashboard import reports_screen
 
     return reports_screen.view("vault")
 
 
 def _keep(payload, principal):
-    from ... import notes_screen
+    from sd_dashboard import notes_screen
 
     # The rules are checked here, before the server opens the database, so a refused note never starts sd.
     if set(payload) != {"text"}:

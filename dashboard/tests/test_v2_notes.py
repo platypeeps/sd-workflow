@@ -37,20 +37,23 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import notes_screen, server, v2
-from sd_db import connect, reads, records, transition
+from sd_dashboard import notes_screen, pack_library, server, v2
+from sd_dashboard.v2 import plugins
+from sd_db import add_note, connect, reads, records, transition, workflow
 from sd_db.database import local_path
 from sd_db.ship import note_merge
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, built_ins_off, with_built_ins
 from test_v2_read import READ_SHELL
-from test_v2_registry import Registers
 from test_v2_settings import pack_home, real_sd
+from test_v2_shell_shared import TheRail
 from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
-NOTES_JS = (V2 / "static" / "notes.js").read_text(encoding="utf-8")
+#: Notes is a built-in plugin (sd:16346): its page serves once `sd plugin list` names it.
+PLUGIN = pack_library().parent / "plugins" / "notes" / "pages"
+NOTES_JS = (PLUGIN / "static" / "notes.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
 
@@ -254,6 +257,65 @@ class InUtc(Fixture):
 
 
 class ThePage(NoVault, BrowserSession):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
+    def off(self):
+        """Every built-in plugin turned off, and the dashboard started again."""
+        built_ins_off()
+        plugins.install()
+
+    def test_off_each_address_the_page_declares_answers_404(self):
+        """sd:16346: Notes is a built-in plugin. The addresses are the page's own: its route, reads, write and files."""
+        [page] = [page for page in v2.registry.PAGES if page.section == "Notes"]
+        assets = re.findall(r'"(/ui/[^"?]*notes\.(?:js|css))', self.request("/notes")[2])
+        self.assertEqual(len(assets), 2)
+        reads = [*page.routes, *(entry.path for entry in page.api if entry.read), *assets]
+
+        def answers():
+            return ([self.request(path, headers={"Cookie": self.cookie})[0] for path in reads],
+                    [self.post(entry.path, {})[0] for entry in page.api if entry.write])
+
+        with mock.patch.object(notes_screen, "quick_notes", return_value=[]), \
+                mock.patch("sd_dashboard.reports_screen.collect", return_value={"sections": []}):
+            self.assertEqual(answers(), ([200] * len(reads), [400]))
+            self.off()
+            self.assertEqual(answers(), ([404] * len(reads), [404]))
+
+    def test_off_the_rail_draws_no_notes_entry(self):
+        """sd:16346: the rail's markup from the served sections, by address."""
+        def rail():
+            _, nav = TheRail().rail(before=self.request("/ui/sections.js")[2])
+            return re.findall(r'<a href="([^"]*)" data-section="(Notes)"', nav)
+
+        self.assertEqual(rail(), [("/notes", "Notes")])
+        self.off()
+        self.assertEqual(rail(), [])
+
+    def test_off_a_work_item_s_note_still_resolves(self):
+        """sd:16346: `/api/notes/<id>/resolve` is the core's, on a work item's note, and not the page's."""
+        item = self.item("Port the page", kind="task")
+        note = add_note(self.connection, item, "action", "Do it")
+        self.off()
+        status, _, out = self.post(f"/api/notes/{note}/resolve", {"revision": workflow.item_state(self.connection, item)["revision"]})
+        self.assertEqual(status, 200, out)
+
+    def test_off_capture_idea_refuses_as_unknown(self):
+        """sd:16346: the Writing page posts it, so the action keeps its name in the core and goes with Notes."""
+        def capture():
+            with mock.patch("sd_dashboard.pack_call", return_value={"id": 7, "path": "blog-idea/a.md"}) as added:
+                status, _, out = self.post("/api/actions/run", {"action": "idea.capture", "text": "Gates wait"})
+            return status, out, added.call_count
+
+        status, out, added = capture()
+        self.assertEqual((status, added), (200, 1), out)
+        self.off()
+        status, out, added = capture()
+        self.assertEqual((status, added), (400, 0), out)
+        self.assertRegex(out["error"], r"^Choose one of .*; nothing ran\.$")
+        self.assertNotIn("idea.capture", out["error"])
+
     def test_the_route_answers_under_the_shared_policy(self):
         status, headers, body = self.request("/notes")
         self.assertEqual(status, 200)
@@ -261,7 +323,7 @@ class ThePage(NoVault, BrowserSession):
         self.assertIn("<title>Notes · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "icons.js", "sections.js", "read.js", "commands.js", "notes.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "icons.js", "sections.js", "read.js", "commands.js", "notes/notes.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
@@ -355,10 +417,11 @@ class TheScript(Fixture):
         self.assertIn('<td title="a, b">Projects</td><td class="n">12</td>', out["R"]["vault"])
         out = self.run_page("R.vault = ELS.vault.html;", vault_answer=(503, {"error": "Vault could not be observed: vault: Full Disk Access"}))
         self.assertIn("<b>▨ Not read.</b> Vault could not be observed: vault: Full Disk Access", out["R"]["vault"])
-        page = (V2 / "notes.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "notes.html").read_text(encoding="utf-8")
         self.assertIn('<h2 id="vault-h">Vault</h2><div id="vault"></div>', page)
 
     def test_the_vault_route_answers_the_vault_tile(self):
+        with_built_ins(self)
         page = next(entry for entry in v2.registry.PAGES if entry.section == "Notes")
         route = next(api for api in page.api if api.path == "/api/notes/vault")
         with mock.patch("sd_dashboard.reports_screen.collect", return_value={"sections": []}) as collect:
@@ -420,12 +483,12 @@ window.notesDay(-1); open(DOC.days['2026-09-05'].done[0].id); R.done = ELS.detai
 
     def test_quick_notes_open_in_a_dialog_not_beside_the_day(self):
         """sd:5750: Quick notes took a column, or the whole width above the day; the date bar's button opens them as a dialog."""
-        page = (V2 / "notes.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "notes.html").read_text(encoding="utf-8")
         self.assertNotIn('<aside class="quick"', page)
         self.assertIn('<dialog class="palette" id="qn-dlg" aria-labelledby="qn-h">', page)
         self.assertLess(page.index('<dialog class="palette" id="qn-dlg"'), page.index('id="qn-in"'))
         self.assertLess(page.index('id="qn-open"'), page.index('<div id="state" hidden>'), "the opener is not in the date bar")
-        self.assertNotIn(".layout", (V2 / "static" / "notes.css").read_text(encoding="utf-8"))
+        self.assertNotIn(".layout", (PLUGIN / "static" / "notes.css").read_text(encoding="utf-8"))
         out = self.run_page("""ELS['qn-in'].focus = () => { R.focused = ELS['qn-dlg'].open; };
 ELS['qn-open'].listeners.click[0](); R.open = ELS['qn-dlg'].open;""")
         self.assertEqual((out["R"]["open"], out["R"].get("focused")), (True, True))
@@ -562,6 +625,10 @@ class TheWorkspace(NoVault, ScreenCase):
 
 
 class TheMailRoute(NoVault, BrowserSession):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     def test_the_mail_route_is_gone(self):
         """sd:5289: Notes reads no mail, so `/api/notes/mail` answers 404 even with a session."""
         self.assertEqual(self.request("/api/notes/mail", headers={"Cookie": self.cookie})[0], 404)
@@ -575,6 +642,7 @@ class QuickNotes(BrowserSession):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.root = pack_home(self)
         (self.root / "plugin").mkdir()
         (self.root / "plugin" / "note.md").write_text("# {{title}}\n\n## Note\n", encoding="utf-8")
@@ -653,10 +721,6 @@ class QuickNotes(BrowserSession):
         for note in QUICK:
             real_sd("store", "add", "sdw.quick-note", note["title"], "--field", f"text={note['text']}")
         self.assertEqual(self.listed(), (200, {"notes": QUICK[::-1]}))
-
-
-class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "notes", "Notes", "/notes", ("/api/notes", "/api/notes/quick", "/api/notes/vault", "/api/notes/quick/add")
 
 
 if __name__ == "__main__":

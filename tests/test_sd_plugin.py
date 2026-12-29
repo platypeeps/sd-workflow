@@ -1687,11 +1687,11 @@ class NewTests(PluginFixture):
 
     def test_a_starter_the_dashboard_would_skip_refuses_with_the_loader_s_own_reason(self) -> None:
         """sd:15862: `new` took any prefix and name the manifest takes, and the dashboard's loader then skipped the page:
-        `sd plugin new notes` wrote a page at /notes, the core's, and said to open it. The loader's own check reads the
+        `sd plugin new notes` wrote a page at /notes, then the core's, and said to open it. The loader's own check reads the
         starter before it is put in place, so the reason is the one Settings would show, no list of the core's names
         is kept here, and a refusal leaves nothing behind, as the one for a reserved prefix does."""
         (self.tmp / "tasks").mkdir()
-        for folder, options, why in (("notes", (), "route /notes collides with a core page"),
+        for folder, options, why in (("settings", (), "route /settings collides with a core page"),
                                      ("tasks", (), "route /tasks collides with a core page"),
                                      ("my-notes", ("--name", "Tasks"), "section Tasks collides with a core page")):
             with self.subTest(folder=folder):
@@ -1700,10 +1700,32 @@ class NewTests(PluginFixture):
                 self.assertEqual(made.stderr.splitlines(), [
                     f"sd plugin new: the dashboard would skip this plugin: {why}; pass --prefix or --name"])
         # Nothing at the target: no folder made, and one that was there and empty is empty still.
-        self.assertEqual(sorted(path.name for path in self.tmp.iterdir() if path.name in ("notes", "tasks", "my-notes")), ["tasks"])
+        self.assertEqual(sorted(path.name for path in self.tmp.iterdir() if path.name in ("settings", "tasks", "my-notes")), ["tasks"])
         self.assertEqual(list((self.tmp / "tasks").iterdir()), [])
         # The remedy it names: the same folder with another prefix and name.
-        self.assertEqual(self.new("notes", "--prefix", "mynotes", "--name", "My Notes").returncode, 0)
+        self.assertEqual(self.new("settings", "--prefix", "mynotes", "--name", "My Notes").returncode, 0)
+
+    def test_a_starter_that_takes_what_a_plugin_here_holds_refuses(self) -> None:
+        """sd:16346: Notes left the core for a built-in, and `new notes` wrote a starter that `sd plugin add` then refused.
+        A prefix is `add`'s own check; a page's name is the loader's, which reads the plugins that are on beside the starter."""
+        mine = self.plugin("mine", prefix="garden")
+        self.write_config({"plugins": [str(mine)]})
+        built_in = REPO_ROOT / "plugins" / "notes"
+        for folder, options, why in (
+                ("notes", (), f"prefix 'notes' is already registered by {built_in}; pass --prefix"),
+                ("garden", (), f"prefix 'garden' is already registered by {mine}; pass --prefix"),
+                ("my-notes", ("--name", "Notes"),
+                 "the dashboard would skip this plugin: section Notes is another plugin page's; pass --prefix or --name")):
+            with self.subTest(folder=folder):
+                made = self.new(folder, *options)
+                self.assertEqual((made.returncode, made.stdout, made.stderr), (2, "", f"sd plugin new: {why}\n"))
+                self.assertFalse((self.tmp / folder).exists())
+        # Off, the built-in holds neither: the starter is written, and it registers.
+        self.write_config({"plugins_off": ["notes"]})
+        made = self.new("notes")
+        self.assertEqual((made.returncode, made.stderr), (0, ""))
+        added = self.run_sd("plugin", "add", str(self.tmp / "notes"))
+        self.assertEqual(added.returncode, 0, added.stderr)
 
     def test_a_check_that_cannot_run_leaves_the_starter_and_says_so(self) -> None:
         """A machine with no dashboard to ask (no `sd_db` built yet) still gets its starter, and reads why nothing checked it."""
@@ -1711,7 +1733,8 @@ class NewTests(PluginFixture):
         starter = importlib.import_module("sd_plugin_new")
         root = self.tmp / "my-notes"
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(starter, "_skipped", side_effect=ImportError("no dashboard here")), \
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home"), "XDG_CONFIG_HOME": str(self.config_home)}), \
+                mock.patch.object(starter, "_skipped", side_effect=ImportError("no dashboard here")), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = starter.plugin_new(argparse.Namespace(path=str(root), prefix=None, name=None))
         self.assertEqual((code, self.files(root)), (0, self.FILES))
