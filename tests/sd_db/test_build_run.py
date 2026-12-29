@@ -8518,6 +8518,26 @@ class ItemCap(Case):
                 self.assertEqual(self.open_questions(owner), [])
                 self.assertEqual(len(self.open_questions(self.items[0])), 1)
 
+    def test_an_earlier_builds_rounds_of_the_lead_are_no_repeat_of_a_new_member(self):
+        """Review of build/sd-5245: the repeat read took the lead's last notes whatever build wrote them, so a
+        member of one round here left on a design question for rounds an earlier bundle of the lead's had."""
+        self.press(2)
+        self.write_pr()
+        lead, member = self.items
+        for _ in range(2):
+            add_note(self.db, lead, "comment", f"{build.ROUND_BLOCKERS}- work.txt:1 a blocker")
+        self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE item = ?", (lead,))
+        record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
+            "item": lead, "passes": [{"report": {"status": "blocking"}}] * 3})
+        (self.plans / "own.txt").write_text(f"{lead} {member}")
+        self.plan(claude=["own"], sd_review=["blocking"])
+        ended = self.supervisor().run()
+        self.assertIn("past the cap", self.latest()["detail"], ended)
+        self.release()
+        self.assertEqual(build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db)), [self.bundle["id"]])
+        self.assertEqual(self.open_questions(member), [], "one round here is no repeat")
+        self.assertNotEqual(item_state(self.db, member)["item"]["status"], "parked")
+
     def test_all_capped_drops_nothing(self):
         """sd:15113, lane review of build/sd-4600: past the cap on every member, `capped_end` leaves no split for
         the tick, so its released run drops nothing and the question holds the whole bundle."""

@@ -161,13 +161,14 @@ class FixSteps:
 
     def repeats(self, members: list[int]) -> dict[int, list[dict]]:
         """This round's blockers in a file each of the last `ITEM_ROUNDS` blocking rounds named, by the one member
-        whose commits alone touch that file (sd:16342). Read from the rounds' notes on the lead; a lane round has
-        none, a note cut at `FINDING_MAX` may lack the file, and a file with no one owner names no item: each
-        counts as no repeat, so the cap question holds the bundle."""
+        whose commits alone touch that file (sd:16342). Read from this build's rounds' notes on the lead: an
+        earlier build's are of another bundle, which a new member had no part in (review of build/sd-5245). A lane
+        round has none, a note cut at `FINDING_MAX` may lack the file, and a file with no one owner names no
+        item: each counts as no repeat, so the cap question holds the bundle."""
         notes = [body.splitlines() for (body,) in self.db.execute(
             "SELECT body FROM note WHERE item = ? AND kind = 'comment' AND substr(body, 1, ?) = ? "
-            "ORDER BY id DESC LIMIT ?",
-            (self.lead, len(build.ROUND_BLOCKERS), build.ROUND_BLOCKERS, ITEM_ROUNDS))]
+            "AND timestamp >= (SELECT MIN(created_at) FROM runner_run WHERE build = ?) ORDER BY id DESC LIMIT ?",
+            (self.lead, len(build.ROUND_BLOCKERS), build.ROUND_BLOCKERS, self.row["build"], ITEM_ROUNDS))]
         found: dict[int, list[dict]] = {}
         for row in self.blockers if len(notes) == ITEM_ROUNDS else ():
             path = self.locations(row)[0][0]
