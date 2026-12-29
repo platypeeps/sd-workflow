@@ -37,6 +37,7 @@ from typing import Any
 from unittest import mock
 
 from sd_db import (
+    activity_reads,
     build,
     build_asked,
     build_run,
@@ -210,6 +211,10 @@ FAKE = textwrap.dedent('''
         if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "nothing to change"})
+            sys.exit(0)
+        if mode == "report":  # sd:16345: ends well with no commit, the test's text its report
+            line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
+                  "session_id": session, "result": (plans / "report.txt").read_text()})
             sys.exit(0)
         if mode.startswith("asked"):  # skipped every item with a question: a passing reply, no commit (sd:9219)
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
@@ -1617,22 +1622,103 @@ class Supervise(Case):
         self.assertEqual([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]], [])
 
     def test_a_builder_that_skips_every_item_with_a_question_waits_on_the_operator(self):
-        """sd:9219: no commit, and every item has a question since the run started. The run says so, not
-        'left no commit'; no item gets a requeue followup, and its release parks none."""
+        """sd:9219, sd:16345: no commit, and every item has a question since the run started. The run ends done,
+        naming the wait; each item is ready again, unparked, with its one question, and no build takes it."""
         self.press(2)
         self.plan(claude=["asked"], sd_review=["clean"])
         for item in self.items:
             add_note(self.db, item, "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
         ended = self.supervisor().run()
-        self.assertEqual(ended["outcome"], "blocked")
-        self.assertNotIn("left no commit", ended["blocked"])
-        self.assertIn(f"every item has an open question: sd:{self.items[0]}, sd:{self.items[1]}", ended["blocked"])
-        marks = ", ".join("?" for _ in self.items)
-        followups = f"SELECT COUNT(*) FROM note WHERE item IN ({marks}) AND kind = 'action'"
-        self.assertEqual(self.db.execute(followups, self.items).fetchone()[0], 0)
-        build.reap(self.db, probe=GoneProbe(alive=False, group=False))
-        self.assertIsNotNone(build.run(self.db, self.bundle["id"])["released_at"])
-        self.assertEqual([item_state(self.db, item)["item"]["status"] == "parked" for item in self.items], [False, False])
+        self.assertEqual((ended["outcome"], ended["blocked"]), ("done", None))
+        run = build.run(self.db, self.bundle["id"])
+        self.assertEqual(run["detail"], f"needs an answer: sd:{self.items[0]}, sd:{self.items[1]}")
+        self.assertIsNotNone(run["released_at"])
+        for item in self.items:
+            kinds = [row["kind"] for row in self.db.execute("SELECT kind FROM note WHERE item = ?", (item,))]
+            self.assertEqual((item_state(self.db, item)["item"]["status"], kinds.count("question"),
+                              kinds.count("action")), ("ready", 1, 0))
+            self.assertEqual(self.last_build(item)[0], "cancelled")
+            with self.assertRaisesRegex(build.BuildRefused, "waits on question note"):
+                build.queue(self.db, [item], who="operator")
+        self.assertEqual(build.eligible(self.db), [])
+
+    def last_build(self, item):
+        return tuple(self.db.execute("SELECT status, result FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
+                                     (item,)).fetchone())
+
+    def test_a_builder_that_reports_no_change_needed_ends_the_item_done(self):
+        """sd:16345: no commit, and the report says why each item needs none. The run ends done with the reason,
+        and no item is blocked, parked or given a followup."""
+        self.press(2)
+        self.report("Read both.\n\n" + "\n".join(
+            f"No change needed: sd:{item} - <b>main</b> holds it since café" for item in self.items))
+        self.plan(claude=["report"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual((ended["outcome"], ended["blocked"]), ("done", None))
+        run = build.run(self.db, self.bundle["id"])
+        self.assertIsNotNone(run["released_at"])
+        for item in self.items:
+            self.assertIn(f"no change needed: sd:{item} - <b>main</b> holds it since café", run["detail"])
+            self.assertEqual(item_state(self.db, item)["item"]["status"], "done")
+            self.assertEqual(self.last_build(item), ("done", "no change needed: <b>main</b> holds it since café"))
+            moved = [row["body"] for row in self.db.execute(
+                "SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id", (item,))][-1]
+            self.assertIn("in_progress -> done by build", moved)
+            self.assertIn("no change needed: <b>main</b> holds it since café", moved)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM note WHERE kind = 'action'").fetchone()[0], 0)
+        self.assertEqual(activity_reads.item_runs(self.db, self.items), [], "a run with no commit holds no slice")
+
+    def test_a_run_with_one_item_unchanged_and_one_asked_ends_each_its_own_way(self):
+        """sd:16345: a question outranks the report's line for the same item."""
+        self.press(3)
+        first, second, third = self.items
+        self.report(f"No change needed: sd:{first} - done before\nNo change needed: sd:{third} - done before")
+        for item in (second, third):
+            add_note(self.db, item, "question", "Which?\nOption: Yes (Recommended)\nOption: No")
+        self.plan(claude=["report"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "done")
+        self.assertEqual([item_state(self.db, item)["item"]["status"] for item in self.items],
+                         ["done", "ready", "ready"])
+
+    def test_a_report_that_does_not_close_every_item_still_blocks(self):
+        """sd:16345: only a whole line that names an item of the bundle and gives a reason closes one."""
+        self.press()
+        one = self.items[0]
+        self.report("\n".join(("No change needed", f"No change needed: sd:{one}", f"No change needed: sd:{one} - ",
+                               f"I think No change needed: sd:{one} - x", f"No change needed: sd:{one}9 - x",
+                               f"> No change needed: sd:{one} - x", f"No change needed: sd:{'9' * 5000} - x")))
+        self.plan(claude=["report"], sd_review=["clean"])
+        self.assertIn("left no commit", self.supervisor().run()["blocked"])
+        self.assertEqual(item_state(self.db, one)["item"]["status"], "blocked")
+
+    def test_a_cancel_asked_before_a_run_ends_empty_still_parks_its_item(self):
+        """sd:16345: the operator's cancel is read in the write that ends the run, so it outranks the report."""
+        self.press()
+        self.db.execute("UPDATE runner_run SET cancel_requested = 'cancelled by operator' WHERE id = ?",
+                        (self.bundle["id"],))
+        self.db.commit()
+        build.end(self.db, self.bundle["id"], "done", "no change needed", empty=[(self.items[0], "done before")])
+        self.assertEqual(item_state(self.db, self.items[0])["item"]["status"], "parked")
+
+    def test_an_empty_end_a_hub_fault_kept_is_written_by_the_next_start(self):
+        """sd:16345: the kept end crosses an exec as JSON, its reasons with it."""
+        self.press(2)
+        kept = json.loads(json.dumps(("done", "ended empty", None, [(self.items[0], "done before")])))
+        supervisor = self.supervisor()
+        supervisor.ending = tuple(kept)
+        self.assertEqual(supervisor.run()["outcome"], "done")
+        self.assertEqual([item_state(self.db, item)["item"]["status"] for item in self.items], ["done", "ready"])
+
+    def test_an_item_moved_by_hand_stays_where_it_was_put_when_its_run_ends_empty(self):
+        self.press(2)
+        writes.transition(self.db, self.items[0], "planning", who="operator", reason="moved")
+        writes.transition(self.db, self.items[1], "planning", who="operator", reason="moved")
+        build.end(self.db, self.bundle["id"], "done", "ended empty", empty=[(self.items[0], "done before")])
+        self.assertEqual([item_state(self.db, item)["item"]["status"] for item in self.items],
+                         ["planning", "planning"])
+
+    def report(self, text):
+        (self.plans / "report.txt").write_text(text)
 
     def test_a_resolved_question_is_not_open(self):
         """sd:9219 review round 2: a question closed with `sd note resolve` asks nothing, so a run with no

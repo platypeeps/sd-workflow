@@ -187,6 +187,7 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
   - Merging to merged: the gate and the review pass, and the lane merges. The item is done and leaves the boxes and the Queue; the count landed today is on Running now.
   - Merging to Review: where merges are by hand (`runner_merge` is `manual`), the lane stops after its gate and review, and the entry waits prepared. A build in a repository with no lane waits in Review too, until you mark its draft pull request ready.
   - Review to merged: Approve queues the entry again with the merge granted, and the lane merges it at its turn.
+  - Building to done or back to Suggested, with no commit: a builder that finds nothing to change reports the reason, and the item is done with it. One that needs your answer leaves its question, and the item is ready again once you answer (sd:16345).
   - Building or Merging to Blocked: the build fails, a review ends past the round cap, or the gate fails.
   - Blocked to Working: Retry queues the build or the entry again; Send to builder adds your finding to a blocked build, and Fix sends the lane's finding to its builder. Cancel ends it instead.
   - Advisory to Working: Build, as on a suggested row.

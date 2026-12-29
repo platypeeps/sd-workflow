@@ -118,9 +118,10 @@ def rides(member: str = "build", run: str = "runner_run") -> str:
             f"AND ({_in_group(member)} OR {run}.run <= {member}.run_count)))")
 
 
-#: The block of a run whose builder skipped every item with an open question and left no commit: no
-#: followup, no park, as the questions ask the operator already (sd:9219).
-ASKED = "every item has an open question: "
+#: How a run that rightly left no commit ends `done` (sd:16345): an item needs no change, its builder's reason
+#: next, or waits on its own open question.
+NO_CHANGE = "no change needed: "
+NEEDS_ANSWER = "needs an answer: "
 #: The steps a run walks, each written before it starts.
 STEPS = ("claimed", "worktree", "building", "reviewing", "fixing", "enqueuing", "enqueued", "checking", "cleaning")
 #: A draft run's steps (`sd_db.draft`): it claims, then drafts.
@@ -1307,7 +1308,7 @@ def open_question(connection, items: list[int], since: str, *, pending: bool = F
     the evidence that the builder skipped an item, which delivery and the
     class pass read: `sd note resolve` closes the note, not the skip.
     `pending` asks whether the question still waits on the operator, as the
-    run's wait and the `ASKED` block read: a resolved one waits on no one, a
+    run's wait and a run with no commit read: a resolved one waits on no one, a
     round-cap question too: Decisions and `--answers` take no answer on a
     resolved note, so holding one held Retry for good (operator ruling, pack
     sd:13655). The Retry's run reopens one whose answer rules nothing before
@@ -1567,16 +1568,14 @@ def _cancel_unwanted(connection, lead: int, ident: str, stamp: str) -> None:
                                 f"build run {ident} released; item is done or in planning")
 
 
-def _block(connection, members: list[dict], reason: str, stamp: str, *, followup: bool = True) -> None:
-    """Block each member, with a followup unless `followup` is False: a run blocked by its questions (`ASKED`)
-    asks the operator in them already (sd:9219)."""
+def _block(connection, members: list[dict], reason: str, stamp: str) -> None:
+    """Block each member, with a followup."""
     for member in members:
         connection.execute("UPDATE build SET status = 'blocked', ended = ?, result = ? WHERE id = ?",
                            (stamp, reason, member["id"]))
         _move(connection, member["item"], "blocked", reason)
-        if followup:
-            add_note(connection, member["item"], "action",
-                     f"Build blocked: {reason}. Look at the log and the worktree, then requeue or cancel.")
+        add_note(connection, member["item"], "action",
+                 f"Build blocked: {reason}. Look at the log and the worktree, then requeue or cancel.")
 
 
 def parks(connection, item: int, statuses: tuple[str, ...], ending: tuple[int, ...] = ()) -> bool:
