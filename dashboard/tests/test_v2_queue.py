@@ -4113,6 +4113,29 @@ class TheView(QueueView):
         self.assertIn("blocked build · build 90 · build run ended", row(built))
         self.assertIn("lane failed at prepare · gate failed", row(made))
 
+    def test_a_parked_watch_item_is_no_queue_row_and_no_count(self):
+        """sd:16261 (operator 2026-12-28): a watched repository's digest item stays parked for good, so the Queue
+        draws and counts none, its blocked build comes back in no other box, and another parked item still shows."""
+        from sd_dashboard import tasks_screen
+        watch, _ = self.parked_answers(self.checkout)
+        other, _ = self.parked_answers(self.checkout)
+        self.connection.execute("UPDATE item SET source = 'skill-intake-watch' WHERE id = ?", (watch,))
+        asg = {"id": 90, "lead": 90, "item": watch, "title": "Set aside", "repo": str(self.checkout),
+               "why": "build run ended", "since": NOW, "retry": {"allowed": True, "reason": ""},
+               "cancel": {"allowed": True, "reason": ""}}
+        answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)],
+                   "/api/queue/runner": [200, {**self.RUNNER, "blocked": [asg]}]}
+        read = "open('system'); R.html = ELS.queue.html; R.tally = ELS['queue-tally'].html; R.filters = ELS['queue-filters'].html;"
+        out = self.run_view(read, answers=answers, search="?show=parked")
+        self.assertEqual(re.findall(r'data-type="parked" data-item="(\d+)"', out["R"]["html"]), [str(other)])
+        self.assertNotIn(f'data-item="{watch}"', out["R"]["html"])
+        self.assertNotIn('data-asg-row="90"', out["R"]["html"])
+        self.assertTrue(self.repo_detail(out["R"]["html"], "system")[1].endswith(', 1 parked"'))
+        self.assertIn(">1 parked</a>", out["R"]["tally"])
+        for search in ("?show=parked", "?show="):
+            filters = self.run_view(read, answers=answers, search=search)["R"]["filters"]
+            self.assertRegex(filters, r'data-v="parked"[^>]*>Parked <span class="n">1</span>', search)
+
     def test_external_off_keeps_a_parked_issue_items_blocked_rows_and_controls(self):
         """sd:13784 review, class: External dropped a listed row after other rows folded into it. A parked Jira or
         GitHub issue item takes its blocked build (instance: runner blocked) and its failed lane entry (instance:

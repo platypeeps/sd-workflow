@@ -174,7 +174,7 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
   - Blocked: a build, a review or a lane entry failed, or the build waits on another item. The row says why and who acts.
     A row that says `waits on PR` did not fail: its merge waits on an approval or on a check that still runs.
   - Advisory: a review filed the item for a later fix. Show advisories lists these rows.
-  - Parked: the item is set aside, by hand or by the nightly prune. The Parked filter lists these rows.
+  - Parked: the item is set aside, by hand or by the nightly prune. The Parked filter lists these rows, but not the watch items of watched repositories, which only Tasks' Parked lists.
 - Each move:
   - Suggested to Working: Build on the row, `sd builds build N`, or auto-pickup queues its build.
   - Working to Building: the dispatcher claims the build once a builder slot is free and the load is under the limit.

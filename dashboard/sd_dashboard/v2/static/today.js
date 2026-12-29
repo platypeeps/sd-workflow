@@ -780,11 +780,12 @@ window.TODAY_PINNED = [];
   // TASKS, from the /api/tasks read, and the build targets its rows name.
   function setTasks() { TD.targets(QV.tasks); TASKS = new Map((QV.tasks ? QV.tasks.rows : []).map(TD.shape).map(t => [t.key, t])); }
   // pack sd:7699: an idea kind (/api/tasks' `ideas`, reads.IDEA_KINDS) is no Queue row; ideas live on Writing.
-  // sd:10915: parkedAll is every parked task, hidden advisories too: it is the set whose blocked rows fold into Parked, so
-  // a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the ones drawn and counted.
+  // sd:10915: parkedAll is every parked task, hidden advisories and watch items (sd:16261) too: the set whose blocked
+  // rows fold into Parked, so a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the
+  // ones drawn and counted.
   const parkedAll = () => { const ideas = new Set((QV.tasks && QV.tasks.ideas) || []); TD.targets(QV.tasks);
     return QV.tasks ? QV.tasks.rows.filter(t => t.parked && !ideas.has(t.kind)).map(TD.shape) : []; };
-  const parkedTasks = () => parkedAll().filter(t => !advTask(t));
+  const parkedTasks = () => parkedAll().filter(t => !t.watch && !advTask(t));
   // sd:9258: a parked task with no repo is no row (pack sd:7731), so no row object; sd:14284: no count either.
   const parkedItems = () => new Map(parkedTasks().filter(t => t.repo_path).map(t => [t.key, t]));
   // sd:11198: the Adv box's rows: every open advisory task with a repo, no idea kind, whatever the filter says.
