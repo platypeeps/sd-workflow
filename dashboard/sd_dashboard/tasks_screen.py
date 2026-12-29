@@ -27,6 +27,7 @@ query of the store:
   external context (`reads.item_shadow` and `progress.tracker_freshness`,
   v1's "External context" block), or `null` when the item has none. A vault base row's
   `base` is its stage moves, declared fields and body (`_base`), or `null` for any other row.
+  `preview` is the item page's Preview panel (`preview.panel`, sd:16350), or `null` for any other item.
   `row` is the item as `/api/tasks` would list it, and `left_out` why that list does not, or `null` (sd:5462).
 
 Every write the page makes goes through a route `server.action_route`
@@ -751,7 +752,7 @@ def _report_truncated(item, fields: dict | None) -> bool | None:
 def _details(connection, item: int, *, now: str) -> dict:
     from sd_db import build, contributions, operations
 
-    from . import feedback
+    from . import feedback, preview
     from .places import realms
 
     state = workflow.item_state(connection, item)
@@ -802,6 +803,7 @@ def _details(connection, item: int, *, now: str) -> dict:
         "proposals": _proposals(state),
         "snapshot": feedback.held(item, state["notes"]),
         "experiment": _experiment(connection, state, fields),
+        "preview": preview.panel(connection, item),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
         "left_out": _left_out(row, now=now),
         # The item page (sd:11215) reads this alone: whether an edit writes the lead, as the list document says.

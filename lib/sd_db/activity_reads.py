@@ -1,8 +1,10 @@
-"""The Activity page's reads (sd:2111), split from `reads` (sd:13625), which re-exports them."""
+"""The Activity page's reads (sd:2111), split from `reads` (sd:13625), which re-exports them; and `item_runs`, behind an item's Preview panel."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections.abc import Iterable
 
 
 def delivery_notes(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
@@ -61,3 +63,14 @@ def notify_marks(connection: sqlite3.Connection, *, since: str) -> list[tuple[st
     return [tuple(row) for row in connection.execute(
         "SELECT key, timestamp, body FROM state WHERE kind = 'watermark' AND timestamp >= ? AND (substr(key, 1, 7) = 'pushed:' "
         "OR substr(key, 1, 7) = 'unsent:') ORDER BY id", (since[:10],))]
+
+
+def item_runs(connection: sqlite3.Connection, items: Iterable[int]) -> list[sqlite3.Row]:
+    """Each build and teammate run that worked on one of `items`, oldest first (sd:16350): its `repo`, `branch`,
+    `created_at`, `released_at` and `outcome`. A bundle's run is its lead's, so a member's build answers with that one;
+    a cancelled build answers with none."""
+    return connection.execute(
+        "SELECT DISTINCT runner_run.id, runner_run.repo, runner_run.branch, runner_run.created_at, runner_run.released_at, "
+        "runner_run.outcome FROM build JOIN runner_run ON runner_run.build = COALESCE(build.parent, build.id) "
+        "WHERE build.item IN (SELECT value FROM json_each(?)) AND build.scope IN ('build', 'teammate') "
+        "AND build.status != 'cancelled' ORDER BY runner_run.created_at, runner_run.id", (json.dumps(sorted(items)),)).fetchall()
