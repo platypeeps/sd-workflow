@@ -133,7 +133,7 @@
     window.PAGE_AGAIN = { title: 'Read the jobs again', run: () => reader.load() };
     window.PAGE_LIST = { when: shown, rows: () => $('facets-rows').querySelectorAll('tr[data-id]'), current: () => selected, select: id => select(id), clear: clearAll };
     address(); // another view of the page wrote its own query
-    if (reader) { select(selected); return; }
+    if (reader) { select(selected); reader.load(); return; } // a retry on Schedules may have changed a row
     reader = window.shell.read({ source: '/api/health/jobs', what: 'the jobs', slot: 'state-facets', active: shown,
       adopt, clear: () => { JOBS = []; known = false; }, draw, current: () => selected, first: () => listed()[0]?.id, select, unselect });
     reader.load();

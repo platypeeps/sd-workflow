@@ -290,6 +290,12 @@ await again(mend('typo')); R.cleared = [names(), head()];""", search="?facet=ter
         self.assertEqual(R["cleared"][0], [])
         self.assertIn("Select a job to see its facets.", R["cleared"][1])
 
+    def test_coming_back_to_the_view_reads_the_jobs_again(self):
+        """A retry on Schedules changes a job while Facets is hidden."""
+        R = self.view(self.AGAIN + """R.before = names().includes('late'); shell.view.show('jobs'); mend('late')(DOC.schedules.jobs);
+shell.view.show('facets'); await flush(); R.after = names().includes('late');""", search="?facet=term&show=look")
+        self.assertEqual((R["before"], R["after"]), (True, False))
+
     def test_the_first_read_does_not_select_a_job_the_filter_hides(self):
         R = self.view(self.AGAIN + "R.names = names(); R.head = head();", search="?facet=term&show=look&row=facets:tidy")
         self.assertNotIn("tidy", R["names"])
