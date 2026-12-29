@@ -906,10 +906,10 @@ def _all() -> dict:
     found = {**ACTIONS, **v2.run_actions()}
     if "Notes" not in v2.SECTIONS:  # off: the name stays in the core, as the Writing page posts it (sd:16346)
         del found["idea.capture"]
-    if "Briefs" not in v2.SECTIONS:  # off: only its Topics page posts them (sd:16354)
-        found = {name: action for name, action in found.items() if not name.startswith("topic.")}
-    if "Skills" not in v2.SECTIONS:  # off: only its page posts them (sd:16356)
-        found = {name: action for name, action in found.items() if not name.startswith("skill.")}
+    # Off, only the page itself posts these: Briefs' Topics (sd:16354) and Skills (sd:16356).
+    for section, prefix in (("Briefs", "topic."), ("Skills", "skill.")):
+        if section not in v2.SECTIONS:
+            found = {name: action for name, action in found.items() if not name.startswith(prefix)}
     return found
 
 
