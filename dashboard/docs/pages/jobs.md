@@ -42,7 +42,8 @@ The view writes nothing.
 
 `#view=cadence`, `cadence.js` over `GET /api/briefs`: a lane per brief source, a
 tick per brief, over 24 hours, 7 or 30 days, and the same as a table. A tick or
-a source opens on Briefs.
+a source opens on Briefs. With the Briefs plugin off there is no such view
+(sd:16354).
 
 ## Reports
 

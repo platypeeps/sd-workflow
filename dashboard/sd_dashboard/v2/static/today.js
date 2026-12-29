@@ -57,6 +57,8 @@ window.TODAY_PINNED = [];
   // sd:15785: pull requests are the GitHub plugin's page, so the link is there only where that page is (SHELL_PAGES).
   // sd:15865: Repos is a plugin's page too.
   const GITHUB = window.SHELL_PAGES?.GitHub, REPOS = window.SHELL_PAGES?.Repos;
+  // sd:16354: Briefs is a built-in plugin; with it off, Today has no brief to draw, nor a lane or a chip for them.
+  const BRIEFS = !window.SHELL_PAGES || !!window.SHELL_PAGES.Briefs;
   const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/machines#view=sessions', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
     lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/jobs#view=reports', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
@@ -68,7 +70,7 @@ window.TODAY_PINNED = [];
   const GROUP = { 'group:flaky': 'flaky group' };
   // The intents (sd:5921): views over the one list, not tabs. Each says which rows it keeps.
   const INTENTS = [['fix', 'Fix', r => r.band === 'broken'], ['reply', 'Reply', r => ['reports', 'mail', 'pulls'].includes(r.lamp)],
-    ['ship', 'Ship', r => r.kind === 'lane' || r.id === 'group:ready' || r.state === 'ready_to_send'], ['read', 'Read', r => r.source === 'briefs']];
+    ['ship', 'Ship', r => r.kind === 'lane' || r.id === 'group:ready' || r.state === 'ready_to_send'], ...(BRIEFS ? [['read', 'Read', r => r.source === 'briefs']] : [])];
   const SHOWN = 5; // a group's members before "N more"
   const { html, put } = window.markup;
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -1350,7 +1352,7 @@ window.TODAY_PINNED = [];
   // Each mark links to its row, the same marks are a table in a details, and the key's four counts link to Tasks. A track
   // that was not read says so; a window with no mark says that in one line, never an empty axis. Landed links the items
   // done less than a day ago (sd:5934): Tasks' In status bucket 0, as a task has no merged or delivered status.
-  const LANES = [['landed', 'Landed', 18], ['jobs', 'Jobs', 40], ['briefs', 'Briefs', 58], ['live', 'Live', 74]];
+  const LANES = [['landed', 'Landed', 18], ['jobs', 'Jobs', 40], ...(BRIEFS ? [['briefs', 'Briefs', 58]] : []), ['live', 'Live', 74]];
   // The Activity kinds and their lanes, moved from Activity's Cadence view (sd:5064). A kind is unknown when every source
   // behind it failed to read: its lane is hatched with the reason, as unknown is not zero.
   const CORE_KINDS = [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
@@ -1399,7 +1401,7 @@ window.TODAY_PINNED = [];
     const evs = k => events.filter(e => e.k === k.id);
     // A failed Activity read draws its hatched lanes even in a window with no mark: unknown is not zero.
     const unknown = KINDS.some(k => kindWhy(k));
-    const said = `${SPAN_SAID[span]}: ${of('landed')} landed, ${plural(of('jobs'), 'job')} failed, ${plural(of('briefs'), 'brief')} filed, ${plural(of('live'), 'session')} live`
+    const said = `${SPAN_SAID[span]}: ${of('landed')} landed, ${plural(of('jobs'), 'job')} failed, ${BRIEFS ? `${plural(of('briefs'), 'brief')} filed, ` : ''}${plural(of('live'), 'session')} live`
       + (AV.doc || AV.error ? `; ${KINDS.map(k => kindWhy(k) ? `${k.name.toLowerCase()} not read` : `${evs(k).length} ${k.name.toLowerCase()}`).join(', ')}` : '');
     const ticks = [];
     // A tick is a whole hour in the display zone (sd:11509): each midnight for 7d, every third hour for 24h, and

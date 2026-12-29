@@ -331,23 +331,27 @@ def _script_views(path: str, changed: int, size: int) -> tuple[tuple[str, str], 
 def page_views(html: str | Path) -> list[dict]:
     """The views a page declares, `{id, label}` as the rail lists them, Overview first (sd:16076), then by name: the `data-place-view` blocks of its document,
     then the `window.PAGE_VIEWS` of the scripts it loads, the core's or its own. A core script serves more than one page, so
-    its view counts where the document holds the view's panel.
+    its view counts where the document holds the view's panel. An area page's Briefs and Jobs' Cadence show the Briefs
+    plugin's rows, so neither is a view while that is off (sd:16354).
     `/ui/sections.js` asks on every page load, so each file is read once per change (sd:15862): what it declared is kept
     under its modification time and size, in this process, and an edit is seen at the next ask.
     shortcut: reads a literal `window.PAGE_VIEWS = [...]` only, declare views on the Page once a computed list needs an order."""
+    from . import SECTIONS
+
     page = Path(html)
     try:
         #: An area page declares its views as blocks of its document.
         blocks, scripts, panels = _document_views(*_stamp(page))
     except OSError:
         return []
-    found = list(blocks)
+    on = "Briefs" in SECTIONS
+    found = [view for view in blocks if on or view[0] != "briefs"]
     for own, name in scripts:
         try:
             declared = _script_views(*_stamp((page.parent if own else Path(__file__).parent) / "static" / name))
         except OSError:
             continue
-        found += [view for view in declared if own or view[0] in panels]
+        found += [view for view in declared if own or view[0] in panels and (on or view[0] != "cadence")]
     return [{"id": id_, "label": label} for id_, label in sorted(found, key=lambda view: (view[1] != "Overview", view[1].casefold()))]
 
 

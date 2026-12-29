@@ -12,8 +12,9 @@ from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import now_screen, server, today_reports, v2
+from sd_dashboard.v2 import plugins
 from sd_db import reporting, routine_briefs, writes
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, built_ins_off, with_built_ins
 from test_now_screen import JobsBackend, fleet_document
 
 V2 = Path(v2.__file__).resolve().parent
@@ -24,6 +25,7 @@ REPO = "/repos/system"
 class ReportsCase(ScreenCase):
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.repo(REPO)
 
     def brief(self, stem, text="Three things moved overnight.", at="2026-09-05T12:00:00Z"):
@@ -191,6 +193,24 @@ class TheBriefsLine(ReportsCase):
         routine_briefs.mark_read(self.connection, [item], who="operator")
         self.connection.commit()
         self.assertEqual([row for row in self.today()["needs"] if row["id"] == "briefs"], [])
+
+
+class BriefsOff(ReportsCase):
+    def test_off_today_draws_no_briefs_line_no_mark_and_no_topics_link(self):
+        """sd:16354: with the Briefs plugin off Today reads no brief, says nothing of it, and links neither of its pages."""
+        self.brief(f"{NOW[:10]} - Slack Digest", at=NOW)
+
+        def read():
+            with mock.patch("sd_db.records.list_rows", side_effect=lambda _, kind, stage: [{"id": 1}]):
+                doc = self.today()
+            links = [link["href"] for row in doc["needs"] for link in row.get("links") or []]
+            return ([row["id"] for row in doc["needs"] if row["id"] == "briefs"], len(doc["track"]["briefs"]),
+                    [href for href in links if href.startswith("/briefs")], doc["briefs_error"])
+
+        self.assertEqual(read(), (["briefs"], 1, ["/briefs?new=1&src=Slack%20Digest", "/briefs/topics"], ""))
+        built_ins_off()
+        plugins.install()
+        self.assertEqual(read(), ([], 0, [], ""))
 
 
 class ThePage(ReportsCase):

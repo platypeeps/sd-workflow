@@ -33,7 +33,7 @@ from sd_dashboard import places, reports_screen, server, v2
 from sd_dashboard.v2.pages import jobs as jobs_page
 from sd_db import reporting, workflow
 from sd_db.writes import set_setting
-from support import ScreenCase
+from support import ScreenCase, with_built_ins
 from test_now_screen import JobsBackend
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
@@ -390,6 +390,7 @@ class ThePage(BrowserSession):
 
     def test_the_page_holds_four_views_and_a_lamp_strip_for_each(self):
         """sd:15977: Reports, Schedules, Facets (sd:16400) and Cadence are four scripts on one document, under one heading and one lead."""
+        with_built_ins(self)  # Cadence goes with Briefs (sd:16354)
         page = (V2 / "jobs.html").read_text(encoding="utf-8")
         self.assertEqual(v2.SECTIONS.get("Jobs"), "/jobs")
         self.assertEqual([(v["id"], v["label"]) for v in v2.plugins.page_views(V2 / "jobs.html")], [("cadence", "Cadence"), ("facets", "Facets"), ("reports", "Reports"), ("jobs", "Schedules")])
