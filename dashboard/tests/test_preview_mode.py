@@ -8,14 +8,18 @@ import io
 import json
 import os
 import re
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import (
     command_journal,
+    now_screen,
     pack_module,
     preview,
     routes,
@@ -25,9 +29,10 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2 import pages, plugins
-from sd_db import build, connect, repos, teammate, upsert_repo, writes
+from sd_db import build, connect, pr_attention, repos, teammate, upsert_repo, writes
 from sd_db.migrate import initialise
 from support import NOW, ScreenCase, with_built_ins  # type: ignore[import-not-found]
+from test_now_screen import JobsBackend, fleet_document  # type: ignore[import-not-found]
 from test_v2_shell_shared import run_js  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
 
@@ -290,8 +295,8 @@ document.createElement = () => ({{}});
         self.assertEqual(self.strip(None), [])
 
 
-class ThePanel(ScreenCase):
-    """An item page's Preview panel (sd:16350): what `/api/tasks/<id>` says of a preview item, and only behind sd:15925's switch."""
+class PreviewCase(ScreenCase):
+    """A preview item in two repositories, its lane entries and its runs, with sd:15925's switch on."""
 
     def setUp(self):
         super().setUp()
@@ -315,14 +320,14 @@ class ThePanel(ScreenCase):
                                 (f"lane:v1:{repository}:{ident}", NOW, json.dumps(body)))
 
     def run_of(self, item, branch, *, repo=None, created="2026-01-01T00:00:00+00:00", released=None, outcome=None, parent=None,
-               scope=teammate.SCOPE, status="done"):
+               scope=teammate.SCOPE, status="done", work="/w"):
         held = self.connection.execute("INSERT INTO build (item, role, status, scope, parent) VALUES (?, 'author', ?, ?, ?)",
                                        (item, status, scope, parent)).lastrowid
         if parent is None:
             self.connection.execute(
                 "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at, "
-                "released_at, outcome) VALUES (?, ?, 1, ?, ?, 'operator', '/w', '/w', ?, ?, ?, ?)",
-                (f"run-{held}", held, repo or self.checkout, branch, created, created, released, outcome))
+                "released_at, outcome) VALUES (?, ?, 1, ?, ?, 'operator', ?, ?, ?, ?, ?, ?)",
+                (f"run-{held}", held, repo or self.checkout, branch, str(work), str(work), created, created, released, outcome))
         return held
 
     def switch(self, value):
@@ -341,9 +346,15 @@ class ThePanel(ScreenCase):
     def slices(self):
         return [(one["state"], one["title"], one["why"]) for one in self.panel()["slices"]]
 
+
+class ThePanel(PreviewCase):
+    """An item page's Preview panel (sd:16350): what `/api/tasks/<id>` says of a preview item, and only behind sd:15925's switch."""
+
     def test_off_says_nothing_and_on_names_the_state_the_address_and_no_slice(self):
         self.served()
-        self.assertEqual(self.panel(), {"error": "", "state": "off", "slices": [], "places": [
+        found = self.panel()
+        self.assertEqual(found.pop("size")["state"], "fine")
+        self.assertEqual(found, {"error": "", "state": "off", "slices": [], "places": [
             {"repo": "example", "address": "http://127.0.0.1:8768/today", "error": ""}]})
         self.assertIsNone(self.panel(self.plain), "no declaration and no switch names it")
         for named in ("", "16000", str(self.train)):
@@ -457,6 +468,240 @@ class ThePanel(ScreenCase):
         for ident in ("x", "y"):
             self.entry(ident, "merged", item=self.train, branch=None, title=None, finished_at=7)
         self.assertEqual([(one["title"], one["at"]) for one in self.panel()["slices"]], [("sd:%d" % self.train, None)] * 2)
+
+
+class TheSize(PreviewCase):
+    """The size check (sd:16351): how much of a preview item is not on main, what it recommends, and its row in Today."""
+
+    LAND = "Land what is reviewed now. Split what is left by area into slices that land in order."
+    PAUSE = "Pause new work on this item until no slice waits for review."
+
+    def setUp(self):
+        super().setUp()
+        self.served()
+
+    def git(self, *args, cwd=None):
+        subprocess.run(["git", "-c", "user.name=operator", "-c", "user.email=operator@example.test", *args],
+                       cwd=cwd or self.main, check=True, capture_output=True)
+
+    def tree(self, name, lines=0, *, base="main"):
+        """A worktree on branch `name` with one commit of `lines` lines more than `base`."""
+        self.main = Path(self.tmp.name) / "main"
+        if not self.main.exists():
+            self.main.mkdir()
+            self.git("init", "-q", "-b", "main")
+            (self.main / "kept").write_text("kept\n")
+            self.git("add", ".")
+            self.git("commit", "-qm", "chore: start")
+        where = Path(self.tmp.name) / f"tree-{name}"
+        self.git("worktree", "add", "-q", "-b", name, str(where), base)
+        (where / f"{name} é.txt").write_text("line\n" * lines)
+        self.git("add", ".", cwd=where)
+        self.git("commit", "-qm", "feat: more", cwd=where)
+        return where
+
+    def size(self, item=None):
+        return self.panel(item)["size"]
+
+    def open_run(self, name, lines=0, **more):
+        work = self.tree(name, lines)
+        self.run_of(self.train, name, created=NOW, work=work, **more)
+        return work
+
+    def waits(self, count, start=0):
+        for number in range(start, count):
+            self.open_run(f"built-{number}", released=NOW, outcome="done")
+
+    def today(self):
+        self.connection.commit()
+        return now_screen.document(self.connection, now=NOW, jobs=JobsBackend(self.tmp.name), fleet=fleet_document)["needs"]
+
+    def rows(self):
+        return [row for row in self.today() if "preview" in row["id"]]
+
+    def test_the_lines_recommend_on_each_side_of_both_seeds(self):
+        work = self.open_run("one", 1999)
+        for lines, state, advice in ((1999, "fine", ""), (2000, "big", self.LAND), (7999, "big", self.LAND), (8000, "too_big", self.PAUSE)):
+            with self.subTest(lines=lines):
+                (work / "one é.txt").write_text("line\n" * lines)
+                found = self.size()
+                self.assertEqual((found["lines"], found["state"], found["advice"]), (lines, state, advice))
+        self.assertEqual((found["paths"], found["commits"], found["why"], found["unread"]), (1, 1, ["8,000 lines not on main"], []))
+
+    def test_an_untracked_link_is_a_path_and_never_the_lines_of_what_it_names(self):
+        work = self.open_run("one", 5)
+        outside = Path(self.tmp.name) / "outside.txt"
+        outside.write_text("line\n" * 9000)
+        (work / "link").symlink_to(outside)
+        found = self.size()
+        self.assertEqual((found["lines"], found["paths"], found["state"], found["unread"]), (5, 2, "fine", []))
+
+    def test_a_run_that_ended_counts_until_its_branch_lands(self):
+        self.tree("start")
+        repo = "~/main"
+        upsert_repo(self.connection, repo, remote="git@github.com:Example/third.git")
+        work = self.tree("one", 8000)
+        self.run_of(self.train, "one", repo=repo, created=NOW, released=NOW, outcome="done", work=work)
+
+        def counted(lines, state, paths=1):
+            found = self.size()
+            self.assertEqual((found["lines"], found["paths"], found["state"], found["unread"]), (lines, paths, state, []))
+
+        (work / "left").write_text("not committed\n")
+        counted(8001, "too_big", 2)
+        self.git("add", ".", cwd=work)
+        self.git("commit", "-qm", "feat: left", cwd=work)
+        self.git("switch", "-qc", "next", cwd=work)  # another run took the worktree
+        (work / "alien").write_text("line\n" * 50)
+        counted(8001, "too_big", 2)
+        self.git("worktree", "remove", "--force", str(work))
+        counted(8001, "too_big", 2)
+        self.entry("a", "pending", item=self.train, branch="one", repository="example/third", at=NOW)
+        counted(8001, "too_big", 2)
+        self.entry("a2", "merged", item=self.train, branch="one", repository="example/third", at=NOW, finished_at=NOW)
+        counted(0, "fine", 0)
+        self.run_of(self.train, "deleted", repo=repo, created=NOW, released=NOW, outcome="done", work=work)
+        self.assertEqual(self.size()["state"], "unknown", "no worktree and no branch to read")
+
+    def test_the_days_without_a_landing_recommend_on_each_side_of_both_seeds(self):
+        for hours, state, why in ((23, "fine", []), (24, "big", ["no landing in 1 day of open work"]), (71, "big", ["no landing in 2 days of open work"]),
+                                  (72, "too_big", ["no landing in 3 days of open work"])):
+            with self.subTest(hours=hours):
+                self.connection.execute("DELETE FROM state")
+                at = (datetime.fromisoformat(NOW) - timedelta(hours=hours)).isoformat()
+                self.entry("first", "merged", item=self.train, branch="one", started_at="2026-01-02T00:00:00Z", finished_at=at)
+                self.assertEqual(self.size()["state"], "fine", "nothing is open, so nothing waits to land")
+                self.entry("queued", "pending", item=self.train, branch="two", at="2026-01-03T00:00:00Z")
+                self.assertEqual((self.size()["state"], self.size()["why"], self.size()["landed_at"]), (state, why, at))
+
+    def test_open_work_counts_from_its_own_start_not_from_an_old_landing_or_its_last_step(self):
+        self.entry("first", "merged", item=self.train, branch="one", finished_at="2026-01-02T00:00:00Z")
+        self.open_run("two", released=NOW, outcome="done")
+        self.assertEqual(self.size()["state"], "fine", "work that starts after a quiet month is not late")
+        started = (datetime.fromisoformat(NOW) - timedelta(days=3)).isoformat()
+        self.run_of(self.train, "three", created=started, released=started, outcome="done")
+        self.entry("third", "failed", item=self.train, branch="three", at=NOW, finished_at=NOW)
+        self.assertEqual(self.size()["why"], ["no landing in 3 days of open work"])
+
+    def test_the_waiting_slices_recommend_on_each_side_of_both_seeds(self):
+        done = 0
+        self.entry("refused", "failed", item=self.train, branch="four", at=NOW, finished_at=NOW)  # it has a lane entry
+        for count, state in ((2, "fine"), (3, "big"), (5, "big"), (6, "too_big")):
+            with self.subTest(count=count):
+                self.waits(count, done)
+                done = count
+                self.assertEqual((self.size()["waiting"], self.size()["state"]), (count, state))
+        self.assertEqual(self.size()["why"], ["6 slices wait for review"])
+
+    def test_a_team_repository_counts_the_pull_requests_that_wait_for_a_person(self):
+        def seen(*bases, **read):
+            writes.record_state(self.connection, "heartbeat", key=pr_attention.SEEN_KEY, timestamp=NOW,
+                                body={"seen": list(bases), "complete": True, "unread": [], **read})
+
+        def waits(count, repo="Example/example"):
+            return [f"waiting_on_reviewers https://github.com/{repo}/pull/{number}" for number in range(1, count + 1)]
+
+        seen(*waits(4))
+        self.assertEqual((self.size()["pulls"], self.size()["state"]), ([], "fine"), "the lane lands this repository")
+        repos.set_declaration(self.connection, self.checkout, "policy", {"mode": "org"})
+        for count, state in ((1, "fine"), (2, "big"), (3, "big"), (4, "too_big")):
+            with self.subTest(count=count):
+                seen(*waits(count), *waits(9, "example/example-two"), "ready https://github.com/example/example/pull/77", "nonsense")
+                found = self.size()
+                self.assertEqual((found["pulls"], found["state"]), ([f"example/example#{n}" for n in range(1, count + 1)], state))
+        self.assertEqual(found["why"], ["4 pull requests wait for a reviewer"])
+        for read in ({"complete": False}, {"unread": ["waiting_on_reviewers"]}, {"complete": None}):
+            with self.subTest(read=read):
+                seen(*waits(1), **read)
+                found = self.size()
+                self.assertEqual((found["pulls"], found["state"], found["unread"]),
+                                 (["example/example#1"], "unknown", ["pull requests: the last GitHub sync did not read them all"]))
+                seen(*waits(2), **read)
+                self.assertEqual(self.size()["state"], "big", "what did read is enough to recommend")
+        self.connection.execute("DELETE FROM state")
+        self.assertEqual(self.size()["state"], "unknown", "no sync read them yet")
+        seen()
+        self.assertEqual(self.size()["state"], "fine")
+        self.connection.execute("UPDATE state SET body = '[]' WHERE key = ?", (pr_attention.SEEN_KEY,))
+        self.assertEqual(self.size()["state"], "unknown")
+
+    def test_what_git_does_not_track_yet_counts_and_a_side_branch_counts_once(self):
+        work = self.open_run("one", 5)
+        (work / "new").write_text("a\nb\n")
+        self.assertEqual((self.size()["lines"], self.size()["paths"]), (7, 2))
+        side = self.tree("side", 10, base="one")
+        held = self.run_of(self.train, "side", created=NOW, work=side)
+        self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)", (
+            self.train, NOW, f"Teammate run run-{held} started by operator: worktree /w, branch side, budget 60 min; merges into one"))
+        self.run_of(self.train, "one", created=NOW, work=work)  # two sessions in one worktree
+        found = self.size()
+        self.assertEqual((found["lines"], found["paths"], found["commits"]), (17, 3, 2))
+
+    def test_a_worktree_that_does_not_read_is_unknown_never_fine(self):
+        self.run_of(self.train, "gone", created=NOW, work="/nowhere/gone")
+        plain = Path(self.tmp.name) / "plain"
+        plain.mkdir()
+        self.run_of(self.train, "plain", created=NOW, work=plain)
+        found = self.size()
+        self.assertEqual((found["state"], found["advice"]), ("unknown", ""))
+        self.assertEqual(found["unread"][0], "gone: its worktree is not on this machine")
+        self.assertTrue(found["unread"][1].startswith("plain: "), found["unread"])
+        [row] = self.rows()
+        self.assertEqual((row["band"], row["what"]), ("queued", f"Preview #{self.train} size not read: A large change"))
+        self.waits(6)
+        self.assertEqual(self.size()["state"], "too_big", "what did read is enough to recommend")
+
+    def test_the_last_gates_time_is_the_newest_landing_and_has_no_threshold(self):
+        self.entry("a", "merged", item=self.train, branch="one", started_at="2026-01-02T00:00:00Z", finished_at="2026-01-02T09:00:00Z")
+        self.entry("b", "merged", item=self.train, branch="two", started_at="2026-01-03T00:00:00Z", finished_at="2026-01-03T00:14:00Z")
+        self.assertEqual((self.size()["gate_seconds"], self.size()["state"]), (840, "fine"))
+
+    def test_today_draws_the_row_only_with_the_switch_on_and_only_when_not_fine(self):
+        self.waits(2)
+        self.assertEqual(self.rows(), [])
+        self.waits(3, 2)
+        [row] = self.rows()
+        self.assertEqual((row["id"], row["kind"], row["item"], row["band"], row["state"]),
+                         (f"preview:{self.train}", "item", self.train, "look", "getting big"))
+        self.assertEqual((row["what"], row["detail"]),
+                         (f"Preview #{self.train} is getting big: A large change", f"3 slices wait for review. {self.LAND}"))
+        self.assertTrue(row["seen"])
+        with mock.patch.dict(os.environ, {"SD_PREVIEW": str(self.train)}), \
+                mock.patch.object(preview, "_size", side_effect=AssertionError("measured with the switch off")):
+            self.assertEqual(self.rows(), [])
+        self.waits(6, 3)
+        [row] = self.rows()
+        self.assertEqual((row["state"], row["what"]), ("too big", f"Preview #{self.train} is too big: A large change"))
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.train,))
+        self.assertEqual(self.rows(), [])
+
+    def test_a_snoozed_row_shows_again_when_its_state_changes(self):
+        self.waits(3)
+        [row] = self.rows()
+        until = (datetime.fromisoformat(NOW) + timedelta(days=7)).isoformat()
+        writes.snooze(self.connection, f"today:{row['id']}", until, seen=row["seen"], now=NOW)
+        self.waits(4, 3)
+        self.assertEqual(self.rows(), [])
+        self.waits(6, 4)
+        self.assertEqual([row["state"] for row in self.rows()], ["too big"])
+
+    def test_a_switch_names_an_item_no_declaration_does_and_an_id_no_item_has_is_none(self):
+        self.run_of(self.plain, "one", created="2026-01-01T00:00:00+00:00", released=NOW, outcome="done")
+        self.assertEqual(self.rows(), [])
+        self.switch(f"{self.plain},999999,{'9' * 40}")
+        self.assertEqual([row["item"] for row in self.rows()], [self.plain])
+
+    def test_a_read_that_failed_is_a_dark_row_never_none(self):
+        with mock.patch.object(preview, "size_rows", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual([(row["id"], row["band"], row["detail"]) for row in self.rows()],
+                             [("dark:preview", "broken", "database is locked")])
+        store = Path(self.tmp.name) / ".local/share/sd/sd.db"
+        store.parent.mkdir(parents=True)
+        store.write_bytes(b"this is no database" * 100)
+        with mock.patch.dict(os.environ, {"SD_PREVIEW": ""}):
+            [row] = self.rows()
+        self.assertEqual(row["id"], "dark:preview")
+        self.assertIn("the workflow database did not open", row["detail"])
 
 
 if __name__ == "__main__":
