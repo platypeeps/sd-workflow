@@ -722,7 +722,7 @@ PYTHONPATH=lib python3 -c 'import sys; from sd_db.preview_copy import refresh_co
 refresh_copy(sys.argv[2:], sys.argv[1], report=print)' ~/.local/share/sd/preview.db <snapshot root>...
 ```
 
-[Preview server](../dashboard/REFERENCE.md#preview-server) installs the service that reads it.
+[Preview server](https://github.com/platypeeps/sd-workflow/blob/main/dashboard/REFERENCE.md#preview-server) installs the service that reads it.
 
 ## `sd votes`: board votes
 
