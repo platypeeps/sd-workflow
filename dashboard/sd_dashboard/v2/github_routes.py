@@ -232,7 +232,3 @@ APIS = (Api("/api/today/github", _github), Api("/api/github/issues", _issues),
          Api("/api/contributions/page", read_contributions), Api("/api/contributions/task", write=_contribution_task),
          Api("/api/contributions/dismiss", write=_contribution_dismiss), Api("/api/contributions/view", write=_contribution_view),
          Api("/api/shadow/sync", write=_sync), Api("/api/shadow/state", _sync_status))
-
-
-#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
-_contributions = read_contributions

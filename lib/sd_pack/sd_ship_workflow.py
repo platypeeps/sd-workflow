@@ -62,8 +62,14 @@ LANE_ELSEWHERE = "lane_elsewhere"
 
 
 def is_hub_fault(error: BaseException, faults: frozenset[str] = HUB_FAULTS) -> bool:
-    """Whether `error` is one of `faults`, by default `HUB_FAULTS`, read without importing `sd_db`."""
-    return any(kind.__module__.startswith("sd_db.") and kind.__name__ in faults for kind in type(error).__mro__)
+    """Whether `error` is one of `faults`, by default `HUB_FAULTS`, read without importing `sd_db`.
+
+    A `Fenced` is a hub fault only when Tailscale named no node (`cause` `tailscale`), which passes; a demotion,
+    or a hub too old to say, lasts (sd:16241). The hub refuses it before the write or its commit, so none landed.
+    """
+    names = {kind.__name__ for kind in type(error).__mro__ if kind.__module__.startswith("sd_db.")}
+    return bool(names & faults) or (faults is HUB_FAULTS and "Fenced" in names
+                                    and getattr(error, "cause", None) == "tailscale")
 
 
 def failure(phase: str, error: Exception) -> dict:

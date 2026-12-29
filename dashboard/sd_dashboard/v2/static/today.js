@@ -780,11 +780,12 @@ window.TODAY_PINNED = [];
   // TASKS, from the /api/tasks read, and the build targets its rows name.
   function setTasks() { TD.targets(QV.tasks); TASKS = new Map((QV.tasks ? QV.tasks.rows : []).map(TD.shape).map(t => [t.key, t])); }
   // pack sd:7699: an idea kind (/api/tasks' `ideas`, reads.IDEA_KINDS) is no Queue row; ideas live on Writing.
-  // sd:10915: parkedAll is every parked task, hidden advisories too: it is the set whose blocked rows fold into Parked, so
-  // a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the ones drawn and counted.
+  // sd:10915: parkedAll is every parked task, hidden advisories and watch items (sd:16261) too: the set whose blocked
+  // rows fold into Parked, so a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the
+  // ones drawn and counted.
   const parkedAll = () => { const ideas = new Set((QV.tasks && QV.tasks.ideas) || []); TD.targets(QV.tasks);
     return QV.tasks ? QV.tasks.rows.filter(t => t.parked && !ideas.has(t.kind)).map(TD.shape) : []; };
-  const parkedTasks = () => parkedAll().filter(t => !advTask(t));
+  const parkedTasks = () => parkedAll().filter(t => !t.watch && !advTask(t));
   // sd:9258: a parked task with no repo is no row (pack sd:7731), so no row object; sd:14284: no count either.
   const parkedItems = () => new Map(parkedTasks().filter(t => t.repo_path).map(t => [t.key, t]));
   // sd:11198: the Adv box's rows: every open advisory task with a repo, no idea kind, whatever the filter says.
@@ -1368,6 +1369,9 @@ window.TODAY_PINNED = [];
     return shell.getJSON('/api/activity?range=7d').then(doc => { if (n === AV.n) { AV.doc = doc; AV.error = ''; } },
       err => { if (n === AV.n) { AV.doc = null; AV.error = err.message || 'the read failed'; } }).then(() => { if (n === AV.n && DOC) dayTrack(); });
   }
+  // A chart's legend (sd:16283): a swatch in the mark's own class for each style the chart draws now, and no other.
+  const markKey = (id, cls, list) => { $(id).hidden = !list.length;
+    put($(id), html`${list.map(([shape, what]) => html`<li><svg class="${cls}" width="14" height="14" aria-hidden="true">${shape}</svg>${what}</li>`)}`); };
   const markHref = (lane, m) => lane === 'landed' || lane === 'live' ? shell.itemHref(m.item) : `?row=${encodeURIComponent(m.id)}`;
   // Activity reads 24 hours unless asked, so a 7d link carries the range, or an older event opens with no row; a 1h link
   // carries its range too, so Activity opens on the same hour (sd:11383).
@@ -1381,7 +1385,7 @@ window.TODAY_PINNED = [];
     const T = DOC.track || { error: 'the document carried no track' };
     if (T.error) {
       put($('track-plot'), html`<p class="why">The day track was not read: ${T.error}. Read again tries again.</p>`);
-      put($('flowkey'), html``); put($('track-rows'), html``); $('track-table').hidden = true; return;
+      put($('flowkey'), html``); put($('track-rows'), html``); markKey('track-marks', '', []); $('track-table').hidden = true; return;
     }
     const KINDS = allKinds(), TRACK_H = KIND_Y + KIND_STEP * KINDS.length + 12;
     const t1 = Date.parse(T.until), t0 = t1 - SPAN[span], X0 = 84, W = 900;
@@ -1432,6 +1436,11 @@ window.TODAY_PINNED = [];
       ${LANES.map(([, label, y]) => html`<text class="lane-l" x="0" y="${y + 4}">${label}</text>`)}
       ${marks.map(mark)}${KINDS.map(kindLane)}<line class="now" x1="${x(T.until)}" y1="4" x2="${x(T.until)}" y2="${TRACK_H - 2}"/></svg>`
       : html`<p class="why">Nothing landed, failed, was filed or ran in the ${SPAN_SAID[span].toLowerCase()}.</p>`);
+    const ticked = AV.doc ? events.filter(e => !kindWhy(KINDS.find(k => k.id === e.k))) : [], state = e => e.s === 'caution' || e.s === 'warning' ? e.s : '';
+    markKey('track-marks', '', [[of('landed'), html`<line class="land" x1="7" y1="1" x2="7" y2="13"/>`, 'Landed'], [of('jobs'), html`<rect class="fail" x="3" y="3" width="8" height="8"/>`, 'Failed job'],
+      [of('briefs'), html`<circle class="brief" cx="7" cy="7" r="4.5"/>`, 'Brief filed'], [of('live'), html`<rect class="sess" x="0" y="5.5" width="14" height="3"/>`, 'Live session'],
+      ...[['', 'Event'], ['caution', 'Event with a caution'], ['warning', 'Failed event']].map(([s, what]) => [ticked.some(e => state(e) === s), html`<rect class="tick ${s}" x="5.5" y="1" width="3" height="12"/>`, what])]
+      .filter(([on]) => on).map(([, shape, what]) => [shape, what]));
     const K2 = T.key;
     put($('flowkey'), html`<li><a href="/tasks?view=list&amp;status=done&amp;age=0&amp;realm=all">Landed 24h</a></li><li><b>${K2.landed}</b></li>
       <li><a href="#view=queue">Landing</a></li><li><b>${K2.landing}</b></li>
@@ -1541,7 +1550,7 @@ window.TODAY_PINNED = [];
   }
   const dialTip = m => m.more ? `${m.title}\n${m.more}` : m.title;
   function dayDial(why) {
-    if (!DOC) { DIAL.ring = null; put($('dial-ring'), html``); $('dial-sum').textContent = '';
+    if (!DOC) { DIAL.ring = null; put($('dial-ring'), html``); markKey('dial-marks', 'dial', []); $('dial-sum').textContent = '';
       return put($('dial-side'), html`<p class="dial-unknown"><span class="said">${dialSaid('The day was not read', why)}</span></p>`); }
     const now = +new Date(DOC.now), z = DOC.zone && DOC.zone.name || undefined, parts = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
     let fmt; try { fmt = new Intl.DateTimeFormat('en-CA', { ...parts, timeZone: z }); } catch (e) { fmt = new Intl.DateTimeFormat('en-CA', parts); }
@@ -1575,6 +1584,11 @@ window.TODAY_PINNED = [];
         <text class="d-clock" x="${c}" y="${c + 3}" text-anchor="middle">${clockAt(DOC.now)}</text><text x="${c}" y="${c + 19}" text-anchor="middle">read${zone ? `, ${zone}` : ''}</text></svg>`);
     };
     DIAL.ring();
+    // `d-late` is a second arc on an overdue run, so it is asked of the mark's `late`, not of its class.
+    const styles = new Set(marks.flatMap(m => [m.arc && m.cls, m.late && 'd-late']));
+    markKey('dial-marks', 'dial', [...[['d-meet', 'Meeting'], ['d-meet tent', 'Meeting, maybe or not answered'], ['d-meet no', 'Declined meeting'], ['d-job', 'Job'], ['d-job failed', 'Failed job'],
+      ['d-run open', 'Running builder'], ['d-run', 'Overdue builder, up to its due time'], ['d-late', 'Time past due']].filter(([cls]) => styles.has(cls))
+      .map(([cls, what]) => [html`<rect class="${cls}" x="2" y="2" width="10" height="10"/>`, what]), ...(here.min ? [[html`<path class="d-gone" d="M0 7H14"/>`, 'Day so far']] : [])]);
     const row = m => { const cells = html`<time>${m.allDay ? 'all day' : clockAt(m.at)}</time><span class="${m.g ? `g g-${m.g}` : 'g'}" aria-hidden="true">${m.g ? GLYPH[m.g] : ''}</span><span class="what">${m.what}</span><span class="band-l">${m.label}</span>`;
       return html`<li${m.declined ? html` class="declined"` : ''}>${m.href ? html`<a href="${m.href}" data-k="${m.k}"${m.more ? html` data-tip="${dialTip(m)}"` : ''}>${cells}</a>` : html`<span class="row" data-k="${m.k}">${cells}</span>`}</li>`; };
     const rest = marks.filter(m => !m.past), earlier = marks.filter(m => m.past), next = rest.find(m => m.at > now);
@@ -1620,7 +1634,7 @@ window.TODAY_PINNED = [];
     queueView();
     $('unread').hidden = true;
     dayDial(failed);
-    put($('track-plot'), html`<p class="why">The day track was not read: ${failed}.</p>`); put($('flowkey'), html``); $('track-table').hidden = true;
+    put($('track-plot'), html`<p class="why">The day track was not read: ${failed}.</p>`); put($('flowkey'), html``); markKey('track-marks', '', []); $('track-table').hidden = true;
     put($('spend'), html`Spend not read: ${failed}.`);
     put($('digest'), html`<p class="why">The digest was not read: ${failed}.</p>`);
     window.snooze.draw($('snoozed'), []);
