@@ -522,6 +522,14 @@ class TheTimeline(ReaderCase):
         self.doc["track"] = self.TRACK
         return self.run_page(body, after=self.ANSWER % json.dumps(self.ACTIVITY))
 
+    def test_off_the_timeline_draws_no_briefs_lane(self):
+        """sd:16354: with the Briefs plugin off there is no lane, and the chart's words name no brief."""
+        self.doc["track"] = self.TRACK
+        plot = self.run_page("R.plot = ELS['track-plot'].html;", before="window.SHELL_PAGES = { Today: '/today' };\n")["R"]["plot"]
+        self.assertEqual(re.findall(r'<text class="lane-l" x="0" y="\d+">(\w+)</text>', plot)[:3], ["Landed", "Jobs", "Live"])
+        self.assertIn("0 jobs failed, 0 sessions live", plot)
+        self.assertNotIn("brief", plot)
+
     def test_the_timeline_carries_the_activity_lanes_under_todays(self):
         out = self.run_timeline("R.before = ELS['track-plot'].html; showTimeline(); await flush();" + self.DRAWN)
         self.assertEqual(out["gets"], ["/api/now", "/api/activity?range=7d"], "Activity is read once the Timeline shows")

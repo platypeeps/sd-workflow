@@ -1,6 +1,6 @@
 """Briefs: the document behind the default UI's Briefs page (sd:2112, sd:3459).
 
-The page is `v2/briefs.html`; it holds no rows. It reads one JSON document,
+The page is the built-in plugin `plugins/briefs/` (sd:16354); it holds no rows. It reads one JSON document,
 `/api/briefs`, built here by `document`.
 
 **Which briefs.** The routine briefs the workflow database holds: one `item`

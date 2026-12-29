@@ -1,0 +1,7 @@
+{
+  "prefix": "briefs",
+  "interface": 1,
+  "name": "Briefs",
+  "description": "The briefs your routines filed, new first, with their topics, the copies they publish and the ones you read.",
+  "dashboard": {"pages": "pages"}
+}

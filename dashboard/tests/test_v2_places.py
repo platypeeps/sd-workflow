@@ -1101,6 +1101,18 @@ const go = async hash => { VIEW = hash.replace('#view=', ''); document.dispatchE
         self.assertIsNone(out["error"])
         return out
 
+    def test_off_an_area_page_draws_no_briefs_view(self):
+        """sd:16354: with the Briefs plugin off the view is not one of the page's, its block leaves the page, and nothing reads it."""
+        gone = """window.SHELL_PAGES = { Home: '/home' };
+SECTIONS.forEach(x => { x.remove = () => SECTIONS.splice(SECTIONS.indexOf(x), 1); });
+const some = document.querySelectorAll;
+document.querySelectorAll = sel => sel.startsWith('[data-place-view="briefs"]') ? SECTIONS.filter(x => x.dataset.placeView === 'briefs') : some(sel);"""
+        out = self.run_page("await go('#view=tasks'); R.views = window.PAGE_VIEWS.map(v => v.id); R.blocks = SECTIONS.map(x => x.dataset.placeView);"
+                            " R.shown = shown();", self.docs("home"), place="home", before=gone)
+        kept = ["overview", "tasks", "reports"]
+        self.assertEqual((out["R"]["views"], out["R"]["blocks"], out["R"]["shown"]), (kept, kept, ["tasks"]))
+        self.assertNotIn("/api/home/briefs", out["gets"])
+
     def docs(self, area="hoa"):
         more = {"tasks": {}, "briefs": {}, "reports": {"jobs": self.jobs}, "votes": {}}
         return {f"/api/{area}/{view}": [200, getattr(places, view)(self.connection, area, now=NOW, **more[view])]
@@ -2128,6 +2140,26 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         self.assertIsNot(self.place("", [])["lists"], False, "the page that lists the areas offers no area's rows")
         for view in ("tasks", "briefs", "reports"):
             self.assertNotIn(f'id="view-{view}"', PLACE_HTML)
+
+    def test_off_an_area_page_draws_no_briefs_link(self):
+        """sd:16354: with the Briefs plugin off the link would open a 404. The words around it close up."""
+        [line] = re.findall(r'<p class="note" id="lists".*?</p>', PLACE_HTML)
+        r = self.run_script(STAND_IN + MARKUP_JS + f"""
+window.SHELL_PAGES = {{ Tasks: '/tasks' }};
+document.body.dataset.place = 'acme'; document.documentElement = {{ hasAttribute: () => false }};
+// The line as its nodes: each link, and the text after it.
+const NODES = [...{json.dumps(line)}.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\\/a>([^<]*)/g)].flatMap(m => {{
+  const text = {{ data: m[3], remove() {{ text.gone = true; }} }}, a = {{ href: m[1], data: m[2], nextSibling: text, remove() {{ a.gone = true; }} }};
+  return [a, text]; }});
+document.querySelectorAll = sel => sel === '[data-area-pick][href^="/briefs"]' ? NODES.filter(n => (n.href || '').startsWith('/briefs')) : [];
+var R = {{}};
+try {{
+{PLACES_JS}
+R.text = NODES.filter(n => !n.gone).map(n => n.data).join('');
+}} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
+function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
+""")
+        self.assertEqual(r["text"], "Tasks, Ideas, Followups, Reports and Tickets.")
 
     def test_a_realm_place_names_the_page_and_points_each_view_at_its_route(self):
         r = self.place("?realm=acme", [{"id": "acme", "label": "Acme", "place": "map"}])
