@@ -3946,7 +3946,7 @@ class Reap(Case):
 
     def test_promotion_keeps_build_leases(self):
         """Failure table, Promote: the runner's leases are released; a build run's stays until a reap reads it gone."""
-        self.assertEqual(backup._release_leases(self.db), [])
+        self.assertEqual(recovery.release_leases(self.db), [])
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_lease WHERE released_at IS NULL"), 1)
 
     def test_a_reimport_pending_holds_the_reap(self):

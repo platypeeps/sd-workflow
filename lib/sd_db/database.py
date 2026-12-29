@@ -119,6 +119,15 @@ def _same_file(one: Path, other: Path) -> bool:
         return False
 
 
+def is_live(path: Path | str) -> bool:
+    """Whether `path` is the database this machine opens by default, or a link to it."""
+    named, live = Path(path).expanduser(), local_path()
+    try:
+        return os.path.samefile(named, live)
+    except OSError:  # a satellite holds no file there, and `connect` still sends that path to the hub
+        return os.path.realpath(named) == os.path.realpath(live)
+
+
 def schema_version(connection: sqlite3.Connection) -> int:
     return int(connection.execute(f"PRAGMA {VERSION_PRAGMA}").fetchone()[0])
 

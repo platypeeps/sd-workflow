@@ -9,9 +9,7 @@ new route is refused until someone has read its handler and listed it; `test_pre
 
 from __future__ import annotations
 
-import os
 import re
-from pathlib import Path
 
 from . import pack_module
 
@@ -37,13 +35,7 @@ def live(database) -> bool:
     """Whether `database` is the live one: none named, or any path or link to the file `sd` opens by default."""
     from sd_db import database as store
 
-    if database is None:
-        return True
-    named, default = Path(database).expanduser(), store.local_path()
-    try:
-        return os.path.samefile(named, default)
-    except OSError:  # a satellite holds no file there, and `connect` still sends that path to the hub
-        return os.path.realpath(named) == os.path.realpath(default)
+    return database is None or store.is_live(database)
 
 
 def mode(database, environ=None) -> dict | None:

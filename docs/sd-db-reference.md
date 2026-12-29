@@ -706,6 +706,24 @@ and optionally `thread`, `author`, `own` and an `https://` `url`.
 - `released` lists the runs whose open leases a restore of that snapshot would release.
 - It writes only its temporary copies, so it runs off the hub; `restore_newest` still refuses there.
 
+## The preview's copy
+
+`sd_db.preview_copy.refresh_copy(roots, target, report=None)` replaces the database at `target` with the newest snapshot that walk picks (pack sd:15925).
+A nightly job calls it after the backup, so a preview dashboard serves data at most a day old.
+
+- It checks and migrates the snapshot in a private file. A refusal, a failed migration or a stop leaves the old copy.
+- It installs in one SQLite transaction, so a running preview keeps its connection and reads the new rows. It renames no file: a renamed one met the old copy's WAL.
+- It refuses a `target` that is this machine's live database, or a link to it.
+- It copies the database alone: no journal, no configuration, no `restore` row and no lease release. Edits made on the copy are lost.
+- Run it from the preview's own checkout, whose schema the copy takes, and name the target inside the live database's folder:
+
+```sh
+PYTHONPATH=lib python3 -c 'import sys; from sd_db.preview_copy import refresh_copy
+refresh_copy(sys.argv[2:], sys.argv[1], report=print)' ~/.local/share/sd/preview.db <snapshot root>...
+```
+
+[Preview server](../dashboard/REFERENCE.md#preview-server) installs the service that reads it.
+
 ## `sd votes`: board votes
 
 `sd votes add|edit|list|show|import` keeps a board's votes in the `vote` table, one row per vote, keyed by its checkout and a key such as `CI-1` (pack sd:8050).
