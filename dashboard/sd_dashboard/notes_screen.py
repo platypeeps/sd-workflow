@@ -17,7 +17,8 @@ machine's own time zone, from records the library already keeps:
   the moment `format`, default `YYYY-MM-DD`); a day folder that holds the
   note of the same name (`<folder>/<day>/<day>.md`) counts too. A day with no
   note says where it looked, and a vault that is not set says so: neither is
-  shown as text.
+  shown as text. With the built-in Vault plugin off (sd:15850) no day carries
+  the key and the vault is not read.
 
 The page lists no mail and no runner runs (sd:5289). `workspace`, `mail_intake`
 and `close_session` stay for the mail plugin's Draft email and Today's mail read
@@ -272,7 +273,8 @@ def _midnight(day: date) -> datetime:
 
 
 def _changes(connection, start, end):
-    done, opened = [], {}
+    done: list[dict] = []
+    opened: dict[str, int] = {}
     for row in reads.status_change_notes(connection, since=_iso(start), until=_iso(end)):
         day = _local_day(row["timestamp"])
         if row["body"].startswith("opened as "):
@@ -286,13 +288,16 @@ def _changes(connection, start, end):
     return done, opened
 
 
-def document(connection: sqlite3.Connection, *, now: str) -> dict:
-    """The Notes page's document: the last `DAYS` local days, each with its daily note, merges, done items and opened count."""
+def document(connection: sqlite3.Connection, *, now: str, vault: bool = True) -> dict:
+    """The Notes page's document: the last `DAYS` local days, each with its merges, done items, opened count and, unless
+    `vault` is off, its daily note."""
     today = _utc(now).astimezone().date()
     first = today - timedelta(days=DAYS - 1)
     start, end = _midnight(first), _midnight(today + timedelta(days=1))
-    notes = daily_notes([(first + timedelta(days=n)).isoformat() for n in range(DAYS)])
-    days = {day: {"merges": [], "done": [], "opened": 0, "daily": note} for day, note in notes.items()}
+    days: dict[str, dict] = {(first + timedelta(days=n)).isoformat(): {"merges": [], "done": [], "opened": 0} for n in range(DAYS)}
+    if vault:
+        for day, note in daily_notes(list(days)).items():
+            days[day]["daily"] = note
     sources = {}
 
     def read(name, fn):

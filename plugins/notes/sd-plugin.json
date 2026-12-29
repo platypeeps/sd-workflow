@@ -2,6 +2,6 @@
   "prefix": "notes",
   "interface": 1,
   "name": "Notes",
-  "description": "What happened each day of the last week, with that day's note from your vault, and quick notes to keep.",
+  "description": "What happened each day of the last week, with that day's note from your vault while Vault is on, and quick notes to keep.",
   "dashboard": {"pages": "pages"}
 }

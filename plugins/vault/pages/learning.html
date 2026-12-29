@@ -1,0 +1,61 @@
+<!doctype html>
+<!--
+  Learning (sd:15772), at /vault/learning: a page of the built-in plugin Vault (sd:15850). It came from documents.html, whose
+  ledger and Details it still draws, so it takes that page's styles.
+  Data: /api/vault/learning (learning.py: the vault's learning rows, as books, articles, courses and videos in one list),
+  read when the page opens. Add book and Add video post /api/actions/run (learning.add). Nothing here is sample data.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Learning · system</title>
+<link rel="stylesheet" href="/ui/fonts.css">
+<link rel="stylesheet" href="/ui/tokens.css">
+<script src="/ui/theme.js"></script>
+<script src="/ui/markup.js"></script>
+<link rel="stylesheet" href="/ui/shell.css">
+<link rel="stylesheet" href="/ui/documents.css">
+</head>
+<body data-page="Learning" data-scope="learning">
+<script src="/ui/icons.js"></script>
+<div class="shell">
+  <main id="main">
+    <header class="head">
+      <div>
+        <h1>Learning</h1>
+        <p id="subhead">From the vault's Learning base.</p>
+      </div>
+    </header>
+    <div id="state" hidden></div>
+    <!-- The toolbar standard (sd:5281): row 1 is the shell's Shapeshift bar (sd:5539). -->
+    <div class="toolbar" id="toolbar" data-shift></div>
+
+    <section id="view-learning" aria-labelledby="learning-h">
+      <div class="sec-head">
+        <h2 id="learning-h">Learning <button class="help" type="button" aria-label="Help: Learning" data-help="<b>The vault's Learning base.</b> Each row is a learning note: a book, an article, a course or a video. Kind picks one of them. The state is the row's stage, and Open item moves it in Tasks.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p class="tally" id="learning-tally"></p>
+        <div class="tools"><button class="btn quiet" type="button" data-cmd="book.add" data-obj="books">Add book…</button>
+          <button class="btn quiet" type="button" data-cmd="video.add" data-obj="videos">Add video…</button></div>
+      </div>
+      <div class="filters toolbar-2" id="learning-filters"></div>
+      <table class="ledger" aria-labelledby="learning-h" data-tfilter="page" data-toolbar="toolbar">
+        <thead id="learning-head"></thead>
+        <tbody id="learning-rows"></tbody>
+      </table>
+      <p class="empty" id="learning-empty" hidden></p>
+      <div id="learning-pager"></div>
+      <div id="learning-help"></div>
+    </section>
+  </main>
+
+  <div class="details" id="details"><p class="why">Select a title to see its facts and what can be done with it.</p></div>
+</div>
+<script src="/ui/sections.js"></script>
+<script src="/ui/read.js"></script>
+<script src="/ui/commands.js"></script>
+<script src="/ui/vault/learning.js"></script>
+<script src="/ui/shell.js"></script>
+</body>
+</html>

@@ -1,10 +1,12 @@
 // Notes (sd:2120): the design source's products/system/designs/pages/notes.js, ported. Each change from the reference is
 // marked "build:". The days are /api/notes (notes_screen.py), read through the shared reader; none is sample data.
 // build: days are this machine's (the document's tz), times show in the viewer's own zone. The daily note is the day's text
-// from the vault (sd:3426), or a named state: no note, no vault. The inbox mail and the runner runs left the page (sd:5289).
+// from the vault (sd:3426), or a named state: no note, no vault. With the built-in Vault plugin off (sd:15850) a day has no
+// note and the page no Vault section. The inbox mail and the runner runs left the page (sd:5289).
 (() => {
   const { html, put, plural, tile } = window.markup;
   const $ = id => document.getElementById(id);
+  const VAULT = window.SHELL_PAGES?.Learning === '/vault/learning';
   const G = { ok: ['ok', '●'], caution: ['caution', '▲'], warning: ['warning', '■'], queued: ['queued', '◌'], unknown: ['unknown', '▨'] };
   const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const dt = d => new Date(d + 'T12:00:00Z');
@@ -54,7 +56,7 @@
     if (!DOC) { put(el, html``); return; }
     const A = DOC.days[day];
     if (!A) { put(el, notRead(`The read covers ${long(DAYS[0])} to ${long(TODAY)} only.`)); return; }
-    const prose = noteHtml(A.daily);
+    const prose = VAULT ? noteHtml(A.daily) : '';
     const merges = OBJS.filter(o => o.type === 'merge'), done = OBJS.filter(o => o.type === 'done task');
     const by = {}; merges.forEach(o => (by[o.repo] ||= []).push(o));
     const repos = Object.keys(by).sort((a, b) => by[b].length - by[a].length || a.localeCompare(b));
@@ -70,7 +72,7 @@
   function renderDetails() {
     const el = $('details'), o = selected && window.shell.commands.get(selected);
     if (!o || !o.facts) {
-      put(el, DOC ? html`<div class="kind"><span class="label">Daily note</span></div><h2>${long(day)}</h2><p class="note">Select a merge or task row to see where it came from.</p>`
+      put(el, DOC ? html`<div class="kind"><span class="label">${VAULT ? 'Daily note' : 'Day'}</span></div><h2>${long(day)}</h2><p class="note">Select a merge or task row to see where it came from.</p>`
         : html`<p class="note">Nothing is selected: the last week could not be read.</p>`);
       return;
     }
@@ -193,12 +195,14 @@
     // Vault (pack sd:7527): Operations > Resources > Vault, the vault's areas, followups and stale inbox (sd_tile.py vault),
     // read when the page opens. A vault the server cannot read, such as one Full Disk Access keeps out, says why.
     const readVault = () => { put($('vault'), html`<p class="empty">Reading the vault areas…</p>`);
-      return S.getJSON('/api/notes/vault').then(d => put($('vault'), tile(d)), e => put($('vault'), notRead(e.message))); };
+      return S.getJSON('/api/vault/areas').then(d => put($('vault'), tile(d)), e => put($('vault'), notRead(e.message))); };
     // Read again (sd:5638): the shell's button, in the date bar, reads the week, the quick notes and the vault again.
-    window.PAGE_AGAIN = { title: 'Read the week, the quick notes and the vault again', run: () => Promise.all([reader.load(), readQ(), readVault()]) };
+    window.PAGE_AGAIN = { title: VAULT ? 'Read the week, the quick notes and the vault again' : 'Read the week and the quick notes again',
+      run: () => Promise.all([reader.load(), readQ(), VAULT && readVault()]) };
     S.suggest(['What did I merge today in system?', 'Which items reached done this week?', 'Draft this day\'s summary from its activity']);
     reader.load();
-    readVault();
+    $('vault-areas').hidden = !VAULT;
+    if (VAULT) readVault();
   });
 })();
 // Top level, not inside DOMContentLoaded: shell.js builds the ? sheet from PAGE_KEYS when it loads.

@@ -813,6 +813,18 @@ def stranded_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
                    ATTENTION, rows, source="tasks")]
 
 
+def preview_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
+    """Each preview item whose size is not fine (sd:16351, `preview.size_rows`), as a look Needs you row with what to do; a
+    size that did not read is a queued one. None while preview mode's own switch is off; a read that failed is a dark row."""
+    from .preview import size_rows
+
+    try:
+        found = size_rows(connection, now)
+    except (SdDbError, sqlite3.Error, RuntimeError, OSError, ValueError, TypeError, KeyError) as failure:
+        return [dark_row("preview", str(failure) or "the size of the preview items could not be read")]
+    return [{**row, "rank": QUIET if row["state"] == "size not read" else ATTENTION} for row in found]
+
+
 def triage_rows(connection: sqlite3.Connection) -> list[dict]:
     """The decision queues (`triage.QUEUES`) as one queued Needs you row (sd:8013): how many rows wait in each, each linking its home.
 
@@ -1352,14 +1364,15 @@ def _document(connection: sqlite3.Connection, *, now: str, fleet, jobs, jev, her
     # The Grill ready row snoozes as a work item does: its seen is its question count (pack sd:6235).
     grills, grill_snoozed = snooze.split("today", grill_rows(connection), snoozes)
     flakes, flaky_snoozed = snooze.split("today", flakes, snoozes)
+    previews, previews_snoozed = snooze.split("today", preview_rows(connection, now), snoozes)
     held = [{**row, "lamp": LAMP.get(row["source"], "")} if row["kind"] == "dark" else row
             for row in snoozed + dark_snoozed + work_snoozed + reports_snoozed + mail_snoozed + grill_snoozed
-            + flaky_snoozed]
+            + flaky_snoozed + previews_snoozed]
     stuck = stranded_rows(connection, now)
     # A stranded item is its own look row, not one of the quiet "in progress, no session" (pack sd:10167).
     held_items = {member["item"] for row in stuck for member in row.get("members") or [row] if member.get("item")}
     listed = needs([*shown, *dark, *report_needs(reports), *threads, *grills, *flaky_needs(flakes), *triage_rows(connection), *decide_rows(connection, now), *writing_rows(connection),
-                    *stuck],
+                    *stuck, *previews],
                    work=[row for row in work if row.get("item") not in held_items], live=live, today=now[:10], lanes=queue.get("lanes") or [], briefs=reported["briefs"])
     summary = lane_summary(queue)
     motion(connection, active, queue.get("lanes") or [])
