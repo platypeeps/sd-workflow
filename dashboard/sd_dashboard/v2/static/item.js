@@ -15,16 +15,27 @@ addEventListener('DOMContentLoaded', () => {
     empty: () => !ID ? 'This address names no item.' : TD.DET.failed[ID] ? `#${ID} was not read: ${TD.DET.failed[ID]}.` : `Reading #${ID}…`,
     more: () => "" });
 
-  // The Preview panel (sd:16350, preview.panel): a preview item's switch, addresses and slices. It holds no control.
+  // The Preview panel (sd:16350, preview.panel): a preview item's switch, addresses, size and slices. It holds no control.
   const SWITCH = { everyone: 'On for everyone.', here: 'On in this preview only.', off: 'Off.' };
   const SLICE = { building: 'Building', lane: 'In the lane', waiting: 'Waiting', landed: 'Landed' };
   const place = p => p.error ? html`<p class="why">The preview of ${p.repo} was not read: ${p.error}</p>`
     : p.address ? html`<p><a href="${p.address}" rel="noopener noreferrer">${p.address}</a></p>` : html`<p class="why">${p.repo} runs no preview.</p>`;
   const counts = slices => Object.keys(SLICE).map(state => [slices.filter(s => s.state === state).length, SLICE[state].toLowerCase()])
     .filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(', ');
+  // The size check (sd:16351): how much is not on main yet, and what to do about it. It recommends and blocks nothing.
+  const SIZE = { fine: 'Fine', big: 'Getting big', too_big: 'Too big', unknown: 'Not known' };
+  const many = (n, one) => `${n.toLocaleString('en-US')} ${one}${n === 1 ? '' : 's'}`;
+  const size = s => html`<h3>Size <span class="n">${SIZE[s.state]}</span></h3>${s.why.length ? html`<p>${s.why.join('; ')}. ${s.advice}</p>` : ''}
+    ${s.unread.map(why => html`<p class="why">Not read: ${why}</p>`)}
+    <dl><dt>Lines not on main</dt><dd>${s.lines.toLocaleString('en-US')} in ${many(s.paths, 'path')} and ${many(s.commits, 'commit')}</dd>
+      <dt>Slices that wait for review</dt><dd>${String(s.waiting)}</dd>
+      <dt>Last landing</dt><dd>${s.landed_at ? html`<time class="rel" datetime="${s.landed_at}"></time>` : 'none yet'}</dd>
+      ${s.gate_seconds === null ? '' : html`<dt>Last gate</dt><dd>${String(Math.round(s.gate_seconds / 60))} min</dd>`}
+      ${s.pulls.length ? html`<dt>Pull requests that wait for a reviewer</dt><dd>${s.pulls.join(', ')}</dd>` : ''}</dl>`;
   const preview = p => html`<section aria-labelledby="preview-h"><h2 id="preview-h">Preview</h2>${p.error
     ? html`<p class="why">The preview switch was not read: ${p.error}</p>`
     : html`<p>${SWITCH[p.state]}</p>${p.places.length ? p.places.map(place) : html`<p class="why">No repository names an address for this preview.</p>`}
+      ${size(p.size)}
       ${p.slices.length ? html`<h3>Slices <span class="n">${counts(p.slices)}</span></h3><ol>${p.slices.map(s => html`<li><span>${s.title}</span>
         <span class="meta">${SLICE[s.state]}${s.why ? `: ${s.why}` : ''} · ${s.repo}${s.at ? html` · <time class="rel" datetime="${s.at}"></time>` : ''}</span></li>`)}</ol>`
         : html`<p class="why">No slice yet.</p>`}`}</section>`;

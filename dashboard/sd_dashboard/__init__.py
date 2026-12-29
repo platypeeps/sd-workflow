@@ -31,7 +31,8 @@ __version__ = "0.1.0"
 
 #: The pack `bin/` modules this process imports: `sd_lane`, for the Queue's read, and what it imports in turn
 #: (`sd_release`, the release chain after a merge, sd:6881); `sd_registry`, for the external-review
-#: consent Suggest labels checks before it sends a row (sd:12212); `sd_main_store` and what it imports, for the
+#: consent Suggest labels checks before it sends a row (sd:12212); `sd_review_material`, for the lines a preview item's
+#: size counts as review does (sd:16351); `sd_main_store` and what it imports, for the
 #: `sd store` and `sd config` reads and writes `pack_call` makes (sd:15112). The mirror queue's `sd_research_publish` is the
 #: research plugin's (sd:13594), so `plugin_module` finds it.
 #: `runtime.build_digests` hashes each, so a pack update to one restarts the server like a library update.
@@ -40,7 +41,7 @@ PACK_MODULES = ("sd_lane", "sd_lane_base", "sd_lane_checks", "sd_lane_git", "sd_
                 "sd_lane_process", "sd_lane_prune", "sd_lane_queue", "sd_lane_run", "sd_lane_train", "sd_lane_watch",
                 "sd_handoff_rows", "sd_lib", "sd_main_base", "sd_main_config", "sd_main_manifest", "sd_main_plugin",
                 "sd_main_sections", "sd_main_store",
-                "sd_registry", "sd_release", "sd_ship_workflow")
+                "sd_registry", "sd_release", "sd_review_material", "sd_ship_workflow")
 
 
 def pack_library():
