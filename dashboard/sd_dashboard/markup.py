@@ -135,7 +135,7 @@ _STRONG = re.compile(r"\*\*([^*\n]+)\*\*")
 _EMPHASIS = re.compile(r"(?<![*\w])\*([^*\n]+)\*(?![*\w])")
 _LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)\)")
 _BULLET = re.compile(r"^\s*[-*+]\s+(.*)$")
-_ORDERED = re.compile(r"^\s*\d+[.)]\s+(.*)$")
+_ORDERED = re.compile(r"^\s*([0-9]{1,9})[.)]\s+(.*)$")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 
 
@@ -208,6 +208,7 @@ def markdown(source: str | None) -> Markup:
     paragraph: list[str] = []
     list_kind: str | None = None
     items: list[str] = []
+    start = 1  # the number of a list's first step
 
     def flush_paragraph() -> None:
         nonlocal paragraph
@@ -219,7 +220,8 @@ def markdown(source: str | None) -> Markup:
         nonlocal items, list_kind
         if items:
             out.append(
-                str(tag(list_kind or "ul", Markup("".join(items))))
+                str(tag(list_kind or "ul", Markup("".join(items)),
+                        start=start if list_kind == "ol" and start != 1 else None))
             )
             items = []
             list_kind = None
@@ -274,7 +276,9 @@ def markdown(source: str | None) -> Markup:
             if list_kind and list_kind != kind:
                 flush_list()
             list_kind = kind
-            body = (bullet or ordered).group(1)
+            if ordered and not items:
+                start = int(ordered.group(1))
+            body = bullet.group(1) if bullet else ordered.group(2)
             items.append(str(tag("li", _inline(body))))
             index += 1
             continue

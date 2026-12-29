@@ -154,12 +154,6 @@ def state_dir() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "system" / "source-intake"
 
 
-def _state() -> Path:
-    """`state_dir` under the name it had before sd:15864. This module's own code calls this one: a plugin's test patches
-    `_state` and then stages through `stage`, so a patch of either name moves the folder."""
-    return state_dir()
-
-
 def stored_name(raw: str, suffixes: tuple[str, ...] = SUFFIXES) -> str:
     """A dropped file's name as stored: letters, digits, dot, dash and underscore, the rest dashes; its suffix kept."""
     base = os.path.basename(raw or "").strip()
@@ -181,7 +175,7 @@ def stage(name: str, length: str, stream, *, suffixes: tuple[str, ...] = SUFFIXE
         stored = stored_name(unquote(name), suffixes)  # the page sends it URI-encoded: a header carries ASCII only
     except ValueError as problem:
         return 400, {"error": str(problem)}
-    folder = _state() / "staged"
+    folder = state_dir() / "staged"
     folder.mkdir(parents=True, exist_ok=True)
     cutoff = time.time() - STAGE_DAYS * 86400
     for old in folder.iterdir():
@@ -351,7 +345,7 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
     if home is None:
         raise workflow.WorkflowError(f"{target} is not a registered repository (see sd db repo list), so its ledger "
                                      f"cannot land through the lane")
-    staged = _state() / "staged"
+    staged = state_dir() / "staged"
     for one in files:
         if not (staged / one["sha256"]).is_file():
             raise workflow.WorkflowError(f"{one['name']} was not staged, or its stage expired; drop it again")
@@ -471,7 +465,7 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
         raise
     for one in files:
         (staged / one["sha256"]).unlink(missing_ok=True)
-    body = _state() / f"{stamp}.md"
+    body = state_dir() / f"{stamp}.md"
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(_wrap(f"## Summary\n\nsd:{item}: {summary}, as grade U rows, not yet read. The source review "
                           f"on the Research page grades each one.\n\n{listed}\n\n## Test plan\n\nLedger rows and "
@@ -488,7 +482,3 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
     return {"item": item, "branch": branch, "worktree": str(work), "head": head, "ledger": ledger.relative_to(work).as_posix(),
             "repo": paths.key(str(home["path"])), "added": added, "enqueued": enqueued,
             "error": "" if enqueued else f"Not enqueued: {reason}. sd:{item} names the line that retries."}
-
-
-#: The name plugins imported before it had a public one (sd:15864): an installed plugin still imports it.
-_name = stored_name

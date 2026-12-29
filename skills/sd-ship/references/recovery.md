@@ -169,7 +169,7 @@ Failed attempts, findings, and the initial receipt remain unchanged.
 Repeated incomplete runs exhaust the automatic allowance and grant no publication clearance.
 `sd-ship lane run` takes the retry once by itself after a `review_incomplete` refusal of its prepare.
 
-A dropped hub session or a hub build or schema refusal answers `hub_unavailable`, a retryable failure.
+A dropped hub session, a hub build or schema refusal, or a hub that Tailscale does not name for a moment answers `hub_unavailable`, a retryable failure.
 Rerun the same command once the hub answers; a review that cleared before the fault is reused at its head.
 A review that finished while the hub was down waits in the lane folder's `review/` until a hub save records it.
 The next prepare at that head records it with no provider call, `--retry-review` or not.

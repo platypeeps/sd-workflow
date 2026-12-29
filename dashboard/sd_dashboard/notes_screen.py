@@ -319,7 +319,3 @@ def document(connection: sqlite3.Connection, *, now: str) -> dict:
         "days": days,
         "sources": sources,
     }
-
-
-#: The names plugins imported before each had a public one (sd:15864): an installed plugin still imports them.
-_mail_intake = mail_intake

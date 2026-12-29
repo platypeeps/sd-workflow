@@ -457,11 +457,11 @@ SWEEP = '''
 
 def _sweep_state(place):
     import json
-    from sd_dashboard.sweep import _judged, state_dir
+    from sd_dashboard.sweep import judged, state_dir
 
     out = {"running": False, "last": None, "error": "", "start_log": str(state_dir("hoa") / "start.log")}
     record = place / "last.json"
-    return _judged(out, state_dir("hoa"), json.loads(record.read_text()) if record.exists() else None)
+    return judged(out, state_dir("hoa"), json.loads(record.read_text()) if record.exists() else None)
 
 
 def _run_sweep(payload, principal):

@@ -89,13 +89,14 @@
       <section class="dial-day" id="dial" aria-labelledby="dial-h">
         <div class="dial-head"><h2 id="dial-h">The day <button class="help" type="button" aria-label="Help: The day" data-help="&lt;b&gt;The day as a 24-hour ring, midnight at the top.&lt;/b&gt; Hover a mark to read what it is and, for a failed job, why it may have failed. The hand is the time of the read. The bands, outside in: meetings, when the Calendar plugin is installed; job slots; builder runs, from start to due. A band hatched all the way round was not read, or only in part, and the key says why. The rows beside the ring hold the same facts and are the links.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2><p class="dial-sum" id="dial-sum"></p></div>
-        <div class="dial-wrap"><div id="dial-ring"></div><div id="dial-side"><p class="why">Reading the day…</p></div></div>
+        <div class="dial-wrap"><div><div id="dial-ring"></div><ul class="dial-key mark-key" id="dial-marks" aria-label="What the marks mean" hidden></ul></div><div id="dial-side"><p class="why">Reading the day…</p></div></div>
       </section>
       <!-- pack sd:7681: Range picks the window the whole chart draws: Today's lanes and Activity's kinds. -->
       <div class="track-head"><h2 id="track-h">The last 24 hours</h2>
         <div id="track-range"></div></div>
       <div class="track-plot" id="track-plot"><p class="why">Reading the day…</p></div>
       <ul class="flowkey" id="flowkey" aria-label="Where the work is"></ul>
+      <ul class="dial-key mark-key" id="track-marks" aria-label="What the marks mean" hidden></ul>
       <p class="spend" id="spend">Reading spend…</p>
       <details class="track-table" id="track-table" hidden><summary>The marks as a table</summary>
         <table class="ledger" aria-labelledby="track-h"><thead><tr><th>When</th><th>Lane</th><th>What</th></tr></thead><tbody id="track-rows"></tbody></table>

@@ -39,6 +39,8 @@ CORPUS = [
     "# One\n## Two\n### Three\n#### Four\n##### Five\n###### Six\n####### Seven\n#NoSpace\n  # indented",
     "# See [ok](https://example.test/h) and `code`",
     "- a\n- b [li](https://example.test/l)\n* c\n+ d\n1. one\n2) two\n- back",
+    "1. one\n```\nrun\n```\n2. two\n\n3) three\n4. four", "0. zero", "007. seven", "1. a\n   - b\n2. c", "9" * 9 + ". x",
+    "9" * 10 + ". x", "\uff13. a fullwidth digit",
     "Text then\n- a bullet with no blank line\nand text after it",
     "> quoted [q](https://example.test/q)\n> more\nnot quoted\n>> deep",
     "```\n[not](https://example.test/in-fence) **raw** <b>\n```\nafter\n```python\nopen and never closed",

@@ -437,6 +437,12 @@ a.run-mk:active { background: var(--color-well); }
 .dial-key { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-sm); margin: var(--space-xs) 0 0; padding: 0; list-style: none; color: var(--color-muted); font-size: var(--text-xs); }
 .dial-key li { overflow-wrap: anywhere; }
 .dial-key b { font-weight: 600; color: var(--color-ink); }
+/* The marks' legend under each Timeline chart (sd:16283): the swatches take the marks' own classes. */
+.mark-key[hidden] { display: none; }
+.mark-key li { display: inline-flex; align-items: center; gap: var(--space-2xs); }
+.mark-key svg { flex: none; }
+#dial-marks { max-width: 19.5rem; }
+#track-marks { grid-column: 1 / -1; margin: 0; }
 /* Not read is hatched, with the reason on paper: never an empty ring that reads as a free day. */
 .dial-unknown { margin: 0; padding: var(--space-sm); color: var(--color-ink-2); border-radius: var(--radius-sm);
   background: repeating-linear-gradient(135deg, transparent 0 5px, var(--color-hatch) 5px 6px); }

@@ -108,6 +108,16 @@ class TheSubset(unittest.TestCase):
     def test_a_fenced_block_keeps_its_text_and_loses_its_tags(self):
         self.assertIn("a fenced block with &lt;b&gt;tags&lt;/b&gt;", self.rendered)
 
+    def test_steps_split_by_a_code_line_keep_their_numbers(self):
+        """sd:16234: a block between two steps ends the list, and the next one restarted at 1."""
+        steps = markdown("1. one\n```\nrun\n```\n2. two\n\n3) three\n4. four")
+        self.assertEqual(steps, '<ol><li>one</li></ol><pre><code>run</code></pre><ol start="2"><li>two</li></ol>'
+                                '<ol start="3"><li>three</li><li>four</li></ol>')
+
+    def test_a_number_too_long_for_a_step_is_text(self):
+        """CommonMark's nine digits: a longer run is no step, and `int` refuses one past 4,300 digits."""
+        self.assertEqual(markdown("9" * 5000 + ". x"), "<p>" + "9" * 5000 + ". x</p>")
+
     def test_never_an_h1_because_the_page_has_one(self):
         self.assertNotIn("<h1>", self.rendered)
 
