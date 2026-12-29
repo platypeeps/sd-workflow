@@ -7,14 +7,15 @@ runs on a done. Design: docs/work/archive/2026-11/2026-11-19-auto-unblock/design
 
 import ast
 import json
+import subprocess
 from pathlib import Path
 
 from sd_db import build
 from sd_db.testing.family import members
 from sd_db.workflow import WorkflowError, change_status, edit_item, item_state
-from sd_db.writes import add_note, set_item_fields
+from sd_db.writes import add_note, set_item_fields, upsert_repo
 
-from .test_build import IDLE, Case
+from .test_build import IDLE, A, Case
 
 NOW = "2026-11-20T20:00:00+00:00"
 
@@ -597,6 +598,68 @@ class TheBuild(DependencyCase):
         self.assertEqual(item_state(self.db, item)["item"]["status"], "ready", "the done wrote nothing on it")
         self.assertEqual(build.pickup(self.db, available, now=NOW), [item])
         self.assertEqual(build.pickup(self.db, available, now=NOW), [], "picked once")
+
+    def served(self):
+        """A second repository whose checkout sits, detached, one commit behind the merge that delivered its done
+        item: `(git, item, merge)`, `git` running in that checkout."""
+        home = self.root / "serving"
+        home.mkdir()
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(home), "-c", "user.name=operator", "-c",
+                                   "user.email=operator@example.test", "-c", "commit.gpgsign=false",
+                                   "-c", "core.hooksPath=/dev/null", *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "first")
+        git("commit", "-q", "--allow-empty", "-m", "the merge")
+        merge = git("rev-parse", "HEAD")
+        git("checkout", "-q", "--detach", "HEAD~1")
+        upsert_repo(self.db, str(home), remote="/fixture/serving", managed=1)
+        first = self.item(repo=str(home), status="in_progress")
+        return git, first, merge
+
+    def test_a_build_waits_until_the_serving_checkout_holds_the_merge_it_waits_on(self):
+        """sd:16344: a build started on its dependency's `done`, while the checkout that serves the other
+        repository did not hold the merge yet, and used the old code. A P1 waits too: no priority passes it."""
+        git, first, merge = self.served()
+        item, urgent, free = self.item(priority=1), self.item(fields={"urgent": True}), self.item(repo="/fixture/b")
+        for each in (item, urgent):
+            self.wait(each, first)
+        change_status(self.db, first, "done", who="operator", reason=f"delivered at {merge} on main")
+        build.set_pickup(self.db, True, who="operator", reason="fixture", now=NOW)
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE), now=NOW), [free],
+                         "an item that would wait stays ready")
+        self.assertEqual(self.claim()["repo"], "/fixture/b")
+        build.queue(self.db, [item, urgent], who="operator")
+        self.assertIsNone(self.claim(), "the checkout does not hold the merge")
+        self.assertIsNone(self.claim())
+        said = [note["body"] for note in item_state(self.db, item)["notes"] if note["body"].startswith("Build waits")]
+        self.assertEqual(said, [f"Build waits for commit {merge} of sd:{first}: the checkout of "
+                                f"{self.root / 'serving'} does not hold it yet; it starts once that checkout "
+                                f"does (sd:16344)"], "one note, not one a tick")
+        git("checkout", "-q", "--detach", merge)
+        self.assertEqual(self.claim()["repo"], A)
+
+    def test_what_no_serving_checkout_holds_back(self):
+        """No recorded commit, one repository, or no checkout on this machine: a hold on any would never end. A
+        commit the checkout has not fetched holds, as one it is behind."""
+        git, first, merge = self.served()
+        item = self.item()
+        self.wait(item, first)
+        row = [{"id": 0, "item": item, "repo": A, "fields": None}]
+        change_status(self.db, first, "done", who="operator", reason="done by hand")
+        self.assertEqual(build.lane_holds(self.db, row), {}, "no commit to wait for")
+        for commit, held in ((merge, [0]), ("f" * 40, [0]), (git("rev-parse", "HEAD"), [])):
+            change_status(self.db, first, "in_progress", who="operator")
+            change_status(self.db, first, "done", who="operator", reason=f"delivered at {commit} on main")
+            self.assertEqual(list(build.lane_holds(self.db, row)), held, commit)
+        change_status(self.db, first, "in_progress", who="operator")
+        change_status(self.db, first, "done", who="operator", reason=f"delivered at {merge} on main")
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (A, first))
+        self.assertEqual(build.lane_holds(self.db, row), {}, "its own repository: the build branches from main")
+        self.db.execute("UPDATE item SET repo = '/fixture/b' WHERE id = ?", (first,))
+        self.assertEqual(build.lane_holds(self.db, row), {}, "no checkout here serves it")
 
     def test_a_reopened_dependency_holds_a_queued_build(self):
         first, item = self.item(status="done"), self.item()

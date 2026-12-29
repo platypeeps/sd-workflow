@@ -13,7 +13,7 @@ from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
-from . import paths, reads, writes
+from . import hygiene, paths, reads, writes
 from .build_asked import bundle_asked, waits_on_operator
 from .build_base import (
     _REPO,
@@ -111,7 +111,7 @@ from .build_queue import (
 from .database import transaction
 from .errors import SdDbError
 from .runner import ALONE, queue_state, restoration_pending
-from .workflow import item_area, item_hotfix
+from .workflow import item_area, item_blocked_by, item_hotfix
 from .writes import add_note, transition
 from .writes import now as clock
 
@@ -499,6 +499,40 @@ def crowded_lane(connection, repo: str) -> str:
             f"once the lane drains to {LANE_PENDING_CAP} (sd:13237)")
 
 
+def serves(repo: str, commit: str) -> bool:
+    """Whether the checkout of `repo`, a stored key, holds `commit`; true where this machine has no checkout. A
+    commit it has not fetched, or a git that cannot say, reads as not yet. Its timeout is `changed_paths`'s."""
+    try:
+        home = paths.expand(repo)
+        return not home.is_dir() or subprocess.run(
+            ["git", "-C", str(home), "merge-base", "--is-ancestor", commit, "HEAD"], env=paths.git_env(),
+            capture_output=True, timeout=10, check=False, stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError, paths.PathRefused):
+        return False
+
+
+def unserved(connection, item: int) -> str:
+    """Why a fresh build of `item` waits for a checkout, or "" (sd:16344): an item of another repository it waited
+    on is done, and the checkout of that repository, which this machine's commands run from, does not hold the
+    commit that delivered it. A done with no recorded commit holds nothing; its own repository neither, as a
+    build branches from its main."""
+    row = connection.execute("SELECT repo, fields FROM item WHERE id = ?", (item,)).fetchone()
+    try:
+        named = [*item_blocked_by(row), *hygiene.cleared_waits(row)]
+    except ValueError:
+        return ""  # `waiting_on` refuses it
+    for other in dict.fromkeys(named):
+        done = connection.execute("SELECT repo FROM item WHERE id = ? AND status = 'done'", (other,)).fetchone()
+        if done is None or done["repo"] is None or paths.same(done["repo"], row["repo"]):
+            continue
+        commit = next(iter(reads.deliveries(connection.execute(
+            "SELECT kind, body, session FROM note WHERE item = ? ORDER BY id", (other,)))), "")
+        if commit and not serves(done["repo"], commit):
+            return (f"Build waits for commit {commit} of sd:{other}: the checkout of {done['repo']} does not hold "
+                    f"it yet; it starts once that checkout does (sd:16344)")
+    return ""
+
+
 def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int, str]:
     """Which fresh queued `rows` wait for a bundle of their repository in the lane, each with why (sd:11408).
 
@@ -522,8 +556,13 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
 
     A closed press waits whole (`hold_closed`, sd:14119): a row of one of several leads no pass, and one
     held row holds the rest.
+
+    A row whose dependency's merge no checkout here serves yet waits first (`unserved`, sd:16344), an urgent or
+    P1 one too: it would build on the old code, so it leads no pass.
     """
     from .draft import item_text  # noqa: PLC0415 -- draft imports this module
+    behind = {row["id"]: why for row in rows if (why := unserved(connection, row["item"]))}
+    every, rows = rows, [row for row in rows if row["id"] not in behind]
     held: dict[int, str] = {}
     lanes: dict[str, list] = {}
     pulls: dict[str, list[tuple[int, str]]] = {}
@@ -614,7 +653,7 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
     leads = passed(connection, rows, held, firsts)
     if passing is not None:
         passing.update(leads)  # the claim asks it of each ride, which is no row here (`takes_ride`)
-    return hold_closed(rows, held)  # last: it holds no row that leads a pass (`leads_pass`)
+    return hold_closed(every, held | behind)  # last: it holds no row that leads a pass (`leads_pass`)
 
 
 def takes_ride(connection, lead, bundle: list, ride) -> bool:
