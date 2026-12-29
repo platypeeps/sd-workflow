@@ -30,6 +30,7 @@ from unittest import mock
 
 from sd_dashboard import (
     adversarial,
+    health_screen,
     issues,
     pack_library,
     pack_module,
@@ -41,6 +42,7 @@ from sd_dashboard import (
 )
 from sd_db import connect, initialise, upsert_repo, writes
 from sd_db.database import local_path
+from support import built_ins_off  # type: ignore[import-not-found]
 from test_v2_registry import GROUPS, Registers
 from test_v2_tasks import FETCH_JS, STAND_IN, parsed_text
 from test_v2_today import OSASCRIPT
@@ -230,6 +232,7 @@ def fixture_plugins(case) -> Path:
     """`pack_home` with two registered plugins, alpha (`aa`) and beta (`bb`), each declaring two keys; alpha also a
     description. Answers its folder."""
     tmp = pack_home(case)
+    built_ins_off()
     for name, prefix in (("alpha", "aa"), ("beta", "bb")):
         root = tmp / name
         root.mkdir()
@@ -515,6 +518,89 @@ class ThePluginLifecycle(BrowserSession):
         status, _, answer = self.post("/api/settings/restart", {"now": True})
         self.assertEqual(status, 400, answer)
         self.assertEqual(self.read()["restart"], [])
+
+
+class TheBuiltIns(BrowserSession):
+    """sd:16113: a plugin that ships in the pack's `plugins/` is on with no step. Settings lists it under Built in and
+    turns it off and on; what is served moves at the restart."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = pack_home(self)
+        from sd_dashboard.v2 import plugins
+
+        self.plugins = plugins
+        self.root = str(pack_library().parent / "plugins" / "messages")
+        self.addCleanup(plugins.install, [])
+        plugins.install()
+
+    def read(self):
+        status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def statuses(self):
+        return [self.request(path, headers={"Cookie": self.cookie})[0] for path in ("/messages", "/api/messages", "/ui/messages/messages.js")]
+
+    def verb(self, verb):
+        status, _, answer = self.post("/api/settings/plugins", {"verb": verb, "name": self.root})
+        self.assertEqual(status, 200, answer)
+
+    def test_messages_off_answers_404_and_leaves_the_sections_and_on_brings_it_back(self):
+        def listed():
+            body = self.request("/ui/sections.js", headers={"Cookie": self.cookie})[2]
+            pages = json.loads(re.findall(r"^window\.SHELL_PAGES = (.*);$", body, re.M)[0])
+            return "Messages" in pages, '"Messages"' in body
+
+        self.assertEqual((self.statuses(), listed()), ([200, 200, 200], (True, True)))
+        self.verb("remove")
+        self.assertEqual(self.statuses(), [200, 200, 200], "the dashboard reads plugins once, at its start")
+        self.plugins.install()
+        self.assertEqual((self.statuses(), listed()), ([404, 404, 404], (False, False)))
+        self.verb("add")
+        self.plugins.install()
+        self.assertEqual((self.statuses(), listed()), ([200, 200, 200], (True, True)))
+
+    def test_a_built_in_turned_off_waits_for_a_restart(self):
+        doc = self.read()
+        self.assertEqual([(p["prefix"], p["name"], p["builtin"], p["loaded"], p["skipped"]) for p in doc["installed"]], [("messages", "Messages", True, True, "")])
+        self.assertEqual((doc["off"], doc["restart"]), ([], []))
+        self.verb("remove")
+        doc = self.read()
+        self.assertEqual((doc["installed"], doc["restart"]), ([], [{"name": "messages", "root": self.root, "change": "removed"}]))
+        self.assertEqual([(p["prefix"], p["off"], p["why"], p["loaded"]) for p in doc["off"]], [("messages", True, "", True)])
+        self.plugins.install()
+        self.assertEqual((self.read()["restart"], self.read()["off"][0]["loaded"]), ([], False))
+        self.verb("add")
+        self.assertEqual(self.read()["restart"], [{"name": "messages", "root": self.root, "change": "added"}])
+
+    def test_the_packs_own_new_commit_is_no_plugin_update(self):
+        with mock.patch.object(pack_module("sd_main_plugin"), "checkout_of") as commit:
+            self.assertEqual(self.read()["restart"], [])
+        commit.assert_not_called()
+        self.assertEqual(health_screen._plugin_rows(self.plugins.LOADED, [])[0], "messages, built in")
+
+    def test_an_installed_plugin_with_the_prefix_keeps_it_and_the_built_in_says_who_holds_it(self):
+        self.verb("remove")
+        mine = self.tmp / "mine"
+        mine.mkdir()
+        (mine / "sd-plugin.json").write_text(json.dumps({"prefix": "messages"}), encoding="utf-8")
+        real_sd("plugin", "add", str(mine))
+        status, _, answer = self.post("/api/settings/plugins", {"verb": "add", "name": self.root})
+        self.assertEqual(status, 400, answer)
+        self.assertIn(str(mine), answer["error"])
+        doc = self.read()
+        self.assertEqual([p["root"] for p in doc["installed"]], [str(mine)])
+        self.assertEqual([p["why"] for p in doc["off"]], [f"Not installable: prefix messages is held by {mine}"])
+
+    def test_its_settings_stay_when_it_is_off_and_its_lists_are_its_own(self):
+        rows = {row["key"]: row for row in self.read()["dashboard"]}
+        self.assertEqual({rows[key]["plugin"] for key in ("dashboard.message_watchers", "dashboard.operator_mentions")}, {"messages"})
+        writes.set_setting(self.connection, "dashboard.message_watchers", "proj-example-watch\n")
+        self.connection.commit()
+        self.verb("remove")
+        self.plugins.install()
+        self.assertEqual(writes.read_settings(self.connection, ["dashboard.message_watchers"]), {"dashboard.message_watchers": "proj-example-watch\n"})
 
 
 def git(folder, *args) -> str:
@@ -955,6 +1041,7 @@ class TheInstallGateRun(unittest.TestCase):
 
     def setUp(self):
         self.tmp = pack_home(self)
+        built_ins_off()
         self.enterContext(mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.tmp / "data")}))
         self.upstream = self.tmp / "upstream"
         self.upstream.mkdir()
@@ -2680,6 +2767,42 @@ class ThePluginControls(PluginsPage):
         # sd:15772: one entry per plugin, by its name, which opens the plugin's own view.
         self.assertEqual(re.findall(r'<h3><a href="#view=p-(\w+)">(\w+)</a></h3>', out["R"]["list"]), [("aa", "Alpha"), ("bb", "Beta")])
 
+    #: Messages as /api/settings lists it (sd:16113), on.
+    BUILT_IN: dict = {"prefix": "messages", "root": "/example/pack/plugins/messages", "name": "Messages", "builtin": True,
+                "description": "What the watchers flagged.", "loaded": True, "loaded_head": None, "skipped": "", "problem": ""}
+
+    def built_in(self, body="", post="[200, {}]", **changed):
+        row = {**self.BUILT_IN, **changed}
+        doc = {**PLUGINS_DOC, **({"off": [row]} if row.get("off") else {"installed": [*PLUGINS_DOC["installed"], row]})}
+        return self.run_page("R.own = ELS['plugin-builtin'].html;" + body, self.answer(post, doc))
+
+    def test_settings_lists_messages_under_built_in_with_turn_off(self):
+        out = self.built_in(self.click("plugin-builtin", {"turn": "off", "root": self.BUILT_IN["root"], "label": "Messages"}))
+        self.assertIn("<h3>Messages</h3><p>What the watchers flagged.</p>", out["R"]["own"])
+        self.assertRegex(out["R"]["own"], r'data-turn="off" data-root="/example/pack/plugins/messages" data-label="Messages">Turn off</button>')
+        self.assertIn('<p class="src">Loaded</p>', out["R"]["own"])
+        self.assertNotRegex(out["R"]["own"], "data-update|data-remove")
+        self.assertNotIn("Messages", out["R"]["list"], "the installed list holds the installed ones alone")
+        self.assertEqual(out["posts"], [["/api/settings/plugins", {"verb": "remove", "name": self.BUILT_IN["root"]}, 64]])
+        self.assertEqual((out["out"], out["asks"], out["confirms"], out["previews"]), ("Turned off Messages.", [], [], []))
+        self.assertIn('id="plugin-builtin"', HTML)
+
+    def test_a_built_in_that_is_off_offers_turn_on_and_one_whose_prefix_is_held_says_who_holds_it(self):
+        out = self.built_in(self.click("plugin-builtin", {"turn": "on", "root": self.BUILT_IN["root"], "label": "Messages"}), off=True, why="", loaded=False)
+        self.assertIn('<p class="src">Off</p>', out["R"]["own"])
+        self.assertIn('data-turn="on"', out["R"]["own"])
+        self.assertEqual(out["posts"], [["/api/settings/plugins", {"verb": "add", "name": self.BUILT_IN["root"]}, 64]])
+        self.assertIn('<p class="src">Off after the next restart</p>', self.built_in(off=True, why="")["R"]["own"])
+        held = "Not installable: prefix messages is held by /example/mine"
+        out = self.built_in(off=True, why=held, loaded=False)["R"]["own"]
+        self.assertIn(held, out)
+        self.assertNotIn("data-turn", out)
+
+    def test_a_turn_off_that_is_refused_or_has_no_answer_says_so(self):
+        turn = self.click("plugin-builtin", {"turn": "off", "root": self.BUILT_IN["root"], "label": "Messages"})
+        self.assertEqual(self.built_in(turn, "[400, { error: 'the config is not readable' }]")["out"], "Not turned off: the config is not readable")
+        self.assertRegex(self.built_in(turn, "[500, { error: 'boom' }]")["out"], "^Outcome unknown: ")
+
     def test_the_install_list_shows_each_description_and_marks_a_clash_with_no_install(self):
         out = self.run_page("", self.answer("[500, {}]"))
         self.assertIn("<p>A demo page.</p>", out["R"]["install"])
@@ -3111,7 +3234,7 @@ class TheViews(PluginsPage):
         general = cut(r'<div id="view-general">.*?<div id="view-sidebar"', HTML)
         self.assertEqual(re.findall(r'<h2 class="label" id="([a-z]+)-h">', general), ["fleet", "sweeps", "dashboard", "browser"])
         plugins = cut(r'<div id="view-plugins" hidden>.*?<div id="plugin-views">', HTML)
-        self.assertEqual(re.findall(r'<h2 class="label" id="[a-z]+-h">([^<]+)</h2>', plugins), ["Installed", "Available", "Plugin repositories"])
+        self.assertEqual(re.findall(r'<h2 class="label" id="[a-z]+-h">([^<]+)</h2>', plugins), ["Installed", "Built in", "Available", "Plugin repositories"])
         # The restart note and the plugin verbs' status line sit above the views: each view shows them.
         self.assertLess(HTML.index('id="plugins-out"'), HTML.index('id="view-general"'))
         self.assertLess(HTML.index('id="plugin-restart"'), HTML.index('id="view-general"'))

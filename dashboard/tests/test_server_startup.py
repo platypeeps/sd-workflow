@@ -26,6 +26,7 @@ def setUpModule():
     config = patch.dict("os.environ", {"XDG_CONFIG_HOME": folder.name})
     config.start()
     unittest.addModuleCleanup(config.stop)
+    unittest.addModuleCleanup(plugins.install, [])
 
 
 class ServerStartup(unittest.TestCase):
@@ -226,7 +227,7 @@ class ServerStartup(unittest.TestCase):
                     self.assertEqual(server.main(["--config", str(config), "--port", str(port)], serve=False), 0)
                 # sd:12258: the start read the plugin registry it was given, not the operator's.
                 from sd_dashboard.v2 import plugins
-                self.assertEqual((plugins.LOADED, plugins.SKIPPED), ([], []))
+                self.assertEqual(([row["prefix"] for row in plugins.LOADED if not row["builtin"]], plugins.SKIPPED), ([], []))
 
     def test_source_library_is_refused_before_a_socket_opens(self):
         with patch.object(runtime, "installed_library", side_effect=runtime.RuntimeRefused("installed build required")), patch.object(server, "build") as build:

@@ -43,6 +43,7 @@ from sd_dashboard import (
     server,
     v2,
 )
+from sd_dashboard.v2 import plugins
 from sd_dashboard.v2.pages import machines as health_page
 from sd_db import checkouts, create_item, credentials, records, upsert_repo, writes
 from sd_db.checkouts import clock as DATABASE_CLOCK
@@ -1759,6 +1760,7 @@ class TheViews(Collectors, ScreenCase):
             def __call__(self, area):
                 return fleet_of(TREES)(area)
 
+        self.addCleanup(plugins.install, [])  # the start loads the built-in plugins
         class Built:
             RequestHandlerClass = type("Handler", (), {"served_commit": CHECKOUT})
             server_address = ("127.0.0.1", 0)

@@ -45,6 +45,7 @@ That is `~/sd-workflow` when the install line made it; use your own folder if it
 **Plugins**
 
 - A page is missing, `did not import`, `is written for interface`: [A plugin does not load](#a-plugin-does-not-load)
+- `is off on this machine, so nothing was written`: [A built-in page is off](#a-built-in-page-is-off)
 - `HEAD is detached`, `does not fast-forward`, `uncommitted or untracked files`: [A plugin does not update](#a-plugin-does-not-update)
 
 **Logins and limits**
@@ -221,6 +222,13 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
   Then restart the dashboard.
 - **Check.** The page is in the sidebar, and Machines names no skipped plugin.
+
+### A built-in page is off
+
+- **You see.** Messages is not in the sidebar and `/messages` is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`.
+- **Why.** Someone turned the built-in plugin off on this machine. Its settings and messages stay.
+- **Fix.** In Settings, under Plugins, press **Turn on** beside it under Built in. Then restart the dashboard.
+- **Check.** `sd plugin list` shows it as built-in, and the page is in the sidebar. Run the refused command again: it wrote nothing.
 
 ### A plugin does not update
 

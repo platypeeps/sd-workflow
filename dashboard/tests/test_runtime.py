@@ -912,6 +912,18 @@ class BuildIdentity(unittest.TestCase):
             self.assertNotEqual(self.digests()["dashboard_digest"], previous["dashboard_digest"])
         self.assertNotEqual(self.digests(), before)
 
+    def test_a_built_in_plugins_file_is_part_of_the_dashboards_build(self):
+        """sd:16113: the server reads a built-in's pages at its start, so a pack update to one restarts it as a changed build."""
+        before = self.digests()
+        page = self.root / "plugins" / "demo" / "pages" / "demo.py"
+        page.parent.mkdir(parents=True)
+        page.write_text("PAGE = 1\n")
+        added = self.digests()
+        self.assertNotEqual(added["dashboard_digest"], before["dashboard_digest"])
+        self.assertEqual(added["library_digest"], before["library_digest"])
+        page.write_text("PAGE = 2\n")
+        self.assertNotEqual(self.digests()["dashboard_digest"], added["dashboard_digest"])
+
     def test_an_absent_launcher_is_recorded_rather_than_refused(self):
         """An installed copy has no `dashboard.sh` beside it.
 

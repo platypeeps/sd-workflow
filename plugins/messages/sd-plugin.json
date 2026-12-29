@@ -1,0 +1,7 @@
+{
+  "prefix": "messages",
+  "interface": 1,
+  "name": "Messages",
+  "description": "What the Slack watchers flagged for you, one group per watcher, and the names that mention you.",
+  "dashboard": {"pages": "pages"}
+}

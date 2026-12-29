@@ -1093,9 +1093,8 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         self.assertEqual(self.titles(ring, "d-job"), ["backup-nightly, 02:10, last run ok", "feed-sweep, 06:00",
                                                       "feed-sweep, 18:00, not run yet"])
         self.assertEqual(self.titles(ring, "d-job failed"), ["feed-sweep, 12:00, failed with exit 1"])
-        self.assertEqual(self.titles(ring, "d-run"), ["sd:428, started 10:03, due 11:33"])
+        self.assertEqual(self.titles(ring, "d-run"), ["sd:428, started 10:03, due 11:33", "sd:431, started 11:23, due 12:38"])
         self.assertEqual(self.titles(ring, "d-late"), ["sd:428, 27m over budget"])
-        self.assertEqual(self.titles(ring, "d-run open"), ["sd:431, started 11:23, due 12:38"])
         self.assertNotIn("d-unread", ring)
         self.assertNotIn("Tomorrow", ring + side)
         rest, earlier = side.split('<details class="dial-fold">')
@@ -1125,9 +1124,9 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         read = "R.dial = ELS['dial-marks'].html; R.track = ELS['track-marks'].html; R.plot = ELS['track-plot'].html; R.hidden = [ELS['dial-marks'].hidden, ELS['track-marks'].hidden];"
         out = self.run_page(self.SHOW + read, before=self.PLUGIN, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
         self.assertEqual(self.legend(out["dial"]), [
-            ("d-meet", "Meeting"), ("d-meet tent", "Meeting, maybe or not answered"), ("d-meet no", "Declined meeting"),
-            ("d-job", "Job"), ("d-job failed", "Failed job"), ("d-run open", "Running builder"),
-            ("d-run", "Overdue builder, up to its due time"), ("d-late", "Time past due"), ("d-gone", "Day so far")])
+            ("d-meet", "Meetings"), ("d-meet tent", "Meeting, maybe or not answered"), ("d-meet no", "Declined meeting"),
+            ("d-job", "Jobs"), ("d-job failed", "Failed job"), ("d-run", "Builders"),
+            ("d-late", "Builder past due"), ("d-gone", "Day so far")])
         drawn = set(re.findall(r'<path class="([^"]+)" data-k=', out["ring"]))
         self.assertEqual({cls for cls, _ in self.legend(out["dial"])} - {"d-gone"}, drawn, "a style with no legend, or the reverse")
         shapes = {cls.strip() for cls, _ in self.legend(out["track"])}
@@ -1136,9 +1135,27 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         self.assertTrue(plotted)
         self.assertEqual(shapes, plotted, "the chart's legend names what it draws")
         self.assertEqual(out["hidden"], [False, False])
-        # A style the day does not draw is not in the legend.
+        # A ring is named with nothing on it; a style the day does not draw is not in the legend.
         out = self.run_page(self.QUIET + self.SHOW + read, before=self.PLUGIN, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
-        self.assertEqual(self.legend(out["dial"]), [("d-gone", "Day so far")])
+        self.assertEqual(self.legend(out["dial"]), [("d-meet", "Meetings"), ("d-job", "Jobs"),
+                                                    ("d-run", "Builders"), ("d-gone", "Day so far")])
+        # With no calendar there is no meetings ring to name.
+        out = self.run_page(self.QUIET + self.SHOW + read, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
+        self.assertEqual(self.legend(out["dial"])[:2], [("d-job", "Jobs"), ("d-run", "Builders")])
+
+    def test_each_ring_of_the_day_has_its_own_colour(self):
+        """sd:16306 (operator 2026-12-28): the marks were three greys. The ring and its marks, so its legend swatch
+        too, take one colour; a failed job and a late builder keep the state colours."""
+        ring = self.dial(self.QUIET)["ring"]
+        self.assertEqual(re.findall(r'<circle class="d-band" data-band="(\w+)"', ring), ["run", "job", "meet"])
+        css = (V2 / "static" / "today.css").read_text(encoding="utf-8")
+        for band in ("meet", "job", "run"):
+            with self.subTest(band=band):
+                self.assertEqual(len(re.findall(rf"--ring-{band}: light-dark\(oklch", css)), 1)
+                self.assertRegex(css, rf"\.dial \.d-{band} {{ fill: var\(--ring-{band}\);")
+                self.assertRegex(css, rf'\.d-band\[data-band="{band}"\] {{ stroke: color-mix\(in oklab, var\(--ring-{band}\)')
+        self.assertIn(".dial .d-job.failed { fill: var(--color-warning); }", css)
+        self.assertRegex(css, r"\.dial \.d-late {[^}]*stroke: var\(--color-caution\)")
 
     def test_a_chart_not_read_shows_no_legend(self):
         self.doc["track"] = {"error": "database is locked"}
@@ -1185,7 +1202,7 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         self.assertIn('<svg class="dial" width="252" height="252"', out["ring"])
         self.assertNotIn("d-meet", out["ring"])
         self.assertNotIn('data-band="meet"', out["ring"])
-        self.assertEqual(self.titles(out["ring"], "d-run open"), ["sd:431, started 11:23, due 12:38"])
+        self.assertEqual(self.titles(out["ring"], "d-run")[1:], ["sd:431, started 11:23, due 12:38"])
         self.assertNotIn("Meetings", out["side"])
         self.assertNotIn("meeting", out["sum"])
         self.assertIn("4 job slots, 2 builder runs", out["sum"])
@@ -1209,7 +1226,7 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
                 # The other bands draw.
                 self.assertEqual(ring.count('class="d-unread"'), 1)
                 self.assertEqual(len(self.titles(ring, "d-job")), 3)
-                self.assertEqual(self.titles(ring, "d-run open"), ["sd:431, started 11:23, due 12:38"])
+                self.assertEqual(self.titles(ring, "d-run")[1:], ["sd:431, started 11:23, due 12:38"])
                 self.assertNotIn("Nothing on the day yet", out["side"])
                 # A calendar read in part still draws what it read, on the hatch.
                 self.assertEqual(len(self.titles(ring, "d-meet")), 2 if name == "in part" else 0)

@@ -232,6 +232,10 @@ def build_digests(*, library_root=None, dashboard_root=None, system_root=None):
         library.extend(("sd_pack/" + path.name, _file_digest(path)) for path in sorted(folders[1].glob("*.py")))
         dashboard = [("sd_dashboard/" + name, digest)
                      for name, digest in _build_manifest(dashboard_root / "sd_dashboard")]
+        # The built-in plugins (sd:16113) sit beside the dashboard in a checkout; an installed copy has none.
+        built_in = dashboard_root.parent / "plugins"
+        if built_in.exists() or built_in.is_symlink():
+            dashboard.extend(("plugins/" + name, digest) for name, digest in _build_manifest(built_in))
         # Ports uses these fixed repository dependencies outside the package;
         # Notes loads local-mail-intake's workspace-mcp client (sd:3425).
         # Their absence is valid in isolated fixtures, but adding or removing

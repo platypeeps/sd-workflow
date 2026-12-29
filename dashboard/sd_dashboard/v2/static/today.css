@@ -398,18 +398,24 @@ a.run-mk:active { background: var(--color-well); }
 .dial-sum { margin: 0; color: var(--color-ink-2); }
 .dial-wrap { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-md); align-items: start; }
 .dial { display: block; max-width: 100%; height: auto; }
+/* One hue per ring, on the ring and its legend (operator 2026-12-28, sd:16306): this chart's exception to "only state has
+ * a hue", so none is near green, amber, red or cyan. Checked apart in both themes, colour-blind sight included. */
+.dial-day { --ring-meet: light-dark(oklch(55% 0.19 340), oklch(66% 0.17 340)); --ring-job: light-dark(oklch(60% 0.15 255), oklch(69.5% 0.13 255)); --ring-run: light-dark(oklch(43.5% 0.20 298), oklch(54% 0.20 298)); }
+.dial .d-band { fill: none; }
+.dial .d-band[data-band="meet"] { stroke: color-mix(in oklab, var(--ring-meet) 16%, transparent); }
+.dial .d-band[data-band="job"] { stroke: color-mix(in oklab, var(--ring-job) 16%, transparent); }
+.dial .d-band[data-band="run"] { stroke: color-mix(in oklab, var(--ring-run) 16%, transparent); }
 .dial text { font: 400 var(--text-xs) var(--font-data); fill: var(--color-muted); }
 .dial text.d-clock { font: 500 var(--text-md) var(--font-data); fill: var(--color-ink); }
 .dial .d-rim { fill: none; stroke: var(--color-rule-2); stroke-width: 1; }
 .dial .d-tick { stroke: var(--color-rule); stroke-width: 1; }
 .dial .d-gone { fill: none; stroke: var(--color-series-2); stroke-width: 3; }
-.dial .d-meet { fill: var(--color-series-2); }
-.dial .d-meet.tent { fill: none; stroke: var(--color-series-2); stroke-width: 1.5; }
+.dial .d-meet { fill: var(--ring-meet); }
+.dial .d-meet.tent { fill: none; stroke: var(--ring-meet); stroke-width: 1.5; }
 .dial .d-meet.no { fill: none; stroke: var(--color-muted); stroke-width: 1.5; stroke-dasharray: 3 3; }
-.dial .d-job { fill: var(--color-series-3); }
+.dial .d-job { fill: var(--ring-job); }
 .dial .d-job.failed { fill: var(--color-warning); }
-.dial .d-run { fill: var(--color-series-1); stroke: var(--color-paper); stroke-width: 1; }
-.dial .d-run.open { fill: var(--color-series-2); }
+.dial .d-run { fill: var(--ring-run); stroke: var(--color-paper); stroke-width: 1; }
 .dial .d-late { fill: url(#dial-hatch-c); stroke: var(--color-caution); stroke-width: 1; }
 .dial .d-unread { fill: none; stroke: url(#dial-hatch); }
 .dial .d-hatch { stroke: var(--color-hatch); stroke-width: 1; }
