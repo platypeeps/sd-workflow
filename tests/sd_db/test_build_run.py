@@ -60,6 +60,7 @@ from sd_db import (
     workflow,
     writes,
 )
+from sd_db.build_run_base import CAP_RULING
 from sd_db.database import connect
 from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
@@ -280,17 +281,31 @@ FAKE = textwrap.dedent('''
         items = re.findall(r"^- sd:(\\d+)", prompt, re.M)
         # The last item the brief lists once: a Retry's brief names the lead again (sd:15286).
         skip = list(dict.fromkeys(items))[:-1]
-        items = [] if mode == "none" else skip if mode in ("skip", "skip-partial", "skip-dirty") else items
+        items = [] if mode in ("none", "refs-reverted") else skip if mode in (
+            "skip", "skip-partial", "skip-dirty", "mixed", "refs-partial") else items
         if mode == "skip-design":  # cites every item but the designs
             items = [item for item in items if item not in designs]
         if mode == "only-design":  # cites the designs alone, as a builder whose code lead asked a question
             items = [item for item in items if item in designs]
-        trailers = "".join(f"\\nCloses: sd:{item}" for item in items)
+        # `refs`: a slice of each item, which stays open; `refs-partial`: the last item's work cites nothing (sd:16349)
+        word = "Refs" if mode in ("refs", "refs-partial") else "Closes"
+        trailers = "".join(f"\\n{word}: sd:{item}" for item in items)
         message = f"fix: {mode}" + "".join("\\n\\n" + text for text in extra.get("message", []))
         git("-c", "commit.gpgsign=false", "commit", "-qm", message + (f"\\n{trailers}" if items else ""))
         if mode in ("skip-dirty", "dirty"):  # the last item's edits, left unstaged after the lead's commit
             Path("partial.txt").write_text("half done\\n")
-        if mode == "skip-partial":  # the skipped item's unfinished work: a commit with no `Closes:` trailer
+        if mode == "mixed":  # the last item gets one slice: a commit that only refers to it (sd:16349)
+            last = list(dict.fromkeys(re.findall(r"^- sd:(\\d+)", prompt, re.M)))[-1]
+            Path("slice.txt").write_text("one slice\\n")
+            git("add", "slice.txt")
+            git("-c", "commit.gpgsign=false", "commit", "-qm", f"feat: a slice\\n\\nRefs: sd:{last}")
+        if mode == "refs-reverted":  # beside a commit that cites nothing: a slice, then a hand revert that names no sha
+            [slice_of] = dict.fromkeys(re.findall(r"^- sd:(\\d+)", prompt, re.M))
+            for text, what in (("one slice\\n", "feat: a slice"), (None, "revert: drop the slice")):
+                Path("slice.txt").write_text(text) if text else Path("slice.txt").unlink()
+                git("add", "-A", "slice.txt")
+                git("-c", "commit.gpgsign=false", "commit", "-qm", f"{what}\\n\\nrefs : sd:{slice_of}")  # as `_REFS` reads
+        if mode in ("skip-partial", "refs-partial"):  # the skipped item's unfinished work: a commit with no `Closes:` trailer
             Path("partial.txt").write_text("half done\\n")
             git("add", "partial.txt")
             git("-c", "commit.gpgsign=false", "commit", "-qm", "wip: the last item, unfinished")
@@ -1668,6 +1683,111 @@ class Supervise(Case):
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("delivers no item", ended["blocked"])
         self.assertEqual([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]], [])
+
+    def enqueued_argv(self):
+        """The one `lane enqueue` the run made: its items, and its claim flag."""
+        [argv] = [call["argv"] for call in self.calls("sd-ship") if "enqueue" in call["argv"]]
+        return ([int(argv[n + 1]) for n, arg in enumerate(argv) if arg == "--item"],
+                [arg for arg in argv if arg in ("--deliver", "--associate-only")])
+
+    def merged_by_the_lane(self):
+        entries = json.loads((self.plans / "lane.json").read_text())
+        (self.plans / "lane.json").write_text(json.dumps([{**row, "status": "merged"} for row in entries]))
+        lane = lambda row, items: build_run.lane_entry(self.tools.ship, self.repo, items, env=self.env)  # noqa: E731
+        return build_run.watch(self.db, lane=lane, probe=GoneProbe(alive=False, group=False))
+
+    def test_a_branch_that_only_refers_lands_associate_only_and_leaves_its_item_ready(self):
+        """sd:16349: a slice's commits say `Refs: sd:N` alone. The run ended blocked, and a person settled it. The
+        item stays in_progress while the lane holds the branch, so no pickup builds beside it; the merge readies it."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["refs"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+        self.assertEqual(self.enqueued_argv(), ([self.items[0]], ["--associate-only"]))
+        self.assertEqual(self.statuses(), ["in_progress"])
+        self.assertEqual(self.merged_by_the_lane(), [{"run": self.bundle["id"], "step": "cleaning"}])
+        self.assertEqual(self.statuses(), ["ready"])
+        self.assertEqual(self.merged_by_the_lane(), [], "a second tick moves nothing")
+
+    def test_an_associate_only_entry_names_one_item_and_every_slice_is_ready_after_it(self):
+        """sd:16349: an associate-only claim takes one `--item`; each other member that is a slice rides it."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["refs"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+        self.assertEqual(self.enqueued_argv(), ([self.items[0]], ["--associate-only"]))
+        self.merged_by_the_lane()
+        self.assertEqual(self.statuses(), ["ready", "ready"])
+
+    def test_a_mixed_bundle_delivers_one_item_and_leaves_the_referred_one_ready(self):
+        """sd:16349, run 5bc0bd0c: one item closed, one only cited by `Refs:`; the second ended blocked."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["mixed"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+        self.assertEqual(self.enqueued_argv(), ([self.items[0]], ["--deliver"]))
+        self.assertEqual(self.statuses(), ["in_progress", "in_progress"])
+        argv = next(call["argv"] for call in self.calls("sd-ship") if "enqueue" in call["argv"])
+        body = Path(argv[argv.index("--body-file") + 1]).read_text(encoding="utf-8")
+        self.assertIn(f"\nRefs: sd:{self.items[1]}\n", body, "a Summary that names the slice still enqueues")
+        self.merged_by_the_lane()
+        self.assertEqual(self.statuses(), ["in_progress", "ready"], "the lane's merge closes the first itself")
+
+    def test_a_blocked_mixed_run_keeps_the_referred_member(self):
+        """sd:16349: its slice is on the branch, so a block holds it for Retry: at ready a pickup rebuilds it."""
+        self.press(2)
+        self.write_pr(title="")
+        self.plan(claude=["mixed"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("outcome"), "blocked")
+        self.assertEqual(self.statuses(), ["blocked", "blocked"])
+
+    def test_a_commit_that_cites_no_item_still_blocks_beside_a_slice(self):
+        """sd:16349: the uncited commit may be the last item's unfinished work, so that item waits blocked."""
+        self.press(2)
+        self.write_pr()
+        self.plan(claude=["refs-partial"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+        self.assertEqual(self.statuses(), ["in_progress", "blocked"])
+
+    def test_a_reverted_slice_lands_nothing(self):
+        """Review of sd:16349: the slice was undone by a `revert:` that names no sha, and what is left cites no item;
+        the run enqueued that work under the slice's item."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["refs-reverted"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("outcome"), "blocked")
+        self.assertIn("delivers no item", ended.get("blocked", ""))
+        self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
+
+    def test_a_slice_whose_item_asked_a_question_waits_on_the_operator(self):
+        """sd:16349: a `Refs:` line lands no slice of an item whose question is open, as a `Closes:` one does not."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["refs"], sd_review=["clean"])
+        add_note(self.db, self.items[0], "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("outcome"), "blocked")
+        self.assertIn("open question", ended.get("blocked", ""))
+
+    def test_a_design_that_is_only_referred_to_is_no_slice(self):
+        """sd:16349: a design ships whole, with `Closes:` and code; a `Refs:` line alone still blocks."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["refs"], sd_review=["clean"])
+        with mock.patch("sd_db.build_lane.aboard", side_effect=lambda _db, items: set(items)):
+            ended = self.supervisor().run()
+        self.assertIn("delivers no item", ended.get("blocked", ""))
+
+    def test_a_slice_resumed_after_its_enqueue_enqueues_once(self):
+        """sd:16349: the supervisor died after the lane took the entry; the next run reads it, and sends no second."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["refs"], sd_review=["clean"])
+        with mock.patch.object(build, "enqueued", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.supervisor().run()
+        self.assertEqual(self.supervisor().enqueuing(), "enqueued")
+        self.assertEqual(self.enqueued_argv(), ([self.items[0]], ["--associate-only"]))
 
     def test_a_group_of_zombies_reads_gone(self):
         """sd:6406: under load a git grandchild's zombie waits for launchd to reap it, and macOS answers
@@ -6613,12 +6733,15 @@ class Supervise(Case):
 
     def test_the_brief_cites_an_item_on_every_commit(self):
         """sd:10319: builders committed review fix-ups with no trailer, so a bundle drop refused: 'commit ... cites
-        no item'. Each fix-up carries its item's `Closes:` trailer again, not a `Refs:` line, which names a related
-        item, not the owner (review); a fix brief says so again."""
+        no item'. Each fix-up of a delivered item carries its `Closes:` trailer again (review); a fix brief says so
+        again. A slice's commit says `Refs:` (sd:16349), and so does its fix: `Closes:` there closes the whole item."""
         self.assertIn("that item's `Closes: sd:N` trailer again", build_run.BRIEF)
-        for brief in (build_run.BRIEF, build_run.FIX):
-            self.assertNotIn("Refs: sd:N", brief)
-        self.assertIn("its item's `Closes: sd:N` trailer on it", " ".join(build_run.FIX.split()))
+        self.assertIn("only part of an item, one slice of a larger one, with a `Refs: sd:N` trailer",
+                      " ".join(build_run.BRIEF.split()))
+        for brief in (build_run.FIX, CAP_RULING):
+            said = " ".join(brief.split())
+            self.assertIn("its item's `Closes: sd:N` trailer on it, or `Refs: sd:N` when the branch's commits only "
+                          "refer to that item", said)
 
     def test_the_brief_says_prepare_refuses_a_commit_naming_no_item(self):
         """sd:14753: `sd-ship prepare` refuses a commit below the tip that names no item, as a rebase lands it
@@ -13946,7 +14069,7 @@ EXEC_DRIVER = textwrap.dedent('''
         patch.start()
     tools = build_run.Tools(**plan["tools"])
     ended = build_run.Supervisor(db, plan["run"], tools=tools, log_root=Path(plan["logs"]), environ=plan["env"],
-                                 cited=lambda *_: set(plan["items"]), beat_seconds=0.2, timeout=60, grace=0.5).run()
+                                 cited=lambda *_, refs=False: set() if refs else set(plan["items"]), beat_seconds=0.2, timeout=60, grace=0.5).run()
     Path(plan["result"]).write_text(json.dumps(ended))
 ''')
 

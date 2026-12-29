@@ -681,7 +681,7 @@ def enqueue_arguments(root: pathlib.Path, args: Any, environ: dict[str, str]) ->
         raise LaneError(f"--build reads its items, title and body from the build; drop {', '.join(given)}")
     found = from_build(root, args.build, environ, args.expected_head)
     args.items, args.title, args.body_file = found["items"], found["title"], found["body_file"]
-    args.expected_head, args.claim = found["expected_head"], "deliver"
+    args.expected_head, args.claim = found["expected_head"], found["claim"]
     return found["worktree"]
 
 

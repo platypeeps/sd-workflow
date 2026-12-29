@@ -241,13 +241,13 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
     connect: Callable[[], Any] | None = None
 
     def __init__(self, connection, ident: str, *, tools: Tools, log_root: Path,
-                 cited: Callable[[Path, str, str, str], Collection[int] | None], environ: dict | None = None,
+                 cited: Callable[..., Collection[int] | None], environ: dict | None = None,
                  beat_seconds: float = BEAT_SECONDS, timeout: float | None = None, grace: float = GRACE_SECONDS,
                  probe=Probe, checked: Callable[[Path, str, str, str, str], list[str]] | None = None,
                  checks: Callable[[Path], list[list[str]]] | None = None,
                  settle_seconds: float = build.STALE_SECONDS, connect: Callable[[], Any] | None = None):
         """`cited(worktree, base, head, body)` is the items the lane reads the branch as delivering, None when unread:
-        the lane's own reader, which lives beside it in `bin/`. `checked(worktree, base, head, title, body)` is
+        the lane's own reader, which lives beside it in `bin/`; with `refs=True`, those it only refers to. `checked(worktree, base, head, title, body)` is
         what enqueue and its push would refuse, the line check and the leak guard (pack sd:6926); None checks
         nothing. `checks(worktree)` is the argv of each check an unmanaged repository's run runs after a clean
         review, as `sd-check` detects them, or ValueError when they do not read (pack sd:7868); None runs none.
@@ -592,22 +592,37 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             # The citations enqueue reads, the body's `Lane review fix` lines too (lead review round 2 of sd:11248).
             cited = self.cited(self.work, self.base(), head, self.body.read_text(encoding="utf-8")
                                if self.body.is_file() else "")
+            referred = self.referred(head)
         except (Unread, OSError, ValueError):  # an unread body is unknown, not empty
             return []
         if not cited or not any(item in cited for item in members) or self.uncited(head, members):
             return []
-        return [item for item in members if item not in cited]
+        return [item for item in members if item not in cited and item not in referred]
+
+    def referred(self, head: str) -> set[int]:
+        """The items the commits `head` adds only refer to, read as the lane reads them (`cited`): each member no
+        `Closes:` cites has a slice on the branch (sd:16349). A reverted commit names none; `Unread` when unread."""
+        named = self.cited(self.work, self.base(), head, "", refs=True)
+        if named is None:
+            raise Unread(f"the commits {head[:12]} adds were not read")
+        return self.sliceable(named)
+
+    def sliceable(self, named: Collection[int]) -> set[int]:
+        """Of `named`, the items a `Refs:` trailer lands a slice of: no design, which ships whole, and none in an
+        unmanaged repository, whose owners merge the pull request (sd:16349)."""
+        return set() if build.unmanaged(self.db, self.row["repo"]) else set(named) - build.aboard(self.db, named)
 
     def uncited(self, head: str, members: list[int]) -> bool:
-        """Whether a commit `head` adds, merges aside, cites no member: it may hold a skipped member's unfinished
-        work, and Retry rebuilds only the members still blocked, so none is skipped (review of sd:11248). True
-        when the commits do not read: the block then holds every member."""
+        """Whether a commit `head` adds, merges aside, cites no member and names no slice of one (`sliceable`): it
+        may hold a skipped member's unfinished work, and Retry rebuilds only the members still blocked, so none is
+        skipped (review of sd:11248). True when the commits do not read: the block then holds every member."""
         try:
             commits = self.commits(f"{self.base()}..{head}")
         except Unread:
             return True
         ship = _ship_body()
-        return any(not set(ship.cited_ids("", [commit])) & set(members) for commit in commits)
+        return any(not (set(ship.cited_ids("", [commit])) | self.sliceable(ship.trailer_refs([commit]))) & set(members)
+                   for commit in commits)
 
     def fresh(self) -> dict:
         return build.run(self.db, self.ident)

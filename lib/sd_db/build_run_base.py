@@ -180,6 +180,8 @@ Rules:
 {rules}- End the commit that delivers a whole item with a `Closes: sd:N` trailer: an item no trailer names
   stays open and is not delivered, and `sd-ship prepare` refuses a commit below the tip that names no
   item, as a rebase lands it as it is (sd:14753). Add no attribution lines.
+- End a commit that builds only part of an item, one slice of a larger one, with a `Refs: sd:N` trailer
+  in place of `Closes:`: it lands, and the merge returns the item to ready (sd:16349).
 - Give each later fix-up of a delivered item that item's `Closes: sd:N` trailer again: a bundle drop
   reads whose a commit is from that trailer alone, and refuses a commit that cites no item (sd:10319).
 - Keep every commit line, and every body line, at 72 characters or less outside a code fence:
@@ -228,7 +230,8 @@ rules the work of this build's items, and leave the rest to the build that holds
 
 # Operator ruling, fleet sd:14514: a fix covers the reported instance; the class pass is gone.
 FIX = """The review of branch {branch} found these blockers. Fix each one, the instance reported, fail-first
-as a new commit in {worktree}, its item's `Closes: sd:N` trailer on it. Then update the body at {body}.
+as a new commit in {worktree}, its item's `Closes: sd:N` trailer on it, or `Refs: sd:N` when the branch's
+commits only refer to that item. Then update the body at {body}.
 Never push. Your final message is your report: each blocker, its fix and its test.
 
 {blockers}
@@ -263,7 +266,8 @@ CAP_RULING = """
 These blockers stopped the last run past the item's round cap (pack sd:13825), and the lead ruled them
 in note #{answer}, the answer to question #{question}. The ruling is complete: it rules every blocker
 fix, file or reject. This is a ruling round: copy the lead's ruling for each blocker, and add none.
-- fix: fix it fail-first as a new commit, its item's `Closes: sd:N` trailer on it.
+- fix: fix it fail-first as a new commit, its item's `Closes: sd:N` trailer on it, or `Refs: sd:N` when
+  the branch's commits only refer to that item.
 - reject or file: add no commit; the supervisor rebuts it at your last commit, and files each file.
 Record nothing yourself: run no `sd` command for a ruling. Write the rulings as a JSON list to `{rulings}`,
 the one more file outside the worktree you may write, one object per blocker, every blocker ruled, the

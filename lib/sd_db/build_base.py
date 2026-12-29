@@ -880,8 +880,8 @@ def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
     for first, entry in reversed(standing):
         if entry.get("status") == "merged":
             # Its own merge ends the walk only as a delivery: an associate-only merge is an earlier pull
-            # request, its work still owed (`sd_lane.build_ended_last`), so it holds.
-            return not _delivered(entry)
+            # request, its work still owed (`sd_lane.build_ended_last`), so it holds; so does a slice's (sd:16349).
+            return not (_delivered(entry) and item in reads.lane_delivered(entry))
         if not _bundle_ended(item, first, entry, lanes):
             return True
     return False
