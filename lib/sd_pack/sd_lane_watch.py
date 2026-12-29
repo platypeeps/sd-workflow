@@ -77,11 +77,14 @@ def delivering_entry(connection: Any, repository: str, item: int, *, cancelled: 
 
     A bundle's entry is keyed by its lead; each other member rides in
     `closes`, so `newest_entry` alone found none for it (review of sd:10908).
+    An entry that holds `item` as a slice alone comes back as the `associate-only` claim it is for that item:
+    its merge leaves the item open, so a build that blocked after it speaks (`build_ended_last`, sd:16349).
     """
     order = enqueue_order(connection, repository)
-    return max((row for row in stored(connection, repository) if (cancelled or row.get("status") != "cancelled")
-                and item in _members(row)),
-               key=lambda row: order.get(row["id"], 0), default=None)
+    found = max((row for row in stored(connection, repository) if (cancelled or row.get("status") != "cancelled")
+                 and item in _members(row)),
+                key=lambda row: order.get(row["id"], 0), default=None)
+    return found if found is None or item in _members({**found, "slices": None}) else {**found, "claim": "associate-only"}
 
 
 def newest_build(connection: Any, item: int) -> dict[str, Any] | None:

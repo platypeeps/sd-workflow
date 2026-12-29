@@ -14124,6 +14124,23 @@ class Watch(Lane):
         self.assertEqual((code, lines), (1, [f"pack sd:{one} build blocked: the last part blocked",
                                              f"pack sd:{two} merged at merged-{two}"]))
 
+    def test_watch_item_names_a_build_blocked_after_a_merge_that_landed_its_slice(self) -> None:
+        """Review of sd:16349: a mixed bundle's `deliver` merge holds its slice's item, and read as that item's
+        delivery; so the build of the next slice, blocked since, went unseen and the watch said success."""
+        lead, member = self.register_items(2)
+        sd_lane.add_entry(sd_lane.queue_for(self.repo, self.environ), {
+            "id": sd_lane.entry_id(), "repository": "example/pack", "item": lead, "branch": "build/sd-1",
+            "expected_head": "0" * 40, "title": "fix: t", "body": "b", "closes": [], "slices": [member],
+            "claim": "deliver", "status": "merged", "merge_commit": "m" * 40,
+            "enqueued_at": "2030-01-01T00:00:00Z"})
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+            self.assertEqual(self.watch_items(self.repo, member)[0], 0, "the slice merged, and no build since")
+            self.build(lead, "blocked", "a later build of the delivered item", "2999-01-01T00:00:00+00:00")
+            self.build(member, "blocked", "the next slice blocked", "2999-01-01T00:00:00+00:00")
+            code, lines = self.watch_items(self.repo, lead, member)
+        self.assertEqual((code, lines), (1, [f"pack sd:{lead} merged at {'m' * 12}",
+                                             f"pack sd:{member} build blocked: the next slice blocked"]))
+
     def test_watch_item_names_a_build_blocked_in_the_second_of_the_enqueue(self) -> None:
         """Review of sd:10908: stamps hold whole seconds; a tie waited on the pending entry."""
         [item] = self.register_items(1)
@@ -16528,6 +16545,18 @@ class EnqueueFromBuild(SharedQueue):
         self.slices(f"feat(lane): a slice\n\nRefs: sd:{self.lead}", "feat(lane): other work")
         git(self.tree, "rm", "-q", "slice-0.txt")
         git(self.tree, "commit", "-qm", f"revert: drop the slice\n\nRefs: sd:{self.lead}")
+        self.lead_pass(git(self.tree, "rev-parse", "HEAD"))
+        answer = self.enqueue("--build", str(self.build))
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn("nothing was queued", answer["error"])
+        self.assertEqual(self.entries(), [])
+
+    def test_a_reverted_slice_in_a_loose_spelling_enqueues_nothing(self) -> None:
+        """Review of sd:16349: `refs :` names a slice as `Refs:` does (`sd_ship_body._REFS`), and the revert check
+        read the exact word alone, so the undone slice still landed the uncited work."""
+        self.slices(f"feat(lane): a slice\n\nrefs : sd:{self.lead}", "feat(lane): other work")
+        git(self.tree, "rm", "-q", "slice-0.txt")
+        git(self.tree, "commit", "-qm", "revert: drop the slice")
         self.lead_pass(git(self.tree, "rev-parse", "HEAD"))
         answer = self.enqueue("--build", str(self.build))
         self.assertFalse(answer["ok"], answer)

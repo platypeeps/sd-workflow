@@ -1301,7 +1301,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
     kept = []
     moved: dict[str, str] = {}
     for index, (sha, message) in enumerate(listed):
-        if (sha not in settled and ("Closes:" in message or "Refs:" in message)
+        if (sha not in settled and ("Closes:" in message or sd_ship_body.trailer_refs([(sha, message)]))
               and any(sd_ship_body.reverts_another(later) for _, later in commits[:index])):
             names = [name for name in fields("diff-tree", "--no-commit-id", "--name-only", "-z", "-r", sha) or [] if name]
             # The cited commit's own renames, new name to old: a failed read keeps the commit.

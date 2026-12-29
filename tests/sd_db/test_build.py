@@ -462,7 +462,8 @@ class Queue(Case):
                   cancel="member") -> bool:
             self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
             if own is not None:
-                entry(member, **{"status": "merged", "expected_head": "m0", "claim": "deliver", **own})
+                entry((own := dict(own)).pop("item", member),
+                      **{"status": "merged", "expected_head": "m0", "claim": "deliver", **own})
             for older in before:
                 entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h0", "step": "prepare",
                                **older})
@@ -516,6 +517,9 @@ class Queue(Case):
             ("the lead's merge names no claim", {}, {"claim": None}, {}),
             ("the merge is another item's that closes the lead", {}, {"item": member + 1000, "closes": [lead]}, {}),
             ("the member's own merge behind it is associate-only", {}, None, {"own": {"claim": "associate-only"}}),
+            # Review of sd:16349: a mixed bundle's `deliver` merge that landed a slice of the member did not deliver it.
+            ("the merge behind it landed a slice of the member alone", {}, None,
+             {"own": {"item": member + 2000, "slices": [member]}}),
             ("landed", {"landed": True}, None, {}),
             ("no head", {"expected_head": None}, None, {}),
             ("the lead merged the bundle's own head", {"expected_head": "h2"}, None, {}),

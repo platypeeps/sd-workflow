@@ -304,7 +304,7 @@ FAKE = textwrap.dedent('''
             for text, what in (("one slice\\n", "feat: a slice"), (None, "revert: drop the slice")):
                 Path("slice.txt").write_text(text) if text else Path("slice.txt").unlink()
                 git("add", "-A", "slice.txt")
-                git("-c", "commit.gpgsign=false", "commit", "-qm", f"{what}\\n\\nRefs: sd:{slice_of}")
+                git("-c", "commit.gpgsign=false", "commit", "-qm", f"{what}\\n\\nrefs : sd:{slice_of}")  # as `_REFS` reads
         if mode in ("skip-partial", "refs-partial"):  # the skipped item's unfinished work: a commit with no `Closes:` trailer
             Path("partial.txt").write_text("half done\\n")
             git("add", "partial.txt")
