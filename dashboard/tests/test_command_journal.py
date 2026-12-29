@@ -20,7 +20,7 @@ from unittest import mock
 from sd_dashboard import activity_screen, command_journal, publish_drain
 from sd_db import operations, runner_exec, writes
 
-from .support import ScreenCase
+from .support import ScreenCase, with_built_ins
 from .test_operations_actions import FakeBackend
 from .test_workflow_actions import BrowserSession
 
@@ -248,6 +248,7 @@ class TheSteps(ScreenCase):
         self.watch.assert_not_called()
 
     def test_an_answer_that_says_its_outcome_is_unknown_ends_unknown(self):
+        with_built_ins(self)  # the Skills page is a plugin, and declares the command (sd:16356)
         note = self.opened("/api/skills/intake", {"source": "https://example.test/x"},
                            (502, {"error": "no answer", "outcome": "unknown"}))
         self.assertEqual(self.connection.execute("SELECT exit_code FROM note WHERE id=?", (note,)).fetchone()[0],

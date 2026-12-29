@@ -17,7 +17,7 @@ mounted volume, a port number, a registered repo row, a contribution row. No ste
 | credentials.probe  | nothing                                      | `credentials.check`, as `sd db credentials`   |
 | credentials.signin | a probe `credentials.signin` finds on disk   | its consent URL, or its login in herdr        |
 | check.run          | a Health check row id this module knows      | the row's read, see `CHECKS`                  |
-| skill.scan         | nothing                                      | `sd skill scan`                               |
+| skill.scan         | nothing; skill.* goes with Skills            | `sd skill scan`                               |
 | needs.sweep        | nothing                                      | `sd reports sweep`                            |
 | idea.capture       | `quick_text`'s rules, while Notes serves     | `sd store add sdw.blog-idea <text> ...`       |
 | declaration.write  | a registered repo row, the page's `before`   | `repos.set_declaration`, as `repo declare`    |
@@ -908,6 +908,8 @@ def _all() -> dict:
         del found["idea.capture"]
     if "Briefs" not in v2.SECTIONS:  # off: only its Topics page posts them (sd:16354)
         found = {name: action for name, action in found.items() if not name.startswith("topic.")}
+    if "Skills" not in v2.SECTIONS:  # off: only its page posts them (sd:16356)
+        found = {name: action for name, action in found.items() if not name.startswith("skill.")}
     return found
 
 

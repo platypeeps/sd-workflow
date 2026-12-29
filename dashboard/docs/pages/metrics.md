@@ -9,7 +9,7 @@ attention. Each group shows at most three headline lines; every table and
 chart sits in a `<details>` under its line, closed by default. An old
 `#view=` address of a former panel opens the group that holds it. Skill use moved to
 the Skills page's Usage view (sd:5881); an old `/metrics#view=skills`
-address opens it there.
+address opens it there while that plugin is on (sd:16356).
 `GET /api/metrics` (`metrics_screen.document`) reads sd.db and the provider
 registry beside it, and writes nothing.
 

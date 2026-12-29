@@ -17,9 +17,10 @@
 // draws each capped bill's burn: spend to date, the cap and the straight projection from the month's rate.
 // moved:start
 // sd:5881: an old address of the Skills view opens Skills' Usage view, keeping its query (?row=).
+// Off, the Skills plugin serves no address, so the page stays here (sd:16356).
 {
   // sd:11196: the six panels became four groups; an old view's address opens the group that holds it.
-  const moved = { skills: '/skills#view=usage', providers: '#view=spend', ci: '#view=flow', times: '#view=flow',
+  const moved = { skills: window.SHELL_PAGES?.Skills && '/skills#view=usage', providers: '#view=spend', ci: '#view=flow', times: '#view=flow',
     phases: '#view=flow', age: '#view=flow' }[(/^#view=([a-z]+)$/.exec(location.hash) || [])[1]];
   if (moved) location.replace(moved.replace('#', `${location.search}#`));
 }

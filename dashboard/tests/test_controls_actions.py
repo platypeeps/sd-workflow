@@ -13,6 +13,7 @@ from sd_db import (
 )
 from sd_db.writes import add_note
 
+from .support import with_built_ins
 from .test_workflow_actions import BrowserSession
 
 REGISTRY = """bills:
@@ -31,6 +32,7 @@ roles:
 class WorkflowControls(BrowserSession):
     def setUp(self):
         super().setUp()
+        with_built_ins(self)  # the Skills page is a plugin (sd:16356)
         root = Path(self.tmp.name).resolve()
         provider_file = root / "providers.yaml"
         provider_file.write_text(REGISTRY)
@@ -49,7 +51,7 @@ class WorkflowControls(BrowserSession):
 
     def test_every_new_route_refuses_bad_session_before_work(self):
         before = self.snapshot()
-        for path in ("/api/providers/configure", "/api/bills/c/cap", "/api/skills/sd-fixture/review", "/api/skill-reviews/1/apply", "/api/reports/1/acknowledge"):
+        for path in ("/api/providers/configure", "/api/bills/c/cap", "/api/skills/request", "/api/skill-reviews/1/apply", "/api/reports/1/acknowledge"):
             self.assertEqual(self.post(path, {}, **{"X-SD-CSRF": "0" * 64})[0], 403, path)
             self.assertEqual(self.request(path)[0], 404, path)
         self.assertEqual(before, self.snapshot())
