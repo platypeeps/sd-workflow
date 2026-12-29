@@ -225,7 +225,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 ### A built-in page is off
 
-- **You see.** Messages or Designs is not in the sidebar and its address, such as `/messages`, is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`.
+- **You see.** Messages, Designs or Notes is not in the sidebar and its address, such as `/messages`, is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`. With Notes off, Capture idea on the Writing page answers `Choose one of` and a list of actions.
 - **Why.** The built-in plugin is off on this machine: a new install starts that way, or someone turned it off. Its settings and rows stay.
 - **Fix.** In Settings, under Plugins, press **Turn on** beside it under Built in. Then restart the dashboard.
 - **Check.** `sd plugin list` shows it as built-in, and the page is in the sidebar. Run the refused command again: it wrote nothing.
