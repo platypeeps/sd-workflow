@@ -164,6 +164,16 @@ press('filters-facets', 'show', 'gap'); R.ai = names(); press('facet-strip', 'fa
         self.assertIn("&lt;b&gt;bold&lt;/b&gt;", details)
         self.assertIn("“# Review by: 2026-02-30” is not a date", details)
 
+    def test_a_job_launchd_has_not_loaded_is_not_called_installed(self):
+        found = self.schedules()
+        for job in found["jobs"]:
+            job["state"] = "unloaded" if job["name"] == "tidy" else "idle"
+        R = self.view("""const pick = id => { ELS['facets-rows'].listeners.click[0]({ target: { closest: () => ({ dataset: { id } }) } }); return ELS.details.html; };
+R.off = pick('facets:tidy'); R.on = pick('facets:bare');""", schedules=found)
+        self.assertIn("Installed, idle.", R["on"])
+        self.assertIn("</span> unloaded</span>", R["off"])
+        self.assertNotIn("Installed", R["off"])
+
     def test_jobs_that_were_not_read_say_why_and_draw_no_row(self):
         R = self.view("R.names = names(); R.states = OUT.states; R.lamps = ELS['annunciator-facets'].html;",
                       schedules={"jobs": None, "error": "launchctl refused", "days": [], "cadence": None, "cadence_error": ""})

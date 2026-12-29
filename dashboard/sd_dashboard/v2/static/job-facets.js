@@ -27,7 +27,7 @@
     const r = j.last_run || { state: 'unread', reason: 'not read' }, ended = r.state === 'finished';
     const at = ended || r.state === 'open' ? html`<time class="rel" datetime="${ended ? r.ended : r.started}"></time>` : '';
     const last = ended ? html`Its last run ended ${at} with exit ${r.exit}.` : at ? html`A run started ${at} and has no recorded end.` : `Its last run is not known: ${r.reason}.`;
-    return { state: jobState(j), short: j.state, sub: at || 'no run stamp', text: html`Installed${jobState(j) === 'ok' ? `, ${j.state}` : ''}. ${last}` };
+    return { state: jobState(j), short: j.state, sub: at || 'no run stamp', text: html`${jobState(j) === 'ok' ? `Installed, ${j.state}. ` : ''}${last}` };
   }
   const wants = (j, show, facet) => FACETS.some(([id]) => (!facet || id === facet) && (show ? SHOW[show](j.facets[id].state) : j.facets[id].state !== 'ok'));
   const listed = (f = F) => JOBS.filter(j => (!f.kind || KINDS[f.kind](j)) && (!(f.show || f.facet) || wants(j, f.show, f.facet))

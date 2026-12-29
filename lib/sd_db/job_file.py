@@ -1,7 +1,7 @@
 """What a cron job's file (`<name>.job`) states, read as text: the file is shell, and nothing here runs it.
 
 `cron-jobs.sh` sources the file. This reads the same words: its comment lines, the two header lines
-`# Done when: <text>` and `# Review by: YYYY-MM-DD`, and each assignment as bash unquotes it, with a `$NAME` in it left
+`# Done when: <text>` and `# Review by: YYYY-MM-DD`, and each variable it sets as bash unquotes it, with a `$NAME` in it left
 as written. Stdlib only: `dashboard/collectors.py` loads it by path, without the rest of `sd_db`.
 """
 
