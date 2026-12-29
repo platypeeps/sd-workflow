@@ -5046,6 +5046,35 @@ class TheItemPage(ScreenCase):
         self.assertIn("The artifact at <code>docs/work/x/prd.md</code> could not be read from <code>abc1234</code>.", page)
         self.assertNotIn("does not parse", page)
 
+    def test_the_preview_panel_shows_only_behind_the_switch_and_writes_nothing(self):
+        """sd:16350: no panel while sd:15925's switch is off; on, the state, the address and the slices, and no write."""
+        plan = self.ids["plan"]
+        self.assertIsNone(self.details[str(plan)]["preview"])
+        self.assertNotIn("preview-h", self.run_item(f"/items/{plan}")["R"]["item"])
+        slices = [{"state": state, "title": title, "why": why, "repo": "example", "at": at} for state, title, why, at in (
+            ("building", "feat/one", "", NOW), ("waiting", "feat: <b>two</b>", "failed in the lane", None),
+            ("landed", "feat: three", "", NOW), ("landed", "feat: four", "", NOW))]
+        shown = {"error": "", "state": "here", "slices": slices, "places": [
+            {"repo": "example", "address": "http://127.0.0.1:8768/today?a=1&b=2", "error": ""},
+            {"repo": "second", "address": None, "error": ""}, {"repo": "third", "address": None, "error": "no start"}]}
+        self.details[str(plan)]["preview"] = shown
+        out = self.run_item(f"/items/{plan}")
+        page = out["R"]["item"]
+        self.assertLess(page.index("preview-h"), page.index("body-h"))
+        for part in ("On in this preview only.", '<a href="http://127.0.0.1:8768/today?a=1&amp;b=2" rel="noopener noreferrer">',
+                     "second runs no preview.", "The preview of third was not read: no start",
+                     "1 building, 1 waiting, 2 landed", "feat: &lt;b&gt;two&lt;/b&gt;", "Waiting: failed in the lane"):
+            self.assertIn(part, page)
+        self.assertEqual((out["gets"], out["posts"]), ([f"/api/tasks/{plan}"], []))
+        self.assertNotIn("<button", page)
+        for state, words in (("everyone", "On for everyone."), ("off", "Off.")):
+            self.details[str(plan)]["preview"] = {**shown, "state": state, "places": [], "slices": []}
+            page = self.run_item(f"/items/{plan}")["R"]["item"]
+            for part in (words, "No repository names an address for this preview.", "No slice yet."):
+                self.assertIn(part, page)
+        self.details[str(plan)]["preview"] = {"error": "sd.preview was not read"}
+        self.assertIn("The preview switch was not read: sd.preview was not read", self.run_item(f"/items/{plan}")["R"]["item"])
+
     def test_a_cut_report_says_so_on_its_item_page(self):
         """sd:14819: the redirected report page drew a cut body with no notice; v1 said the source log has the rest."""
         plan = self.ids["plan"]
@@ -5085,6 +5114,16 @@ class TheItemPage(ScreenCase):
         self.assertEqual([p[:2] for p in out["posts"]], [["/api/briefs/read", {"items": [{"item": item, "sha256": sha}]}]])
         # Opened, it is read; Make task and Open source stay on.
         self.assertEqual(out["R"]["off"], ["read already", "", ""])
+
+    def test_off_an_unread_brief_opens_with_no_mark_read(self):
+        """sd:16354: with the Briefs plugin off nothing answers `/api/briefs/read`, so opening a brief posts no mark and
+        the page offers none; the brief's other actions stay."""
+        item = self.brief()
+        with patch.object(type(self), "ITEM_JS", "window.SHELL_PAGES = { Tasks: '/tasks' };\n" + self.ITEM_JS):
+            out = self.run_item(f"/items/{item}", "R.ids = REG.map(c => c.id).filter(id => id.startsWith('item.brief.'));")
+        self.assertEqual((out["posts"], out["toasts"]), ([], []))
+        self.assertEqual(out["R"]["ids"], ["item.brief.task", "item.brief.source"])
+        self.assertIn('aria-label="Brief actions"', out["R"]["item"])
 
     def test_opening_an_unread_brief_reads_it_again_so_details_writes_at_its_new_revision(self):
         """Lane review of sd:11229: the read mark moves the brief's revision, and the page kept the one read before it,

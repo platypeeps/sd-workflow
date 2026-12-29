@@ -88,7 +88,7 @@ class TheDefault(BrowserSession):
         """sd:11236, sd:11255: what the page tells the operator to open still exists."""
         for file in [*page_files("html"), *page_files("js")]:
             self.assertFalse("/classic/contributions" in file.read_text(encoding="utf-8"), file.name)
-        self.assertFalse("Obsidian" in (V2 / "briefs.html").read_text(encoding="utf-8"), "briefs.html")
+        self.assertFalse("Obsidian" in next(page for page in page_files("html") if page.name == "briefs.html").read_text(encoding="utf-8"), "briefs.html")
 
     def test_every_retired_route_is_a_404_and_never_a_redirect(self):
         # sd:11307: a clean break; no old address redirects or draws a page.

@@ -2588,12 +2588,13 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
     def test_briefs_sits_under_today_by_name_and_no_page_lists_topics(self):
         """sd:15977 (operator 2026-12-26): on Today, on Briefs, on its Topics page (which is Briefs to the rail) and on a plugin
         page under Today, Today's list is open and Briefs stands in it by name, with its count and no view under it."""
+        with_built_ins(self)
         views = {page.section: plugins.page_views(str(V2 / page.html)) for page in registry.PAGES}
         before = (f"window.SHELL_PAGES = {json.dumps({page.section: page.routes[0] for page in registry.PAGES})};\n"
                   f"window.SHELL_VIEWS = {json.dumps(views)};\n"
                   "window.SHELL_COUNTS = { pages: { Briefs: { state: 'info', n: 3, what: 'new briefs' } } };\n"
                   "window.SHELL_PLUGINS = [{ label: 'Calendar', route: '/calendar', views: [], area: { icon: 'package', key: '', under: 'Today' } }];\n")
-        [topics] = re.findall(r'<body data-page="([^"]+)"', (V2 / "topics.html").read_text(encoding="utf-8"))
+        [topics] = re.findall(r'<body data-page="([^"]+)"', next(page for page in page_files("html") if page.name == "topics.html").read_text(encoding="utf-8"))
 
         def today(page, more=""):
             nav = self.rail(page, before=before + more)[1]
@@ -2616,6 +2617,7 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
     def test_fleet_opens_one_sub_list_its_own_and_hides_every_other(self):
         """sd:15977: the Fleet group on each of its pages, and on Checkouts, the plugin page under Machines, with the views
         the server reads from each page's own html. On an entry's own page the view switch adds the views (TheViewSwitch)."""
+        with_built_ins(self)
         views = {page.section: plugins.page_views(str(V2 / page.html)) for page in registry.PAGES}
         before = (f"window.SHELL_PAGES = {json.dumps({page.section: page.routes[0] for page in registry.PAGES})};\n"
                   f"window.SHELL_VIEWS = {json.dumps(views)};\n"
@@ -3074,7 +3076,7 @@ class TheOneViewModel(unittest.TestCase):
         from sd_dashboard import v2
         with_built_ins(self)
         # A page served only under another section's route (watch.html, sd:11214) is not a rail page.
-        more = {html.removesuffix(".html") for entry in v2.registry.PAGES for _, html in entry.more}
+        more = {Path(html).stem for entry in v2.registry.PAGES for _, html in entry.more}
         self.assertEqual(set(self.PAGES) - more, {Path(entry.html).stem for entry in v2.registry.PAGES},
                          "a page joined the rail without this test reading it")
         self.assertEqual({entry.section: entry.html for entry in v2.registry.PAGES if Path(entry.html).name != f"{entry.name}.html"},

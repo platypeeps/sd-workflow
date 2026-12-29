@@ -1,7 +1,9 @@
 // Cadence (sd:2112): a view of Jobs; the Briefs page's strip until sd:15977. One lane per brief source over the range, one
 // tick per brief at the time it was first filed, from /api/briefs (briefs_screen.document). A tick or a source opens on Briefs.
 // The view reads when it first shows and on Read again. Every value is escaped through markup.js's html`…`.
+// The Briefs plugin serves that read, so with the plugin off Jobs has no such view (sd:16354).
 (() => {
+  if (window.SHELL_PAGES && !window.SHELL_PAGES.Briefs) return;
   const { html, put, plural, cells } = window.markup;
   const $ = id => document.getElementById(id), shown = () => window.shell.view.current() === 'cadence';
   const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;

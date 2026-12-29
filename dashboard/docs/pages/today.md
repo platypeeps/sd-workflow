@@ -104,7 +104,7 @@ and Send to builder post `/api/queue/builds/retry` (pack sd:6020).
 Queue's Last 7 days moved to Metrics' Lane times view (pack sd:7233).
 
 The Timeline view is one chart on one time axis (pack sd:7681): Today's
-Landed, Jobs, Briefs and Live lanes from `/api/now`'s `track`, which carries 7
+Landed, Jobs, Briefs (while the Briefs plugin is on, sd:16354) and Live lanes from `/api/now`'s `track`, which carries 7
 days of marks, then one lane per Activity kind (Merges, Runs, Reviews,
 Commands, and one per plugin page with events, sd:16126) from `GET /api/activity?range=7d`, read when the view first shows
 and on each Read again after. The 24h and 7d tiles pick the window the axis,

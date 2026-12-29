@@ -32,7 +32,7 @@ mounted volume, a port number, a registered repo row, a contribution row. No ste
 | watch.delete       | a market row                                 | `sd db item remove <id>`, preview then apply  |
 | idea.restore       | a declined blog-idea row                     | `records.edit_row`, stage inbox               |
 | tip.restore        | a declined tip row                           | `records.edit_row`, stage inbox               |
-| topic.add          | a topic title                                | `sd store add sdw.topic <title> ...`          |
+| topic.add          | a topic title; topic.* goes with Briefs      | `sd store add sdw.topic <title> ...`          |
 | topic.remove       | a topic row not retired                      | `records.edit_row`, stage retired             |
 | topic.restore      | a retired topic row                          | `records.edit_row`, stage candidate           |
 | topic.delete       | a topic row                                  | `sd db item remove <id>`, preview then apply  |
@@ -908,6 +908,8 @@ def _all() -> dict:
         del found["idea.capture"]
     if "Learning" not in v2.SECTIONS:  # off: the name stays in the core until the writing plugin owns the kind (sd:15850)
         del found["learning.add"]
+    if "Briefs" not in v2.SECTIONS:  # off: only its Topics page posts them (sd:16354)
+        found = {name: action for name, action in found.items() if not name.startswith("topic.")}
     return found
 
 

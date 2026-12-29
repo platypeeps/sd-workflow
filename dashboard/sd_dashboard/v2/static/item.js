@@ -15,6 +15,20 @@ addEventListener('DOMContentLoaded', () => {
     empty: () => !ID ? 'This address names no item.' : TD.DET.failed[ID] ? `#${ID} was not read: ${TD.DET.failed[ID]}.` : `Reading #${ID}…`,
     more: () => "" });
 
+  // The Preview panel (sd:16350, preview.panel): a preview item's switch, addresses and slices. It holds no control.
+  const SWITCH = { everyone: 'On for everyone.', here: 'On in this preview only.', off: 'Off.' };
+  const SLICE = { building: 'Building', lane: 'In the lane', waiting: 'Waiting', landed: 'Landed' };
+  const place = p => p.error ? html`<p class="why">The preview of ${p.repo} was not read: ${p.error}</p>`
+    : p.address ? html`<p><a href="${p.address}" rel="noopener noreferrer">${p.address}</a></p>` : html`<p class="why">${p.repo} runs no preview.</p>`;
+  const counts = slices => Object.keys(SLICE).map(state => [slices.filter(s => s.state === state).length, SLICE[state].toLowerCase()])
+    .filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(', ');
+  const preview = p => html`<section aria-labelledby="preview-h"><h2 id="preview-h">Preview</h2>${p.error
+    ? html`<p class="why">The preview switch was not read: ${p.error}</p>`
+    : html`<p>${SWITCH[p.state]}</p>${p.places.length ? p.places.map(place) : html`<p class="why">No repository names an address for this preview.</p>`}
+      ${p.slices.length ? html`<h3>Slices <span class="n">${counts(p.slices)}</span></h3><ol>${p.slices.map(s => html`<li><span>${s.title}</span>
+        <span class="meta">${SLICE[s.state]}${s.why ? `: ${s.why}` : ''} · ${s.repo}${s.at ? html` · <time class="rel" datetime="${s.at}"></time>` : ''}</span></li>`)}</ol>`
+        : html`<p class="why">No slice yet.</p>`}`}</section>`;
+
   function draw() {
     if (!DOC) {
       $('title').textContent = ID ? `#${ID}` : 'No item';
@@ -28,8 +42,10 @@ addEventListener('DOMContentLoaded', () => {
     $('title').textContent = `#${it.id} ${it.title}`;
     $('sub').textContent = [it.kind, TD.slabel(t.status), t.p ? `P${t.p}` : '', t.repo, t.due ? `due ${t.due}` : ''].filter(Boolean).join(' · ');
     const brief = briefObject();
-    put($('item'), html`${brief ? html`<div class="acts" aria-label="Brief actions">${C.bar(brief.id)}</div>` : ''}${window.itemView.article(DOC, text)}`);
+    put($('item'), html`${brief ? html`<div class="acts" aria-label="Brief actions">${C.bar(brief.id)}</div>` : ''}${DOC.preview ? preview(DOC.preview) : ''}${window.itemView.article(DOC, text)}`);
   }
+  // The Briefs plugin holds the read mark: with it off, no brief is marked and Mark read is not offered (sd:16354).
+  const MARKS = !window.SHELL_PAGES || !!window.SHELL_PAGES.Briefs;
   // A brief (sd:11229): Mark read, Make task and Open source act on it from the main column. Opening the page marks it
   // read once per read that finds it new; a failed mark says why and leaves it new.
   const briefObject = () => {
@@ -51,9 +67,10 @@ addEventListener('DOMContentLoaded', () => {
     if (grew) throw new Error(`#${ID} grew since this page read it; it stays new, the page now shows the new text`);
     return `Read · #${ID}`;
   }, e => { if (DOC?.row) { T = [TD.shape(DOC.row)]; TD.renderDetails(); } throw e; }); };
-  C.register(
+  if (MARKS) C.register(
     { id: 'item.brief.read', on: 'brief page', label: 'Mark read', does: 'Marks the brief read; it reads new again when its text grows.', key: 'm', risk: 'safe',
-      when: o => o.new || 'read already', cli: () => 'no sd verb: the dashboard writes fields.read (POST /api/briefs/read)', run: () => markRead() },
+      when: o => o.new || 'read already', cli: () => 'no sd verb: the dashboard writes fields.read (POST /api/briefs/read)', run: () => markRead() });
+  C.register(
     { id: 'item.brief.task', on: 'brief page', label: 'Make task', does: 'Opens Capture with the brief\'s title, to file it as a task.', key: 'k', risk: 'safe',
       cli: o => `sd task add --priority 3 ${S.shq(o.label)}`, run: o => { S.capture(o, o.label); return 'Check the title, then Capture'; } },
     { id: 'item.brief.source', on: 'brief page', label: 'Open source', does: 'Opens the source the brief names in its frontmatter.', key: 's', risk: 'safe', executes: false,
@@ -64,7 +81,7 @@ addEventListener('DOMContentLoaded', () => {
     if (!ID) { draw(); TD.renderDetails(); return false; }
     await TD.readDet(ID, true);
     if (TD.DET.failed[ID]) { if (!DOC) draw(); else S.toast(`#${ID} was not read again: ${TD.DET.failed[ID]}`); TD.renderDetails(); return false; }
-    if (mark && DOC?.brief?.new) await markRead().catch(e => S.toast(`#${ID} was not marked read: ${e.message}`));
+    if (mark && MARKS && DOC?.brief?.new) await markRead().catch(e => S.toast(`#${ID} was not marked read: ${e.message}`));
     return true;
   }
   // Below 1240 Details is a closed bottom sheet: this button opens it, as a row click does on Tasks.
