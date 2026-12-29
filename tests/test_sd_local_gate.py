@@ -1911,6 +1911,19 @@ class RamDiskGate(Repository):
                 self.assertEqual([place.is_relative_to(expected) for place in self.places()], [True, True], self.places())
         self.assertEqual((list(self.short.iterdir()), list(self.outer.iterdir())), ([], []))
 
+    def test_a_gates_folder_takes_the_users_group_not_its_parents(self) -> None:
+        """sd:16380: a folder made in macOS's `/tmp` takes its group `wheel`, which the user is not in, so `chmod 2770`
+        in a check's tree dropped the setgid bit. The call is asserted too: a disk mounted `noowners` hides the group."""
+        head = self.commit(self.recipe())
+        other = next((group for group in os.getgroups() if group != os.getegid()), os.getegid())
+        os.chown(self.outer, -1, other)
+        self.outer.chmod(0o2777)  # Linux inherits the group only from a setgid folder
+        (self.disk / sd_tmpdisk.READY).unlink()
+        with mock.patch.object(os, "chown", wraps=os.chown) as chown, sd_gate_cache.gate_folder(self.root, head) as folder:
+            (tree := pathlib.Path(folder) / "tree").mkdir()
+            self.assertEqual([os.stat(path).st_gid for path in (folder, tree)], [os.getegid()] * 2)
+            chown.assert_called_once_with(folder, -1, os.getegid())
+
     def test_a_dead_gates_folder_in_the_short_temp_dir_is_reaped_with_or_without_a_disk(self) -> None:
         """sd:16257: a killed gate skips its cleanup; the next gate start removes its folder and worktree there too."""
         head = self.commit(self.recipe())
@@ -2045,7 +2058,7 @@ class StaleGateWorktrees(Repository):
         launchd = f"/private/var/folders/ab/{'c' * 30}/T"
         with mock.patch.object(sd_tmpdisk, "ROOT", None), mock.patch.object(tempfile, "tempdir", launchd), \
                 mock.patch.object(sd_gate_cache, "reap_temporary", return_value=0), \
-                mock.patch.object(os, "access", return_value=True), \
+                mock.patch.object(os, "access", return_value=True), mock.patch.object(os, "chown"), \
                 mock.patch.object(tempfile, "TemporaryDirectory") as made:
             sd_gate_cache.gate_folder(self.root, head)
         folder = f"{made.call_args.kwargs['dir']}/{sd_gate_cache.GATE_PREFIX}99999-abcd_123/{sd_gate_cache.TEMPORARY}"
