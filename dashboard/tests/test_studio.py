@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from sd_dashboard import studio
 from sd_db.testing import patience
-from support import ScreenCase
+from support import ScreenCase, with_built_ins  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession
 
 #: 1000 bytes of ASCII, so a slice of it says which bytes came back.
@@ -666,7 +666,7 @@ class TheActions(ScreenCase):
 
     def test_session_starts_claude_in_herdr_and_notes_the_item(self):
         from sd_dashboard import fix_session
-
+        with_built_ins(self)  # Session goes with the Sessions plugin (sd:16358)
         number = self.item("Cat shirt")
         name_item(self.root, number)
         launched = []
@@ -682,7 +682,7 @@ class TheActions(ScreenCase):
 
     def test_session_with_herdr_down_or_a_note_that_fails_says_so(self):
         from sd_dashboard import fix_session
-
+        with_built_ins(self)  # Session goes with the Sessions plugin (sd:16358)
         with mock.patch.object(fix_session, "_launch", lambda *_: (503, {"error": "Fix failed: herdr is not running"})):
             status, answer = self.run_action(action="studio.session", project="art/shirts/cat")
         self.assertEqual((status, answer["exit"], answer["output"]), (200, 1, "herdr is not running"))

@@ -32,6 +32,7 @@ window.PAGE_COMMANDS = [
 window.PAGE_ATTENTION = { state: 'unknown', n: 0, what: 'skills not read' };
 addEventListener('DOMContentLoaded', () => {
   const C = window.shell.commands;
+  const noSessions = () => window.SHELL_HERDR === null; // the Sessions plugin is off (sd:16358): Run and Adopt start none
 const shq = window.shell.shq; // every value in a line the operator copies is single-quoted: $(), backticks and ; stay literal (sd:3992)
 // run_actions.ADOPT's words: the Adopt session's prompt (sd:13598 retired the slash skill).
 const adoptPrompt = source => `Adopt the outside skill github.com/${source} with the sd-skill-adopt command; it screens before it writes.`;
@@ -273,18 +274,18 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
       ${U.length ? html`<h3>Imported to ~/.claude/skills</h3><ul class="imported">${U.map(u => html`<li><span><b>${u.name}</b><span class="src">${u.url} at ${u.commit.slice(0, 12)}</span></span>${C.rowActions(u.id)}</li>`)}</ul>` : ''}
       <div id="intake-slot"></div>
       <h3>Same thing from the CLI</h3><div class="cli"><code id="ad-intake"></code><button class="icon-btn" type="button" id="ad-intake-copy" aria-label="Copy the intake line">${I('copy')}</button></div>
-      <h3>Or adopt with Claude</h3><p class="why">Adopt also takes owner/repo shorthand. It asks first, then opens a Claude session that adopts the skill as a pull request you review.</p>
+      ${noSessions() ? '' : html`<h3>Or adopt with Claude</h3><p class="why">Adopt also takes owner/repo shorthand. It asks first, then opens a Claude session that adopts the skill as a pull request you review.</p>
       <div class="row"><button class="btn quiet" type="button" id="ad-run">${I('play')} Adopt</button></div>
-      <div class="cli"><code id="ad-cli"></code><button class="icon-btn" type="button" id="ad-copy" aria-label="Copy the adopt line">${I('copy')}</button></div>`);
+      <div class="cli"><code id="ad-cli"></code><button class="icon-btn" type="button" id="ad-copy" aria-label="Copy the adopt line">${I('copy')}</button></div>`}`);
     const src = details.querySelector('#ad-src'), out = details.querySelector('#ad-parsed'), cli = details.querySelector('#ad-cli'), copy = details.querySelector('#ad-copy');
     const scope = details.querySelector('#ad-scope'), err = details.querySelector('#ad-err'), line2 = details.querySelector('#ad-intake'), copy2 = details.querySelector('#ad-intake-copy');
     const upd = () => { const p = parseSource(src.value), line = `claude -p ${shq(adoptPrompt(p ? `${p.owner}/${p.repo}${p.path ? '/' + p.path : ''}` : 'SOURCE'))}`;
       put(out, html`${p ? html`<span class="chip">repo: ${p.owner}/${p.repo}</span><span class="chip${p.path ? '' : ' miss'}">path: ${p.path || 'repo root'}</span><span class="chip">lands as: contrib/${p.name}</span>${byName[p.name] ? html`<span class="chip miss">name taken: ${p.name} is ${byName[p.name].status}</span>` : ''}` : html``}`);
-      cli.textContent = line; copy.dataset.copy = line;
+      if (cli) { cli.textContent = line; copy.dataset.copy = line; }
       const intakeLine = `sd skill intake ${GITHUB.test(src.value.trim()) ? shq(src.value.trim()) : 'URL'} --scope ${shq(scope.value)}`;
       line2.textContent = intakeLine; copy2.dataset.copy = intakeLine; };
     src.addEventListener('input', upd); scope.addEventListener('change', upd); upd();
-    details.querySelector('#ad-run').addEventListener('click', () => { const p = parseSource(src.value);
+    details.querySelector('#ad-run')?.addEventListener('click', () => { const p = parseSource(src.value);
       err.hidden = !!p; err.textContent = p ? '' : 'Adopt takes owner/repo, owner/repo/path or its https://github.com/ URL.';
       if (p) C.run(ADOPT, { ...C.get('adopt'), source: `${p.owner}/${p.repo}${p.path ? '/' + p.path : ''}` }); });
     // Evaluate takes a GitHub URL only: the route refuses anything else, and runs sd with it as one argument, never a shell.
@@ -622,7 +623,9 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
   // ---------- Shapeshift bar: filter · run skill · adopt source ----------
   const input = document.getElementById('shift'), prev = document.getElementById('shift-preview'), as = document.getElementById('shift-as'), ghost = document.getElementById('ghost');
   let mode = 'filter';
-  const guess = v => /^run\b/i.test(v) ? 'run' : /github\.com\/|^[\w.-]+\/[\w.-]+(\/|$)/.test(v) ? 'adopt' : 'filter';
+  // Run goes with the Sessions plugin (sd:16358): off, the bar filters or adopts.
+  if (noSessions()) { prev.querySelector('[data-as="run"]')?.remove(); input.placeholder = 'Filter, or owner/repo'; }
+  const guess = v => /^run\b/i.test(v) && !noSessions() ? 'run' : /github\.com\/|^[\w.-]+\/[\w.-]+(\/|$)/.test(v) ? 'adopt' : 'filter';
   function setMode(m) { mode = m; prev.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', String(c.dataset.as === m))); render(); }
   // The As line; a filter names the shown view's table.
   function sayAs() {
@@ -640,7 +643,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
   }
   input.addEventListener('input', () => setMode(guess(input.value.trim())));
   input.addEventListener('keydown', e => {
-    if (e.key === 'ArrowRight' && input.selectionStart === input.value.length && input.value) { e.preventDefault(); const o = ['filter', 'run', 'adopt']; setMode(o[(o.indexOf(mode) + 1) % 3]); }
+    if (e.key === 'ArrowRight' && input.selectionStart === input.value.length && input.value) { e.preventDefault(); const o = noSessions() ? ['filter', 'adopt'] : ['filter', 'run', 'adopt']; setMode(o[(o.indexOf(mode) + 1) % o.length]); }
     if (e.key === 'Enter' && input.value.trim()) {
       e.preventDefault(); const v = input.value.trim();
       // build: run selects the skill and opens Run's dialog, where the repo is picked (sd:5887).
@@ -675,7 +678,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
   // workspace with the text typed in, as Fix does; the session is the operator's. The repo list is read once, at start.
   let CHECKOUTS = [];
   window.shell.repos?.().then(list => { CHECKOUTS = list; }, () => {});
-  const RUN = { id: 'skill.run', on: 'skill', label: 'Run', does: 'Opens a Claude session in the repo you pick, with this skill started.', key: 'r', icon: 'play', risk: 'confirm', executes: true,
+  const RUN = { id: 'skill.run', on: 'skill', label: 'Run', does: 'Opens a Claude session in the repo you pick, with this skill started.', key: 'r', icon: 'play', risk: 'confirm', executes: true, hidden: noSessions,
     when: o => sk(o).status !== 'contrib' || 'not installed · promote it first',
     fields: () => [{ name: 'repo', label: 'Repo', required: true, options: CHECKOUTS.map(r => ({ value: r.path, label: r.name })), help: CHECKOUTS.length ? '' : 'The repo list was not read; Reload retries it.' }],
     consequence: o => `This opens a Claude session (herdr workspace skill-${o.id}) in the repo you picked, with /${o.id} typed in. The session is yours to steer or close.`,

@@ -115,8 +115,6 @@ COMMANDS = (
     Command(r"/api/skills/intake", "Skill intake", key("source", "scope")),
     Command(r"/api/skills/intake/tracking", "Skill tracking", key("action", "url")),
     Command(r"/api/shared-upload/regenerate", "Regenerate upload link"),
-    Command(r"/api/items/([1-9][0-9]*)/fix", "Fix session", _item),
-    Command(r"/api/now/fix", "Fix session", key("row")),
     Command(r"/api/actions/run", "Run", key("action", "job", "path", "port", "row", "entity_id")),
     Command(r"/api/items/([1-9][0-9]*)/draft-email", "Draft email", _item),
     Command(r"/api/items/([1-9][0-9]*)/file-issue", "Draft issue", _item, run="issue"),
@@ -161,7 +159,7 @@ def command(path: str, payload: dict | None = None):
     """`(Command, match)` for a POST path, and payload, that runs something, else None."""
     from .v2 import registry
 
-    for entry in (*COMMANDS, *(entry for page in registry.PAGES for entry in page.commands)):
+    for entry in (*COMMANDS, *(entry for page in (*registry.PAGES, *registry.PARTS) for entry in page.commands)):
         match = re.fullmatch(entry.pattern, path)
         if match and (payload is None or entry.runs(payload)):
             return entry, match
