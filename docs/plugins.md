@@ -301,7 +301,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
 Messages is the first, at `plugins/messages/`; it is also a plugin to read as an example.
 
-Every built-in is on until you turn it off. In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.
+A new install, made with `sd_install.py --solo`, starts with every built-in off. On any other machine each one is on until you turn it off.
+In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.
 In a terminal the same two verbs do it:
 
 ```bash

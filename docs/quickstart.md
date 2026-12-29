@@ -65,12 +65,15 @@ The checks run first, so a failed check writes nothing.
 3. It refuses on a satellite: a machine whose `~/.config/sd/hub.json` names a hub.
 4. It reads the schema version of a workflow database that is already there.
    One behind or ahead of the checkout ends the run with what to do: the installer never migrates one.
-5. It runs the `--user` install. This renders the skills and links the commands into `~/.local/bin`.
-6. It creates the workflow database at `~/.local/share/sd/sd.db`.
+5. On a new install, it starts with the core pages and turns every built-in part off, such as Messages.
+   New means no workflow database and no machine config yet, so a machine rebuilt from its old config keeps its parts. Nothing is removed:
+   [Settings, Plugins](plugins.md#built-in-plugins) turns each part on.
+6. It runs the `--user` install. This renders the skills and links the commands into `~/.local/bin`.
+7. It creates the workflow database at `~/.local/share/sd/sd.db`.
    With a path, it runs `--repo` for that repository, which also creates the database.
-7. It writes `~/.config/sd/dashboard.json` as `{"port": 8767}`, unless the file exists.
+8. It writes `~/.config/sd/dashboard.json` as `{"port": 8767}`, unless the file exists.
 
-A second run keeps the database and the config file, and names where each one is.
+A second run keeps the database, the config file and the parts you turned on, and names where each file is.
 The install line does too: it finds its clone and runs `--solo` again.
 It changes nothing when another folder already serves `sd`, or when `~/sd-workflow` is something else.
 A database file with no schema, as a run that stopped early leaves, is made whole, with or without a path.

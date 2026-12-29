@@ -163,7 +163,7 @@ If the installer refuses, its message is in [Troubleshooting](troubleshooting.md
 - `python3 bin/sd_install.py --pull`: Fast-forward the clean serving checkout on `main`, then render
 - `python3 bin/sd_install.py --serve`: In the serving tree, render it; elsewhere, clone the tree if it is missing, detach it at this checkout's `HEAD` and run its `make setup`; `make setup` runs this
 - `python3 bin/sd_install.py --uninstall`: Remove receipt-owned renders, hooks, and command links; preserve modified files and retargeted links
-- `python3 bin/sd_install.py --solo [PATH]`: One machine, one command: `--user`, the workflow database (and `--repo` for PATH), and the dashboard's local config. It refuses on a satellite and adds no scheduled job.
+- `python3 bin/sd_install.py --solo [PATH]`: One machine, one command: `--user`, the workflow database (and `--repo` for PATH), and the dashboard's local config. A new install starts with every built-in plugin off. It refuses on a satellite and adds no scheduled job.
 - `python3 bin/sd_install.py --jobs on|off`: Remove, or on macOS load, two launchd jobs: `sd builds dispatch` every 2 minutes and `sd-ship lane run` every 5.
   They need no other repository, and log to `~/.local/state/sd/jobs/`. They hold no token: sign in with `gh auth login` and in the builder's CLI first. `on` refuses, naming the job, while another launchd job runs either command; `--uninstall` turns them off first.
 - `python3 bin/sd_install.py --repo [PATH]`: Set one repository up, in order; a second run changes nothing:
