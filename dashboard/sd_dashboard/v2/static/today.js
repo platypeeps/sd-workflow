@@ -1588,8 +1588,8 @@ window.TODAY_PINNED = [];
     // `d-late` is a second arc on an overdue run, so it is asked of the mark's `late`, not of its class.
     const styles = new Set(marks.flatMap(m => [m.arc && m.cls, m.late && 'd-late']));
     const NAMED = { meet: ['Meetings', ['d-meet tent', 'Meeting, maybe or not answered'], ['d-meet no', 'Declined meeting']], job: ['Jobs', ['d-job failed', 'Failed job']], run: ['Builders', ['d-late', 'Builder past due']] };
-    markKey('dial-marks', 'dial', [...[...bands].reverse().flatMap((b, i) => { const [name, ...more] = NAMED[b];
-      return [[`d-${b}`, `${name}, ${!i ? 'outer' : i === bands.length - 1 ? 'inner' : 'middle'} ring`], ...more.filter(([cls]) => styles.has(cls))]; })
+    markKey('dial-marks', 'dial', [...[...bands].reverse().flatMap(b => { const [name, ...more] = NAMED[b];
+      return [[`d-${b}`, name], ...more.filter(([cls]) => styles.has(cls))]; })
       .map(([cls, what]) => [html`<rect class="${cls}" x="2" y="2" width="10" height="10"/>`, what]), ...(here.min ? [[html`<path class="d-gone" d="M0 7H14"/>`, 'Day so far']] : [])]);
     const row = m => { const cells = html`<time>${m.allDay ? 'all day' : clockAt(m.at)}</time><span class="${m.g ? `g g-${m.g}` : 'g'}" aria-hidden="true">${m.g ? GLYPH[m.g] : ''}</span><span class="what">${m.what}</span><span class="band-l">${m.label}</span>`;
       return html`<li${m.declined ? html` class="declined"` : ''}>${m.href ? html`<a href="${m.href}" data-k="${m.k}"${m.more ? html` data-tip="${dialTip(m)}"` : ''}>${cells}</a>` : html`<span class="row" data-k="${m.k}">${cells}</span>`}</li>`; };

@@ -1124,8 +1124,8 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         read = "R.dial = ELS['dial-marks'].html; R.track = ELS['track-marks'].html; R.plot = ELS['track-plot'].html; R.hidden = [ELS['dial-marks'].hidden, ELS['track-marks'].hidden];"
         out = self.run_page(self.SHOW + read, before=self.PLUGIN, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
         self.assertEqual(self.legend(out["dial"]), [
-            ("d-meet", "Meetings, outer ring"), ("d-meet tent", "Meeting, maybe or not answered"), ("d-meet no", "Declined meeting"),
-            ("d-job", "Jobs, middle ring"), ("d-job failed", "Failed job"), ("d-run", "Builders, inner ring"),
+            ("d-meet", "Meetings"), ("d-meet tent", "Meeting, maybe or not answered"), ("d-meet no", "Declined meeting"),
+            ("d-job", "Jobs"), ("d-job failed", "Failed job"), ("d-run", "Builders"),
             ("d-late", "Builder past due"), ("d-gone", "Day so far")])
         drawn = set(re.findall(r'<path class="([^"]+)" data-k=', out["ring"]))
         self.assertEqual({cls for cls, _ in self.legend(out["dial"])} - {"d-gone"}, drawn, "a style with no legend, or the reverse")
@@ -1137,11 +1137,11 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         self.assertEqual(out["hidden"], [False, False])
         # A ring is named with nothing on it; a style the day does not draw is not in the legend.
         out = self.run_page(self.QUIET + self.SHOW + read, before=self.PLUGIN, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
-        self.assertEqual(self.legend(out["dial"]), [("d-meet", "Meetings, outer ring"), ("d-job", "Jobs, middle ring"),
-                                                    ("d-run", "Builders, inner ring"), ("d-gone", "Day so far")])
-        # With no calendar the ring closes up, so jobs are the outer ring.
+        self.assertEqual(self.legend(out["dial"]), [("d-meet", "Meetings"), ("d-job", "Jobs"),
+                                                    ("d-run", "Builders"), ("d-gone", "Day so far")])
+        # With no calendar there is no meetings ring to name.
         out = self.run_page(self.QUIET + self.SHOW + read, after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
-        self.assertEqual(self.legend(out["dial"])[:2], [("d-job", "Jobs, outer ring"), ("d-run", "Builders, inner ring")])
+        self.assertEqual(self.legend(out["dial"])[:2], [("d-job", "Jobs"), ("d-run", "Builders")])
 
     def test_each_ring_of_the_day_has_its_own_colour(self):
         """sd:16306 (operator 2026-12-28): the marks were three greys. The ring and its marks, so its legend swatch
