@@ -41,7 +41,7 @@ The fields of `Page` a module may set. The first four are required:
 - `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first.
 - `html`: the page's HTML file, inside the `pages` folder.
 - `item`: a reference to the work item behind the page. The core does not check it.
-- `api`: the page's API routes, each an `Api` under `/api/<prefix>/`.
+- `api`: the page's API routes, each an `Api` at `/api/<prefix>` or under `/api/<prefix>/`.
 - `count`: the path of the read whose document carries the page's sidebar badge, `attention`: `{state, n, what}`. `attention(states, what)` builds one from the rows' states.
 - `live`: true runs the `count` read again after each sidebar request, for a page that reads the database alone. Otherwise the badge is what the page's own last read carried.
 - `more`: further addresses the page serves with another HTML file, each `(full-match regex, html)` under `/<prefix>/`.
@@ -295,6 +295,27 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('greeting').textContent = doc.greeting || 'No greeting yet.';
 });
 ```
+
+## Built-in plugins
+
+A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
+Messages is the first, at `plugins/messages/`; it is also a plugin to read as an example.
+
+Every built-in is on until you turn it off. In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.
+In a terminal the same two verbs do it:
+
+```bash
+sd plugin remove messages    # turn it off; its settings and rows stay
+sd plugin add messages       # turn it on
+```
+
+Use the name, not a folder: `sd` turns on the copy of the pack that it runs from. It refuses the same folder in another checkout of the pack.
+For a plugin folder of your own with that name, write `./messages`.
+
+- Off, its pages, their API and its sidebar entry are gone after a dashboard restart. Its own commands, such as `sd reports messages`, refuse at once and write nothing.
+- The machine config's list `plugins_off` holds the names that are off. No list means that every built-in is on.
+- It has no update of its own: it moves with the pack, and `sd plugin update` leaves it alone.
+- A plugin that you installed with the same prefix keeps it, and the built-in stays out until you remove that plugin. While the built-in is on, a new plugin cannot take its prefix.
 
 ## Install a plugin
 

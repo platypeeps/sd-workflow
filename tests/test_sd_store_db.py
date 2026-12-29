@@ -340,7 +340,7 @@ class AnApprovedMove(DbStoreFixture):
 class TheRulesEntry(DbStoreFixture):
     def test_plugin_list_reports_each_kinds_validated_rules(self) -> None:
         self.plugin()
-        [entry] = json.loads(self.ok("plugin", "list", "--json").stdout)
+        [entry] = [one for one in json.loads(self.ok("plugin", "list", "--json").stdout) if not one.get("builtin")]
         self.assertEqual(entry["rules"]["tip"]["fields"], TIP["fields"])
         self.assertEqual(entry["rules"]["tip"]["human-only"], {"decline": "declined"})
         self.assertEqual(entry["rules"]["tip"]["floor"], {"score": 6})
