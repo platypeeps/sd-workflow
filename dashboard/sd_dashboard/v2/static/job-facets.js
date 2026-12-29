@@ -72,7 +72,9 @@
       FACETS.slice(1).map(([id, name]) => { const f = j.facets[id]; return html`<td class="${f.state}" data-facet="${id}" data-label="${name}"${f.sort != null ? html` data-sort-value="${f.sort}"` : ''}>${mark(f)}${f.sub ? html`<span class="sub">${f.sub}</span>` : ''}</td>`; })}</tr>`)
       : JOBS.length ? html`<tr><td colspan="${FACETS.length}" class="empty">No job matches. Clear all shows every job.</td></tr>` : ''}`);
   }
-  function draw() { lamps(); strip(); filters(); rows(); }
+  // The rail's count: none until a read succeeded, as an unread list is not an empty one.
+  const count = () => window.shell.view.count('facets', known ? listed().length : null);
+  function draw() { lamps(); strip(); filters(); rows(); count(); }
 
   const unselect = () => { selected = null; window.shell.commands.select(null); put($('details'), html`<p class="why">Select a job to see its facets.</p>`); };
   // The selection is a job the filter lists: another id selects the first one left, or none (design.md, Page contract).
@@ -126,7 +128,7 @@
   document.addEventListener('shell:open', e => { if (shown() && listed().some(j => j.id === e.detail)) select(e.detail, true); });
   document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if (e.detail.view === 'facets' && q !== F.q) { F.q = q; update(); } });
   document.addEventListener('shell:view', e => {
-    if (e.detail.id !== 'facets') return;
+    if (e.detail.id !== 'facets') { if (!reader) count(); return; }
     window.PAGE_AGAIN = { title: 'Read the jobs again', run: () => reader.load() };
     window.PAGE_LIST = { when: shown, rows: () => $('facets-rows').querySelectorAll('tr[data-id]'), current: () => selected, select: id => select(id), clear: clearAll };
     address(); // another view of the page wrote its own query

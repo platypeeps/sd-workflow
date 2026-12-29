@@ -27,7 +27,7 @@ JOBS = {
     "late": '# Late.\n# Done when:\n# Review by: 2026-09-05\nJOB_COMMAND="echo SD_REPORT_ATTENTION: look"\n',
     "today": '# Due.\n# Done when: x\n# Review by: 2026-09-06\nJOB_COMMAND="true"\n',
     "typo": '# Typo.\n# Done when: <b>bold</b>\n# Review by: 2026-02-30\nJOB_COMMAND="true"\nJOB_TIMEOUT="$LIMIT"\n',
-    "reader": '# Reads.\nJOB_PROMPT="SECRET-PROMPT\n# Review by: 2030-01-01\n"\nJOB_ALLOWED_TOOLS="Read Bash(secret-rule a:*) Bash(secret-rule (b):*), mcp__mail__list"\n'
+    "reader": '# Reads.\nJOB_PROMPT="SECRET-PROMPT\n# Review by: 2030-01-01\n"\nJOB_ALLOWED_TOOLS="Read Bash(secret-rule a:*) Bash(secret-rule (b):*), mcp__mail__list mcp__notes"\n'
               'JOB_MCP_SERVERS="mail notes"\nJOB_MODEL="small"\nJOB_RESULT_OK="^RESULT: ok$"\nJOB_DISALLOWED_TOOLS="Write $SHARED"\n',
     "loose": '# Loose.\nJOB_PROMPT="go"\n',
     "open": '# Open.\nJOB_PROMPT="go, then notify.sh"\nJOB_UNRESTRICTED=1\nJOB_CLAUDE_ARGS="--max-budget-usd 5 --model big"\n',
@@ -41,7 +41,9 @@ JOBS = {
 class TheFacets(health.Collectors, ScreenCase):
     run_doc, run_page, backend = health.TheScript.run_doc, health.TheScript.run_page, health.TheRoutinePanel.backend
 
-    def schedules(self, files=JOBS):
+    def schedules(self, files=JOBS, scheduled=True):
+        """`files` as the page reads them, each with the JOB_SCHEDULE the runner asks for."""
+        files = {name: f'JOB_SCHEDULE="0 7 * * *"\n{text}' if text and scheduled else text for name, text in files.items()}
         return health_page.schedules(self.connection, self.backend(files), NOW)
 
     def marks(self, facet, files=JOBS):
@@ -70,7 +72,7 @@ class TheFacets(health.Collectors, ScreenCase):
     def test_scope_spend_proof_and_failure_say_what_the_runner_does(self):
         scope, spend, proof, fails = (self.marks(facet) for facet in ("scope", "spend", "proof", "fails"))
         self.assertEqual(scope["tidy"], ("ok", "script", ""))
-        self.assertEqual(scope["reader"], ("ok", "3 tools", "2 MCP servers"))
+        self.assertEqual(scope["reader"], ("ok", "4 tools", "2 MCP servers"))
         self.assertEqual(scope["loose"], ("gap", "no limit", "AI prompt"))
         self.assertEqual(scope["open"], ("caution", "all tools", "AI prompt"))
         self.assertEqual(scope["agent"], ("ok", "2 tools", "AI command"))
@@ -100,12 +102,96 @@ class TheFacets(health.Collectors, ScreenCase):
         self.assertEqual(self.marks("spend", files), {"agent": ("gap", "no cap", "default"), "own": ("gap", "no cap", "default"), "script": ("ok", "no model", "")})
         self.assertEqual({sub for _, _, sub in self.marks("speaks", files).values()}, {""})
 
-    def test_tool_settings_the_runner_refuses_are_a_caution_not_a_limit(self):
-        """`load_job` refuses the file for either verb, so no run has the tools it names."""
-        files = {"pair": 'JOB_PROMPT="go"\nJOB_ALLOWED_TOOLS=Read\nJOB_UNRESTRICTED=1\n', "command": 'JOB_COMMAND="true"\nJOB_ALLOWED_TOOLS=Read\nJOB_UNRESTRICTED=1\n',
-                 "word": 'JOB_PROMPT="go"\nJOB_UNRESTRICTED=yes\n'}
-        self.assertEqual(self.marks("scope", files), dict.fromkeys(files, ("caution", "refused", "")))
-        self.assertIn("The runner refuses this file", self.schedules(files)["jobs"][0]["facets"]["scope"]["text"])
+    def test_each_setting_the_runner_refuses_is_refused_with_its_reason(self):
+        """`load_job` in cron-jobs.sh refuses each of these for either verb, and `mcp_servers.py` the last three for a prompt."""
+        prompt, command = 'JOB_PROMPT="go"\n', 'JOB_COMMAND="true"\n'
+        for why, settings in {
+            "it sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED": ["JOB_ALLOWED_TOOLS=Read\nJOB_UNRESTRICTED=1"],
+            "a parenthesis or a quote with no partner": ["JOB_ALLOWED_TOOLS='Read Bash(ls'", "JOB_ALLOWED_TOOLS='Read)'", "JOB_ALLOWED_TOOLS='Bash(a \"b)'"],
+            "names Skill": ['JOB_ALLOWED_TOOLS="Read Skill"', 'JOB_ALLOWED_TOOLS="Read,Skill(sample)"', 'JOB_ALLOWED_TOOLS=Read\nJOB_ALLOWED_TOOLS+=" Skill"', 'MORE=Skill\nJOB_ALLOWED_TOOLS="Read $MORE"'],
+            "JOB_UNRESTRICTED may only be 1": ["JOB_UNRESTRICTED=yes", "JOB_UNRESTRICTED=0"],
+            "CRON_JOBS_TIMEOUT_GRACE is not": ["CRON_JOBS_TIMEOUT_GRACE=3601", "CRON_JOBS_TIMEOUT_GRACE=30s"],
+            "JOB_TIMEOUT is not": ["JOB_TIMEOUT=soon", "JOB_TIMEOUT=1d", "JOB_TIMEOUT=1234567890", "JOB_TIMEOUT=m"],
+            "JOB_CLAUDE_ARGS holds one of": ['JOB_CLAUDE_ARGS="--model a; b"', "JOB_CLAUDE_ARGS='#x'", "JOB_CLAUDE_ARGS='--x (a)'"],
+            "JOB_CLAUDE_ARGS has a quote": ["JOB_CLAUDE_ARGS='--model \"a'"],
+        }.items():
+            for setting in settings:
+                for verb in (prompt, command):
+                    with self.subTest(setting=setting, verb=verb):
+                        scope = self.schedules({"job": f"{verb}{setting}\n"})["jobs"][0]["facets"]["scope"]
+                        self.assertEqual((scope["state"], scope["short"]), ("caution", "refused"))
+                        self.assertIn(why, scope["text"])
+        for servers in ("JOB_MCP_SERVERS=mail", 'JOB_ALLOWED_TOOLS="Read mcp__mailbox__list"\nJOB_MCP_SERVERS=mail', 'JOB_ALLOWED_TOOLS=mcp__a.b\nJOB_MCP_SERVERS=a.b'):
+            self.assertEqual(self.marks("scope", {"job": f"{prompt}{servers}\n"})["job"][1], "refused")
+        self.assertIn("it sets no JOB_SCHEDULE", self.schedules({"job": prompt}, scheduled=False)["jobs"][0]["facets"]["scope"]["text"])
+
+    def test_settings_the_runner_takes_are_not_refused(self):
+        for setting in ("JOB_ALLOWED_TOOLS='Read Bash(a \"(\" b:*) SkillMap'", "JOB_TIMEOUT=0000000090s", "CRON_JOBS_TIMEOUT_GRACE=3600", "CRON_JOBS_TIMEOUT_GRACE=",
+                        "JOB_CLAUDE_ARGS='--model \"a b\"'", "JOB_CLAUDE_ARGS=' '", 'JOB_TIMEOUT="$LIMIT"', 'JOB_CLAUDE_ARGS="--add-dir $HOME/in"'):
+            with self.subTest(setting=setting):
+                self.assertNotEqual(self.marks("scope", {"job": f'JOB_PROMPT="go"\n{setting}\n'})["job"][1], "refused")
+
+    def test_a_flag_counts_only_as_a_word_of_the_agents_own_command(self):
+        """A prompt, an unused variable and another command's words are no limit; nor is one agent's limit the next one's."""
+        gaps = ("no limit", "no cap", "no proof")
+        for command, want in {
+            "claude -p 'Explain --max-budget-usd 5 and --allowedTools Read and grep RESULT: in the docs'": gaps,
+            "claude -p go; tool --max-budget-usd 5 --allowedTools Read": gaps,
+            "tool --max-budget-usd 5 | claude -p go\necho --allowedTools Read": gaps,
+            "claude -p go # --max-budget-usd 5 --allowedTools Read": gaps,
+            "claude -p go -- --max-budget-usd 5": gaps,
+            "grep RESULT: old; claude -p go": gaps,
+            "claude -p go --allowedTools 'Read Edit(/a b)' Bash --max-budget-usd=5 | grep -q '^RESULT: ok'": ("3 tools", "$5", "own check"),
+            "claude --max-budget-usd 5 --allowed-tools=Read -p go 2>&1 >/dev/null": ("1 tool", "$5", "no proof"),
+            "claude -p go --tools Read,Grep | awk '/^RESULT: ok/'": ("2 tools", "no cap", "own check"),
+            "claude -p go; echo RESULT: ok": gaps,
+            "claude --max-budget-usd 5 >log -p go": ("no limit", "$5", "no proof"),
+            "claude --max-budget-usd 5 --max-budget-usd 7 -p go": ("no limit", "$7", "no proof"),
+            "cd x && if ! X=1 timeout 5m /opt/claude -p go --permission-mode auto; then exit 1; fi": ("mode auto", "no cap", "no proof"),
+            "claude -p 'Say --dangerously-skip-permissions' --allow-dangerously-skip-permissions": gaps,
+            "claude -p go --dangerously-skip-permissions --allowedTools Read": ("all tools", "no cap", "no proof"),
+            'claude -p \\"\\$(cat \\"\\$HOME/a (b\\")\\" --max-budget-usd 5': ("no limit", "$5", "no proof"),
+            "out=\\$(claude -p go --max-budget-usd 5 --allowedTools Read) || exit 1": ("1 tool", "$5", "no proof"),
+            "claude -p a --max-budget-usd 5; claude -p b": gaps,
+            "claude -p a --max-budget-usd 5; claude -p b --max-budget-usd 6": ("no limit", "not read", "no proof"),
+        }.items():
+            with self.subTest(command=command):
+                facets = self.schedules({"job": f'OLD_ARGS="--max-budget-usd 5 --allowedTools Read"\nJOB_COMMAND="{command}"\n'})["jobs"][0]["facets"]
+                self.assertEqual(tuple(facets[name]["short"] for name in ("scope", "spend", "proof")), want)
+
+    def test_words_the_file_does_not_settle_are_not_read_never_a_limit_or_a_gap(self):
+        every, some = ("not read",) * 3, ("not read", "not read", "no proof")
+        for line, want in {
+            "JOB_COMMAND='claude $ARGS -p go'": some, 'JOB_COMMAND="claude $FROM_OUTSIDE -p go"': some,
+            "ARGS='--max-budget-usd 5'\nJOB_COMMAND='claude $ARGS -p go'": some,
+            "JOB_COMMAND='claude \"$@\" -p go'": some, "JOB_COMMAND='claude \"$LIMIT\" -p go'": some, "JOB_COMMAND='claude -p go $(flags)'": some,
+            "JOB_COMMAND='claude -p go --max-budget-usd \"$CAP\"'": ("no limit", "not read", "no proof"),
+            "JOB_COMMAND='claude -p go --allowedTools \"$TOOLS\" --max-budget-usd 5'": ("not read", "$5", "no proof"),
+            "JOB_COMMAND='codex exec go'": some,
+            "JOB_COMMAND='sh -c \"claude -p go --max-budget-usd 5\"'": every, "JOB_COMMAND='bash -lc \"claude -p go\"'": every, "JOB_COMMAND='eval \"claude -p go\"'": every,
+            "JOB_COMMAND='xargs claude -p'": every, "JOB_COMMAND='\"${CLAUDE:-claude}\" -p go'": every,
+            "JOB_COMMAND='claude -p `cat x`'": every, "JOB_COMMAND='claude -p go <<END\nx\nEND'": every, "JOB_COMMAND='claude -p \"go'": every,
+        }.items():
+            with self.subTest(line=line):
+                facets = self.schedules({"job": line + "\n"})["jobs"][0]["facets"]
+                self.assertEqual(tuple(facets[name]["short"] for name in ("scope", "spend", "proof")), want)
+                self.assertRegex(facets["scope" if want[0] == "not read" else "spend"]["text"], r"^Not read: .+\.$")
+        self.assertEqual([self.marks("scope", {"job": f'JOB_PROMPT="go"\n{line}\n'})["job"][1] for line in
+                          ('JOB_ALLOWED_TOOLS="$TOOLS"', 'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="$ARGS"', 'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--allowedTools Bash"',
+                           'JOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--dangerously-skip-permissions"')], ["not read", "not read", "not read", "all tools"])
+
+    def test_a_variable_the_command_uses_counts_and_a_script_that_names_an_agent_stays_a_script(self):
+        used = 'BASE="--allowedTools Read"\nARGS="$BASE --max-budget-usd 5"\nJOB_COMMAND="claude ${ARGS} -p go"\n'
+        files = {"used": used, "names": 'JOB_COMMAND="ls ~/.claude; claude plugin update \\"\\$x\\" && echo \'run claude -p\'"\n', "nested": "JOB_COMMAND='sh -c \"ls ~/.claude\"'\n"}
+        self.assertEqual(self.marks("scope", files), {"used": ("ok", "1 tool", "AI command"), "names": ("ok", "script", ""), "nested": ("ok", "script", "")})
+        self.assertEqual(self.marks("spend", files)["used"], ("ok", "$5", "default"))
+        self.assertEqual([job["ai"] for job in self.schedules({"job": "JOB_COMMAND='xargs claude -p'\n"})["jobs"]], [None])
+
+    def test_a_file_cut_short_is_not_read(self):
+        long = "# " + "x" * health_page.JOB_FILE_BYTES + '\nJOB_COMMAND="true"\n'
+        jobs = self.schedules({"long": long})["jobs"]
+        self.assertEqual({facet["state"] for facet in jobs[0]["facets"].values()}, {"unknown"})
+        self.assertIn("is larger than 64 KiB", jobs[0]["facets"]["scope"]["text"])
 
     def test_a_longer_name_is_not_the_notification_it_holds(self):
         files = {name: f'JOB_COMMAND="{command}"\n' for name, command in {
@@ -117,7 +203,7 @@ class TheFacets(health.Collectors, ScreenCase):
 
     def test_a_file_not_read_is_unknown_with_its_reason_never_a_gap(self):
         jobs = {job["name"]: job for job in self.schedules()["jobs"]}
-        for name, why in (("gone", "no job file gone.job in "), ("torn", "a quote opened on line 2 is never closed"), ("both", "sets both JOB_PROMPT and JOB_COMMAND")):
+        for name, why in (("gone", "no job file gone.job in "), ("torn", "a quote opened on line 3 is never closed"), ("both", "sets both JOB_PROMPT and JOB_COMMAND")):
             with self.subTest(job=name):
                 self.assertEqual({facet["state"] for facet in jobs[name]["facets"].values()}, {"unknown"})
                 self.assertIn(why, jobs[name]["facets"]["term"]["text"])
@@ -134,7 +220,7 @@ class TheFacets(health.Collectors, ScreenCase):
         self.assertNotRegex(text, "SECRET-PROMPT|secret-rule|/srv/a b")
         self.assertIn("mail, notes", text)
 
-    def view(self, body, search="", schedules=None):
+    def view(self, body, search="", schedules=None, opens="facets"):
         """The view on Jobs' document, with the panel shell.js would find and the shell's own filter helpers."""
         doc = {**self.run_doc(), "schedules": schedules or self.schedules()}
         shell = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
@@ -145,7 +231,7 @@ class TheFacets(health.Collectors, ScreenCase):
                + SCRIPT.read_text(encoding="utf-8")
                + "\nconst press = (host, f, v) => ELS[host].listeners.click[0]({ currentTarget: null, target: { closest: s => s === '[data-f]' ? { dataset: { f, v } } : null } });\n"
                "const names = () => [...ELS['facets-rows'].html.matchAll(/data-id=\"facets:([^\"]+)\"/g)].map(m => m[1]);\n")
-        return self.run_page(body, doc, view="facets", page="jobs", pre=pre, search=search)["R"]
+        return self.run_page(body, doc, view=opens, page="jobs", pre=pre, search=search)["R"]
 
     def test_the_matrix_draws_a_row_per_job_and_says_each_gap_in_words(self):
         R = self.view("R.names = names(); R.rows = ELS['facets-rows'].html; R.count = ELS['facets-count'].html;")
@@ -207,6 +293,13 @@ await again(mend('typo')); R.cleared = [names(), head()];""", search="?facet=ter
         self.assertNotIn("not read", R["lamps"])
         self.assertIn("none installed", R["lamps"])
         self.assertIn("No scheduled job is installed", json.dumps(R["states"]))
+
+    def test_the_rail_counts_the_jobs_only_after_a_read_that_succeeded(self):
+        count = "[OUT.counts.facets === undefined ? 'left to the shell' : OUT.counts.facets]"
+        R = self.view(f"R.read = {count}; press('filters-facets', 'kind', 'ai'); R.ai = {count}; STATUS = 500; await window.PAGE_AGAIN.run(); await flush(); R.failed = {count};")
+        self.assertEqual((R["read"], R["ai"], R["failed"]), ([12], [4], [None]))
+        self.assertEqual(self.view(f"R.closed = {count};", opens="jobs")["closed"], [None])
+        self.assertEqual(self.view(f"R.unread = {count};", schedules={"jobs": None, "error": "x"})["unread"], [None])
 
     def test_jobs_that_are_no_list_are_an_error_the_page_names(self):
         R = self.view("R.states = OUT.states; R.lamps = ELS['annunciator-facets'].html;", schedules={"jobs": {"tidy": 1}})

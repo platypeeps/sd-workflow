@@ -11,15 +11,28 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-from sd_db.job_file import JobFile
+from sd_db.job_file import MANY, ONE, JobFile, commands
 
 IDS = ("owns", "scope", "result", "speaks", "term", "fails", "spend", "proof")
-#: A command that runs an agent. One inside a script the command starts does not show in the file.
-AGENT = re.compile(r"\b(?:claude\b[^;&|\n]*?\s(?:-p|--print)|codex\s+exec|opencode\s+run|gemini\s+-p)\b")
-#: The runner reads these for a JOB_PROMPT only (docs/design/jobs.md), so none says what a JOB_COMMAND does.
-PROMPT_ONLY = {"JOB_CLAUDE_ARGS", "JOB_MODEL", "JOB_ALLOWED_TOOLS", "JOB_DISALLOWED_TOOLS", "JOB_MCP_SERVERS", "JOB_UNRESTRICTED", "JOB_RESULT_OK"}
+#: The programs that run an agent, and the words that make one run unattended.
+AGENTS = {"claude": ("-p", "--print"), "codex": ("exec", "e"), "gemini": ("-p", "--prompt"), "opencode": ("run",)}
+RUNS = {word for words in AGENTS.values() for word in words}
+SHELLS = {"sh", "bash", "dash", "ksh", "zsh"}
+#: What may stand before a program: shell words, and programs that run the command they are given.
+LEADS = {"if", "then", "elif", "else", "while", "until", "do", "{", "!"}
+WRAPPERS = {"caffeinate", "command", "env", "exec", "gtimeout", "nice", "nohup", "time", "timeout"}
+#: The programs that test a text, and claude's flags that name its tools.
+CHECKS = {"[", "[[", "awk", "egrep", "grep", "rg", "sed", "test"}
+TOOL_FLAGS = ("--allowedTools", "--allowed-tools", "--tools")
+_ASSIGNED = re.compile(r"[A-Za-z_]\w*\+?=")
 _GROUP = re.compile(r'\((?:\\.|"(?:\\.|[^"\\])*"|[^()"\\])*\)', re.S)
+#: A time limit as the runner takes it: N, Ns, Nm or Nh, nine digits at most.
+_LIMIT = re.compile(r"0*([0-9]{1,9})([smh]?)")
 _UNITS = {"": "s", "s": "s", "m": "min", "h": "h"}
+
+
+class Unread(ValueError):
+    """The file does not say it for sure; the text is the reason."""
 
 
 def _facet(state: str, short: str, text: str, sub: str = "", sort: str | None = None) -> dict:
@@ -35,45 +48,151 @@ def _plural(n: int, noun: str) -> str:
     return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
-def _tools(rules: str) -> set[str]:
-    """The tool names in a rule list, as `cron-jobs.sh` splits it: `Bash(gh pr view:*) Read` is Bash and Read."""
+def _tools(rules: str) -> set[str] | None:
+    """The tool names in a rule list, as `cron-jobs.sh` splits it: `Bash(gh pr view:*) Read` is Bash and Read. None for
+    a list it cannot read."""
     while (bare := _GROUP.sub(" ", rules)) != rules:
         rules = bare
-    return {name for name in re.split(r"[\s,]+", rules) if name}
+    return None if re.search(r"[()]", rules) else {name for name in re.split(r"[\s,]+", rules) if name}
 
 
-def _flag(text: str, name: str) -> list[str]:
-    """Each value `text` gives the flag `name`, once, in order."""
-    found = re.findall(rf"""--{name}(?:=|\s+)(?:"([^"]*)"|'([^']*)'|([^\s"';&|)]+))""", text)
-    return list(dict.fromkeys(filter(None, map("".join, found))))
+def _refused(values: dict[str, str]) -> str:
+    """Why `load_job` in `cron-jobs.sh` refuses the file, or "". A value that keeps a `$` is only known when the job runs,
+    so only the checks it cannot change are made. The last two are `mcp_servers.py`'s, for a prompt."""
+    rules, free, args = (values.get(name, "") for name in ("JOB_ALLOWED_TOOLS", "JOB_UNRESTRICTED", "JOB_CLAUDE_ARGS"))
+    limit, grace = values.get("JOB_TIMEOUT", ""), values.get("CRON_JOBS_TIMEOUT_GRACE", "")
+    seconds, tools, given = _LIMIT.fullmatch(grace or "30"), _tools(rules), re.split(r"[\s,]+", rules)
+    servers = [name for name in values.get("JOB_MCP_SERVERS", "").split() if "$" not in name + rules]
+    lone = [name for name in servers if not any(rule == f"mcp__{name}" or rule.startswith(f"mcp__{name}__") for rule in given)]
+    torn = False
+    try:
+        commands(args)
+    except ValueError:
+        torn = True
+    checks = (
+        (not values.get("JOB_SCHEDULE"), "it sets no JOB_SCHEDULE"),
+        (rules and free, "it sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED"),
+        (tools is None, "JOB_ALLOWED_TOOLS has a parenthesis or a quote with no partner"),
+        ("Skill" in (tools or ()), "JOB_ALLOWED_TOOLS names Skill, and a job with a tool list loads no skills"),
+        (free not in ("", "1") and "$" not in free, "JOB_UNRESTRICTED may only be 1"),
+        ("$" not in grace and not (seconds and not seconds[2] and int(seconds[1]) <= 3600),
+         "CRON_JOBS_TIMEOUT_GRACE is not a whole number of seconds from 0 to 3600"),
+        (limit and "$" not in limit and not _LIMIT.fullmatch(limit), "JOB_TIMEOUT is not N, Ns, Nm or Nh"),
+        (not re.search(r"[$`]", args) and re.search(r"[;&|<>()#]", args), "JOB_CLAUDE_ARGS holds one of ; & | < > ( ) #"),
+        (not re.search(r"[$`]", args) and torn, "JOB_CLAUDE_ARGS has a quote with no partner"),
+        (values.get("JOB_PROMPT") and not all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in servers), "JOB_MCP_SERVERS holds a name that is no server's"),
+        (values.get("JOB_PROMPT") and lone, "JOB_MCP_SERVERS names a server that no mcp__ rule in JOB_ALLOWED_TOOLS allows"),
+    )
+    return next((why for bad, why in checks if bad), "")
 
 
-def _scope(values: dict[str, str], kind: str, args: str) -> dict:
-    allowlist, unrestricted = values.get("JOB_ALLOWED_TOOLS", ""), values.get("JOB_UNRESTRICTED", "")
-    if unrestricted and (allowlist or unrestricted != "1"):
-        return _facet("caution", "refused", "The runner refuses this file, so the job does not run: JOB_UNRESTRICTED may only be 1, and never beside JOB_ALLOWED_TOOLS.")
-    where = f" It starts in {values.get('JOB_DIR') or '$HOME'}."
-    if kind == "script":
-        return _facet("ok", "script", "A plain command, run as you. The runner limits nothing it touches." + where)
-    if kind == "command":
-        allowed, mode = _flag(args, "allowed-?[tT]ools"), _flag(args, "permission-mode")
-        if "--dangerously-skip-permissions" in args or "bypassPermissions" in mode:
-            return _facet("caution", "all tools", "A command that runs an agent with every permission check off." + where, "AI command")
-        if allowed:
-            count = _plural(len(set().union(*map(_tools, allowed))), "tool")
-            return _facet("ok", count, f"A command that runs an agent, which may use {count} unasked." + where, "AI command")
-        if mode:
-            return _facet("ok", f"mode {mode[0]}", f"A command that runs an agent in permission mode {', '.join(mode)}; it names no tool list." + where, "AI command")
-        return _facet("gap", "no limit", "A command that runs an agent and states no tool list and no permission mode." + where, "AI command")
-    denied = _tools(values.get("JOB_DISALLOWED_TOOLS", ""))
+def _agent(words: list[str]) -> list[str] | None:
+    """The agent this simple command runs unattended, as its program's name and arguments; None where it runs none.
+    Unread where it may run one that the words do not show."""
+    while words and (words[0] in LEADS or _ASSIGNED.match(words[0])):
+        words = words[1:]
+    names = [word.rsplit("/", 1)[-1] for word in words]
+    at = next((i for i, name in enumerate(names) if name in AGENTS or name in SHELLS), 0) if names and names[0] in WRAPPERS else 0
+    words, names = words[at:], names[at:]
+    if not words:
+        return None
+    program, given = names[0], words[1:]
+    if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c", word) for word in given):
+        if any(agents(word) for word in given):
+            raise Unread(f"the command starts its agent inside {'eval' if program == 'eval' else f'{program} -c'}")
+        return None
+    if program in AGENTS:
+        starts = AGENTS[program]
+        if any(word in starts or "-p" in starts and re.fullmatch(r"-[a-z]*p", word) for word in given):
+            return [program, *given]
+        if any(MANY in word for word in given):
+            raise Unread("the agent's arguments come from a value the file does not set")
+        return None
+    if ({ONE, MANY} & set(program) and RUNS & set(given)) or any(RUNS & set(words[i + 1:]) for i, name in enumerate(names) if name in AGENTS):
+        raise Unread("the command starts its agent through another program or a variable")
+    return None
+
+
+def agents(command: str) -> list[list[str]]:
+    """Each agent the shell `command` runs unattended. A command that names none is read no further."""
+    if not any(name in command.lower() for name in AGENTS):
+        return []
+    try:
+        return [agent for words in commands(command) if (agent := _agent(words))]
+    except Unread:
+        raise
+    except ValueError as failure:
+        raise Unread(f"the command names an agent, but {failure}") from failure
+
+
+def _arguments(agent: list[str]) -> list[str]:
+    """The arguments of a claude run, up to `--`; Unread where one of them may be a flag that does not show."""
+    if agent[0] != "claude":
+        raise Unread(f"the command runs {agent[0]}, whose flags this page does not know")
+    given = agent[1:agent.index("--")] if "--" in agent else agent[1:]
+    last = len(given) - 1
+    # A quoted value is one word: a flag's value or the prompt, which follows -p or ends the command.
+    if any(MANY in word or word.startswith(ONE) and i < last and not (i and given[i - 1].startswith("-")) for i, word in enumerate(given)):
+        raise Unread("the agent's arguments come from a value the file does not set")
+    return given
+
+
+def _flag(given: list[str], *names: str, many: bool = False) -> list[str]:
+    """What the arguments give the flag, as its own word or as `--flag=value`: the last value, or with `many` each word up
+    to the next flag. Unread where a value is not in the file."""
+    found: list[str] = []
+    for i, word in enumerate(given):
+        name, equals, value = word.partition("=")
+        if name not in names:
+            continue
+        rest = [value] if equals else given[i + 1:]
+        end = next((j for j, one in enumerate(rest) if one.startswith("-")), len(rest)) if many and not equals else 1
+        found = (found if many else []) + rest[:end]
+        if not rest[:end] or any(re.search(f"[${ONE}{MANY}]", one) for one in rest[:end]):
+            raise Unread(f"the value of {name} is not in the file")
+    return found
+
+
+def _open(given: list[str]) -> bool:
+    return "--dangerously-skip-permissions" in given or _flag(given, "--permission-mode") == ["bypassPermissions"]
+
+
+def _where(values: dict[str, str]) -> str:
+    return f" It starts in {values.get('JOB_DIR') or '$HOME'}."
+
+
+def _command_scope(values: dict[str, str], given: list[str]) -> dict:
+    where, kind = _where(values), "AI command"
+    if _open(given):
+        return _facet("caution", "all tools", "A command that runs an agent with every permission check off." + where, kind)
+    tools, mode = _tools(" ".join(_flag(given, *TOOL_FLAGS, many=True))), _flag(given, "--permission-mode")
+    if tools is None:
+        raise Unread("the agent's tool list has a parenthesis with no partner")
+    if tools:
+        count = _plural(len(tools), "tool")
+        return _facet("ok", count, f"A command that runs an agent, with a list of {count}." + where, kind)
+    if mode:
+        return _facet("ok", f"mode {mode[0]}", f"A command that runs an agent in permission mode {mode[0]}; it names no tool list." + where, kind)
+    return _facet("gap", "no limit", "A command that runs an agent and states no tool list and no permission mode." + where, kind)
+
+
+def _prompt_scope(values: dict[str, str], given: list[str]) -> dict:
+    where, rules = _where(values), values.get("JOB_ALLOWED_TOOLS", "")
+    denied = _tools(values.get("JOB_DISALLOWED_TOOLS", "")) or set()
     named = {tool for tool in denied if not tool.startswith("$")}
     also = f" It blocks rules of {_plural(len(named), 'tool')}{' and a shared list' if named != denied else ''}." if denied else ""
-    if allowlist:
-        count, servers = _plural(len(_tools(allowlist)), "tool"), values.get("JOB_MCP_SERVERS", "").split()
+    if rules and not _open(given):
+        tools, servers = _tools(rules) or set(), values.get("JOB_MCP_SERVERS", "").split()
+        if any("$" in name for name in [*tools, *servers]):
+            raise Unread("its tool list comes from a value the file does not set")
+        if _flag(given, "--permission-mode", *TOOL_FLAGS, many=True):
+            raise Unread("JOB_CLAUDE_ARGS changes the permissions that JOB_ALLOWED_TOOLS sets")
+        count = _plural(len(tools), "tool")
         return _facet("ok", count, f"An AI prompt that may use {count} and nothing else. MCP servers: {', '.join(servers) or 'none'}.{also}{where}",
                       _plural(len(servers), "MCP server") if servers else "AI prompt")
-    if unrestricted:
-        return _facet("caution", "all tools", f"An AI prompt with every permission check off, by choice (JOB_UNRESTRICTED=1).{also}{where}", "AI prompt")
+    if values.get("JOB_UNRESTRICTED") or rules:
+        how = "JOB_CLAUDE_ARGS" if rules else "JOB_UNRESTRICTED=1"
+        return _facet("caution", "all tools", f"An AI prompt with every permission check off, by choice ({how}).{also}{where}", "AI prompt")
     return _facet("gap", "no limit", f"An AI prompt with no JOB_ALLOWED_TOOLS, so it runs with every permission check off.{also}{where}", "AI prompt")
 
 
@@ -92,7 +211,7 @@ def _term(review: str, today: str) -> dict:
 
 
 def _fails(limit: str) -> dict:
-    found = re.fullmatch(r"(\d{1,9})([smh]?)", limit)
+    found = _LIMIT.fullmatch(limit)
     if limit and not found:
         return _facet("unknown", "not read", f"JOB_TIMEOUT is “{limit}”, which this page cannot read as a time.", sort="")
     if found and int(found[1]) == 0:
@@ -104,58 +223,95 @@ def _fails(limit: str) -> dict:
     return _facet("ok", short, f"One run may take {short}.{then}", sort=str(int(found[1]) * {"m": 60, "h": 3600}.get(found[2], 1)))
 
 
-def _spend(values: dict[str, str], kind: str, args: str) -> dict:
-    if kind == "script":
-        return _facet("ok", "no model", "The file names no model, so it spends nothing on one. A model that its script starts does not show here.")
-    models = ([values["JOB_MODEL"]] if kind == "prompt" and values.get("JOB_MODEL") else []) or _flag(args, "model")
-    model, caps = ", ".join(models) or "default", _flag(args, "max-budget-usd")
-    if caps:
-        return _facet("ok", f"${caps[0]}", f"Model: {model}. A run stops at ${caps[0]} (--max-budget-usd).", model)
-    return _facet("gap", "no cap", f"Model: {model}. Nothing caps what a run may spend; only its time limit ends it.", model)
+def _spend(model: str, given: list[str]) -> dict:
+    model, caps = (_flag(given, "--model") or [model or "default"])[0], _flag(given, "--max-budget-usd")
+    if "$" in model:
+        raise Unread("the value of JOB_MODEL is not in the file")
+    if not caps:
+        return _facet("gap", "no cap", f"Model: {model}. Nothing caps what a run may spend; only its time limit ends it.", model)
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", caps[0]):
+        raise Unread("the value of --max-budget-usd is not an amount")
+    return _facet("ok", f"${caps[0]}", f"Model: {model}. The agent stops at ${caps[0]} (--max-budget-usd).", model)
 
 
-def _proof(values: dict[str, str], kind: str, args: str) -> dict:
-    wanted = values.get("JOB_RESULT_OK")
-    if kind == "script":
-        return _facet("ok", "exit code", "The command's exit code is the proof: any but 0 is a failed run.")
-    if kind == "prompt" and wanted:
-        return _facet("ok", "RESULT line", f"The reply's last RESULT: line must match {wanted} or the run fails.")
-    if kind == "command" and re.search(r"\bgrep\b[^;]*RESULT:", args):
-        return _facet("ok", "own check", "The command reads the reply's RESULT: line itself.")
+def _command_proof(command: str, wanted: str) -> dict:
+    lines = commands(command)
+    agent = max(i for i, words in enumerate(lines) if _agent(words))
+    for words in lines[agent + 1:]:
+        while words and words[0] in LEADS:
+            words = words[1:]
+        if words and words[0] in CHECKS and any("RESULT:" in word for word in words):
+            return _facet("ok", "own check", "The command reads the reply's RESULT: line itself.")
     if wanted:
         return _facet("caution", "not checked", "JOB_RESULT_OK is set, but the runner checks it for a JOB_PROMPT only, and this job is a JOB_COMMAND.")
-    return _facet("gap", "no proof", "The agent exits 0 whatever it concluded, and nothing checks its RESULT: line"
-                  + (" (JOB_RESULT_OK)." if kind == "prompt" else "."))
+    return _facet("gap", "no proof", "The agent exits 0 whatever it concluded, and nothing checks its RESULT: line.")
 
 
-def _speaks(every: str) -> dict:
-    """Each failed run speaks the same way; `sub` is what this file adds to that, where it names the line or the tool."""
-    text = "A failed run files a report on Today, and pushes to your phone once unless it says its data is safe."
-    if re.search(r"\bSD_REPORT_ATTENTION\b", every):
-        return _facet("ok", "on failure", text + " This job can also print SD_REPORT_ATTENTION, which files a report.", "or if it asks")
-    if re.search(r"(?<![\w.-])notify\.sh(?![\w-]|\.\w)", every):
-        return _facet("ok", "on failure", text + " This job also names notify.sh, which can notify you.", "can notify")
-    return _facet("ok", "on failure", text)
+def _prompt_proof(wanted: str) -> dict:
+    if wanted:
+        return _facet("ok", "RESULT line", f"The reply's last RESULT: line must match {wanted} or the run fails.")
+    return _facet("gap", "no proof", "The agent exits 0 whatever it concluded, and nothing checks its RESULT: line (JOB_RESULT_OK).")
+
+
+def _speaks(text: str) -> dict:
+    """Each failed run speaks the same way; `sub` is what this job adds to that, where its text names the line or the tool."""
+    each = "A failed run files a report on Today, and pushes to your phone once unless it says its data is safe."
+    if re.search(r"\bSD_REPORT_ATTENTION\b", text):
+        return _facet("ok", "on failure", each + " This job can also print SD_REPORT_ATTENTION, which files a report.", "or if it asks")
+    if re.search(r"(?<![\w.-])notify\.sh(?![\w-]|\.\w)", text):
+        return _facet("ok", "on failure", each + " This job also names notify.sh, which can notify you.", "can notify")
+    return _facet("ok", "on failure", each)
+
+
+def _each(read, runs: list) -> dict:
+    """One facet over every agent the job runs: the one they share, else the first that is not stated."""
+    found = []
+    for run in runs:
+        try:
+            found.append(read(run))
+        except Unread as why:
+            found.append(_facet("unknown", "not read", f"Not read: {why}."))
+    if all(facet == found[0] for facet in found):
+        return found[0]
+    return next((facet for state in ("caution", "unknown", "gap") for facet in found if facet["state"] == state),
+                _facet("unknown", "not read", f"Not read: the command runs {len(found)} agents, and each states its own."))
 
 
 def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
-    """Whether the job runs an agent (None for a file the runner refuses), and its facets by id; `today` is the reader's local day, YYYY-MM-DD."""
+    """Whether the job runs an agent (None where the file does not say it for sure), and its facets by id; `today` is the reader's local day, YYYY-MM-DD."""
     prompt, command = job.values.get("JOB_PROMPT"), job.values.get("JOB_COMMAND")
     if bool(prompt) == bool(command):
         return None, unread(f"the file sets {'both' if prompt else 'neither'} JOB_PROMPT {'and' if prompt else 'nor'} JOB_COMMAND, and the runner refuses it")
-    # A command may be put together from the file's other variables, so each value counts that the runner reads for this
-    # verb. A tool the job is denied is no tool it uses.
-    every = "\n".join(value for name, value in job.values.items() if name not in (PROMPT_ONLY if command else {"JOB_DISALLOWED_TOOLS"}))
-    args = job.values.get("JOB_CLAUDE_ARGS", "") if prompt else every
-    kind = "prompt" if prompt else "command" if AGENT.search(args) else "script"
-    result = job.headers.get("Done when")
-    return kind != "script", {
+    values, refused, result = job.values, _refused(job.values), job.headers.get("Done when")
+    text, unsure, runs = command or "", "", []
+    try:
+        if prompt:
+            text = "\n".join(values.get(name, "") for name in ("JOB_PROMPT", "JOB_CLAUDE_ARGS", "JOB_ALLOWED_TOOLS"))
+            runs = [["claude", *(word for words in commands(values.get("JOB_CLAUDE_ARGS", "")) for word in words)]]
+        else:
+            runs = agents(text)
+    except ValueError as why:
+        unsure = str(why)
+    if unsure:
+        scope = spend = proof = _facet("unknown", "not read", f"Not read: {unsure}.")
+    elif runs:
+        limits, model, wanted = _prompt_scope if prompt else _command_scope, values.get("JOB_MODEL", "") if prompt else "", values.get("JOB_RESULT_OK", "")
+        scope = _each(lambda run: limits(values, _arguments(run)), runs)
+        spend = _each(lambda run: _spend(model, _arguments(run)), runs)
+        proof = _prompt_proof(wanted) if prompt else _command_proof(text, wanted)
+    else:
+        scope = _facet("ok", "script", "A plain command, run as you. The runner limits nothing it touches." + _where(values))
+        spend = _facet("ok", "no model", "The file names no model, so it spends nothing on one. A model that its script starts does not show here.")
+        proof = _facet("ok", "exit code", "The command's exit code is the proof: any but 0 is a failed run.")
+    if refused:
+        scope = _facet("caution", "refused", f"The runner refuses this file, so the job does not run: {refused}.")
+    return True if prompt or runs else None if unsure else False, {
         "owns": _facet("ok", "stated", job.about) if job.about else _facet("gap", "no owner text", "The file has no comment that says what the job owns."),
-        "scope": _scope(job.values, kind, args),
+        "scope": scope,
         "result": _facet("ok", result, result) if result else _facet("gap", "unstated", "No “# Done when:” line: nothing says what a good run leaves behind."),
-        "speaks": _speaks(every),
+        "speaks": _speaks(text),
         "term": _term(job.headers.get("Review by", ""), today),
-        "fails": _fails(job.values.get("JOB_TIMEOUT", "")),
-        "spend": _spend(job.values, kind, args),
-        "proof": _proof(job.values, kind, args),
+        "fails": _fails(values.get("JOB_TIMEOUT", "")),
+        "spend": spend,
+        "proof": proof,
     }

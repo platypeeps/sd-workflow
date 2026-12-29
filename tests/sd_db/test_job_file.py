@@ -56,6 +56,28 @@ class TheJobFile(unittest.TestCase):
     def test_a_line_continued_in_a_string_joins(self):
         self.assertEqual(job_file.read('A="one \\\ntwo"\\\nthree\n').values, {"A": "one twothree"})
 
+    def test_a_variable_the_file_sets_above_is_filled_in_as_bash_does(self):
+        job = job_file.read("A=one\nB=\"$A ${A}x $AB \\$A $LATER\"\nC='$A'\nD=$A/two\nLATER=x\nA+=\" more\"\n")
+        self.assertEqual(job.values, {"A": "one more", "B": "one onex $AB $A $LATER", "C": "$A", "D": "one/two", "LATER": "x"})
+
+    def test_a_command_splits_into_the_words_of_each_simple_command(self):
+        one, many = job_file.ONE, job_file.MANY
+        for text, want in {
+            "a 'b c' \"d;e\" f\\ g '' ';'; h|i && j\nk": [["a", "b c", "d;e", "f g", "", ";"], ["h"], ["i"], ["j"], ["k"]],
+            "a 5 >x 6>y 7 2>&1 <<<z &>w b#c # d; e": [["a", "5", "7", "b#c"]],
+            'a "$B" $C "$@" \\$D \'$E\' "${F:-g}h" $((1 + 2))': [["a", one, many, many, "$D", "$E", one + "h", many]],
+            'a "$(b "c ) d" | e)" f; (g; h) >i': [["b", "c ) d"], ["e"], ["a", one, "f"], ["g"], ["h"]],
+            "a \\\nb": [["a", "b"]], "": [], " \n": [],
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(job_file.commands(text), want)
+
+    def test_a_command_whose_words_cannot_be_told_is_no_answer(self):
+        for text, why in {"a 'b": "quote", 'a "b': "quote", "a `b`": "backtick", "a <<E\nb\nE": "heredoc", "a <(b)": "redirection", "a >": "redirection", "a $(b": "parenthesis", "a) b": "parenthesis",
+                          "a $'b'": r"a \$ form", 'a "${b:-"c"}"': r"a \$ form", "(" * 5000: "too deep"}.items():
+            with self.subTest(text=text[:20]), self.assertRaisesRegex(ValueError, why):
+                job_file.commands(text)
+
     def test_an_open_quote_is_no_answer(self):
         with self.assertRaisesRegex(ValueError, "a quote opened on line 2 is never closed"):
             job_file.read('# Review by: 2027-01-01\nJOB_PROMPT="never ends\n# Done when: x\n')

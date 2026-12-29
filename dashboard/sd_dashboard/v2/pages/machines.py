@@ -96,13 +96,13 @@ ROUTINE_NAMED = re.compile(r"the '([a-z0-9][a-z0-9_-]{0,99})' routine")
 ROUTINE_READ = re.compile(r"sd store get sys\.routine ([^\s'\"`;|&<>()\\]+)")
 #: The prefix `records.edit_row` gives the note that keeps a replaced body (sd:11253).
 OLD_BODY = re.compile(r"Old body, before the edit by (.+?):\n\n", re.DOTALL)
-#: A job file is a few lines; a larger one is read this far.
+#: A job file is a few lines; a larger one is not read, as half of one would state half its settings.
 JOB_FILE_BYTES = 64 * 1024
 
 
 def job_text(dirs, name: str) -> str:
     """The text of the job file `cron-jobs.sh` runs, the first of `dirs` that holds `<name>.job`; ValueError with the
-    reason for a file not found or not read."""
+    reason for a file not found, not read or over JOB_FILE_BYTES."""
     from pathlib import Path
 
     path = next((Path(folder) / f"{name}.job" for folder in dirs if (Path(folder) / f"{name}.job").is_file()), None)
@@ -110,9 +110,12 @@ def job_text(dirs, name: str) -> str:
         raise ValueError(f"no job file {name}.job in {', '.join(str(folder) for folder in dirs)}")
     try:
         with path.open("rb") as handle:
-            return handle.read(JOB_FILE_BYTES).decode("utf-8", "replace")
+            found = handle.read(JOB_FILE_BYTES + 1)
     except OSError as failure:
         raise ValueError(f"the job file {path} could not be read: {failure.strerror or failure}") from failure
+    if len(found) > JOB_FILE_BYTES:
+        raise ValueError(f"the job file {path} is larger than {JOB_FILE_BYTES // 1024} KiB")
+    return found.decode("utf-8", "replace")
 
 
 def stated(dirs, name: str, today: str) -> dict:
