@@ -40,7 +40,9 @@ names the commit it read so the reader can tell.
 A write takes no path (R10-D6): it stamps the checkout the caller stands in,
 which must be a checkout of an auto repository. Tracked files are written only
 on a feature branch; on the default branch the write lays the untracked files
-and says the rest needs a worktree.
+and says the rest needs a worktree. A guest or minimal repository gets its
+untracked files on any branch, beside the refusal of the tracked ones
+(sd:16280); any other refusal writes nothing.
 
 Employer repositories -- any owner not in `configured_owners` -- are adapted, never
 changed in their settings: they keep their protection, so they get no
@@ -380,6 +382,8 @@ class Plan:
     refused: list[str] = dataclasses.field(default_factory=list)
     #: `branch_protection`'s state, or "" where it was not asked.
     protection: str = ""
+    #: The `refused` line that only says this class takes no tracked file; a write still lays the local ones (sd:16280).
+    class_refusal: str = ""
 
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.root, "slug": self.slug, "base": self.base, "protection": self.protection or None,
@@ -646,9 +650,12 @@ def settings_text(current: str | None) -> str:
     Additive only: every other key and rule stays, except that a second
     copy of a baseline rule goes. A file that already carries every rule
     once comes back byte for byte. Raises ValueError on a file
-    that is not a settings object.
+    that is not a settings object, or that repeats a key: the parser
+    keeps the last copy, so a rewrite would drop the others (sd:16280).
     """
-    data = {} if current is None else json.loads(current)
+    from sd_ship_dispositions import unique_object  # noqa: PLC0415 - the ship modules load only for a stamp
+
+    data = {} if current is None else json.loads(current, object_pairs_hook=unique_object)
     if not isinstance(data, dict):
         raise ValueError("not a JSON object")
     permissions = data.setdefault("permissions", {})
@@ -709,7 +716,7 @@ def additive_block(current: str | None, rendered: str) -> tuple[str, int]:
     lines the full refresh would have dropped.
     """
     if not current or sd_lib.LOCAL_BLOCK_START not in current:
-        return rendered, 0
+        return legacy_notes(current or "", rendered)
     old = current.splitlines(keepends=True)
     new = rendered.splitlines(keepends=True)
     begin = next(i for i, line in enumerate(old) if sd_lib.LOCAL_BLOCK_START in line)
@@ -723,6 +730,37 @@ def additive_block(current: str | None, rendered: str) -> tuple[str, int]:
         elif tag in ("delete", "replace"):
             kept += i2 - i1
     return "".join(merged), kept
+
+
+def legacy_notes(current: str, rendered: str) -> tuple[str, int]:
+    """`rendered` with the lines of `current`'s old-marker block it dropped, and how many (sd:16280).
+
+    No reader found that block, so its live lines answer nothing: the render carries the ones that still
+    count, and any other goes back as a comment. The installer's own prose and placeholders stay out.
+    A line the reader would refuse may be a mistyped denial, so it raises SystemExit, as the installer does.
+    """
+    installer = _installer()
+    begin, end = sd_lib.LOCAL_BLOCK_START, sd_lib.LOCAL_BLOCK_END
+    migrated = installer.migrated(current)
+    if migrated == current:
+        return rendered, 0
+    old = migrated.split(begin, 1)[1].split(end, 1)[0].split("\n")
+    head, rest = rendered.split(begin, 1)
+    body, tail = rest.split(end, 1)
+    new = body.split("\n")
+    ours = {line.strip() for line in [*new, *installer.DEFAULT_BLOCK_BODY.split("\n"), *installer.LEGACY_BLOCK_PROSE]}
+    merged: list[str] = []
+    for _, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        for line in old[i1:i2]:
+            text = line.strip()
+            if not text or text in ours:
+                continue
+            if not text.startswith("#") and ":" not in text:
+                raise SystemExit("error: the old block has a line that is neither a comment nor `key: value`; "
+                                 "fix it by hand, then re-run")
+            merged.append(line if text.startswith("#") else f"    # {text}")
+        merged.extend(new[j1:j2])
+    return f"{head}{begin}" + "\n".join(merged) + f"{end}{tail}", len(merged) - len(new)
 
 
 def gitignore_text(current: str | None) -> str:
@@ -989,6 +1027,7 @@ def _plan_repo(root: pathlib.Path, remote: str | None, *, pin: str, tree: Tree,
         if mode in sd_lib.SETTLED_MODES:
             plan.refused.append(f"tracked files: the local block says mode {mode}; a {mode} repository "
                                 "carries none of the framework's files")
+            plan.class_refusal = plan.refused[-1]
         else:
             answer = sd_lib.remote_permits_full(root, ask=ask)
             if answer.full or sd_lib.coownership_only(answer):
@@ -998,8 +1037,10 @@ def _plan_repo(root: pathlib.Path, remote: str | None, *, pin: str, tree: Tree,
                 tracked_changes(plan, tree, propose, pin=pin, owned=owned and answer.full,
                                 self_install=self_install, protection=protection, ci=ci)
             else:
-                plan.refused.append(f"tracked files: {answer.reason}; the stamp writes only where the "
+                plan.refused.append(f"tracked files: {answer.reason}; the stamp writes them only where the "
                                     "remote permits full mode, or where co-ownership alone says no")
+                if answer.answered:  # a remote that did not answer names no class
+                    plan.class_refusal = plan.refused[-1]
     if guest:
         guest_settings(plan, root, tracked, propose)
 
@@ -1226,7 +1267,7 @@ def write_here(rows: list[tuple[pathlib.Path, str | None]], cwd: pathlib.Path, p
         if held:
             plan.adapted.append(f"tracked files not written ({', '.join(held)}): this checkout is on its "
                                 "default branch; run from a worktree on a feature branch")
-    if not plan.refused:
+    if all(line == plan.class_refusal for line in plan.refused):
         apply(plan, root)
     return plan
 

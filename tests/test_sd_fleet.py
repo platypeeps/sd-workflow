@@ -569,6 +569,90 @@ class Write(Fleet):
         self.assertTrue((root / "CLAUDE.local.md").is_file())
         self.assertEqual(git(root, "status", "--porcelain", "--untracked-files=no"), before)
 
+    def test_a_guest_or_minimal_checkout_gets_its_local_files_and_no_tracked_one(self) -> None:
+        """sd:16280: the class refusal is about tracked files, so it must not hold back the untracked ones."""
+        def old(mode: str) -> str:
+            return f"mine\n\n{sd_install.BLOCK_BEGIN}\n    mode: {mode}\n{sd_install.BLOCK_END}\n"
+
+        shapes = (("guest", remote(), old("guest")), ("minimal", remote(), old("minimal")),
+                  ("fork", remote(fork=True), None), ("visitor", remote(admin=False), None))
+        for name, ask, local in shapes:
+            with self.subTest(name):
+                root, url = self.repo(name, local=local)
+                into = self.worktree(root, "chore/stamp")
+                if local:
+                    (into / "CLAUDE.local.md").write_text(local, encoding="utf-8")
+                code, _ = self.run_stamp([(root, url)], cwd=into, ask=ask, dry_run=False)
+                self.assertEqual(code, sd_fleet.EXIT_REFUSED)  # the tracked files are still refused, and said so
+                block = (into / "CLAUDE.local.md").read_text(encoding="utf-8")
+                self.assertIn("# Parallel work follows", block)
+                self.assertEqual(block.startswith("mine\n"), bool(local))
+                self.assertEqual(set(snapshot(into)) - {".git"},
+                                 {"README.md", "CLAUDE.local.md", sd_fleet.LOCAL_SETTINGS_PATH})
+                [again] = self.plan([(root, url)], cwd=into, ask=ask, dry_run=False)
+                self.assertEqual(again["changes"], [])
+
+    def test_any_other_refusal_still_writes_nothing(self) -> None:
+        """A remote that did not answer names no class, and a half-open block or a bad exemption file is a fault."""
+        guest = f"{sd_install.BLOCK_BEGIN}\n    mode: guest\n"
+        shapes = (("silent", lambda endpoint, root: (None, "gh: no network"), None, {}),
+                  ("half-open", remote(), guest, {}),
+                  ("bad-exempt", remote(), f"{guest}{sd_install.BLOCK_END}\n", {sd_fleet.FLEET_PATH: "{nope"}))
+        for name, ask, local, files in shapes:
+            with self.subTest(name):
+                root, url = self.repo(name, files, local=local)
+                before = snapshot(root)
+                code, _ = self.run_stamp([(root, url)], cwd=root, ask=ask, dry_run=False)
+                self.assertEqual((code, snapshot(root)), (sd_fleet.EXIT_REFUSED, before))
+
+    def test_local_settings_with_a_duplicate_key_are_refused_and_left_whole(self) -> None:
+        """sd:16280 lane review: the parser keeps the last of two equal keys, so a rewrite dropped the first."""
+        block = f"{sd_install.BLOCK_BEGIN}\n    mode: guest\n{sd_install.BLOCK_END}\n"
+        for name, text in (("top", '{"env": {"A": "1"}, "env": {"B": "2"}}\n'),
+                           ("nested", '{"permissions": {"allow": ["Bash(a)"], "allow": ["Bash(b)"]}}\n')):
+            with self.subTest(name):
+                root, url = self.repo(name, local=block)
+                settings = root / sd_fleet.LOCAL_SETTINGS_PATH
+                settings.parent.mkdir()
+                settings.write_text(text, encoding="utf-8")
+                before = snapshot(root)
+                code, out = self.run_stamp([(root, url)], cwd=root, dry_run=False)
+                self.assertEqual(settings.read_text(encoding="utf-8"), text)
+                self.assertEqual((code, snapshot(root)), (sd_fleet.EXIT_REFUSED, before))
+                self.assertIn(f"{sd_fleet.LOCAL_SETTINGS_PATH}: unreadable (duplicate JSON object key)", out)
+
+    def old_block(self, body: str) -> str:
+        """A file whose block carries the markers the installer wrote until 2026-09-06, which no reader finds."""
+        begin, end = (old for old, _ in sd_install.LEGACY_BLOCK_MARKERS)
+        return f"above\n\n{begin}\n{body}{end}\nbelow\n"
+
+    def test_a_legacy_block_keeps_the_operators_notes_and_reads(self) -> None:
+        """sd:16280 review: the refresh of an old-marker block rebuilt it from the template, comments gone."""
+        prose = [line for line in sd_install.LEGACY_BLOCK_PROSE if "WORKFLOW.md" not in line]
+        local = self.old_block("\n".join(prose) + "\n\n    mode: full\n    mode: guest\n"
+                               "    # the unit suite: the default runs e2e\n    test: make old\n    test: make unit\n"
+                               "    check: <the command that verifies this repo, e.g. `make check`>\n    # last note\n")
+        root, url = self.repo("legacy", local=local)
+        code, _ = self.run_stamp([(root, url)], cwd=root, ask=remote(fork=True), dry_run=False)
+        self.assertEqual(code, sd_fleet.EXIT_REFUSED)  # the tracked files only
+        text = (root / "CLAUDE.local.md").read_text(encoding="utf-8")
+        for note in ("    # the unit suite: the default runs e2e\n", "    # test: make old\n", "    # last note\n"):
+            self.assertIn(note, text)
+        self.assertEqual((text.startswith("above\n\n"), text.endswith("\nbelow\n")), (True, True))
+        self.assertIn("# Parallel work follows", text)
+        # The old prose and the placeholder stay out: live, one stops the reader and the other is an answer.
+        self.assertEqual(sd_lib.parse_local_block(text), {"mode": "guest", "test": "make unit"})
+        [again] = self.plan([(root, url)], cwd=root, ask=remote(fork=True), dry_run=False)
+        self.assertEqual(again["changes"], [])
+
+    def test_a_legacy_block_line_the_reader_refuses_is_refused_and_left_whole(self) -> None:
+        """A mistyped denial must neither vanish nor turn into a comment, so the operator fixes it."""
+        root, url = self.repo("mistyped", local=self.old_block('    mode: guest\n    reviewers ""\n'))
+        before = snapshot(root)
+        code, out = self.run_stamp([(root, url)], cwd=root, ask=remote(fork=True), dry_run=False)
+        self.assertEqual((code, snapshot(root)), (sd_fleet.EXIT_REFUSED, before))
+        self.assertIn("CLAUDE.local.md: the old block has a line that is neither", out)
+
     def test_master_without_origin_head_is_a_default_branch(self) -> None:
         root, remote_url = self.repo("old")
         git(root, "branch", "-m", "main", "master")
