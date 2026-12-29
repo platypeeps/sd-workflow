@@ -47,6 +47,7 @@ from sd_lane_base import (
     Note,
     Queue,
     Stop,
+    _members,
     declared_base,
     hub_database,
     lane_base,
@@ -881,7 +882,7 @@ def resolve_ended(row: dict[str, Any], queue: Queue) -> dict[str, str]:
     from sd_db import writes  # noqa: PLC0415
     from sd_db.database import connect  # noqa: PLC0415
 
-    items = [int(item) for item in dict.fromkeys([row.get("item"), *(row.get("closes") or ())])]
+    items = sorted(_members(row), key=lambda each: each != row.get("item"))  # its own item first
     try:
         connection = connect(hub_database(queue.environ), write=True)
     except Exception as error:  # noqa: BLE001 -- the entry passed; its followups stay open

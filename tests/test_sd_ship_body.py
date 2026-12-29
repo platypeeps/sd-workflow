@@ -332,7 +332,8 @@ class CitedIdTests(unittest.TestCase):
                                ("feat: x\n\n```\nRefs: sd:42\n```", set()), ("feat: x\n\nRefs: #42", set())):
             with self.subTest(message=message):
                 self.assertEqual(sd_ship_body.trailer_refs([(one, message)]), named)
-        undone = [(two, f"revert: x\n\nThis reverts commit {one}."), (one, "feat: x\n\nRefs: sd:42")]
+        # A revert names its item as every commit does; that is no slice of it (review of sd:16349).
+        undone = [(two, f"revert: x\n\nThis reverts commit {one}.\n\nRefs: sd:42"), (one, "feat: x\n\nRefs: sd:42")]
         self.assertEqual(sd_ship_body.trailer_refs(undone), set())
 
     def test_a_closes_trailer_under_a_cherry_pick_line_cites(self) -> None:

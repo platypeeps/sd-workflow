@@ -70,7 +70,7 @@ def follow_build(refused: BuildRefused, reads: int, again: list[str] | None, wri
 
 
 def delivering_entry(connection: Any, repository: str, item: int, *, cancelled: bool = False) -> dict[str, Any] | None:
-    """The newest entry not cancelled that delivers `item`: its own, or a bundle's that `closes` it, whoever
+    """The newest entry not cancelled that holds `item`: its own, or a bundle's that `closes` it or lands a slice, whoever
     enqueued it (`--mine` too, lead review round 4 of sd:11249). With `cancelled`, a cancelled one too: `--mine`
     reads an operator's cancel as the item's end (lead review round 6 of sd:11249); enqueue refuses a second live
     entry, so none older still runs behind it.
@@ -80,7 +80,7 @@ def delivering_entry(connection: Any, repository: str, item: int, *, cancelled: 
     """
     order = enqueue_order(connection, repository)
     return max((row for row in stored(connection, repository) if (cancelled or row.get("status") != "cancelled")
-                and str(item) in {str(row.get("item")), *(str(number) for number in row.get("closes") or ())}),
+                and item in _members(row)),
                key=lambda row: order.get(row["id"], 0), default=None)
 
 

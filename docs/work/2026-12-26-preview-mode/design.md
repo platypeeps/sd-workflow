@@ -239,7 +239,7 @@ One item per train. Each slice is one teammate run on it, or one Build press.
 
 The code left three gaps. Slice 8 closed the first.
 
-1. Closed: a Build press lands a slice. A build whose commits name its item with `Refs:` alone enqueues `--associate-only` (`lib/sd_db/build_run_lane.py`). The merge returns the item to ready. In a mixed bundle the `Closes:` items deliver and the `Refs:` items return to ready. A branch that names no item of its build still ends blocked.
+1. Closed: a Build press lands a slice. A build whose commits name its item with `Refs:` alone enqueues `--associate-only` (`lib/sd_db/build_run_lane.py`). The merge returns the item to ready. In a mixed bundle the `Closes:` items deliver and the `Refs:` items return to ready. A branch that names no item of its build still ends blocked, and so does one whose slice is reverted. A blocked build's branch enqueued by hand (`sd-ship lane enqueue --build N`) lands the same way.
 2. `sd builds beat --start` refuses a second open branch in a repository unless `--reason` is `state-move`, `in-lane` or `urgent` (`source:lib/sd_db/teammate.py::SECOND_BRANCH`). A slice is none of these. Question 2 rules it.
 3. `--item N` refuses from a checkout of another repository, as `item_repository_mismatch` (`lib/sd_pack/sd_ship_no_item.py`). So one item cannot carry slices in two repositories. The `trains` field gives each further repository its own member item.
 

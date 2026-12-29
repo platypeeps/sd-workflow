@@ -53,7 +53,7 @@ from sd_lane_base import (
     this_host,
 )
 from sd_lane_git import at_head, catch_up_of, caught_up, read_git
-from sd_lane_owners import refuse_delivered, refuse_unowned_manual
+from sd_lane_owners import entry_slices, refuse_delivered, refuse_unowned_manual
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,
@@ -135,9 +135,10 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
         check_convention(worktree, title, base, head, queue.environ, skip, queue=queue, items=(item, *closes))
         check_contribution(worktree, queue, item, body, head)
         check_docs(worktree, body, base)
+        commits = unreverted(worktree, head, branch_commits(worktree, base, head, skip), base)
+        parents = branch_parents(worktree, base, head)
+        entry.update(on_hub(queue, lambda connection: entry_slices(connection, entry, commits, parents), write=False))
         if claim == "deliver":  # an associate-only claim closes nothing (sd:3365)
-            commits = unreverted(worktree, head, branch_commits(worktree, base, head, skip), base)
-            parents = branch_parents(worktree, base, head)
             cited, left = on_hub(queue, lambda connection: (
                 cited_closes(connection, item, body, commits, closes, parents, branch),
                 left_cited(connection, branch, body, commits, parents)))
@@ -155,7 +156,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
         as_prepare(sd_ship_body.refuse_long_body, entry["body"], item)  # with the sections added above (sd:15936)
-        refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
+        refuse_live(fresh, item, branch, [*entry["closes"], *entry.get("slices", ())])  # cited closes too, before the push
         on_hub(queue, lambda connection: refuse_delivered(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
@@ -277,11 +278,9 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
     (`Supervisor.enqueuing`), over every member the branch cites, whatever the body says: a `Refs:` line keeps an
     item open but does not take its design.md out of the tree (lead review of sd:11280). A hold there refuses.
 
-    Then the lane's reading of the body: a member a `Refs:` line keeps open, or one the operator cancelled on
-    its own (`build.left`), is no item; naming one with --item would close or refuse it. A member the
-    supervisor found asked, or an item outside a rebuilt bundle, refuses unless a `Refs:` line keeps it open:
-    the supervisor writes that line itself, and this reads the body as it is. A member whose design the
-    lane's set leaves out refuses too."""
+    Then the lane's reading of the body: a member a `Refs:` line keeps open, or one the operator cancelled on its own
+    (`build.left`), is no item. A member the supervisor found asked, or an item outside a rebuilt bundle, refuses
+    unless a `Refs:` line, which the supervisor writes itself, keeps it open; so does a design the set leaves out."""
     import sd_ship_body  # noqa: PLC0415
     require_sd_db()
     from sd_db import build  # noqa: PLC0415
@@ -306,7 +305,7 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
         raise LaneError(f"the branch delivers only design {', '.join(f'sd:{item}' for item in items)} once the "
                         f"body's `Refs:` lines and lone cancels keep the rest open, and a design ships with "
                         f"code; nothing was queued")
-    return (items, "deliver") if items or cited & set(members) else (slices[:1], "associate-only")
+    return (items, "deliver") if items else (slices[:1], "associate-only")
 
 
 def session_field(environ: dict[str, str]) -> dict[str, str]:
@@ -874,7 +873,8 @@ def side_pass(worktree: pathlib.Path, head: str,
     first = publish_git(worktree, "rev-list", "--first-parent", f"--max-count={len(commits)}", head)
     line = set(first.stdout.split()) if first and first.returncode == 0 else {sha for sha, _ in commits}
     proved = {sha: _undone(worktree, sha, sides[sha], commits, line) for sha, message in commits
-              if sha in sides and sd_ship_body.cited_ids("", [(sha, message)])}
+              if sha in sides and (sd_ship_body.cited_ids("", [(sha, message)]) or
+                                   sd_ship_body.trailer_refs([(sha, message)]))}
     return ([(sha, "" if proved.get(sha) else message) for sha, message in commits],
             {sha for sha, verdict in proved.items() if verdict is not None})
 
@@ -1041,7 +1041,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
 
     A `revert:` commit that names no sha escapes `sd_ship_body.kept_commits`:
     system sd:8242 closed though the branch undid its commit and fixes. A
-    commit with a `Closes:` line counts as undone when the files it
+    commit with a `Closes:` or `Refs:` line counts as undone when the files it
     changed read at `head` as before it, or as at `head`'s merge base
     with `origin/<base>`, and a revert put them there. The second read
     catches a cited commit stacked on an earlier one, or one main moved
@@ -1301,7 +1301,7 @@ def unreverted(worktree: pathlib.Path, head: str, commits: list[tuple[str, str]]
     kept = []
     moved: dict[str, str] = {}
     for index, (sha, message) in enumerate(listed):
-        if (sha not in settled and "Closes:" in message
+        if (sha not in settled and ("Closes:" in message or "Refs:" in message)
               and any(sd_ship_body.reverts_another(later) for _, later in commits[:index])):
             names = [name for name in fields("diff-tree", "--no-commit-id", "--name-only", "-z", "-r", sha) or [] if name]
             # The cited commit's own renames, new name to old: a failed read keeps the commit.

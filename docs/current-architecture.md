@@ -110,7 +110,9 @@ advance.
 merge co-delivers; the merge adds `Delivers:` for each. A body `Closes:` line is refused, and the title and
 commit `Delivers:` lines close nothing. Co-delivery needs `--deliver`: an `--associate-only` claim closes nothing. A build enqueues
 `--deliver` for the items its commits' `Closes:` trailers name, or `--associate-only` when they carry `Refs:` trailers
-alone; the merge returns each item only a `Refs:` trailer names to ready. `prepare` strips any other owned line from the
+alone. The entry lists each item only a `Refs:` trailer names in `slices` and holds it as it holds `closes`; the
+merge returns it to ready, on the next hub tick when the build was blocked and `lane enqueue --build` took its
+branch (`build.ready_slices`). A reverted commit's trailers name nothing. `prepare` strips any other owned line from the
 supplied body and lists it in the result's `normalized`. `Refs:` is not owned; its items stay open.
 Without `--body-file`, `prepare` reads the open pull request's live body; `body_source` names the source.
 `sd-ship body --item <item> [--body-file <file>] [--pr <n>]` prints the body `prepare` would publish

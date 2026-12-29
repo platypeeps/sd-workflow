@@ -25,7 +25,7 @@ A body line `Refs: sd:A, sd:B` names related or partial items; the merge adds no
 The first prepare of an item names its claim, or it refuses.
 Give `--deliver` to the item's last PR and `--associate-only` to each earlier PR.
 A build and `lane enqueue --build` choose it from the commit trailers: `Closes: sd:N` delivers, and `Refs: sd:N` alone associates.
-After a build's associated slice merges, its item is ready again.
+After a build's associated slice merges, its item is ready again, a blocked build's enqueued by hand too.
 A forgotten `--deliver` leaves the row open with its code on the default branch.
 A branch of design records (`docs/work/`) and instruction files alone cannot `--deliver`; it associates.
 A task or followup takes `--deliver` without an acceptance file.

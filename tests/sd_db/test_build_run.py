@@ -281,7 +281,7 @@ FAKE = textwrap.dedent('''
         items = re.findall(r"^- sd:(\\d+)", prompt, re.M)
         # The last item the brief lists once: a Retry's brief names the lead again (sd:15286).
         skip = list(dict.fromkeys(items))[:-1]
-        items = [] if mode == "none" else skip if mode in (
+        items = [] if mode in ("none", "refs-reverted") else skip if mode in (
             "skip", "skip-partial", "skip-dirty", "mixed", "refs-partial") else items
         if mode == "skip-design":  # cites every item but the designs
             items = [item for item in items if item not in designs]
@@ -299,6 +299,12 @@ FAKE = textwrap.dedent('''
             Path("slice.txt").write_text("one slice\\n")
             git("add", "slice.txt")
             git("-c", "commit.gpgsign=false", "commit", "-qm", f"feat: a slice\\n\\nRefs: sd:{last}")
+        if mode == "refs-reverted":  # beside a commit that cites nothing: a slice, then a hand revert that names no sha
+            [slice_of] = dict.fromkeys(re.findall(r"^- sd:(\\d+)", prompt, re.M))
+            for text, what in (("one slice\\n", "feat: a slice"), (None, "revert: drop the slice")):
+                Path("slice.txt").write_text(text) if text else Path("slice.txt").unlink()
+                git("add", "-A", "slice.txt")
+                git("-c", "commit.gpgsign=false", "commit", "-qm", f"{what}\\n\\nRefs: sd:{slice_of}")
         if mode in ("skip-partial", "refs-partial"):  # the skipped item's unfinished work: a commit with no `Closes:` trailer
             Path("partial.txt").write_text("half done\\n")
             git("add", "partial.txt")
@@ -1742,6 +1748,17 @@ class Supervise(Case):
         self.plan(claude=["refs-partial"], sd_review=["clean"])
         self.assertEqual(self.supervisor().run().get("step"), "enqueued")
         self.assertEqual(self.statuses(), ["in_progress", "blocked"])
+
+    def test_a_reverted_slice_lands_nothing(self):
+        """Review of sd:16349: the slice was undone by a `revert:` that names no sha, and what is left cites no item;
+        the run enqueued that work under the slice's item."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["refs-reverted"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("outcome"), "blocked")
+        self.assertIn("delivers no item", ended.get("blocked", ""))
+        self.assertFalse([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]])
 
     def test_a_slice_whose_item_asked_a_question_waits_on_the_operator(self):
         """sd:16349: a `Refs:` line lands no slice of an item whose question is open, as a `Closes:` one does not."""
@@ -14052,7 +14069,7 @@ EXEC_DRIVER = textwrap.dedent('''
         patch.start()
     tools = build_run.Tools(**plan["tools"])
     ended = build_run.Supervisor(db, plan["run"], tools=tools, log_root=Path(plan["logs"]), environ=plan["env"],
-                                 cited=lambda *_: set(plan["items"]), beat_seconds=0.2, timeout=60, grace=0.5).run()
+                                 cited=lambda *_, refs=False: set() if refs else set(plan["items"]), beat_seconds=0.2, timeout=60, grace=0.5).run()
     Path(plan["result"]).write_text(json.dumps(ended))
 ''')
 

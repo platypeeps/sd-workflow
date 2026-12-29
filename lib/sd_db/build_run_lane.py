@@ -205,7 +205,7 @@ class LaneSteps:
         # A member a `Refs:` trailer alone names has a slice on the branch: it lands, its item stays open (sd:16349).
         delivered, slices, asked, outside, held = build.delivery_hold(
             self.db, self.row["build"], [self.lead, *self.others], cited, self.row["asked_since"],
-            self.referred(self.commits(f"{self.base()}..{head}")))
+            self.referred(head))
         lands = [*delivered, *slices]
         if held:  # all asked delivers nothing to retry; any other hold names what to settle first
             return self.finish("blocked", f"{held}, then Retry" if lands else held)

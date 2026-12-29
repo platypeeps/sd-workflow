@@ -614,7 +614,7 @@ def add_entry(queue: Queue, entry: dict[str, Any],
     def append_last(entries: list[dict[str, Any]]) -> dict[str, Any]:
         if guard is not None:
             guard(entries)
-        refuse_live(entries, entry["item"], entry.get("branch"), entry.get("closes"))
+        refuse_live(entries, entry["item"], entry.get("branch"), sorted(_members(entry)))
         entry["position"] = max((int(row.get("position") or 0) for row in entries), default=0) + 1
         for row in entries:  # an unsettled train of the item's earlier entry guards this one now (sd:9923)
             if row.get("item") == entry["item"] and TRAIN_SENT in row:
@@ -667,10 +667,11 @@ def breaker_way_out(row: dict[str, Any]) -> str | None:
 
 
 def _members(row: dict[str, Any]) -> set[int]:
-    """The items an entry delivers: its item and its closes, each a whole number; anything else names none."""
+    """The items an entry holds (`reads.lane_carried`): its item, its closes and its slices, each a whole number;
+    anything else names none."""
     found: set[int] = set()
-    closes = row.get("closes")  # stored JSON of any shape: one that is no list names no item
-    for value in [row.get("item"), *(closes if isinstance(closes, (list, tuple)) else ())]:
+    lists = [row.get("closes"), row.get("slices")]  # stored JSON of any shape: one that is no list names no item
+    for value in [row.get("item"), *(each for named in lists if isinstance(named, (list, tuple)) for each in named)]:
         if isinstance(value, int) and not isinstance(value, bool):
             found.add(value)
         elif isinstance(value, str) and value.isascii() and value.isdigit():
@@ -680,7 +681,7 @@ def _members(row: dict[str, Any]) -> set[int]:
 
 def refuse_live(entries: list[dict[str, Any]], item: int, branch: object, closes: object) -> None:
     """Refuse an entry a live one already claims (sd:11087): a pending, running or tripped entry for `item`, on
-    `branch`, or sharing any item of `item` and `closes` with its item and closes. The live entry is the
+    `branch`, or sharing any item of `item` and `closes` with those it holds (`_members`). The live entry is the
     claim, so the refusal names it and says to watch it, or for a tripped one, to release or cancel it
     (pack sd:13602); an ended entry claims nothing."""
     mine = _members({"item": item, "closes": closes})  # `closes` may be a stored entry's: read as one is

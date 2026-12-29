@@ -918,9 +918,9 @@ def _trailer_lines(message: str) -> list[str]:
 
 def trailer_refs(commits, parents=None) -> set[int]:
     """The ids a `Refs:` line in the trailer block of a branch commit names, less a reverted commit's: work on an
-    item the merge leaves open (sd:16349)."""
-    return {int(number) for _sha, message in kept_commits(commits, parents) for line in _trailer_lines(message)
-            if (match := _REFS.match(line)) for number in _TITLE_ID.findall(match[1])}
+    item the merge leaves open (sd:16349). A revert's own line names the item whose work it took out: no slice."""
+    return {int(number) for _sha, message in kept_commits(commits, parents) if not reverts_another(message)
+            for line in _trailer_lines(message) if (match := _REFS.match(line)) for number in _TITLE_ID.findall(match[1])}
 
 
 def cited_sources(body: str, commits, parents=None) -> dict[int, str]:

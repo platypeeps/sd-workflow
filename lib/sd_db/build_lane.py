@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 from collections.abc import Collection
+from datetime import datetime
 from typing import Any
 
 from . import paths, reads, writes
@@ -55,6 +56,7 @@ from .build_base import (
     _url_waits,
     aboard,
     asked_since,
+    branch_run,
     design_left,
     draft_design,
     github_repository,
@@ -99,6 +101,7 @@ from .build_queue import (
     lane_failed_beside,
     lane_said,
     lead_asks,
+    left,
     left_with_commits,
     queue,
     retry,
@@ -1153,6 +1156,65 @@ def delivery_hold(connection, build: int, members: list[int], cited: Collection[
                                               f"{', '.join(f'sd:{item}' for item in delivered)}, and a design ships "
                                               f"with code; settle what held the code items")
     return delivered, slices, asked, outside_rebuild(connection, build, cited), None
+
+
+def branch_slices(connection, branch: str, cited: Collection[int], referred: Collection[int]) -> list[int]:
+    """The items a lane entry on `branch` lands a slice of (`delivery_hold`), of the build bundle whose newest run
+    published it; none for a branch no build published (sd:16349)."""
+    ran = branch_run(connection, branch)
+    if ran is None:
+        return []
+    newest = run(connection, ran["id"])
+    members = [member["item"] for member in newest["members"]]
+    return delivery_hold(connection, newest["build"], members, cited, newest["asked_since"],
+                         set(referred) - left(connection, branch, members))[1]
+
+
+def ready_slices(connection) -> list[int]:
+    """Return to ready each blocked item whose blocked build's branch a hand enqueue then merged as a slice; the items
+    (sd:16349). The run had ended, so `merged` never sees that merge.
+
+    The merge answers the block only when the item's newest uncancelled entry names it a slice, is on that
+    build's branch and finished after the build ended. The build goes to `done` in the same transaction, so a
+    second tick, or an item blocked again by hand, moves nothing."""
+    rows = connection.execute(
+        "SELECT build.id, build.item, build.ended, runner_run.id AS run, runner_run.branch FROM build "
+        "JOIN item ON item.id = build.item JOIN runner_run ON runner_run.build = COALESCE(build.parent, build.id) "
+        "WHERE build.scope = ? AND build.status = 'blocked' AND item.status IN ('blocked', ?) "
+        "AND build.id = (SELECT MAX(id) FROM build AS newer WHERE newer.item = build.item AND newer.scope = build.scope) "
+        "AND runner_run.run = (SELECT MAX(run) FROM runner_run AS newer WHERE newer.build = runner_run.build) "
+        "ORDER BY build.item", (SCOPE, writes.PARKED)).fetchall()
+    lanes = reads.lane_entries_by_item(connection) if rows else {}
+    readied = []
+    for row in rows:
+        entry = next((entry for _key, _first, entry in reversed(lanes.get(row["item"], []))
+                      if entry.get("status") != "cancelled"), {})
+        if (entry.get("status") != "merged" or entry.get("delivery_pending") or entry.get("branch") != row["branch"]
+                or row["item"] not in (entry.get("slices") or ()) or not _later(entry.get("finished_at"), row["ended"])):
+            continue
+        try:
+            with transaction(connection):
+                if connection.execute(
+                        "UPDATE build SET status = 'done', result = ? WHERE id = ? AND status = 'blocked' AND ended = ?",
+                        (f"lane entry {entry['id']} merged a slice of it after the run ended", row["id"],
+                         row["ended"])).rowcount != 1:
+                    continue
+                item = connection.execute("SELECT status, fields FROM item WHERE id = ?", (row["item"],)).fetchone()
+                if writes.status_under_park(item) == "blocked":
+                    transition(connection, row["item"], "ready", who="build",
+                               reason=f"lane entry {entry['id']} merged a slice of it, from build run {row['run']}")
+                    readied.append(row["item"])
+        except writes.TransitionRefused:
+            continue  # a row only its source moves: one refusal must not stop the tick
+    return readied
+
+
+def _later(stamp: Any, than: Any) -> bool:
+    """Whether ISO time `stamp` is at or after `than`; False when either does not read."""
+    try:
+        return datetime.fromisoformat(stamp) >= datetime.fromisoformat(than)
+    except (TypeError, ValueError):
+        return False
 
 
 def landed(connection, branch: str) -> bool:

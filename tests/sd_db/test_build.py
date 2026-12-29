@@ -5644,6 +5644,27 @@ class StaleClaims(Case):
                 self.assertEqual(self.release(), released)
         self.assertEqual(self.statuses([item]), ["ready"])
 
+    def test_a_merge_readies_a_blocked_slice_only_when_it_answers_that_block(self):
+        """Review of sd:16349: a merge older than the block, of another branch or of an entry that names no slice
+        says nothing of it; an item blocked again by hand after its merge stays blocked."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        run = self.claim()
+        build.end(self.db, run["id"], "blocked", "the review found a blocker")
+        self.assertEqual(self.statuses([item]), ["blocked"])
+        good = {"id": "e1", "item": self.item(), "closes": [], "slices": [item], "claim": "deliver", "branch": run["branch"],
+                "status": "merged", "finished_at": later(build.clock(), 60)}
+        for wrong in ({"finished_at": later(build.clock(), -3600)}, {"finished_at": None}, {"branch": "build/sd-0"},
+                      {"slices": [], "closes": [item]}, {"status": "failed"}, {"delivery_pending": True}, {}):
+            with self.subTest(wrong=wrong):
+                with self.db:
+                    self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                    ("lane:v1:example/repo:e1", build.clock(), json.dumps({**good, **wrong})))
+                self.assertEqual(build.ready_slices(self.db), [] if wrong else [item])
+        self.assertEqual(self.statuses([item]), ["ready"])
+        transition(self.db, item, "blocked", who="operator")
+        self.assertEqual(build.ready_slices(self.db), [])
+
     def test_a_merge_leaves_a_slice_the_operator_moved_or_parked(self):
         """sd:16349: the merge readies only an item still in_progress, and a park it holds stays."""
         moved, parked = self.item(), self.item()

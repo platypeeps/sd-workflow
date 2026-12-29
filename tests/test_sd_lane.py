@@ -16500,6 +16500,7 @@ class EnqueueFromBuild(SharedQueue):
         [entry] = self.entries()
         self.assertEqual((entry["item"], entry["closes"], entry["claim"], entry["expected_head"]),
                          (self.lead, [], "associate-only", head))
+        self.assertEqual(entry.get("slices"), [self.lead, self.member])
 
     def test_a_mixed_build_delivers_its_closed_items_alone(self) -> None:
         """sd:16349: the slice's item is named nowhere in the claim, so the merge leaves it open."""
@@ -16508,6 +16509,63 @@ class EnqueueFromBuild(SharedQueue):
         self.assertTrue(answer["ok"], answer)
         [entry] = self.entries()
         self.assertEqual((entry["item"], entry["closes"], entry["claim"]), (self.lead, [], "deliver"))
+        self.assertEqual(entry.get("slices"), [self.member])
+
+    def test_a_slice_lands_when_the_body_keeps_every_closed_item_open(self) -> None:
+        """Review of sd:16349: the lead's question kept its `Closes:` open, and the enqueue then refused the slice
+        the supervisor lands."""
+        self.slices(f"feat(lane): whole\n\nCloses: sd:{self.lead}", f"feat(lane): a slice\n\nRefs: sd:{self.member}")
+        self.question(self.lead)
+        self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.lead}\n", encoding="utf-8")
+        answer = self.enqueue("--build", str(self.build))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"], entry["claim"], entry.get("slices")),
+                         (self.member, [], "associate-only", [self.member]))
+
+    def test_a_reverted_slice_enqueues_nothing(self) -> None:
+        """Review of sd:16349: a `revert:` that names no sha undid the slice, and the work left cites no item."""
+        self.slices(f"feat(lane): a slice\n\nRefs: sd:{self.lead}", "feat(lane): other work")
+        git(self.tree, "rm", "-q", "slice-0.txt")
+        git(self.tree, "commit", "-qm", f"revert: drop the slice\n\nRefs: sd:{self.lead}")
+        self.lead_pass(git(self.tree, "rev-parse", "HEAD"))
+        answer = self.enqueue("--build", str(self.build))
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn("nothing was queued", answer["error"])
+        self.assertEqual(self.entries(), [])
+
+    def test_a_hand_enqueued_slice_is_held_watched_and_readied_by_its_merge(self) -> None:
+        """Review of sd:16349: the entry named the lead alone, so a watch of the slice said `none`, a second entry
+        could take it, and the item its blocked run left stayed blocked after the merge."""
+        import sd_db
+        import sd_lane_watch
+        from sd_db import build, reads
+        self.slices(f"feat(lane): whole\n\nCloses: sd:{self.lead}", f"feat(lane): a slice\n\nRefs: sd:{self.member}")
+        self.db("UPDATE build SET status = 'blocked', ended = '2026-11-30T01:00:00+00:00' WHERE id = ? OR parent = ?",
+                self.build, self.build)
+        self.db("UPDATE item SET status = 'blocked' WHERE id IN (?, ?, ?)", self.lead, self.member, self.skipped)
+        self.assertTrue(self.enqueue("--build", str(self.build))["ok"])
+        [entry] = self.entries()
+        with self.assertRaisesRegex(sd_lane.LaneError, f"sd:{self.member} already live"):
+            sd_lane.refuse_live([entry], self.member, "another", ())
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            found = sd_lane_watch.delivering_entry(connection, "example/pack", self.member)
+            self.assertEqual((found or {}).get("id"), entry["id"])
+            self.assertTrue(build.lane_waits(connection, self.member))
+            self.assertEqual(build.ready_slices(connection), [], "a pending entry readies nothing")
+            [(key, _, _)] = reads.item_lane_entries(connection, self.member)
+            with connection:
+                connection.execute(
+                    "INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                    (key, build.clock(), json.dumps({**entry, "status": "merged", "finished_at": build.clock()})))
+            self.assertFalse(build.lane_waits(connection, self.member))
+            self.assertEqual(build.ready_slices(connection), [self.member])
+            self.assertEqual(build.ready_slices(connection), [], "a second tick moves nothing")
+            self.assertEqual([connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()[0]
+                              for item in (self.lead, self.member, self.skipped)], ["blocked", "ready", "blocked"])
+        finally:
+            connection.close()
 
     def test_a_member_kept_open_by_a_refs_line_is_no_item(self) -> None:
         """Review of sd:11280: a member the body keeps open with `Refs:` was named with --item and closed."""

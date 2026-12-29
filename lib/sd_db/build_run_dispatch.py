@@ -307,7 +307,8 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
     # bundle's blocked rows, which hid a second blocked auto-pickup bundle from it (review of build/sd-4600).
     split = split_capped(connection, hosts)
     # A claim no build holds goes back to ready, for pickup or a press to take again (sd:11251).
-    released = build.release_stale_claims(connection) if hub else []
+    # So does a slice's item its run left blocked, once a hand enqueue merged it (sd:16349).
+    released = build.release_stale_claims(connection) + build.ready_slices(connection) if hub else []
     picked: list[int] = []
     if not why:
         picked = build.pickup(connection, build.room(connection, load=load, load_cap=load_cap,
