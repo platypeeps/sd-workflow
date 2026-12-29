@@ -323,6 +323,18 @@ class CitedIdTests(unittest.TestCase):
         real = "fix: x\n\nWords.\n\nCloses: sd:42\nCo-Authored-By: a\n  b <b@example.test>\nRefs: sd:7\n"
         self.assertEqual(sd_ship_body.cited_ids("", [("a" * 40, real)]), (42,))
 
+    def test_only_a_refs_line_of_a_kept_commits_trailer_block_refers(self) -> None:
+        """sd:16349: the lane lands a branch on this read, so prose, an example and a reverted commit name no slice."""
+        one, two = "a" * 40, "b" * 40
+        for message, named in (("feat: a slice\n\nRefs: sd:42", {42}), ("feat: two\r\n\r\nRefs: sd:42, sd:7\r\n", {42, 7}),
+                               ("feat: x\n\nCloses: sd:9\nRefs: sd:42\n", {42}), ("feat: x (sd:42)", set()),
+                               ("Refs: sd:42", set()), ("feat: x\n\nRefs: sd:42\n\nWords.", set()),
+                               ("feat: x\n\n```\nRefs: sd:42\n```", set()), ("feat: x\n\nRefs: #42", set())):
+            with self.subTest(message=message):
+                self.assertEqual(sd_ship_body.trailer_refs([(one, message)]), named)
+        undone = [(two, f"revert: x\n\nThis reverts commit {one}."), (one, "feat: x\n\nRefs: sd:42")]
+        self.assertEqual(sd_ship_body.trailer_refs(undone), set())
+
     def test_a_closes_trailer_under_a_cherry_pick_line_cites(self) -> None:
         """sd:14990: `git cherry-pick -x` appends its line to the trailer block, which git still reads as
         trailers; the lane entry dropped the item that block closed."""

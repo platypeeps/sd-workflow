@@ -137,6 +137,7 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
 ## How work flows
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
+- An item built in slices lands more than once. A build whose commits only refer to it (`Refs: sd:N`) lands, and the merge makes the item ready again, so auto-pickup may take the next slice. To hold it, park it or make it wait on another item (sd:16349).
 - An item that waits on another is blocked. Parked is a status of its own: Park keeps the status it left, and Unpark brings that back. A parked item waits until Unpark, or until Retry when a build parked it; a recurring one waits until its opening day; no build takes either. A due date is a deadline: it holds no build.
 - Auto-pickup leaves an item alone after its teammate run ends, until that run's branch lands: a merged lane entry, a merged linked pull request or done. To offer it again without that, move it from In progress to Ready, or press Build (sd:15958, sd:15975).
 - An item with a question still waiting on you builds nothing fresh: the Build, auto-pickup and the claim skip it before any worktree. Answer or resolve the question, then Build it (sd:13626).

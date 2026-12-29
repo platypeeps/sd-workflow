@@ -225,22 +225,26 @@ Paths, commits and the gate's time show as figures with no threshold. One train 
 
 ### Items and the lane
 
-One item per train. Each slice is one teammate run on it.
+One item per train. Each slice is one teammate run on it, or one Build press.
 
 | Step | Existing verb |
 | --- | --- |
 | Register the slice's run | `sd builds beat --start N --worktree W --branch B --budget M` |
 | Name the item in a slice commit | A `Refs: sd:N` trailer. `Closes:` only on the last slice. |
-| Land a slice | `sd-ship lane enqueue --item N --associate-only --title T --body-file F` |
+| Land a slice | `sd-ship lane enqueue --item N --associate-only --title T --body-file F`, or a Build press |
 | End the run | `sd builds beat N --end` |
 | Land the last slice | `sd-ship lane enqueue --item N --deliver` |
 | Close a train whose last slice only associated | `sd work deliver N <sha> --associated --reason TEXT` (`skills/sd-ship/references/delivery.md`, Umbrella items) |
 
-The code leaves three gaps.
+The code left three gaps. Slice 8 closed the first.
 
-1. A headless build always ends with `--deliver`, and blocks a branch with no `Closes:` trailer (`lib/sd_db/build_run_lane.py`). So a Build press cannot land a slice. Until slice 8, a lead and a builder build each slice.
+1. Closed: a Build press lands a slice. A build whose commits name its item with `Refs:` alone enqueues `--associate-only` (`lib/sd_db/build_run_lane.py`). The merge returns the item to ready. In a mixed bundle the `Closes:` items deliver and the `Refs:` items return to ready. A branch that names no item of its build still ends blocked.
 2. `sd builds beat --start` refuses a second open branch in a repository unless `--reason` is `state-move`, `in-lane` or `urgent` (`source:lib/sd_db/teammate.py::SECOND_BRANCH`). A slice is none of these. Question 2 rules it.
 3. `--item N` refuses from a checkout of another repository, as `item_repository_mismatch` (`lib/sd_pack/sd_ship_no_item.py`). So one item cannot carry slices in two repositories. The `trains` field gives each further repository its own member item.
+
+Auto-pickup may take the train again after a slice. That is wanted: the next build takes the next slice.
+It cannot take it early. The item stays in progress while the lane holds the slice, and only the merge makes it ready.
+To hold the train for a slice filed as its own item, make the train wait on that item (`blocked_by`). To stop it, park it. A park stays through the merge.
 
 ### Several repositories
 
@@ -324,7 +328,7 @@ Each lands dark in a day. Each names what it leaves working on every machine.
 5. The preview service and its data. A second install under its own label prefix and config, and the refresh job. The job file is the system repository's. The live service does not change.
 6. The Preview panel on the item's page, behind this train's own switch: state, address, slices. It only reads.
 7. The size check: the figures, the state, the recommendation, and Today's row. Behind the switch.
-8. A build whose commits name its item with `Refs:` alone enqueues `--associate-only` and leaves the item ready. This closes gap 1. A branch with a `Closes:` trailer lands as before.
+8. A build whose commits name its item with `Refs:` alone enqueues `--associate-only` and leaves the item ready. This closes gap 1. It goes before slices 6 and 7. A branch with a `Closes:` trailer lands as before.
 9. The controls: Start preview, Stop preview, Turn on for everyone, Turn off. Behind the switch.
 10. Turn it on, by the control. Then one last slice removes the train's own switch and delivers the item.
 
@@ -371,7 +375,7 @@ The lead of the next train owns it and notes the result on pack sd:15925. Due at
 - Accepted: the switch is all or nothing per train. A train with two halves of different readiness needs two trains.
 - Accepted: the copy is a second file with all workflow data. It stays on the system disk.
 - Accepted: a new value of the switch shows only after a restart.
-- Accepted: until slice 8, a Build press cannot land a slice.
+- Accepted: a build that ends its commits with `Refs:` by mistake returns a finished item to ready, and auto-pickup builds it again. The next builder finds the work on main. The other mistake, `Closes:` on a slice, closes the train.
 - Not verified: that every write outside `Page.commands` and `Page.actions` stays inside the database. Slice 4 enumerates the POST routes and tests each.
 - Not verified: that a second `dashboard.sh install` under another label prefix and config runs beside the first. Its comment says so (`dashboard/sd_dashboard/runtime.py`); it was not run here.
 - Not verified: how the refresh loads a snapshot. `sd db restore` writes the database of the machine's home, so the job must not call it with the live home. Slice 5 picks the loader.

@@ -28,6 +28,7 @@ from sd_db import (
     ship,
     today,
     workflow,
+    writes,
 )
 from sd_db.database import connect
 from sd_db.errors import BackupError, SdDbError
@@ -5594,6 +5595,39 @@ class StaleClaims(Case):
         with self.db:  # one that ran before its cancel owns the item: the older run waits on nothing
             self.db.execute("UPDATE build SET run_count = 1 WHERE id = ?", (newer,))
         self.assertEqual(self.release(), [item])
+
+    def test_a_slice_a_lane_retry_merged_returns_to_ready(self):
+        """sd:16349: the lane failed a slice's entry, so the run ended; a lane Retry then merged it, and no run was
+        left to return the item. The ended run held the claim for good."""
+        item = self.item()
+        build.queue(self.db, [item], who="operator")
+        run = self.claim()
+        self.assertTrue(build.enqueued(self.db, run["id"], [], slices=[item]))
+        read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        self.assertTrue(build.lane_failed(self.db, read, "lane entry e1 failed: gate failed"))
+        entry = {"id": "e1", "item": item, "closes": [], "claim": "associate-only", "branch": read["branch"]}
+        for status, released in (("failed", []), ("pending", []), ("merged", [item])):
+            with self.subTest(status=status):
+                with self.db:
+                    self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)", (
+                        "lane:v1:example/repo:e1", later(build.clock(), 60), json.dumps({**entry, "status": status})))
+                self.assertEqual(self.release(), released)
+        self.assertEqual(self.statuses([item]), ["ready"])
+
+    def test_a_merge_leaves_a_slice_the_operator_moved_or_parked(self):
+        """sd:16349: the merge readies only an item still in_progress, and a park it holds stays."""
+        moved, parked = self.item(), self.item()
+        build.queue(self.db, [moved, parked], who="operator")
+        run = self.claim()
+        self.assertTrue(build.enqueued(self.db, run["id"], [], slices=[moved, parked]))
+        transition(self.db, moved, "done", who="operator")
+        workflow.edit_item(self.db, parked, {"parked": True}, who="operator", park_reason="hold")
+        read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        self.assertTrue(build.merged(self.db, read))
+        self.assertFalse(build.merged(self.db, read), "a second tick on the same read moves nothing")
+        self.assertEqual(self.statuses([moved]), ["done"])
+        row = self.db.execute("SELECT status, fields FROM item WHERE id = ?", (parked,)).fetchone()
+        self.assertEqual((row["status"], writes.status_under_park(row)), ("parked", "ready"))
 
     def test_a_live_lane_entry_keeps_a_hand_enqueued_claim(self):
         item = self.claimed()

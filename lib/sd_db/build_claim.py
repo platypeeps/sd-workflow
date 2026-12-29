@@ -108,7 +108,7 @@ from .build_base import (
     worktree,
 )
 from .build_closed import closed_with, refuse_short
-from .build_lane import lane_holds, takes_ride
+from .build_lane import landed, lane_holds, takes_ride
 from .build_queue import _alone, _item, left_mark, left_with_commits, queue
 from .database import transaction
 from .errors import SdDbError
@@ -440,12 +440,13 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
     """Whether something still holds `item`'s in_progress claim, so `release_stale_claims` leaves it.
 
     An owning build; a run of any of its builds open, or its standing build's ended `lane_failed` and
-    waiting on Fix (`lane_fix_check`); a live lane entry, or its newest uncancelled one failed or skipped (Retry);
-    a note since `cutoff`; an item it waits on not done; a hand claim with a reason; its own pull request open
-    (`_pull_waits`); or an ended teammate run's branch not landed (`teammate.unlanded`). A hand claim no build followed
-    holds too (sd:12399, sd:12567: a study run or a hand-opened PR has no build to watch), until its linked pull request
-    or a lane entry ends after it (`_ended_after`). Each of those is judged by its time against the claim's: an end older
-    than the claim says nothing of the work the claim began."""
+    waiting on Fix (`lane_fix_check`), until a lane Retry merges its branch (`landed`: the lane closed what it
+    delivered, so what is left is a slice's item, sd:16349); a live lane entry, or its newest uncancelled one
+    failed or skipped (Retry); a note since `cutoff`; an item it waits on not done; a hand claim with a reason; its
+    own pull request open (`_pull_waits`); or an ended teammate run's branch not landed (`teammate.unlanded`). A hand
+    claim no build followed holds too (sd:12399, sd:12567: a study run or a hand-opened PR has no build to watch),
+    until its linked pull request or a lane entry ends after it (`_ended_after`). Each of those is judged by its time
+    against the claim's: an end older than the claim says nothing of the work the claim began."""
     from . import teammate  # noqa: PLC0415 -- it imports `build`
     if connection.execute(
             f"SELECT 1 FROM build WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
@@ -454,10 +455,11 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
     # Every build is read, not the newest alone: a newer build cancelled before it ran owns nothing
     # (`_current`), so the bundle behind it still waits on Fix.
     for row in connection.execute("SELECT id, parent, scope FROM build WHERE item = ?", (item,)).fetchall():
-        run = connection.execute("SELECT outcome FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
+        run = connection.execute("SELECT outcome, branch FROM runner_run WHERE build = ? ORDER BY run DESC LIMIT 1",
                                  (row["parent"] or row["id"],)).fetchone()
         if run is not None and (run["outcome"] is None or run["outcome"] == "lane_failed" and row["scope"] == SCOPE
-                                and _current(connection, {"item": item, "id": row["id"]})):
+                                and _current(connection, {"item": item, "id": row["id"]})
+                                and not landed(connection, run["branch"])):
             return True
     if lane_waits(connection, item) or teammate.unlanded(connection, item):
         return True

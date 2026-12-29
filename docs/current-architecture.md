@@ -108,7 +108,9 @@ advance.
 `prepare` writes `Work:` into the body it publishes; `merge` writes `Item:`, `Delivers:` and any owed
 `Closes:` into the squash message. Each later `--item` on the enqueue names an item the
 merge co-delivers; the merge adds `Delivers:` for each. A body `Closes:` line is refused, and the title and
-commit `Delivers:` lines close nothing. Co-delivery needs `--deliver`: an `--associate-only` claim closes nothing. `prepare` strips any other owned line from the
+commit `Delivers:` lines close nothing. Co-delivery needs `--deliver`: an `--associate-only` claim closes nothing. A build enqueues
+`--deliver` for the items its commits' `Closes:` trailers name, or `--associate-only` when they carry `Refs:` trailers
+alone; the merge returns each item only a `Refs:` trailer names to ready. `prepare` strips any other owned line from the
 supplied body and lists it in the result's `normalized`. `Refs:` is not owned; its items stay open.
 Without `--body-file`, `prepare` reads the open pull request's live body; `body_source` names the source.
 `sd-ship body --item <item> [--body-file <file>] [--pr <n>]` prints the body `prepare` would publish

@@ -190,13 +190,11 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str],
                expected_head: str | None = None) -> dict[str, Any]:
     """`lane enqueue --build N` (sd:11280): the long form's arguments, read from build N's newest run.
 
-    The worktree and branch are the run's; the title and body its files
-    (`build_files`); the items each member a `Closes: sd:N` trailer of the
-    branch cites, the lead's first, as the supervisor reads its delivery;
-    the head the lead pass `sd-review` or the run recorded on the branch
-    (`sd_lib.lead_review_key`), so a worktree that moved since refuses
-    `head_moved` in `enqueue_entry`, as `--expected-head` does. The claim
-    is `--deliver`: a build is each member's whole delivery.
+    The worktree and branch are the run's; the title and body its files (`build_files`); the items each member a
+    `Closes: sd:N` trailer of the branch cites, the lead's first, as the supervisor reads its delivery; the head
+    the lead pass `sd-review` or the run recorded on the branch (`sd_lib.lead_review_key`), so a worktree that
+    moved since refuses `head_moved` in `enqueue_entry`, as `--expected-head` does. The claim is `deliver`, or
+    `associate-only` with one item when the commits hold slices alone (`build_delivery`, sd:16349).
 
     `expected_head` names a lead fix commit past that pass (sd:12115): it
     stands for the pass's head, and the lane reviews it in full unless a
@@ -262,20 +260,22 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str],
     import sd_ship_body  # noqa: PLC0415
     commits = unreverted(worktree, head, branch_commits(worktree, base, head,
                                                         imported(worktree, base, head, environ)), base)
-    cited = set(sd_ship_body.cited_ids(body, commits, branch_parents(worktree, base, head)))
+    parents = branch_parents(worktree, base, head)
+    cited, referred = set(sd_ship_body.cited_ids(body, commits, parents)), sd_ship_body.trailer_refs(commits, parents)
     members = [member["item"] for member in run["members"]]
-    items = on_hub(queue, lambda connection: build_delivery(connection, run, members, cited, body), write=False)
+    items, claim = on_hub(queue, lambda db: build_delivery(db, run, members, cited, referred, body), write=False)
     if not items:
-        raise LaneError(f"no commit of {branch} up to {head[:12]} has a `Closes: sd:N` trailer for one of build "
-                        f"{build_id}'s items; nothing was queued")
-    return {"worktree": worktree, "items": items, "title": title, "body_file": body_file, "expected_head": head}
+        raise LaneError(f"no commit of {branch} up to {head[:12]} has a `Closes: sd:N` trailer, or a `Refs: sd:N` one "
+                        f"for a slice, for one of build {build_id}'s items; nothing was queued")
+    return {"worktree": worktree, "items": items, "claim": claim, "title": title, "body_file": body_file,
+            "expected_head": head}
 
 
 def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cited: set[int],
-                   body: str) -> list[int]:
-    """The items `--build` claims. First the supervisor's own rule, `build.delivery_hold` (`Supervisor.enqueuing`),
-    over every member the branch cites, whatever the body says: a `Refs:` line keeps an item open but does not
-    take its design.md out of the tree (lead review of sd:11280). A hold there refuses.
+                   referred: set[int], body: str) -> tuple[list[int], str]:
+    """The items `--build` names, and its claim. First the supervisor's own rule, `build.delivery_hold`
+    (`Supervisor.enqueuing`), over every member the branch cites, whatever the body says: a `Refs:` line keeps an
+    item open but does not take its design.md out of the tree (lead review of sd:11280). A hold there refuses.
 
     Then the lane's reading of the body: a member a `Refs:` line keeps open, or one the operator cancelled on
     its own (`build.left`), is no item; naming one with --item would close or refuse it. A member the
@@ -285,13 +285,14 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
     import sd_ship_body  # noqa: PLC0415
     require_sd_db()
     from sd_db import build  # noqa: PLC0415
-    _delivered, asked, outside, hold = build.delivery_hold(connection, run["build"], members, cited,
-                                                            run["asked_since"])
+    _delivered, slices, asked, outside, hold = build.delivery_hold(
+        connection, run["build"], members, cited, run["asked_since"],
+        referred - build.left(connection, str(run["branch"]), members))
     if hold:
         raise LaneError(f"{hold}, then enqueue again; nothing was queued")
     kept = sd_ship_body.referenced_ids(body) | build.left(connection, str(run["branch"]), members)
     items = [item for item in members if item in cited and item not in kept]
-    held = [item for item in [*asked, *outside] if item not in kept]
+    held = [item for item in [*asked, *outside] if item in cited and item not in kept]
     if held:
         named = ", ".join(f"sd:{item}" for item in held)
         raise LaneError(f"{named}: a question since the run started, or outside the rebuilt bundle; the branch "
@@ -305,7 +306,7 @@ def build_delivery(connection: Any, run: dict[str, Any], members: list[int], cit
         raise LaneError(f"the branch delivers only design {', '.join(f'sd:{item}' for item in items)} once the "
                         f"body's `Refs:` lines and lone cancels keep the rest open, and a design ships with "
                         f"code; nothing was queued")
-    return items
+    return (items, "deliver") if items or cited & set(members) else (slices[:1], "associate-only")
 
 
 def session_field(environ: dict[str, str]) -> dict[str, str]:

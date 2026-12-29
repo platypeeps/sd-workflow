@@ -16480,6 +16480,35 @@ class EnqueueFromBuild(SharedQueue):
         [entry] = self.entries()
         self.assertEqual((entry["item"], entry["closes"], entry.get("left_open")), (self.lead, [], [self.member]))
 
+    def slices(self, *messages: str) -> str:
+        """Put the build's branch at commits that carry `messages`, with a lead pass at the last."""
+        git(self.tree, "reset", "-q", "--hard", "HEAD~2")
+        for number, message in enumerate(messages):
+            (self.tree / f"slice-{number}.txt").write_text("one slice\n", encoding="utf-8")
+            git(self.tree, "add", "-A")
+            git(self.tree, "commit", "-qm", message)
+        head = git(self.tree, "rev-parse", "HEAD")
+        self.lead_pass(head)
+        return head
+
+    def test_a_build_that_only_refers_enqueues_associate_only(self) -> None:
+        """sd:16349: `--build` claimed `deliver` alone, so it refused a branch of slices."""
+        head = self.slices(f"feat(lane): a slice\n\nRefs: sd:{self.lead}",
+                           f"feat(lane): another\n\nRefs: sd:{self.member}")
+        answer = self.enqueue("--build", str(self.build))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"], entry["claim"], entry["expected_head"]),
+                         (self.lead, [], "associate-only", head))
+
+    def test_a_mixed_build_delivers_its_closed_items_alone(self) -> None:
+        """sd:16349: the slice's item is named nowhere in the claim, so the merge leaves it open."""
+        self.slices(f"feat(lane): whole\n\nCloses: sd:{self.lead}", f"feat(lane): a slice\n\nRefs: sd:{self.member}")
+        answer = self.enqueue("--build", str(self.build))
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"], entry["claim"]), (self.lead, [], "deliver"))
+
     def test_a_member_kept_open_by_a_refs_line_is_no_item(self) -> None:
         """Review of sd:11280: a member the body keeps open with `Refs:` was named with --item and closed."""
         self.body_path.write_text(self.body_text + f"\nRefs: sd:{self.member}\n", encoding="utf-8")

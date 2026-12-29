@@ -592,22 +592,33 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             # The citations enqueue reads, the body's `Lane review fix` lines too (lead review round 2 of sd:11248).
             cited = self.cited(self.work, self.base(), head, self.body.read_text(encoding="utf-8")
                                if self.body.is_file() else "")
+            referred = self.referred(self.commits(f"{self.base()}..{head}"))
         except (Unread, OSError, ValueError):  # an unread body is unknown, not empty
             return []
         if not cited or not any(item in cited for item in members) or self.uncited(head, members):
             return []
-        return [item for item in members if item not in cited]
+        return [item for item in members if item not in cited and item not in referred]
+
+    def referred(self, commits: list[tuple[str, ...]]) -> set[int]:
+        """The items a `Refs:` trailer of `commits` names, but a design, which ships whole: each member no `Closes:`
+        cites has a slice on the branch (sd:16349). None in an unmanaged repository, whose owners merge the pull
+        request."""
+        if build.unmanaged(self.db, self.row["repo"]):
+            return set()
+        named = _ship_body().trailer_refs(commits)
+        return named - build.aboard(self.db, named)
 
     def uncited(self, head: str, members: list[int]) -> bool:
-        """Whether a commit `head` adds, merges aside, cites no member: it may hold a skipped member's unfinished
-        work, and Retry rebuilds only the members still blocked, so none is skipped (review of sd:11248). True
+        """Whether a commit `head` adds, merges aside, cites no member and names no slice of one (`referred`): it
+        may hold a skipped member's unfinished work, and Retry rebuilds only the members still blocked, so none is skipped (review of sd:11248). True
         when the commits do not read: the block then holds every member."""
         try:
             commits = self.commits(f"{self.base()}..{head}")
         except Unread:
             return True
         ship = _ship_body()
-        return any(not set(ship.cited_ids("", [commit])) & set(members) for commit in commits)
+        return any(not (set(ship.cited_ids("", [commit])) | self.referred([commit])) & set(members)
+                   for commit in commits)
 
     def fresh(self) -> dict:
         return build.run(self.db, self.ident)
