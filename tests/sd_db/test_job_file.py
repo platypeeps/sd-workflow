@@ -67,6 +67,7 @@ class TheJobFile(unittest.TestCase):
             "a 5 >x 6>y 7 2>&1 <<<z &>w b#c # d; e": [["a", "5", "7", "b#c"]],
             'a "$B" $C "$@" \\$D \'$E\' "${F:-g}h" $((1 + 2))': [["a", one, many, many, "$D", "$E", one + "h", many]],
             'a "$(b "c ) d" | e)" f; (g; h) >i': [["b", "c ) d"], ["e"], ["a", one, "f"], ["g"], ["h"]],
+            """a "b$" "c$ d" "$'e'" f$ $""": [["a", "b$", "c$ d", "$'e'", "f$", "$"]],
             "a \\\nb": [["a", "b"]], "": [], " \n": [],
         }.items():
             with self.subTest(text=text):
@@ -77,6 +78,17 @@ class TheJobFile(unittest.TestCase):
                           "a $'b'": r"a \$ form", 'a "${b:-"c"}"': r"a \$ form", "(" * 5000: "too deep"}.items():
             with self.subTest(text=text[:20]), self.assertRaisesRegex(ValueError, why):
                 job_file.commands(text)
+
+    def test_a_file_with_a_heredoc_is_no_answer(self):
+        """Its text is no setting and no header, and quotes in it do not pair."""
+        for start in ("JOB_PROMPT=$(cat <<EOF", 'JOB_PROMPT="$(cat <<EOF', 'JOB_PROMPT="$(cat "$HOME/a" <<-EOF',
+                      "JOB_PROMPT=`cat <<EOF", 'JOB_PROMPT="`cat <<EOF', "cat <<'EOF' >x"):
+            with self.subTest(start=start), self.assertRaisesRegex(ValueError, "heredoc"):
+                job_file.read(f"# Mine.\n{start}\n# Review by: 2030-01-01\nJOB_MODEL=X\nsay \"hi\"\nEOF\n")
+
+    def test_two_less_than_signs_in_a_text_are_no_heredoc(self):
+        job = job_file.read('# a << b\nA="b << c"\nB=\'d <<E\'\nread -r C <<<x\nD="$(e)"\n')
+        self.assertEqual(job.values, {"A": "b << c", "B": "d <<E", "D": "$(e)"})
 
     def test_an_open_quote_is_no_answer(self):
         with self.assertRaisesRegex(ValueError, "a quote opened on line 2 is never closed"):

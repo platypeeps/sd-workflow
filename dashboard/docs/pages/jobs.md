@@ -35,7 +35,9 @@ and lists the others. `?kind=ai|script`, `?show=gap|look`, `?facet=<id>` and
 a tool rule. A model or a limit inside a script that a job starts is not seen.
 A command's limits are the flags of its agent's own words. Where the file does
 not settle those words (`sh -c`, a value from outside, a heredoc), scope, spend
-and proof are not read. A file whose settings the runner refuses says `refused`.
+and proof are not read, and a file with a heredoc is not read at all. An agent
+command's proof is "not known": only a prompt's `JOB_RESULT_OK` states one. A
+file whose settings the runner refuses says `refused`.
 The view writes nothing.
 
 ## Cadence

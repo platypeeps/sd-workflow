@@ -31,8 +31,9 @@
     return { state: jobState(j), short: j.state, sub: at || 'no run stamp', text: html`${jobState(j) === 'ok' ? `Installed, ${j.state}. ` : ''}${last}` };
   }
   const wants = (j, show, facet) => FACETS.some(([id]) => (!facet || id === facet) && (show ? SHOW[show](j.facets[id].state) : j.facets[id].state !== 'ok'));
+  const owns = j => (j.facets.owns.state === 'ok' ? j.facets.owns.text : ''); // j.about is cut short
   const listed = (f = F) => JOBS.filter(j => (!f.kind || KINDS[f.kind](j)) && (!(f.show || f.facet) || wants(j, f.show, f.facet))
-    && (!f.q || `${j.name} ${j.about}`.toLowerCase().includes(f.q)));
+    && (!f.q || `${j.name} ${owns(j)}`.toLowerCase().includes(f.q)));
   const n = f => listed({ ...F, ...f }).length;
   const filtering = () => !!(F.kind || F.show || F.facet || F.q);
 
@@ -48,7 +49,7 @@
     const all = { kind: '', facet: '', q: '' }, look = n({ ...all, show: 'look' }), gap = n({ ...all, show: 'gap' });
     const of = c => html`<span class="ph"><b>${c}</b> of ${plural(JOBS.length, 'job')}</span>`;
     put($('annunciator-facets'), cells(!JOBS.length ? [{ state: known ? '' : 'unknown', label: 'Jobs', val: html`<span class="ph"><b>${known ? 'none installed' : 'not read'}</b></span>` }] : [
-      { state: look ? 'caution' : 'ok', label: 'To look at', button: true, pressed: F.show === 'look', attrs: html` data-f="show" data-v="look"`, val: of(look), tip: 'Jobs with a passed or unreadable review date, a failed run, no time limit, every permission check off, or a file that was not read or the runner refuses' },
+      { state: look ? 'caution' : 'ok', label: 'To look at', button: true, pressed: F.show === 'look', attrs: html` data-f="show" data-v="look"`, val: of(look), tip: 'Jobs with a passed or unreadable review date, a failed run, no time limit, every permission check off, a file that was not read or the runner refuses, or a proof that is not known' },
       { label: 'With gaps', button: true, pressed: F.show === 'gap', attrs: html` data-f="show" data-v="gap"`, val: of(gap), tip: 'Jobs with one facet or more that nothing states' },
     ]));
   }
@@ -97,7 +98,7 @@
     if (!listed().some(j => j.id === selected)) select(selected);
   }
   function clearAll() {
-    if (!filtering()) return false;
+    if (!shown() || !filtering()) return false;
     const typed = F.q;
     Object.assign(F, { kind: '', show: '', facet: '', q: '' });
     if (typed) window.shell.filter('');

@@ -21,8 +21,7 @@ SHELLS = {"sh", "bash", "dash", "ksh", "zsh"}
 #: What may stand before a program: shell words, and programs that run the command they are given.
 LEADS = {"if", "then", "elif", "else", "while", "until", "do", "{", "!"}
 WRAPPERS = {"caffeinate", "command", "env", "exec", "gtimeout", "nice", "nohup", "time", "timeout"}
-#: The programs that test a text, and claude's flags that name its tools.
-CHECKS = {"[", "[[", "awk", "egrep", "grep", "rg", "sed", "test"}
+#: claude's flags that name its tools.
 TOOL_FLAGS = ("--allowedTools", "--allowed-tools", "--tools")
 _ASSIGNED = re.compile(r"[A-Za-z_]\w*\+?=")
 _GROUP = re.compile(r'\((?:\\.|"(?:\\.|[^"\\])*"|[^()"\\])*\)', re.S)
@@ -36,8 +35,9 @@ class Unread(ValueError):
 
 
 def _facet(state: str, short: str, text: str, sub: str = "", sort: str | None = None) -> dict:
-    """`sort` is the column's sort value where `short` does not sort as what it means; "" sorts last."""
-    return {"state": state, "short": short, "sub": sub, "text": text, "sort": sort}
+    """`sort` is the column's sort value where `short` does not sort as what it means; "" sorts last, as
+    what is not known does."""
+    return {"state": state, "short": short, "sub": sub, "text": text, "sort": "" if state == "unknown" else sort}
 
 
 def unread(why: str) -> dict:
@@ -213,7 +213,7 @@ def _term(review: str, today: str) -> dict:
 def _fails(limit: str) -> dict:
     found = _LIMIT.fullmatch(limit)
     if limit and not found:
-        return _facet("unknown", "not read", f"JOB_TIMEOUT is “{limit}”, which this page cannot read as a time.", sort="")
+        return _facet("unknown", "not read", f"JOB_TIMEOUT is “{limit}”, which this page cannot read as a time.")
     if found and int(found[1]) == 0:
         return _facet("caution", "no limit", "JOB_TIMEOUT=0: a run that hangs is never stopped, and holds the job's next runs.", sort="999999999")
     then = " Past it a run is stopped with exit 124. Three in a row pause the schedule, with one try every 30 minutes."
@@ -234,23 +234,15 @@ def _spend(model: str, given: list[str]) -> dict:
     return _facet("ok", f"${caps[0]}", f"Model: {model}. The agent stops at ${caps[0]} (--max-budget-usd).", model)
 
 
-def _command_proof(command: str, wanted: str) -> dict:
-    lines = commands(command)
-    agent = max(i for i, words in enumerate(lines) if _agent(words))
-    for words in lines[agent + 1:]:
-        while words and words[0] in LEADS:
-            words = words[1:]
-        if words and words[0] in CHECKS and any("RESULT:" in word for word in words):
-            return _facet("ok", "own check", "The command reads the reply's RESULT: line itself.")
+def _proof(prompt: bool, wanted: str) -> dict:
+    """What JOB_RESULT_OK states. Whether a command tests its agent's reply is not guessed from the command."""
+    if wanted and prompt:
+        return _facet("ok", "RESULT line", f"The reply's last RESULT: line must match {wanted} or the run fails.")
     if wanted:
         return _facet("caution", "not checked", "JOB_RESULT_OK is set, but the runner checks it for a JOB_PROMPT only, and this job is a JOB_COMMAND.")
-    return _facet("gap", "no proof", "The agent exits 0 whatever it concluded, and nothing checks its RESULT: line.")
-
-
-def _prompt_proof(wanted: str) -> dict:
-    if wanted:
-        return _facet("ok", "RESULT line", f"The reply's last RESULT: line must match {wanted} or the run fails.")
-    return _facet("gap", "no proof", "The agent exits 0 whatever it concluded, and nothing checks its RESULT: line (JOB_RESULT_OK).")
+    if prompt:
+        return _facet("gap", "no proof", "The agent exits 0 whatever it concluded, and nothing checks its RESULT: line (JOB_RESULT_OK).")
+    return _facet("unknown", "not known", "Not known: the agent exits 0 whatever it concluded, and this page does not judge what the command does with the reply.")
 
 
 def _speaks(text: str) -> dict:
@@ -295,10 +287,10 @@ def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
     if unsure:
         scope = spend = proof = _facet("unknown", "not read", f"Not read: {unsure}.")
     elif runs:
-        limits, model, wanted = _prompt_scope if prompt else _command_scope, values.get("JOB_MODEL", "") if prompt else "", values.get("JOB_RESULT_OK", "")
+        limits, model = _prompt_scope if prompt else _command_scope, values.get("JOB_MODEL", "") if prompt else ""
         scope = _each(lambda run: limits(values, _arguments(run)), runs)
         spend = _each(lambda run: _spend(model, _arguments(run)), runs)
-        proof = _prompt_proof(wanted) if prompt else _command_proof(text, wanted)
+        proof = _proof(bool(prompt), values.get("JOB_RESULT_OK", ""))
     else:
         scope = _facet("ok", "script", "A plain command, run as you. The runner limits nothing it touches." + _where(values))
         spend = _facet("ok", "no model", "The file names no model, so it spends nothing on one. A model that its script starts does not show here.")

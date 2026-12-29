@@ -14,7 +14,9 @@ from typing import NamedTuple
 _WORD = r"""(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s;&|<>()'"\\])*"""
 #: Strings are matched whole, so a `#` or a `NAME=` inside one is its text. `open` is a quote with no end.
 _PARTS = re.compile(rf"""(?<![^\s;&|()])(?:(?P<comment>\#[^\n]*)|(?P<name>[A-Za-z_]\w*)(?P<more>\+?)=(?P<word>{_WORD}))
-                         |\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?P<open>['"])""", re.S | re.X)
+                         |\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?P<open>['"])|(?<!<)<<(?!<)""", re.S | re.X)
+#: A string with a command in it; from there on quotes may not pair as they look, so `<<` in any string counts.
+_NESTED, _HEREDOC = re.compile(r"\$\(|`"), re.compile(r"(?<!<)<<(?!<)")
 _PIECES = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)|([^'"\\]+)""", re.S)
 #: Inside double quotes: an escaped character, else a variable's name. Bare text holds no backslash.
 _FILLED = re.compile(r'''\\([$`"\\\n])|\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})''')
@@ -44,10 +46,15 @@ def _unquoted(word: str, values: dict[str, str]) -> str:
 
 
 def read(text: str) -> JobFile:
-    """`text` as a `JobFile`; ValueError for a quote left open, which bash refuses too."""
-    about, headers = [], {}
+    """`text` as a `JobFile`; ValueError for a quote left open, which bash refuses too, and for a file with a heredoc,
+    whose text is not told from the file's own lines."""
+    about, headers, nested = [], {}, False
     values: dict[str, str] = {}
     for part in _PARTS.finditer(text):
+        bare = "" if part["comment"] else re.sub(r"\\.", "", part[0], flags=re.S)
+        nested = nested or bool(_NESTED.search(bare))
+        if _HEREDOC.search(bare) and (nested or bare == "<<"):
+            raise ValueError("it has a heredoc, which this page does not read")
         if part["open"]:
             raise ValueError(f"a quote opened on line {text.count(chr(10), 0, part.start()) + 1} is never closed")
         if part["name"]:
@@ -67,7 +74,9 @@ def commands(text: str) -> list[list[str]]:
     found: list[list[str]] = []
 
     def expansion(at: int, mark: str) -> tuple[str, int]:
-        variable = _VARIABLE.match(text, at)
+        variable, after = _VARIABLE.match(text, at), text[at + 1:at + 2]
+        if text[at] == "$" and (after in " \t\r\n" or mark == ONE and after in "\"'"):
+            return "$", at + 1  # a lone $ is itself
         if variable:
             return MANY if re.match(r"\$\{?[@*]|\$\{\w+\[[@*]\]", variable[0]) else mark, variable.end()
         if text.startswith("$(", at):

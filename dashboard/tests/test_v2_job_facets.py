@@ -133,40 +133,52 @@ class TheFacets(health.Collectors, ScreenCase):
 
     def test_a_flag_counts_only_as_a_word_of_the_agents_own_command(self):
         """A prompt, an unused variable and another command's words are no limit; nor is one agent's limit the next one's."""
-        gaps = ("no limit", "no cap", "no proof")
+        gaps = ("no limit", "no cap", "not known")
         for command, want in {
             "claude -p 'Explain --max-budget-usd 5 and --allowedTools Read and grep RESULT: in the docs'": gaps,
             "claude -p go; tool --max-budget-usd 5 --allowedTools Read": gaps,
             "tool --max-budget-usd 5 | claude -p go\necho --allowedTools Read": gaps,
             "claude -p go # --max-budget-usd 5 --allowedTools Read": gaps,
             "claude -p go -- --max-budget-usd 5": gaps,
-            "grep RESULT: old; claude -p go": gaps,
-            "claude -p go --allowedTools 'Read Edit(/a b)' Bash --max-budget-usd=5 | grep -q '^RESULT: ok'": ("3 tools", "$5", "own check"),
-            "claude --max-budget-usd 5 --allowed-tools=Read -p go 2>&1 >/dev/null": ("1 tool", "$5", "no proof"),
-            "claude -p go --tools Read,Grep | awk '/^RESULT: ok/'": ("2 tools", "no cap", "own check"),
-            "claude -p go; echo RESULT: ok": gaps,
-            "claude --max-budget-usd 5 >log -p go": ("no limit", "$5", "no proof"),
-            "claude --max-budget-usd 5 --max-budget-usd 7 -p go": ("no limit", "$7", "no proof"),
-            "cd x && if ! X=1 timeout 5m /opt/claude -p go --permission-mode auto; then exit 1; fi": ("mode auto", "no cap", "no proof"),
+            "claude -p go --allowedTools 'Read Edit(/a b)' Bash --max-budget-usd=5 | grep -q '^RESULT: ok'": ("3 tools", "$5", "not known"),
+            "claude --max-budget-usd 5 --allowed-tools=Read -p go 2>&1 >/dev/null": ("1 tool", "$5", "not known"),
+            "claude -p go --tools Read,Grep": ("2 tools", "no cap", "not known"),
+            "claude --max-budget-usd 5 >log -p go": ("no limit", "$5", "not known"),
+            "claude --max-budget-usd 5 --max-budget-usd 7 -p go": ("no limit", "$7", "not known"),
+            "cd x && if ! X=1 timeout 5m /opt/claude -p go --permission-mode auto; then exit 1; fi": ("mode auto", "no cap", "not known"),
             "claude -p 'Say --dangerously-skip-permissions' --allow-dangerously-skip-permissions": gaps,
-            "claude -p go --dangerously-skip-permissions --allowedTools Read": ("all tools", "no cap", "no proof"),
-            'claude -p \\"\\$(cat \\"\\$HOME/a (b\\")\\" --max-budget-usd 5': ("no limit", "$5", "no proof"),
-            "out=\\$(claude -p go --max-budget-usd 5 --allowedTools Read) || exit 1": ("1 tool", "$5", "no proof"),
+            "claude -p go --dangerously-skip-permissions --allowedTools Read": ("all tools", "no cap", "not known"),
+            'claude -p \\"\\$(cat \\"\\$HOME/a (b\\")\\" --max-budget-usd 5': ("no limit", "$5", "not known"),
+            "out=\\$(claude -p go --max-budget-usd 5 --allowedTools Read) || exit 1": ("1 tool", "$5", "not known"),
             "claude -p a --max-budget-usd 5; claude -p b": gaps,
-            "claude -p a --max-budget-usd 5; claude -p b --max-budget-usd 6": ("no limit", "not read", "no proof"),
+            "claude -p a --max-budget-usd 5; claude -p b --max-budget-usd 6": ("no limit", "not read", "not known"),
         }.items():
             with self.subTest(command=command):
                 facets = self.schedules({"job": f'OLD_ARGS="--max-budget-usd 5 --allowedTools Read"\nJOB_COMMAND="{command}"\n'})["jobs"][0]["facets"]
                 self.assertEqual(tuple(facets[name]["short"] for name in ("scope", "spend", "proof")), want)
 
+    def test_an_agent_commands_proof_is_not_known_whatever_reads_the_reply(self):
+        """awk exits 0 on a failed RESULT:, a grep after `;` reads no reply, and MY_RESULT: is another line."""
+        for command in ("claude -p go | awk '/^RESULT:/'", "claude -p go; grep RESULT: log", "claude -p go | grep MY_RESULT:"):
+            with self.subTest(command=command):
+                proof = self.schedules({"job": f'JOB_COMMAND="{command}"\n'})["jobs"][0]["facets"]["proof"]
+                self.assertEqual((proof["state"], proof["short"], proof["sort"]), ("unknown", "not known", ""))
+
+    def test_a_file_with_a_heredoc_is_not_read_and_shows_no_word_of_it(self):
+        text = '# Mine.\nJOB_PROMPT=$(cat <<EOF\n# Review by: 2030-01-01\nJOB_MODEL=SECRET-PROMPT\nEOF\n)\n'
+        found = self.schedules({"job": text})["jobs"][0]
+        self.assertEqual(({facet["state"] for facet in found["facets"].values()}, found["about"], found["ai"]), ({"unknown"}, "", None))
+        self.assertIn("heredoc", found["facets"]["spend"]["text"])
+        self.assertNotIn("SECRET-PROMPT", json.dumps(found))
+
     def test_words_the_file_does_not_settle_are_not_read_never_a_limit_or_a_gap(self):
-        every, some = ("not read",) * 3, ("not read", "not read", "no proof")
+        every, some = ("not read",) * 3, ("not read", "not read", "not known")
         for line, want in {
             "JOB_COMMAND='claude $ARGS -p go'": some, 'JOB_COMMAND="claude $FROM_OUTSIDE -p go"': some,
             "ARGS='--max-budget-usd 5'\nJOB_COMMAND='claude $ARGS -p go'": some,
             "JOB_COMMAND='claude \"$@\" -p go'": some, "JOB_COMMAND='claude \"$LIMIT\" -p go'": some, "JOB_COMMAND='claude -p go $(flags)'": some,
-            "JOB_COMMAND='claude -p go --max-budget-usd \"$CAP\"'": ("no limit", "not read", "no proof"),
-            "JOB_COMMAND='claude -p go --allowedTools \"$TOOLS\" --max-budget-usd 5'": ("not read", "$5", "no proof"),
+            "JOB_COMMAND='claude -p go --max-budget-usd \"$CAP\"'": ("no limit", "not read", "not known"),
+            "JOB_COMMAND='claude -p go --allowedTools \"$TOOLS\" --max-budget-usd 5'": ("not read", "$5", "not known"),
             "JOB_COMMAND='codex exec go'": some,
             "JOB_COMMAND='sh -c \"claude -p go --max-budget-usd 5\"'": every, "JOB_COMMAND='bash -lc \"claude -p go\"'": every, "JOB_COMMAND='eval \"claude -p go\"'": every,
             "JOB_COMMAND='xargs claude -p'": every, "JOB_COMMAND='\"${CLAUDE:-claude}\" -p go'": every,
@@ -338,6 +350,21 @@ R.off = pick('facets:tidy'); R.on = pick('facets:bare');""", schedules=found)
         self.assertEqual(keys["late"], {"term": "2026-09-05", "fails": "7200"})
         self.assertEqual(keys["typo"], {"term": "", "fails": ""}, "what is not read sorts last")
         self.assertGreater(int(keys["bare"]["fails"]), 10 ** 6, "no limit is the longest")
+
+    def test_a_facet_not_read_sorts_last(self):
+        R = self.view("R.rows = ELS['facets-rows'].html;")
+        row = re.findall(r'<tr data-id="facets:gone".*?</tr>', R["rows"], re.S)[0]
+        self.assertEqual(re.findall(r'data-facet="(\w+)"[^>]* data-sort-value=""', row), ["scope", "result", "speaks", "term", "fails", "spend", "proof"])
+
+    def test_the_text_filter_reads_the_whole_responsibility_and_no_reason(self):
+        files = {"wordy": f'# {"Moves the sample files. " * 20}Ends with zebra.\nJOB_COMMAND="true"\n', "bare": JOBS["bare"]}
+        for q, want in (("zebra", ["wordy"]), ("comment", [])):
+            self.assertEqual(self.view("R.names = names();", search=f"?q={q}", schedules=self.schedules(files))["names"], want)
+
+    def test_clear_leaves_the_filters_alone_while_another_view_shows(self):
+        R = self.view("const { clear } = window.PAGE_LIST; press('filters-facets', 'kind', 'ai'); window.shell.view.show('jobs'); R.away = [clear(), names().length];\n"
+                      "window.shell.view.show('facets'); R.here = [clear(), names().length];")
+        self.assertEqual((R["away"], R["here"]), ([False, 4], [True, 12]))
 
     def test_a_path_in_a_jobs_words_breaks_at_its_separators(self):
         R = self.view("R.rows = ELS['facets-rows'].html;", schedules=self.schedules({"path": '# Reads samples/long_name.md.\nJOB_COMMAND="true"\n'}))
