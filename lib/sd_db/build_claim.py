@@ -584,8 +584,10 @@ def release_stale_claims(connection, *, now: str | None = None) -> list[int]:
     """Return each stale claim to ready, with a note naming its last build; the items (sd:10876, sd:11251).
 
     Stale: a build kind in a registered repository, in_progress, that nothing
-    holds (`_claim_held`). Each item is judged and moved in one transaction,
-    so a build, note or lane end since the select keeps the claim.
+    holds (`_claim_held`). A held claim is passed by without the write lock:
+    judged under it, twenty claims held every other writer for 4 s a tick
+    (sd:16295). One that reads stale is judged again and moved in one
+    transaction, so a build, note or lane end since the read keeps the claim.
     """
     cutoff = (datetime.fromisoformat(now or clock()) - timedelta(seconds=STALE_CLAIM_SECONDS)).isoformat(
         timespec="seconds")
@@ -596,6 +598,8 @@ def release_stale_claims(connection, *, now: str | None = None) -> list[int]:
     released = []
     for row in rows:
         item = row["id"]
+        if _claim_held(connection, item, cutoff):
+            continue
         try:
             with transaction(connection):
                 if connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()[0] != "in_progress" \

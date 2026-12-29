@@ -72,7 +72,6 @@ from .database import (
     refuse_hub_only,
     schema_version,
     tables,
-    transaction,
 )
 from .errors import BackupError, SchemaTooOld, SdDbError
 from .migrate import migrate as migrate_database
@@ -85,8 +84,7 @@ from .schema import (
     migrations,
     renames,
 )
-from .writes import add_note, record_state
-from .writes import now as stamp_now
+from .writes import record_state
 
 
 class Retained(BackupError):
@@ -2203,27 +2201,25 @@ def _install_restore(candidate: Path, target: Path, expected: dict[str, int]) ->
         source.close()
 
 
-def _release_leases(connection: sqlite3.Connection) -> list[str]:
-    """Release every open runner lease and note each run abandoned at promotion (sd:4011).
-
-    A lease names a supervisor pid on the hub that took the snapshot; a pid
-    check on this machine could match an unrelated process. The run rows stay
-    as they are, so they still agree with the runner journal restored beside them.
-    """
-    with transaction(connection):
-        # A build run's lease stays: `build.abandon` ended the run, and a
-        # reap releases it once its process groups read gone (pack sd:6093).
-        rows = list(connection.execute(
-            "SELECT lease.run, build.item FROM runner_lease lease "
-            "LEFT JOIN runner_run run ON run.id = lease.run LEFT JOIN build ON build.id = run.build "
-            "WHERE lease.released_at IS NULL AND build.scope IS NOT 'build' ORDER BY lease.run"))
-        connection.executemany("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL",
-                               [(stamp_now(), row["run"]) for row in rows])
-        for row in rows:
-            if row["item"] is not None:
-                add_note(connection, row["item"], "comment",
-                         f"Runner run {row['run']} abandoned at promotion; its lease is released")
-    return [row["run"] for row in rows]
+def _stage_candidate(directory: Path, stage: Path) -> Path:
+    """A private copy of `directory`'s database in `stage`, checked and migrated to this library's schema."""
+    snapshot, packed, candidate = directory / "sd.db", directory / ("sd.db" + PACKED_SUFFIX), stage / "sd.db"
+    try:
+        value = json.loads((directory / BACKUP_MANIFEST).read_bytes())
+    except (FileNotFoundError, ValueError):
+        value = None
+    # A compressed snapshot is restored only as the manifest proves it. Its
+    # raw file, left by a stopped compression, is one no entry names. A raw
+    # snapshot restores without a manifest, as a hand-made copy has none.
+    if snapshot.exists() and not (isinstance(value, dict) and "compressed" in value):
+        shutil.copy2(snapshot, candidate)
+    else:
+        try:
+            _unpack(directory, value, candidate)
+        except BackupError as error:
+            raise BackupError(f"restore refuses {packed}: {error}") from None
+    _upgrade_restore_candidate(candidate)
+    return candidate
 
 
 def restore(directory: Path | str, *, home: Path | str, origin: Path | None = None,
@@ -2236,7 +2232,7 @@ def restore(directory: Path | str, *, home: Path | str, origin: Path | None = No
     callers that read it, which is the only place that can enforce it.
 
     `origin` is the path the row records when `directory` is a local copy of
-    it; `settle` releases the old hub's open leases (`_release_leases`).
+    it; `settle` releases the old hub's open leases (`recovery.release_leases`).
     """
     from .operations import control_gate
 
@@ -2258,22 +2254,7 @@ def restore(directory: Path | str, *, home: Path | str, origin: Path | None = No
     stage = Path(tempfile.mkdtemp(prefix="sd-restore-"))
     keep_stage = False
     try:
-        candidate = stage / "sd.db"
-        try:
-            value = json.loads((directory / BACKUP_MANIFEST).read_bytes())
-        except (FileNotFoundError, ValueError):
-            value = None
-        # A compressed snapshot is restored only as the manifest proves it. Its
-        # raw file, left by a stopped compression, is one no entry names. A raw
-        # snapshot restores without a manifest, as a hand-made copy has none.
-        if snapshot.exists() and not (isinstance(value, dict) and "compressed" in value):
-            shutil.copy2(snapshot, candidate)
-        else:
-            try:
-                _unpack(directory, value, candidate)
-            except BackupError as error:
-                raise BackupError(f"restore refuses {packed}: {error}") from None
-        _upgrade_restore_candidate(candidate)
+        candidate = _stage_candidate(directory, stage)
         publications = _prepare_publications(directory, state, stage)
         runner_journal = _prepare_runner_journal(directory, state)
         connection = connect(candidate)
@@ -2282,11 +2263,11 @@ def restore(directory: Path | str, *, home: Path | str, origin: Path | None = No
             _check_runner_records(connection, directory)
             from .runner_exec_backup import prepare as prepare_executions
             executions = prepare_executions(directory, state, connection)
-            from .recovery import prepare_restore
+            from .recovery import prepare_restore, release_leases
             prepare_restore(connection)
             body: dict[str, object] = {"from": str(origin or directory), "restored_at": datetime.now(UTC).isoformat()}
             if settle:
-                body["released"] = _release_leases(connection)
+                body["released"] = release_leases(connection)
             record_state(connection, "restore", key=directory.name, body=body)
             expected = _check_restore(connection)
         finally:
@@ -2517,9 +2498,13 @@ def restore_newest(roots: Sequence[Path | str], *, home: Path | str, report=None
     """
     home = Path(home)
     refuse_hub_only(local_path(home), "the restore", home)
-    found, target = _walk_newest(
-        roots, report=report,
-        install=lambda local, origin: restore(local, home=home, origin=origin, settle=True))
+    return _install_newest(roots, report,
+                           lambda local, origin: restore(local, home=home, origin=origin, settle=True))
+
+
+def _install_newest(roots: Sequence[Path | str], report, install: Callable[[Path, Path], Path]) -> Newest:
+    """`install` the snapshot `_walk_newest` picks, or raise `BackupError` when it installed none."""
+    found, target = _walk_newest(roots, report=report, install=install)
     if found.newer is not None:
         path, version = found.newer
         raise BackupError(f"{path} is schema {version}, newer than this library ({SCHEMA_VERSION}); "

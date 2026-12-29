@@ -198,7 +198,7 @@ def run(args: argparse.Namespace) -> int:
         args.before = before
     # The bulk dry run reads the way `list` does: `write=False` opens SQLite
     # with `mode=ro` and `query_only`, so nothing it does can write.
-    connection = sd_handoff_rows.connect(sd_db, write=args.control_action != "list"
+    connection = sd_handoff_rows.patient(sd_db, write=args.control_action != "list"
                                          and not (before is not None and not args.apply))
     try:
         if args.control_group == "providers":

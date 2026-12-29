@@ -725,6 +725,22 @@ above and in [RUNTIME.md](RUNTIME.md). `OBSIDIAN_VAULT` and
 tile has always taken the vault and `REPO_ROOT` straight from the environment.
 The vault's old name `VAULT` is gone: `OBSIDIAN_VAULT` is the one name.
 
+### Preview server
+
+A preview is a second install beside the live one, under its own label prefix, config and port (pack sd:15925).
+
+1. Load its copy of the database: [The preview's copy](../docs/sd-db-reference.md#the-previews-copy).
+2. Write its config, such as `~/.config/sd/dashboard-preview.json`, with a free `port` and `database` as the copy's absolute path.
+3. Run `dashboard.sh preflight` with the line below, then `install --apply --expected-fingerprint <its fingerprint>` with the same variables and config.
+
+```sh
+SYSTEM_TOOLS_LABEL_PREFIX=local.preview SD_PREVIEW=15925 \
+  dashboard/dashboard.sh preflight --config ~/.config/sd/dashboard-preview.json
+```
+
+Give the prefix each time: without it, `install` replaces the live LaunchAgent.
+Cron jobs carry the live prefix, so the preview's Toolbox and Builds show none of them.
+
 ## What is left behind on disk
 
 `logs/` and `state/` hold no tracked file at all now -- their `.gitkeep`s went
