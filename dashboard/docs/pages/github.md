@@ -30,4 +30,4 @@ names.
 
 Your issues and Intake moved to the Issues page (`/issues`, pack sd:7682);
 an old `/github#view=issues` or `#view=intake` address opens there with its
-query. See `issues.md`.
+query, while the Tickets plugin is on. See `issues.md`.

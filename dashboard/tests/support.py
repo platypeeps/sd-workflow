@@ -46,14 +46,14 @@ def page_files(suffix: str) -> list[Path]:
     return sorted(path for folder in folders for path in (folder if suffix == "html" else folder / "static").glob(f"*.{suffix}"))
 
 
-def with_built_ins(case) -> None:
-    """Every built-in plugin served for `case` (sd:16113), as the server's start does where none is off."""
+def with_built_ins(case, *only: str) -> None:
+    """Every built-in plugin served for `case` (sd:16113), as the server's start does where none is off; `only` names the ones that are on."""
     from sd_dashboard import pack_module
     from sd_dashboard.v2 import plugins
 
     pack = pack_module("sd_main_plugin")
     case.addCleanup(plugins.install, [])
-    plugins.install([pack.describe(root) for root in pack.shipped().values()])
+    plugins.install([pack.describe(root) for prefix, root in pack.shipped().items() if not only or prefix in only])
     case.assertEqual(plugins.SKIPPED, [])
 
 
