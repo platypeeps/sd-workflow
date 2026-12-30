@@ -1517,15 +1517,14 @@ def standing_consent(repo: Path) -> str | None:
     return None if value == lib.parse_scalars(DEFAULT_BLOCK_BODY, comments=True).get(CONSENT_KEY) else value
 
 
-def consent_offers(ctx: Context) -> tuple[list, str]:
-    """Every enabled reviewer entry beside the recipient it reaches today, and why there are none.
-
-    The reason is the registry's refusal, empty when it read: a typo in
-    `providers.yaml` otherwise reads as nobody enabled (sd:3494).
-    """
+def consent_offers(ctx: Context, ranked: bool = False) -> tuple[list, str]:
+    """Each enabled reviewer entry beside the recipient it reaches today, the automatic order first, and why there are
+    none: the registry's refusal, empty when it read, as a typo in `providers.yaml` otherwise reads as nobody enabled
+    (sd:3494). `ranked` leaves out an entry outside that order, which only `sd-review --provider` reaches (sd:16461)."""
     sd_registry = sibling("sd_registry")
-    found, reason = sd_registry.read_or_report(sd_registry.machine_or_shipped(ctx.home))
-    return [sd_registry.recipient(entry) for entry in found.order("reviewer")], reason
+    found, reason = sd_registry.read_or_report(sd_registry.machine_or_shipped(ctx.home), home=ctx.home, with_database=True)
+    picks = [entry for entry in found.providers.values() if entry.enabled and "reviewer" in entry.roles and "reviewer" not in entry.ranks]
+    return [sd_registry.recipient(entry) for entry in (*found.order("reviewer"), *([] if ranked else picks))], reason
 
 
 def reads_back(line: str, chosen: list) -> bool:
@@ -1582,7 +1581,7 @@ def chosen_consent(offers: list, answer: str, out) -> str | None:
     chosen = [pair for pair in offers if pair.entry in wanted]
     line = ", ".join(str(pair) for pair in chosen)
     if not reads_back(line, chosen):
-        print(f"no {CONSENT_KEY} line written: {line!r} does not read back as the "
+        print(f"no {CONSENT_KEY} line written: the line for {', '.join(pair.entry for pair in chosen)} does not read back as the "
               f"entries it was built from, so it consents to nobody it names", file=out)
         return None
     return line
@@ -1609,9 +1608,9 @@ def repo_consent(ctx: Context, repo: Path, answer: str | None, out) -> str | Non
             raise sibling("sd_lib").ConfigError("no offered reviewer matches; local block left unchanged")
         return None
     if answer is None:
-        print("which of these may receive this repository's diff?", file=out)
+        print("which of these may receive this repository's diff? (found: on PATH; the sign-in is not checked)", file=out)
         for pair in offers:
-            print(f"  {pair}", file=out)
+            print(f"  {sibling('sd_install_machine').offer_line(ctx, pair)}", file=out)
         print("names, space- or comma-separated; empty for none:", file=out)
         if not sys.stdin.isatty():
             print("no answer supplied; this repository consents to nobody", file=out)

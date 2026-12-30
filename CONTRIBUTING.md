@@ -209,4 +209,3 @@ This repository keeps no `docs/spec/` pages: the retired installer pages
 went with sd:13587, and git history keeps them.
 
 Keep `docs/fleet/README.md` as the historical link target.
-Preserve the marked historical review quotations in `docs/review-learnings.md`.
