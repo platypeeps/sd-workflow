@@ -42,7 +42,7 @@ from sd_db import reads, workflow
 
 from .documents import pipe_lines
 
-__all__ = ["placer", "PLUGIN_KINDS", "area_of", "area_types", "briefs", "checkout", "own_area", "owner_areas", "parse_realms", "placed_repo", "pull_url", "read_area_types", "realm_issues", "realm_of", "realm_places", "realms", "report_area", "report_realm",
+__all__ = ["placer", "PLUGIN_KINDS", "area_of", "area_types", "briefs", "checkout", "own_area", "owner_areas", "parse_realms", "placed_repo", "pull_url", "read_area_types", "realm_issues", "realm_of", "realm_places", "realms", "report_area", "repos_unread", "report_realm",
            "reports", "series_job", "setting_areas", "task_rows", "tasks"]
 
 #: The ids a realm line may not take: Personal is every row no line claims, and `all` is Tasks' every area.
@@ -56,34 +56,44 @@ REALMS_KEY = "dashboard.realms"
 
 #: How long `plugin_repos` keeps its reading, in seconds: `sd config` reads every plugin's manifest for it.
 REPOS_SECONDS = 10
-_REPOS: dict = {"at": float("-inf"), "found": {}}
+_REPOS: dict = {"at": float("-inf"), "found": {}, "unread": {}}
 
 
 def plugin_repos() -> dict[str, list[str]]:
     """Each plugin area's own repo globs, by area id (operator 2026-12-24, sd:15772): the plugin's `repos` config key,
     comma-separated, which `sd config set <prefix>.repos` and the plugin's Settings view write. A glob's `~` is the home
-    folder. An area whose plugin names none is absent, and so is one whose keys did not read."""
+    folder. An area whose plugin names none is absent, and so is one whose keys did not read (`repos_unread` says why)."""
     import time
 
     from . import pack_call
-    from .v2 import CORE
+    from .v2 import CORE, plugins
     from .v2 import pages as registry
 
     if time.monotonic() - _REPOS["at"] < REPOS_SECONDS:
         return _REPOS["found"]
     found: dict[str, list[str]] = {}
+    unread: dict[str, str] = {}
+    declared = {entry["prefix"] for entry in plugins.LOADED if entry.get("repos_key")}
     for entry in registry.PAGES[len(CORE):]:
         if not (entry.area and entry.area.realm):
             continue
+        prefix = entry.routes[0].split("/")[1]
         try:
-            value = pack_call("sd_main_config", "config_values", entry.routes[0].split("/")[1]).get("repos", {}).get("value")
-        except Exception:  # noqa: BLE001, S112 - a plugin with no config, or one whose keys did not read, names no repos
+            value = pack_call("sd_main_config", "config_values", prefix).get("repos", {}).get("value")
+        except Exception as error:  # noqa: BLE001 - a plugin with no config, or one whose keys did not read, names no repos
+            if prefix in declared:
+                unread[entry.area.realm] = f"{prefix}.repos did not read: {error}"
             continue
         globs = [os.path.expanduser(part.strip()) for part in str(value or "").split(",") if part.strip()]
         if globs:
             found[entry.area.realm] = globs
-    _REPOS.update(at=time.monotonic(), found=found)
+    _REPOS.update(at=time.monotonic(), found=found, unread=unread)
     return found
+
+
+def repos_unread(area: str) -> str:
+    """Why the area's plugin's `repos` key did not read, at the last `plugin_repos`; "" when it read or is not declared."""
+    return _REPOS.get("unread", {}).get(area, "")
 
 
 def realms(connection) -> dict:

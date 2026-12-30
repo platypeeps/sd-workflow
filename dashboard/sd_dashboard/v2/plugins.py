@@ -41,8 +41,8 @@ __all__ = ["LOADED", "SKIPPED", "install", "load", "read"]
 #: `sd plugin list --json`'s ceiling: it reads every manifest and each checkout's head.
 LIST_SECONDS = 30.0
 
-#: Each plugin read at the start: `{prefix, root, head, name, area_key, routes}`; `area_key` says that its manifest
-#: declares the `area` key (sd:16137, `places.setting_areas`).
+#: Each plugin read at the start: `{prefix, root, head, name, area_key, repos_key, routes}`; `area_key` says that its
+#: manifest declares the `area` key (sd:16137, `places.setting_areas`), `repos_key` the `repos` key (`places.repos_unread`).
 LOADED: list[dict] = []
 #: Each plugin whose pages were skipped: `{prefix, root, head, why}`.
 SKIPPED: list[dict] = []
@@ -480,6 +480,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
         loaded.append({"prefix": prefix, "root": root, "head": entry.get("head"), "name": entry.get("name"),
                        "builtin": bool(entry.get("builtin")),
                        "area_key": "area" in (entry.get("config") or ()),
+                       "repos_key": "repos" in (entry.get("config") or ()),
                        "routes": [page.routes[0] for page in found if page.routes]})
     return tuple(pages), assets, html, loaded, skipped
 
