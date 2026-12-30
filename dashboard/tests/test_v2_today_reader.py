@@ -652,8 +652,11 @@ class TheTimeline(ReaderCase):
         self.TRACK = {**self.TRACK, "landed": []}
         self.assertIn("Nothing landed, failed, was filed or ran today.", self.run_timeline("ACT.events = []; ACT.sources = {};" + pick)["R"]["plot"])
         # A read at midnight itself has a chart, not a division by nothing.
-        self.TRACK = {**self.TRACK, "until": "2026-11-01T06:00:00Z", "landed": [{"at": "2026-11-01T06:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
-        self.assertNotIn("NaN", self.run_timeline(pick)["R"]["plot"])
+        self.TRACK = {**self.TRACK, "until": "2026-11-01T06:00:00Z", "landed": [
+            {"at": "2026-11-01T05:59:30Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"}, {"at": "2026-11-01T06:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
+        out = self.run_timeline(pick)["R"]
+        self.assertNotIn("NaN", out["plot"])
+        self.assertNotIn("sd:4 Last night", out["rows"])
 
     def test_todays_landings_are_counted_beside_the_chart(self):
         """Operator 2026-12-29: "also show todays landings in the right area next to the chart". The count is the day's in

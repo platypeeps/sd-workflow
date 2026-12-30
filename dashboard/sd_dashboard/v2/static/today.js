@@ -1398,8 +1398,8 @@ window.TODAY_PINNED = [];
       put($('flowkey'), html``); put($('track-rows'), html``); markKey('track-marks', '', []); $('track-table').hidden = true; return;
     }
     const KINDS = allKinds(), TRACK_H = KIND_Y + KIND_STEP * KINDS.length + 12;
-    const t1 = Date.parse(T.until), day0 = midnight(t1), t0 = span === 'today' ? Math.min(day0, t1 - 6e4) : t1 - SPAN[span], X0 = 84, W = 900;
-    const x = at => (X0 + (W - X0 - 8) * (Math.max(Date.parse(at), t0) - t0) / (t1 - t0)).toFixed(1);
+    const t1 = Date.parse(T.until), day0 = midnight(t1), t0 = span === 'today' ? day0 : t1 - SPAN[span], X0 = 84, W = 900;
+    const x = at => (X0 + (W - X0 - 8) * (Math.max(Date.parse(at), t0) - t0) / (t1 - t0 || 1)).toFixed(1);
     const inside = at => Date.parse(at) >= t0 && Date.parse(at) <= t1;
     // A live session spans from its start or the window's, whichever is later, so Live keeps every session running now.
     const marks = LANES.flatMap(([k, label]) => T[k].filter(m => k === 'live' || inside(m.at)).map(m => ({ ...m, lane: k, label })));
