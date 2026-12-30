@@ -1166,6 +1166,14 @@ class ConsentPromptTests(InstallerHarness):
                 self.assertIn("  userinfo@host.example: a URL, no CLI\n", out.getvalue())
                 self.assertNotIn("p:pw", out.getvalue())
 
+    def test_a_refused_line_shows_no_sign_in_a_reviewers_url_holds(self):
+        """Review of sd:16461: a line that does not read back was printed whole, `user:password@` with it."""
+        self.seed_registry(REGISTRY_FIXTURE)
+        rc, output = self.run_cli("--repo", str(self.make_repo("refused")), "--reviewers", "userinfo residue")
+        self.assertEqual(rc, 2, output)
+        self.assertIn("the line for userinfo, residue does not read back", output)
+        self.assertNotIn("p:pw", output)
+
     def test_the_flag_needs_a_value(self):
         """`main` directly: `run_cli` appends `--home`, which the flag would
         swallow as its value, and the refusal under test would never fire."""

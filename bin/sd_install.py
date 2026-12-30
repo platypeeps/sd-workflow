@@ -1581,7 +1581,7 @@ def chosen_consent(offers: list, answer: str, out) -> str | None:
     chosen = [pair for pair in offers if pair.entry in wanted]
     line = ", ".join(str(pair) for pair in chosen)
     if not reads_back(line, chosen):
-        print(f"no {CONSENT_KEY} line written: {line!r} does not read back as the "
+        print(f"no {CONSENT_KEY} line written: the line for {', '.join(pair.entry for pair in chosen)} does not read back as the "
               f"entries it was built from, so it consents to nobody it names", file=out)
         return None
     return line
