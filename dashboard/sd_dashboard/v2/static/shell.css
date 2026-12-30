@@ -951,7 +951,7 @@ table + .sec-head { margin-top: var(--space-lg); }
   .fseg button { min-width: var(--row-touch); }
   .fsum .linkbtn { display: inline-flex; align-items: center; min-height: var(--row-touch); min-width: var(--row-touch); }
 }
-/* A view group that filters one list (HOA's alarm events: Open | Acknowledged | All): the view switch's segments, pressed
+/* A view group that filters one list (an alarm list's events: Open | Acknowledged | All): the view switch's segments, pressed
  * buttons rather than tabs, since every choice shows the same table. Its buttons take the tab's rule, so every segment group
  * is one size (sd:6693). */
 .vseg { display: flex; gap: var(--space-3xs); width: max-content; max-width: 100%; overflow-x: auto; padding: var(--space-3xs); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-panel); }

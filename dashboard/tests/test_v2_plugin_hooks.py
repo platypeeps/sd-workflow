@@ -51,21 +51,25 @@ def _download(payload, principal):
     return lambda connection: (202, {"started": "2026-12-15T08:00:00+00:00"})
 
 
+def _checkout(connection):
+    from sd_db import repos
+
+    return next(row["path"] for row in repos.registered(connection) if row["path"].endswith("/hoa"))
+
+
 def _vote(payload, principal):
     def write(connection):
-        from sd_dashboard.places import checkout
         from sd_db import votes
 
-        return {"vote": votes.add(connection, checkout(connection)[0], payload["key"], payload["fields"])}
+        return {"vote": votes.add(connection, _checkout(connection), payload["key"], payload["fields"])}
 
     return write
 
 
 def _votes(read):
-    from sd_dashboard.places import checkout
     from sd_db import votes
 
-    return {"rows": votes.rows(read.connection, repo=checkout(read.connection)[0])}
+    return {"rows": votes.rows(read.connection, repo=_checkout(read.connection))}
 
 
 def _look(handle):
@@ -256,9 +260,11 @@ class ThePluginHooks(Hooks):
         self.assertEqual(writes.read_settings(self.connection, [key, "dashboard.hoa_thresholds", "home.drive_folder"]),
                          {key: "1,2,3,4", "dashboard.hoa_thresholds": "tank|below|12"})
 
-    def test_the_checkout_the_votes_and_the_place_views_need_no_hoa_module(self):
-        self.assertIn("no repo named hoa", places.tasks(self.connection, "hoa", now="2026-12-15T08:00:00Z")["reason"])
+    def test_the_votes_and_the_place_views_need_no_hoa_module(self):
+        """The plugin finds its own checkout; the core knows it by the area's globs alone (sd:16355)."""
+        self.assertIn("add realm|hoa|", places.tasks(self.connection, "hoa", now="2026-12-15T08:00:00Z")["reason"])
         self.repo("/repos/hoa")
+        writes.set_setting(self.connection, "dashboard.realms", "realm|hoa|HOA|/repos/hoa\n")
         item = self.item("Valve", repo="/repos/hoa")
         status, _, body = self.request("/api/hoa/tasks", headers={"Cookie": self.cookie})
         self.assertEqual((status, [row["id"] for row in json.loads(body)["rows"]]), (200, [item]), body)
@@ -468,10 +474,9 @@ def _run_sweep(payload, principal):
     def start(connection):
         import sys
         from pathlib import Path
-        from sd_dashboard.places import checkout
         from sd_dashboard.sweep import spawn, state_dir
 
-        place = Path(checkout(connection)[1])
+        place = Path(_checkout(connection))
         return spawn(state_dir("hoa"), place, [sys.executable, "tools/sweep.py", "run"], "python3 tools/sweep.py run", "A hoa sweep")
 
     return start
@@ -485,9 +490,9 @@ def _sweep_end(handle):
 
 
 def _sweep_status(read):
-    from sd_dashboard.places import checkout
+    from pathlib import Path
 
-    return _sweep_state(checkout(read.connection)[1])
+    return _sweep_state(Path(_checkout(read.connection)))
 
 
 '''

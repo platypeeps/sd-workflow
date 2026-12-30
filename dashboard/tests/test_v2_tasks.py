@@ -2022,7 +2022,7 @@ change('det-kind', 'idea'); await flush(); R.kind = DOC.rows.find(r => r.id === 
   return [200, { item, notes: [], revision: String(window.WROTE % 10).repeat(64) }]; }"""
 
     def test_the_area_field_asks_first_then_sets_or_clears_the_items_own_area(self):
-        """pack sd:8021: Task Details' Area select (Home / HOA / none) writes what `sd task edit --area` and
+        """pack sd:8021: Task Details' Area select writes what `sd task edit --area` and
         `--clear-area` write, each only after a confirm; a declined confirm writes nothing. Its Undo sets the
         own area back, not the area the repo rule gives."""
         plan = self.ids["plan"]
@@ -2032,9 +2032,10 @@ open({plan}); await flush(); R.html = ELS.details.html;
 change('det-area', 'home'); await flush(); R.declined = OUT.posts.length;
 change('det-area', 'home'); await flush(); R.set = ELS.details.html;
 await lastUndo().undo(); await flush();
-change('det-area', 'hoa'); await flush(); change('det-area', ''); await flush();""", self.AREA_ECHO)
+change('det-area', 'hoa'); await flush(); change('det-area', ''); await flush();""", self.AREA_ECHO, prelude="globalThis.SHELL_AREAS ="
+                            " [{ id: 'personal', label: 'Personal' }, { id: 'hoa', label: 'HOA' }, { id: 'home', label: 'Home' }];\n")
         self.assertEqual(self.options(out["R"]["html"], "det-area"),
-                         [("", " selected", "None"), ("home", "", "Home"), ("hoa", "", "HOA"), ("personal", "", "Personal")])
+                         [("", " selected", "None"), ("personal", "", "Personal"), ("hoa", "", "HOA"), ("home", "", "Home")])
         self.assertEqual(out["R"]["declined"], 0, "a declined confirm wrote nothing")
         self.assertIn(("home", " selected", "Home"), self.options(out["R"]["set"], "det-area"))
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
@@ -2125,20 +2126,24 @@ change('det-hotfix', 'off'); await flush(); await flush(); R.off = ELS.details.h
         [select] = re.findall(r'<select id="det-hotfix"[^>]*>', out["R"]["html"])
         self.assertIn('disabled title="the item&#39;s fields do not read', select.replace("'", "&#39;"))
 
-    def test_the_area_field_lists_personal_and_each_realm(self):
-        """pack sd:8062: Area offers None, Home, HOA, Personal and each dashboard.realms realm (SHELL_REALMS), and
-        a realm pick writes `sd task edit --area <id>`."""
+    def test_the_area_pick_lists_the_areas_the_plugins_declare_and_no_fixed_one(self):
+        """sd:16355: Area offers None, then the shell's areas (Personal and each plugin's, SHELL_AREAS), then a
+        dashboard.realms realm no plugin stands for (pack sd:8062); an own area that is none of them stays shown."""
         plan = self.ids["plan"]
         self.row("plan").update(area=None, area_set=False)
+        prelude = ("globalThis.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'acme', label: 'Acme' }];\n"
+                   "globalThis.SHELL_REALMS = [{ id: 'acme', label: 'Row Acme' }, { id: 'lab', label: 'Lab' }, { id: 'all', label: 'All' }];\n")
         out = self.run_page(self.CHANGE + self.ASKED + f"""var YES = [true];
 open({plan}); await flush(); R.html = ELS.details.html;
-change('det-area', 'lab'); await flush();""", self.AREA_ECHO,
-                            prelude="globalThis.SHELL_REALMS = [{ id: 'work', label: 'Work' }, { id: 'lab', label: 'Lab' }];\n")
+change('det-area', 'acme'); await flush();""", self.AREA_ECHO, prelude=prelude)
         self.assertEqual(self.options(out["R"]["html"], "det-area"),
-                         [("", " selected", "None"), ("home", "", "Home"), ("hoa", "", "HOA"), ("personal", "", "Personal"),
-                          ("work", "", "Work"), ("lab", "", "Lab")])
-        self.assertEqual([p[1]["area"] for p in out["posts"]], ["lab"])
-        self.assertEqual(out["asked"][0][:3:2], [f"Area → Lab: #{plan}?", f"sd task edit {plan} --area lab"])
+                         [("", " selected", "None"), ("personal", "", "Personal"), ("acme", "", "Acme"), ("lab", "", "Lab")])
+        self.assertEqual([p[1]["area"] for p in out["posts"]], ["acme"])
+        self.assertEqual(out["asked"][0][:3:2], [f"Area → Acme: #{plan}?", f"sd task edit {plan} --area acme"])
+        self.row("plan").update(area="gone", area_set=True)
+        out = self.run_page(f"open({plan}); await flush(); R.html = ELS.details.html;", prelude="globalThis.SHELL_AREAS = undefined;\n")
+        self.assertEqual(self.options(out["R"]["html"], "det-area"),
+                         [("", "", "None"), ("gone", " selected", "gone")])
 
     def test_the_kind_changes_the_page_sends_are_ones_edit_item_takes(self):
         """sd:6231: the posts above, through `workflow.edit_item`: a followup becomes a task, and a task with a repo becomes

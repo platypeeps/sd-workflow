@@ -177,7 +177,7 @@ addEventListener('DOMContentLoaded', () => {
 
   // ---------- Details ----------
   const details = document.getElementById('details');
-  // sd:5620: a brief's Details and commands are brief-details.js's, which the HOA and Home pages' Briefs views draw too.
+  // sd:5620: a brief's Details and commands are brief-details.js's, which the area pages' Briefs views draw too.
   const brief = window.briefDetails.attach({ details, reread: () => briefs.reread(), read: () => READ });
   function show(id) {
     const b = BRIEFS.find(r => r.id === id); if (!b) return false;

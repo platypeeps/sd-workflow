@@ -4,11 +4,11 @@ A realm place is at `/places?realm=<id>` (sd:5663): the page of a realm in
 `dashboard.realms` whose id is also a family key in
 `dashboard.report_families`. Both are setting rows on Settings, so the
 repository names no realm. The rail lists each realm place under Places,
-after HOA and Home, with its family's icon and no `g` key. A realm whose
+after the plugins' areas, with its family's icon and no `g` key. A realm whose
 line or family line did not read gets no entry. `/ui/sections.js` carries
 the realms as `SHELL_REALMS`, each with `place`, the family's icon or null.
 
-The page has an Overview, then HOA's and Home's Tasks, Briefs and Reports
+The page has an Overview, then an area page's Tasks, Briefs and Reports
 views (`places.js`, `places.py`). `place.js` names the page after the realm
 and points each view at `GET /api/place/<id>/overview`, `/tasks`,
 `/briefs` or `/jobs`, read only when shown. With the Briefs plugin off the
@@ -35,11 +35,11 @@ Ideas and Followups links with Decide off (sd:16357):
   series, lower-cased with spaces as hyphens, names a job of the family.
 - Reports: reports of the family's jobs, from the newest 200.
 
-A realm the list does not name, or a missing family line, makes the view
-unknown with the line to add, such as
+A realm that neither the list nor a plugin names, or a family list never
+set, makes the view unknown with the line to add, such as
 `family|acme|Acme|map|<job>,<job>,...`. A realm or family list that
-did not read is `error`, never an empty list. An id Tasks reserves (`hoa`,
-`home`, `personal`, `all`) answers 404. Without `?realm=` the page lists
+did not read is `error`, never an empty list. The id Tasks reserves for
+every area, `all`, answers 404. Without `?realm=` the page lists
 the realm places. Only the Overview buttons write; a brief's Details carry
 the Briefs page's commands.
 

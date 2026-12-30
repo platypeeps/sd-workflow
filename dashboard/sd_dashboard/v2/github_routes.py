@@ -38,7 +38,7 @@ def _github(read):
 
 
 def sync_state(read):
-    """Sync from GitHub's job (sd:6175), as HOA's Refresh now reads its own, and `synced`, when GitHub was last read, shown
+    """Sync from GitHub's job (sd:6175), as a plugin page reads its refresh jobs, and `synced`, when GitHub was last read, shown
     beside it (pack sd:6702). The GitHub page reads it here, and the Tickets page in its own document (sd:16363)."""
     from sd_db import operations
 

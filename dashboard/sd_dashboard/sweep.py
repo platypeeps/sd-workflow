@@ -8,7 +8,7 @@ record leaves its reason there.
 `judged` reads a run back from its record and the lock. A start newer than the record's own start, with the lock free,
 means the run ended without a record of its own: that reads `failed`, naming `start.log`, never the older run's outcome.
 
-`state_dir`, `spawn`, `lock_held` and `judged` name no realm: `place_tiles` and the hoa, research and mail plugins run
+`state_dir`, `spawn`, `lock_held` and `judged` name no realm: `place_tiles` and the plugins' sweeps run
 through them (sd:14967). The mail plugin runs the two `REALMS` of Tasks' Run sweep (sd:13652).
 """
 
