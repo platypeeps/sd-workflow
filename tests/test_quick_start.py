@@ -65,6 +65,27 @@ else:
 '''
 
 
+def fresh_project(scratch: str) -> tuple[Path, Path, dict[str, str]]:
+    """A home `sd` never set up: one repository with a `make check`, a change in it, Python, Git and a Codex on `PATH`."""
+    home, programs = Path(scratch) / "home", Path(scratch) / "python"
+    project = home / "repos" / "my-project"
+    project.mkdir(parents=True)
+    (project / "Makefile").write_text("check:\n\t@echo checked\n", encoding="utf-8")
+    programs.mkdir()
+    env = clean_environment(HOME=str(home), XDG_CONFIG_HOME="", XDG_DATA_HOME="", XDG_STATE_HOME="", SYSTEM_TOOLS_CONFIG="",
+                            SD_GATE_SLOTS="0", PATH=os.pathsep.join([str(programs), "/usr/bin", "/bin"]))
+    git = ["git", "-C", str(project), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+    for step in (["init", "-q", "-b", "main"], ["add", "Makefile"], ["commit", "-q", "-m", "seed"]):
+        subprocess.run([*git, *step], check=True, env=env)
+    (programs / "python3").symlink_to(sys.executable)
+    (programs / "codex").write_text(CODEX.format(python=sys.executable), encoding="utf-8")
+    (programs / "codex").chmod(0o755)
+    (home / ".codex").mkdir()
+    (home / ".codex/auth.json").write_text('{"auth_mode": "chatgpt"}', encoding="utf-8")
+    (project / "sum.py").write_text("total = 1\n", encoding="utf-8")
+    return home, project, env
+
+
 class QuickStartTests(unittest.TestCase):
     def test_the_quick_start_comes_first(self) -> None:
         text = README.read_text(encoding="utf-8")
@@ -101,24 +122,7 @@ class QuickStartTests(unittest.TestCase):
         clones = CLONE.findall("\n".join(blocks))
         self.assertEqual(len(clones), 1, "the quick start clones the pack exactly once")
         with tempfile.TemporaryDirectory() as scratch:
-            home = Path(scratch) / "home"
-            project = home / "repos" / "my-project"
-            project.mkdir(parents=True)
-            (project / "Makefile").write_text("check:\n\t@echo checked\n", encoding="utf-8")
-            git = ["git", "-C", str(project), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
-            env = clean_environment(HOME=str(home), XDG_CONFIG_HOME="", XDG_DATA_HOME="", XDG_STATE_HOME="", SYSTEM_TOOLS_CONFIG="",
-                                    SD_GATE_SLOTS="0")
-            for step in (["init", "-q", "-b", "main"], ["add", "Makefile"], ["commit", "-q", "-m", "seed"]):
-                subprocess.run([*git, *step], check=True, env=env)
-            interpreter = Path(scratch) / "python"
-            interpreter.mkdir()
-            (interpreter / "python3").symlink_to(sys.executable)
-            env["PATH"] = os.pathsep.join([str(interpreter), "/usr/bin", "/bin"])
-            (interpreter / "codex").write_text(CODEX.format(python=sys.executable), encoding="utf-8")
-            (interpreter / "codex").chmod(0o755)
-            (home / ".codex").mkdir()
-            (home / ".codex/auth.json").write_text('{"auth_mode": "chatgpt"}', encoding="utf-8")
-            (project / "sum.py").write_text("total = 1\n", encoding="utf-8")
+            home, _project, env = fresh_project(scratch)
 
             def run(script: str) -> subprocess.CompletedProcess[str]:
                 script = CLONE.sub(lambda m: f'ln -s "{ROOT}" {m.group(1)}', script)
@@ -341,6 +345,105 @@ class ShipRunTests(unittest.TestCase):
         prepared = self.run_documented(commands[0])
         self.assertEqual(self.remote.pull(prepared["pull_request"]["number"]).title, self.TITLE)
         self.assertEqual(self.run_documented(commands[1])["phase"], "merged")
+
+    def test_it_stops_without_each_need_of_its_row(self) -> None:
+        """sd:16459: the database, `gh` and branch protection, each taken away on its own."""
+        named, spare = pieces()["`sd-ship`, with the lane"]
+        self.assertEqual(named, {"What `sd-review` needs", "The database", "`gh`", "Branch protection"})
+        write_patterns(self.home)
+        prepare, merge = ship_commands()
+
+        def ship(*argv: str, **env: str) -> str:
+            done = subprocess.run([sys.executable, str(ROOT / "bin/sd-ship"), "-C", str(self.root), *argv], capture_output=True, text=True,
+                                  env=clean_environment(**{**self.fixture.fixture_homes(self.environment), **env}), timeout=120, check=False)
+            self.assertNotEqual(done.returncode, 0, done.stdout)
+            return done.stdout + done.stderr
+
+        words = [{"N": str(self.task), "<title>": self.TITLE}.get(word, word) for word in shlex.split(prepare)[1:]]
+        kept = self.database.rename(self.database.with_suffix(".away"))
+        self.assertIn("no database at", ship(*words))
+        self.assertIn("no database at", ship("lane", "enqueue", "--item", str(self.task), "--title", self.TITLE,
+                                            "--deliver", "--body-file", str(ROOT / "README.md")))
+        kept.rename(self.database)
+        (self.programs / "gh").unlink()
+        self.assertIn("gh", ship(*words, PATH=f"{self.programs}:/usr/bin:/bin"))
+        (self.programs / "gh").write_text(self.fixture.SHIM, encoding="utf-8")
+        (self.programs / "gh").chmod(0o755)
+        self.run_documented(prepare)
+        self.remote.protection = None
+        with self.assertRaisesRegex(self.fixture.ship.Refusal, "Branch not protected"):
+            self.run_documented(merge)
+        self.assertEqual([word for word in sorted(spare) if (self.home / TRACES[word]).exists()], [])
+
+
+def pieces() -> dict[str, tuple[set[str], set[str]]]:
+    """The quick start's table of what runs alone: each piece, what it needs, and what it does not need (sd:16459)."""
+    page = (ROOT / "docs/quickstart.md").read_text(encoding="utf-8")
+    section = page.split("## Use one piece alone\n", 1)[1].split("\n## ", 1)[0]
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in section.splitlines() if line.startswith("| `")]
+    return {piece: (set(needs.split("; ")), set(spare.split("; "))) for piece, needs, spare in rows}
+
+
+#: What a piece that runs alone leaves no trace of, by the table's own words: the file it would make in the home.
+TRACES = {"The install": ".local/bin", "The database": ".local/share/sd/sd.db", "`gh`": "gh.log",
+          "A scheduled job": "Library/LaunchAgents"}
+
+
+class PieceTests(unittest.TestCase):
+    """Each piece runs in a fresh home with what its table row names, and stops without each of them (sd:16459)."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home, self.project, self.env = fresh_project(scratch.name)
+        self.programs = Path(scratch.name) / "python"
+        gh = self.programs / "gh"  # it answers nobody, and says that it was asked
+        gh.write_text(f'#!/bin/sh\necho "$@" >> "{self.home}/gh.log"\nexit 1\n', encoding="utf-8")
+        gh.chmod(0o755)
+
+    def run_piece(self, name: str, *argv: str, project: Path | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([str(self.programs / "python3"), str(ROOT / "bin" / name), "-C", str(project or self.project), *argv],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, env=clean_environment(**self.env), timeout=300, check=False)
+
+    def assert_row(self, piece: str, needs: set[str], home: Path | None = None) -> None:
+        """The row names exactly what this test took away, and the home holds no trace of what the row calls spare."""
+        named, spare = pieces()[piece]
+        self.assertEqual(named, needs)
+        self.assertEqual([word for word in sorted(spare) if ((home or self.home) / TRACES[word]).exists()], [])
+
+    def consent(self) -> None:
+        """The `reviewers` line alone, as `sd_install.py --repo` writes it: that command also makes the database."""
+        ship_parser()  # puts `lib/sd_pack` on the path
+        registry = importlib.import_module("sd_registry")
+        codex = registry.recipient(registry.read_file(ROOT / "providers.yaml").providers["codex"])
+        (self.project / "CLAUDE.local.md").write_text(
+            f"<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\nreviewers: {codex}\n<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n", encoding="utf-8")
+
+    def test_every_row_has_its_test(self) -> None:
+        self.assertEqual(set(pieces()), {"`sd-check`", "`sd-review`", "`sd-ship`, with the lane"})
+
+    def test_the_check_runs_alone(self) -> None:
+        done = self.run_piece("sd-check")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("sd-check: pass", done.stdout)
+        self.assert_row("`sd-check`", {"A check command"})
+        (self.project / "Makefile").unlink()
+        done = self.run_piece("sd-check")
+        self.assertIn("sd-check: absent", done.stdout)  # it checked nothing, and says so
+
+    def test_the_review_runs_alone(self) -> None:
+        refused = self.run_piece("sd-review")
+        self.assertEqual(refused.returncode, 5, refused.stdout + refused.stderr)
+        self.assertIn("consent_missing", refused.stdout)
+        self.consent()
+        done = self.run_piece("sd-review")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)  # the finding blocks
+        self.assertIn("the total is wrong", done.stdout)
+        self.assert_row("`sd-review`", {"Your consent", "A reviewer CLI"})
+        (self.programs / "codex").unlink()
+        missing = self.run_piece("sd-review")
+        self.assertEqual(missing.returncode, 3, missing.stdout + missing.stderr)
+        self.assertIn("executable_missing", missing.stdout)
 
 
 class PythonVersionTests(unittest.TestCase):
