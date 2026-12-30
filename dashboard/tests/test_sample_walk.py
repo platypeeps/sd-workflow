@@ -234,15 +234,16 @@ class TheStrip(unittest.TestCase):
     STATE = {"about": "The reviewer is a stand-in.", "item": 7, "step": 3, "of": 5, "title": "Review <b>", "command": "sd-review",
              "said": "It passed.", "running": False}
 
-    def draw(self, *states, press="", kept="", sampled="true"):
+    def draw(self, *states, press="", active="document.body", sampled="true"):
         """The box as `states` leave it, one for each read, after a press that the server answers with `press`."""
         (block,) = re.findall(r"^  // sample-walk:start\n(.*?)^  // sample-walk:end$", SHELL_JS, re.S | re.M)
         script = STAND_IN + MARKUP_JS + f"""
 const {{ html, put }} = window.markup, STATES = {json.dumps(states)};
 window.SHELL_SAMPLE = {sampled};
-var KEPT = {json.dumps(kept)}, WAITS = [];
+var WAITS = [];
 Object.assign(OUT, {{ reloads: 0, focused: 0, box: null }});
-const store = (k, v) => v === undefined ? KEPT : (KEPT = v), button = El('button');
+const body = document.body, button = El('button');
+document.activeElement = {active};
 button.focus = () => {{ OUT.focused += 1; }};
 location.reload = () => {{ OUT.reloads += 1; }};
 ELS.sample = {{ after: el => {{ OUT.box = el; el.querySelector = () => /<button/.test(el.html) ? button : null; el.focus = button.focus; }} }};
@@ -252,7 +253,7 @@ ANSWER = (path, body) => body ? {press or "null"} : [200, STATES.length > 1 ? ST
 const flush = async () => {{ for (let i = 0; i < 50; i++) await null; }};
 (async () => {{ await flush(); {"button.listeners.click[0](); OUT.busy = button.textContent; await flush();" if press else ""}
   while (WAITS.length) {{ WAITS.shift()(); await flush(); }} }})().catch(e => {{ OUT.error = String(e); }});
-function run() {{ return JSON.stringify({{ ...OUT, box: OUT.box && OUT.box.html, kept: KEPT }}); }}
+function run() {{ return JSON.stringify({{ ...OUT, box: OUT.box && OUT.box.html }}); }}
 """
         done = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -267,11 +268,16 @@ function run() {{ return JSON.stringify({{ ...OUT, box: OUT.box && OUT.box.html,
                 self.assertIn(words, out["box"])
         self.assertEqual((out["posts"], out["reloads"], out["focused"]), ([], 0, 0))
 
-    def test_a_press_sends_its_step_and_loads_the_page_again(self):
-        out = self.draw(self.STATE, press="[200, {}]")
+    def test_a_press_draws_the_next_step_and_keeps_the_page_with_its_edits(self):
+        out = self.draw(self.STATE, {**self.STATE, "step": 4}, press="[200, {}]")
         self.assertEqual(out["posts"], [["/api/sample/walk", {"step": 3}, 64]])
-        self.assertEqual((out["busy"], out["reloads"], out["kept"]), ("Step 3 runs", 1, "focus"))
-        self.assertEqual(self.draw(self.STATE, kept="focus")["focused"], 1, "the button has the focus after the reload")
+        self.assertEqual((out["busy"], out["reloads"]), ("Step 3 runs", 0), "a reload discards what was typed during the step")
+        self.assertIn("Run step 4", out["box"])
+        self.assertIn("Reload this page to see the change in its rows.", out["box"])
+
+    def test_the_next_button_takes_the_focus_only_when_nothing_else_has_it(self):
+        self.assertEqual(self.draw(self.STATE, press="[200, {}]")["focused"], 1)
+        self.assertEqual(self.draw(self.STATE, press="[200, {}]", active="El('title')")["focused"], 0, "typing goes on")
 
     def test_a_failed_press_says_why_and_keeps_the_button(self):
         out = self.draw(self.STATE, press="[500, { error: 'sd-check ended <i>badly</i>' }]")
