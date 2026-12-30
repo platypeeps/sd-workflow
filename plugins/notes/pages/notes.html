@@ -3,7 +3,7 @@
   Notes (sd:2120), at /notes. Built from the design source's products/system/designs/pages/notes.{html,css,js}.
   Data: /api/notes (notes_screen.document: the last seven days in this machine's zone, each with its sd-ship merges, items
   done and opened, and while the built-in Vault plugin is on the daily note's text, sd:3426), read when the page opens. No mail and no
-  runner runs (sd:5289). Quick notes, a dialog the date bar opens (sd:5750): /api/notes/quick lists the sdw.quick-note items (sd store list), and Keep note posts
+  runner runs (sd:5289). Quick notes, a dialog the date bar opens (sd:5750): /api/notes/quick lists the quick-note items (sd store list), and Keep note posts
   /api/notes/quick/add (sd store add, sd:2549). That is the page's one write.
   Nothing here is sample data.
 -->
@@ -47,7 +47,7 @@
       <h2 id="qn-h">Quick notes</h2><button class="icon-btn dlg-x" type="button" data-dlg-x aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
       <label class="sr" for="qn-in">Quick note</label>
       <textarea id="qn-in" aria-describedby="qn-help" placeholder="A thought, a link, a name. ⌘↵ keeps it."></textarea>
-      <p id="qn-help">Kept in the vault: Keep note writes an sdw.quick-note item with sd store add, titled with the time. One line, at most 1000 characters, no double quote; newlines become spaces. sd task note attaches a note to an item instead.</p>
+      <p id="qn-help">Kept in the vault: Keep note writes a quick-note item with sd store add, titled with the time. One line, at most 1000 characters, no double quote; newlines become spaces. sd task note attaches a note to an item instead.</p>
       <div class="actions">
         <button class="btn quiet" value="close" formnovalidate data-cancel>Close</button>
         <button class="btn" type="button" id="qn-keep">Keep note</button>

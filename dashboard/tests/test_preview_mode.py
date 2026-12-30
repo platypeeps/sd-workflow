@@ -795,7 +795,39 @@ class TheSize(PreviewCase):
         self.run_of(self.train, "deleted", repo=repo, created=NOW, released=NOW, outcome="done", work=work)
         self.assertEqual(self.size()["state"], "unknown", "no worktree and no branch to read")
 
+    def test_a_lane_entry_with_no_run_counts_its_branch(self):
+        """sd:16438: a branch queued by hand has no run, and its lines counted as none."""
+        work = self.tree("one", 8000)
+        lane = {"item": self.train, "branch": "one", "repository": "example/third", "at": NOW}
+
+        def counted(state, lines, *unread):
+            found = self.size()
+            self.assertEqual((found["state"], found["lines"], found["unread"]), (state, lines, list(unread)))
+
+        self.entry("a", "pending", worktree=str(work), **lane)
+        counted("too_big", 8000)
+        upsert_repo(self.connection, "~/main", remote="git@github.com:Example/third.git")
+        side = self.tree("side", 10, base="one")
+        held = self.run_of(self.train, "side", repo="~/main", created=NOW, work=side)
+        self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'comment', ?)", (
+            self.train, NOW, f"Teammate run run-{held} started by operator: worktree /w, branch side, budget 60 min; merges into one"))
+        counted("too_big", 8010)
+        self.connection.execute("DELETE FROM runner_run")
+        self.git("worktree", "remove", "--force", str(work))
+        counted("too_big", 8000)
+        for worktree in (None, 7, ""):
+            with self.subTest(worktree=worktree):
+                self.entry("a", "failed", worktree=worktree, **lane)
+                counted("too_big", 8000)
+        self.git("branch", "-D", "one")
+        counted("unknown", 0, "one: cannot read the complete review subject")
+        self.connection.execute("DELETE FROM repo WHERE path = '~/main'")
+        counted("unknown", 0, "one: its repository is not registered")
+        self.entry("a", "merged", finished_at=NOW, **lane)
+        counted("fine", 0)
+
     def test_the_days_without_a_landing_recommend_on_each_side_of_both_seeds(self):
+        work = str(self.tree("two"))
         for hours, state, why in ((23, "fine", []), (24, "big", ["no landing in 1 day of open work"]), (71, "big", ["no landing in 2 days of open work"]),
                                   (72, "too_big", ["no landing in 3 days of open work"])):
             with self.subTest(hours=hours):
@@ -803,7 +835,7 @@ class TheSize(PreviewCase):
                 at = (datetime.fromisoformat(NOW) - timedelta(hours=hours)).isoformat()
                 self.entry("first", "merged", item=self.train, branch="one", started_at="2026-01-02T00:00:00Z", finished_at=at)
                 self.assertEqual(self.size()["state"], "fine", "nothing is open, so nothing waits to land")
-                self.entry("queued", "pending", item=self.train, branch="two", at="2026-01-03T00:00:00Z")
+                self.entry("queued", "pending", item=self.train, branch="two", at="2026-01-03T00:00:00Z", worktree=work)
                 self.assertEqual((self.size()["state"], self.size()["why"], self.size()["landed_at"]), (state, why, at))
 
     def test_open_work_counts_from_its_own_start_not_from_an_old_landing_or_its_last_step(self):
@@ -817,7 +849,8 @@ class TheSize(PreviewCase):
 
     def test_the_waiting_slices_recommend_on_each_side_of_both_seeds(self):
         done = 0
-        self.entry("refused", "failed", item=self.train, branch="four", at=NOW, finished_at=NOW)  # it has a lane entry
+        self.entry("refused", "failed", item=self.train, branch="four", at=NOW, finished_at=NOW,
+                   worktree=str(self.tree("four")))  # it has a lane entry
         for count, state in ((2, "fine"), (3, "big"), (5, "big"), (6, "too_big")):
             with self.subTest(count=count):
                 self.waits(count, done)
@@ -844,12 +877,10 @@ class TheSize(PreviewCase):
         self.assertEqual(found["why"], ["4 pull requests wait for a reviewer"])
         for read in ({"complete": False}, {"unread": ["waiting_on_reviewers"]}, {"complete": None}):
             with self.subTest(read=read):
-                seen(*waits(1), **read)
+                seen(*waits(4), **read)  # sd:16439: a cut read keeps the pull requests an earlier one saw, reviewed since or not
                 found = self.size()
                 self.assertEqual((found["pulls"], found["state"], found["unread"]),
-                                 (["example/example#1"], "unknown", ["pull requests: the last GitHub sync did not read them all"]))
-                seen(*waits(2), **read)
-                self.assertEqual(self.size()["state"], "big", "what did read is enough to recommend")
+                                 ([], "unknown", ["pull requests: the last GitHub sync did not read them all"]))
         self.connection.execute("DELETE FROM state")
         self.assertEqual(self.size()["state"], "unknown", "no sync read them yet")
         seen()

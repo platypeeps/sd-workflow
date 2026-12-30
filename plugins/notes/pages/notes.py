@@ -1,6 +1,7 @@
 """Notes (sd:2120): the last week, a day at a time: merges and items done and opened, from the records Activity reads,
 and each day's daily note from the Obsidian vault (sd:3426). The inbox mail and the runner runs left the page (sd:5289).
-Quick notes (sd:2549) are `sdw.quick-note` store items, listed and kept through `sd store` (notes_screen).
+Quick notes (sd:2549) are store items of the writing plugin's `quick-note` kind, listed and kept through `sd store`
+(notes_screen); with no plugin that declares it the page offers none (sd:16366).
 The daily note comes with the built-in Vault plugin (sd:15850): with Vault off no day carries one and the vault is not read.
 
 A built-in plugin since sd:16346. `sd_dashboard.notes_screen` stays in the core, as `run_actions` and other plugins import it."""
