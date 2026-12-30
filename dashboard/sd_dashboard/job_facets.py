@@ -104,7 +104,7 @@ def _agent(words: list[str]) -> list[str] | None:
     if names[at] in STARTS:
         words, names = words[at:], names[at:]
     program, given = names[0], words[1:]
-    if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c", word) for word in given):
+    if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c\w*", word) for word in given):
         # Which word is the script depends on the shell's flags, so a value in any word may be shell code that runs an agent.
         if any(re.search(f"[{ONE}{MANY}]", word) or agents(word) for word in ([" ".join(given)] if program == "eval" else given)):
             raise Unread(f"the command may start an agent inside {'eval' if program == 'eval' else f'{program} -c'}")
@@ -132,6 +132,14 @@ def agents(command: str) -> list[list[str]]:
         raise
     except ValueError as failure:
         raise Unread(f"the command may run an agent, but {failure}") from failure
+
+
+def _starts_one(own: str) -> bool:
+    """Whether the file's own shell runs an agent, or may; for shell `commands` cannot read, whether it names one."""
+    try:
+        return bool(agents(own))
+    except Unread as why:
+        return not why.__cause__ or bool(re.search(rf"(?<![\w.-])(?:{'|'.join(AGENTS)})(?![\w.-])", own))
 
 
 def _arguments(agent: list[str]) -> list[str]:
@@ -291,6 +299,8 @@ def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
     values, refused, result = job.values, _refused(job.values), job.headers.get("Done when")
     text, unsure, runs = command or "", "", []
     try:
+        if _starts_one(job.own):
+            raise Unread("the file itself may start an agent when the runner reads it, outside the job's limits")
         if prompt:
             text = "\n".join(values.get(name, "") for name in ("JOB_PROMPT", "JOB_CLAUDE_ARGS", "JOB_ALLOWED_TOOLS"))
             runs = [["claude", *(word for words in commands(values.get("JOB_CLAUDE_ARGS", "")) for word in words)]]

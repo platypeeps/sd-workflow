@@ -216,7 +216,7 @@ class TheFacets(health.Collectors, ScreenCase):
                  """JOB_COMMAND='timeout 60 sh "$HOME/x.sh"'""": False, """JOB_COMMAND='caffeinate -i x.sh "$ARG"'""": False,
                  """JOB_COMMAND='python3 "$HOME/x.py" $ARGS'""": False, "JOB_COMMAND='sh -c \"$RUN\"'": None,
                  **{f"JOB_COMMAND='{line}'": None for line in ('RUN="claude -p"; bash -c "$RUN go"', 'eval "$RUN go"', 'sh -c "echo ok && $RUN"', 'bash -e -c "cd /x; $A$B"', 'eval echo "$RUN"', 'bash -c -o pipefail "$RUN"',
-                                                              'bash -c +x "$RUN go"', 'eval -- "$RUN"', 'sh -c "ls /x" _ "$FILE"')},
+                                                              'bash -c +x "$RUN go"', 'eval -- "$RUN"', 'sh -c "ls /x" _ "$FILE"', 'bash -ce "claude -p go"')},
                  """JOB_COMMAND='sh -c "ls /x" _ /y'""": False, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
                  "JOB_COMMAND=$(claude -p go)": None, "JOB_COMMAND=$(cat (x) \"a)\")": None, "JOB_COMMAND=`claude -p go`": None,
                  "JOB_COMMAND='\"${SD_ROOT:-$HOME/sd}/bin/sd\" builds dispatch'": False, "JOB_COMMAND='sh \"$ROOT/a.sh\" -p'": False, """JOB_COMMAND='"$ROOT/bin/sd-ship" -C "$ROOT" lane run'""": False,
@@ -251,6 +251,17 @@ class TheFacets(health.Collectors, ScreenCase):
         for chosen in ("if x; then\nJOB_ALLOWED_TOOLS=Read\nelse\nJOB_UNRESTRICTED=1\nfi\n", f"JOB_ALLOWED_TOOLS=Read\n{free}", free):
             self.assertEqual(self.marks("scope", {"chosen": f"JOB_PROMPT=go\n{chosen}"})["chosen"][:2], ("unknown", "not read"), chosen)
         self.assertIn("in some cases only", self.schedules({"job": files["command"]})["jobs"][0]["facets"]["scope"]["text"])
+
+    def test_an_agent_the_file_itself_runs_makes_its_limits_not_read(self):
+        """The runner sources the file, so an agent in a substitution runs before the job, outside its limits."""
+        for own in ("OUT=$(claude -p go)", 'export OUT="$(cd /x && claude -p go)"', "claude -p go >/tmp/x", "OUT=`claude -p go`", 'RUN="claude -p"\nOUT=$($RUN go)',
+                    "case x in\ny) OUT=$(claude -p go) ;;\nesac"):
+            files = {"command": f"{own}\nJOB_COMMAND=true\n", "prompt": f'{own}\nJOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--max-budget-usd 5"\nJOB_PROMPT=go\n'}
+            for facet in ("scope", "spend", "proof"):
+                with self.subTest(own=own, facet=facet):
+                    self.assertEqual({short for _, short, _ in self.marks(facet, files).values()}, {"not read"})
+        plain = "# claude -p go\nNOTE='claude -p go'\nNOW=$(date +%s)\ncase x in\ny) unset Z ;;\nesac\nJOB_COMMAND=true\n"
+        self.assertEqual(self.marks("scope", {"job": plain})["job"], ("ok", "script", ""))
 
     def test_a_variable_the_command_uses_counts_and_a_script_that_names_an_agent_stays_a_script(self):
         used = 'BASE="--allowedTools Read"\nARGS="$BASE --max-budget-usd 5"\nJOB_COMMAND="claude ${ARGS} -p go"\n'

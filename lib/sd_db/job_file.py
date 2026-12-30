@@ -50,6 +50,7 @@ class JobFile(NamedTuple):
     about: str               # the other comment lines, as one
     headers: dict[str, str]  # "Done when" and "Review by", as far as the file has them; the last of two wins
     values: dict[str, str]   # each variable the file sets, the last of two; "$NAME" for one set where it may not run
+    own: str = ""            # the shell that runs when the file is sourced: no comment, and `NAME=x` for a setting that runs nothing
 
 
 def _unquoted(word: str, values: dict[str, str]) -> str:
@@ -72,7 +73,7 @@ def read(text: str) -> JobFile:
     whose text is not told from the file's own lines, and for a value whose end is not told."""
     about, headers = [], {}
     values: dict[str, str] = {}
-    last, depth, code = 0, 0, ""  # `code` is the command so far: comments left out, an `x` for each string and setting
+    own, last, depth, code = "", 0, 0, ""  # `code` is the command so far: comments left out, an `x` for each string and setting
 
     def refuse(at: int, why: str) -> None:
         raise ValueError("it has a heredoc, which this page does not read" if _HEREDOC.search(text[at:].split("\n", 1)[0]) else why)
@@ -80,11 +81,13 @@ def read(text: str) -> JobFile:
     for part in _PARTS.finditer(text):
         for word in _FLOW.finditer(text, last, part.start()):
             depth = max(0, depth + (1 if word["opens"] else -1))
+        between = text[last:part.start()]
         # A line that ends in `&&` or `|` goes on in the next one.
-        code, last = re.split(r"[;\n]", re.sub(r"(&&|\|&?)\s+", r"\1 ", code + text[last:part.start()]))[-1], part.end()
+        code, last = re.split(r"[;\n]", re.sub(r"(&&|\|&?)\s+", r"\1 ", code + between))[-1], part.end()
         before = code.strip()
         code += "" if part["comment"] or part[0] == "\\\n" else "x"
         bare = "" if part["comment"] else re.sub(r"\\.", "", part[0], flags=re.S)
+        own += between + ("" if part["comment"] else f"{part['name']}=x" if part["name"] and not _NESTED.search(bare) else part[0])
         if bare == "<<" or _NESTED.search(bare) and _HEREDOC.search(bare):
             raise ValueError("it has a heredoc, which this page does not read")
         if part["open"]:
@@ -106,7 +109,7 @@ def read(text: str) -> JobFile:
                 headers[header[1]] = header[2].strip()
             else:
                 about.append(part["comment"].lstrip("# ").strip())
-    return JobFile(" ".join(filter(None, about)), headers, values)
+    return JobFile(" ".join(filter(None, about)), headers, values, own + text[last:])
 
 
 def commands(text: str) -> list[list[str]]:
