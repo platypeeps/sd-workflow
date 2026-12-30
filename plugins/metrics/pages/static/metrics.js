@@ -335,6 +335,8 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
       plural(L.count, 'lane retry', 'lane retries')].join('; ') + '.';
     const row = (kind, count, runs, usd) => html`<tr><td class="what">${kind}</td><td class="num">${count}</td><td class="num">${runs}</td><td class="num">${usd}</td></tr>`;
     put($('waste-body'), html`${[row('Cancelled builds', String(W.builds.count), String(W.builds.runs), spent(W.builds)),
+      ...[['nothing', 'an item not delivered'], ['unrecorded', 'done with no landed branch on record'], ['elsewhere', 'delivered by another branch']]
+        .map(([fate, said]) => row(`of these, ${said}`, String(W.fates[fate].count), String(W.fates[fate].runs), spent(W.fates[fate]))),
       row('Items cancelled after spend', String(W.items.count), String(W.items.runs), spent(W.items)),
       row('Blocking rounds that repeated a blocker', `${R.count} of ${R.of}`, '—', 'unknown'),
       row('Lane retries', String(L.count), '—', '—')]}`);

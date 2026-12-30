@@ -2602,6 +2602,64 @@ class TheWaste(Fixture):
             self.connection.commit()
             self.assertEqual(self.waste()["builds"]["runs"], runs, result)
 
+    def finish(self, item):
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
+        self.connection.commit()
+
+    def fates(self):
+        """Each fate that holds a build, as its count and dollars; the three add up to `builds`."""
+        found = self.waste()
+        self.assertEqual(sum(part["count"] for part in found["fates"].values()), found["builds"]["count"])
+        return {fate: (part["count"], part["usd"]) for fate, part in found["fates"].items() if part["count"]}
+
+    def test_a_cancelled_build_whose_own_branch_landed_is_no_waste(self):
+        """sd:16456: a lead finished a blocked build and landed its branch; closing the item cancelled the build."""
+        item, _ = self.ran("Landed by a lead", "cancelled", [(4.0,)], result="item 1 moved to done by sd-ship")
+        self.finish(item)
+        self.entry("a1", self.IN, "failed", item=item)
+        self.assertEqual(self.fates(), {"unrecorded": (1, 4.0)})  # an entry that failed landed nothing
+        self.entry("a2", self.IN, "merged", item=item, finished_at="2026-09-05T11:00:00Z")
+        found = self.waste()
+        self.assertEqual((found["builds"], found["total"]), (self.NONE, {"runs": 0, "unknown": 0, "usd": 0.0}))
+
+    def test_a_cancelled_build_shows_who_delivered_its_item_or_that_no_branch_is_on_record(self):
+        """sd:16456: another branch, nobody (the item open or cancelled), and no landed branch recorded."""
+        other, _ = self.ran("Another branch landed it", "cancelled", [(1.0,)])
+        unread, _ = self.ran("Done, no landed branch", "cancelled", [(2.0,)])
+        self.ran("Open", "cancelled", [(4.0,)])
+        dropped, _ = self.ran("Cancelled", "cancelled", [(8.0,)])
+        self.finish(other), self.finish(unread), self.cancel(dropped)
+        self.entry("a1", self.IN, "merged", item=other, branch="build/sd-12")  # `build/sd-1` is only its prefix
+        self.entry("a2", self.IN, "merged", item=None, slices=[unread], branch="build/sd-12")  # a slice delivers no item
+        self.assertEqual(self.fates(), {"elsewhere": (1, 1.0), "unrecorded": (1, 2.0), "nothing": (2, 12.0)})
+
+    def test_a_landed_bundle_does_not_hide_a_member_that_did_not_land(self):
+        lead, build = self.ran("Lead a person landed", "cancelled", [(1.0,), (2.0,)])
+        member, _ = self.ran("Member left out of the landing", "cancelled", [], parent=build)
+        self.finish(lead)
+        self.entry("a1", self.IN, "merged", item=lead, finished_at="2026-09-05T11:00:00Z")
+        self.assertEqual(self.fates(), {"nothing": (1, 3.0)})
+        self.finish(member)
+        self.assertEqual(self.fates(), {"unrecorded": (1, 3.0)})
+        # The member left before run 2 started, so run 2 was the lead's alone, and it landed.
+        self.connection.execute("UPDATE runner_run SET created_at = '2026-09-05T10:30:00Z' WHERE run = 2")
+        self.connection.execute("UPDATE build SET ended = '2026-09-05T10:40:00Z' WHERE id = ?", (build,))
+        self.connection.commit()
+        self.assertEqual(self.fates(), {"unrecorded": (1, 1.0)})
+        self.entry("a2", self.IN, "merged", item=None, closes=[member], finished_at="2026-09-05T11:00:00Z")
+        self.assertEqual(self.fates(), {})
+
+    def test_a_run_started_after_its_branch_landed_is_still_waste(self):
+        item, build = self.ran("Landed, then run again", "cancelled", [(1.0,), (2.0,)])
+        self.finish(item)
+        self.connection.execute("UPDATE runner_run SET created_at = '2026-09-05T09:00:00Z' WHERE run = 1")
+        self.entry("a1", self.IN, "merged", item=item, finished_at="2026-09-05T09:30:00Z")
+        self.assertEqual(self.fates(), {"elsewhere": (1, 2.0)})
+        # One that started at a lane step goes on with that merge.
+        self.connection.execute("UPDATE runner_run SET start_step = 'cleaning' WHERE id = ?", (f"run-{build}-2",))
+        self.connection.commit()
+        self.assertEqual(self.fates(), {})
+
     def test_a_blocking_round_that_repeats_an_earlier_blocker_is_a_repeat_with_no_spend(self):
         """Ruling on the builder's question: count the rounds that repeated a blocker, by path and summary, and
         show their spend as unknown. The count is the one Review quality shares (`reads.repeat_blockers`,
@@ -3901,6 +3959,9 @@ await flush();"""
         doc["waste"] = {"error": "", "days": 30,
                         "builds": {"count": 2, "runs": 3, "unknown": 1, "usd": 3.5},
                         "items": {"count": 1, "runs": 2, "unknown": 2, "usd": None},
+                        "fates": {"nothing": {"count": 0, "runs": 0, "unknown": 0, "usd": 0.0},
+                                  "unrecorded": {"count": 1, "runs": 1, "unknown": 1, "usd": None},
+                                  "elsewhere": {"count": 1, "runs": 2, "unknown": 0, "usd": 3.5}},
                         "total": {"runs": 4, "unknown": 2, "usd": 3.5},
                         "rounds": {"count": 1, "of": 4, "usd": None}, "retries": {"count": 3, "unread": 2}}
         out = self.run_page("R.line = ELS['waste-line'].textContent; R.body = ELS['waste-body'].html;"
@@ -3911,6 +3972,9 @@ await flush();"""
         rows = re.findall(r'<tr><td class="what">(.*?)</td>(.*?)</tr>', out["R"]["body"])
         self.assertEqual([(kind, re.findall(r'<td class="num[^"]*">(.*?)</td>', cells)) for kind, cells in rows], [
             ("Cancelled builds", ["2", "3", "$3.50 + 1 unknown"]),
+            ("of these, an item not delivered", ["0", "0", "$0.00"]),
+            ("of these, done with no landed branch on record", ["1", "1", "1 unknown"]),
+            ("of these, delivered by another branch", ["1", "2", "$3.50"]),
             ("Items cancelled after spend", ["1", "2", "2 unknown"]),
             ("Blocking rounds that repeated a blocker", ["1 of 4", "—", "unknown"]),
             ("Lane retries", ["3", "—", "—"])])

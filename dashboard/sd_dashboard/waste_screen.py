@@ -11,6 +11,7 @@ import json
 from datetime import timedelta
 
 from sd_db import reads, usage, waste_reads
+from sd_db.build_base import LANE_STEPS
 
 __all__ = ["WASTE_DAYS", "waste"]
 
@@ -37,6 +38,55 @@ def _cancelled_item_runs(connection, since: float) -> list[tuple[int, str]]:
     return _in_window(((item, run, at) for item, run, at, started, ended in rows
                        if (begun := _seconds(started)) is None
                        or all(end is None or begun <= end for end in (_seconds(at), _seconds(ended)))), since)
+
+
+#: What became of the items of a cancelled build that stays in the sum, the worst first (`_cancelled_builds`).
+FATES = ("nothing", "unrecorded", "elsewhere")
+
+
+def _cancelled_builds(connection, since: float) -> tuple[list[tuple[int, str]], dict[int, str]]:
+    """`(build, run id)` of each run of a build cancelled at or after `since` whose own branch did not land, and
+    each such build's fate (sd:16456). A lead who finishes a blocked build closes its item, and that cancels the
+    build, so the lane's merged entries say what landed.
+
+    A run landed when each item it was for is in a merged entry on the run's branch: one that is not keeps the run,
+    so a bundle does not hide a member that did not land. A row that ended before the run started was not in it. A
+    merge that finished before the run started did not land it, unless the run started at a lane step, which goes on
+    with that merge. The fate is that of the item worst off: `nothing`, it is open or cancelled; `unrecorded`, it is
+    done and no merged entry delivers it; `elsewhere`, another merged entry does."""
+    from .metrics_screen import _seconds  # that module imports this one
+
+    found = waste_reads.cancelled_build_runs(connection)
+    facts = {run: rest for _build, run, _ended, *rest in found}
+    runs = _in_window((row[:3] for row in found), since)
+    held = waste_reads.bundle_items(connection, sorted({build for build, _run in runs}))
+    lane = reads.lane_entries_by_item(connection) if runs else {}
+
+    def fate(build: int, run: str) -> str | None:
+        branch, started, step = facts[run]
+        begun = _seconds(started)
+
+        def ran_by(stamp) -> bool:
+            return begun is None or (at := _seconds(stamp)) is None or begun <= at
+
+        items = [(delivered, [entry for _key, _first, entry in lane.get(item, ()) if entry.get("status") == "merged"], item)
+                 for item, ended, delivered in held.get(build, ()) if ran_by(ended)]
+        missing = [row for row in items if not any(
+            entry.get("branch") == branch and (step in LANE_STEPS or ran_by(entry.get("finished_at"))) for entry in row[1])]
+        if items and not missing:
+            return None
+        if not all(delivered for delivered, _merged, _item in missing):
+            return "nothing"
+        return "elsewhere" if missing and all(any(item in reads.lane_delivered(entry) for entry in merged)
+                                              for _delivered, merged, item in missing) else "unrecorded"
+
+    fates: dict[int, str] = {}
+    kept = []
+    for build, run in runs:
+        if (became := fate(build, run)) is not None:
+            kept.append((build, run))
+            fates[build] = min(became, fates.get(build, became), key=FATES.index)
+    return kept, fates
 
 
 def _run_spend(costs: dict, runs) -> dict:
@@ -79,9 +129,10 @@ def _lane_retries(connection, since: float) -> dict:
 def waste(connection, *, now: str) -> dict:
     """What the last `WASTE_DAYS` spent on work that delivered nothing, read from rows already held.
 
-    `builds`: the build runs of each build that ended `cancelled` in the window, no member of it delivered
-    (`waste_reads.cancelled_build_runs`), `count` the builds that ran. `items`: the build runs of each item cancelled in
-    the window (`_cancelled_item_runs`), `count` the items that ran; an item never built spent nothing. Each
+    `builds`: the build runs of each build that ended `cancelled` in the window, no member of it delivered and its
+    own branch not landed (`_cancelled_builds`), `count` the builds that ran; `fates` splits it by what became of
+    their items (`FATES`). `items`: the build runs of each item cancelled in the window (`_cancelled_item_runs`),
+    `count` the items that ran; an item never built spent nothing. Each
     holds `runs`, `unknown` and `usd` as `_run_spend` reads them, API-equivalent dollars. A cancelled item's
     build is often cancelled too, so `total` reads the distinct runs of both once.
     `rounds`: the blocking review rounds that repeated a blocker of an earlier round, by path and summary, `of`
@@ -94,7 +145,7 @@ def waste(connection, *, now: str) -> dict:
     start = _stamp(now) - timedelta(days=WASTE_DAYS)
     since = start.timestamp()
     with usage._snapshot(connection):
-        builds = _in_window(waste_reads.cancelled_build_runs(connection), since)
+        builds, fates = _cancelled_builds(connection, since)
         items = _cancelled_item_runs(connection, since)
         costs = reads.run_cost_rows(connection, sorted({run for _owner, run in [*builds, *items]}))
         rounds = reads.repeat_blockers(connection, start.isoformat(timespec="seconds"))
@@ -104,5 +155,6 @@ def waste(connection, *, now: str) -> dict:
         return {"count": len({owner for owner, _run in rows}), **_run_spend(costs, (run for _owner, run in rows))}
 
     return {"error": "", "days": WASTE_DAYS, "builds": part(builds), "items": part(items),
+            "fates": {fate: part([row for row in builds if fates[row[0]] == fate]) for fate in FATES},
             "total": _run_spend(costs, (run for _owner, run in [*builds, *items])),
             "rounds": {"count": rounds["repeated"], "of": rounds["rounds"], "usd": None}, "retries": retries}
