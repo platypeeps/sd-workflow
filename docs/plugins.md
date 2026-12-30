@@ -234,68 +234,26 @@ Each pull request that raises it adds a row here. The names in the pack are `INT
 
 ## A minimal example
 
-Four files in `~/code/hello/`. The manifest, `sd-plugin.json`:
+`sd plugin new` writes a starter plugin, so you copy nothing:
 
-```json
-{
-  "prefix": "hello",
-  "interface": 1,
-  "name": "Hello",
-  "description": "Adds the Hello page: one greeting line.",
-  "dashboard": {"pages": "pages"},
-  "config": {
-    "greeting": {"description": "The line the Hello page shows", "pattern": "[^\\u0000-\\u001f]{1,80}"}
-  }
-}
+```bash
+sd plugin new ~/code/hello          # write the starter; it registers nothing
+sd plugin add ~/code/hello          # register it
+sd plugin list                      # Hello is in the list
+sd plugin api /api/hello/page       # its page's read as JSON: this is how you test it
 ```
 
-The page module, `pages/hello.py`:
+Restart the dashboard, then open `/hello`. The page shows one greeting, which is the plugin's one setting.
+The prefix and the name come from the folder's name; `--prefix` and `--name` set others.
 
-```python
-from sd_dashboard.v2.pages import Api, Area, Page
-from sd_db import writes
+The starter is four files. Edit them in this order:
 
+1. `pages/hello.py`: the page module. Put your own read in `_read`; the document that it returns is what the page draws.
+2. `pages/static/hello.js`: the script that draws that document.
+3. `pages/hello.html`: the page. Its `/ui/` files are the dashboard's shell, which draws the sidebar.
+4. `sd-plugin.json`: the manifest. Replace the `description`, and the `greeting` key with your own settings.
 
-def _read(read):
-    found = writes.read_settings(read.connection, ["hello.greeting"])
-    return {"greeting": found.get("hello.greeting")}
-
-
-PAGE = Page(section="Hello", routes=("/hello",), html="hello.html", item="hello",
-            api=(Api("/api/hello/page", _read),), area=Area("package"))
-```
-
-The page, `pages/hello.html`. The `/ui/` files are the dashboard's shell, which draws the sidebar:
-
-```html
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Hello</title>
-<link rel="stylesheet" href="/ui/fonts.css"><link rel="stylesheet" href="/ui/tokens.css">
-<script src="/ui/theme.js"></script><script src="/ui/markup.js"></script>
-<link rel="stylesheet" href="/ui/shell.css">
-</head>
-<body data-page="Hello">
-<script src="/ui/icons.js"></script>
-<div class="shell"><main>
-  <header class="head"><div><h1>Hello</h1><p id="greeting">Reading…</p></div></header>
-</main></div>
-<script src="/ui/sections.js"></script><script src="/ui/hello/hello.js"></script><script src="/ui/shell.js"></script>
-</body>
-</html>
-```
-
-The script, `pages/static/hello.js`:
-
-```js
-document.addEventListener('DOMContentLoaded', async () => {
-  const answer = await fetch('/api/hello/page', { headers: { Accept: 'application/json' } });
-  const doc = await answer.json();
-  document.getElementById('greeting').textContent = doc.greeting || 'No greeting yet.';
-});
-```
+There is no template repository: the command writes the current [interface version](#interface-versions), and a copy would fall behind it.
 
 ## Built-in plugins
 
