@@ -5,7 +5,7 @@
 .msg-group > summary { display: flex; flex-wrap: wrap; gap: var(--space-xs); align-items: baseline; cursor: pointer; font-weight: 600; min-height: var(--row-touch); }
 .msg-group > summary .n { font-weight: 400; font-size: var(--text-sm); color: var(--color-ink-2); }
 /* sd:12066: a group's new-message count, the rail's .count chip in the accent; none at zero. sd:13441: the digest's. */
-.msg-group > summary .count, #digest .count { font: 500 var(--text-2xs)/1 var(--font-data); padding: 2px 5px; border-radius: var(--radius-sm); background: var(--color-accent-bg); color: var(--color-accent-ink); white-space: nowrap; }
+.msg-group > summary .count, #digest .count { font: 500 var(--text-2xs)/1 var(--font-data); padding: 2px 5px; border-radius: var(--radius-sm); background: var(--color-accent-bg); color: var(--color-ink); white-space: nowrap; }
 .msg-folds { display: inline-flex; align-items: center; gap: var(--space-sm); font-size: var(--text-xs); }
 .msg-folds .linkbtn { min-height: var(--row-touch); display: inline-flex; align-items: center; }
 .msg-summary { margin: var(--space-xs) 0; color: var(--color-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -15,5 +15,5 @@
 .msg { display: grid; gap: var(--space-3xs); min-width: 0; }
 .msg .meta { color: var(--color-ink-2); font-size: var(--text-xs); }
 .msg .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg.own .meta b { color: var(--color-accent-ink); }
+.msg.own .meta b { color: var(--color-accent); }
 .msg.new { border-left: var(--rule-lamp) solid var(--color-accent); padding-left: var(--space-xs); }

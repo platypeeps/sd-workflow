@@ -702,13 +702,14 @@ class TheCoverage(ScreenCase):
     #: the plugin may not serve on this machine is refused.
     PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/songs/studio", "Home": "/home", "HOA": "/hoa",
               "Research": "/research", "GitHub": "/github", "Messages": "/messages", "Designs": "/designs",
-              "Notes": "/notes", "Briefs": "/briefs", "Skills": "/skills"}
+              "Notes": "/notes", "Briefs": "/briefs", "Learning": "/vault/learning", "Metrics": "/metrics",
+              "Skills": "/skills"}
 
     def test_help_md_names_each_renamed_page_by_its_new_name(self):
-        """sd:15772: Issues is Tickets, and Learning is a page; GitHub and Skills (Intake until then) are plugins' pages, so no link."""
+        """sd:15772: Issues is Tickets; GitHub and Skills (Intake until then) are plugins' pages, so no link."""
         body = help_screen.HELP.read_text(encoding="utf-8")
         named = dict(re.findall(r"^- \[([^\]]+)\]\((/[^)\s]*)\)", body, re.M))
-        for page in ("Tickets", "Learning"):
+        for page in ("Tickets",):
             self.assertEqual(named.get(page), v2.SECTIONS[page], page)
         for gone in ("Issues", "Intake", "GitHub", "Contributions"):
             self.assertNotIn(gone, named)

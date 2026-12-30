@@ -51,9 +51,9 @@ What you keep and read.
 - **Files**: what is made and kept. It has four sub-entries:
   - **Designs**: the drawn pages of your design checkout. It is a built-in plugin: Settings, under Plugins, turns it off.
   - **Documents**: every document and generated report on disk.
-  - **Learning**: one list of books, articles, courses and videos.
+  - **Learning**: one list of books, articles, courses and videos. Its built-in plugin is Vault: Settings, under Plugins, turns it off.
   - **Studio**: the creative projects and their files.
-- **Notes**: the last seven days, with merges, items and the daily note. It is a built-in plugin: Settings, under Plugins, turns it off.
+- **Notes**: the last seven days, with merges, items and, while Vault is on, the daily note. It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Skills**: the skills the pack ships, and the repositories watched for ideas. It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Watches**: the company and product watches.
 
@@ -76,7 +76,7 @@ Each entry answers one question. A plugin can add its own pages under one.
 - **Activity**: what happened? The merges, runner work and jobs of the last 24 hours.
 - **Jobs**: what runs on a schedule, and what did it say? Its views are Reports, Schedules and Cadence.
 - **Machines**: are the machines well? Its views are Overview (the hub and its satellites), This machine, Services and Sessions.
-- **Metrics**: what does it cost, and how fast is it? Spend, delivery flow, review quality, cost and attention, and the settled contributions.
+- **Metrics**: what does it cost, and how fast is it? Spend, delivery flow, review quality, cost and attention, and the settled contributions. It is a built-in plugin: Settings, under Plugins, turns it off.
 
 ### Settings and Help
 

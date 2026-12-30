@@ -888,11 +888,13 @@ def drop_release(connection, plan: dict) -> None:
         connection.execute("DELETE FROM build WHERE id = ? AND scope = ?", (plan["new_lead"], RESERVED))
 
 
-def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, str]) -> list[dict]:
+def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, str],
+                design: dict[str, str] | None = None) -> list[dict]:
     """Bundle drop's writes, once its branch holds the kept commits alone (pack sd:9709), in one transaction: the
     dropped members leave their bundle (`ALONE`), the kept members queue as fresh rows under the new lead with
     `note` as the finding, and each dropped item queues alone as a fresh build, its `left` note on it. A round-cap
     split resolves its question first (`asked`, sd:15113), and an auto-pickup bundle's builds stay its (`picked`).
+    A dropped item `design` has a question for, by its id, parks on it in place of its build (sd:16342).
     Each queued build, the kept first."""
     with transaction(connection):
         # The whole plan, read again: a kept member moved and back during the split keeps the lead's revision (round 10).
@@ -907,9 +909,10 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
             resolve_note(connection, plan["asked"])
             on = connection.execute("SELECT item FROM note WHERE id = ?", (plan["asked"],)).fetchone()[0]
             add_note(connection, on, "comment", f"Round-cap split: question note #{plan['asked']} resolved. "
-                     f"{', '.join(f'sd:{one}' for one in dropped)} build alone from the base; the capped "
-                     f"members build on build {lead}, whose run asks the round-cap question again past its review "
-                     f"(sd:15113)")
+                     f"{', '.join(f'sd:{one}' for one in dropped)} "
+                     f"{'left on a design question' if design else 'build alone from the base'}; the "
+                     f"{'other' if design else 'capped'} members build on build {lead}, whose run asks the "
+                     f"round-cap question again past its review (sd:15113)")
         if plan["lane_entry"]:
             _hand_back(connection, *_failed_entry(connection, run(connection, plan["run"])), plan["run"], who=who,
                        by="Drop", stamp=stamp)
@@ -1000,6 +1003,8 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: dict[int, 
             if connection.execute("SELECT status FROM item WHERE id = ?", (one,)).fetchone()[0] == "blocked":
                 transition(connection, one, "ready", who=who, reason=how)
             add_note(connection, one, "comment", left[one])
+            if design and str(one) in design:
+                add_note(connection, one, "question", design[str(one)])
             if waiting := asked(connection, one):  # parked on its own question, not queued past it (sd:13170)
                 park(connection, one, ("ready",), stamp, f"Left its bundle in a {how}: it {waiting}; item parked; "
                      "answer it, then Build it")

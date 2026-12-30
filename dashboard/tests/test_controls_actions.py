@@ -12,8 +12,8 @@ from sd_db import (
     workflow,
 )
 from sd_db.writes import add_note
+from support import with_built_ins  # type: ignore[import-not-found]
 
-from .support import with_built_ins
 from .test_workflow_actions import BrowserSession
 
 REGISTRY = """bills:
@@ -32,7 +32,7 @@ roles:
 class WorkflowControls(BrowserSession):
     def setUp(self):
         super().setUp()
-        with_built_ins(self)  # the Skills page is a plugin (sd:16356)
+        with_built_ins(self)  # the Skills and Metrics pages are plugins (sd:16356)
         root = Path(self.tmp.name).resolve()
         provider_file = root / "providers.yaml"
         provider_file.write_text(REGISTRY)
@@ -51,7 +51,7 @@ class WorkflowControls(BrowserSession):
 
     def test_every_new_route_refuses_bad_session_before_work(self):
         before = self.snapshot()
-        for path in ("/api/providers/configure", "/api/bills/c/cap", "/api/skills/request", "/api/skill-reviews/1/apply", "/api/reports/1/acknowledge"):
+        for path in ("/api/metrics/providers", "/api/metrics/cap", "/api/skills/request", "/api/skill-reviews/1/apply", "/api/reports/1/acknowledge"):
             self.assertEqual(self.post(path, {}, **{"X-SD-CSRF": "0" * 64})[0], 403, path)
             self.assertEqual(self.request(path)[0], 404, path)
         self.assertEqual(before, self.snapshot())
@@ -62,12 +62,12 @@ class WorkflowControls(BrowserSession):
         enabled["codex"] = False
         payload = {"revision": state["revision"], "enabled": enabled, "orders": state["orders"]}
         before = self.snapshot()
-        self.assertEqual(self.post("/api/providers/configure", payload)[0], 400)
+        self.assertEqual(self.post("/api/metrics/providers", payload)[0], 400)
         self.assertEqual(before, self.snapshot())
         payload["orders"]["reviewer"] = ["minimax", "codex", "claude"]
-        self.assertEqual(self.post("/api/providers/configure", payload)[0], 200)
+        self.assertEqual(self.post("/api/metrics/providers", payload)[0], 200)
         before = self.snapshot()
-        self.assertEqual(self.post("/api/providers/configure", payload)[0], 409)
+        self.assertEqual(self.post("/api/metrics/providers", payload)[0], 409)
         self.assertEqual(before, self.snapshot())
 
     def test_provider_subset_round_trips_without_disabling_explicit_provider(self):
@@ -75,7 +75,7 @@ class WorkflowControls(BrowserSession):
         payload = {"revision": state["revision"],
             "enabled": {entry["name"]: entry["enabled"] for entry in state["providers"]},
             "orders": {**state["orders"], "reviewer": ["codex", "claude"]}}
-        status, _, result = self.post("/api/providers/configure", payload)
+        status, _, result = self.post("/api/metrics/providers", payload)
         self.assertEqual(status, 200)
         self.assertEqual(result["orders"], payload["orders"])
         minimax = next(entry for entry in result["providers"] if entry["name"] == "minimax")
@@ -84,7 +84,7 @@ class WorkflowControls(BrowserSession):
         self.assertEqual(minimax["ranks"], {})
         self.assertEqual(provider_controls.snapshot(self.connection), result)
         before = self.snapshot()
-        self.assertEqual(self.post("/api/providers/configure", payload)[0], 409)
+        self.assertEqual(self.post("/api/metrics/providers", payload)[0], 409)
         self.assertEqual(self.snapshot(), before)
 
     START_BILL_SENTENCE = "provider 'claude' is a 'start' entry on the capped bill 'a'"
@@ -92,13 +92,13 @@ class WorkflowControls(BrowserSession):
     def cap_of(self, state, name):
         return next(bill["cap_usd_month"] for bill in state["bills"] if bill["name"] == name)
 
-    def test_a_cap_posted_on_the_url_bill_is_the_row_and_null_clears_it(self):
+    def test_a_cap_posted_on_a_bill_is_the_row_and_null_clears_it(self):
         """Slice 12b (sd:234): the route writes through `set_cap` with the
         dashboard's name; the answer is the snapshot, the row carries the
         number, the file's hash is unchanged, and `null` clears it."""
         state = provider_controls.snapshot(self.connection)
         self.assertIsNone(self.cap_of(state, "c"))
-        status, _, result = self.post("/api/bills/c/cap", {"revision": state["revision"], "cap_usd_month": 12.5})
+        status, _, result = self.post("/api/metrics/cap", {"bill": "c", "revision": state["revision"], "cap_usd_month": 12.5})
         self.assertEqual(status, 200)
         self.assertEqual(self.cap_of(result, "c"), 12.5)
         current = provider_controls.snapshot(self.connection)
@@ -106,7 +106,7 @@ class WorkflowControls(BrowserSession):
         self.assertEqual(current["revision"], result["revision"])
         self.assertEqual(current["configuration_sha256"], state["configuration_sha256"])
         self.assertEqual(self.connection.execute("SELECT cap_usd_month FROM bill WHERE name='c'").fetchone()[0], 12.5)
-        status, _, result = self.post("/api/bills/c/cap", {"revision": current["revision"], "cap_usd_month": None})
+        status, _, result = self.post("/api/metrics/cap", {"bill": "c", "revision": current["revision"], "cap_usd_month": None})
         self.assertEqual(status, 200)
         self.assertIsNone(self.cap_of(result, "c"))
         self.assertIsNone(self.connection.execute("SELECT cap_usd_month FROM bill WHERE name='c'").fetchone()[0])
@@ -116,7 +116,7 @@ class WorkflowControls(BrowserSession):
         the snapshot's revision unmoved."""
         state = provider_controls.snapshot(self.connection)
         before = self.snapshot()
-        status, _, result = self.post("/api/bills/a/cap", {"revision": state["revision"], "cap_usd_month": 5.0})
+        status, _, result = self.post("/api/metrics/cap", {"bill": "a", "revision": state["revision"], "cap_usd_month": 5.0})
         self.assertEqual(status, 400)
         self.assertIn(self.START_BILL_SENTENCE, result["error"])
         self.assertIn("nothing enforces", result["error"])
@@ -125,39 +125,39 @@ class WorkflowControls(BrowserSession):
 
     def test_a_stale_revision_an_unknown_bill_and_a_bad_number_are_refused_by_status(self):
         state = provider_controls.snapshot(self.connection)
-        self.assertEqual(self.post("/api/bills/c/cap", {"revision": state["revision"], "cap_usd_month": 1.0})[0], 200)
+        self.assertEqual(self.post("/api/metrics/cap", {"bill": "c", "revision": state["revision"], "cap_usd_month": 1.0})[0], 200)
         before = self.snapshot()
-        status, _, result = self.post("/api/bills/c/cap", {"revision": state["revision"], "cap_usd_month": 2.0})
+        status, _, result = self.post("/api/metrics/cap", {"bill": "c", "revision": state["revision"], "cap_usd_month": 2.0})
         self.assertEqual(status, 409)
         self.assertTrue(result["reload"])
         current = provider_controls.snapshot(self.connection)
-        status, _, result = self.post("/api/bills/d/cap", {"revision": current["revision"], "cap_usd_month": 2.0})
+        status, _, result = self.post("/api/metrics/cap", {"bill": "d", "revision": current["revision"], "cap_usd_month": 2.0})
         self.assertEqual(status, 400)
         self.assertIn("no bill 'd'", result["error"])
         for bad in (-1.0, "12", True, {"usd": 1}):
-            status, _, result = self.post("/api/bills/c/cap", {"revision": current["revision"], "cap_usd_month": bad})
+            status, _, result = self.post("/api/metrics/cap", {"bill": "c", "revision": current["revision"], "cap_usd_month": bad})
             self.assertEqual(status, 400, bad)
             self.assertIn("finite, non-negative number", result["error"])
-        self.assertEqual(self.post("/api/bills/c/cap", {"revision": current["revision"]})[0], 400)
-        self.assertEqual(self.post("/api/bills/c/cap", {"revision": current["revision"], "cap_usd_month": 2.0, "who": "x"})[0], 400)
-        self.assertEqual(self.post("/api/bills/c%2F..%2Fx/cap", {"revision": current["revision"], "cap_usd_month": 2.0})[0], 404)
+        self.assertEqual(self.post("/api/metrics/cap", {"bill": "c", "revision": current["revision"]})[0], 400)
+        self.assertEqual(self.post("/api/metrics/cap", {"bill": "c", "revision": current["revision"], "cap_usd_month": 2.0, "who": "x"})[0], 400)
+        self.assertEqual(self.post("/api/metrics/cap", {"bill": "c/../x", "revision": current["revision"], "cap_usd_month": 2.0})[0], 400)
         # The bound is the services route's, 200 characters (#435's verification
         # round): at it the name reaches the library, which has no such bill;
-        # past it the route answers 404 before any connection is opened.
-        status, _, result = self.post("/api/bills/" + "x" * 200 + "/cap", {"revision": current["revision"], "cap_usd_month": 2.0})
+        # past it the route refuses it before any connection is opened.
+        status, _, result = self.post("/api/metrics/cap", {"bill": "x" * 200, "revision": current["revision"], "cap_usd_month": 2.0})
         self.assertEqual(status, 400)
         self.assertIn("no bill 'xxx", result["error"])
-        self.assertEqual(self.post("/api/bills/" + "x" * 201 + "/cap", {"revision": current["revision"], "cap_usd_month": 2.0})[0], 404)
+        self.assertEqual(self.post("/api/metrics/cap", {"bill": "x" * 201, "revision": current["revision"], "cap_usd_month": 2.0})[0], 400)
         self.assertEqual(before, self.snapshot())
 
     def test_a_string_cap_is_the_ledgers_refusal_and_the_cap_stays(self):
         """The route hands a string straight to `set_cap`, and `ledger._money`
         refuses it with 400; nothing is cleared."""
         state = provider_controls.snapshot(self.connection)
-        self.assertEqual(self.post("/api/bills/c/cap", {"revision": state["revision"], "cap_usd_month": 12.5})[0], 200)
+        self.assertEqual(self.post("/api/metrics/cap", {"bill": "c", "revision": state["revision"], "cap_usd_month": 12.5})[0], 200)
         current = provider_controls.snapshot(self.connection)
         before = self.snapshot()
-        status, _, result = self.post("/api/bills/c/cap", {"revision": current["revision"], "cap_usd_month": "abc"})
+        status, _, result = self.post("/api/metrics/cap", {"bill": "c", "revision": current["revision"], "cap_usd_month": "abc"})
         self.assertEqual(status, 400)
         self.assertEqual(result["error"], "a cap must be a finite, non-negative number; bill 'c' was given 'abc'")
         self.assertEqual(before, self.snapshot())

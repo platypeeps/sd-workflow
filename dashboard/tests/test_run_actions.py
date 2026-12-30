@@ -196,6 +196,7 @@ class TheReads(Run):
 
     def test_sign_in_starts_the_login_read_from_disk_in_herdr(self):
         """sd:6722: the probe names the login; `credentials.signin` reads it again, and an unknown one runs nothing."""
+        with_built_ins(self)  # the herdr login goes with Sessions (sd:16358)
         launched = []
         with patch("sd_db.credentials.signin", lambda probe, env: "! sdm-login" if probe == "sdm" else None), \
              patch.object(fix_session, "_launch", lambda directory, label, text: launched.append((label, text)) or "p1"):
@@ -385,6 +386,24 @@ class TheWrites(Run):
                                  before=json.dumps({"severity_floor": "high"}))
         self.assertEqual((status, body["exit"]), (200, 0), body)
         self.assertIsNone(self.declared())
+
+    def test_off_sessions_takes_its_run_actions_and_the_herdr_login_with_it(self):
+        """sd:16358: the names are unknown, and a login that needs herdr names the line to run instead."""
+        from sd_dashboard.v2 import plugins
+        from support import built_ins_off  # type: ignore[import-not-found]
+
+        built_ins_off()
+        plugins.install()
+        with patch("sd_db.credentials.signin", lambda probe, env: "! sdm-login"):
+            self.refused([({"action": "skill.run", "skill": "demo", "repo": str(self.repo_dir)}, 400, "Choose one of"),
+                          ({"action": "skill.adopt", "source": "o/r"}, 400, "Choose one of"),
+                          ({"action": "watch.refresh", "item": 1}, 400, "Choose one of"),
+                          ({"action": "studio.session", "project": "art/shirts/cat"}, 400, "Choose one of"),
+                          ({"action": "credentials.signin", "probe": "sdm"}, 400, "the Sessions plugin is off")])
+        self.assertEqual(self.launched, [])
+        with patch("sd_db.credentials.signin", lambda probe, env: "consent"):
+            step = run_actions.credentials_signin(self.connection, {"probe": "google:operator@example.test"})
+        self.assertIn("start_google_auth", step.line)
 
     def test_write_declaration_refuses_a_stale_reading_a_bad_value_and_an_unknown_repo(self):
         repos.set_declaration(self.connection, str(self.repo_dir), "review", {"severity_floor": "low"})

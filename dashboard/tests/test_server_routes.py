@@ -27,7 +27,6 @@ LISTED = {
     ("POST", "/api/actions/run", "shell"),
     ("POST", "/api/snooze", "shell"),
     ("GET", "/api/now", "today"),
-    ("POST", "/api/now/fix", "today"),
     ("GET", r"/api/issue-runs/([^/]+)", "tasks"),
     ("GET", "/api/palette", "tasks"),
     ("POST", r"/api/issue-runs/([A-Za-z0-9-]{1,80})/(confirm|check|discard)", "tasks"),
@@ -39,8 +38,6 @@ LISTED = {
     ("GET", "/api/contributions", "contributions"),
     ("POST", "/api/contributions/acknowledge", "contributions"),
     ("POST", "/api/research/intake", "research"),
-    ("POST", "/api/providers/configure", "metrics"),
-    ("POST", r"/api/bills/([^/]+)/cap", "metrics"),
     ("POST", r"/api/reports/([1-9][0-9]*)/(acknowledge|reopen)", "reports"),
     ("POST", r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/(start|stop|restart)", "health"),
     ("POST", "/api/repos/refresh", "management"),
@@ -50,7 +47,7 @@ LISTED = {
      "management"),
     ("POST", "/api/items", "items"),
     ("POST", r"/api/(items|notes)/([1-9][0-9]{0,18})(/status|/notes|/resolve|/answer|/cancel|/cancel-task|/stage|/park"
-             r"|/revive|/fix|/draft-email|/file-issue|/experiment)?", "items"),
+             r"|/revive|/draft-email|/file-issue|/experiment)?", "items"),
 }
 
 

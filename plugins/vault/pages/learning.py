@@ -1,10 +1,11 @@
-"""Books and Videos: the rows behind the Documents page's Books and Videos views (sd:6260, sd:6261).
+"""Learning (sd:6260, sd:6261, sd:15772): the vault's books, articles, courses and videos as one list, and the vault's areas.
 
-The page is `v2/documents.html`; it holds no rows. Each view reads one JSON document, `/api/documents/books` and
-`/api/documents/videos`, built here from the vault's learning base rows (`records.list_rows(connection, "learning")`,
-the `sdw.learning` kind). Nothing here writes: a row's stage and kind stay as the store holds them.
+A page of the built-in plugin Vault (sd:15850), at `/vault/learning`. It reads one JSON document, `/api/vault/learning`,
+built here from the vault's learning base rows (`records.list_rows(connection, "learning")`, the `sdw.learning` kind).
+Nothing here writes: a row's stage and kind stay as the store holds them. `/api/vault/areas` is the vault tile that the
+Notes page draws while this plugin is on.
 
-**Which rows.** A row moved to a view (`fields.document-type`, pack sd:6262) is in that view and no other, whatever
+**Which rows.** A row moved to books or videos (`fields.document-type`, pack sd:6262) is in that half and no other, whatever
 its content type: `sd db records documents` moves it, and it then leaves Tasks and Today. Of the rest, Books are the
 rows whose `content-type` is `book`, `article` or `course` (sd:10634: a course had no view). Videos are the rows whose
 `content-type` is `youtube` or `video`, and any learning row titled `YYYY-MM-DD - YouTube - <channel> - <title>`, the
@@ -16,7 +17,7 @@ else the title's), its date (`published-date`, else the title's), its URL and it
 row's stage in the page's words (`READ`, `WATCHED`); a stage the map does not name is shown as it is. A URL that is not
 `http` or `https` is no link: `url` is empty and `url_text` keeps what the row holds, so the page shows it as text.
 
-**Categories (pack sd:7669).** Each view has a small fixed set, `CATEGORIES`, chosen from the vault's rows; each
+**Categories (pack sd:7669).** Books and videos each have a small fixed set, `CATEGORIES`, chosen from the vault's rows; each
 document says its own in the kind's declared `category` field, which `sd store set sdw.learning TITLE category X`
 writes. The document sends the set and each row's `category` as text, one off the set too, for Details and search.
 Each row's `filed` (pack sd:7695) is the tile it counts under: the first of its values the set names, compared
@@ -30,20 +31,19 @@ from __future__ import annotations
 
 import urllib.parse
 
+from sd_dashboard.v2.pages import Api, Page
 from sd_db.reads import document_view
 from sd_db.records import VIDEO_TITLE
-
-__all__ = ["BOOK_KINDS", "CATEGORIES", "READ", "WATCHED", "books", "learning", "videos"]
 
 #: The learning stages in a book's words: to read, reading, done.
 READ = {"queued": "to read", "in-progress": "reading", "done": "done", "dropped": "dropped"}
 #: The learning stages in a video's words.
 WATCHED = {"queued": "to watch", "in-progress": "watching", "done": "watched", "dropped": "dropped"}
 
-#: The content types the Books view lists; the page offers each as a Kind tile, so a course is one press away.
+#: The content types `books` lists; the page offers each in its Kind pick.
 BOOK_KINDS = ("book", "article", "course")
 
-#: Each view's categories, in the order its tiles show (pack sd:7669).
+#: The categories of books and of videos, in the order the Category pick shows them (pack sd:7669).
 CATEGORIES = {
     "books": ("Coaching & Consulting", "Communication", "Teams & Facilitation", "Learning"),
     "videos": ("Coding", "AI Agents & Tools", "AI & Society", "Philosophy & Religion", "Personal Growth"),
@@ -106,7 +106,7 @@ def _base(row, words, names) -> dict:
 
 
 def books(connection, *, now: str) -> dict:
-    """`/api/documents/books`: the book, article and course rows, in the store's order; the page sorts them."""
+    """The book, article and course rows, in the store's order; the page sorts them."""
     out = []
     for row in _rows(connection):
         fields = row["fields"]
@@ -122,7 +122,7 @@ def books(connection, *, now: str) -> dict:
 
 
 def learning(connection, *, now: str) -> dict:
-    """`/api/documents/learning` (operator 2026-12-24, sd:15772): the books, articles, courses and videos as one list. A
+    """`/api/vault/learning` (operator 2026-12-24, sd:15772): the books, articles, courses and videos as one list. A
     video's `kind` is video and its `by` its channel; a book's `date` is the day it was published."""
     read, seen = books(connection, now=now), videos(connection, now=now)
     rows = [*({**row, "date": row.get("published", "")[:10]} for row in read["rows"]),
@@ -132,7 +132,7 @@ def learning(connection, *, now: str) -> dict:
 
 
 def videos(connection, *, now: str) -> dict:
-    """`/api/documents/videos`: the video rows, in the store's order; the page sorts them."""
+    """The video rows, in the store's order; the page sorts them."""
     out = []
     for row in _rows(connection):
         fields = row["fields"]
@@ -146,3 +146,23 @@ def videos(connection, *, now: str) -> dict:
                     duration=_text(fields.get("duration")))
         out.append(item)
     return {"read": now, "categories": list(CATEGORIES["videos"]), "rows": out}
+
+
+def _read(read):
+    """The list, each row with its area: the item's own (`fields.area`), else its repo's (sd:15772)."""
+    from sd_dashboard.places import placer
+
+    doc, area = learning(read.connection, now=read.now), placer(read.connection)
+    for row in doc["rows"]:
+        row["area"] = area(repo=row.pop("repo"), own=row.pop("own"))
+    return doc
+
+
+def _areas(read):
+    from sd_dashboard import reports_screen
+
+    return reports_screen.view("vault")
+
+
+PAGE = Page(section="Learning", routes=("/vault/learning",), html="learning.html", item="sd:15772",
+            api=(Api("/api/vault/learning", _read), Api("/api/vault/areas", _areas)))

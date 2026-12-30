@@ -1366,6 +1366,8 @@ roles:
                 self.prepare("--catch-up")
         review.assert_not_called()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_conflict")
+        # sd:16343: the lane keeps this text as the entry's reason, and the fix run's finding quotes it.
+        self.assertIn(" conflicts in src.py; the branch is unchanged", str(caught.exception))
         self.assertEqual(_git(self.root, "rev-parse", "HEAD"), before)
         self.assertFalse((self.root / ".git/MERGE_HEAD").exists())
         self.assertEqual(_git(self.root, "status", "--porcelain", "--untracked-files=no"), "")

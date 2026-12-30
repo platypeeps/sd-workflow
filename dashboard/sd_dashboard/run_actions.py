@@ -5,6 +5,7 @@ check that reads its fields against what the server holds now and answers one `S
 (`pages.Action`, sd:14967) join it while the plugin serves. The page never sends a
 command: a step's argv is fixed text and values the check found -- an installed job, the storage folder, a
 mounted volume, a port number, a registered repo row, a contribution row. No step runs a shell.
+The actions in `SESSIONS`, and the herdr branch of `credentials.signin`, go with the Sessions plugin (sd:16358).
 
 | action             | checked against                              | step                                          |
 | ------------------ | -------------------------------------------- | --------------------------------------------- |
@@ -336,6 +337,8 @@ def credentials_signin(connection, values, jobs=None) -> Step:
     the right browser profile, never opened here; any other login in a new herdr workspace, read from disk now."""
     from sd_db import credentials
 
+    from . import v2
+
     probe = _text(_fields(values, {"probe"})["probe"], "probe")
     text = credentials.signin(probe, os.environ)
     if text is None:
@@ -347,6 +350,9 @@ def credentials_signin(connection, values, jobs=None) -> Step:
     if text.startswith("! aws sso login "):
         argv = (*shlex.split(text[2:]), "--no-browser", "--use-device-code")
         return Step(line=shlex.join(argv), call=_device_login(argv, f"AWS profile {name}"), seconds=LOGIN_SECONDS + 5)
+    if not v2.sessions():
+        raise ValueError(f"{probe} signs in through a Claude session, and the Sessions plugin is off; nothing ran."
+                         f" Run it in a terminal: claude {shlex.quote(text)}")
     home = Path.home()
     label = "signin-" + re.sub(r"[^a-z0-9]+", "-", probe.lower()).strip("-")
     return Step(line=f"cd {home} && claude {shlex.quote(text)}", call=_herdr(home, label, text), seconds=100)
@@ -899,6 +905,10 @@ def _studio():
 _studio()
 
 
+#: The actions whose step is a claude session in herdr: each goes with the Sessions plugin (sd:16358).
+SESSIONS = {"skill.run", "skill.adopt", "watch.refresh", "studio.session"}
+
+
 def _all() -> dict:
     """The core's actions and each page's own (`Page.actions`, sd:14967)."""
     from . import v2
@@ -906,10 +916,14 @@ def _all() -> dict:
     found = {**ACTIONS, **v2.run_actions()}
     if "Notes" not in v2.SECTIONS:  # off: the name stays in the core, as the Writing page posts it (sd:16346)
         del found["idea.capture"]
+    if "Learning" not in v2.SECTIONS:  # off: the name stays in the core until the writing plugin owns the kind (sd:15850)
+        del found["learning.add"]
     # Off, only the page itself posts these: Briefs' Topics (sd:16354) and Skills (sd:16356).
     for section, prefix in (("Briefs", "topic."), ("Skills", "skill.")):
         if section not in v2.SECTIONS:
             found = {name: action for name, action in found.items() if not name.startswith(prefix)}
+    if not v2.sessions():  # off: the names stay in the core, as other plugins' pages post them (sd:16358)
+        found = {name: action for name, action in found.items() if name not in SESSIONS}
     return found
 
 

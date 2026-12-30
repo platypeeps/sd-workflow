@@ -1,6 +1,6 @@
 """Metrics: the readings behind the default UI's Metrics page (sd:2119).
 
-The page is `v2/metrics.html`; it holds no data. It reads one JSON document, `/api/metrics`, built here by
+The page is the built-in plugin `plugins/metrics` (sd:16362); it holds no data. It reads one JSON document, `/api/metrics`, built here by
 `document` from the reads the retired Usage and Progress areas made:
 
 - `usage`: the month as `sd usage --json` prints it (`usage.read`), so the page and the CLI cannot disagree about a
@@ -56,7 +56,7 @@ The page is `v2/metrics.html`; it holds no data. It reads one JSON document, `/a
 Each part is guarded on its own: one that raises is that part's `error`, and the others still answer. `unread` names
 the design's panels no reader covers, with the reason, so the page shows them as unknown and never as empty.
 Nothing here writes or reaches the network. The page's Cap and Configure post `controls.revision` to
-`/api/bills/<bill>/cap` and `/api/providers/configure` (`server.action_route`), whose library refuses it once the
+`/api/metrics/cap` and `/api/metrics/providers`, whose library refuses it once the
 registry, a bill's cap or the order policy changed since this read.
 """
 
@@ -85,10 +85,10 @@ from .usage_screen import by_model
 __all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "WINDOW",
            "AREAS", "AREA_WEEKS", "SHARE_DAYS", "SPLIT_KEY", "area_weeks", "bill_split", "by_model", "person_merged", "repeat_blockers", "snapshot", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
 
-#: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
+#: A bill name the cap write (`/api/metrics/cap`) accepts. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
 #: and the services route's, character for character, 200 at most (#435's verification round). `_writes` offers a
-#: write only for a name it matches, so no control posts to a path that answers 404. Moved here from the retired
+#: write only for a name it matches, so no control posts one the write refuses. Moved here from the retired
 #: Usage area (pack sd:7524).
 BILL_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}"
 
@@ -430,8 +430,8 @@ def _writes(name, spawned, held):
     """The cap write a bill takes, and why not when it takes none: `set`, `clear` or `""`.
 
     A bill a `start` entry is billed to takes no cap (`set_cap` refuses it with the registry's sentence), except the
-    clear of a legacy row cap the merged view hides, the repair `set_cap(..., None)` makes. A name outside `BILL_NAME`
-    has no route. Operations Usage's cap forms had the same rule; they retired in pack sd:7524.
+    clear of a legacy row cap the merged view hides, the repair `set_cap(..., None)` makes. The write refuses a
+    name outside `BILL_NAME`. Operations Usage's cap forms had the same rule; they retired in pack sd:7524.
     """
     if not re.fullmatch(BILL_NAME, name):
         return "", "its name is outside what the cap route accepts"
@@ -1390,35 +1390,29 @@ def _meter(connection, now: str) -> list[dict]:
     provider, in the shape a `meter` cost row had; claude's is its active cswap account's seven days. A reading not
     ok, one over the Usage strip's age or with no time of its own, and a window whose length or share is not a
     number, carry nothing (system sd:13554 retires the meter rows)."""
-    from .usage_screen import (
-        USAGE_PREFIX,
-        USAGE_STALE_MINUTES,
-        _age,
-        _number,
-        _stale,
-        _utc,
-        _when,
-    )
+    from . import usage_screen as strip
 
     found = []
-    for name, (_, body) in usage.newest_heartbeats(connection, USAGE_PREFIX).items():
+    for name, (_, body) in usage.newest_heartbeats(connection, strip.USAGE_PREFIX).items():
         if not isinstance(body, dict) or body.get("status") != "ok":
             continue
-        read_at = _utc(body.get("read_at"))
+        read_at = strip._utc(body.get("read_at"))
         listed, accounts = (value if isinstance(value, list) else [] for value in (body.get("windows"), body.get("accounts")))
-        windows = [(window, read_at) for window in listed if isinstance(window, dict)]
-        windows += [({"window_minutes": WINDOW, "used_percent": account.get("pct")},
-                     _utc(account.get("fetchedAt")))
-                    for account in accounts if isinstance(account, dict) and account.get("active") is True
-                    and _number(account.get("pct")) is not None][:1]
+        windows = [({"window_minutes": WINDOW, "used_percent": account.get("pct")},
+                    strip._utc(account.get("fetchedAt")))
+                   for account in accounts if isinstance(account, dict) and account.get("active") is True
+                   and strip._number(account.get("pct")) is not None][:1]
+        # sd:16424: claude's listed seven days are its active account's again, so the account's stand for both.
+        windows += [(window, read_at) for window in listed if isinstance(window, dict)
+                    and not (windows and window.get("window_minutes") == WINDOW)]
         for window, at in windows:
-            minutes, used = window.get("window_minutes"), _number(window.get("used_percent"))
-            read, clock = _when(at), _when(now)
-            if read is None or clock is None or _stale(_age(read, clock), USAGE_STALE_MINUTES):
+            minutes, used = window.get("window_minutes"), strip._number(window.get("used_percent"))
+            read, clock = strip._when(at), strip._when(now)
+            if read is None or clock is None or strip._stale(strip._age(read, clock), strip.USAGE_STALE_MINUTES):
                 continue
             if type(minutes) is int and minutes > 0 and used is not None:
                 found.append({"provider": name, "bill": None, "window_minutes": minutes, "used_percent": used,
-                              "timestamp": at})
+                              "name": strip._text(window.get("name")), "timestamp": at})
     return sorted(found, key=lambda row: (row["provider"], row["window_minutes"]))
 
 

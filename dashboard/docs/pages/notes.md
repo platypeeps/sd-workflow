@@ -18,13 +18,16 @@ no runner runs and no mail (sd:5289): Activity shows runs, and Today shows mail.
 A merge row opens its pull request on GitHub: an icon on the row and a button
 in Details (sd:6695).
 
-Each day also carries its daily note's text (sd:3426), read from the
+While the built-in plugin Vault is on (sd:15850), each day also carries its
+daily note's text (sd:3426), read from the
 Obsidian vault named by `OBSIDIAN_VAULT`, else `<config>/shared.env`, else
 `~/Documents/Obsidian Vault`. The note's name comes from the vault's
 `.obsidian/daily-notes.json` (`folder`, and the `format`, default
 `YYYY-MM-DD`); a day folder holding the note of the same name counts too. The
 page shows the text as plain text. A day with no note says where it looked;
-an unset vault reads "Vault not configured".
+an unset vault reads "Vault not configured". The page also draws the vault's
+areas from `/api/vault/areas`. With Vault off neither shows, and the vault is
+not read.
 
 A source that raises is named, its section is unknown with that reason, and
 the page reports a partial read.

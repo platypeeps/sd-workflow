@@ -246,7 +246,7 @@ reservation or `sd db usage` binds it.
 Usage strip under the annunciator until then): `usage_screen.strip`, read on load and on each open.
 Resources' four views moved in pack sd:7527, each read through `/api/<page>/<view>` when shown:
 Toolbox is on Machines' This machine view, Research the Repos page's filter `?research=yes|no`, Vault a section
-on Notes and Queues a folded section on Tasks.
+on Notes while the built-in plugin Vault is on (`/api/vault/areas`) and Queues a folded section on Tasks.
 Trackers moved to GitHub's Tracked view in pack sd:7525 (`/github#view=tracked`, `/api/github/tracked`,
 `trackers_screen.document`): every open pull request and issue `sd shadow sync` keeps, of every tracker,
 watched rows and Jira's too, with each tracker's sync health under the table. A row's reference is the
@@ -363,9 +363,8 @@ The page is `/documents`, the v2 Documents page. It reads
 (research or report) and render state. Its facets, search and paged ledger come
 from the design source. Pin, hide and tag keep the workflow database's `view`
 state through `POST /api/documents/view`; render and request are
-copy-only lines the dashboard does not run. Its Books and Videos sub tabs read
-`GET /api/documents/books` and `GET /api/documents/videos`, the vault's
-book, article and video rows.
+copy-only lines the dashboard does not run. The vault's books and videos are
+on Learning, in the built-in plugin Vault ([`docs/pages/learning.md`](docs/pages/learning.md)).
 The classic listing was retired in sd:3402;
 the page reads the roots through `documents.py`'s readers, so the rules below hold for it.
 

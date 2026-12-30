@@ -10,6 +10,13 @@ chart sits in a `<details>` under its line, closed by default. An old
 `#view=` address of a former panel opens the group that holds it. Skill use moved to
 the Skills page's Usage view (sd:5881); an old `/metrics#view=skills`
 address opens it there while that plugin is on (sd:16356).
+It is a built-in plugin (sd:16362), in the pack's `plugins/metrics/`. Turned
+off in Settings, under Plugins, the page, its reads, its writes and its files
+answer 404 after a restart, the sidebar has no entry, and Today's spend line
+and the Usage dropdown link no Metrics. The served process then keeps and
+warms no Metrics read. `sd_dashboard/metrics_screen.py` stays in the core, as
+Today reads its flaky heads and `sd reports health` its lane numbers. So does
+the plugin budgets' setting row: the stop it sets holds with this page off.
 `GET /api/metrics` (`metrics_screen.document`) reads sd.db and the provider
 registry beside it, and writes nothing.
 
@@ -127,14 +134,15 @@ cap rule, and in the current month the straight projection from the month's
 rate, with the day it passes the cap.
 
 Configure and Cap write (sd:3387). They post
-`/api/providers/configure` and `/api/bills/<bill>/cap`, with the
-registry revision the page read; the library refuses it once the registry, a
+`/api/metrics/providers` and `/api/metrics/cap`, which names the bill in its
+body, with the registry revision the page read; the library refuses it once the registry, a
 cap or the order policy changed. Cap asks for the new number and takes `none`
 to clear. A bill a `start` entry is billed to takes no cap, except the clear of
 a legacy row cap, which has no Undo. Configure asks for the enabled providers
 and both orders; a blank field keeps its value. A 400 or 409 wrote nothing;
 any other failure, or no answer, shows in Details as unknown. Both reread the
-page after every answer.
+page after every answer. The older addresses, `/api/providers/configure` and
+`/api/bills/<bill>/cap`, answer 404 (sd:16362).
 
 Gaps from the design: the CI table has no per-day bars, and the age chart is the design's bar list
 at every width.

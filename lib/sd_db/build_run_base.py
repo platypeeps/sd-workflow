@@ -115,9 +115,10 @@ HUB_UNAVAILABLE = "hub_unavailable"
 #: The refusal code of an enqueue whose head conflicts with main (`sd_lane.MERGE_CONFLICT`, sd:12837): the
 #: builder merges main in a fix round, as a lane conflict's rebuild would have it do.
 MERGE_CONFLICT = "merge_conflict"
-#: How the lead's note for one such fix round starts: the count of them is that fix's own bound,
-#: `build.CONFLICT_REBUILDS`, as the lane's conflict rebuild had; it spends no review round.
+#: How the lead's note for one such fix round starts: the count of them has a bound of its own,
+#: `CONFLICT_FIXES`; it spends no review round.
 CONFLICT_FIX = "Enqueue conflict fix: "
+CONFLICT_FIXES = 2
 #: How the lead's note for one fix round of an enqueue check starts, the run's id next: no review ran, so it
 #: spends no review round (sd:12987); its notes bound it per run.
 PRECHECK_FIX = "Enqueue check fix: run "
@@ -207,9 +208,15 @@ Rules:
 - An item that needs the operator: record it with `sd task note N $'<question>\\nOption: <a> (Recommended)\\nOption: <b>'
   --kind question` and skip it. Offer `Option: Park it` where an answer may keep it out of the build queue:
   that answer parks it, so auto-pickup does not build it again (sd:15300).
+- An item that needs no change, as {base} already does what it asks or its premise is wrong: make no commit
+  for it, and give it one line of its own in your report, `No change needed: sd:N - <reason>`. A run with no
+  commit then ends each such item done with that reason, not blocked (sd:16345).
 
 Your final message is your report: the commits, the tests run with their result lines, and anything not done.
 """
+
+#: The report line that ends an item with no commit, whole on its line: the item, the reason (sd:16345).
+UNCHANGED = re.compile(r"^No change needed: sd:([0-9]{1,18}) - (\S.*)$", re.MULTILINE)
 
 #: A sent finding that rejects a review finding: the lane's prepare refuses its blocker until a disposition is
 #: recorded at the reviewed head, so the builder records it (sd:10010). Prepare alone checks it, at the final
