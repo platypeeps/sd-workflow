@@ -11,6 +11,7 @@ plan a closed press asks before it queues. What a planning press checks and sets
 from __future__ import annotations
 
 import json
+import re
 
 from .build_base import (
     _REPO,
@@ -23,7 +24,7 @@ from .build_base import (
     work_kind,
 )
 from .runner import OWNING, no_build_kind
-from .writes import TransitionRefused
+from .writes import TransitionRefused, add_note, set_item_fields
 from .writes import now as clock
 
 #: An item's `fields` key that names its closed press: the build ids `sd builds build --closed` queued
@@ -31,6 +32,37 @@ from .writes import now as clock
 #: (`closed_with`), so a later press of the item, a new row, reads open: no path that ends a build has a mark
 #: to clear.
 CLOSED = "closed_bundle"
+
+
+#: How the note a closed press of several leaves on each of its items starts, the item's build next, then the
+#: press's items: the mark names an item's newest press alone, and a brief asks about an older one (`press_items`).
+PRESSED = "Closed bundle of build "
+
+
+def _close(connection, items: list[int], builds: list[int]) -> None:
+    """Write a closed press's mark (`CLOSED`), the builds it queued, on each of its items, or refuse: an item
+    whose `fields` are no JSON object cannot carry it, and its row would read open and bundle with any other.
+    A press of several notes its items on each (`PRESSED`): the next press of an item replaces its mark."""
+    for item, ident in zip(items, builds, strict=True):
+        try:
+            fields = json.loads(connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0] or "{}")
+        except (TypeError, ValueError, RecursionError):
+            fields = None
+        if not isinstance(fields, dict):
+            raise BuildRefused(f"item {item}'s fields are no JSON object, so they cannot name its closed bundle")
+        set_item_fields(connection, item, fields={**fields, CLOSED: builds})
+        if len(items) > 1:
+            add_note(connection, item, "comment", f"{PRESSED}{ident}: " + ", ".join(f"sd:{one}" for one in items))
+
+
+def press_items(connection, item: int, ident: int) -> frozenset[int]:
+    """The items of the closed press of several that `item`'s build `ident` was of, or none: read from the note the
+    press left (`_close`), which no later press or edit of the item's `fields` changes (review of build/sd-5289).
+    A press from before that note reads as none."""
+    mark = f"{PRESSED}{ident}: "
+    note = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment' AND substr(body, 1, ?) = ? "
+                              "ORDER BY id LIMIT 1", (item, len(mark), mark)).fetchone()
+    return frozenset(int(one) for one in re.findall(r"sd:([0-9]+)", note["body"][len(mark):])) if note else frozenset()
 
 
 def closed_with(row) -> frozenset[int]:

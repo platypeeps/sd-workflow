@@ -2109,7 +2109,7 @@ class AutoPickup(Fixture):
         """pack sd:8930: On writes "on" with no end; Off clears it; each is bound to the value the panel read."""
         state = builds.panel(self.connection, now=clock())["pickup"]
         self.assertEqual(state, {"on": False, "value": None, "since": None, "who": None, "reason": None, "paused": {},
-                                 "paused_value": None, "lifted": [], "error": ""}, "no end and no next 09:00")
+                                 "paused_value": None, "stop": None, "lifted": [], "error": ""}, "no end and no next 09:00")
         status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": None})
         self.assertEqual((status, body["on"], body["value"]), (200, True, "on"), body)
         self.assertEqual({k: build.pickup_state(self.connection)[k] for k in ("who", "reason")},
@@ -2123,6 +2123,24 @@ class AutoPickup(Fixture):
         for payload in ({"on": "yes", "value": None}, {"on": True}, {"on": True, "until": None}):
             self.assertEqual(self.post("/api/queue/builds/pickup", payload)[0], 400, payload)
 
+
+    def test_stop_holds_every_build_from_a_stale_page_and_lists_what_runs(self):
+        """sd:16451: one press stops every repository whatever the page read, and the panel lists what still runs; a
+        list that does not read says so and keeps Resume."""
+        status, _, body = self.post("/api/queue/builds/pickup", {"on": False, "value": "moved", "repo": "*"})
+        self.assertEqual((status, body["kickstart"]), (200, None), body)
+        held = builds.panel(self.connection, now=clock())["pickup"]
+        self.assertEqual((held["paused"], held["stop"]["by"], held["stop"]["reason"], held["stop"]["running"]),
+                         ({}, "dashboard", "Stop on the Queue panel", []))
+        with patch("sd_db.build_paused.still_running", side_effect=sqlite3.OperationalError("database is locked")):
+            unread = builds.panel(self.connection, now=clock())["pickup"]
+        self.assertEqual((unread["error"], unread["stop"]["running"], unread["stop"]["unread"]),
+                         ("", None, "database is locked"))
+        self.assertEqual(self.post("/api/queue/builds/pickup", {"on": True, "value": None, "repo": "*"})[0], 409)
+        kicks = len(self.kicks)
+        status, _, body = self.post("/api/queue/builds/pickup", {"on": True, "value": held["paused_value"], "repo": "*"})
+        self.assertEqual((status, body["paused"], len(self.kicks)), (200, {}, kicks + 1), body)
+        self.assertIsNone(builds.panel(self.connection, now=clock())["pickup"]["stop"])
 
     def test_a_repo_pause_and_resume_write_the_paused_setting_against_the_value_read(self):
         """sd:11820: with `repo`, Off pauses that repository and On resumes it, bound to `paused_value`;

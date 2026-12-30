@@ -1,12 +1,18 @@
 # Machines
 
-Machines is at `/machines` (sd:15977): are the machines well? Four views, each
+Machines is at `/machines`, the page of the built-in plugin Machines
+(`plugins/machines/`, sd:16361): are the machines well? Four views, each
 with its own lamp strip. Overview draws the hub over its satellites, each with its
 state and last refresh; Sessions lists this machine's Claude sessions. This
 machine holds the machine's areas; Services holds the outside services you
 depend on. The badge is the health summary's. `/health` answers the service's
 own JSON check to a client that is not a browser's navigation; a browser gets a
 404 there.
+
+With the plugin off, `/machines` and `/api/machines` are gone and no page links
+there. What [Jobs](jobs.md) and the GitHub plugin's pages read too stays in the core:
+`/api/management`, `/api/health/<view>` for theirs, and the two scripts below
+(`v2/fleet_routes.py`).
 
 A script draws the views whose panel the document holds and acts only while one
 of them shows, so one script serves this page, Jobs and the GitHub plugin's
@@ -49,7 +55,7 @@ token, then Clear all; the title line counts its rows while a filter hides some.
 ## This machine and Services
 
 `health.js` (sd:2115) draws This machine and Services here, Schedules on
-[Jobs](jobs.md) and the GitHub plugin's Checkouts page (sd:15977). `GET /api/health` (`health_screen.document`) lists eight of the
+[Jobs](jobs.md) and the GitHub plugin's Checkouts page (sd:15977). `GET /api/machines` (`health_screen.document`) lists eight of the
 design's nine areas in its order, then Doctor (sd:3393); it leaves out
 Attribution (sd:3011). Each has a reader. Three read what the dashboard had: Worktrees (registrations whose
 directory is gone, from the fleet child Sessions reads), Ports (`ports_screen`'s reader, which the retired Operations > Ports used, with
@@ -57,11 +63,11 @@ its counts and warnings) and Protection (`protection.rows`, drawn as a matrix
 with one column per repository and a table carrying the same cells; an unread
 repository shows no cell).
 
-Each view is its own read, `GET /api/health/<view>`
-(`health_screen.part`): Checkouts (Worktrees, Branches, Missing
+Each view is its own read, `GET /api/health/<view>`, or
+`GET /api/machines/<view>` for this page's two (`health_screen.part`): Checkouts (Worktrees, Branches, Missing
 checkouts), This machine (`machine`: Disk,
 Services, Ports, Containers, Doctor, AWS), Schedules (`jobs`: Credentials)
-and Services (`status`). This machine also draws `GET /api/health/toolbox`, this Mac's
+and Services (`status`). This machine also draws `GET /api/machines/toolbox`, this Mac's
 launchd jobs, other agents and drift (Management's Machine view until
 sd:11202), less its Containers table. Missing checkouts (sd:13614) lists a
 registered repo no host holds: this Mac read live, each other host from the
@@ -77,8 +83,8 @@ previews first and refuses an open item (P3) and a host that holds the
 checkout or has no fresh reading (P8); an open item withholds the line. Protection and Security moved to the
 GitHub page's Protection view (sd:11202). A view whose read fails marks its own areas unknown
 with the reason; no other view is touched. The lamps on top come from
-`GET /api/health/summary` (`health_screen.summary`), which is also the rail
-badge: it reads the database-only areas now and shows every walker's last
+`GET /api/machines/summary` (`health_screen.summary`; `/api/health/summary` while
+the plugin is off), which is also the rail badge: it reads the database-only areas now and shows every walker's last
 answer with its time, so it never waits on one. A walker with no answer younger
 than 60 seconds (the doctor's 10 minutes) gets a scan started in the background,
 which the next view read joins. If that scan fails, the area keeps its last rows
@@ -86,7 +92,7 @@ marked stale, with the failure and their time; with no rows, the failure is its
 error. Worktrees reads the server's fleet snapshot: its
 time is when that snapshot's read began, and after a failed refresh the area is
 stale with the reason. A stale area's lamp is unknown unless a row is worse.
-`GET /api/health` is still every area in one document.
+`GET /api/machines` is every area in one document.
 
 The page declares its views in `window.PAGE_VIEWS` for the shell's view switch,
 which owns `#view=<id>`; each view's reader starts the first time it opens. Each
@@ -198,7 +204,7 @@ folders and its Services as the `machine-health:<host>` heartbeat; the hub
 reads that row and never reaches the machine. A chosen satellite shows only
 Disk and Services, read at the reading's time, with no controls and no
 build-output rule; a reading older than its SECONDS is stale, and a host
-with no reading is unknown. `GET /api/health/machine?host=<name>` answers it.
+with no reading is unknown. `GET /api/machines/machine?host=<name>` answers it.
 
 Prune registrations, Delete merged and Remove build output run from the page
 (sd:3393), behind a confirm that names the registrations, branches or folders.

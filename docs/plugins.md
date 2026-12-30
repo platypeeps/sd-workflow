@@ -38,7 +38,7 @@ A module without `PAGE` fails the load, so keep helper code in `pages/lib/`, a f
 The fields of `Page` a module may set. The first four are required:
 
 - `section`: the page's name in the sidebar. It must differ from the name of every registered core page and of every other loaded plugin page.
-- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first. A part with no page of its own sets `routes=()` and `html=""`, and may then set only `api`, with writes alone, `commands` and `preview`.
+- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first. A part with no page of its own sets `routes=()` and `html=""`, and may then set only `api`, `commands`, `settings`, `messages` and `preview`.
 - `html`: the page's HTML file, inside the `pages` folder.
 - `item`: a reference to the work item behind the page. The core does not check it.
 - `api`: the page's API routes, each an `Api` at `/api/<prefix>` or under `/api/<prefix>/`.
@@ -52,6 +52,7 @@ The fields of `Page` a module may set. The first four are required:
 - `raw`: GETs outside `/api/`, each an `Api` with a read alone under `/<prefix>/`: a redirect, a download or a file. It answers a page's session alone. `session=False` on that `Api` opens it to a request with no session, such as a sandboxed page's own loads: it then gets no database connection, and its address must hold a token that only a read with a session hands out.
 - `preview`: the id of a work item still in progress. The page loads only where the preview switch names that item; left out, it always loads.
 - `area`, `issues` and `events`: the sidebar place, the Tickets rows and the Activity kind, all below.
+- `messages`: what the plugin feeds the Messages page, [below](#feed-messages).
 
 The loader sets `name`, the module's own name; a module does not.
 
@@ -68,7 +69,7 @@ Files in `pages/static/` serve at `/ui/<prefix>/<name>`.
 Mark each element that draws a credential (a signed link, a token, a sign-in code) with `data-secret`, and give a command whose line holds one `secret: true`: a feedback snapshot leaves both out.
 
 The dashboard reads plugins once, at its start.
-A plugin that breaks a rule above is skipped whole, and Machines names why, under This machine. The other pages keep serving.
+A plugin that breaks a rule above is skipped whole, and its view in Settings, under Plugins, says why. The other pages keep serving.
 
 ## Read state
 
@@ -110,7 +111,7 @@ The sidebar lists a view named Overview first, then the rest by name. Give a sta
 `Page(issues=fn)` adds rows to "Your tickets" on the Tickets dashboard. `fn(read)` returns rows of `{key, title}`.
 A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`. Tickets is a built-in plugin: while it is off, nothing calls `fn`.
 
-`Page(events=fn)` adds one kind to Activity and one lane to the Timeline on Today, named after the page. Activity gives it a lamp, a filter and a count.
+`Page(events=fn)` adds one kind to Activity and one lane to the Timeline on Today, named after the page. Both need the built-in plugin Activity on. Activity gives it a lamp, a filter and a count.
 `fn(read)` returns rows of `{key, time, title, state}`. A row may also carry `detail` and `url`.
 
 - `key` names the row within your plugin, once per row. Another plugin may use the same key.
@@ -159,7 +160,7 @@ Without `plugin`, a run is in no budget and on no list, so always pass it.
 
 Plugin code runs in the dashboard and imports the pack's own modules: `sd_dashboard` and the database library, `sd_db`.
 A plugin's own command also imports the pack's command modules, such as `sd_lib`.
-The table lists what the public plugin repository imports today, not every importable name. The pack's tests import each one, so a rename fails there and not in your plugin.
+The table lists what the public plugin repository and the writing plugin's Run actions import today, not every importable name. The pack's tests import each one, so a rename fails there and not in your plugin.
 A name outside the table can change without notice. Ask for it to join the table before you rely on it.
 A plugin keeps rows of its own with `record_state(connection, "watermark", key="<prefix>:<name>", body=...)`, one row per key.
 `plugin_rows(connection, prefix, under)` reads the rows whose key starts with `<prefix>:<under>`, and `drop_plugin_rows` deletes them. Leave `under` out for all of them.
@@ -167,7 +168,7 @@ A name with a leading underscore is private.
 
 | Module | Names |
 |---|---|
-| `sd_dashboard` | `adversarial`, `documents`, `notes_screen`, `pack_bin`, `pack_library`, `realm_sweep`, `research_slides`, `runner_environment`, `setting_rows`, `source_intake`, `sweep` |
+| `sd_dashboard` | `adversarial`, `documents`, `fix_session`, `notes_screen`, `pack_bin`, `pack_call`, `pack_library`, `realm_sweep`, `research_slides`, `runner_environment`, `setting_rows`, `source_intake`, `sweep`, `v2` |
 | `sd_dashboard.adversarial` | `source_reviews` |
 | `sd_dashboard.claude_env` | `SHELL_ENV` |
 | `sd_dashboard.command_journal` | `UNKNOWN`, `Command`, `Settle`, `holder_item`, `key`, `moment`, `tail` |
@@ -178,20 +179,21 @@ A name with a leading underscore is private.
 | `sd_dashboard.operations_screen` | `one_snapshot` |
 | `sd_dashboard.places` | `area_of`, `area_types`, `briefs`, `checkout`, `placer`, `realm_of`, `realms`, `reports`, `task_rows`, `tasks` |
 | `sd_dashboard.publish_drain` | `alive`, `iso`, `write_json` |
+| `sd_dashboard.queue_screen` | `command` |
 | `sd_dashboard.realm_sweep` | `ACCOUNT`, `DENIED`, `EXIT_ERROR`, `EXIT_OK`, `REAP_SECONDS`, `RULE`, `WITH_TOKEN`, `account`, `alive`, `ask`, `claude_binary`, `held`, `write_record` |
 | `sd_dashboard.research_slides` | `SLIDES_TIMEOUT`, `call` |
 | `sd_dashboard.run_actions` | `Step` |
 | `sd_dashboard.setting_rows` | `text` |
-| `sd_dashboard.source_intake` | `SHA`, `STAGE_BYTES`, `SUFFIXES`, `repo_root`, `research_checkout`, `state_dir`, `stored_name` |
+| `sd_dashboard.source_intake` | `SHA`, `STAGE_BYTES`, `SUFFIXES`, `TITLE_SECONDS`, `repo_root`, `research_checkout`, `state_dir`, `stored_name` |
 | `sd_dashboard.sweep` | `DASHBOARD`, `judged`, `lock_held`, `since`, `spawn`, `state_dir` |
 | `sd_dashboard.tasks_screen` | `has_lead`, `owed_by`, `repo_labels` |
-| `sd_dashboard.v2` | `github_routes` |
+| `sd_dashboard.v2` | `github_routes`, `sessions` |
 | `sd_dashboard.v2.github_routes` | `read_contributions` |
 | `sd_dashboard.v2.pages` | `Action`, `Api`, `Area`, `Page`, `Setting`, `Upload`, `attention`, `place_views` |
-| `sd_db` | `SdDbError`, `channels`, `config`, `connect`, `hub`, `operations`, `paths`, `projection`, `repos`, `runner_exec`, `workflow`, `writes`, `writing` |
+| `sd_db` | `SdDbError`, `channels`, `config`, `connect`, `database`, `hub`, `operations`, `paths`, `projection`, `records`, `repos`, `runner_exec`, `workflow`, `writes`, `writing` |
 | `sd_db.channels` | `drop_url`, `outbound`, `record_url` |
-| `sd_db.config` | `SecretError`, `read_env`, `secret`, `setting` |
-| `sd_db.database` | `refuse_hub_only`, `transaction` |
+| `sd_db.config` | `SecretError`, `obsidian_vault`, `read_env`, `secret`, `setting` |
+| `sd_db.database` | `default_path`, `refuse_hub_only`, `transaction` |
 | `sd_db.errors` | `SdDbError` |
 | `sd_db.hub` | `configured` |
 | `sd_db.operations` | `LaunchdBackend`, `job_state` |
@@ -199,6 +201,7 @@ A name with a leading underscore is private.
 | `sd_db.plugin_state` | `drop_plugin_rows`, `plugin_rows` |
 | `sd_db.progress` | `CANCELLABLE_TASK_KINDS` |
 | `sd_db.projection` | `ProjectionRefusal`, `designated_rows`, `mark_writing`, `plan`, `record_row`, `request_for` |
+| `sd_db.records` | `MissingItem`, `edit_row`, `get_row`, `list_rows`, `rules_for` |
 | `sd_db.repos` | `RepoRefusal`, `registered`, `repo_channels`, `row_for`, `set_declaration` |
 | `sd_db.runner_exec` | `open_output` |
 | `sd_db.untrusted` | `RULE`, `wrap` |
@@ -219,7 +222,7 @@ A manifest's `interface` names the version the plugin was written for, and the p
 - **A newer one:** `sd plugin add` and `sd plugin update` refuse. Update the pack, or pin an older commit of the plugin with `sd plugin update <prefix> --commit SHA`.
 - **One the pack no longer serves:** both refuse. Update the plugin, by the table below.
 
-An installed plugin can fall out of range when the pack moves. Only its pages stop, and Machines names why; the other plugins go on.
+An installed plugin can fall out of range when the pack moves. Only its pages stop, and its view in Settings, under Plugins, says why; the other plugins go on.
 
 The version rises when a form plugins use is replaced or removed. A new manifest key, `Page` field or importable name does not raise it.
 Each pull request that raises it adds a row here. The names in the pack are `INTERFACE` and `INTERFACE_OLDEST`, in `lib/sd_pack/sd_main_base.py`:
@@ -234,75 +237,47 @@ Each pull request that raises it adds a row here. The names in the pack are `INT
 
 ## A minimal example
 
-Four files in `~/code/hello/`. The manifest, `sd-plugin.json`:
+`sd plugin new` writes a starter plugin, so you copy nothing:
 
-```json
-{
-  "prefix": "hello",
-  "interface": 1,
-  "name": "Hello",
-  "description": "Adds the Hello page: one greeting line.",
-  "dashboard": {"pages": "pages"},
-  "config": {
-    "greeting": {"description": "The line the Hello page shows", "pattern": "[^\\u0000-\\u001f]{1,80}"}
-  }
-}
+```bash
+sd plugin new ~/code/hello          # write the starter; it registers nothing
+sd plugin add ~/code/hello          # register it
+sd plugin list                      # Hello is in the list
+sd plugin api /api/hello/page       # its page's read as JSON: this is how you test it
 ```
 
-The page module, `pages/hello.py`:
+Restart the dashboard, then open `/hello`. The page shows one greeting, which is the plugin's one setting.
+The prefix and the name come from the folder's name; `--prefix` and `--name` set others.
 
-```python
-from sd_dashboard.v2.pages import Api, Area, Page
-from sd_db import writes
+The starter is four files. Edit them in this order:
 
+1. `pages/hello.py`: the page module. Put your own read in `_read`; the document that it returns is what the page draws.
+2. `pages/static/hello.js`: the script that draws that document.
+3. `pages/hello.html`: the page. Its `/ui/` files are the dashboard's shell, which draws the sidebar.
+4. `sd-plugin.json`: the manifest. Replace the `description`, and the `greeting` key with your own settings.
 
-def _read(read):
-    found = writes.read_settings(read.connection, ["hello.greeting"])
-    return {"greeting": found.get("hello.greeting")}
+There is no template repository: the command writes the current [interface version](#interface-versions), and a copy would fall behind it.
 
+## Feed Messages
 
-PAGE = Page(section="Hello", routes=("/hello",), html="hello.html", item="hello",
-            api=(Api("/api/hello/page", _read),), area=Area("package"))
-```
+`messages=` takes a function. Messages calls `messages(read)` on each read of its page and draws the answer beside the other sources':
 
-The page, `pages/hello.html`. The `/ui/` files are the dashboard's shell, which draws the sidebar:
+- `watchers`: a list of groups, each as `sd_db.messages.read` gives it, with `watcher`, `unread`, `mark` and the lists `messages`, `mentioned`, `attention` and `recent`. A group's `owner`, a plugin prefix, picks its area; without one it is Personal.
+- `problems`, `list`, `mentions` and `digest`: optional. They are the watch list's bad lines, the setting rows Messages links to, and the newest digest brief.
 
-```html
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Hello</title>
-<link rel="stylesheet" href="/ui/fonts.css"><link rel="stylesheet" href="/ui/tokens.css">
-<script src="/ui/theme.js"></script><script src="/ui/markup.js"></script>
-<link rel="stylesheet" href="/ui/shell.css">
-</head>
-<body data-page="Hello">
-<script src="/ui/icons.js"></script>
-<div class="shell"><main>
-  <header class="head"><div><h1>Hello</h1><p id="greeting">Reading…</p></div></header>
-</main></div>
-<script src="/ui/sections.js"></script><script src="/ui/hello/hello.js"></script><script src="/ui/shell.js"></script>
-</body>
-</html>
-```
-
-The script, `pages/static/hello.js`:
-
-```js
-document.addEventListener('DOMContentLoaded', async () => {
-  const answer = await fetch('/api/hello/page', { headers: { Accept: 'application/json' } });
-  const doc = await answer.json();
-  document.getElementById('greeting').textContent = doc.greeting || 'No greeting yet.';
-});
-```
+Mark read posts `{watcher, to}` to the plugin's own write at `/api/<prefix>/read`. A plugin that sets `messages` without that write is skipped.
+A source that fails, or answers in another form, is named on the page as Partly read; the other sources still show.
+The built-in Slack plugin, at `plugins/slack/`, is the example.
 
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Skills, at `plugins/skills/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Metrics, at `plugins/metrics/`, Tickets, at `plugins/issues/`, Jira, at `plugins/jira/`, and Decide, at `plugins/decide/`, are built in; each is also a plugin to read as an example.
-Sessions has no page. It answers Fix, and turning it off also takes away each button that starts a Claude session.
-Jira has no page either. Off, no sync asks Jira, no list shows a Jira ticket, and a task has no File Jira issue.
+Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Skills, at `plugins/skills/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Metrics, at `plugins/metrics/`, Tickets, at `plugins/issues/`, Jira, at `plugins/jira/`, Decide, at `plugins/decide/`, Machines, at `plugins/machines/`, Activity, at `plugins/activity/`, Publishing, at `plugins/publish/`, Experiments, at `plugins/project/`, and Slack, at `plugins/slack/`, are built in; each is also a plugin to read as an example.
+Sessions, Jira, Publishing, Experiments and Slack have no page.
+Sessions answers Fix, and turning it off also takes away each button that starts a Claude session.
+With Jira off, no sync asks Jira, no list shows a Jira ticket, and a task has no File Jira issue.
+Publishing answers Publish to and Publish now on Documents and Briefs. Experiments answers the Experiments field on a task.
+Slack feeds Messages; with it off, Messages stays and says that nothing feeds it, and `sd reports messages` refuses.
 
 A new install, made with `sd_install.py --solo`, starts with every built-in off. On any other machine each one is on until you turn it off.
 In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.

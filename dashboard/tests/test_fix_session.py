@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from sd_dashboard import fix_session, now_screen, server, v2
 from sd_dashboard.v2 import plugins
-from sd_db import workflow
+from sd_db import build, workflow
 from support import built_ins_off, with_built_ins  # type: ignore[import-not-found]
 from test_now_screen import JobsBackend, fleet_document, repo, tree
 from test_workflow_actions import BrowserSession
@@ -342,6 +342,16 @@ class TheRefusals(FixCase):
         status, _, answer = self.fix(item)
         self.assertEqual(status, 400)
         self.assertIn(f"item {item} is parked: Parked by test: hold", answer["error"])
+        self.assertEqual(self.calls(), [])
+
+    def test_the_stop_launches_no_builder(self):
+        """sd:16451: while every build is stopped, Fix on a task starts none either."""
+        self.running()
+        item = self.task()
+        build.set_paused(self.connection, build.EVERY, True, by="operator", reason="fixture stop")
+        status, _, answer = self.fix(item)
+        self.assertEqual(status, 400)
+        self.assertIn("every build is stopped since", answer["error"])
         self.assertEqual(self.calls(), [])
 
     def test_a_bad_body_a_missing_item_and_a_bad_origin_launch_nothing(self):

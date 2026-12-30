@@ -3,7 +3,7 @@
 `v2/static/health.js` draws them; it holds no rows. It reads `summary`, every
 area's lamp and the rail badge without waiting on a walker, and `part`, the
 areas of one of `VIEWS`, each its own request, so a slow or failing view holds
-up and takes down no other. `document` is every area at once, `/api/health`.
+up and takes down no other. `document` is every area at once, `/api/machines`.
 Each is built here from the readers the dashboard already has, so the port
 adds no collector:
 
@@ -112,7 +112,7 @@ AREAS = (
 #: The page's views, by the operator's task (sd:2115): id, name and the areas each reads, in AREAS' order within it.
 #: Machine is this Mac (its disks, services, ports and doctor); Checkouts the local git cleanups; GitHub what the nightly
 #: sync stored; Jobs the heartbeats unattended jobs leave; Service status the services the operator depends on (pack
-#: sd:9260). Each is one request, `/api/health/<view>`.
+#: sd:9260). Each is one request: `/api/health/<view>`, or `/api/machines/<view>` for the Machines page's two.
 VIEWS = (
     ("checkouts", "Checkouts", ("wt", "br", "gone")),
     ("machine", "This machine", ("disk", "svc", "ports", "ctr", "doc", "aws")),
@@ -1294,7 +1294,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
     is guarded on its own, so one failure is its area's `error` and the
     others still answer. A reader returns its rows, or its rows and what the
     page draws above them (`extra`). `view`, one of `VIEWS`, reads only that
-    view's areas (`part`); none reads them all, for `/api/health`.
+    view's areas (`part`); none reads them all, for `/api/machines`.
 
     **The walkers run at once.** Each waits on subprocesses inside its own
     budget, so in series the budgets add up (Disk's and Branches' 8, the
@@ -1448,7 +1448,7 @@ def _machine_part(connection: sqlite3.Connection, host: str, *, now: str) -> dic
 
 
 def part(connection: sqlite3.Connection, view: str, *, now: str, host: str | None = None, **seams) -> dict:
-    """One view's areas (`VIEWS`), read alone, for `/api/health/<view>`.
+    """One view's areas (`VIEWS`), read alone, for `fleet_routes.part`.
 
     A failure the areas' own guards do not catch stays in this view: each of its areas is unknown with the reason,
     and no other view's read is touched, since each view is its own request. `host`, for the Machine view, names
@@ -1528,7 +1528,7 @@ def _lamp(area: dict) -> dict:
 
 
 def summary(connection: sqlite3.Connection, *, now: str, **seams) -> dict:
-    """Every area's lamp and the rail badge, without waiting on a walker: `/api/health/summary`, Health's count.
+    """Every area's lamp and the rail badge, without waiting on a walker: `/api/health/summary`, and `/api/machines/summary`, Machines' count.
 
     The database-only areas (`CHEAP`) are read now, each under its own guard. Every other area shows the last answer
     a view read, or a scan, left (`_Scans.areas`, `_Scans.last`), with its time; an area no read has answered since the

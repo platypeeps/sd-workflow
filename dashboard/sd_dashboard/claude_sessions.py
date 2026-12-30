@@ -500,7 +500,7 @@ def _runs_claude(command: str) -> bool:
 
 
 def end(payload: dict, *, agents=None, processes=None, kill=os.kill):
-    """`POST /api/claude-sessions/end`: the page's checks; the write as `action_route` takes it (sd:5126).
+    """`POST /api/machines/sessions/end`: the page's checks; the write as `action_route` takes it (sd:5126).
 
     The page sends the session's id and the pid it showed. Each is evidence for the other: the write reads
     `claude agents --json` again and ends nothing unless that id still holds that pid, and `ps` says the pid runs

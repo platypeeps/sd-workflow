@@ -20,8 +20,21 @@ main() {
     echo "sd needs Git. Install it with: xcode-select --install. Then run this line again." >&2
     return 2
   fi
-  if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 14))' >/dev/null 2>&1; then
-    echo "sd needs Python 3.14 or newer as python3. Install it from https://www.python.org/downloads/. Then run this line again." >&2
+  fits='import sys; sys.exit(sys.version_info < (3, 14))'
+  if ! python3 -I -c "$fits" >/dev/null 2>&1; then
+    # Each sd command starts `python3` from PATH, so a newer one under another name is named, not used.
+    for name in python3.15 python3.14; do
+      newer=$(PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" command -v "$name") || continue
+      folder=$("$newer" -I -c 'import sys; print(sys.base_prefix + "/bin")' 2>/dev/null) || continue
+      "$folder/python3" -I -c "$fits" >/dev/null 2>&1 || continue
+      {
+        echo "sd needs Python 3.14 or newer as python3. $newer is new enough. Make it python3 with this line:"
+        echo "  export PATH=\"$folder:\$PATH\""
+        echo "Add it to your shell profile too, as each sd command starts python3 from PATH. Then run the install line again."
+      } >&2
+      return 2
+    done
+    echo "sd needs Python 3.14 or newer as python3. Install it with: brew install python. Without Homebrew, use https://www.python.org/downloads/. Then run this line again." >&2
     return 2
   fi
 

@@ -320,7 +320,7 @@ Origin. Invalid input, stale revisions, unknown actions and untrusted hosts
 are refused. No command or arbitrary file path is accepted by these routes.
 `/api/queue/move` accepts a repository only when it is registered, and an action from a fixed list of nine.
 `POST /api/notes/quick/add` writes outside the database: it calls the pack's
-`sd store add` function for `sdw.quick-note` in the server's process, once the
+`sd store add` function for the writing plugin's `quick-note` kind in the server's process, once the
 text passes the Notes rules in `notes_screen.quick_text`.
 `GET /api/items/ID/capture-context` returns only the selected parent's identity,
 status and current revision through the same authenticated boundary. Selection
@@ -551,7 +551,7 @@ Every page and screenshot the ledger names passes `designs.resolve()`.
 
 Watches is the sdw plugin's page, at `/sdw/watches` (pack sd:11262). Its
 Refresh all posts the core's `/api/jobs/market-watch/retry`; Refresh and Add
-watch run `watch.refresh` and `watch.add` through `/api/actions/run`.
+watch run the plugin's own actions through `/api/actions/run` (sd:16366).
 
 ## Legacy collector reference
 

@@ -146,10 +146,10 @@ Run (sd:5886, `run_actions.py`): a button that once gave a line to copy posts `/
 Show log and Print need an installed job; Show biggest and Show use the machine's storage folder or a mount; Inspect listener a port number; Read state a tile in the tile list.
 Each run waits in the POST, bounded (30 s unless the action sets more), and answers 200 with its exit and the last 64 KiB of output, which Details shows.
 A refusal is a 4xx and ran nothing; a run past its bound is a 504 whose outcome is not known. The command journal keeps each run's own exit.
-Local writes use the same route: Capture idea makes the `sd store add` its line names in the server's process (`pack_call`), Write runs `repos.set_declaration` at the reading the page showed (409 when the row changed), and Post nudge runs `gh ... comment --body-file -` with the URL from the contribution row and the draft on stdin.
+Local writes use the same route: Write runs `repos.set_declaration` at the reading the page showed (409 when the row changed), and Post nudge runs `gh ... comment --body-file -` with the URL from the contribution row and the draft on stdin.
 Pull on Repos runs `git pull --ff-only` in a registered checkout under the lane's runner lock; it checks again there that the checkout is not pinned or a linked worktree, is on its default branch and is clean.
 Run and Adopt on Skills start claude in a new herdr workspace through `fix_session._launch`; the session is the operator's.
-Watches: Refresh starts claude the same way, in the vault `OBSIDIAN_VAULT` names, on the market-watch routine's per-entity step for one active market row; Add watch makes `sd store add sdw.market` in process for a candidate row.
+The writing plugin declares its own actions (`Page.actions`) for ideas, tips, topics, watches and learning rows. Briefs' Topics and Learning post them by the name their read sends (`v2.run_action`), and draw no such control with no plugin that declares them (sd:16366).
 Refresh all on Watches is Run now on the `market-watch` job, `/api/jobs/market-watch/retry`, as Jobs runs a job.
 Document Request and Research Run file through `/api/items`, as Capture does, and their Undo is `cancel-task`.
 Three stay copy only, each with its reason in the UI: Publish posts outside, Kickstart would end its own request, and Schedule needs a launchd agent sd does not add.
@@ -192,6 +192,7 @@ The start (`sd_dashboard/sweep.py`, `spawn`) adds `~/.local/bin` to the LaunchAg
 A plugin page starts its own sweep through the same `spawn`, as an area's plugin does with its own checkout's `tools/sweep.py run` (sd:14967).
 It reads its filters from the workflow database's `sweep.<realm>.*` settings (sd:5109, Settings edits them) and `google.accounts.<realm>.email` from that database or the pack's config.json; it files its brief with `sd reports brief add`, under this checkout.
 Publishing (sd:5102, `publishing.py`, `publish_drain.py`) uses the research plugin's mirror queue and receipts; it adds no store. While the plugin is not registered, a tick is refused, a write queues nothing, and each says so.
+Publish to and Publish now are the Publishing plugin's (`plugins/publish/`); off, neither is drawn and nothing is queued.
 Publish to on Documents adds the contract's `drive=dict()` or `notion=dict()` key to a trusted `research.conf.py` entry, then runs the plugin's `sd-research-kit publish`.
 Publish to on Briefs writes `fields.publish.<channel>` on the item and calls the pack's `enqueue_briefs`; each brief add queues it again.
 Unticking either calls the pack's `enqueue_trash` first, then drops the key or field; the next drain moves that one copy to the trash.

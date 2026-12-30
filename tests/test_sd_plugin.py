@@ -1665,6 +1665,23 @@ class NewTests(PluginFixture):
         self.assertIn('section="Garden: watering & more", routes=("/gw",)', (root / "pages/gw.py").read_text(encoding="utf-8"))
         self.assertEqual(made.stdout.splitlines()[-1], f"Next: sd plugin add {root}, restart the dashboard, then open /gw.")
 
+    def test_the_plugins_page_example_runs_as_written(self) -> None:
+        """sd:16462: the page's own commands, in a fresh home, leave a plugin that `sd plugin list` shows and whose read
+        answers. The files it says to edit are the ones the starter writes."""
+        page = (REPO_ROOT / "docs" / "plugins.md").read_text(encoding="utf-8")
+        example = page.split("## A minimal example\n", 1)[1].split("\n## ", 1)[0]
+        block = example.split("```bash\n", 1)[1].split("```", 1)[0]
+        home = self.tmp / "home"
+        sd_db.initialise(home=home)
+        script = f'sd() {{ {shlex.quote(sys.executable)} {shlex.quote(str(SD))} "$@"; }}\n{block}'
+        done = subprocess.run(["bash", "-euo", "pipefail", "-c", script], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(home)}, timeout=120, check=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        listed, read = done.stdout.split("Next: sd plugin add", 1)[1].rsplit("{", 1)
+        self.assertRegex(listed, r"(?m)^hello\b.*")
+        self.assertIn("Hello from Hello.", read)
+        self.assertEqual(sorted(re.findall(r"(?m)^\d\. `([^`]+)`", example)), self.files(home / "code" / "hello"))
+
     def test_the_starter_registers_as_written_and_its_page_reads_its_setting(self) -> None:
         root = self.tmp / "my-notes"
         self.assertEqual(self.new().returncode, 0)

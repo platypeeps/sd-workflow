@@ -342,8 +342,8 @@ class TheSetup(unittest.TestCase):
     def test_every_pickup_write_help_names_carries_its_reason(self):
         # sd:14105: on or off without --reason is refused (sd:12628), so a command Help gives must carry it.
         body = reference()
-        writes = [span for span in re.findall(r"`(sd builds pickup [^`]*)`", body) if re.search(r"\bon\b|\boff\b", span)]
-        self.assertGreaterEqual(len(writes), 5, writes)
+        writes = [span for span in re.findall(r"`(sd builds pickup [^`]*)`", body) if re.search(r"\bon\b|\boff\b|\bstop\b|\bresume\b", span)]
+        self.assertGreaterEqual(len(writes), 7, writes)
         self.assertEqual([span for span in writes if "--reason TEXT" not in span], [])
 
     def test_the_cap_counts_builders_and_a_lane_step_run_lists_as_landing(self):
@@ -554,7 +554,7 @@ class TheLinks(unittest.TestCase):
         # Lane review: a link to /health opened the server's probe, not a page.
         body = help_screen.HELP.read_text(encoding="utf-8")
         links = re.findall(r"(?<!!)\[[^\]]+\]\((/[^)\s]*)\)", body)
-        self.assertIn("/machines", links)
+        self.assertIn("/jobs", links)
         self.assertEqual([link for link in links if re.split(r"[?#]", link)[0] not in v2.PAGES], [])
 
     def test_the_workflow_rules_live_on_the_docs_pages_and_each_doc_link_names_a_section(self):
@@ -703,7 +703,7 @@ class TheCoverage(ScreenCase):
     PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/songs/studio", "Home": "/home",
               "Research": "/research", "GitHub": "/github", "Messages": "/messages", "Designs": "/designs",
               "Notes": "/notes", "Briefs": "/briefs", "Learning": "/vault/learning", "Metrics": "/metrics",
-              "Tickets": "/issues", "Skills": "/skills", "Decide": "/decide"}
+              "Tickets": "/issues", "Skills": "/skills", "Decide": "/decide", "Machines": "/machines", "Activity": "/activity"}
 
     def test_help_md_names_each_renamed_page_by_its_new_name(self):
         """sd:15772: Issues is Tickets and Intake is Skills; GitHub is a plugin's page, so no link, and Tickets (sd:16363) and Skills (sd:16356) too."""

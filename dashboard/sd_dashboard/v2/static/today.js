@@ -62,7 +62,12 @@ window.TODAY_PINNED = [];
   // sd:16357: with the Decide plugin off no link goes to it.
   const DECIDE = !window.SHELL_PAGES || !!window.SHELL_PAGES.Decide;
   if (!DECIDE) document.getElementById('foot-decide').remove();
-  const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/machines#view=sessions', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
+  // sd:16361: and the Machines plugin.
+  const MACHINES = !window.SHELL_PAGES || !!window.SHELL_PAGES.Machines;
+  if (!MACHINES) document.getElementById('foot-machines').remove();
+  // The Activity plugin's (sd:16359): off, nothing answers /api/activity, so the Timeline draws none of its lanes and reads none.
+  const ACTIVITY = !window.SHELL_PAGES || !!window.SHELL_PAGES.Activity;
+  const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', MACHINES ? '/machines#view=sessions' : '', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
     lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/jobs#view=reports', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
   const TYPE = { job: 'job', pr: 'pull request', ahead: 'repo', dirty: 'repo', pinned: 'repo', worktree: 'sessions', dark: 'collector', item: 'work item',
@@ -1020,14 +1025,22 @@ window.TODAY_PINNED = [];
     // sd:12628: who last turned it, and why; a row from before the two were kept says so.
     // sd:13732: a resume removes its pause, so the newest lifted one says who lifted it, when and why.
     const lift = pk && (pk.lifted || [])[0];
-    const pkBy = `${pk && pk.since ? ` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? ` Builds of ${folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
+    const pkBy = `${pk && pk.since ? ` Set ${atOn(pk.since)} by ${pk.who || 'an unrecorded writer'}: ${pk.reason || 'no reason recorded'}.` : ''}${lift ? ` Builds of ${lift.repo === '*' ? 'every repository' : folder(lift.repo)} resumed ${atOn(lift.at)} by ${lift.who || 'an unrecorded writer'}: ${lift.reason || 'no reason recorded'}.` : ''}`;
     // sd:15448 (operator 2026-12-22): one button, last in the bar; its title keeps those facts.
     const pkBtn = !pk ? '' : pk.error ? html`<button class="btn quiet sm" type="button" title="${`Auto-pickup not read: ${pk.error}`}" disabled>Auto-pickup ?</button>`
       : html`<button class="btn quiet sm" type="button" data-pickup="${pk.on ? 'off' : 'on'}" aria-pressed="${String(!!pk.on)}" title="${`${pk.on ? 'Auto-pickup is on: each tick queues ready items into free builder room.' : 'Auto-pickup is off.'}${pkBy}`}"${QV.busy ? html` disabled` : ''}>Auto-pickup: ${pk.on ? 'on' : 'off'}</button>`;
+    // sd:16451: the stop, every repository's pause ("*"), drawn on an unread state too: the server takes it whatever
+    // this read saw. Its line says who, when and why, and lists what still runs, which finishes.
+    const stop = pk && pk.stop, stopBtn = pk ? html`<button class="btn quiet sm" type="button" data-pause="${stop ? 'resume' : 'pause'}" data-repo-path="*" title="${stop ? 'Queued builds, lane entries and new builders start again.' : 'Hold every queued build, lane entry and new builder, on every machine. What runs finishes.'}"${QV.busy ? html` disabled` : ''}>${stop ? 'Resume' : 'Stop'} all builds</button>` : '';
+    const held = $('queue-stop'), left = (stop && stop.running) || [], waits = left.filter(r => !r.started).length, run = left.length - waits;
+    held.hidden = !stop;
+    put(held, stop ? html`▲ Every build is stopped since ${atOn(stop.since)} by ${stop.by}: ${stop.reason || 'no reason recorded'}. ${!stop.running ? `What still runs was not read: ${stop.unread}.`
+      : left.length ? html`${[run ? `${run} still ${run === 1 ? 'runs' : 'run'}` : '', waits ? `${waits} ${waits === 1 ? 'waits' : 'wait'} for Resume` : ''].filter(Boolean).join(', ')}.<ul class="listing">${left.map(r => html`<li>${r.what}: ${r.item ? `sd:${r.item} in ` : ''}${folder(r.repo)}, ${r.started ? '' : 'waits for Resume at '}${r.step} on ${r.host}.${r.end ? html` End it: ${r.first ? `${r.first}, then ` : ''}<code>${r.end}</code>` : ''}</li>`)}</ul>`
+        : 'Nothing still runs.'}` : html``);
     // sd:15969 (operator 2026-12-26), sd:16123: Show opens with Parked, then Suggested; then the list that is no step of
-    // the work. sd:13784: External last. Auto-pickup closes the row, at its right end (shell.css). The view menu is row 1's.
+    // the work. sd:13784: External last. Auto-pickup and the stop close the row, at its right end (shell.css). The view menu is row 1's.
     const bar = html`${shell.list.fseg('qshow', 'Show', [...[['parked', 'Parked'], ['suggested', 'Suggested']].map(seg), ...advSeg, seg(['external', 'External'])])}${hostPick}`;
-    if (qBar !== (qBar = `${bar}${pkBtn}`)) put($('queue-filters'), html`${bar}${pkBtn}`);
+    if (qBar !== (qBar = `${bar}${pkBtn}${stopBtn}`)) put($('queue-filters'), html`${bar}${pkBtn}${stopBtn}`);
     // sd:14284 review: the tally adds up the boxes the listed repos show, so only theirs, and a box that is off
     // ('–') adds nothing.
     const prs = prTally(groups.flatMap(g => g.rows));
@@ -1093,16 +1106,16 @@ window.TODAY_PINNED = [];
     const note = $('queue-note'); note.hidden = !unread.length; note.textContent = unread.map(u => `▨ ${u}`).join(' · ');
     shell.view.count('queue', active);
   }
-  // sd:11820: Pause or Resume one repo's builds, bound to the paused setting the read saw.
+  // sd:11820: Pause or Resume one repo's builds, or every one's ("*", sd:16451), bound to the paused setting the read saw.
   async function pauseAct(b) {
     if (!QV.built || !QV.built.pickup) return;
-    const on = b.dataset.pause === 'resume';
+    const on = b.dataset.pause === 'resume', all = b.dataset.repoPath === '*';
     QV.busy = true; queueView();
     try {
       await shell.post('/api/queue/builds/pickup', { on, value: QV.built.pickup.paused_value, repo: b.dataset.repoPath });
-      qSaid = { ok: true, text: on ? 'Builds resumed.' : 'Builds paused: queued builds wait for Resume.' };
+      qSaid = { ok: true, text: on ? 'Builds resumed.' : all ? 'Every build stopped.' : 'Builds paused: queued builds wait for Resume.' };
     } catch (err) {
-      qSaid = { ok: false, text: `Builds not ${on ? 'resumed' : 'paused'}: ${err.message}` };
+      qSaid = { ok: false, text: `Builds not ${on ? 'resumed' : all ? 'stopped' : 'paused'}: ${err.message}` };
     }
     QV.busy = false;
     await loadQueue();
@@ -1360,7 +1373,7 @@ window.TODAY_PINNED = [];
   const LANES = [['landed', 'Landed', 18], ['jobs', 'Jobs', 40], ...(BRIEFS ? [['briefs', 'Briefs', 58]] : []), ['live', 'Live', 74]];
   // The Activity kinds and their lanes, moved from Activity's Cadence view (sd:5064). A kind is unknown when every source
   // behind it failed to read: its lane is hatched with the reason, as unknown is not zero.
-  const CORE_KINDS = [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
+  const CORE_KINDS = !ACTIVITY ? [] : [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
     { id: 'review', name: 'Reviews', src: ['review'] }, { id: 'command', name: 'Commands', src: ['command'] }];
   const KIND_Y = 92, KIND_STEP = 18;
   const SPAN = { '1h': 36e5, today: null, '24h': 864e5, '7d': 7 * 864e5 }, SPAN_SAID = { '1h': 'Last hour', today: 'Today', '24h': 'Last 24 hours', '7d': 'Last 7 days' };
@@ -1381,6 +1394,7 @@ window.TODAY_PINNED = [];
   // Of overlapping reads only the newest draws; a failed one leaves no event from the last read.
   function loadActivity() {
     const n = ++AV.n; AV.seen = true;
+    if (!ACTIVITY) return Promise.resolve();
     return shell.getJSON('/api/activity?range=7d').then(doc => { if (n === AV.n) { AV.doc = doc; AV.error = ''; } },
       err => { if (n === AV.n) { AV.doc = null; AV.error = err.message || 'the read failed'; } }).then(() => { if (n === AV.n && DOC) dayTrack(); });
   }
@@ -1458,7 +1472,7 @@ window.TODAY_PINNED = [];
       .filter(([on]) => on).map(([, shape, what]) => [shape, what]));
     const K2 = T.key;
     put($('flowkey'), html`<li><a href="/tasks?view=list&amp;status=done&amp;age=0&amp;realm=all">Landed 24h</a></li><li><b>${K2.landed}</b></li>
-      <li><a href="/activity?area=all#view=timeline">Landed today</a></li><li><b>${T.landed.filter(m => Date.parse(m.at) >= day0).length}</b></li>
+      <li>${ACTIVITY ? html`<a href="/activity?area=all#view=timeline">Landed today</a>` : 'Landed today'}</li><li><b>${T.landed.filter(m => Date.parse(m.at) >= day0).length}</b></li>
       <li><a href="#view=queue">Landing</a></li><li><b>${K2.landing}</b></li>
       <li><a href="/tasks?view=list&amp;due=week&amp;realm=all">Due this week</a></li><li><b>${K2.due_week}</b></li>
       <li><a href="/tasks?view=list&amp;status=blocked&amp;realm=all">Blocked</a></li><li><b>${K2.blocked}</b></li>`);
@@ -1983,6 +1997,7 @@ window.TODAY_PINNED = [];
     document.addEventListener('shell:view', e => { $('qview').hidden = e.detail.id !== 'queue'; });
     $('queue-filters').addEventListener('click', e => {
       const pb = e.target.closest('button[data-pickup]'); if (pb) { if (!pb.disabled) pickupAct(pb); return; }
+      const sb = e.target.closest('button[data-pause]'); if (sb) { if (!sb.disabled) pauseAct(sb); return; }
       const b = e.target.closest('button[data-f="qshow"]'); if (!b) return;
       const v = b.dataset.v;
       if (e.target.closest('.n')) {
