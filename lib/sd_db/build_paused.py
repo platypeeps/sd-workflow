@@ -1,0 +1,175 @@
+"""Build pause verbs: one repository's pause, and the emergency stop of every repository (sd:16451).
+
+Part of `build`, split by verb (pack sd:11310); it imports `build_base` only, and `draft` and `teammate` late.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Collection
+from typing import Any
+
+from . import paths, reads
+from .build_base import (
+    CANCELLABLE,
+    EVERY,
+    LANE_STEPS,
+    PAUSED,
+    BuildRefused,
+    clock,
+    open_runs,
+    run_host,
+)
+from .database import transaction
+from .errors import SdDbError
+from .writes import UNCHECKED, read_settings, set_attributed_setting
+
+
+def paused_repos(connection) -> dict:
+    """Paused repositories: `paused`, each path key to `{"since", "by"}`, and `value`, the text stored, which
+    a write is bound to. A value that does not read raises: unknown is not unpaused."""
+    value = read_settings(connection, [PAUSED]).get(PAUSED)
+    if value is None:
+        return {"paused": {}, "value": None}
+    try:
+        found = json.loads(value)
+    except ValueError:
+        found = None
+    if not isinstance(found, dict) or not all(isinstance(key, str) and isinstance(entry, dict)
+                                              for key, entry in found.items()):
+        raise SdDbError(f"the {PAUSED} setting does not read; set it again with `sd builds pickup`")
+    return {"paused": found, "value": value}
+
+
+def lifted_pauses(connection, *, limit: int = 3, rows: int = 200) -> list[dict]:
+    """The newest `limit` pauses lifted, newest first, read from the paused setting's history (sd:13732).
+
+    A resume removes its entry, so the entry no longer says who held it; the row that removed it names who
+    lifted it and why. Each: `repo`, `at`, `who`, `reason`, and the lifted entry's `paused_since` and `paused_by`.
+    Only the last `rows` writes are read; an unread row, or one whose value is not None or text, lifts nothing.
+    """
+    found: list[dict] = []
+    newer = None  # (row, held) of the row after this one
+    for row in connection.execute("SELECT timestamp, body FROM state WHERE kind = 'setting' AND key = ? "
+                                  "ORDER BY id DESC LIMIT ?", (PAUSED, rows)):
+        try:
+            body = json.loads(row["body"] or "")
+            held = json.loads(body["value"]) if body["value"] is not None else {}
+            if not isinstance(held, dict) or not all(isinstance(entry, dict) for entry in held.values()):
+                raise ValueError(PAUSED)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            newer = None
+            continue
+        if newer is not None:
+            later, after = newer
+            for repo in sorted(set(held) - set(after)):
+                found.append({"repo": repo, "at": later["timestamp"], "who": later["body"].get("who"),
+                              "reason": later["body"].get("reason"), "paused_since": held[repo].get("since"),
+                              "paused_by": held[repo].get("by")})
+        if len(found) >= limit:
+            break
+        newer = ({"timestamp": row["timestamp"], "body": body}, held)
+    return found[:limit]
+
+
+def is_paused(paused: dict, repo: str | None) -> bool:
+    """Whether `repo` is a key of `paused` (`paused_repos`), compared as one repository, not by text, or every
+    repository is (`EVERY`)."""
+    return EVERY in paused or repo is not None and any(paths.same(repo, key) for key in paused)
+
+
+def stop_said(connection) -> str | None:
+    """While every build is stopped (sd:16451), who stopped them, since when and why, and what ends it; else None.
+
+    Each place that starts work reads it: the claims through `is_paused`, the lane's claim and gates, a teammate
+    run, Fix, and the tick's spawn (`hold_unstarted`). A setting that does not read raises, so nothing starts."""
+    held = paused_repos(connection)["paused"].get(EVERY)
+    if held is None:
+        return None
+    return (f"every build is stopped since {held.get('since')} by {held.get('by')}: "
+            f"{held.get('reason') or 'no reason recorded'}; Resume on the Queue page, or "
+            "`sd builds pickup resume --reason TEXT`, starts them again")
+
+
+def hold_unstarted(connection, hosts: Collection[str | None]) -> set[str]:
+    """While every build is stopped, the open runs of `hosts` no supervisor started, which the tick does not spawn:
+    a loss's retry, or a claim from just before the stop. None at a step past the merge, which starts no builder.
+
+    Each is beaten, or the reap would read the wait as a lost supervisor and block the bundle on its second loss.
+    One with a cancel is not, so the reap ends it."""
+    from . import draft  # noqa: PLC0415 -- it imports `build`
+    if stop_said(connection) is None:
+        return set()
+    with transaction(connection):
+        held = [row for row in [*open_runs(connection, hosts), *draft.open_runs(connection, hosts)]
+                if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] not in LANE_STEPS]
+        stamp = clock()
+        connection.executemany("UPDATE runner_run SET heartbeat_at = ?, updated_at = ? WHERE id = ? "
+                               "AND supervisor_pid IS NULL AND outcome IS NULL AND cancel_requested IS NULL",
+                               [(stamp, stamp, row["id"]) for row in held])
+        return {row["id"] for row in held}
+
+
+def still_running(connection) -> list[dict]:
+    """What the stop leaves to finish, on every host (ruling #164835): each unreleased build, draft and teammate run,
+    but one that waits in the lane, then each running lane entry. `end` is the command that ends it by hand, empty
+    where none does; `started` is False for a run no supervisor took up, which waits for Resume (`hold_unstarted`)."""
+    from . import draft, teammate  # noqa: PLC0415 -- they import `build`
+    found = []
+    for kind, rows in (("build", open_runs(connection)), ("draft build", draft.open_runs(connection)),
+                       ("teammate run", teammate.open_runs(connection))):
+        for run in rows:
+            if run["step"] == "enqueued" and run["outcome"] is None:
+                continue
+            item = connection.execute("SELECT item FROM build WHERE id = ?", (run["build"],)).fetchone()["item"]
+            led = kind == "teammate run"
+            found.append({
+                "what": f"{kind} {run['build']}", "item": item, "repo": run["repo"],
+                "host": "its lead's session" if led else run_host(run["owner"]) or "the hub",
+                "step": "building" if led else run["outcome"] or run["step"] or "claimed",
+                "started": led or run["supervisor_pid"] is not None,
+                "end": f"sd builds beat {item} --end" if led else
+                       f"sd builds cancel {run['build']}" if (run["step"] or "claimed") in CANCELLABLE else ""})
+    for row in reads.lane_rows(connection):
+        if row.entry is not None and row.entry.get("status") == "running":
+            holder = row.entry.get("holder")
+            found.append({"what": f"lane entry {row.entry.get('id')}", "item": row.entry.get("item"),
+                          "repo": row.key.removeprefix(reads.LANE_KEYS[0]).rpartition(":")[0],
+                          "host": (holder.get("host") if isinstance(holder, dict) else None) or "a host not recorded",
+                          "step": row.entry.get("step") or "claimed", "started": True, "end": ""})
+    return found
+
+
+def stop_of(connection, paused: dict) -> dict | None:
+    """The stop taken out of `paused` (`paused_repos`), or None: its `since`, `by` and `reason`, and `running`
+    (`still_running`), None with `unread` when that read failed, as the stop itself holds all the same."""
+    stop = paused.pop(EVERY, None)
+    if stop is None:
+        return None
+    try:
+        return {**stop, "running": still_running(connection), "unread": ""}
+    except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
+        return {**stop, "running": None, "unread": str(failure) or type(failure).__name__}
+
+
+def set_paused(connection, repo: str, paused: bool, *, by: str, reason: str, before: Any = UNCHECKED) -> dict:
+    """Pause or resume `repo`, a registered repository; the state after. `before` binds the write to the value
+    the caller read, as `set_pickup` does: one that moved since is `SettingStale`. A pause keeps its `reason` on
+    its entry; the row keeps who wrote it and why (sd:12628). `EVERY` as `repo` stops every build, and resumes
+    them (sd:16451); that stop ignores `before`, as a page read before another write must still stop them."""
+    with transaction(connection):
+        found = {"path": EVERY} if repo == EVERY else connection.execute(
+            f"SELECT path FROM repo WHERE path IN ({paths.placeholders(paths.keys(repo))})",
+            paths.keys(repo)).fetchone()
+        if found is None:
+            raise BuildRefused(f"{repo} is not a registered repository; `sd db repo list` names them")
+        state = paused_repos(connection)
+        held = {key: entry for key, entry in state["paused"].items() if not paths.same(key, found["path"])}
+        if paused:
+            held[found["path"]] = state["paused"].get(found["path"]) or {"since": clock(), "by": by,
+                                                                         "reason": " ".join(str(reason).split())}
+        set_attributed_setting(connection, PAUSED, json.dumps(held, sort_keys=True) if held else None,
+                               before=state["value"] if before is UNCHECKED or paused and repo == EVERY else before,
+                               who=by, reason=reason)
+    return paused_repos(connection)

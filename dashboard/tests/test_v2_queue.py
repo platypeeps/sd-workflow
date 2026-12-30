@@ -2537,7 +2537,7 @@ class TheView(QueueView):
         bar = self.run_view("R.filters = ELS['queue-filters'].html;", answers=answers)["R"]["filters"]
         self.assertLess(bar.index('data-f="qshow"'), bar.index('data-pick="qhost"'))
         self.assertRegex(bar, r'</option></select></div><button class="btn quiet sm" type="button" data-pickup="off" aria-pressed="true"[^>]*>'
-                              r'Auto-pickup: on</button>$')
+                              r'Auto-pickup: on</button><button [^>]*>Stop all builds</button>$')
         css = {name: (v2.HERE / "static" / name).read_text(encoding="utf-8") for name in ("shell.css", "today.css")}
         self.assertIn(":is(.toolbar-2, .filters, .filters > .fbar) > .btn:not(.btn ~ .btn) { margin-left: auto; }", css["shell.css"])
         self.assertNotIn("#queue-filters", css["today.css"], "the row keeps no rule of its own")

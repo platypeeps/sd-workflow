@@ -1119,8 +1119,17 @@ def claim_entry(queue: Queue, token: str, *, only: int | None = None) -> dict[st
     passed may be asleep, not dead, and would merge beside this one once it
     woke (sd:4660). Its own host settles it once its pid is gone
     (`reclaim_dead`), or the operator releases it (`cancel`). A retried
-    claim that finds its own token running landed before.
+    claim that finds its own token running landed before. While every build
+    is stopped it takes none, a retried entry neither (sd:16451).
     """
+    stopped: list[str | None] = [None]
+
+    def allowed(connection: Any) -> None:
+        sd_lib.import_sd_db()
+        from sd_db.build import stop_said  # noqa: PLC0415 - after the helper
+        host_check(queue)(connection)
+        stopped[0] = stop_said(connection)
+
     def claim_first(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
         host = this_host()
         for row in entries:
@@ -1138,12 +1147,14 @@ def claim_entry(queue: Queue, token: str, *, only: int | None = None) -> dict[st
             raise LaneError(f"{busy}; one entry of a repository runs at a time", code="lane_busy")
         for row in entries:
             if runnable(row) and (only is None or row.get("item") == only):
+                if stopped[0]:
+                    raise LaneError(stopped[0], code="builds_stopped")
                 row.update(status="running", started_at=stamp_now(), step="prepare",
                            holder={"host": host, "pid": os.getpid(), "token": token},
                            lease_until=prepare_lease())
                 return dict(row)
         return None
-    return runner_write(queue, claim_first, check=host_check(queue))
+    return runner_write(queue, claim_first, check=allowed)
 
 
 def prepare_lease() -> str:

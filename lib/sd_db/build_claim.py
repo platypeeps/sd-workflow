@@ -43,7 +43,6 @@ from .build_base import (
     LEFT_OUT,
     MACHINE_CAP,
     OPUS,
-    PAUSED,
     PICKUP,
     PICKUP_GUARD,
     RATE_HELD,
@@ -109,6 +108,7 @@ from .build_base import (
 )
 from .build_closed import closed_with, refuse_short
 from .build_lane import landed, lane_holds, takes_ride
+from .build_paused import is_paused, paused_repos, stop_said
 from .build_queue import _alone, _item, left_mark, left_with_commits, queue
 from .database import transaction
 from .errors import SdDbError
@@ -161,13 +161,13 @@ def unclaimed(connection) -> dict[str, str]:
     "<host> claims nothing: <why>": the hub's claim leaves those rows queued, and the Builds panel names the reason
     (review round 5). A build of a paused repository says so: it waits for Resume (sd:11820)."""
     found = {}
-    halted = paused_repos(connection)["paused"]
+    halted, stop = paused_repos(connection)["paused"], stop_said(connection)
     for row in connection.execute(
             "SELECT build.id, build.parent, build.run_count, item.repo, repo.lane_host FROM build "
             "JOIN item ON item.id = build.item LEFT JOIN repo ON repo.path = item.repo "
             "WHERE build.scope = ? AND build.status = 'queued'", (SCOPE,)):
         if is_paused(halted, row["repo"]):
-            found[str(row["id"])] = "its repository's builds are paused: Resume on the Queue page claims it"
+            found[str(row["id"])] = stop or "its repository's builds are paused: Resume on the Queue page claims it"
             continue
         host = _route(connection, row["lane_host"], _lead(row))
         why = dispatcher_why(connection, host) if host and not dispatcher_gone(connection, host) else None
@@ -245,77 +245,6 @@ def set_pickup(connection, on: bool, *, who: str, reason: str, now: str | None =
 def pickup_off(connection, reason: str) -> None:
     """A safety turn-off: auto-pickup off, written as the build runner's, with `reason`."""
     set_attributed_setting(connection, AUTO_PICKUP, None, who=PICKUP_GUARD, reason=reason)
-
-
-def paused_repos(connection) -> dict:
-    """Paused repositories: `paused`, each path key to `{"since", "by"}`, and `value`, the text stored, which
-    a write is bound to. A value that does not read raises: unknown is not unpaused."""
-    value = read_settings(connection, [PAUSED]).get(PAUSED)
-    if value is None:
-        return {"paused": {}, "value": None}
-    try:
-        found = json.loads(value)
-    except ValueError:
-        found = None
-    if not isinstance(found, dict) or not all(isinstance(key, str) and isinstance(entry, dict)
-                                              for key, entry in found.items()):
-        raise SdDbError(f"the {PAUSED} setting does not read; set it again with `sd builds pickup`")
-    return {"paused": found, "value": value}
-
-
-def lifted_pauses(connection, *, limit: int = 3, rows: int = 200) -> list[dict]:
-    """The newest `limit` pauses lifted, newest first, read from the paused setting's history (sd:13732).
-
-    A resume removes its entry, so the entry no longer says who held it; the row that removed it names who
-    lifted it and why. Each: `repo`, `at`, `who`, `reason`, and the lifted entry's `paused_since` and `paused_by`.
-    Only the last `rows` writes are read; an unread row, or one whose value is not None or text, lifts nothing.
-    """
-    found: list[dict] = []
-    newer = None  # (row, held) of the row after this one
-    for row in connection.execute("SELECT timestamp, body FROM state WHERE kind = 'setting' AND key = ? "
-                                  "ORDER BY id DESC LIMIT ?", (PAUSED, rows)):
-        try:
-            body = json.loads(row["body"] or "")
-            held = json.loads(body["value"]) if body["value"] is not None else {}
-            if not isinstance(held, dict) or not all(isinstance(entry, dict) for entry in held.values()):
-                raise ValueError(PAUSED)
-        except (ValueError, TypeError, KeyError, AttributeError):
-            newer = None
-            continue
-        if newer is not None:
-            later, after = newer
-            for repo in sorted(set(held) - set(after)):
-                found.append({"repo": repo, "at": later["timestamp"], "who": later["body"].get("who"),
-                              "reason": later["body"].get("reason"), "paused_since": held[repo].get("since"),
-                              "paused_by": held[repo].get("by")})
-        if len(found) >= limit:
-            break
-        newer = ({"timestamp": row["timestamp"], "body": body}, held)
-    return found[:limit]
-
-
-def is_paused(paused: dict, repo: str | None) -> bool:
-    """Whether `repo` is a key of `paused` (`paused_repos`), compared as one repository, not by text."""
-    return repo is not None and any(paths.same(repo, key) for key in paused)
-
-
-def set_paused(connection, repo: str, paused: bool, *, by: str, reason: str, before: Any = UNCHECKED) -> dict:
-    """Pause or resume `repo`, a registered repository; the state after. `before` binds the write to the value
-    the caller read, as `set_pickup` does: one that moved since is `SettingStale`. A pause keeps its `reason` on
-    its entry; the row keeps who wrote it and why (sd:12628)."""
-    with transaction(connection):
-        found = connection.execute(f"SELECT path FROM repo WHERE path IN ({paths.placeholders(paths.keys(repo))})",
-                                   paths.keys(repo)).fetchone()
-        if found is None:
-            raise BuildRefused(f"{repo} is not a registered repository; `sd db repo list` names them")
-        state = paused_repos(connection)
-        held = {key: entry for key, entry in state["paused"].items() if not paths.same(key, found["path"])}
-        if paused:
-            held[found["path"]] = state["paused"].get(found["path"]) or {"since": clock(), "by": by,
-                                                                         "reason": " ".join(str(reason).split())}
-        set_attributed_setting(connection, PAUSED, json.dumps(held, sort_keys=True) if held else None,
-                               before=state["value"] if before is UNCHECKED else before, who=by, reason=reason)
-    return paused_repos(connection)
 
 
 def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:

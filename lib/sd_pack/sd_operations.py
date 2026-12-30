@@ -370,16 +370,30 @@ def prune_worktrees(args: argparse.Namespace) -> int:
 
 
 def pickup_reason(args: argparse.Namespace) -> str:
-    """`--reason` as one line; on or off needs one, a bare read takes none (sd:12628)."""
+    """`--reason` as one line; a state needs one, a bare read takes none (sd:12628)."""
+    if args.repo is not None and args.state in ("stop", "resume"):
+        raise WorkRefusal(f"{args.state} is for every repository; `sd builds pickup off --belongs-to PATH --reason TEXT` "
+                          "pauses one")
     if args.repo is not None and args.state is None:
         raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH --reason TEXT` "
                           "pauses that repository")
     reason = " ".join((args.reason or "").split())
     if args.state is not None and not reason:
-        raise WorkRefusal("on or off takes --reason TEXT: the row names who turned it and why (sd:12628)")
+        raise WorkRefusal(f"{args.state} takes --reason TEXT: the row names who turned it and why (sd:12628)")
     if args.state is None and args.reason is not None:
-        raise WorkRefusal("--reason goes with on or off")
+        raise WorkRefusal("--reason goes with on, off, stop or resume")
     return reason
+
+
+def print_stop(stop: dict) -> None:
+    """The stop's line, then what still runs and how each ends (sd:16451)."""
+    print(f"every build stopped since {stop.get('since')} by {stop.get('by')}: {stop.get('reason') or 'no reason recorded'}")
+    for run in stop["running"] or []:
+        print(f"  {'still runs' if run['started'] else 'waits for resume'}: {run['what']}, sd:{run['item']} in "
+              f"{run['repo']}, {run['step']} on {run['host']}; "
+              + (f"end it: {run['end']}" if run["end"] else "no command ends it at this step"))
+    if not stop["running"]:
+        print("  nothing still runs" if stop["running"] == [] else f"  what still runs was not read: {stop['unread']}")
 
 
 def print_pickup(state: dict, paused: dict, lifted: list | None = None) -> None:
@@ -390,13 +404,16 @@ def print_pickup(state: dict, paused: dict, lifted: list | None = None) -> None:
     for repo, held in sorted(paused.items()):
         print(f"paused {repo} since {held.get('since')} by {held.get('by')}: {held.get('reason') or 'no reason recorded'}")
     for gone in lifted or []:
-        print(f"resumed {gone['repo']} at {gone['at']} by {gone['who'] or 'unrecorded'}: "
+        print(f"resumed {'every repository' if gone['repo'] == '*' else gone['repo']} at {gone['at']} by {gone['who'] or 'unrecorded'}: "
               f"{gone['reason'] or 'no reason recorded'}")
 
 
 def pickup_control(args: argparse.Namespace) -> int:
-    """`sd builds pickup [on|off]`: auto-pickup's state; with on or off, write it bound to the value read,
-    as the Queue panel does (pack sd:10001). A value that moved since the read writes nothing and exits 1."""
+    """`sd builds pickup [on|off|stop|resume]`: auto-pickup's state; with on or off, write it bound to the value read,
+    as the Queue panel does (pack sd:10001). A value that moved since the read writes nothing and exits 1.
+
+    `stop` holds every new start in every repository, on every host, and lists what still runs; `resume` lifts it and
+    leaves auto-pickup and each repository's own pause as they are (sd:16451)."""
     sd_db = sd_handoff_rows.library()
     try:
         import sd_db.build as build
@@ -410,11 +427,15 @@ def pickup_control(args: argparse.Namespace) -> int:
             held = build.paused_repos(connection)
             build.set_paused(connection, os.path.abspath(os.path.expanduser(args.repo)), args.state == "off",
                              by=getpass.getuser(), reason=reason, before=held["value"])
+        elif args.state in ("stop", "resume"):
+            build.set_paused(connection, build.EVERY, args.state == "stop", by=getpass.getuser(), reason=reason,
+                             before=build.paused_repos(connection)["value"])
         state = build.pickup_state(connection)
-        if args.state is not None and args.repo is None:
+        if args.state in ("on", "off") and args.repo is None:
             state = build.set_pickup(connection, args.state == "on", who=getpass.getuser(), reason=reason,
                                      before=state["value"])
         paused = build.paused_repos(connection)["paused"]
+        stop = build.stop_of(connection, paused)
         lifted = build.lifted_pauses(connection)
     except build.BuildRefused as refused:
         raise WorkRefusal(str(refused)) from None
@@ -426,11 +447,13 @@ def pickup_control(args: argparse.Namespace) -> int:
     finally:
         connection.close()
     result = {"on": state["on"], "value": state["value"], "since": state["since"], "who": state["who"],
-              "reason": state["reason"], "paused": paused, "lifted": lifted,
-              "kickstart": kickstart_dispatch() if args.state == "on" and state["on"] else None}
+              "reason": state["reason"], "paused": paused, "stop": stop, "lifted": lifted,
+              "kickstart": kickstart_dispatch() if args.state == "resume" or args.state == "on" and state["on"] else None}
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
         return 0
+    if stop is not None:
+        print_stop(stop)
     print_pickup(state, paused, lifted)
     if result["kickstart"] and not result["kickstart"]["ok"]:
         print(f"the dispatcher starts at its next slot: {result['kickstart']['why']}", file=sys.stderr)
@@ -1040,14 +1063,15 @@ def builds_controls(verbs: Any) -> None:
     parser.set_defaults(handler=prune_worktrees)
     parser.add_argument("--json", action="store_true")
     parser = verbs.add_parser("pickup", help="print auto-pickup's state; on or off sets it, as the "
-                                             "Queue panel does")
+                                             "Queue panel does; stop holds every new start, queued build and lane "
+                                             "entry on every machine and lists what still runs; resume lifts it")
     parser.set_defaults(handler=pickup_control)
-    parser.add_argument("state", nargs="?", choices=("on", "off"))
+    parser.add_argument("state", nargs="?", choices=("on", "off", "stop", "resume"))
     # `--belongs-to`, as `sd task add` names a registered checkout: no command takes `--repo` (R10-D6).
     parser.add_argument("--belongs-to", dest="repo", metavar="PATH",
                         help="off pauses this registered checkout's builds, on resumes them; auto-pickup's own "
                              "state is left as it is")
-    parser.add_argument("--reason", metavar="TEXT", help="why, required with on or off; stored with who wrote it")
+    parser.add_argument("--reason", metavar="TEXT", help="why, required with a state; stored with who wrote it")
     parser.add_argument("--json", action="store_true")
 
 

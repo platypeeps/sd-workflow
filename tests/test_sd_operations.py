@@ -1144,6 +1144,45 @@ class OperationsCLI(unittest.TestCase):
             self.assertEqual(build.pickup_state(reader)["value"], None)
             self.assertEqual(reader.execute("SELECT COUNT(*) FROM state WHERE kind = 'setting'").fetchone()[0], 0)
 
+    def test_builds_pickup_stop_holds_every_repository_and_lists_what_runs(self):
+        """sd:16451: `stop` holds each repository and lists what still runs with the way to end it; `resume` lifts it
+        and starts a tick; neither turns auto-pickup, and neither takes a repository or leaves out its reason."""
+        build = importlib.import_module("sd_db.build")
+        from sd_db.database import connect
+        database = self.pickup_database()
+        kick = Mock(return_value={"ok": True, "why": ""})
+        runs = [{"what": "build 12", "item": 5, "repo": "/fixture/a", "host": "the hub", "step": "building",
+                 "started": True, "end": "sd builds cancel 12"},
+                {"what": "build 13", "item": 6, "repo": "/fixture/b", "host": "work", "step": "worktree",
+                 "started": False, "end": ""}]
+        with patch.object(cli, "kickstart_dispatch", kick, create=True):
+            for words in (("stop",), ("stop", "--reason", "x", "--belongs-to", "/fixture/a"), ("resume",)):
+                with self.subTest(words=words), self.assertRaises(cli.WorkRefusal):
+                    self.call("builds", "pickup", *words)
+            with patch("sd_db.build_paused.still_running", Mock(return_value=runs)):
+                code, output = self.call("builds", "pickup", "stop", "--reason", "runaway spend")
+            self.assertEqual(code, 0)
+            self.assertRegex(output, r"^every build stopped since \S+ by \S+: runaway spend\n")
+            self.assertIn("  still runs: build 12, sd:5 in /fixture/a, building on the hub; end it: sd builds cancel 12\n",
+                          output)
+            self.assertIn("  waits for resume: build 13, sd:6 in /fixture/b, worktree on work; no command ends it at "
+                          "this step\n", output)
+            # The stop holds whether or not the list reads, so a failed list is not a failed stop.
+            with patch("sd_db.build_paused.still_running", side_effect=sqlite3.OperationalError("database is locked")):
+                code, output = self.call("builds", "pickup", "stop", "--reason", "again")
+            self.assertEqual(code, 0)
+            self.assertIn("  what still runs was not read: database is locked\nauto-pickup off", output)
+            code, output = self.call("builds", "pickup")
+            self.assertIn("  nothing still runs\nauto-pickup off", output)
+            self.assertNotIn("paused *", output)
+            kick.assert_not_called()
+            code, output = self.call("builds", "pickup", "resume", "--reason", "checked", "--json")
+            self.assertEqual((code, json.loads(output)["stop"], json.loads(output)["on"]), (0, None, False))
+            kick.assert_called_once_with()
+            self.assertRegex(self.call("builds", "pickup")[1], r"resumed every repository at \S+ by \S+: checked")
+        with contextlib.closing(connect(database)) as reader:
+            self.assertIsNone(build.stop_said(reader))
+
     def test_builds_pickup_pauses_and_resumes_one_repository(self):
         """sd:11820: `pickup off --belongs-to` pauses that repository alone, bare `pickup` lists it with since and who,
         `pickup on --belongs-to` resumes it; auto-pickup's own state is left as it is, and an unknown path refuses."""

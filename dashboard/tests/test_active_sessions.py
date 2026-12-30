@@ -626,6 +626,56 @@ class TodayDraws(ScreenCase):
         self.assertEqual([(path, body) for path, body, _ in out["posts"] if "pickup" in path],
                          [("/api/queue/builds/pickup", {"on": True, "value": value, "repo": "/repos/alpha"})])
 
+    def stopped(self, pickup, press=""):
+        """The Queue drawn with `pickup`, then `press` on the stop button; what the bar and the stop's line hold."""
+        self.grouped()
+        builds = {"runs": [], "error": "", "read": NOW, "pickup": {"on": True, "value": "on", "paused": {}, "error": "",
+                                                                  "paused_value": "held", "stop": None, **pickup}}
+        answer = (f"ANSWER = (p, b) => p === '/api/now' ? [200, DOC0] : p.startsWith('/api/queue/builds/pickup')"
+                  f" ? [200, {{ paused: {{}}, paused_value: null }}] : p.startsWith('/api/queue/builds')"
+                  f" ? [200, {json.dumps(builds)}] : [404, {{ error: 'not served here' }}];\n")
+        click = (" ELS['queue-filters'].listeners.click[0]({ target: { closest: s => s === 'button[data-pause]'"
+                 f" ? {{ dataset: {{ pause: '{press}', repoPath: '*' }}, disabled: false }} : null }} }});"
+                 " await flush(); await flush();") if press else ""
+        return self.run_page(answer + self.SHOW + "R.bar = ELS['queue-filters'].html; R.stop = ELS['queue-stop'].html;"
+                             " R.hidden = ELS['queue-stop'].hidden;" + click + " R.said = ELS['queue-said'].textContent;",
+                             search="?show=", after=self.TABLE)
+
+    def test_one_button_stops_every_build(self):
+        """sd:16451: the filter row ends with Stop all builds; its press posts every repository. It shows when the
+        pickup state does not read too, as the server decides."""
+        out = self.stopped({}, press="pause")
+        self.assertRegex(out["R"]["bar"], r'<button class="btn quiet sm" type="button" data-pause="pause" data-repo-path="\*"'
+                                          r'[^>]*>Stop all builds</button>$')
+        self.assertTrue(out["R"]["hidden"])
+        self.assertEqual([(path, body) for path, body, _ in out["posts"] if "pickup" in path],
+                         [("/api/queue/builds/pickup", {"on": False, "value": "held", "repo": "*"})])
+        self.assertEqual(out["R"]["said"], "Every build stopped.")
+        self.assertIn(">Stop all builds</button>", self.stopped({"error": "database is locked"})["R"]["bar"])
+
+    def test_the_stop_names_who_and_why_and_lists_what_still_runs(self):
+        """sd:16451, ruling #164835: the page lists each run that finishes, with the way to end it."""
+        running = [{"what": "build 12", "item": 5, "repo": "/repos/alpha", "host": "the hub", "step": "building",
+                    "started": True, "end": "sd builds cancel 12"},
+                   {"what": "build 13", "item": 6, "repo": "/repos/<b>", "host": "work", "step": "worktree",
+                    "started": False, "end": ""}]
+        stop = {"since": NOW, "by": "operator", "reason": "runaway <spend>", "running": running, "unread": ""}
+        out = self.stopped({"stop": stop}, press="resume")
+        self.assertRegex(out["R"]["bar"], r'data-pause="resume" data-repo-path="\*"[^>]*>Resume all builds</button>$')
+        self.assertFalse(out["R"]["hidden"])
+        self.assertRegex(out["R"]["stop"], r"^▲ Every build is stopped since [^<]* by operator: runaway &lt;spend&gt;\."
+                                           r" 1 still runs, 1 waits for Resume\.<ul class=.listing.>")
+        self.assertIn("<li>build 12: sd:5 in alpha, building on the hub. End it: <code>sd builds cancel 12</code></li>",
+                      out["R"]["stop"])
+        self.assertIn("<li>build 13: sd:6 in &lt;b&gt;, waits for Resume at worktree on work.</li>", out["R"]["stop"])
+        self.assertEqual([body for path, body, _ in out["posts"] if "pickup" in path],
+                         [{"on": True, "value": "held", "repo": "*"}])
+        self.assertEqual(out["R"]["said"], "Builds resumed.")
+        none = self.stopped({"stop": {**stop, "running": []}})["R"]["stop"]
+        self.assertTrue(none.endswith(" Nothing still runs."), none)
+        unread = self.stopped({"stop": {**stop, "running": None, "unread": "database is locked"}})["R"]["stop"]
+        self.assertTrue(unread.endswith(" What still runs was not read: database is locked."), unread)
+
     def test_a_paused_repo_with_no_row_shown_keeps_its_resume_control(self):
         """sd:11820 lane review: a paused repository whose work ended (no row) or whose rows the Show filters
         hide (gamma's one suggested item) keeps its repo row, so Resume builds stays on the Queue."""

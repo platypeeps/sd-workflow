@@ -342,8 +342,8 @@ class TheSetup(unittest.TestCase):
     def test_every_pickup_write_help_names_carries_its_reason(self):
         # sd:14105: on or off without --reason is refused (sd:12628), so a command Help gives must carry it.
         body = reference()
-        writes = [span for span in re.findall(r"`(sd builds pickup [^`]*)`", body) if re.search(r"\bon\b|\boff\b", span)]
-        self.assertGreaterEqual(len(writes), 5, writes)
+        writes = [span for span in re.findall(r"`(sd builds pickup [^`]*)`", body) if re.search(r"\bon\b|\boff\b|\bstop\b|\bresume\b", span)]
+        self.assertGreaterEqual(len(writes), 7, writes)
         self.assertEqual([span for span in writes if "--reason TEXT" not in span], [])
 
     def test_the_cap_counts_builders_and_a_lane_step_run_lists_as_landing(self):

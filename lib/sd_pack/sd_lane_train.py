@@ -42,10 +42,11 @@ from sd_lane_base import (
     Queue,
     Ship,
     Stop,
+    freeze_of,
     hub_database,
+    lands_alone,
     lane_base,
     lane_git,
-    on_hub,
     publish_git,
     read_queue,
     refresh_waiting,
@@ -601,7 +602,7 @@ def speculate(entry: dict[str, Any], queue: Queue, gate: Gate,
     if clock() >= deadline:
         return []
     try:
-        if freeze_of(queue) is not None:  # sd:13166: a freeze lets one entry run, so nothing is gated beside it
+        if lands_alone(queue):  # sd:13166: a freeze lets one entry run, so nothing is gated beside it
             return []
         rows = read_queue(queue)
     except LaneError:  # a hub fault here left the claimed entry running under a runner that raised (sd:4184)
@@ -868,7 +869,7 @@ def start_train(entry: dict[str, Any], queue: Queue, gate: Gate, environ: dict[s
     counts the train in turn once it starts.
     """
     try:
-        if freeze_of(queue) is not None:  # sd:13166: a freeze lets one entry run alone, with no train gate
+        if lands_alone(queue):  # sd:13166: a freeze lets one entry run alone, with no train gate
             return None
         members = train_members(entry, queue, lane_train(environ))
     except LaneError:  # a hub fault: the claimed entry ships alone
@@ -919,7 +920,7 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
     it went; the answer goes on `entry`.
     """
     try:
-        if freeze_of(queue) is not None:  # sd:13166: inside a freeze the excepted entry merges alone; no
+        if lands_alone(queue):  # sd:13166: inside a freeze the excepted entry merges alone; no
             return None  # member is prepared or joined, so no frozen entry moves
         members = train_members(entry, queue, lane_train(queue.environ))
     except LaneError:  # a hub fault: the claimed entry merges alone
@@ -1647,13 +1648,6 @@ def fetched_tip(main: pathlib.Path, branch: str) -> str:
 def clock() -> float:
     """The run budget's clock; a suite replaces it."""
     return time.monotonic()
-
-
-def freeze_of(queue: Queue) -> dict[str, Any] | None:
-    """The repository's open freeze window, `{"until", "reason", "except"}`, or None (sd:6879, sd:13166)."""
-    require_sd_db()
-    from sd_db.writes import freeze_window  # noqa: PLC0415
-    return on_hub(queue, lambda connection: freeze_window(connection, queue.repository), write=False)
 
 
 def freeze_said(queue: Queue, window: dict[str, Any]) -> str:

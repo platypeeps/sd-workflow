@@ -204,7 +204,8 @@ Resolve the one that holds it on Jobs, under Reports; `--resolve-actions` closes
 ## Pauses and exemptions
 
 - Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH --reason TEXT` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `sd builds pickup on --belongs-to PATH --reason TEXT`, claims them. Resume builds says on hover who paused the repository, since when and why.
-- `sd builds pickup off --reason TEXT`, the global switch under Load and capacity, stops auto-pickup queuing ready items in every repository; builds already queued still start. To hold those too, pause each repository. `sd builds pickup on --reason TEXT` turns auto-pickup back on.
+- `sd builds pickup off --reason TEXT`, the global switch under Load and capacity, stops auto-pickup queuing ready items in every repository; builds already queued still start. `sd builds pickup on --reason TEXT` turns auto-pickup back on.
+- Emergency stop: Stop all builds on the Queue, or `sd builds pickup stop --reason TEXT`, holds every queued build, draft, lane entry, retry and new teammate or Fix builder, in every repository on every machine (sd:16451). What runs finishes: the Queue and the command list each run, with the command that ends it where one can. A session that already runs, and a merge it starts by hand with `sd-ship`, are not held. Resume all builds, or `sd builds pickup resume --reason TEXT`, lifts it; auto-pickup and each repository's own pause stay as they were.
 - Say "queue after the batch" to make an item wait on the open batch (blocked-by).
 
 ## Daily use
