@@ -260,6 +260,7 @@ def _press(connection, item: int, action: str):
                 raise ValueError("This machine has no workflow database, so nothing was written.")
         else:
             with transaction(connection):
+                row = reads.item_by_id(connection, item)  # again: the item may have moved to another repository since
                 why, value = control()
                 if not why:
                     repos.set_declaration(connection, keys.expand(row["repo"]), "preview", value)

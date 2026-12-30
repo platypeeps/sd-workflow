@@ -30,6 +30,7 @@ from sd_dashboard import (
 )
 from sd_dashboard.v2 import pages, plugins
 from sd_db import build, connect, pr_attention, repos, teammate, upsert_repo, writes
+from sd_db.database import transaction
 from sd_db.migrate import initialise
 from support import NOW, ScreenCase, with_built_ins  # type: ignore[import-not-found]
 from test_now_screen import JobsBackend, fleet_document  # type: ignore[import-not-found]
@@ -497,6 +498,24 @@ class TheControls(PreviewCase):
 
     def offered(self, item=None):
         return sorted(action for action, one in self.panel(item)["controls"].items() if not one["why"])
+
+    def test_an_item_moved_during_the_press_writes_to_its_new_repository_only(self):
+        first, second = ({"kind": "served", "start": ["serve"], "address": f"http://127.0.0.1:876{n}/", "trains": {str(n): n}} for n in (7, 8))
+        self.declare(self.checkout, first)
+        self.declare(self.other, second)
+
+        @contextlib.contextmanager
+        def moved_before(connection):
+            connection.execute("UPDATE item SET repo = ? WHERE id = ?", (self.other, self.train))
+            connection.commit()
+            with transaction(connection):
+                yield
+
+        with mock.patch.object(preview, "transaction", moved_before):
+            self.press("start")
+        held = (repos.declarations(self.connection, self.other) or {})["preview"]
+        self.assertEqual(self.held()[1], first, "the repository it left keeps its own declaration")
+        self.assertEqual(held["trains"], {"8": 8, str(self.train): self.train})
 
     def test_start_names_the_item_in_its_repository_and_stop_takes_it_out(self):
         base = {"kind": "served", "start": ["serve", "it's"], "address": "http://127.0.0.1:8768/", "trains": {"7": 8}}
