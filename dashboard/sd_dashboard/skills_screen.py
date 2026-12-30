@@ -1,9 +1,9 @@
 """The runtime catalog and review requests.
 
-`document` is what the v2 Skills page (sd:2123) reads, `/api/skills`: the catalog `skills_catalog.catalog` reads, each
-skill's use in the last three Monday-start weeks from `skill_use`, and the use records no catalog skill explains. It
-sends no local path: the pack root and the per-file digests stay here, and a skill's source is its path inside the
-pack. The old screen was retired in sd:3402.
+`document` is what the Skills page (sd:2123), the built-in plugin `plugins/skills/` (sd:16356), reads, `/api/skills`:
+the catalog `skills_catalog.catalog` reads, each skill's use in the last three Monday-start weeks from `skill_use`,
+and the use records no catalog skill explains. It sends no local path: the pack root and the per-file digests stay
+here, and a skill's source is its path inside the pack. The old screen was retired in sd:3402.
 A review's open proposals are `tasks_screen._proposals`, which Details' Apply proposals posts.
 `usage` is the Usage view's read, `/api/skills/usage` (sd:5881; Metrics' Skills view until then): skill use per
 Monday-start week for four weeks and this week's most used skills, from `reads.skill_use_days`.

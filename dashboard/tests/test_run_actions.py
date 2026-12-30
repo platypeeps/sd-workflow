@@ -49,6 +49,7 @@ class Run(BrowserSession):
     def setUp(self):
         self.backend = Jobs()
         super().setUp()
+        with_built_ins(self)  # skill.* goes with Skills, Capture idea with Notes (sd:16356, sd:16346)
         root = Path(self.tmp.name).resolve()
         self.log, self.bin = root / "ran", root / "bin"
         self.bin.mkdir()
@@ -307,7 +308,6 @@ class TheBounds(Run):
 class TheWrites(Run):
     def setUp(self):
         super().setUp()
-        with_built_ins(self)  # Capture idea goes with Notes (sd:16346)
         root = Path(self.tmp.name).resolve()
         self.home = root / "home"
         (self.home / ".claude" / "skills" / "demo").mkdir(parents=True)
