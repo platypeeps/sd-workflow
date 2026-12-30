@@ -16,7 +16,7 @@ files nothing. A wait is a wait however old, so a mention files on the first rea
     failure                      result
     a mention read fails or cut  that state is in `unread`: what it read files, none of that state clears or is forgotten
     Jira is not configured       `jira_mentioned` is unread, with no complaint: a machine without Jira is not broken
-    Jira is off (sd:16365)       its open alerts and seen states stand; a new Jira assignment files once Jira is on
+    Jira is off (sd:16365)       its open alerts and seen states stand; one no read saw files once Jira is on
 """
 
 from __future__ import annotations
