@@ -666,7 +666,7 @@ class TheTimeline(ReaderCase):
                                                enumerate(("2026-09-05T18:29:00Z", "2026-09-05T18:30:00Z", "2026-09-06T10:00:00Z"), 4)]}
         for pick in ("", " range('1h');"):
             key = self.run_timeline(f"showTimeline(); await flush();{pick} R.key = ELS.flowkey.html;")["R"]["key"]
-            self.assertIn('<li><a href="/activity#view=timeline">Landed today</a></li><li><b>2</b></li>', key)
+            self.assertIn('<li><a href="/activity?area=all#view=timeline">Landed today</a></li><li><b>2</b></li>', key)
 
     def test_a_today_link_opens_on_today(self):
         self.doc["track"] = self.TRACK

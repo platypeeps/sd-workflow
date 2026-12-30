@@ -1364,7 +1364,7 @@ window.TODAY_PINNED = [];
   // sd:16450: the display zone's midnight before `t1`. On a day of 23 or 25 hours the clock's minutes miss it by one hour,
   // so the clock there says how far off it is.
   function midnight(t1) {
-    const f = zoneFormat({ hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+    const f = zoneFormat({ hour: 'numeric', minute: 'numeric', hourCycle: 'h23', numberingSystem: 'latn' });
     const min = t => { const p = Object.fromEntries(f.formatToParts(t).map(q => [q.type, q.value])); return +p.hour % 24 * 60 + +p.minute; };
     const t = Math.floor(t1 / 6e4) * 6e4 - min(t1) * 6e4, off = min(t);
     return t - (off > 720 ? off - 1440 : off) * 6e4;
@@ -1453,7 +1453,7 @@ window.TODAY_PINNED = [];
       .filter(([on]) => on).map(([, shape, what]) => [shape, what]));
     const K2 = T.key;
     put($('flowkey'), html`<li><a href="/tasks?view=list&amp;status=done&amp;age=0&amp;realm=all">Landed 24h</a></li><li><b>${K2.landed}</b></li>
-      <li><a href="/activity#view=timeline">Landed today</a></li><li><b>${T.landed.filter(m => Date.parse(m.at) >= day0).length}</b></li>
+      <li><a href="/activity?area=all#view=timeline">Landed today</a></li><li><b>${T.landed.filter(m => Date.parse(m.at) >= day0).length}</b></li>
       <li><a href="#view=queue">Landing</a></li><li><b>${K2.landing}</b></li>
       <li><a href="/tasks?view=list&amp;due=week&amp;realm=all">Due this week</a></li><li><b>${K2.due_week}</b></li>
       <li><a href="/tasks?view=list&amp;status=blocked&amp;realm=all">Blocked</a></li><li><b>${K2.blocked}</b></li>`);
