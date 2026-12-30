@@ -20,7 +20,7 @@ window.PAGE_VIEWS = [{ id: 'learning', label: 'Learning', api: '/api/vault/learn
   const minutes = d => /^\d+$/.test(d || '') ? `${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}` : d;
   // sd:15772 (operator 2026-12-24): one Learning list. A row is a book (a book, an article or a course) or a video, and KINDS
   // holds what differs: the object type its commands are on, its noun, its stages in its own words, the facts its Details
-  // list, and the learning.add view that files one. The Kind pick is the list's media type filter.
+  // list, and the view an Add files one into. The Kind pick is the list's media type filter.
   const KINDS = {
     book: { type: 'book', view: 'books', list: 'Books and courses', added: 'to read', noun: 'book, article or course',
       states: { queued: 'to read', 'in-progress': 'reading', done: 'done', dropped: 'dropped' },
@@ -120,6 +120,7 @@ window.PAGE_VIEWS = [{ id: 'learning', label: 'Learning', api: '/api/vault/learn
     return window.shell.read({ source: t.api, what: t.what, active: () => current() === id,
       adopt: doc => {
         v.doc = doc;
+        offer(doc.add);
         v.rows = (doc.rows || []).map(r => ({ ...r, id: `${kindOf(r).type}:${r.id}`, item: r.id, type: kindOf(r).type, label: r.title }));
         return { objects: [...v.rows, ...Object.values(KINDS).map(k => ({ id: k.view, type: `${k.type} list`, label: k.list }))], state: v.rows.length ? null : { kind: 'empty', text: t.none, source: t.api } };
       },
@@ -176,16 +177,23 @@ window.PAGE_VIEWS = [{ id: 'learning', label: 'Learning', api: '/api/vault/learn
       run: o => { window.open(o.url, '_blank', 'noopener'); return `Opened in a new tab · ${o.title}`; } },
     { id: `${t.type}.item`, on: t.type, label: 'Open item', does: 'Opens the row\'s item in Tasks, where its stage moves.', key: 'i', risk: 'safe',
       cli: o => `sd task show ${o.item}`, run: o => window.shell.openItem(o.item) })));
-  // Add book and Add video (pack sd:7081): a URL becomes a row at the view's first stage, through learning.add.
-  document.addEventListener('DOMContentLoaded', () => Object.values(KINDS).forEach(t => window.shell.commands.register(
+  // Add book and Add video (pack sd:7081): a URL becomes a row at the view's first stage, through
+  // the writing plugin's action, which the read names (sd:16366). With none neither is registered and their buttons stay hidden.
+  let offered = false;
+  const offer = action => {
+    if (offered || !action) return;
+    offered = true;
+    $('learning-tools').hidden = false;
+    Object.values(KINDS).forEach(t => window.shell.commands.register(
     { id: `${t.type}.add`, on: `${t.type} list`, label: `Add ${t.type}`, does: `Files a ${t.added} learning row for a URL.`, key: 'a', icon: 'plus', risk: 'safe', executes: true, primary: () => true,
       fields: () => [{ name: 'url', label: 'URL', required: true, placeholder: 'https://', help: 'An http or https link.' },
         { name: 'title', label: 'Title', placeholder: 'optional', help: 'Empty: the page\'s own title.' }],
       consequence: () => `This adds the link to your ${t.added} list in the vault. It shows here and in Tasks.`,
-      cli: (o, v) => `sd store add sdw.learning ${shq(v?.title || 'TITLE')} --field content-type=${t.type === 'book' ? 'book' : 'video'} --field url=${shq(v?.url || 'URL')}`,
-      sends: () => `POST /api/actions/run {action: learning.add, view: ${t.view}, url, title}`,
-      run: (o, v) => window.commands.runAction(o, 'learning.add', { view: t.view, url: v?.url || '', title: v?.title || '' })
-        .then(told => (V.learning.reader ? V.learning.reader.reread() : Promise.resolve()).then(() => told)) })));
+      cli: (o, v) => `sd store add ${action.split('.')[0]}.learning ${shq(v?.title || 'TITLE')} --field content-type=${t.type === 'book' ? 'book' : 'video'} --field url=${shq(v?.url || 'URL')}`,
+      sends: () => `POST /api/actions/run {action: ${action}, view: ${t.view}, url, title}`,
+      run: (o, v) => window.commands.runAction(o, action, { view: t.view, url: v?.url || '', title: v?.title || '' })
+        .then(told => (V.learning.reader ? V.learning.reader.reread() : Promise.resolve()).then(() => told)) }));
+  };
   // j / k walk the rows.
   window.PAGE_LIST = {
     rows: () => $('learning-rows').querySelectorAll('tr[data-id]'),

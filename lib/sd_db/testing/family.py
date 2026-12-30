@@ -26,7 +26,7 @@ from unittest import mock
 #: modules here; `patch_family` imports them at the patch.
 FAMILIES: dict[str, tuple[str, ...]] = {
     "sd_db.build": ("sd_db.build_base", "sd_db.build_asked", "sd_db.build_closed", "sd_db.build_queue",
-                    "sd_db.build_lane", "sd_db.build_claim", "sd_db.build_reap"),
+                    "sd_db.build_lane", "sd_db.build_paused", "sd_db.build_claim", "sd_db.build_reap"),
     "sd_db.build_run": ("sd_db.build_run_base", "sd_db.build_run_judge", "sd_db.build_run_dispatch",
                         "sd_db.build_run_build", "sd_db.build_run_review", "sd_db.build_run_fix",
                         "sd_db.build_run_lane"),

@@ -3093,6 +3093,35 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["prepared"])
 
+    def stop_builds(self, on: bool) -> None:
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            build.set_paused(connection, build.EVERY, on, by="operator", reason="fixture stop")
+        finally:
+            connection.close()
+
+    def test_the_stop_claims_no_entry_and_no_retried_one_until_resume(self) -> None:
+        """sd:16451: the lane read no pause, so a retried entry started while every build was to stop."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
+        sd_lane.update(self.store(), lambda rows: rows[0].update(status="failed", reason="fixture", step="prepare"))
+        sd_lane.retry(self.repo, 1, self.environ)
+        self.stop_builds(True)
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.calls, [row["status"] for row in self.entries()]), ([], ["failed", "pending"]))
+        self.assertRegex(answer["stopped"], "^every build is stopped since .* by operator: fixture stop; ")
+        self.stop_builds(False)
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual([row["status"] for row in self.entries()], ["failed", "prepared"])
+
+    def test_a_claim_that_landed_before_the_stop_is_found_again(self) -> None:
+        """sd:16451: a claim whose answer was lost landed; its replay finds its entry, and the stop holds the next."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
+        claimed = sd_lane.claim_entry(self.store(), "fixture-token")
+        self.stop_builds(True)
+        self.assertEqual(sd_lane.claim_entry(self.store(), "fixture-token"), claimed)
+
     def test_a_freeze_except_one_item_claims_that_item_alone_until_it_merges(self) -> None:
         """sd:13166: frozen except item 1, the runner claims 1 alone, though 2 was queued first and 3 comes after;
         with 1 not pending it claims nothing. Once 1 merges the window ends, and 2 then 3 run in order. The
@@ -4723,6 +4752,39 @@ class TrainLanding(Trees):
         self.assertEqual(sd_lane.speculate(entry, queue, self.gate), [])
         self.assertIsNone(sd_lane.start_train(entry, queue, self.gate, self.environ, []))
 
+    def test_the_stop_starts_no_train_gate_and_no_speculation(self) -> None:
+        """sd:16451: the entry that runs finishes alone; no gate or join starts for one that waits."""
+        import sd_db
+        from sd_db import build
+        self.queue_three()
+        entry, queue = self.entries()[0], self.store()
+        self.assertTrue(sd_lane.speculate(entry, queue, self.gate))
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            build.set_paused(connection, build.EVERY, True, by="operator", reason="fixture stop")
+        finally:
+            connection.close()
+        self.assertEqual(sd_lane.speculate(entry, queue, self.gate), [])
+        self.assertIsNone(sd_lane.start_train(entry, queue, self.gate, self.environ, []))
+
+    def test_a_stop_while_an_entry_runs_lets_it_land_alone(self) -> None:
+        """sd:16451, ruling #164835: what runs finishes. Its train takes no waiting entry, and none is claimed after."""
+        import sd_db
+        from sd_db import build
+        self.queue_three()
+
+        def ship(*args: Any, **named: Any) -> Any:
+            connection = sd_db.connect(home=self.tmp)
+            try:
+                build.set_paused(connection, build.EVERY, True, by="operator", reason="fixture stop")
+            finally:
+                connection.close()
+            return self.ship(*args, **named)
+        answer = sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertEqual([row["status"] for row in self.entries()], ["merged", "pending", "pending"])
+        self.assertEqual((self.merges(), self.landed), ([1], []))
+        self.assertIn("every build is stopped", answer["stopped"])
+
     def test_a_freeze_that_starts_during_the_train_gate_lands_nothing(self) -> None:
         def freeze() -> None:
             import sd_db
@@ -4733,6 +4795,33 @@ class TrainLanding(Trees):
             finally:
                 connection.close()
         self.assert_gate_change_lands_nothing(freeze, "frozen")
+
+    def stop_every_build(self) -> None:
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            build.set_paused(connection, build.EVERY, True, by="operator", reason="fixture stop")
+        finally:
+            connection.close()
+
+    def test_a_stop_during_the_train_gate_lands_nothing_but_the_claimed_entry(self) -> None:
+        """Review of sd:16451: only a freeze was read again after the gate, so a stop let the waiting entries merge."""
+        self.assert_gate_change_lands_nothing(self.stop_every_build, "every build is stopped")
+        self.assertEqual(self.merges(), [1])
+
+    def test_a_stop_while_a_member_prepares_prepares_no_later_one(self) -> None:
+        prepared: list[str] = []
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "prepare":
+                prepared.append(argv[argv.index("--item") + 1])
+                if prepared[-1] == "2":
+                    self.stop_every_build()
+            return self.ship(argv, log)
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertEqual((prepared, self.merges()), (["1", "2"], [1]))
 
     def test_a_member_whose_pull_request_closed_during_the_train_gate_lands_nothing(self) -> None:
         """Review of sd:9923: the joins' PR, approval and check reads were not taken again after the gate."""

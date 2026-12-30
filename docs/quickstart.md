@@ -60,7 +60,8 @@ Add `--dry-run` to print what would happen and write nothing.
 
 The checks run first, so a failed check writes nothing.
 
-1. It checks that `python3` is 3.14 or newer.
+1. It checks that `python3` is 3.14 or newer. The install line also looks for a newer Python under another name,
+   and prints the line that makes it `python3`.
 2. It checks that `git` is on `PATH`.
 3. It refuses on a satellite: a machine whose `~/.config/sd/hub.json` names a hub.
 4. It reads the schema version of a workflow database that is already there.
@@ -136,6 +137,22 @@ sd task status 1 done
 
 Use your task's number in place of `1`.
 The [dashboard tour](dashboard-tour.md) says what each page is for.
+
+## Use one piece alone
+
+Each piece runs from a clone with no install: `cd ~/sd-workflow`, then `bin/sd-check -C ~/code/my-repo`.
+A test runs each row in a home that `sd` never set up.
+
+| Piece | Needs | Does not need |
+|---|---|---|
+| `sd-check` | A check command | The install; The database; `gh`; A scheduled job |
+| `sd-review` | Your consent; A reviewer CLI | The install; The database; `gh`; A scheduled job |
+| `sd-ship`, with the lane | What `sd-review` needs; The database; `gh`; Branch protection | The install; A scheduled job |
+
+- A check command is a `check` target in the repository's Makefile, or a `check:` line in its `CLAUDE.local.md`.
+- Your consent is a `reviewers` line in the repository's `CLAUDE.local.md`.
+  `python3 bin/sd_install.py --repo ~/code/my-repo --reviewers codex` writes it, and makes the database too. The review does not read that database.
+- The database is `sd db init`. Branch protection is on the default branch of a github.com `origin` that you administer.
 
 ## What is not set up
 

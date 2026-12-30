@@ -103,9 +103,11 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 ### The install line stops at once
 
-- **You see.** `sd needs Git.` or `sd needs Python 3.14 or newer as python3.`
-- **Why.** The pack needs both, and the Python that comes with macOS is older.
-- **Fix.** For Git, run `xcode-select --install`. For Python, install it from [python.org](https://www.python.org/downloads/). Open a new terminal and run the install line again.
+- **You see.** `sd needs Git.` or `sd needs Python 3.14 or newer as python3`, from the install line, or later from `sd`, `sd-check`, `sd-review` or `sd-ship`.
+- **Why.** The pack needs both, and the Python that comes with macOS is older. Each command starts the first `python3` on `PATH`.
+- **Fix.** For Git, run `xcode-select --install`. For Python, run `brew install python`; without Homebrew, install it from [python.org](https://www.python.org/downloads/).
+  When the install line finds a newer Python under another name, it prints the `export PATH=…` line that makes it `python3`: run that line, and add it to your shell profile.
+  Open a new terminal and run the install line again.
 - **Check.** `python3 --version` prints 3.14 or newer, and `git --version` prints a version.
 
 ### The install line changes nothing
@@ -225,7 +227,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 ### A built-in page is off
 
-- **You see.** Messages, Designs, Notes, Briefs, Skills, Learning, Metrics, Tickets or Decide is not in the sidebar and its address, such as `/messages`, is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`. With Notes off, Capture idea on the Writing page answers `Choose one of` and a list of actions. With Briefs off, Today shows no briefs line and Jobs has no Cadence view. With Vault off, Learning is gone, and Notes shows no daily note and no Vault section. With Metrics off, Today's spend line and the Usage list link no Metrics. With Sessions off, no row shows Fix, Skills shows no Run, and Sign in for a login that needs a Claude session answers `the Sessions plugin is off` with the line to run in a terminal. With Tickets off, no area page counts tickets and Settings lists no ticket categories. With Jira off, Tickets, Tracked and Today show no Jira ticket, `sd status` has no Jira section, a task has no File Jira issue, and `sd db repo jira-project` answers `Jira is off on this machine, so nothing was written`. With Decide off, Tasks lists the ideas and followups.
+- **You see.** Messages, Designs, Notes, Briefs, Skills, Learning, Metrics, Tickets or Decide is not in the sidebar and its address, such as `/messages`, is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`. With Briefs off, Today shows no briefs line and Jobs has no Cadence view. With Vault off, Learning is gone, and Notes shows no daily note and no Vault section. With Metrics off, Today's spend line and the Usage list link no Metrics. With Sessions off, no row shows Fix, Skills shows no Run, and Sign in for a login that needs a Claude session answers `the Sessions plugin is off` with the line to run in a terminal. With Tickets off, no area page counts tickets and Settings lists no ticket categories. With Jira off, Tickets, Tracked and Today show no Jira ticket, `sd status` has no Jira section, a task has no File Jira issue, and `sd db repo jira-project` answers `Jira is off on this machine, so nothing was written`. With Decide off, Tasks lists the ideas and followups.
 - **Why.** The built-in plugin is off on this machine: a new install starts that way, or someone turned it off. Its settings and rows stay.
 - **Fix.** In Settings, under Plugins, press **Turn on** beside it under Built in; Learning is in Vault. Then restart the dashboard.
 - **Check.** `sd plugin list` shows it as built-in, and the page is in the sidebar; for Sessions, Fix is on a task's row; for Jira, `sd shadow sync` names `jira`. Run the refused command again: it wrote nothing.

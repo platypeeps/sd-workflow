@@ -301,6 +301,8 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
         # A builder session builds the item, so it waits as the Build does (pack sd:9570, sd:11231).
         if session == "builder" and (waiting := build.paused(connection, item)):
             raise workflow.WorkflowError(f"item {item} {waiting}; Fix starts no builder until then")
+        if session == "builder" and (stopped := build.stop_said(connection)):  # a new start too (sd:16451)
+            raise workflow.WorkflowError(f"{stopped}; Fix starts no builder until then")
         folder = _folder(row)
         # Before any session can write: the last report, which may hold the operator's corrections, is kept.
         backup, held = _save_report(row, refresh) if refresh else ("", "")

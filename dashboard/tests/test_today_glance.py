@@ -292,6 +292,30 @@ class TheRunsOfTheDay(TodayCase):
         self.landed(delivered, ago(hours=5))
         self.assertEqual(self.spans()[2:], [(f"r{again}-1", "landed", "06:00", "07:00")])
 
+    def again(self, item, started, ended):
+        """A later build of `item`, with its one run; None as `ended` leaves it running."""
+        later = self.build(item, status="done" if ended else "running")
+        self.connection.execute("UPDATE build SET scope = 'build', started = ?, ended = ? WHERE id = ?", (started, ended, later))
+        self.ran(later, started, ended)
+        return later
+
+    def test_a_later_builds_merge_is_not_an_earlier_builds(self):
+        """Review of sd:16445: an earlier build of the item ended, a later build of it merged, and both read landed."""
+        early = {"started": "2026-09-06T06:00:00Z", "ended": "2026-09-06T07:00:00Z"}
+        [first], [item] = self.run_of("done", **early)
+        later = self.again(item, "2026-09-06T08:00:00Z", "2026-09-06T09:00:00Z")
+        self.landed(item, "2026-09-06T09:30:00Z")
+        # The later build is still open at its merge: it is no row yet, and the merge is its own all the same.
+        [waits], [open_item] = self.run_of("done", **early)
+        self.again(open_item, "2026-09-06T08:00:00Z", None)
+        self.landed(open_item, "2026-09-06T09:30:00Z")
+        # A merge before the later build started stays the earlier build's.
+        [own], [kept] = self.run_of("done", **early)
+        self.landed(kept, "2026-09-06T07:30:00Z")
+        after = self.again(kept, "2026-09-06T08:00:00Z", "2026-09-06T09:00:00Z")
+        self.assertEqual(self.kinds(), {first: ("ended", [item]), later: ("landed", [item]), waits: ("ended", [open_item]),
+                                        own: ("landed", [kept]), after: ("ended", [kept])})
+
     def test_an_earlier_run_says_how_it_ended(self):
         [lead], _ = self.run_of("done", started="2026-09-06T01:00:00Z", ended="2026-09-06T09:00:00Z")
         self.connection.execute("DELETE FROM runner_run")

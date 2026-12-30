@@ -37,7 +37,7 @@
         <h2 id="top-h">Topics <button class="help" type="button" aria-label="Help: Topics" data-help="<b>One row per research topic,</b> active first. Last signal is the newest brief in the read that names the topic among its signal topics; days counts those briefs' days in the range. Memory is the newest line of the topic's Memory section, and Sources counts its Sources lines; the hub's brief routines rewrite both. A topic opens on Tasks, where it is edited. Remove retires a topic; Delete removes its row for good.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
         <p class="tally" id="topic-tally"></p>
-        <div class="tools"><button class="btn quiet" type="button" data-cmd="topic.add" data-obj="topics">Add topic…</button></div>
+        <div class="tools" id="topic-tools" hidden><button class="btn quiet" type="button" data-cmd="topic.add" data-obj="topics">Add topic…</button></div>
       </div>
       <div class="filters toolbar-2" aria-label="Filters"><div class="fhost" id="range"></div></div>
       <table class="ledger" aria-labelledby="top-h">

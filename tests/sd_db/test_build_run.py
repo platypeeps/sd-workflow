@@ -10729,6 +10729,37 @@ class Tick(Case):
         again = self.tick()
         self.assertEqual((again["claimed"], again["spawned"]), ([], []), "a registered run is not spawned again")
 
+    def test_the_stop_holds_a_lost_builds_retry_and_resume_starts_it(self):
+        """sd:16451: the reap opens a lost build's retry whatever the pause, and the tick started it. Held, it is no
+        second loss, however long the stop lasts."""
+        item = create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        build.register(self.db, first, pid=os.getpid(), pgid=os.getpgrp(), start="another process")
+        build.set_paused(self.db, build.EVERY, True, by="operator", reason="fixture stop")
+        self.spawned.clear()
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        [reaped] = self.tick(probe=gone)["reaped"]
+        self.assertEqual((reaped["run"], reaped["outcome"], self.spawned), (first, "interrupted", []))
+        for _ in range(3):  # each tick after a wait the reap would read as a lost supervisor
+            self.db.execute("UPDATE runner_run SET created_at = '2020-01-01T00:00:00+00:00', heartbeat_at = "
+                            "'2020-01-01T00:00:00+00:00' WHERE id = ?", (reaped["retry"],))
+            self.db.commit()
+            again = self.tick(probe=gone)
+            self.assertEqual((again["reaped"], again["spawned"], self.spawned), ([], [], []))
+        [held] = build.still_running(self.db)
+        self.assertEqual((held["item"], held["started"]), (item, False))
+        build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
+        self.assertEqual((self.tick(probe=gone)["spawned"], self.spawned), ([reaped["retry"]], [reaped["retry"]]))
+
+    def test_the_stop_leaves_a_merged_builds_cleanup_to_run(self):
+        """sd:16451: a run past its merge starts no builder, so the stop holds none of its last steps."""
+        run = self.enqueued()
+        build.set_paused(self.db, build.EVERY, True, by="operator", reason="fixture stop")
+        self.db.execute("UPDATE runner_run SET step = 'cleaning', supervisor_pid = NULL WHERE id = ?", (run["id"],))
+        self.db.commit()
+        self.assertEqual(self.tick()["spawned"], [run["id"]])
+
     def test_a_tick_returns_a_stale_claim_to_ready(self):
         """sd:11251: an in_progress item with no build and no note for 2 h goes ready on the hub's tick."""
         stale = create_item(self.db, kind="task", title="Claimed", repo=str(self.repo), status="in_progress")

@@ -29,8 +29,8 @@ account `local-notify` sends from, each exported, else from
 A source that raises is named in `sources` with its reason and adds no rows,
 so a failed read never looks like a quiet day. The document writes nothing.
 
-Quick notes (sd:2549) are `sdw.quick-note` items in the vault, a kind
-the writing pack declares (sd:2196). `quick_notes` lists them through `sd store
+Quick notes (sd:2549) are items of the `quick-note` kind, which a writing plugin
+declares (sd:2196); `_quick_kind` finds that plugin (sd:16366). `quick_notes` lists them through `sd store
 list`, and `quick_add` keeps one through `sd store add`, each the pack's own
 function in this process (`pack_call`). sd does not enforce the kind's rules, so
 `quick_text` does (operator ruling on sd:2549): non-empty, one line, no other
@@ -59,7 +59,7 @@ from sd_db.errors import SdDbError
 
 from . import activity_screen, pack_call
 
-__all__ = ["DAILY_MAX", "DAYS", "QUICK_KIND", "QUICK_MAX", "KindMissing", "close_session", "daily_notes",
+__all__ = ["DAILY_MAX", "DAYS", "QUICK_MAX", "KindMissing", "close_session", "daily_notes",
            "document", "mail_intake", "quick_add", "quick_notes", "quick_text", "workspace"]
 
 #: Days the document carries, today included.
@@ -79,28 +79,33 @@ _FRONT = re.compile(r"\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 _MOVE = re.compile(r"^(\S+) -> (\S+) by (.+?)(?::|$)")
 FAILURES = (SdDbError, sqlite3.Error, OSError, ValueError)
 
-#: The store kind a quick note is kept as.
-QUICK_KIND = "sdw.quick-note"
 #: The longest quick note, in characters, once newlines are spaces: a thought, a link or a name, not a page.
 QUICK_MAX = 1000
 #: Titles one keep tries: the timestamp, then the suffixes ` 2` to ` 9` for notes kept in the same second.
 QUICK_TRIES = 9
-#: What sd says when the plugin or its kind is not installed here.
-_NO_KIND = re.compile(r"declares no kind|no registered plugin has prefix")
 
 
 class KindMissing(ValueError):
-    """`sdw.quick-note` is not installed on this machine; the page says so instead of failing."""
+    """No registered plugin declares the `quick-note` kind; the page then offers no quick note."""
+
+
+def _quick_kind() -> str:
+    """`<prefix>.quick-note` of the plugin that declares the kind, read on each call, as `sd store` reads the manifests. One
+    that does not read may be that plugin, so it is an error and not a KindMissing; the store refuses a second declarer."""
+    plugins = pack_call("sd_main_plugin", "described", pack_call("sd_main_plugin", "registry", pack_call("sd_lib", "machine_config")))
+    for plugin in plugins:
+        if "quick-note" in (plugin.get("workflow") or {}):
+            return f"{plugin['prefix']}.quick-note"
+    broken = [plugin for plugin in plugins if not plugin["readable"] or plugin.get("manifestError")]
+    if broken:
+        raise ValueError(f"The plugin at {broken[0]['root']} did not read, so whether a plugin keeps quick notes is not known: "
+                         f"{broken[0].get('why') or broken[0]['manifestError']}")
+    raise KindMissing("No plugin on this machine keeps quick notes.")
 
 
 def _store(verb: str, *arguments):
     """The pack's `sd store` function `verb` for the quick-note kind; a refusal is a ValueError carrying its reason."""
-    try:
-        return pack_call("sd_main_store", verb, QUICK_KIND, *arguments)
-    except ValueError as error:
-        if _NO_KIND.search(str(error)):
-            raise KindMissing(f"{QUICK_KIND} is not installed on this machine: {error}") from None
-        raise
+    return pack_call("sd_main_store", verb, _quick_kind(), *arguments)
 
 
 def quick_text(raw) -> str:
@@ -120,7 +125,7 @@ def quick_text(raw) -> str:
 
 
 def quick_notes() -> list[dict]:
-    """Every `sdw.quick-note`, newest title first; KindMissing when the kind is not installed."""
+    """Every quick note, newest title first; KindMissing when no plugin declares the kind."""
     _, _, rows = _store("listing")
     notes = [{"text": str(row.get("text") or ""), "title": row["title"]} for row in rows]
     return sorted(notes, key=lambda note: note["title"], reverse=True)

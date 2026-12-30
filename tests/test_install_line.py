@@ -55,6 +55,12 @@ class InstallCase(unittest.TestCase):
         for args in (["init", "--quiet", "-b", "main"], ["add", "-A"], ["commit", "--quiet", "-m", "stub"]):
             subprocess.run([*GIT, *args], cwd=self.origin, check=True, env=clean_environment())
 
+    def beside(self, *folders: Path) -> str:
+        """The script with the folders it looks in for a newer Python replaced, so no test finds this machine's own."""
+        fixed = "/opt/homebrew/bin:/usr/local/bin"
+        self.assertEqual(SCRIPT.count(fixed), 1)
+        return SCRIPT.replace(fixed, ":".join(map(str, folders)) or "/nonexistent")
+
     def environ(self) -> dict[str, str]:
         return {"HOME": str(self.home), "PATH": f"{self.tools}:/usr/bin:/bin", "TMPDIR": str(self.temporary)}
 
@@ -92,7 +98,7 @@ class TheLine(InstallCase):
             with self.subTest(name=name):
                 kept = (self.tools / name).read_text(encoding="utf-8") if (self.tools / name).exists() else None
                 self.tool(name, "exit 1")
-                refused = self.run_script()
+                refused = self.run_script(script=self.beside())
                 self.assertEqual(refused.returncode, 2, refused.stderr)
                 self.assertIn(fix, refused.stderr)
                 self.assertEqual(self.written(), [])
@@ -100,6 +106,44 @@ class TheLine(InstallCase):
                 if kept is not None:
                     (self.tools / name).write_text(kept, encoding="utf-8")
                     (self.tools / name).chmod(0o755)
+
+    OLD = 'case "$*" in *version_info*) exit 1;; esac; echo "Python 3.9.6"'
+
+    def test_an_old_python_names_the_fastest_fix_first(self) -> None:
+        """sd:16460: `brew install python`, then python.org. A `python3.15` that does not run is none."""
+        self.stub()
+        self.tool("python3", self.OLD)
+        self.tool("python3.15", "exit 1")
+        refused = self.run_script(script=self.beside())
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("brew install python", refused.stderr)
+        self.assertLess(refused.stderr.index("brew install python"), refused.stderr.index("python.org"))
+        self.assertEqual(self.written(), [])
+
+    def test_an_old_python_beside_a_newer_one_names_the_line_that_makes_it_python3(self) -> None:
+        """sd:16460: found on PATH or in a Homebrew folder, and run before it is named. The folder the line puts on PATH
+        holds a `python3`, which the folder that holds `python3.15` may not. The line then makes the install pass."""
+        self.stub()
+        self.tool("python3", self.OLD)
+        brew = self.tools.parent / "brew"
+        brew.mkdir()
+        for folder in (self.tools, brew):
+            with self.subTest(folder=folder.name):
+                newer = folder / "python3.15"
+                newer.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+                newer.chmod(0o755)
+                script = self.beside(brew)
+                refused = self.run_script(script=script)
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+                self.assertIn(str(newer), refused.stderr)
+                self.assertNotIn("brew install", refused.stderr)
+                self.assertEqual(self.written(), [])
+                lines = [line.strip() for line in refused.stderr.splitlines() if line.strip().startswith("export PATH=")]
+                self.assertEqual(len(lines), 1, refused.stderr)
+                said = subprocess.run(["sh", "-c", f"{lines[0]}\npython3 -I -c 'import sys; print(sys.version_info >= (3, 14))'"],
+                                      env=self.environ(), capture_output=True, text=True, timeout=60, check=False)
+                self.assertEqual(said.stdout, "True\n", said.stderr)
+                newer.unlink()
 
     def test_an_existing_install_is_left_alone(self) -> None:
         self.stub()
