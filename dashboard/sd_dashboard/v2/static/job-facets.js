@@ -138,7 +138,11 @@
   document.addEventListener('shell:open', e => { if (shown() && listed().some(j => j.id === e.detail)) select(e.detail, true); });
   document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if (e.detail.view === 'facets' && q !== F.q) { F.q = q; update(); } });
   // A link that names a filter of this view opens it, unless #view= names another view; the shell's first shell:view follows.
-  document.addEventListener('DOMContentLoaded', () => { if (!shown() && !/^#view=/.test(location.hash) && (F.kind || F.show || F.facet)) window.shell.view.show('facets'); });
+  // The shell's bar gave the link's text to the view the page opened on: it moves here.
+  document.addEventListener('DOMContentLoaded', () => {
+    if (shown() || /^#view=/.test(location.hash) || !(F.kind || F.show || F.facet)) return;
+    window.shell.filter(''); window.shell.view.show('facets'); window.shell.filter(asked.get('q') || '');
+  });
   document.addEventListener('shell:view', e => {
     if (e.detail.id !== 'facets') { if (!reader) count(); return; }
     window.PAGE_AGAIN = { title: 'Read the jobs again', run: () => reader.load() };

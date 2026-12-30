@@ -323,6 +323,22 @@ class TheFacets(health.Collectors, ScreenCase):
         self.assertEqual((found["short"], found["sub"]), ("on failure", ""))
         self.assertIn("What else the command says was not read.", found["text"])
 
+    def test_a_wrappers_option_value_is_not_the_command_it_runs(self):
+        for command, want in {
+            "timeout -s KILL 60 notify.sh": "can notify", "timeout --signal KILL -k 5 60 sh /srv/notify.sh -b": "can notify", "gtimeout -vs KILL 1m notify.sh": "can notify",
+            "timeout -sKILL 60 notify.sh": "can notify", "timeout --signal=KILL 60 notify.sh": "can notify", 'timeout "$LIMIT" notify.sh': "can notify", "timeout -- 60 notify.sh": "can notify",
+            "env -u HOME A=1 notify.sh": "can notify", "env -iC /srv notify.sh": "can notify", "env - notify.sh": "can notify", "exec -a name notify.sh": "can notify",
+            "nice -n 5 caffeinate -i -w 12 notify.sh": "can notify", "time -o log notify.sh": "can notify", "nohup notify.sh": "can notify",
+            "timeout -s KILL 60 echo SD_REPORT_ATTENTION: a": "or if it asks", "env -u HOME claude -p 'print SD_REPORT_ATTENTION: a'": "or if it asks",
+            "env -u notify.sh true": "", "timeout -s KILL 60 cat notify.sh": "", "exec -a notify.sh true": "", "timeout 60": "",
+        }.items():
+            with self.subTest(command=command):
+                self.assertEqual(self.marks("speaks", {"job": f'JOB_COMMAND="{command}"\n' if '"' not in command else f"JOB_COMMAND='{command}'\n"})["job"][2], want)
+        for command in ("env -S notify.sh", "env -iSnotify.sh", "env --split-string=notify.sh", "env $OPTIONS notify.sh", "timeout $OPTIONS 60 notify.sh"):
+            with self.subTest(command=command):
+                self.assertIn("What else the command says was not read.", self.schedules({"job": f"JOB_COMMAND='{command}'\n"})["jobs"][0]["facets"]["speaks"]["text"])
+        self.assertEqual(self.marks("speaks", {"job": "JOB_COMMAND='notify.sh; env $OPTIONS true'\n"})["job"][2], "can notify", "what is read still counts")
+
     def test_a_longer_name_is_not_the_notification_it_holds(self):
         files = {name: f'JOB_COMMAND="{command}"\n' for name, command in {
             "line": "echo SD_REPORT_ATTENTION: look", "longer": "echo $MY_SD_REPORT_ATTENTION_OFF", "tool": "sh /srv/notify.sh -b", "end": "sh notify.sh",
@@ -356,7 +372,14 @@ class TheFacets(health.Collectors, ScreenCase):
         shell = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
         helpers = re.findall(r"^  function fseg\(.*?^  function help\(", shell, re.S | re.M)[0].rsplit("\n", 1)[0].rsplit("  // sd:5733", 1)[0]
         pre = (f"{before}PANELS.push('facets');\n(() => {{ const {{ html, plural }} = window.markup, num = String;\n{helpers}\n"
-               "window.shell.list = { ...window.shell.list, fseg, tok: ftok, fbar, count }; window.shell.filter = () => {};\n"
+               "window.shell.list = { ...window.shell.list, fseg, tok: ftok, fbar, count }; \n"
+               # shell.js's bar: one text per view, put back on shell:view and told by shell:filter; ?q= is the first view's.
+               "const SQ = {}; let text = '', on = null, said = null;\n"
+               "const set = v => { on = window.shell.view.current(); text = SQ[on] = v; const q = v.trim(), now = `${on}\\n${q}`; if (now === said) return; said = now;\n"
+               "  document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q, view: on } })); };\n"
+               "window.shell.filter = (...a) => { if (a.length) set(String(a[0])); return text.trim(); };\n"
+               "document.addEventListener('DOMContentLoaded', () => set(new URLSearchParams(location.search).get('q') || ''));\n"
+               "document.addEventListener('shell:view', e => { if (e.detail.id !== on) set(SQ[e.detail.id] || ''); });\n"
                "window.shell.row = () => new URLSearchParams(location.search).get('row'); })();\n"
                + SCRIPT.read_text(encoding="utf-8")
                + "\nconst press = (host, f, v) => ELS[host].listeners.click[0]({ currentTarget: null, target: { closest: s => s === '[data-f]' ? { dataset: { f, v } } : null } });\n"
@@ -480,6 +503,16 @@ ELS['facets-rows'].listeners.click[0]({ target: { closest: () => ({ dataset: { i
             self.assertGreater(R["names"], 0)
         for search, opens in (("?kind=other", ""), ("?q=tidy", ""), ("?kind=ai", "jobs")):
             self.assertNotEqual(self.view(now, search=search, opens=opens, before=first)["view"], "facets", (search, opens))
+
+    def test_a_link_that_opens_facets_keeps_its_text(self):
+        """The bar keeps one text per view, and the page opens on another view first."""
+        first = "PANELS.push('reports'); window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }];\n"
+        body = "R.names = names(); R.bar = shell.filter(); R.url = OUT.url; shell.view.show('reports'); R.other = shell.filter(); shell.view.show('facets'); await flush(); R.again = [names(), shell.filter()];"
+        for opens in ("", "facets"):
+            with self.subTest(opens=opens):
+                R = self.view(body, search="?kind=ai&q=Read", opens=opens, before=first)
+                self.assertEqual((R["names"], R["bar"], R["other"], R["again"]), (["reader"], "Read", "", [["reader"], "Read"]))
+                self.assertIn("q,read", R["url"])
 
     def test_a_link_opens_the_view_filtered(self):
         R = self.view("R.names = names();", search="?kind=ai&show=look")

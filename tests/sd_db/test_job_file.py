@@ -166,7 +166,7 @@ class TheJobFile(unittest.TestCase):
         for text in ("unset AB\n", "unset -f A\n", "echo 'unset A'\n", "# unset A\n", "x-unset A\n", "if x; then unset B; fi\n"):
             with self.subTest(text=text):
                 self.assertEqual(job_file.read(f"A=1\n{text}").values, {"A": "1"})
-        for text in ('unset "A"\n', "unset B 'A'\n", "unset $NAMES\n", "unset A[1]\n"):
+        for text in ('unset "A"\n', "unset B 'A'\n", "unset $NAMES\n", "unset A[1]\n", "unset A#c\n", "unset A#c d\n", "unset B A#\n", "unset -v A#c; B=1\n"):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "the names of an unset on line 2 are not told"):
                 job_file.read(f"A=1\n{text}")
 

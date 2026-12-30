@@ -21,7 +21,11 @@ SHELLS = {"sh", "bash", "dash", "ksh", "zsh"}
 STARTS = {*AGENTS, *SHELLS, "eval"}
 #: What may stand before a program: shell words, and programs that run the command they are given.
 LEADS = {"if", "then", "elif", "else", "while", "until", "do", "{", "!"}
-WRAPPERS = {"caffeinate", "command", "env", "exec", "gtimeout", "nice", "nohup", "time", "timeout"}
+#: Each program has the options whose value is the next word: the short ones' letters, then the long ones.
+WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "caffeinate": ("tw", ()), "command": ("", ()), "env": ("uCPa", ("--unset", "--chdir", "--argv0")), "exec": ("a", ()),
+    "nice": ("n", ("--adjustment",)), "nohup": ("", ()), "time": ("fo", ("--format", "--output")),
+    **dict.fromkeys(("gtimeout", "timeout"), ("ks", ("--kill-after", "--signal")))}
 #: claude's flags that name its tools.
 TOOL_FLAGS = ("--allowedTools", "--allowed-tools", "--tools")
 _ASSIGNED = re.compile(r"[A-Za-z_]\w*\+?=")
@@ -260,13 +264,33 @@ def _proof(prompt: bool, wanted: str) -> dict:
     return _facet("unknown", "not known", "Not known: the agent exits 0 whatever it concluded, and this page does not judge what the command does with the reply.")
 
 
+def _led(words: list[str]) -> list[str]:
+    """The words from the program on that shell words and wrappers lead to; [MANY] where a run or `env -S` names it."""
+    while words:
+        name = words[0].rsplit("/", 1)[-1]
+        if name not in WRAPPERS and name not in LEADS and not _ASSIGNED.match(words[0]):
+            break
+        words = words[1:]
+        if name not in WRAPPERS:
+            continue
+        short, long = WRAPPERS[name]
+        while words and words[0].startswith("-") and words[0] != "--":
+            if name == "env" and re.match(rf"--s|-(?!-)[^{short}]*S", words[0]):
+                return [MANY]
+            valued = words[0] in long or short and re.fullmatch(rf"-(?!-)[^{short}]*[{short}]", words[0])
+            words = words[2 if valued else 1:]
+        words = words[1:] if words[:1] == ["--"] else words
+        if words and MANY in words[0]:  # it may be options too
+            return [MANY]
+        words = words[1:] if name.endswith("timeout") else words  # its time limit
+    return words
+
+
 def _said(command: str) -> tuple[str, str]:
     """The words the shell `command` prints or gives an agent, and those it runs or gives one: `cat notify.sh` does neither."""
     says: list[str] = []
     runs: list[str] = []
-    for words in commands(command):
-        while words and (words[0].rsplit("/", 1)[-1] in LEADS | WRAPPERS or _ASSIGNED.match(words[0]) or _OWN.match(words[0])):
-            words = words[1:]
+    for words in map(_led, commands(command)):
         program, line = words[0].rsplit("/", 1)[-1] if words else "", " ".join(words)
         if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c\w*", word) for word in words):
             for inner in [" ".join(words[1:])] if program == "eval" else words[1:]:
@@ -289,6 +313,8 @@ def _speaks(text: str, prompt: bool) -> dict:
         return _facet("ok", "on failure", each + " This job can also print SD_REPORT_ATTENTION, which files a report.", "or if it asks")
     if re.search(r"(?<![\w.-])notify\.sh(?![\w-]|\.\w)", runs):
         return _facet("ok", "on failure", each + " This job also names notify.sh, which can notify you.", "can notify")
+    if MANY in runs.split("\n"):
+        return _facet("ok", "on failure", each + " What else the command says was not read.")
     return _facet("ok", "on failure", each)
 
 

@@ -104,7 +104,7 @@ def read(text: str) -> JobFile:
                 if opened and (word["closes"] != ")" or opened[-1] == "("):  # else it ends the pattern of a `case`
                     opened.pop()
             elif (names := _NAMES.match(text, word.end())) and "-f" not in names[0].split():
-                if re.match(r"[ \t]*[^\s;&|()<>#]", text[names.end():]):
+                if re.match(r"#|[ \t]*[^\s;&|()<>#]", text[names.end():]):  # a # that touches a name is part of it
                     refuse(word.start(), f"the names of an unset on line {text.count(chr(10), 0, word.start()) + 1} are not told")
                 runs = sure(command(code + text[last:word.start()]), names.end())
                 for name in set(re.findall(r"(?<![\w-])\w+", names[0])) & set(values):
