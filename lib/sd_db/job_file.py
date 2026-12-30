@@ -50,7 +50,7 @@ class JobFile(NamedTuple):
     about: str               # the other comment lines, as one
     headers: dict[str, str]  # "Done when" and "Review by", as far as the file has them; the last of two wins
     values: dict[str, str]   # each variable the file sets, the last of two; "$NAME" for one set where it may not run
-    own: str = ""            # the shell that runs when the file is sourced: no comment, and `JOB_X=x` for a job's setting that runs nothing
+    own: str = ""            # the shell that runs when the file is sourced: no comment, and an `x` for a prompt or a command that runs nothing
 
 
 def _unquoted(word: str, values: dict[str, str]) -> str:
@@ -87,7 +87,7 @@ def read(text: str) -> JobFile:
         before = code.strip()
         code += "" if part["comment"] or part[0] == "\\\n" else "x"
         bare = "" if part["comment"] else re.sub(r"\\.", "", part[0], flags=re.S)
-        own += between + ("" if part["comment"] else f"{part['name']}=x" if (part["name"] or "").startswith("JOB_") and not _NESTED.search(bare) else part[0])
+        own += between + ("" if part["comment"] else f"{part['name']}=x" if part["name"] in ("JOB_PROMPT", "JOB_COMMAND") and not _NESTED.search(bare) else part[0])
         if bare == "<<" or _NESTED.search(bare) and _HEREDOC.search(bare):
             raise ValueError("it has a heredoc, which this page does not read")
         if part["open"]:
