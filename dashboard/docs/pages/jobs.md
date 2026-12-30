@@ -40,8 +40,10 @@ and proof are not read, and a file with a heredoc is not read at all. An agent
 command's proof is "not known": only a prompt's `JOB_RESULT_OK` states one. A
 file whose settings the runner refuses says `refused`. A setting that the file
 unsets counts as not set. Speaks names `SD_REPORT_ATTENTION` only where the job
-prints it, and `notify.sh` only where the job runs it. A facet or a job that the
-answer does not hold whole reads "not read", and the other rows stay.
+prints it, and `notify.sh` only where the job runs it. Where only a run knows
+the program (`$RUNNER notify.sh`), each word after it may be the tool; with no
+such word, Speaks says that the command was not read in full. A facet or a job
+that the answer does not hold whole reads "not read", and the other rows stay.
 The view writes nothing.
 
 ## Cadence

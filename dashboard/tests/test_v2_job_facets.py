@@ -334,10 +334,28 @@ class TheFacets(health.Collectors, ScreenCase):
         }.items():
             with self.subTest(command=command):
                 self.assertEqual(self.marks("speaks", {"job": f'JOB_COMMAND="{command}"\n' if '"' not in command else f"JOB_COMMAND='{command}'\n"})["job"][2], want)
-        for command in ("env -S notify.sh", "env -iSnotify.sh", "env --split-string=notify.sh", "env $OPTIONS notify.sh", "timeout $OPTIONS 60 notify.sh"):
-            with self.subTest(command=command):
-                self.assertIn("What else the command says was not read.", self.schedules({"job": f"JOB_COMMAND='{command}'\n"})["jobs"][0]["facets"]["speaks"]["text"])
         self.assertEqual(self.marks("speaks", {"job": "JOB_COMMAND='notify.sh; env $OPTIONS true'\n"})["job"][2], "can notify", "what is read still counts")
+
+    def test_a_program_only_a_run_knows_hides_no_notification(self):
+        """Where the file does not name the program, each word after may be it: the job can notify, as its file names the tool."""
+        for command, want in {
+            "env PATH=$PATH /srv/notify.sh": "can notify", "nohup $HOME/bin/notify.sh": "can notify", "env -i A=$B notify.sh": "can notify", "timeout 60 env A=${B:-1} C=2 notify.sh": "can notify",
+            "xargs /srv/notify.sh": "can notify", "x | xargs -0 -n 1 -I {} /srv/notify.sh {}": "can notify", "xargs --max-args 2 sh /srv/notify.sh": "can notify", "xargs -P4 timeout 5 notify.sh": "can notify",
+            "timeout $LIMIT notify.sh": "can notify", "env $OPTIONS notify.sh": "can notify", "timeout $OPTIONS 60 notify.sh": "can notify", "$RUNNER notify.sh": "can notify",
+            "env -S notify.sh": "can notify", "env --split-string=notify.sh": "can notify", 'sh -c "$RUNNER /srv/notify.sh"': "can notify", '"$RUNNER" notify.sh': "can notify",
+            ". /srv/notify.sh": "can notify", "source notify.sh -b": "can notify", "trap '/srv/notify.sh failed' ERR; x": "can notify",
+            "env PATH=$PATH echo SD_REPORT_ATTENTION: a": "or if it asks", "x | xargs echo SD_REPORT_ATTENTION:": "or if it asks", "$RUNNER echo SD_REPORT_ATTENTION: a": "or if it asks",
+            "trap 'echo SD_REPORT_ATTENTION: a' EXIT": "or if it asks",
+            "env PATH=$PATH cat notify.sh": "", "nohup $HOME/bin/cat notify.sh": "", "xargs cat notify.sh": "", "xargs -a notify.sh true": "", "xargs -I notify.sh true": "",
+            "trap 'cat notify.sh' ERR": "", "$HOME/bin/tidy notify.sh": "", '"$ROOT/tidy.sh" notify.sh': "",
+        }.items():
+            with self.subTest(command=command):
+                self.assertEqual(self.marks("speaks", {"job": f'JOB_COMMAND="{command}"\n' if '"' not in command else f"JOB_COMMAND='{command}'\n"})["job"][2], want)
+        for command, said in {"env -iSnotify.sh": True, "env $OPTIONS true": True, "$RUNNER x": True, '"$RUNNER" x': True, 'sh -c "$RUNNER"': True,
+                              "env PATH=$PATH true": False, "nohup $HOME/bin/tidy": False, '"$ROOT/tidy.sh" x': False, "xargs true": False}.items():
+            with self.subTest(command=command):
+                text = self.schedules({"job": f'JOB_COMMAND="{command}"\n' if '"' not in command else f"JOB_COMMAND='{command}'\n"})["jobs"][0]["facets"]["speaks"]["text"]
+                self.assertEqual("What else the command says was not read." in text, said)
 
     def test_a_longer_name_is_not_the_notification_it_holds(self):
         files = {name: f'JOB_COMMAND="{command}"\n' for name, command in {

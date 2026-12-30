@@ -26,6 +26,8 @@ WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "caffeinate": ("tw", ()), "command": ("", ()), "env": ("uCPa", ("--unset", "--chdir", "--argv0")), "exec": ("a", ()),
     "nice": ("n", ("--adjustment",)), "nohup": ("", ()), "time": ("fo", ("--format", "--output")),
     **dict.fromkeys(("gtimeout", "timeout"), ("ks", ("--kill-after", "--signal")))}
+#: xargs runs its words too; `_agent` judges it apart.
+_LEADERS = {**WRAPPERS, "xargs": ("EIJLPRSadns", ("--arg-file", "--delimiter", "--max-args", "--max-chars", "--max-procs", "--process-slot-var"))}
 #: claude's flags that name its tools.
 TOOL_FLAGS = ("--allowedTools", "--allowed-tools", "--tools")
 _ASSIGNED = re.compile(r"[A-Za-z_]\w*\+?=")
@@ -265,23 +267,24 @@ def _proof(prompt: bool, wanted: str) -> dict:
 
 
 def _led(words: list[str]) -> list[str]:
-    """The words from the program on that shell words and wrappers lead to; [MANY] where a run or `env -S` names it."""
+    """The words from the program on that shell words and wrappers lead to. A first word ONE or MANY says that the file does
+    not name the program: each word after it may be the program. A word that only holds one is a path or a setting."""
     while words:
         name = words[0].rsplit("/", 1)[-1]
-        if name not in WRAPPERS and name not in LEADS and not _ASSIGNED.match(words[0]):
+        if name not in _LEADERS and name not in LEADS and not _ASSIGNED.match(words[0]):
             break
         words = words[1:]
-        if name not in WRAPPERS:
+        if name not in _LEADERS:
             continue
-        short, long = WRAPPERS[name]
+        short, long = _LEADERS[name]
         while words and words[0].startswith("-") and words[0] != "--":
             if name == "env" and re.match(rf"--s|-(?!-)[^{short}]*S", words[0]):
-                return [MANY]
+                return [MANY, *words]
             valued = words[0] in long or short and re.fullmatch(rf"-(?!-)[^{short}]*[{short}]", words[0])
             words = words[2 if valued else 1:]
         words = words[1:] if words[:1] == ["--"] else words
-        if words and MANY in words[0]:  # it may be options too
-            return [MANY]
+        if words[:1] == [MANY]:  # options, a time limit or the program
+            break
         words = words[1:] if name.endswith("timeout") else words  # its time limit
     return words
 
@@ -292,13 +295,14 @@ def _said(command: str) -> tuple[str, str]:
     runs: list[str] = []
     for words in map(_led, commands(command)):
         program, line = words[0].rsplit("/", 1)[-1] if words else "", " ".join(words)
-        if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c\w*", word) for word in words):
-            for inner in [" ".join(words[1:])] if program == "eval" else words[1:]:
+        if program in ("eval", "trap") or program in SHELLS and any(re.fullmatch(r"-\w*c\w*", word) for word in words):
+            for inner in [" ".join(words[1:])] if program == "eval" else words[1:]:  # a signal's name runs nothing
                 said, ran = _said(inner)
                 says, runs = [*says, said], [*runs, ran]
             continue
-        says += [line] if program in AGENTS or program in ("echo", "printf") else []
-        runs += [line] if program in AGENTS or program in SHELLS else words[:1]
+        hidden = program in (ONE, MANY)
+        says += [line] if hidden or program in AGENTS or program in ("echo", "printf") else []
+        runs += [line] if hidden or program in AGENTS or program in SHELLS or program in (".", "source") else words[:1]
     return "\n".join(says), "\n".join(runs)
 
 
@@ -313,7 +317,7 @@ def _speaks(text: str, prompt: bool) -> dict:
         return _facet("ok", "on failure", each + " This job can also print SD_REPORT_ATTENTION, which files a report.", "or if it asks")
     if re.search(r"(?<![\w.-])notify\.sh(?![\w-]|\.\w)", runs):
         return _facet("ok", "on failure", each + " This job also names notify.sh, which can notify you.", "can notify")
-    if MANY in runs.split("\n"):
+    if re.search(f"^[{ONE}{MANY}]( |$)", runs, re.M):  # a program the file does not name, and no word after it is the tool
         return _facet("ok", "on failure", each + " What else the command says was not read.")
     return _facet("ok", "on failure", each)
 
