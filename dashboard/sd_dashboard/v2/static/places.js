@@ -261,7 +261,7 @@
   // by key(row), else by id.
   const ROWS = {}, PUT = {}, sel = {}, RAW = {}, DETAILS = {};
   const shownView = () => window.shell?.view?.current?.();
-  // sd:11195: a view holds one panel, itself, or several (sd:11195): each [data-place-panel] in it,
+  // sd:11195: a view holds one panel, itself, or several: each [data-place-panel] in it,
   // keyed by its own id as a view was. A panel shows while its view does; a row belongs to the shown panel that read it.
   const shows = panel => PANELS.some(p => p.id === panel && p.view === shownView());
   const shownPanels = () => PANELS.filter(p => p.view === shownView()).map(p => p.id);
