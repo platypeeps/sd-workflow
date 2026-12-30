@@ -59,6 +59,8 @@ window.TODAY_PINNED = [];
   const GITHUB = window.SHELL_PAGES?.GitHub, REPOS = window.SHELL_PAGES?.Repos;
   // sd:16354: Briefs is a built-in plugin; with it off, Today has no brief to draw, nor a lane or a chip for them.
   const BRIEFS = !window.SHELL_PAGES || !!window.SHELL_PAGES.Briefs;
+  // The Activity plugin's (sd:16359): off, nothing answers /api/activity, so the Timeline draws none of its lanes and reads none.
+  const ACTIVITY = !window.SHELL_PAGES || !!window.SHELL_PAGES.Activity;
   const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/machines#view=sessions', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
     lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/jobs#view=reports', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
@@ -1355,7 +1357,7 @@ window.TODAY_PINNED = [];
   const LANES = [['landed', 'Landed', 18], ['jobs', 'Jobs', 40], ...(BRIEFS ? [['briefs', 'Briefs', 58]] : []), ['live', 'Live', 74]];
   // The Activity kinds and their lanes, moved from Activity's Cadence view (sd:5064). A kind is unknown when every source
   // behind it failed to read: its lane is hatched with the reason, as unknown is not zero.
-  const CORE_KINDS = [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
+  const CORE_KINDS = !ACTIVITY ? [] : [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
     { id: 'review', name: 'Reviews', src: ['review'] }, { id: 'command', name: 'Commands', src: ['command'] }];
   const KIND_Y = 92, KIND_STEP = 18;
   const SPAN = { '1h': 36e5, '24h': 864e5, '7d': 7 * 864e5 }, SPAN_SAID = { '1h': 'Last hour', '24h': 'Last 24 hours', '7d': 'Last 7 days' };
@@ -1368,6 +1370,7 @@ window.TODAY_PINNED = [];
   // Of overlapping reads only the newest draws; a failed one leaves no event from the last read.
   function loadActivity() {
     const n = ++AV.n; AV.seen = true;
+    if (!ACTIVITY) return Promise.resolve();
     return shell.getJSON('/api/activity?range=7d').then(doc => { if (n === AV.n) { AV.doc = doc; AV.error = ''; } },
       err => { if (n === AV.n) { AV.doc = null; AV.error = err.message || 'the read failed'; } }).then(() => { if (n === AV.n && DOC) dayTrack(); });
   }

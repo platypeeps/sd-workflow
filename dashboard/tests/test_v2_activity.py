@@ -1,4 +1,4 @@
-"""The v2 Activity page (sd:2111).
+"""The Activity page (sd:2111), a built-in plugin since sd:16359.
 
 What this slice promises: `/activity` answers under the shared policy and
 loads its script before `shell.js`; `/api/activity` is one 24-hour timeline
@@ -30,23 +30,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import activity_screen, places, server, v2
+from sd_dashboard import activity_screen, pack_library, places, server, v2
 from sd_dashboard.v2 import pages as registry
+from sd_dashboard.v2 import plugins
 from sd_dashboard.v2.pages import Area, Page, Read
-from sd_dashboard.v2.pages import activity as activity_page
 from sd_db import workflow, writes
 from sd_db.ship import note_merge
 from sd_db.testing import patience
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, built_ins_off, with_built_ins
 from test_now_screen import JobsBackend
 from test_v2_read import READ_SHELL
-from test_v2_registry import Registers
+from test_v2_shell_shared import TheRail
 from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
-ACTIVITY_JS = (V2 / "static" / "activity.js").read_text(encoding="utf-8")
+#: Activity is a built-in plugin (sd:16359): its page serves once `sd plugin list` names it.
+PLUGIN = pack_library().parent / "plugins" / "activity" / "pages"
+ACTIVITY_JS = (PLUGIN / "static" / "activity.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
 
@@ -354,11 +356,17 @@ class TheNotifications(ScreenCase):
         self.assertEqual({source for source, error in doc["sources"].items() if error}, {"notify"})
 
 
+def activity_api(case):
+    """The reads the Activity plugin's page registers, in the order it declares them."""
+    with_built_ins(case)
+    return [api.read for api in next(page for page in registry.PAGES if page.section == "Activity").api]
+
+
 class TheAreas(ScreenCase):
     """sd:15772: `/api/activity` gives each event the area its repo, its pull request's repo or its job belongs to."""
 
     def read(self):
-        return activity_page._read(types.SimpleNamespace(connection=self.connection, now=NOW, jobs=backend(self), parameters={}))
+        return activity_api(self)[0](types.SimpleNamespace(connection=self.connection, now=NOW, jobs=backend(self), parameters={}))
 
     def test_an_event_carries_its_repos_area_and_one_with_no_repo_is_personal(self):
         ids = seed(self)
@@ -378,7 +386,7 @@ class TheAreas(ScreenCase):
 
     def test_a_bad_range_is_refused_before_anything_is_read(self):
         asked = types.SimpleNamespace(connection=None, now=NOW, jobs=None, parameters={"range": ["90d"]})
-        self.assertEqual(activity_page._read(asked), (400, {"error": "Activity takes a range, 24h or 7d."}))
+        self.assertEqual(activity_api(self)[0](asked), (400, {"error": "Activity takes a range, 24h or 7d."}))
 
 
 class ThePluginEvents(ScreenCase):
@@ -389,6 +397,7 @@ class ThePluginEvents(ScreenCase):
     def setUp(self):
         super().setUp()
         seed(self)
+        self.activity = activity_api(self)[0]
 
     @staticmethod
     def page(events, section="Flags", route="/fl", area=None):
@@ -397,7 +406,7 @@ class ThePluginEvents(ScreenCase):
     def read(self, *pages, **asked):
         """`/api/activity` with `pages` as the registered plugin pages."""
         with patch.object(registry, "PAGES", [*v2.CORE, *pages]), patch.dict(activity_screen._asked, clear=True):
-            return activity_page._read(Read(connection=self.connection, database=self.path, now=NOW, jobs=backend(self), parameters=asked))
+            return self.activity(Read(connection=self.connection, database=self.path, now=NOW, jobs=backend(self), parameters=asked))
 
     @staticmethod
     def events(doc, kind="page:/fl"):
@@ -451,7 +460,7 @@ class ThePluginEvents(ScreenCase):
         read = Read(connection=self.connection, database=self.path, now=NOW, jobs=backend(self))
         with patch.object(registry, "PAGES", pages), patch.dict(activity_screen._asked, clear=True):
             with patch.object(activity_screen, "EVENT_SECONDS", 0.2):
-                docs = [activity_page._read(read), activity_page._read(read)]
+                docs = [self.activity(read), self.activity(read)]
             for doc in docs:
                 self.assertEqual(doc["sources"]["page:/fl"], "no answer in 0.2 seconds")
                 self.assertTrue([event for event in doc["events"] if event["k"] == "merge"])
@@ -459,7 +468,7 @@ class ThePluginEvents(ScreenCase):
             self.assertEqual(len(calls), 1, "one read of a page runs at a time")
             gate.set()
             activity_screen._asked["page:/fl"][1].result(patience(30))
-            self.assertEqual(len(self.events(activity_page._read(read))), 1, "the next visit reads again")
+            self.assertEqual(len(self.events(self.activity(read))), 1, "the next visit reads again")
         self.assertEqual(len(calls), 2)
 
     def test_the_read_gets_a_connection_of_its_own_that_cannot_write(self):
@@ -598,7 +607,7 @@ class TheWall(ScreenCase):
 
     def test_the_route_takes_only_a_day_and_places_each_landing(self):
         land(self, "First today", "2026-09-06T09:30:00Z")
-        ask = lambda **parameters: activity_page._wins(types.SimpleNamespace(  # noqa: E731
+        ask = lambda **parameters: activity_api(self)[1](types.SimpleNamespace(  # noqa: E731
             connection=self.connection, now=NOW, jobs=None, parameters=parameters))
         refused = (400, {"error": "The wall takes a day, as YYYY-MM-DD, and the browser's zone by its name."})
         for bad in ({"range": ["7d"]}, {"day": ["today"]}, {"day": ["2026-09-06", "2026-09-05"]}, {"day": ["2026-13-40"]},
@@ -636,7 +645,57 @@ class ThePage(BrowserSession):
         self.addCleanup(root.cleanup)
         self.backend = JobsBackend(root.name, jobs=[("nightly-sync", "failed", 7, None)])
         super().setUp()
+        with_built_ins(self)
         seed(self)
+
+    def off(self):
+        """Every built-in plugin turned off, and the dashboard started again."""
+        built_ins_off()
+        plugins.install()
+
+    def test_off_each_address_the_page_declares_answers_404(self):
+        """sd:16359: Activity is a built-in plugin. The addresses are the page's own: its route, reads and files."""
+        [page] = [page for page in v2.registry.PAGES if page.section == "Activity"]
+        assets = re.findall(r'"(/ui/[^"?]*activity\.(?:js|css))', self.request("/activity")[2])
+        self.assertEqual(len(assets), 2)
+        reads = [*page.routes, *(entry.path for entry in page.api if entry.path), *assets]
+
+        def answers():
+            return [self.request(path, headers={"Cookie": self.cookie})[0] for path in reads]
+
+        output = "/api/activity/executions/1"  # on, note 1 is no execution record
+        self.assertEqual(answers(), [200] * 5)
+        on = self.request(output, headers={"Cookie": self.cookie})[0]
+        self.off()
+        self.assertEqual(answers(), [404] * 5)
+        self.assertEqual((on, self.request(output, headers={"Cookie": self.cookie})[0]), (400, 404))
+
+    def test_the_older_execution_address_answers_404(self):
+        """sd:16359: a command's output is the page's read, under its own prefix; there is no redirect."""
+        self.assertEqual(self.request("/api/executions/1", headers={"Cookie": self.cookie})[0], 404)
+
+    def test_an_execution_read_refuses_a_bad_offset_and_a_note_past_the_store(self):
+        cookie = {"Cookie": self.cookie}
+        self.assertEqual(self.request("/api/activity/executions/1")[0], 403)
+        for ask in ("1?offset=-1", "1?offset=x", "1?offset=0&offset=1", "1?page=2", "9999999999999999999"):
+            with self.subTest(ask=ask):
+                self.assertEqual(self.request(f"/api/activity/executions/{ask}", headers=cookie)[0], 400)
+
+    def test_off_the_rail_draws_no_activity_entry(self):
+        """sd:16359: the rail's markup from the served sections, by address."""
+        def rail():
+            _, nav = TheRail().rail(before=self.request("/ui/sections.js")[2])
+            return re.findall(r'<a href="([^"]*)" data-section="(Activity)"', nav)
+
+        self.assertEqual(rail(), [("/activity", "Activity")])
+        self.off()
+        self.assertEqual(rail(), [])
+
+    def test_off_a_job_still_retries(self):
+        """sd:16359: the retry route is the core's, as Jobs and Today post it too."""
+        self.off()
+        status, _, out = self.post("/api/jobs/nightly-sync/retry", {"revision": "0" * 64})
+        self.assertEqual(status, 409, out)
 
     def test_the_route_answers_under_the_shared_policy(self):
         status, headers, body = self.request("/activity")
@@ -645,7 +704,7 @@ class ThePage(BrowserSession):
         self.assertIn("<title>Activity · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "activity.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "activity/activity.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
@@ -876,7 +935,7 @@ shellRun(cmd('asg.get'), C.get('run:{n}')); await flush(); R.details = ELS.detai
         answer = "(path) => [200, { state: 'finished', output: 'removed 3 worktrees', output_expired: null }]"
         out = self.run_page(f"shellRun(cmd('command.output'), C.get('cmd:{note}')); await flush(); R.details = ELS.details.html;",
                             answer)
-        self.assertEqual(out["gets"], ["/api/activity", f"/api/executions/{note}?offset=0"])
+        self.assertEqual(out["gets"], ["/api/activity", f"/api/activity/executions/{note}?offset=0"])
         self.assertIn("removed 3 worktrees", out["R"]["details"])
         self.assertEqual(out["toasts"], [[f"Output of note {note} shown in Details", False]])
         self.assertEqual(out["posts"], [])
@@ -982,7 +1041,7 @@ window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""", doc=do
     def test_activity_has_no_cadence_view(self):
         """pack sd:7681: the lane chart moved to Today's Timeline. Activity is its Timeline alone: no Cadence view, no
         lane chart, no hourly table, and no script that draws them."""
-        page = (V2 / "activity.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "activity.html").read_text(encoding="utf-8")
         # sd:15772: the events' view is named Events in the rail, under Activity with Reports and the two boards. Day
         # (sd:15868) is the one view beside it.
         self.assertIn("window.PAGE_VIEWS = [{ id: 'timeline', label: 'Events' }, { id: 'day', label: 'Day' }];", ACTIVITY_JS)
@@ -990,7 +1049,7 @@ window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""", doc=do
             self.assertNotIn(gone, page)
         for gone in ("cadence", "renderLanes", "#lanes", "chart-table"):
             self.assertNotIn(gone, ACTIVITY_JS)
-        self.assertNotIn(".lane-btn", (V2 / "static" / "activity.css").read_text(encoding="utf-8"))
+        self.assertNotIn(".lane-btn", (PLUGIN / "static" / "activity.css").read_text(encoding="utf-8"))
         self.assertNotIn('id="views"', page)
         self.assertNotIn("shell.views", ACTIVITY_JS)
 
@@ -998,8 +1057,8 @@ window.shell.view.areaSet(''); await flush(); R.back = ELS.rows.html;""", doc=do
         """pack sd:7681 review: dropping the lane chart took the filter bar's and the ledger's rules with it, so the repo
         list sat open in the flow and an empty note showed while [hidden]. Every class activity.html and activity.js
         draw has a rule in a stylesheet the page loads, and the rules that hide and float keep their declarations."""
-        page = (V2 / "activity.html").read_text(encoding="utf-8")
-        css = re.sub(r"/\*.*?\*/", "", (V2 / "static" / "activity.css").read_text(encoding="utf-8"), flags=re.S)
+        page = (PLUGIN / "activity.html").read_text(encoding="utf-8")
+        css = re.sub(r"/\*.*?\*/", "", (PLUGIN / "static" / "activity.css").read_text(encoding="utf-8"), flags=re.S)
         loaded = css + "".join((V2 / "static" / f).read_text(encoding="utf-8") for f in ("shell.css", "annunciator-strip.css"))
         drawn = {n for attr in re.findall(r'class="([^"]*)"', page + ACTIVITY_JS)
                  for n in re.sub(r"\$\{[^}]*\}", " ", attr).split() if re.fullmatch(r"[a-z][\w-]*[a-z0-9]", n)}
@@ -1328,7 +1387,7 @@ R.on = r.when(C.get('cmd:{self.ids['stopped']}')); R.primary = r.primary(C.get('
                   " : [500, { error: 'read past the end' }]")
         out = self.run_page(f"shellRun(cmd('command.output'), C.get('cmd:{note}')); await flush(); R.details = ELS.details.html;",
                             answer)
-        self.assertEqual(out["gets"], ["/api/activity", f"/api/executions/{note}?offset=0", f"/api/executions/{note}?offset=65536"])
+        self.assertEqual(out["gets"], ["/api/activity", f"/api/activity/executions/{note}?offset=0", f"/api/activity/executions/{note}?offset=65536"])
         self.assertIn("first page|second page", out["R"]["details"])
 
     # --- the filter bar: one compact row (operator, 2026-10-17: "they take up a lot of space") ---
@@ -1587,8 +1646,8 @@ showView('timeline'); await flush(); R.events = [ELS['wall-band'].hidden, OUT.ge
 
     def test_the_wall_keeps_the_floor(self):
         """Tokens only, motion on transform and opacity and none under reduced motion, and controls that stay in the page."""
-        css = (V2 / "static" / "activity.css").read_text(encoding="utf-8")
-        page = (V2 / "activity.html").read_text(encoding="utf-8")
+        css = (PLUGIN / "static" / "activity.css").read_text(encoding="utf-8")
+        page = (PLUGIN / "activity.html").read_text(encoding="utf-8")
         self.assertRegex(css, r"@media \(prefers-reduced-motion: no-preference\) \{\s*\.burst-ring \{ animation: wall-burst var\(--dur-lamp\) var\(--ease-out\) 1; \}")
         self.assertRegex(css, r"@keyframes wall-burst \{ from \{ transform: scale\([\d.]+\); opacity: 1; \} to \{ transform: scale\([\d.]+\); opacity: 0; \} \}")
         self.assertRegex(css, r"\.burst-ring \{[^}]*opacity: 0;")
@@ -1780,15 +1839,15 @@ R.band = ELS['wall-band'].hidden;""", doc=self.day_doc())
         """Under 900 px the timeline's rows become cards on a grid of its own cells. A band's table has other cells, which
         that grid laid over each other, so every rule of the block names the timeline, at no added specificity: the
         shell's rule that hides a row must still win."""
-        css = (V2 / "static" / "activity.css").read_text(encoding="utf-8")
+        css = (PLUGIN / "static" / "activity.css").read_text(encoding="utf-8")
         block = css.split("@media (max-width: 899px) {")[1].split("\n}")[0]
         selectors = [sel.strip() for rule in re.findall(r"([^{}]+)\{[^{}]*\}", block) for sel in rule.split(",")]
         self.assertGreater(len(selectors), 10)
         self.assertEqual([sel for sel in selectors if not sel.startswith(":where(#view-timeline) .ledger")], [])
 
     def test_the_day_view_keeps_the_floor(self):
-        css = (V2 / "static" / "activity.css").read_text(encoding="utf-8")
-        page = (V2 / "activity.html").read_text(encoding="utf-8")
+        css = (PLUGIN / "static" / "activity.css").read_text(encoding="utf-8")
+        page = (PLUGIN / "activity.html").read_text(encoding="utf-8")
         self.assertIn("window.PAGE_VIEWS = [{ id: 'timeline', label: 'Events' }, { id: 'day', label: 'Day' }];", ACTIVITY_JS)
         for part in ('<section id="view-day" aria-labelledby="day-h">', 'id="day-prev" aria-label="Day before"', 'id="day-next" aria-label="Day after"',
                      'id="day-today"', "<summary>The runs as a table</summary>"):
@@ -1810,9 +1869,7 @@ R.band = ELS['wall-band'].hidden;""", doc=self.day_doc())
         self.assertNotRegex(ACTIVITY_JS, r"e\.key === 'Escape' && active")
 
 
-class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "activity", "Activity", "/activity", ("/api/activity", "/api/activity/wins")
-
+class TheRegistration(unittest.TestCase):
     def test_activity_took_the_commands_section_so_the_rail_has_no_commands_entry(self):
         """sd:3391: Read output and Reconcile live on Activity's command rows; the classic Commands entry goes."""
         shell_js = (V2 / "static" / "shell.js").read_text(encoding="utf-8")

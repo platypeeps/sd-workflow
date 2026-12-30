@@ -4203,14 +4203,14 @@ R.msg = await cmd('item.apply').run(O, { notes: ['71', '73'] }).then(v => v.text
                  "entries": [{"name": "inspect", "label": "Inspect", "argv": ["/bin/x"], "screens": ["item"], "mutates": False,
                               "scope": "worktree", "placeholders": {}}]}
 
-    def registered(self, execute, prepare="[200, { execution: { note: 31 }, builds: [] }]"):
+    def registered(self, execute, prepare="[200, { execution: { note: 31 }, builds: [] }]", **page):
         port = self.ids["port"]
         inventory = {**self.INVENTORY, "item": port, "revision": self.row("port")["revision"]}
         answer = f"""(path) => path.startsWith('/api/palette?') ? [200, {json.dumps(inventory)}]
   : path === '/api/palette/prepare' ? {prepare} : path === '/api/palette/31/execute' ? {execute} : [404, {{ error: 'no answer' }}]"""
-        return self.run_page(f"""window.shell.ask = async a => ({{ yes: true, values: {{ command: 'inspect' }} }});
+        return self.run_page(f"""R.asked = []; window.shell.ask = async a => {{ R.asked.push(a.body || ''); return {{ yes: true, values: {{ command: 'inspect' }} }}; }};
 open({port}); await flush(); R.on = cmd('item.registered').when(C.get('{port}')); const reads = OUT.gets.length;
-cmd('item.registered').run(C.get('{port}')); await flush(); R.reads = OUT.gets.slice(reads);""", answer)
+cmd('item.registered').run(C.get('{port}')); await flush(); R.reads = OUT.gets.slice(reads);""", answer, **page)
 
     def reread(self, out, why):
         port = self.ids["port"]
@@ -4226,6 +4226,16 @@ cmd('item.registered').run(C.get('{port}')); await flush(); R.reads = OUT.gets.s
         self.assertEqual(out["posts"][0][1]["revision"], self.row("port")["revision"])
         self.reread(out, "after the run")
         self.assertIn(["Inspect ended with exit 0 · output in Activity", False], out["toasts"])
+
+    def test_off_a_registered_command_names_no_activity(self):
+        """sd:16359: with the Activity plugin off there is no page that holds the output, so no word sends the reader there."""
+        said = []
+        for execute in ("[200, { exit_code: 0 }]", "[504, { error: 'the command timed out' }]"):
+            out = self.registered(execute, prelude="globalThis.SHELL_PAGES = { Tasks: '/tasks' };\n")
+            said += [out["toasts"][-1][0], out["R"]["asked"][-1]]
+        self.assertEqual(said, ["Inspect ended with exit 0", "Runs now in the item's checkout.",
+                                "Inspect outcome unknown: the command timed out. Check what it did before running it again.",
+                                "Runs now in the item's checkout."])
 
     def test_a_registered_command_reads_the_rows_again_after_a_queued_build(self):
         out = self.registered("[500, {}]", prepare="[200, { execution: { note: 31 }, builds: [{ id: 8 }] }]")

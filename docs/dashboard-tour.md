@@ -73,7 +73,7 @@ The state of the machines and the jobs.
 
 Each entry answers one question. A plugin can add its own pages under one.
 
-- **Activity**: what happened? The merges, runner work and jobs of the last 24 hours.
+- **Activity**: what happened? The merges, runner work and jobs of the last 24 hours. It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Jobs**: what runs on a schedule, and what did it say? Its views are Reports, Schedules and Cadence.
 - **Machines**: are the machines well? Its views are Overview (the hub and its satellites), This machine, Services and Sessions.
 - **Metrics**: what does it cost, and how fast is it? Spend, delivery flow, review quality, cost and attention, and the settled contributions.

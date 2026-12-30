@@ -20,7 +20,7 @@ from unittest import mock
 from sd_dashboard import activity_screen, command_journal, publish_drain
 from sd_db import operations, runner_exec, writes
 
-from .support import ScreenCase
+from .support import ScreenCase, with_built_ins
 from .test_operations_actions import FakeBackend
 from .test_workflow_actions import BrowserSession
 
@@ -159,6 +159,7 @@ class ThePost(BrowserSession):
         self.assertIn("command journal: /api/jobs/failed-fixture/retry ran unrecorded", said.getvalue())
 
     def test_activity_shows_the_record_with_its_label_and_source(self):
+        with_built_ins(self)
         state = operations.job_state(self.connection, "failed-fixture", backend=self.backend)
         self.post("/api/jobs/failed-fixture/retry", {"revision": state["revision"]})
         [record] = records(self.connection)
@@ -166,7 +167,7 @@ class ThePost(BrowserSession):
         [event] = [e for e in doc["events"] if e["k"] == "command"]
         self.assertEqual((event["what"], event["source"], event["scope"], event["note"], event["s"]),
                          ("Run now · failed-fixture · exit 0", "dashboard", "dashboard", record["id"], "ok"))
-        status, _, body = self.request(f"/api/executions/{record['id']}", headers={"Cookie": self.cookie})
+        status, _, body = self.request(f"/api/activity/executions/{record['id']}", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200, body)
         self.assertIn("answered 200", json.loads(body)["output"])
 
