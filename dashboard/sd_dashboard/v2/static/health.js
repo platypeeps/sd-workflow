@@ -44,6 +44,11 @@ function nextOf(e, from) {
   }
   return null;
 }
+// A job's state is operations.inventory's: failed is warning, unknown and unloaded unknown, interrupted caution, the rest ok.
+// job-facets.js reads it, nextRun and human too.
+function jobState(j) {
+  return j.state === 'failed' ? 'warning' : ['unknown', 'unloaded'].includes(j.state) ? 'unknown' : j.state === 'interrupted' ? 'caution' : 'ok';
+}
 function human(schedule) {
   // No calendar is a manual job (sd:4965), JOB_SCHEDULE="manual"; launchd starts it only on Run now.
   if (!Array.isArray(schedule) || !schedule.length) return 'manual';
@@ -203,8 +208,6 @@ function human(schedule) {
   // ---------- Schedules (sd:11304; Management > Schedules until then) ----------
   // The Jobs view's document carries `schedules`: the launchd calendar jobs (management_screen.scheduled_jobs), or the
   // reason they were not read, which shows in place of the table, never as an empty one. Failed first, then by next run.
-  // A job's state is operations.inventory's: failed is warning, unknown and unloaded unknown, interrupted caution, the rest ok.
-  const jobState = j => j.state === 'failed' ? 'warning' : ['unknown', 'unloaded'].includes(j.state) ? 'unknown' : j.state === 'interrupted' ? 'caution' : 'ok';
   const cronOf = doc => (doc?.schedules?.jobs || []).map(j => ({ ...j, next: nextRun(j.schedule), rank: jobState(j) }))
     .sort((a, b) => (RANK[a.rank] - RANK[b.rank]) || a.next.localeCompare(b.next) || a.name.localeCompare(b.name));
   let CRON = [];
