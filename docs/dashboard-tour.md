@@ -28,7 +28,7 @@ What needs you, and what waits on a ruling.
   - **Briefs**: the routine briefs, new first. Mark one read, or mark all read.
     The Topics button opens the research topics the briefs follow, at `/briefs/topics`.
     It is a built-in plugin, off on a new install: Settings, under Plugins, turns it on or off.
-- **Decide**: the questions and rulings that wait on you, and the Ideas and Followups queues.
+- **Decide**: the questions and rulings that wait on you, and the Ideas and Followups queues. It is a built-in plugin, off on a new install: Settings, under Plugins, turns it on or off.
 - **Messages**: the Slack messages that the watchers flagged. It is a built-in plugin, off on a new install: Settings, under Plugins, turns it on or off.
 
 ### Work

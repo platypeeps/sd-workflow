@@ -31,7 +31,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from sd_dashboard import server, tasks_screen, v2
 from sd_db import connect, create_item, reads, set_item_fields, upsert_repo, workflow
 from sd_db.testing.family import patch_family
-from support import NOW, ScreenCase, transition, upsert_shadow
+from support import NOW, ScreenCase, transition, upsert_shadow, with_built_ins
 from test_v2_commands import DRAWN  # type: ignore[import-not-found]
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
@@ -456,6 +456,7 @@ class TheDocuments(ScreenCase):
     def test_the_read_counts_the_open_ideas_and_lists_none(self):
         """sd:15881: 761 open ideas were 0.9 MB of a read that only counts them; Decide's own read lists them. The
         capture box still takes a repository whose rows were all left out."""
+        with_built_ins(self)
         idea = self.item("An idea", kind="idea", repo=self.repo("/repos/ideas-only"))
         parked = self.item("A parked idea", kind="idea")
         workflow.edit_item(self.connection, parked, {"parked": True}, who="operator")
@@ -1351,6 +1352,21 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
                 self.assertIn('<a href="/decide?area=all#view=followups">Followups 1</a>', out["R"]["link"])
         self.assertEqual(out["areaCounts"][""]["personal"], 2, "the seeded task and work row; its followup is Decide's")
 
+    def test_off_tasks_lists_the_ideas_and_followups(self):
+        """sd:16357: with the Decide plugin off its tabs are gone, so the board lists their rows and links no tab."""
+        self.doc = self.read()
+        row = self.doc["rows"][0]
+        self.doc["rows"] = [*self.doc["rows"], {**row, "id": 906, "title": "A hand idea", "kind": "idea"},
+                            {**row, "id": 907, "title": "Reply to the operator", "kind": "followup"}]
+        self.doc["decide"] = {"ideas": 0, "followups": 0}
+        out = self.run_page("R.off = [{ kind: 'idea' }, { kind: 'followup' }].map(t => window.shell.onDecide(t, new Set(['idea'])));"
+                            " R.board = ELS['view-board'].html; R.link = ELS['decide-link'].html;",
+                            prelude="globalThis.SHELL_PAGES = { Tasks: '/tasks' };\n")
+        self.assertEqual(out["R"]["off"], [None, None])
+        for title in ("A hand idea", "Reply to the operator"):
+            self.assertIn(title, out["R"]["board"])
+        self.assertNotIn("/decide", out["R"]["link"])
+
     def test_a_followup_a_run_filed_stays_on_the_tasks_board(self):
         """Lane review of build/sd-3311 (sd:11218): TD.shape dropped the row's `machine` flag, so the page's onDecide
         sent a run-filed followup to Decide's Followups, which leaves it out: it sat on no page."""
@@ -1394,6 +1410,7 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
     def test_the_document_counts_each_decide_tab_and_its_badge_leaves_them_out(self):
         """sd:11216: /api/tasks counts the open ideas and followups each Decide tab lists, and Tasks' badge, which no
         longer lists them, counts neither; each row carries its creation time and who owes a followup."""
+        with_built_ins(self)
         before = tasks_screen.document(self.connection, now=NOW)["attention"]
         late = create_item(self.connection, kind="followup", title="Owed and late", status="planning", due="2000-01-01")
         theirs = create_item(self.connection, kind="followup", title="They owe it", status="planning",
@@ -4896,7 +4913,7 @@ class TheQueuesMoved(unittest.TestCase):
 class TheRegistration(Registers, unittest.TestCase):
     page, section, route, api = "tasks", "Tasks", "/tasks", ("/api/tasks", "/api/tasks/start-next", "/api/tasks/start-next/run",
                                                            "/api/tasks/build/plan", "/api/tasks/build", "/api/tasks/preview", "/api/tasks/1", "/api/tasks/sweep", "/api/tasks/sweep/status",
-                                                           "/api/why")
+                                                           "/api/why", "/api/decisions/answer")
 
 
 class TheDocumentLinks(ScreenCase):

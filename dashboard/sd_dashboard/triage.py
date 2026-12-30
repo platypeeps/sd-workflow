@@ -93,7 +93,7 @@ def declined(connection, kind: str) -> list[dict]:
 
 
 def leads(connection, *, now: str) -> dict:
-    """`GET /api/triage/leads`: the waiting news leads, the declined ones and what the Decline starts at (sd:14362)."""
+    """`GET /api/decide/leads`: the waiting news leads, the declined ones and what the Decline starts at (sd:14362)."""
     return {"pool": pool(connection, "lead", now=now), "declined": declined(connection, "lead"), "defaults": LEAD_DEFAULTS}
 
 

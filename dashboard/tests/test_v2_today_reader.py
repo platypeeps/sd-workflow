@@ -21,7 +21,7 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
-from sd_dashboard import now_screen, queue_screen, v2
+from sd_dashboard import now_screen, pack_library, queue_screen, v2
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend, fleet_document, repo
 from test_today_needs import blocked, lane, work
@@ -1794,7 +1794,9 @@ R.hour = Date.parse(OUT.posts[0][1].until) - t0;""")
         self.assertTrue(3590e3 <= out["R"]["hour"] <= 3610e3, out["R"]["hour"])
 
 
-DECISIONS_JS = (V2 / "static" / "decisions.js").read_text(encoding="utf-8")
+#: Decide is a built-in plugin (sd:16357).
+DECIDE = pack_library().parent / "plugins" / "decide" / "pages" / "static"
+DECISIONS_JS = (DECIDE / "decisions.js").read_text(encoding="utf-8")
 
 
 class TheBadge(ReaderCase):
@@ -1815,7 +1817,7 @@ class TheBadge(ReaderCase):
                   + "\nwindow.shell.attention = a => { if (a) window.PAGE_ATTENTION = a; OUT.attention.push(window.PAGE_ATTENTION); };"
                   + f"\nconst DOC0 = {json.dumps(now)}, DECISIONS = {json.dumps({'decisions': decisions})};\n"
                   + "ANSWER = (path, body) => path === '/api/now' ? [200, DOC0]"
-                    " : path === '/api/decisions' ? [200, DECISIONS]"
+                    " : path === '/api/decide/decisions' ? [200, DECISIONS]"
                     " : [200, { revision: 'b'.repeat(64), ruling: { id: 99, kind: 'decision', body: 'x' } }];\n"
                   + SNOOZE_JS + COMMANDS_JS + TASK_DETAILS_JS + TODAY_JS + "\n" + DECISIONS_JS
                   + "\nvar R = {};\nconst click = (note, i) => ELS.decisions.listeners.click[0]({ target: { closest: s => s === 'button[data-option]'"
@@ -1848,7 +1850,7 @@ class TheBadge(ReaderCase):
         self.assertEqual(out["attention"][-1], {"state": "warning", "n": 1, "what": "broken rows"})
 
 
-DECIDE_JS = (V2 / "static" / "decide.js").read_text(encoding="utf-8")
+DECIDE_JS = (DECIDE / "decide.js").read_text(encoding="utf-8")
 
 
 class TheDecideBadge(unittest.TestCase):
@@ -1862,7 +1864,7 @@ class TheDecideBadge(unittest.TestCase):
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL
                   + "\nwindow.shell.attention = a => OUT.attention.push(a);\n"
                   + f"\nvar LIST = {json.dumps({'decisions': [decision, {**decision, 'note': 8}]})};\n"
-                  + "ANSWER = (path, body) => path === '/api/decisions' ? [200, LIST]"
+                  + "ANSWER = (path, body) => path === '/api/decide/decisions' ? [200, LIST]"
                     " : [200, { revision: 'b'.repeat(64), ruling: { id: 99, kind: 'decision', body: 'x' } }];\n"
                   + DECIDE_JS + "\n" + DECISIONS_JS
                   + "\nvar R = {};\nconst click = (note, i) => ELS.decisions.listeners.click[0]({ target: { closest: s => s === 'button[data-option]'"
@@ -2070,6 +2072,19 @@ ROWS_EL.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dat
         self.assertIn("dark:sessions", off["R"]["details"])
         self.assertNotIn("/machines", off["R"]["details"])
         self.assertTrue(off.get("gone"))
+
+    def test_the_foot_reads_whole_with_decide_or_machines_off(self):
+        """sd:16361: Decide and Machines are both built-in plugins, and each takes its own part of the line with it."""
+        [foot] = re.findall(r'<p class="foot" id="foot">(.*?)</p>', (V2 / "today.html").read_text(encoding="utf-8"))
+        decide, machines, last = ("The decisions and review questions wait on Decide.", "The findings wait on Machines.",
+                                  "sd today prints the full status.")
+        for off, said in (((), [decide, machines, last]), (("decide",), [machines, last]), (("machines",), [decide, last]),
+                          (("decide", "machines"), [last])):
+            with self.subTest(off=off):
+                left = foot
+                for name in off:
+                    left = re.sub(rf'<span id="foot-{name}">.*?</span>', "", left)
+                self.assertEqual(re.sub(r"<[^>]+>", "", left), " ".join(said))
 
     def test_a_broken_row_with_no_fix_gains_one_on_the_row_and_in_details(self):
         """pack sd:8113: a broken row no Fix serves (the pull request collector) shows review-and-fix among its icons and

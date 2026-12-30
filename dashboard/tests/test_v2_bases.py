@@ -20,7 +20,7 @@ from unittest.mock import patch
 import test_v2_tasks
 from sd_dashboard import tasks_screen, triage
 from sd_db import create_item, workflow
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, with_built_ins
 from test_workflow_actions import BrowserSession
 
 BASE = "System/Databases/Blog Ideas"
@@ -240,6 +240,7 @@ class TheLeadsQueue(Bases, BrowserSession):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         patcher = patch("sd_db.records.plugin_entries", return_value=[entry("db"), LEAD])
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -258,7 +259,7 @@ class TheLeadsQueue(Bases, BrowserSession):
                            fields={"kind": "lead", "score": score, "dateCreated": made}, created_at=made)
 
     def read(self):
-        status, _, body = self.request("/api/triage/leads", headers={"Cookie": self.cookie})
+        status, _, body = self.request("/api/decide/leads", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200, body)
         return json.loads(body)
 

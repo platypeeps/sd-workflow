@@ -1,5 +1,5 @@
 """Briefs (sd:2112): the routine briefs the workflow database holds (sd:3459), each read on its item page. An adversarial
-review's brief lists its recommendations from `/api/briefs/<item>/recommendations` (sd:5064, `review_screen`). Publish to
+review's brief lists its recommendations from `/api/briefs/<item>/recommendations` and rules each at `/api/briefs/rule` (sd:5064, `review_screen`). Publish to
 posts /api/briefs/publish, its untick /api/briefs/unpublish (sd:5489), and Publish now /api/briefs/publish-now, whose run is read at /api/briefs/publish-now/<id> (sd:5102). Mark read posts
 /api/briefs/read, and the rail badge counts the new briefs (sd:11229). Topics is this page's second document, at /briefs/topics
 (sd:15977): Briefs opens it, and the rail lists no entry for it.
@@ -35,6 +35,12 @@ def _recommendations(read):
     if item > review_screen.MAX_ID:
         return 404, {"error": "No such brief."}
     return review_screen.recommendations(read.connection, item)
+
+
+def _rule(payload, principal):
+    from sd_dashboard import review_screen
+
+    return review_screen.rule_request(payload)
 
 
 def _publish(payload, principal):
@@ -76,6 +82,7 @@ PAGE = Page(
     more=((r"/briefs/topics", "topics.html"),),
     api=(Api("/api/briefs", _read),
          Api(pattern=RECOMMENDATIONS, example="/api/briefs/7/recommendations", read=_recommendations),
+         Api("/api/briefs/rule", write=_rule),
          Api("/api/briefs/publish", write=_publish), Api("/api/briefs/unpublish", write=_unpublish),
          Api("/api/briefs/publish-now", write=_drain), Api("/api/briefs/read", write=_mark_read, limit=READ_BYTES),
          Api(pattern=r"/api/briefs/publish-now/drain-[A-Za-z0-9._-]+",

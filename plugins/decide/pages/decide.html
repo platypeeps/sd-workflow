@@ -2,26 +2,26 @@
 <!--
   Decide (sd:5781), at /decide: what waits on a ruling, in four views. /review, the old address, is a 404
   since sd:11307.
-  Decisions (sd:3012, Today's view until sd:5781): /api/decisions, read by decisions.js when the page opens and on Read
+  Decisions (sd:3012, Today's view until sd:5781): /api/decide/decisions, read by decisions.js when the page opens and on Read
   again; a choice posts /api/decisions/answer. A review batch's questions (sd:3709) are not rows here: one line under the
   table counts them and opens Scoring. Rulings by session (pack sd:6015): the same read's last 7 days of decision notes,
-  one group per session; Reverse posts /api/decisions/reverse and reopens the question.
+  one group per session; Reverse posts /api/decide/decisions/reverse and reopens the question.
   Scoring (sd:3709, the Review page until sd:5781): the labelling queue (design docs/work/2026-10-12-review-queue, Queue
   UX). No design source page: built on the v2 shell from ui-design products/system/design.md (Keys: digits 1-9 on Scoring)
-  and foundation/. Data: /api/review (review_screen.document: each open batch and its questions, open or reviewed; a blind
+  and foundation/. Data: /api/decide/review (review_screen.document: each open batch and its questions, open or reviewed; a blind
   or sealed batch sends text, options and label only), read when the page opens, on Read again and after a failed or stale
   write. Scoring bands its rows by batch, a fold each, under which the batch's purpose, rubric and feeds show (sd:5759);
   each row carries its question, context, recommendation, option buttons and a checkbox (sd:5123, sd:5497); a blind or
   sealed batch's recommendation shows only once its question is ruled. The bar over the table labels every selected row.
-  The page has no Details pane. Advisory sweep (sd:9505): /api/review's sweeps, one row per week of the weekly
+  The page has no Details pane. Advisory sweep (sd:9505): /api/decide/review's sweeps, one row per week of the weekly
   advisory sweep: its RESULT counts and cap shortfall from the job's log, and its filed items done of all it filed.
-  Writes: /api/review/rule (a label, one per question, from a row or the bar) and /api/review/withdraw (its Undo, or a
+  Writes: /api/decide/review/rule (a label, one per question, from a row or the bar) and /api/decide/review/withdraw (its Undo, or a
   reviewed row's Withdraw label), each sd_db.review, the code sd db review runs;
   a comment (n) posts the shell capture's note route on the batch as "On note #N: ...". Download reads
-  /api/review/<item>/export, the lines sd db review export writes. Nothing here is sample data.
+  /api/decide/review/<item>/export, the lines sd db review export writes. Nothing here is sample data.
   Ideas and Followups (sd:11216): the queues Tasks no longer lists, from /api/tasks (decide-queue.js). Ideas shows one
   card at a time, the oldest first, drawn by item-view.js, the item page's renderer; Followups splits I owe from Others owe me.
-  News leads (sd:14362), under Ideas: /api/triage/leads, the newsroom leads in their inbox with score and age; its Decline
+  News leads (sd:14362), under Ideas: /api/decide/leads, the newsroom leads in their inbox with score and age; its Decline
   asks first, names the rows and posts /api/triage/decline.
   The Area pick narrows Decisions, Ideas and Followups (sd:15783). Each tab counts what waits there; the rail badge is the Decisions and Scoring sum (pages/decide.py).
 -->
@@ -37,8 +37,8 @@
 <script src="/ui/annunciator-strip.js"></script>
 <link rel="stylesheet" href="/ui/shell.css">
 <link rel="stylesheet" href="/ui/annunciator-strip.css">
-<link rel="stylesheet" href="/ui/decisions.css">
-<link rel="stylesheet" href="/ui/review.css">
+<link rel="stylesheet" href="/ui/decide/decisions.css">
+<link rel="stylesheet" href="/ui/decide/review.css">
 <link rel="stylesheet" href="/ui/item.css">
 </head>
 <body data-page="Decide" data-scope="fleet">
@@ -160,12 +160,12 @@
 </main>
 </div>
 <script src="/ui/sections.js"></script>
-<script src="/ui/decide.js"></script>
-<script src="/ui/review.js"></script>
-<script src="/ui/decisions.js"></script>
+<script src="/ui/decide/decide.js"></script>
+<script src="/ui/decide/review.js"></script>
+<script src="/ui/decide/decisions.js"></script>
 <script src="/ui/item-view.js"></script>
 <script src="/ui/commands.js"></script>
-<script src="/ui/decide-queue.js"></script>
+<script src="/ui/decide/decide-queue.js"></script>
 <script src="/ui/shell.js"></script>
 </body>
 </html>
