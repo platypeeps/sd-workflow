@@ -62,7 +62,7 @@ Cheap work that has to be redone is not cheap. If a smaller model needs three at
 
 ## Look at it once a week
 
-`sd` shows spend, retries and cancelled builds under **Metrics** in the dashboard. A run that recorded no cost reads as unknown there, not as zero.
+`sd` shows spend, retries and cancelled builds under **Metrics** in the dashboard, a built-in plugin that Settings, under Plugins, turns on. A run that recorded no cost reads as unknown there, not as zero.
 Ask what the most expensive finished task was, and whether it was worth it. Then ask what the cancelled work cost.
 A subscription's dollar figures are estimates at API prices. Use them to compare tasks; they are not your bill.
 
