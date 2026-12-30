@@ -40,6 +40,7 @@ The work items and where they stand.
   - **Checkouts**: the worktrees, merged branches and missing checkouts of this machine, with their cleanup.
   - **Repos**: the repository table and each repository's settings.
 - **Tickets**: the tickets assigned to you, filed by you or watched. A plugin can add the tickets of its own tracker.
+  It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Tasks**: every item except ideas and your followups, with its notes, status and controls.
   Each item also has its own page at `/items/<n>`.
 - **Research** and **Writing**: the research repositories, and each writing piece with its stage.
@@ -54,7 +55,7 @@ What you keep and read.
   - **Learning**: one list of books, articles, courses and videos. Its built-in plugin is Vault: Settings, under Plugins, turns it off.
   - **Studio**: the creative projects and their files.
 - **Notes**: the last seven days, with merges, items and, while Vault is on, the daily note. It is a built-in plugin: Settings, under Plugins, turns it off.
-- **Skills**: the skills the pack ships, and the repositories watched for ideas.
+- **Skills**: the skills the pack ships, and the repositories watched for ideas. It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Watches**: the company and product watches.
 
 ### Areas

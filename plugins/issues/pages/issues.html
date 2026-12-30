@@ -6,9 +6,9 @@
   policy.issues repo's open third-party issues no item carries, File as item posts /api/items with the ref; pack sd:7787
   adds a checkbox per row and one in the head for the rows shown, for the shell's bulk bar. sd:16106: Intake pages over
   the shared pager, and a pick on another page leaves the set. Both are
-  /api/github/issues (issues.document, issues.intake), read by github.js when either view first shows and on Read
+  /api/issues (issues.document, issues.intake), read by github.js when either view first shows and on Read
   again; issues.js draws them. An issue row of either selects into Details (sd:5877), from what the same read carries.
-  Hide and Unhide (sd:6175) on a row of either post /api/github/issues/view; Open | Hidden, at each filter bar's left
+  Hide and Unhide (sd:6175) on a row of either post /api/issues/view; Open | Hidden, at each filter bar's left
   (sd:6701), is ?hidden=1. Sync from GitHub, on both views, starts shadow-sync-nightly through the shared Run now
   (pack sd:6702); github.js draws the line, as on GitHub.
   Local categories (pack sd:7708): Your issues groups its Jira rows by the operator's categories, one group open at a time,
@@ -81,7 +81,7 @@
 <script src="/ui/sections.js"></script>
 <script src="/ui/commands.js"></script>
 <script src="/ui/github.js"></script>
-<script src="/ui/issues.js"></script>
+<script src="/ui/issues/issues.js"></script>
 <script src="/ui/shell.js"></script>
 </body>
 </html>

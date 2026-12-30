@@ -6,31 +6,40 @@ every POST. On a copy it answers only the POSTs in `ROWS`, whose handlers write 
 nothing else: any other may start a process, call out, write a file or open the live database by its default path. So a
 new route is refused until someone has read its handler and listed it; `test_preview_mode` enumerates them all.
 
-`panel` is what a preview item's own page says of it, on any server (sd:16350): its switch, its addresses, its slices and
-its size. The size (sd:16351) recommends and never blocks; `size_rows` is Today's row for each item whose size is not fine.
+`panel` is what a preview item's own page says of it, on any server (sd:16350): its switch, its addresses, its slices,
+its size and its four controls (sd:16352), which `request` answers. The size (sd:16351) recommends and never blocks;
+`size_rows` is Today's row for each item whose size is not fine.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from sd_db import activity_reads, pr_attention, reads, repos, teammate
 from sd_db import paths as keys
 from sd_db.brief import checked_out_branch
+from sd_db.database import transaction
 from sd_db.errors import SdDbError
 from sd_db.protection import github_slug
+from sd_db.writes import SettingStale
 
-from . import pack_module
+from . import pack_module, runtime
 from .lane_runs import _instant, _span
 from .places import PULL
 
-__all__ = ["ROWS", "live", "mode", "panel", "refusal", "size_rows"]
+__all__ = ["ROWS", "live", "mode", "panel", "refusal", "request", "size_rows"]
 
 #: The item whose switch shows preview mode's own unfinished parts, the panel first; its last slice removes this.
 TRAIN = 15925
+#: What an item turns on that is no page of its own (`Page.preview`): each `preview_on` that guards a part of a page.
+PARTS = {TRAIN: ("the Preview panel on an item's page", "the route /api/tasks/preview", "Today's row for a preview item that is too big")}
+#: The panel's controls: Start preview, Stop preview, Turn on for everyone and Turn off.
+ACTIONS = ("start", "stop", "on", "off")
 #: A slice's states, in the panel's order.
 STATES = ("building", "lane", "waiting", "landed")
 #: Why a slice waits when its run ended and the lane has no entry for it: the ones the size check counts.
@@ -45,7 +54,8 @@ ADVICE = {"big": "Land what is reviewed now. Split what is left by area into sli
 TEAM = ("org", "external")
 
 #: Left out on purpose: `/stage`, `/park` and `/revive` queue Drive copies, `/experiment` goes to Notion, Settings
-#: and the repository settings write through `sd`'s own connection, and Notes writes the vault.
+#: and the repository settings write through `sd`'s own connection, Notes writes the vault, and
+#: the panel's controls (`request`) write the live `sd.preview` row.
 ROWS = (
     r"/api/items(/[1-9][0-9]*(/status|/notes|/cancel|/cancel-task)?)?",
     r"/api/notes/[1-9][0-9]*/(resolve|answer)",
@@ -53,7 +63,7 @@ ROWS = (
     r"/api/decisions/(answer|reverse)",
     r"/api/review/(rule|withdraw)",
     r"/api/contributions/(acknowledge|dismiss|task|view)",
-    r"/api/github/issues/(categories|view)",
+    r"/api/issues/(categories|view)",
     r"/api/(designs|documents)/view",
     r"/api/(briefs|slack)/read",
     r"/api/(snooze|triage/decline)",
@@ -109,26 +119,158 @@ def _places(connection, lib) -> dict[str, list[tuple]]:
 
 
 def panel(connection, item: int, now: str) -> dict | None:
-    """The Preview panel of `item`'s page (sd:16350); None for an item no switch and no `preview` declaration names, and
-    for every item while `TRAIN` is off. A switch that does not read is `error`: unknown, never off.
+    """The Preview panel of `item`'s page (sd:16350); None for an item no switch and no `preview` declaration names that
+    Start preview cannot name either, and for every item while `TRAIN` is off. A switch that does not read is `error`: unknown, never off.
 
-    `state` is `item`'s own switch: `everyone` (the `sd.preview` row), `here` (this server's `SD_PREVIEW`) or `off`.
+    `state` is `item`'s own switch: `everyone` (the `sd.preview` row), `here` (this server's `SD_PREVIEW`), `off`,
+    or `none` for an item that is no preview item yet, which has no places, slices or size.
     The row is the live store's, as the pages registry reads it, never `connection`'s: a copy's is up to a day old.
     `places` is each repository whose declaration names `item`, with its address, None where it runs no preview.
-    `size` is `_size`'s.
+    `size` is `_size`'s. `controls` is each of `ACTIONS` with `why` it is off, "" when it is offered.
+    `turns` names what the item turns on, and `restart` is the line that makes a changed row take effect, or "".
     """
     lib = pack_module("sd_lib")
     places = _places(connection, lib).get(str(item), [])
     try:
-        everyone = str(item) in (lib.core_setting("preview") or "").split(",")
-        here = str(item) in lib.preview_items()
-        if not (everyone or here or places) or not lib.preview_on(TRAIN):
+        held = lib.core_setting("preview")
+        shown = lib.preview_items()
+        if not lib.preview_on(TRAIN):
             return None
     except (lib.ConfigError, SdDbError) as problem:
         return {"error": str(problem)}
+    everyone, here = str(item) in (held or "").split(","), str(item) in shown
+    controls = {action: {"why": why} for action, (why, _) in _controls(connection, lib, item, places, held).items()}
+    said, served, hidden = _turns(item)
+    # A page registers when the server starts, so a row that moved since then is pending. A preview server follows its variable.
+    pending = not shown and (hidden if everyone else served)
+    document = {"error": "", "turns": said, "restart": f"launchctl kickstart -k gui/{os.getuid()}/{runtime.LABEL}" if pending else ""}
+    if not (everyone or here or places):
+        return None if controls["start"]["why"] else {**document, "state": "none", "controls": controls}
     slices, size = _measured(connection, lib, item, places, now)
-    return {"error": "", "state": "everyone" if everyone else "here" if here else "off",
+    return {**document, "state": "everyone" if everyone else "here" if here else "off", "controls": controls,
             "places": [place for _, _, place in places], "slices": slices, "size": size}
+
+
+def _turns(item: int) -> tuple[list[str], bool, bool]:
+    """What `item` turns on for everyone, each part named, and whether this server serves some page of it and hides some."""
+    from .v2 import pages
+
+    served = [page for page in (*pages.PAGES, *pages.PARTS) if page.preview == item]
+    hidden = [page for page in pages.OFF.values() if page.preview == item]
+    said = list(PARTS.get(item, ()))
+    for page in (*served, *hidden):
+        if page.routes:  # a plugin's part (sd:16358) has none
+            said.append(f"the page {page.section} at {', '.join(page.routes)}")
+        said += [f"the route {route.path or route.pattern}" for route in (*page.api, *page.raw)]
+        said += [f"the route {upload.path}" for upload in page.uploads]
+        said += [f"the job {action.label}" for action in page.actions]
+    return said, bool(served), bool(hidden)
+
+
+def _controls(connection, lib, item: int, places: list[tuple], held: str | None) -> dict[str, tuple[str, Any]]:
+    """By action, `(why it is off or "", the value it writes)`; an action that is off has no value. None gives an `sd` line:
+    `sd db repo declare` and `sd config set` replace the whole row, so a copied one would undo a change made since.
+
+    Start preview and Stop preview write the `preview` declaration of `item`'s repository, whose service
+    Health's Services starts and stops. The other two write the `sd.preview` row, `held` being what it holds.
+    """
+    row, name = reads.item_by_id(connection, item), str(item)
+    own = repos.row_for(connection, row["repo"]) if row and row["repo"] else None
+    off: dict[str, str] = {}
+    value: Any = {}
+    if own is None:
+        off["start"] = off["stop"] = "the item has no registered repository"
+    else:
+        try:
+            value = (repos.declarations(connection, own["path"]) or {}).get("preview")
+            problems = "; ".join(lib.declaration_problems("preview", value)) if value is not None else (
+                f"{repos.short(own['path'])} declares no preview: sd db repo declare sets one")
+        except SdDbError as problem:
+            problems = str(problem)
+        if problems:
+            off["start"] = off["stop"] = problems
+            value = {}
+    trains = value.get("trains") or {}
+    if row and value:
+        if name in trains:
+            off["start"] = "its repository's preview names this item already"
+        elif row["kind"] != "task" or row["status"] == "done":
+            off["start"] = "only a task that is not closed starts a preview"
+        if name not in trains:
+            off["stop"] = "its repository's preview does not name this item"
+    ids = held.split(",") if held else []
+    if name in ids:
+        off["on"] = "it is on for everyone already"
+    else:
+        off["off"] = "it is not on for everyone"
+        off["on"] = "start its preview first" if not places else (
+            next((place["error"] for _, _, place in places if place["error"]), "")
+            or _unmanaged(connection, {path for path, _, _ in places} | ({own["path"]} if own else set())))
+    values: dict[str, Any] = {
+        "start": {**value, "trains": {**trains, name: item}},
+        "stop": {**value, "trains": {key: member for key, member in trains.items() if key != name}},
+        "on": ",".join([*ids, name]), "off": ",".join(one for one in ids if one != name) or None}
+    found = {}
+    for action in ACTIONS:
+        why = off.get(action, "") or ("this server is a preview; press it on the live dashboard" if lib.preview_items() else "")
+        found[action] = (why, None if why else values[action])
+    return found
+
+
+def _unmanaged(connection, paths: set[str]) -> str:
+    """Why an item of the repositories `paths` cannot be on for everyone, or "": others use what a repository that is
+    not managed serves, and its owners decide."""
+    for path in sorted(paths):
+        try:
+            managed = repos.policy(connection, path).get("mode") == "managed"
+        except SdDbError as problem:
+            return str(problem)
+        if not managed:
+            return f"{repos.short(path)} is not managed"
+    return ""
+
+
+def request(payload):
+    """One press of a control: `{"item": id, "action": one of ACTIONS}`. What it writes is worked out again from the
+    rows as they are at the press: one that no longer applies writes nothing and answers 409 with the reason."""
+    if not isinstance(payload, dict) or set(payload) != {"item", "action"}:
+        raise ValueError("A preview control takes item and action.")
+    item, action = payload["item"], payload["action"]
+    if type(item) is not int or not 0 < item < 10**18:
+        raise ValueError("item is an item id.")
+    if action not in ACTIONS:
+        raise ValueError(f"action is one of {', '.join(ACTIONS)}.")
+    return lambda connection: _press(connection, item, action)
+
+
+def _press(connection, item: int, action: str):
+    lib = pack_module("sd_lib")
+    try:
+        if not lib.preview_on(TRAIN):
+            return 404, {"error": "No such action."}
+        row, held = reads.item_by_id(connection, item), lib.core_setting("preview")
+        if row is None:
+            return 404, {"error": "No such item."}
+
+        def control():
+            return _controls(connection, lib, item, _places(connection, lib).get(str(item), []), held)[action]
+
+        if action in ("on", "off"):
+            # The row is the live store's, written through `sd`'s own connection: no transaction is open on this one.
+            why, value = control()
+            if not why and not lib.set_fleet_setting("preview", value, before=held)[0]:
+                raise ValueError("This machine has no workflow database, so nothing was written.")
+        else:
+            with transaction(connection):
+                row = reads.item_by_id(connection, item)  # again: the item may have moved to another repository since
+                why, value = control()
+                if not why:
+                    repos.set_declaration(connection, keys.expand(row["repo"]), "preview", value)
+    except SettingStale:
+        return 409, {"error": "sd.preview changed since it was read; nothing was written. Read it again.", "reload": True}
+    except lib.ConfigError as problem:
+        raise ValueError(str(problem)) from None
+    return (409, {"error": f"Nothing written: {why}.", "reload": True}) if why else {"item": item, "action": action}
 
 
 def size_rows(connection, now: str) -> list[dict]:

@@ -2,7 +2,7 @@
 
 The page's document left the pack with the GitHub plugin (sd:15784), so no test here reads one: the pack keeps the
 script (`contributions.js`), the Settled view's script (`settled.js`, a view of Reports) and the routes
-(`v2/github_routes.py`, which Tickets hosts). `/contributions` answers nothing here, and the old screen at
+(`v2/github_routes.py`, which Settings hosts). `/contributions` answers nothing here, and the old screen at
 `/classic/contributions` was removed in sd:11307. `/api/contributions/page` is the shared projection: open rows in lane order with only the fields the page shows, settled rows counted per repository, open rows
 capped at `OPEN_LIMIT` with the cut said, each row's scope from sd's repo table, and the GitHub tracker's freshness. The
 page registers the design's Contributions commands; Acknowledge and Make task ask first and post, Make task a linked task, and
@@ -27,12 +27,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import contribution_screen, forge, v2
+from sd_dashboard import contribution_screen, forge, issues, v2
 from sd_dashboard.v2 import github_routes
 from sd_dashboard.v2 import pages as registry
 from sd_db import contributions, upsert_repo, writes
 from sd_db import forge as providers
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, with_built_ins
 from test_contribution_screen import contribution, seed_registered
 from test_v2_read import READ_SHELL
 from test_v2_shell_shared import cell_grammar
@@ -406,12 +406,12 @@ class ThePage(BrowserSession):
         for script in ("contributions.js", "github.js", "contributions.css"):
             self.assertEqual(self.request(f"/ui/{script}")[0], 200, script)
 
-    def test_tickets_hosts_the_contribution_routes(self):
-        """sd:15772: the routes are `github_routes.APIS`, which the Tickets page registers until the forge work moves them."""
+    def test_settings_hosts_the_contribution_routes(self):
+        """sd:15772: the routes are `github_routes.APIS`, which the Settings page registers until the forge work moves them (sd:16363; Tickets did before)."""
         from sd_dashboard.v2 import github_routes, pages
 
-        tickets = next(page for page in pages.PAGES if page.section == "Tickets")
-        self.assertIs(tickets.api, github_routes.APIS)
+        settings = next(page for page in pages.PAGES if page.section == "Settings")
+        self.assertEqual(settings.api[-len(github_routes.APIS):], github_routes.APIS)
         paths = [api.path for api in github_routes.APIS]
         self.assertEqual(len(paths), len(set(paths)))
         self.assertEqual([path for path in paths if path.startswith(("/api/contributions/", "/api/shadow/"))],
@@ -1365,7 +1365,7 @@ document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'lib' } })
 
 
 class TheGitHubRoutes(ScreenCase):
-    """sd:15772: the GitHub routes are the core's (`github_routes.APIS`, hosted by Tickets). Each write's answer and its
+    """sd:15772: the GitHub routes are the core's (`github_routes.APIS`, hosted by Settings). Each write's answer and its
     refusal, the area every list row carries for the rail's Area pick, and the rows a plugin page adds to Your issues."""
 
     PULL = "https://github.com/example/project/pull/9"
@@ -1453,8 +1453,13 @@ class TheGitHubRoutes(ScreenCase):
         plugins = (page(section="Work", routes=("/work",), area=registry.Area(icon="briefcase", realm="work"), issues=rows),
                    page(section="Side", routes=("/side",), issues=broken), page(section="Quiet"), page(section="Empty", issues=lambda read: None))
         core = page(section="Core", issues=lambda read: self.fail("a core page was asked for plugin rows"))
-        with mock.patch.object(v2, "CORE", (core,)), mock.patch.object(registry, "PAGES", (core, *plugins)):
-            found = github_routes._contributed(self.read(), {"held"})
+        with_built_ins(self)
+        _, route = v2.api("/api/issues")
+        with mock.patch.object(v2, "CORE", (core,)), mock.patch.object(registry, "PAGES", (core, *plugins)), \
+                mock.patch.object(issues, "with_views", return_value={"issues": [{"key": "held"}]}), \
+                mock.patch.object(issues, "sync_job", return_value={}):
+            held, *found = route.read(self.read())["issues"]
+        self.assertEqual(held["key"], "held")
         self.assertEqual([(row["key"], row["plugin"], row["area"]) for row in found],
                          [("jira:LOG-1", "Work", "work"), ("jira:LOG-2", "Work", "work"), ("plugin:Side", "Side", "personal")])
         first, odd, failed = found

@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from ... import pack_module
 
-__all__ = ["Action", "Api", "Area", "PAGES", "PARTS", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
+__all__ = ["Action", "Api", "Area", "OFF", "PAGES", "PARTS", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
 
 
 @dataclass(frozen=True)
@@ -214,6 +214,10 @@ def place_views(area: str, kinds=("tasks", "briefs", "reports")) -> tuple[Api, .
     return tuple(view(kind) for kind in kinds)
 
 
+#: Each page left out because its `preview` item is not on (sd:16352), by module path: what turning the item on adds.
+OFF: dict[str, Page] = {}
+
+
 def collect(paths, package: str) -> tuple[Page, ...]:
     """Every module's `PAGE` under `paths`, in module-name order, less one whose `preview` item is not on; a module
     without one fails the import."""
@@ -222,8 +226,11 @@ def collect(paths, package: str) -> tuple[Page, ...]:
         page = getattr(importlib.import_module(f"{package}.{module}"), "PAGE", None)
         if not isinstance(page, Page):
             raise ImportError(f"{package}.{module} defines no PAGE: every module in the page registry is one page")
-        if not page.preview or pack_module("sd_lib").preview_on(page.preview):
-            found.append(replace(page, name=module))
+        if page.preview and not pack_module("sd_lib").preview_on(page.preview):
+            OFF[f"{package}.{module}"] = page
+            continue
+        OFF.pop(f"{package}.{module}", None)
+        found.append(replace(page, name=module))
     return tuple(found)
 
 
