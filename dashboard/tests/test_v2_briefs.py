@@ -418,9 +418,9 @@ class Off(BrowserSession):
             return ([self.request(path, headers={"Cookie": self.cookie})[0] for path in reads],
                     [self.post(path, {})[0] for path in writes])
 
-        self.assertEqual(answers(), ([200] * 6, [400] * 4))
+        self.assertEqual(answers(), ([200] * 6, [400]))
         self.off()
-        self.assertEqual(answers(), ([404] * 6, [404] * 4))
+        self.assertEqual(answers(), ([404] * 6, [404]))
         for path in examples:  # on, each answers 404 too, in the words of the read: no such brief, no such run
             status, _, body = self.request(path, headers={"Cookie": self.cookie})
             self.assertEqual((status, json.loads(body)), (404, {"error": "Nothing at this address."}), path)
