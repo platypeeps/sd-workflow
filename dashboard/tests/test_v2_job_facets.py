@@ -200,14 +200,17 @@ class TheFacets(health.Collectors, ScreenCase):
                  "JOB_COMMAND='exec x.sh $ARGS'": None, "JOB_COMMAND='timeout 60 $AGENT -p fix sh'": None,
                  """JOB_COMMAND='timeout 60 "$AGENT" -p sh'""": None, "JOB_COMMAND='timeout 60 xargs claude -p'": None, "JOB_COMMAND='timeout 60 grep claude -p x'": None,
                  """JOB_COMMAND='xargs sh -c "claude -p"'""": None, "JOB_COMMAND='command eval claude -p'": None, "JOB_COMMAND='timeout 60 $A$B'": None, "JOB_COMMAND='timeout 60 $RUN sh x.sh'": None,
-                 """JOB_COMMAND='timeout "$T" sh "$HOME/x.sh"'""": False, """JOB_COMMAND='caffeinate -i x.sh "$ARG"'""": False,
+                 **{f"JOB_COMMAND='{line}'": None for line in ('timeout 60 "$DIR/tool" -p sh', 'timeout 60 "$AGENT" claude -p go', 'timeout 60 "$AGENT" sh x.sh', "env A=$B sh x.sh",
+                    "timeout 60 -$FLAGS sh x.sh", 'exec "$AGENT"', 'env -S "claude -p go"', 'timeout "$T" sh x.sh')},
+                 """JOB_COMMAND='timeout 60 "$HOME/.local/bin/claude" --dangerously-skip-permissions -p sh'""": True, """JOB_COMMAND='env A="$B" sh x.sh'""": False,
+                 """JOB_COMMAND='timeout 60 sh "$HOME/x.sh"'""": False, """JOB_COMMAND='caffeinate -i x.sh "$ARG"'""": False,
                  """JOB_COMMAND='python3 "$HOME/x.py" $ARGS'""": False, "JOB_COMMAND='sh -c \"$RUN\"'": None, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
                  "JOB_COMMAND=$(claude -p go)": None, "JOB_COMMAND=$(cat (x) \"a)\")": None, "JOB_COMMAND=`claude -p go`": None,
                  "JOB_COMMAND='\"${SD_ROOT:-$HOME/sd}/bin/sd\" builds dispatch'": False, "JOB_COMMAND='sh \"$ROOT/a.sh\" -p'": False, """JOB_COMMAND='"$ROOT/bin/sd-ship" -C "$ROOT" lane run'""": False,
                  "OUT=$(JOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true": False}
         jobs = {line: self.schedules({"job": line + "\n"})["jobs"][0] for line in lines}
         self.assertEqual({line: job["ai"] for line, job in jobs.items()}, lines)
-        self.assertEqual({line: job["facets"]["spend"]["short"] for line, job in jobs.items()}, {line: "not read" if ai is None else "no model" for line, ai in lines.items()})
+        self.assertEqual({line: job["facets"]["spend"]["short"] for line, job in jobs.items()}, {line: {None: "not read", False: "no model", True: "no cap"}[ai] for line, ai in lines.items()})
         self.assertEqual({job["facets"]["fails"]["short"] for line, job in jobs.items() if lines[line] is False}, {"2 h"}, "a value set inside $( ) is not the file's")
 
     def test_a_variable_the_command_uses_counts_and_a_script_that_names_an_agent_stays_a_script(self):

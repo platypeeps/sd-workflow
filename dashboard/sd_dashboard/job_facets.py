@@ -25,7 +25,7 @@ WRAPPERS = {"caffeinate", "command", "env", "exec", "gtimeout", "nice", "nohup",
 #: claude's flags that name its tools.
 TOOL_FLAGS = ("--allowedTools", "--allowed-tools", "--tools")
 _ASSIGNED = re.compile(r"[A-Za-z_]\w*\+?=")
-_OWN = re.compile(rf"-|[\d.]+[smhd]?$|[A-Za-z_]\w*=|[^{MANY}]*{ONE}[^{MANY}]*$", re.S)
+_OWN = re.compile(rf"(?:-|[A-Za-z_]\w*=)[^{MANY}]*$|[\d.]+[smhd]?$")
 _GROUP = re.compile(r'\((?:\\.|"(?:\\.|[^"\\])*"|[^()"\\])*\)', re.S)
 #: A time limit as the runner takes it: N, Ns, Nm or Nh, nine digits at most.
 _LIMIT = re.compile(r"0*([0-9]{1,9})([smh]?)")
@@ -96,9 +96,11 @@ def _agent(words: list[str]) -> list[str] | None:
     names = [word.rsplit("/", 1)[-1] for word in words]
     if not words:
         return None
-    # A wrapper's own words are flags, numbers, `NAME=` words and quoted variables; the program follows them.
+    # A wrapper's own words are flags, numbers, and `NAME=` words; the first other word is its program or not known.
     at = next((i for i, name in enumerate(names) if name not in WRAPPERS and not _OWN.match(words[i])), 0) if names[0] in WRAPPERS else 0
-    if names[at] in STARTS and not any(ONE in names[i] and RUNS & set(words[i + 1:at]) for i in range(at)):
+    if at and re.search(rf"[\s{ONE}{MANY}]", names[at]):
+        raise Unread("the command starts a program that the file does not name")
+    if names[at] in STARTS:
         words, names = words[at:], names[at:]
     program, given = names[0], words[1:]
     if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c", word) for word in given):
