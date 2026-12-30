@@ -452,14 +452,16 @@ class TheVerb(unittest.TestCase):
         writes.set_setting(db, messages.WATCHERS_KEY, LIST)
         config = home / "config/sd-ai-command-pack/config.json"
         config.parent.mkdir(parents=True)
-        config.write_text('{"plugins_off": ["messages"]}', encoding="utf-8")
         run = home / "run.json"
         run.write_text(json.dumps({"watcher": "proj-example-watch", "messages": [msg(1)]}), encoding="utf-8")
-        done = subprocess.run([sys.executable, str(PACK / "bin/sd"), "reports", "messages", "add", str(run)],
-                              env={**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
-                                   "PYTHONPATH": str(PACK / "lib")},
-                              capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
-        self.assertEqual(done.stderr, "sd: Messages is off on this machine, so nothing was written: "
-                                      "turn it on in Settings, Plugins\n")
-        self.assertEqual(db.execute("SELECT count(*) FROM message").fetchone()[0], 0)
+        for prefix, name in (("messages", "Messages"), ("slack", "Slack")):  # Slack feeds the page since sd:15850
+            with self.subTest(off=prefix):
+                config.write_text(json.dumps({"plugins_off": [prefix]}), encoding="utf-8")
+                done = subprocess.run([sys.executable, str(PACK / "bin/sd"), "reports", "messages", "add", str(run)],
+                                      env={**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
+                                           "PYTHONPATH": str(PACK / "lib")},
+                                      capture_output=True, text=True, check=False, timeout=60)
+                self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                self.assertEqual(done.stderr, f"sd: {name} is off on this machine, so nothing was written: "
+                                              "turn it on in Settings, Plugins\n")
+                self.assertEqual(db.execute("SELECT count(*) FROM message").fetchone()[0], 0)

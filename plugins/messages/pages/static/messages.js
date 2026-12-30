@@ -1,5 +1,6 @@
 // Messages (sd:11382): the watchers' original messages, one group per watcher on a watch list: the core's, and each
-// plugin's own (its `watchers` key). The Area pick (sd:15772) shows one area's groups: each carries `area`. A group opens to
+// plugin's own (its `watchers` key). Each group names its `source`, the part that hands it over (sd:15850), whose
+// /api/<source>/read takes its mark; `sources` holds each part's lists, mentions and digest. The Area pick (sd:15772) shows one area's groups: each carries `area`. A group opens to
 // the summary its watcher keeps, then its messages, newest thread first, each thread's replies under its first message
 // in the order they were sent. The read says which messages are new: those filed after the group's read mark, whatever
 // their sent time. Mark read posts the group's `mark`, the newest new message this page shows, so it never clears one the
@@ -39,8 +40,8 @@ addEventListener('DOMContentLoaded', () => {
     return [...by.values()].map(t => ({ ...t, replies: t.replies.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0) }))
       .sort((a, b) => a.last < b.last ? 1 : a.last > b.last ? -1 : 0);
   }
-  // sd:16106: a group's threads over the shared pager, a page per watcher; the pager shows once there is a second page.
-  const PAGES = Object.create(null), pageAt = g => PAGES[g.watcher] ||= { page: 1, size: S().list.SIZES[0] };
+  // sd:16106: a group's threads over the shared pager, a page per source's watcher; the pager shows once there is a second page.
+  const PAGES = Object.create(null), keyOf = g => `${g.source}/${g.watcher}`, pageAt = g => PAGES[keyOf(g)] ||= { page: 1, size: S().list.SIZES[0] };
   const firstPages = () => Object.values(PAGES).forEach(p => { p.page = 1; });
   const paged = n => n > S().list.SIZES[0];
   function page(g) {
@@ -60,33 +61,33 @@ addEventListener('DOMContentLoaded', () => {
       <summary>${g.watcher} ${g.unread ? html`<span class="count" title="${plural(g.unread, 'new message')}">${g.unread} new</span> ` : ''}<span class="n">${
         plural(ms.length, mine ? 'mention' : 'message')}${paged(n) && n < ms.length ? ` in ${plural(n, 'thread')}` : ''}${mine && g.mention_scan ? ` in its newest ${g.mention_scan} messages` : ''}${range && !mine && !need && g.recent_cut && within(g.recent_cut) ? ', the newest; older ones in this range are not shown' : ''}${need && g.attention_cut ? ', older new ones not checked' : ''}${g.more && !filtered() ? `, ${g.more} more new after Mark read` : ''}</span></summary>
       ${g.summary ? html`<p class="msg-summary">${g.summary}</p>` : html`<p class="why">The watcher has kept no summary.</p>`}
-      ${g.mark && !filtered() ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${g.mark}">Mark read${paged(n) ? ' on every page' : ''}</button></p>` : ''}
-      ${ms.length ? html`<div class="page-of" data-of="${g.watcher}">${page(g)}</div>`
+      ${g.mark && !filtered() ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-source="${g.source}" data-read="${g.watcher}" data-to="${g.mark}">Mark read${paged(n) ? ' on every page' : ''}</button></p>` : ''}
+      ${ms.length ? html`<div class="page-of" data-of="${keyOf(g)}">${page(g)}</div>`
         : html`<p class="why">${none(g)}</p>`}</details>`;
   }
   function draw() {
     if (!D) return;
-    const groups = D.watchers.filter(g => S().view.inArea(g)), M = D.mentions;
+    const groups = D.watchers.filter(g => S().view.inArea(g)), on = D.sources, lists = on.filter(s => s.mentions).map(s => s.mentions);
+    const skipped = lists.flatMap(m => m.problems), problems = on.flatMap(s => s.problems), G = on.filter(s => s.digest);
     S().view.areaCounts(D.watchers);
     const unread = groups.reduce((n, g) => n + g.unread, 0), match = groups.reduce((n, g) => n + shown(g).length, 0);
-    $('sub').textContent = D.watchers.length ? `${plural(groups.length, 'watcher')} · ${unread} new${
+    $('sub').textContent = !on.length ? 'No messages to show' : D.watchers.length ? `${plural(groups.length, 'watcher')} · ${unread} new${
       filtered() ? ` · ${match} ${mine ? 'mention you' : need ? 'need you' : 'in this range'}; Mark read works with the filters off` : ''}` : 'No watchers listed';
-    // sd:13441: the newest Slack Daily Digest brief, one line under the heading; none filed, no line. Its new mark goes
+    // sd:13441: each source's newest digest brief, on one line under the heading; none filed, no line. Its new mark goes
     // with the Briefs plugin, which holds the read mark that clears it (sd:16354).
-    const G = D.digest;
-    $('digest').hidden = !G;
-    put($('digest'), G ? html`<a href="${S().briefHref(G.item)}">Slack digest ${G.date}</a>${G.new && (!window.SHELL_PAGES || window.SHELL_PAGES.Briefs) ? html` <span class="count">new</span>` : ''}` : html``);
-    put($('tools'), html`<button class="chip" type="button" data-need="1" aria-pressed="${String(need)}" title="New messages that name you or answer a thread you wrote in, with nothing from you since">Needs me</button>${
-      S().list.range('range', ['', ...Object.keys(HOURS)], range)}${M.names ? html`<button class="chip" type="button" data-mine="1" aria-pressed="${String(mine)}">Mentions me</button>${
-      M.problems.length ? html` <span class="why">The mention list has lines it skips: ${M.problems.join('; ')}.</span>` : ''}`
-      : html`<p class="why">To show only messages that mention you, list your Slack handle, user id or name on <a href="/settings#f-${M.list}">Settings</a>.</p>`}${
+    $('digest').hidden = !G.length;
+    put($('digest'), html`${G.map(({ name, digest: d }) => html`<a href="${S().briefHref(d.item)}">${name} digest ${d.date}</a>${d.new && (!window.SHELL_PAGES || window.SHELL_PAGES.Briefs) ? html` <span class="count">new</span>` : ''} `)}`);
+    put($('tools'), !on.length ? html`` : html`<button class="chip" type="button" data-need="1" aria-pressed="${String(need)}" title="New messages that name you or answer a thread you wrote in, with nothing from you since">Needs me</button>${
+      S().list.range('range', ['', ...Object.keys(HOURS)], range)}${lists.some(m => m.names) ? html`<button class="chip" type="button" data-mine="1" aria-pressed="${String(mine)}">Mentions me</button>${
+      skipped.length ? html` <span class="why">The mention list has lines it skips: ${skipped.join('; ')}.</span>` : ''}`
+      : lists.map(m => html`<p class="why">To show only messages that mention you, list your Slack handle, user id or name on <a href="/settings#f-${m.list}">Settings</a>.</p>`)}${
       groups.length ? html`<span class="msg-folds"><button class="linkbtn" type="button" data-all="open">Expand all</button><button class="linkbtn" type="button" data-all="shut">Collapse all</button></span>` : ''}`);
-    put($('groups'), html`${D.problems.length ? html`<p class="why">The watch list has lines no watcher reads: ${D.problems.join('; ')}.</p>` : ''}${
+    put($('groups'), html`${problems.length ? html`<p class="why">The watch list has lines no watcher reads: ${problems.join('; ')}.</p>` : ''}${
       groups.length ? groups.map(group) : D.watchers.length ? html`<p class="why">No watcher of this area is on a watch list. A plugin lists its own in its watchers key, on <a href="/settings">Settings</a>.</p>`
-        : html`<p class="why">No watcher is on the watch list. <a href="/settings#f-${D.list}">Settings</a> lists one name per line.</p>`}`);
+        : on.filter(s => s.list).map(s => html`<p class="why">No watcher is on the watch list. <a href="/settings#f-${s.list}">Settings</a> lists one name per line.</p>`)}`);
   }
   const reading = S().read({ source: '/api/messages', what: 'the messages',
-    adopt: doc => { D = doc; return { objects: [], state: null }; }, clear: () => { D = null; put($('groups'), html``); },
+    adopt: doc => { D = doc; return { objects: [] }; }, clear: () => { D = null; put($('groups'), html``); },
     draw, current: () => null, first: () => null, select() {}, unselect() {} });
   document.addEventListener('shell:area', draw);
   $('tools').addEventListener('click', e => {
@@ -101,14 +102,14 @@ addEventListener('DOMContentLoaded', () => {
     range = e.target.value; firstPages(); draw(); $('tools').querySelector?.('[data-pick="range"]')?.focus();
   });
   $('groups').addEventListener('click', async e => {
-    const box = e.target.closest?.('.page-of'), of = box && D?.watchers.find(g => g.watcher === box.dataset.of);
+    const box = e.target.closest?.('.page-of'), of = box && D?.watchers.find(g => keyOf(g) === box.dataset.of);
     if (of && turn({ target: e.target, currentTarget: box }, of)) return;
     const b = e.target.closest && e.target.closest('button[data-read]');
     // A button drawn before a filter went on: its mark would clear what the view does not show.
     if (!b || filtered()) return;
     b.disabled = true;
     try {
-      await S().post('/api/messages/read', { watcher: b.dataset.read, to: Number(b.dataset.to) });
+      await S().post(`/api/${b.dataset.source}/read`, { watcher: b.dataset.read, to: Number(b.dataset.to) });
       reading.reread();
     } catch (err) { b.disabled = false; S().toast(`${b.dataset.read} not marked read: ${err.message}`); }
   });

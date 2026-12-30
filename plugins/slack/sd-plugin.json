@@ -1,0 +1,7 @@
+{
+  "prefix": "slack",
+  "interface": 1,
+  "name": "Slack",
+  "description": "Feeds Messages: what the Slack watchers flagged, the names that mention you, and the daily digest.",
+  "dashboard": {"pages": "pages"}
+}

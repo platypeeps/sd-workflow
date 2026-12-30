@@ -38,7 +38,7 @@ A module without `PAGE` fails the load, so keep helper code in `pages/lib/`, a f
 The fields of `Page` a module may set. The first four are required:
 
 - `section`: the page's name in the sidebar. It must differ from the name of every registered core page and of every other loaded plugin page.
-- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first. A part with no page of its own sets `routes=()` and `html=""`, and may then set only `api`, with writes alone, `commands` and `preview`.
+- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first. A part with no page of its own sets `routes=()` and `html=""`, and may then set only `api`, with writes alone, `commands`, `settings`, `messages` and `preview`.
 - `html`: the page's HTML file, inside the `pages` folder.
 - `item`: a reference to the work item behind the page. The core does not check it.
 - `api`: the page's API routes, each an `Api` at `/api/<prefix>` or under `/api/<prefix>/`.
@@ -52,6 +52,7 @@ The fields of `Page` a module may set. The first four are required:
 - `raw`: GETs outside `/api/`, each an `Api` with a read alone under `/<prefix>/`: a redirect, a download or a file. It answers a page's session alone. `session=False` on that `Api` opens it to a request with no session, such as a sandboxed page's own loads: it then gets no database connection, and its address must hold a token that only a read with a session hands out.
 - `preview`: the id of a work item still in progress. The page loads only where the preview switch names that item; left out, it always loads.
 - `area`, `issues` and `events`: the sidebar place, the Tickets rows and the Activity kind, all below.
+- `messages`: what the plugin feeds the Messages page, [below](#feed-messages).
 
 The loader sets `name`, the module's own name; a module does not.
 
@@ -297,11 +298,23 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 ```
 
+## Feed Messages
+
+`messages=` takes a function. Messages calls `messages(read)` on each read of its page and draws the answer beside the other sources':
+
+- `watchers`: a list of groups, each as `sd_db.messages.read` gives it, with `watcher`, `unread`, `mark` and the lists `messages`, `mentioned`, `attention` and `recent`. A group's `owner`, a plugin prefix, picks its area; without one it is Personal.
+- `problems`, `list`, `mentions` and `digest`: optional. They are the watch list's bad lines, the setting rows Messages links to, and the newest digest brief.
+
+Mark read posts `{watcher, to}` to the plugin's own write at `/api/<prefix>/read`. A plugin that sets `messages` without that write is skipped.
+A source that fails, or answers in another form, is named on the page as Partly read; the other sources still show.
+The built-in Slack plugin, at `plugins/slack/`, is the example.
+
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, and Metrics, at `plugins/metrics/`, are built in; each is also a plugin to read as an example.
+Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Metrics, at `plugins/metrics/`, and Slack, at `plugins/slack/`, are built in; each is also a plugin to read as an example.
 Sessions has no page. It answers Fix, and turning it off also takes away each button that starts a Claude session.
+Slack has no page either. It feeds Messages; with it off, Messages stays and says that nothing feeds it, and `sd reports messages` refuses.
 
 A new install, made with `sd_install.py --solo`, starts with every built-in off. On any other machine each one is on until you turn it off.
 In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.

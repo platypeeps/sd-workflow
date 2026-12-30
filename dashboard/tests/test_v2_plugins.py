@@ -618,13 +618,33 @@ PAGE = Page(section="Example", routes=(), html="", item="sd:1", {extra}
         self.assertNotIn("Example", v2.SECTIONS)
         self.assertTrue(all(page.routes for page in v2.registry.PAGES))
         self.assertEqual([row["routes"] for row in plugins.LOADED if row["prefix"] == "ex"], [[]])
-        for more, extra, read in ((", Setting", 'settings=(Setting("ex.x", "X"),),', ""), ("", 'html="ex.html",', ""), ("", "", "read=lambda read: {}, ")):
+        for more, extra, read in (("", "events=print,", ""), ("", 'html="ex.html",', ""), ("", "", "read=lambda read: {}, ")):
             with self.subTest(extra=extra, read=read):
                 text = source.format(more=more, extra=extra, read=read)
                 (folder / "ex.py").write_text(text.replace('html="", ', "") if "html" in extra else text, encoding="utf-8")
                 plugins.install()
                 self.assertIn("has no route", next(p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"))
                 self.assertIsNone(v2.action("/api/ex/go"))
+
+    def test_a_part_that_feeds_messages_brings_its_settings_and_the_write_mark_read_posts_to(self):
+        """sd:15850: Messages posts Mark read to `/api/<prefix>/read`, so a source without that write is skipped."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        source = """from sd_dashboard.v2.pages import Api, Page, Setting
+
+PAGE = Page(section="Example", routes=(), html="", item="sd:1", messages={hook}, settings=(Setting("ex.x", "X"),),
+            api=(Api("/api/ex/{path}", write=print),))
+"""
+        (folder / "ex.py").write_text(source.format(hook="print", path="read"), encoding="utf-8")
+        plugins.install()
+        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], [])
+        self.assertIn("ex.x", v2.settings())
+        self.assertEqual([part.prefix for part in v2.registry.PARTS], ["ex"])
+        for hook, path in (("print", "go"), ('"words"', "read")):
+            with self.subTest(hook=hook, path=path):
+                (folder / "ex.py").write_text(source.format(hook=hook, path=path), encoding="utf-8")
+                plugins.install()
+                self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"],
+                                 ["a part that feeds Messages takes a function, and the write /api/ex/read for Mark read"])
 
     def test_a_page_or_static_file_that_would_raise_at_start_is_skipped(self):
         """Lane review of build/sd-3014: three plugin shapes passed every check and then raised out of install,
