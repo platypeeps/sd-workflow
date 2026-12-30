@@ -65,6 +65,9 @@ class TheSpendLine(ReaderCase):
         self.assertIn('aria-label="Spent per day, oldest first: $0.00, $0.00, $0.00, $0.00, $0.00, $2.00, $1.75"', spend)
         self.assertEqual(spend.count("<rect "), 7)
         self.assertIn('href="/metrics"', spend)
+        off = self.run_page("R.spend = ELS.spend.html;", before="window.SHELL_PAGES = { Today: '/today' };\n")["R"]["spend"]
+        self.assertIn("24h <b>$1.75</b>", off)
+        self.assertNotIn("Metrics", off, "sd:16362: Metrics is off, so nothing links it")
 
     def test_a_spend_read_that_failed_says_so(self):
         self.doc["spend"] = {"error": "database is locked"}

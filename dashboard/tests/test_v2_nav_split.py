@@ -136,14 +136,14 @@ class TheRail(unittest.TestCase):
 
 
 class TheIssuesRegistration(Registers, unittest.TestCase):
-    """sd:15772: the page is Tickets, at its old address. It hosts the GitHub reads and writes (v2/github_routes.py), the
-    Contributions page's too, since the GitHub page that held them is the plugin's."""
+    """sd:15772: the page is Tickets, at its old address; sd:16363: a built-in plugin, with its own read and writes alone.
+    Settings hosts the GitHub reads and writes."""
 
     page, section, route = "issues", "Tickets", "/issues"
-    api = ("/api/today/github", "/api/github/issues", "/api/github/dependabot", "/api/github/tracked", "/api/github/protection", "/api/github/issues/view", "/api/github/issues/categories", "/api/today/github/copilot-review", "/api/today/github/merge/preview",
-           "/api/today/github/merge", "/api/today/github/close/preview", "/api/today/github/close",
-           "/api/contributions/page", "/api/contributions/task", "/api/contributions/dismiss", "/api/contributions/view",
-           "/api/shadow/sync", "/api/shadow/state")
+    api = ("/api/issues", "/api/issues/view", "/api/issues/categories")
+
+    def setUp(self):
+        with_built_ins(self)
 
     def test_no_module_of_the_pack_registers_a_github_or_contributions_page(self):
         names = {page.name for page in registry().PAGES}
@@ -165,7 +165,7 @@ class TheTabs(unittest.TestCase):
             with self.subTest(view=id_):
                 self.assertRegex(page, rf'<section [^>]*id="view-{id_}"')
         page = (V2 / "today.html").read_text(encoding="utf-8")
-        for gone in ("/ui/decide/decisions.js", "/ui/today-github.js", "/ui/issues.js", "/ui/decide/decisions.css"):
+        for gone in ("/ui/decide/decisions.js", "/ui/today-github.js", "/ui/issues/issues.js", "/ui/decide/decisions.css"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, page)
 
@@ -196,12 +196,12 @@ class TheTabs(unittest.TestCase):
         self.assertIn("window.PAGE_AREAS = ['pulls', 'dependabot', 'tracked', 'issues', 'intake'];", js("github.js"))
 
     def test_tickets_has_your_tickets_and_ticket_intake(self):
-        # pack sd:7682: GitHub > Intake is Issue Intake, on the Issues page with Your issues; github.js still reads
-        # /api/github/issues and draws Sync from GitHub on both pages, and issues.js declares the views after it.
+        # pack sd:7682: GitHub > Intake is Issue Intake, on the Issues page with Your issues; github.js reads
+        # /api/issues and draws Sync from GitHub on both pages, and issues.js declares the views after it.
         # sd:15772 (operator ruling): Issues is Tickets, and its views Your tickets and Ticket Intake; the ids stay.
         self.assertEqual(views(js("issues.js")), [("issues", "Your tickets"), ("intake", "Ticket Intake")])
         self.assertEqual(panels("issues.html"), ["issues", "intake"])
-        page = (V2 / "issues.html").read_text(encoding="utf-8")
+        [page] = [path.read_text(encoding="utf-8") for path in page_files("html") if path.name == "issues.html"]
         self.assertIn("<title>Tickets · system</title>", page)
         self.assertIn('data-page="Tickets"', page)
         self.assertIn("<h1>Tickets</h1>", page)
@@ -213,7 +213,7 @@ class TheTabs(unittest.TestCase):
         for there in ('<tbody id="issues">', '<tbody id="intake">', 'id="issues-sync"', 'id="intake-sync"', 'id="details"'):
             with self.subTest(there=there):
                 self.assertIn(there, page)
-        scripts = re.findall(r'<script src="/ui/([\w-]+\.js)"></script>', page)
+        scripts = re.findall(r'<script src="/ui/(?:issues/)?([\w-]+\.js)"></script>', page)
         self.assertLess(scripts.index("github.js"), scripts.index("issues.js"))
         self.assertLess(scripts.index("issues.js"), scripts.index("shell.js"))
         # The view keys stay: Your tickets takes y, so i is Ticket Intake's.
@@ -237,7 +237,9 @@ class TheOldAddresses(unittest.TestCase):
         self.assertEqual(moved(today, search="?row=gh%3Aexample%2Frepo%2312&gh=all", hash="#view=github", pages={"GitHub": "/github"}),
                          [["replace", "/github?row=gh%3Aexample%2Frepo%2312&gh=all#view=pulls"]])
         self.assertEqual(moved(today, search="?row=gh%3Aexample%2Frepo%2312&gh=all", hash="#view=github"), [])
-        self.assertEqual(moved(today, hash="#view=issues"), [["replace", "/issues#view=issues"]])
+        # sd:16363: Tickets is a plugin's page too.
+        self.assertEqual(moved(today, hash="#view=issues", pages={"Tickets": "/issues"}), [["replace", "/issues#view=issues"]])
+        self.assertEqual(moved(today, hash="#view=issues"), [])
         for old in ("now", "inbox", "status", "work"):
             with self.subTest(view=old):
                 self.assertEqual(moved(today, search="?row=item%3A7", hash=f"#view={old}"),
@@ -250,14 +252,16 @@ class TheOldAddresses(unittest.TestCase):
     def test_githubs_old_issue_views_open_the_issues_page_with_the_query(self):
         # pack sd:7682: a bookmark of /github#view=issues or #view=intake lands on the Issues page.
         github = js("github.js")
-        self.assertEqual(moved(github, path="/github", search="?row=iss%3Aexample&hidden=1", hash="#view=issues"),
+        on = {"Tickets": "/issues"}
+        self.assertEqual(moved(github, path="/github", search="?row=iss%3Aexample&hidden=1", hash="#view=issues", pages=on),
                          [["replace", "/issues?row=iss%3Aexample&hidden=1#view=issues"]])
-        self.assertEqual(moved(github, path="/github", hash="#view=intake"), [["replace", "/issues#view=intake"]])
+        self.assertEqual(moved(github, path="/github", hash="#view=intake", pages=on), [["replace", "/issues#view=intake"]])
+        self.assertEqual(moved(github, path="/github", hash="#view=intake"), [], "sd:16363: with Tickets off nothing serves it")
         for stays in ("#view=pulls", "#view=tracked", ""):
             with self.subTest(hash=stays):
-                self.assertEqual(moved(github, path="/github", hash=stays), [])
+                self.assertEqual(moved(github, path="/github", hash=stays, pages=on), [])
         # The Issues page loads the same script: its own views stay where they are.
-        self.assertEqual(moved(github, path="/issues", hash="#view=intake"), [])
+        self.assertEqual(moved(github, path="/issues", hash="#view=intake", pages=on), [])
 
 
 class TheBadges(ScreenCase):
@@ -288,6 +292,10 @@ class TheBadges(ScreenCase):
 
 
 class TheRoutes(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     def test_tickets_serves_its_page_and_the_issue_read_and_the_pack_serves_no_github_page(self):
         status, _, body = self.request("/issues")
         self.assertEqual(status, 200)
@@ -301,7 +309,7 @@ class TheRoutes(BrowserSession):
         with mock.patch.object(repos, "mine_issues", create=True, return_value={}), \
                 mock.patch.object(repos, "intake_issues", create=True, return_value={}), \
                 mock.patch.object(issues, "sync_job", return_value=job):
-            status, _, out = self.request("/api/github/issues", headers={"Cookie": self.cookie})
+            status, _, out = self.request("/api/issues", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
         found = json.loads(out)
         # pack sd:6702: when GitHub was last read, the Pull requests read's collector; a fixture never synced.

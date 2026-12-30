@@ -38,7 +38,7 @@ A module without `PAGE` fails the load, so keep helper code in `pages/lib/`, a f
 The fields of `Page` a module may set. The first four are required:
 
 - `section`: the page's name in the sidebar. It must differ from the name of every registered core page and of every other loaded plugin page.
-- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first.
+- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first. A part with no page of its own sets `routes=()` and `html=""`, and may then set only `api`, with writes alone, `commands` and `preview`.
 - `html`: the page's HTML file, inside the `pages` folder.
 - `item`: a reference to the work item behind the page. The core does not check it.
 - `api`: the page's API routes, each an `Api` at `/api/<prefix>` or under `/api/<prefix>/`.
@@ -58,6 +58,7 @@ The loader sets `name`, the module's own name; a module does not.
 `Api(path, read, write)` is one route.
 `read(read)` answers a GET with a document, or with `(status, document)`; `read.connection` is the database connection.
 `write(payload, principal)` answers a POST: it returns a callable that takes a write connection, or raises `ValueError`.
+With `post=True` on the `Api`, `write` gets the request in place of `principal`: its `path`, `principal`, `fleet_backend`, `operations_backend` and `services_backend`.
 For a path with an id, give `pattern`, a full-match regex, and `example`, a path it matches, in place of `path`.
 A route refuses a query string unless `query` is true. `limit` is the most bytes its POST may hold; without it the server's 64 KB bound holds.
 `Setting(key, text)` is one row. Its key is `<prefix>.<name>` or `dashboard.<name>`, and it must not repeat a manifest `config` key.
@@ -107,7 +108,7 @@ A page's sub-menu is `window.PAGE_VIEWS` in its script, a list of `{id, label, k
 The sidebar lists a view named Overview first, then the rest by name. Give a start view that sums up the page that name.
 
 `Page(issues=fn)` adds rows to "Your tickets" on the Tickets dashboard. `fn(read)` returns rows of `{key, title}`.
-A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`.
+A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`. Tickets is a built-in plugin: while it is off, nothing calls `fn`.
 
 `Page(events=fn)` adds one kind to Activity and one lane to the Timeline on Today, named after the page. Activity gives it a lamp, a filter and a count.
 `fn(read)` returns rows of `{key, time, title, state}`. A row may also carry `detail` and `url`.
@@ -149,8 +150,8 @@ A capture typed on the area's page, or on a page under it, with no repo picked i
 Start a headless `claude -p` run with `realm_sweep.ask(argv, cwd, timeout, out, plugin="<prefix>")`, where the prefix is the plugin's own.
 `argv` starts with the `claude` command, and its prompt asks for a last line of `RESULT: ok` or `RESULT: failed, <why>`.
 `ask` returns `(code, reason, [])`; code 0 is a run whose last line is `RESULT: ok`.
-With `plugin`, each run leaves one cost row, and Metrics shows the plugin's spend this month.
-The operator can set a monthly budget for the plugin in Settings (`dashboard.plugin_budgets`). At or over it, `ask` starts nothing, returns 1 and names the date the runs start again.
+With `plugin`, each run leaves one cost row, and the built-in plugin Metrics shows the plugin's spend this month.
+The operator can set a monthly budget for the plugin in Settings (`dashboard.plugin_budgets`), with Metrics on or off. At or over it, `ask` starts nothing, returns 1 and names the date the runs start again.
 It also starts nothing when the budget does not read. A run that is killed, or whose reply holds no cost, counts as a run of unknown cost and adds no dollars.
 Without `plugin`, a run is in no budget and on no list, so always pass it.
 
@@ -299,7 +300,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Vault, at `plugins/vault/`, and Decide, at `plugins/decide/`, are built in; each is also a plugin to read as an example.
+Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Metrics, at `plugins/metrics/`, Tickets, at `plugins/issues/`, and Decide, at `plugins/decide/`, are built in; each is also a plugin to read as an example.
+Sessions has no page. It answers Fix, and turning it off also takes away each button that starts a Claude session.
 
 A new install, made with `sd_install.py --solo`, starts with every built-in off. On any other machine each one is on until you turn it off.
 In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.

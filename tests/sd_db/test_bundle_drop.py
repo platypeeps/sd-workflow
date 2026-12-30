@@ -2335,6 +2335,18 @@ class RoundCapSplit(Repo):
         self.assertTrue(any(body.startswith(f"Round-cap split: question note #{asked} resolved") for body in notes))
         self.assertFalse(any(build.picked(self.db, self.latest(item)["id"]) for item in items), "pressed by hand")
 
+    def test_a_design_question_that_does_not_read_splits_nothing(self):
+        """sd:16342: the record's `design` is read back from a row; one of another shape leaves the cap question."""
+        for design in (["text"], {"2": 7}, "text"):
+            with self.subTest(design=design):
+                self.setUp()
+                items, ids, run = self.bundle()
+                asked = self.cap_question(run, items[0])
+                record_state(self.db, "checkpoint", key=f"{build_run_dispatch.CAP_SPLIT}{run['id']}",
+                             body={"question": asked, "items": [items[1]], "design": design})
+                self.assertEqual(build_run_dispatch.split_capped(self.db, build.lane_hosts(self.db)), [])
+                self.assertFalse(self.resolved(asked))
+
     def picked_split(self):
         """An auto-pickup bundle, on since before it, split at the round cap by the tick, its lead capped:
         (items, the new builds by item)."""

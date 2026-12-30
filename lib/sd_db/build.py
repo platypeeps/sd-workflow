@@ -45,7 +45,6 @@ from .build_asked import own_asked as own_asked
 from .build_asked import waits_on_operator as waits_on_operator
 from .build_base import _REPO as _REPO
 from .build_base import ACTIVE as ACTIVE
-from .build_base import ASKED as ASKED
 from .build_base import AUTO_PICKUP as AUTO_PICKUP
 from .build_base import BUDGET_MINUTES as BUDGET_MINUTES
 from .build_base import BUNDLE_MAX as BUNDLE_MAX
@@ -70,6 +69,8 @@ from .build_base import LEFT_OUT as LEFT_OUT
 from .build_base import LOSSES as LOSSES
 from .build_base import MACHINE_CAP as MACHINE_CAP
 from .build_base import MISMATCH_SECONDS as MISMATCH_SECONDS
+from .build_base import NEEDS_ANSWER as NEEDS_ANSWER
+from .build_base import NO_CHANGE as NO_CHANGE
 from .build_base import OPUS as OPUS
 from .build_base import PARKED as PARKED
 from .build_base import PAUSED as PAUSED
@@ -278,7 +279,6 @@ from .build_reap import _release as _release
 from .build_reap import _settle as _settle
 from .build_reap import abandon as abandon
 from .build_reap import alive as alive
-from .build_reap import asked as asked
 from .build_reap import descendant_groups as descendant_groups
 from .build_reap import end as end
 from .build_reap import kill_group as kill_group
