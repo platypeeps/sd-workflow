@@ -25,7 +25,7 @@ WRAPPERS = {"caffeinate", "command", "env", "exec", "gtimeout", "nice", "nohup",
 #: claude's flags that name its tools.
 TOOL_FLAGS = ("--allowedTools", "--allowed-tools", "--tools")
 _ASSIGNED = re.compile(r"[A-Za-z_]\w*\+?=")
-_OWN = re.compile(rf"(?:-|[A-Za-z_]\w*=)[^{MANY}]*$|[\d.]+[smhd]?$")
+_OWN = re.compile(rf"(?:-(?!S|-split)|[A-Za-z_]\w*=)[^{MANY}]*$|[\d.]+[smhd]?$")
 _GROUP = re.compile(r'\((?:\\.|"(?:\\.|[^"\\])*"|[^()"\\])*\)', re.S)
 #: A time limit as the runner takes it: N, Ns, Nm or Nh, nine digits at most.
 _LIMIT = re.compile(r"0*([0-9]{1,9})([smh]?)")
@@ -98,7 +98,8 @@ def _agent(words: list[str]) -> list[str] | None:
         return None
     # A wrapper's own words are flags, numbers, and `NAME=` words; the first other word is its program or not known.
     at = next((i for i, name in enumerate(names) if name not in WRAPPERS and not _OWN.match(words[i])), 0) if names[0] in WRAPPERS else 0
-    if at and re.search(rf"[\s{ONE}{MANY}]", names[at]):
+    valued = at and re.fullmatch("-[^=]*", words[at - 1]) and words[at - 1] != "-i" and words[at + 1:]  # the word may be the flag's value
+    if at and (valued or MANY in words[at] or re.search(rf"^-|[\s{ONE}]", names[at])):
         raise Unread("the command starts a program that the file does not name")
     if names[at] in STARTS:
         words, names = words[at:], names[at:]
@@ -116,7 +117,8 @@ def _agent(words: list[str]) -> list[str] | None:
         return None
     # Any other word after a wrapper may be a flag's value, so a later one that is hidden or starts a command may be the program.
     hides = names if program in {*WRAPPERS, "xargs"} else names[:1]
-    if any(MANY in name or name in STARTS and i and program not in STARTS for i, name in enumerate(hides)) or any(RUNS & set(words[i + 1:]) for i, name in enumerate(names) if name in AGENTS or {ONE, MANY} & set(name) and i < len(hides)):
+    if any(MANY in words[i] or name in STARTS and i and program not in STARTS for i, name in enumerate(hides)) or any(
+            any(word in RUNS or re.fullmatch(r"-[a-z]*p", word) for word in words[i + 1:]) for i, name in enumerate(names) if name in AGENTS or {ONE, MANY} & set(name) and i < len(hides)):
         raise Unread("the command starts its agent through another program or a variable")
     return None
 

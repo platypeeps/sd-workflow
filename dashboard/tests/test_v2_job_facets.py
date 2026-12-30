@@ -5,6 +5,7 @@ JavaScriptCore, as `test_v2_health` runs a page. Every job here is invented."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import pathlib
 import re
@@ -14,6 +15,7 @@ from unittest import mock
 
 import collectors
 import test_v2_health as health  # type: ignore[import-not-found]
+from sd_dashboard import job_facets
 from sd_dashboard.v2.pages import machines as health_page
 from support import NOW, ScreenCase  # type: ignore[import-not-found]
 
@@ -201,7 +203,10 @@ class TheFacets(health.Collectors, ScreenCase):
                  """JOB_COMMAND='timeout 60 "$AGENT" -p sh'""": None, "JOB_COMMAND='timeout 60 xargs claude -p'": None, "JOB_COMMAND='timeout 60 grep claude -p x'": None,
                  """JOB_COMMAND='xargs sh -c "claude -p"'""": None, "JOB_COMMAND='command eval claude -p'": None, "JOB_COMMAND='timeout 60 $A$B'": None, "JOB_COMMAND='timeout 60 $RUN sh x.sh'": None,
                  **{f"JOB_COMMAND='{line}'": None for line in ('timeout 60 "$DIR/tool" -p sh', 'timeout 60 "$AGENT" claude -p go', 'timeout 60 "$AGENT" sh x.sh', "env A=$B sh x.sh",
-                    "timeout 60 -$FLAGS sh x.sh", 'exec "$AGENT"', 'env -S "claude -p go"', 'timeout "$T" sh x.sh')},
+                    "timeout 60 -$FLAGS sh x.sh", 'exec "$AGENT"', 'env -S "claude -p go"', 'timeout "$T" sh x.sh',
+                    "env CODEX_HOME=$HOME/.config/codex claude -p go", 'env -C "$HOME/.config/codex" claude -p go', "env --chdir=$HOME/codex claude -p go",
+                    'env "-Sclaude -p go"', "timeout 60 $HOME/bin/x.sh")},
+                 "JOB_COMMAND='timeout 60 claude update'": False, "JOB_COMMAND='command -v claude'": False,
                  """JOB_COMMAND='timeout 60 "$HOME/.local/bin/claude" --dangerously-skip-permissions -p sh'""": True, """JOB_COMMAND='env A="$B" sh x.sh'""": False,
                  """JOB_COMMAND='timeout 60 sh "$HOME/x.sh"'""": False, """JOB_COMMAND='caffeinate -i x.sh "$ARG"'""": False,
                  """JOB_COMMAND='python3 "$HOME/x.py" $ARGS'""": False, "JOB_COMMAND='sh -c \"$RUN\"'": None, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
@@ -212,6 +217,17 @@ class TheFacets(health.Collectors, ScreenCase):
         self.assertEqual({line: job["ai"] for line, job in jobs.items()}, lines)
         self.assertEqual({line: job["facets"]["spend"]["short"] for line, job in jobs.items()}, {line: {None: "not read", False: "no model", True: "no cap"}[ai] for line, ai in lines.items()})
         self.assertEqual({job["facets"]["fails"]["short"] for line, job in jobs.items() if lines[line] is False}, {"2 h"}, "a value set inside $( ) is not the file's")
+
+    def test_no_mix_of_wrapper_program_and_flags_shows_an_agent_as_a_script(self):
+        leads = ("", "timeout 60", 'timeout "$T"', "timeout $T", "timeout -s KILL 60", "env", "env A=1", 'env A="$B"', "env A=$B", "env -u X", "env -C /x/codex", 'env -C "$D/sh"',
+                 "env --chdir=/x/claude", "nice -n 10", "exec -a sh", "caffeinate -i", "time -o t.log", "command", "xargs -n 1")
+        programs = ("claude", '"$HOME/.local/bin/claude"', "$HOME/bin/claude", '"$AGENT"', "$AGENT", '"${C:-claude}"')
+        for words in itertools.product(leads, ("", "timeout 60", "xargs", "exec"), programs, ("-p go", "-p sh", "-xp go", '--dangerously-skip-permissions -p "$P" bash')):
+            command = " ".join(filter(None, words))
+            try:
+                self.assertEqual([agent[0] for agent in job_facets.agents(command)], ["claude"], command)
+            except job_facets.Unread:
+                pass
 
     def test_a_variable_the_command_uses_counts_and_a_script_that_names_an_agent_stays_a_script(self):
         used = 'BASE="--allowedTools Read"\nARGS="$BASE --max-budget-usd 5"\nJOB_COMMAND="claude ${ARGS} -p go"\n'
