@@ -3,7 +3,7 @@
 What this slice promises: `/machines` answers under the shared policy and
 loads its script before `shell.js` for a browser's navigation, and stays the service's own JSON check for any
 other client (sd:11304);
-`/api/health` is every area of the design, in its order, each saying whether a
+`/api/machines` is every area of the design, in its order, each saying whether a
 reader covers it. Worktrees come from the fleet child's registrations, grouped
 per checkout. An area with no
 reader, or whose reader failed, is unknown on the page and names what it does
@@ -38,17 +38,17 @@ from unittest.mock import patch
 from sd_dashboard import (
     health_collectors,
     health_screen,
+    pack_library,
     reports_screen,
     runtime,
     server,
     v2,
 )
-from sd_dashboard.v2 import plugins
-from sd_dashboard.v2.pages import machines as health_page
+from sd_dashboard.v2 import fleet_routes, plugins
 from sd_db import checkouts, create_item, credentials, records, upsert_repo, writes
 from sd_db.checkouts import clock as DATABASE_CLOCK
 from sd_db.writes import record_state, snooze
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, with_built_ins
 from test_now_screen import JobsBackend
 from test_v2_commands import DRAWN  # type: ignore[import-not-found]
 from test_v2_read import READ_SHELL
@@ -62,7 +62,8 @@ V2 = Path(v2.__file__).resolve().parent
 #: The real reader, before `Collectors` replaces it for every test.
 REAL_READ_SERVICES = getattr(health_screen, "read_services", None)
 HEALTH_JS = (V2 / "static" / "health.js").read_text(encoding="utf-8")
-MACHINES_HTML = (V2 / "machines.html").read_text(encoding="utf-8")
+#: Machines is a built-in plugin (sd:16361): its page serves once `sd plugin list` names it.
+MACHINES_HTML = (pack_library().parent / "plugins" / "machines" / "pages" / "machines.html").read_text(encoding="utf-8")
 SNOOZE_JS = (V2 / "static" / "snooze.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
@@ -2299,6 +2300,7 @@ class ThePage(Collectors, BrowserSession):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         # No lsof or docker runs in a test: the Ports area reads a fixture.
         self.listening.RequestHandlerClass.ports_backend = staticmethod(ports_snapshot)
 
@@ -2321,10 +2323,10 @@ class ThePage(Collectors, BrowserSession):
         self.assertEqual(self.request("/health", headers={"Accept": "text/html,*/*;q=0.8"})[0], 404)
 
     def test_the_data_route_needs_a_session_and_takes_no_query(self):
-        self.assertEqual(self.request("/api/health")[0], 403)
+        self.assertEqual(self.request("/api/machines")[0], 403)
         cookie = {"Cookie": self.cookie}
-        self.assertEqual(self.request("/api/health?area=wt", headers=cookie)[0], 400)
-        status, _, body = self.request("/api/health", headers=cookie)
+        self.assertEqual(self.request("/api/machines?area=wt", headers=cookie)[0], 400)
+        status, _, body = self.request("/api/machines", headers=cookie)
         self.assertEqual(status, 200)
         doc = json.loads(body)
         self.assertRegex(doc["read"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
@@ -2337,11 +2339,11 @@ class ThePage(Collectors, BrowserSession):
         record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + "sat-a",
                      body={"interval_seconds": 3600, "disk": DISK, "services": SERVICES["services"]})
         self.connection.commit()
-        status, _, body = self.request("/api/health/machine?host=sat-a", headers=cookie)
+        status, _, body = self.request("/api/machines/machine?host=sat-a", headers=cookie)
         doc = json.loads(body)
         self.assertEqual((status, doc["host"], [area["id"] for area in doc["areas"]]), (200, "sat-a", ["disk", "svc"]))
         self.assertIn("sat-a", doc["machines"]["hosts"])
-        for bad in ("/api/health/machine?host=../x", "/api/health/machine?area=disk", "/api/health/jobs?host=sat-a"):
+        for bad in ("/api/machines/machine?host=../x", "/api/machines/machine?area=disk", "/api/health/jobs?host=sat-a"):
             self.assertEqual(self.request(bad, headers=cookie)[0], 400, bad)
 
     def test_each_view_and_the_summary_answer_alone_and_another_name_is_a_404(self):
@@ -2354,9 +2356,8 @@ class ThePage(Collectors, BrowserSession):
         self.assertEqual((status, len(json.loads(body)["lamps"])), (200, len(health_screen.AREAS) - 2))
         # sd:11202: GitHub is not a Health view any more; its rows are /api/github/protection.
         for name in ("nowhere", "github"):
-            status, _, body = self.request(f"/api/health/{name}", headers=cookie)
-            self.assertEqual(status, 404, name)
-            self.assertIn(f"Health has no view {name!r}", json.loads(body)["error"])
+            for at in ("health", "machines"):
+                self.assertEqual(self.request(f"/api/{at}/{name}", headers=cookie)[0], 404, f"{at}/{name}")
 
     def free_slots(self):
         """How many read slots a new read could take now (sd:7842), each given back at once."""
@@ -2380,7 +2381,7 @@ class ThePage(Collectors, BrowserSession):
         answers = []
         with patch.object(health_collectors, "disk_scan", slow):
             reader = threading.Thread(target=lambda: answers.append(
-                self.request("/api/health/machine", headers={"Cookie": self.cookie})))
+                self.request("/api/machines/machine", headers={"Cookie": self.cookie})))
             reader.start()
             self.assertTrue(started.wait(10), "the Disk scan never started")
             deadline = time.monotonic() + 5
@@ -2396,8 +2397,8 @@ class ThePage(Collectors, BrowserSession):
 
     def test_the_rail_badge_comes_from_the_summary(self):
         page = next(page for page in v2.registry.PAGES if page.section == "Machines")
-        self.assertEqual((page.count, page.live), ("/api/health/summary", False))
-        self.request("/api/health/summary", headers={"Cookie": self.cookie})
+        self.assertEqual((page.count, page.live), ("/api/machines/summary", False))
+        self.request("/api/machines/summary", headers={"Cookie": self.cookie})
         badge = self.listening.RequestHandlerClass.badges.read()["Machines"]
         self.assertIn(badge["state"], ("ok", "caution", "warning"))
 
@@ -2441,10 +2442,10 @@ def wanting(doc, view):
     return sum(row["state"] in ("warning", "caution", "unknown") for area in doc["areas"] if area["view"] == view for row in area["rows"])
 
 
-# The Health reads: /api/health/summary, and /api/health/<view> as `doc`'s areas of that view. STATUS fails both.
+# The Health reads: the summary, and /api/health/<view> or /api/machines/<view> as `doc`'s areas of that view. STATUS fails both.
 HEALTH_ANSWER = r"""
-var HEALTH_READ = path => /^\/api\/health\/[a-z]+$/.test(path) && path !== '/api/health/cleanup';
-var HEALTH = path => { const v = path.slice('/api/health/'.length);
+var HEALTH_READ = path => /^\/api\/(health|machines)\/[a-z]+$/.test(path) && path !== '/api/health/cleanup';
+var HEALTH = path => { const v = path.split('/').pop();
   if (STATUS >= 300) return [STATUS, DOC];
   return v === 'summary' ? [200, SUMMARY_DOC] : [200, { ...DOC, view: v, areas: DOC.areas.filter(a => a.view === v) }]; };
 var history = { replaceState: (s, t, u) => { OUT.address = u; location.hash = u.slice(u.indexOf('#')); } };
@@ -2505,14 +2506,14 @@ class TheScript(Collectors, ScreenCase):
     STORE = "var STORE = {}; var localStorage = { getItem: k => k in STORE ? STORE[k] : null, setItem: (k, v) => { STORE[k] = String(v); }, removeItem: k => { delete STORE[k]; } };\n"
 
     def machine_docs(self):
-        """The hub's document with its chooser, and sat-a's stored reading as `/api/health/machine?host=sat-a` answers it."""
+        """The hub's document with its chooser, and sat-a's stored reading as `/api/machines/machine?host=sat-a` answers it."""
         record_state(self.connection, "heartbeat", key=health_screen.MACHINE_PREFIX + "sat-a", timestamp="2026-09-06T11:30:00Z",
                      body={"interval_seconds": 3600, "disk": DISK, "services": SERVICES["services"]})
         doc = {**self.run_doc(), "machines": {"hub": "hub-a", "hosts": ["hub-a", "sat-a"]}}
         with patch.object(health_screen, "this_host", lambda: "hub-a"):
             sat = health_screen.part(self.connection, "machine", now=NOW, host="sat-a")
         answer = (f"var SAT = {json.dumps(sat)};\n"
-                  "ANSWER = (path, body) => path === '/api/health/machine?host=sat-a' ? [200, SAT] : HEALTH_READ(path) ? HEALTH(path) : [404, { error: 'no answer' }];\n")
+                  "ANSWER = (path, body) => path === '/api/machines/machine?host=sat-a' ? [200, SAT] : HEALTH_READ(path) ? HEALTH(path) : [404, { error: 'no answer' }];\n")
         return doc, answer
 
     def test_one_machine_draws_no_chooser_and_no_hub_label(self):
@@ -2531,7 +2532,7 @@ R.after = BODY().html; R.kept = STORE['health.machine'];""", doc, view="machine"
         before, after = out["R"]["before"], out["R"]["after"]
         self.assertEqual(re.findall(r'<option value="([^"]+)"', before), ["hub-a", "sat-a"])
         self.assertRegex(before, r'<select id="machine-host"[^>]*>\s*<option value="hub-a" selected>')
-        self.assertEqual(out["gets"][0], "/api/health/machine?host=sat-a")
+        self.assertEqual(out["gets"][0], "/api/machines/machine?host=sat-a")
         self.assertIn('data-id="sat-a:vol:/System/Volumes/Data"', after)
         self.assertRegex(after, r'<option value="sat-a" selected>')
         self.assertIn("Readings of sat-a", after)
@@ -2576,11 +2577,11 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
         doc, answer = self.machine_docs()
         out = self.run_page("R.areas = BODY().html;", doc, view="machine",
                             pre=self.STORE + "STORE['health.machine'] = 'sat-a';\n" + answer)
-        self.assertIn("/api/health/machine?host=sat-a", out["gets"])
-        self.assertNotIn("/api/health/machine", out["gets"], "the hub's machine was read for a viewer who chose sat-a")
+        self.assertIn("/api/machines/machine?host=sat-a", out["gets"])
+        self.assertNotIn("/api/machines/machine", out["gets"], "the hub's machine was read for a viewer who chose sat-a")
         self.assertIn('data-id="sat-a:vol:/System/Volumes/Data"', out["R"]["areas"])
 
-    #: `/api/health/toolbox` as `pages/machines._toolbox` answers it: the tile less its Containers part (sd:11202).
+    #: `/api/machines/toolbox` as the page's `_toolbox` answers it: the tile less its Containers part (sd:11202).
     TOOLBOX = {"title": "Toolbox", "rows": [{"rank": 0, "kind": "cron", "id": "cron-exit:local-example:1",
                                              "what": "cron local-example exited 1", "detail": "daily 03:00"}],
                "sections": [{"figures": [["jobs", "1"], ["agents", "1"]]},
@@ -2664,10 +2665,10 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-f]' ? { datase
         tile beside its areas: the other agents, the drift and the jobs' findings. sd:15783: its Cron jobs table went,
         since Jobs > Schedules lists the same jobs; the section says where they are."""
         answer = (f"var TOOLBOX = {json.dumps(self.TOOLBOX)};\n"
-                  "ANSWER = (path, body) => path === '/api/health/toolbox' ? [200, TOOLBOX] : HEALTH_READ(path) ? HEALTH(path) : [404, { error: 'no answer' }];\n")
+                  "ANSWER = (path, body) => path === '/api/machines/toolbox' ? [200, TOOLBOX] : HEALTH_READ(path) ? HEALTH(path) : [404, { error: 'no answer' }];\n")
         out = self.run_page("R.labels = PAGE_VIEWS.map(v => v.label); R.areas = BODY().html;", view="machine", pre=answer)
         self.assertEqual(out["R"]["labels"], ["Services", "This machine"])
-        self.assertEqual(out["gets"].count("/api/health/toolbox"), 1)
+        self.assertEqual(out["gets"].count("/api/machines/toolbox"), 1)
         areas = out["R"]["areas"]
         self.assertIn('<h2 id="h-toolbox">', areas)
         for shown in ("<h3>Other agents</h3>", "<td>com.example.agent</td>", "<dt>cron local-example exited 1</dt>"):
@@ -2676,13 +2677,13 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-f]' ? { datase
                       '<a href="/jobs#view=jobs">Jobs &gt; Schedules</a></p>', areas)
         self.assertNotIn("launchd jobs", areas)
         self.assertLess(areas.index('id="a-aws"'), areas.index('id="h-toolbox"'))
-        refused = ("ANSWER = (path, body) => path === '/api/health/toolbox' ? [503, { error: 'Toolbox could not be observed: x' }]"
+        refused = ("ANSWER = (path, body) => path === '/api/machines/toolbox' ? [503, { error: 'Toolbox could not be observed: x' }]"
                    " : HEALTH_READ(path) ? HEALTH(path) : [404, { error: 'no answer' }];\n")
         failed = self.run_page("R.areas = BODY().html;", view="machine", pre=refused)["R"]["areas"]
         self.assertRegex(failed, r"<b>Not read:</b> [^<]*Toolbox could not be observed: x")
         checkouts = self.run_page("R.areas = BODY().html;")
         self.assertNotIn('id="h-toolbox"', checkouts["R"]["areas"])
-        self.assertNotIn("/api/health/toolbox", checkouts["gets"])
+        self.assertNotIn("/api/machines/toolbox", checkouts["gets"])
 
     def test_a_missing_checkout_row_shows_its_prune_line_or_why_not_and_its_area_help(self):
         """Review round 1: the row type had no command, snooze or help, so Details showed no line and no reason."""
@@ -2794,7 +2795,7 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-f]' ? { datase
         # Health draws the lamps of its views, and its badge is the summary's.
         jobs = self.run_page("R.areas = BODY().html;", doc, view="jobs")["R"]["areas"]
         out = self.run_page("R.lamps = ELS.annunciator.html; R.sub = ELS.subhead.html;", doc, view="machine", pre="window.SHELL_PAGES = { Jobs: '/jobs' };\n")
-        self.assertEqual(out["gets"][:2], ["/api/health/summary", "/api/health/machine"])
+        self.assertEqual(out["gets"][:2], ["/api/health/summary", "/api/machines/machine"])
         lamps = out["R"]["lamps"]
         self.assertRegex(lamps, r'data-area="cred" data-state="unknown"[^>]*>.*?not read')
         # sd:11202: Protection and Security are the GitHub page's: Health draws no lamp for them.
@@ -3077,7 +3078,7 @@ shellRun(c, o); await flush();""")
         self.assertEqual(out["confirms"], ["service.restart"])
         self.assertEqual([post[:2] for post in out["posts"]],
                          [["/api/services/com.example.alpha/restart", {"revision": "1" * 64}]])
-        self.assertEqual(out["gets"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
+        self.assertEqual(out["gets"], ["/api/machines/machine", "/api/machines/toolbox", "/api/health/summary"])
         self.assertEqual(out["toasts"][-1][0], "com.example.alpha: accepted · launchctl accepted the request; "
                                                "current state is observed separately")
 
@@ -3121,11 +3122,11 @@ shellRun(k, o); await flush();""")
         refused = self.service_page("svc:com.example.alpha", "shellRun(cmd('service.restart'), o); await flush();",
                                     status=409, answer={"error": "The service changed since the page read it.", "reload": True})
         self.assertIn("The service changed since the page read it.", refused["toasts"][-1][0])
-        self.assertEqual(refused["gets"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
+        self.assertEqual(refused["gets"], ["/api/machines/machine", "/api/machines/toolbox", "/api/health/summary"])
         unknown = self.service_page("svc:com.example.alpha", "shellRun(cmd('service.restart'), o); await flush();",
                                     status=502, answer={"error": "bad gateway"})
         self.assertRegex(unknown["toasts"][-1][0], r"^Not known what changed · com\.example\.alpha: ")
-        self.assertEqual(unknown["gets"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
+        self.assertEqual(unknown["gets"], ["/api/machines/machine", "/api/machines/toolbox", "/api/health/summary"])
 
     def test_a_refused_cleanup_says_not_changed_and_an_unknown_one_says_so(self):
         stale = self.cleanup("gone:group/alpha", "shellRun(cmd('worktree registrations.prune'), o); await flush();",
@@ -3138,7 +3139,7 @@ shellRun(k, o); await flush();""")
                                view="machine")
         self.assertRegex(unknown["toasts"][-1][0], r"^Not known what changed · 2 merged worktrees keep build output: "
                                                     r"/work/wt-old/target was removed only in part\. The page was read again")
-        self.assertEqual(unknown["gets"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"])
+        self.assertEqual(unknown["gets"], ["/api/machines/machine", "/api/machines/toolbox", "/api/health/summary"])
 
     def test_a_row_without_a_revision_or_with_an_unreadable_registration_runs_nothing(self):
         out = self.cleanup("gone:group/alpha", """var p = cmd('worktree registrations.prune');
@@ -3378,7 +3379,7 @@ await c.run(o); await flush();""", "body => [200, { ok: true, row: body.row, don
     def test_each_document_declares_the_servers_views_whose_panel_it_holds_by_name(self):
         """sd:15784: a view is declared where its panel is. The server's list is every view's (`health_screen.VIEWS`);
         the page's are by name (operator 2026-12-24)."""
-        server = sorted(((view, name, keys, f"/api/health/{view}") for view, name, keys in health_screen.VIEWS), key=lambda v: v[1])
+        server = sorted(((view, name, keys, f"/api/{'machines' if view in PAGES['machines'][1] else 'health'}/{view}") for view, name, keys in health_screen.VIEWS), key=lambda v: v[1])
         for page, view in (("machines", "machine"), ("jobs", "jobs"), ("checkouts", "checkouts")):
             with self.subTest(page=page):
                 out = self.run_page("R.views = window.PAGE_VIEWS;", view=view)
@@ -3392,7 +3393,7 @@ await c.run(o); await flush();""", "body => [200, { ok: true, row: body.row, don
         disk["error"] = "df did not answer in 5 s"
         out = self.run_page("""R.lamps = ELS.annunciator.html; R.areas = BODY().html;""", pre="""var pending = [];
 ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promise(answer => pending.push(answer));""", doc=doc, view="status")
-        self.assertEqual(out["gets"], ["/api/health/summary", "/api/health/status"])
+        self.assertEqual(out["gets"], ["/api/health/summary", "/api/machines/status"])
         self.assertRegex(out["R"]["lamps"], r'data-area="disk" data-state="unknown"')
         self.assertNotIn('class="area"', out["R"]["areas"] or "")
         # A view's count is the rows that want you in it; Machine's disk was not read, so Machine has no count.
@@ -3423,13 +3424,13 @@ ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promi
         the view shows, not only as the page loads."""
         out = self.run_page("""shell.view.show('status'); await flush(); STORE['health.machine'] = 'sat-a'; OUT.gets = [];
 shell.view.show('machine'); await flush(); R.gets = OUT.gets.slice();""", view="machine", pre=self.STORE)
-        self.assertIn("/api/health/machine?host=sat-a", out["R"]["gets"])
+        self.assertIn("/api/machines/machine?host=sat-a", out["R"]["gets"])
 
     def test_a_view_switch_reads_its_part_once(self):
         switch = "shell.view.show('{v}'); await flush();"
         out = self.run_page("OUT.gets = [];" + switch.format(v="machine") + "R.areas = BODY().html;"
                             + switch.format(v="status") + "R.back = BODY().html; R.again = OUT.gets.slice();", view="status")
-        self.assertEqual(out["R"]["again"], ["/api/health/machine", "/api/health/toolbox", "/api/health/summary"], "a view opened before was read again")
+        self.assertEqual(out["R"]["again"], ["/api/machines/machine", "/api/machines/toolbox", "/api/health/summary"], "a view opened before was read again")
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', out["R"]["areas"]), ["disk", "ports", "svc", "ctr", "doc", "aws"])
         # sd:5840: Containers heads its rows with the count and the checkouts they mount.
         self.assertRegex(out["R"]["areas"], r"<p class=\"counts\">2 containers running · \d mount a checkout under ")
@@ -3437,26 +3438,26 @@ shell.view.show('machine'); await flush(); R.gets = OUT.gets.slice();""", view="
 
     def test_with_no_view_named_the_first_opens_and_an_area_value_opens_its_view(self):
         first = self.run_page("", view=None)
-        self.assertEqual(first["gets"], ["/api/health/summary", "/api/health/status"])  # Fleet is the first where management.js loads; sd:15863: the summary once
+        self.assertEqual(first["gets"], ["/api/health/summary", "/api/machines/status"])  # Fleet is the first where management.js loads; sd:15863: the summary once
         only = self.run_page("", view=None, page="checkouts")
         self.assertEqual(only["gets"], ["/api/health/summary", "/api/health/checkouts"])  # sd:15863: the summary once
         asked = self.run_page("R.areas = BODY().html; R.address = OUT.address;", view=None, search="?area=ports")
         self.assertEqual(asked["R"]["address"], "/machines?area=ports#view=machine")
-        self.assertEqual(asked["gets"], ["/api/health/summary", "/api/health/machine", "/api/health/toolbox"])
+        self.assertEqual(asked["gets"], ["/api/health/summary", "/api/machines/machine", "/api/machines/toolbox"])
         self.assertEqual(re.findall(r'<section class="area" id="a-(\w+)"', asked["R"]["areas"]), ["ports"])
         named = self.run_page("", view="status", search="?area=ports")
-        self.assertEqual(named["gets"], ["/api/health/summary", "/api/health/status"])
+        self.assertEqual(named["gets"], ["/api/health/summary", "/api/machines/status"])
 
     def test_with_the_shells_view_switch_the_page_draws_none_and_reads_a_view_on_its_first_opening(self):
         # The shell's contract (sys-tuning-ui): shell.view and the shell:view event; the page's own switch stays empty.
-        out = self.run_page("""const open = (id, first) => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id, first, api: '/api/health/' + id } }));
+        out = self.run_page("""const open = (id, first) => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id, first, api: '/api/machines/' + id } }));
 open('machine', true); await flush(); R.machine = ELS['body-machine'].html;
 open('status', false); await flush(); R.gets = OUT.gets.slice(); R.counts = OUT.counts;
 R.views = 'viewswitch' in ELS;""", view=None, pre="""OUT.counts = {}; var CUR = null;
 window.shell.view = { current: () => CUR, show: id => { OUT.shown = id; }, count: (id, n) => { OUT.counts[id] = n; } };
 document.addEventListener('shell:view', e => { CUR = e.detail.id; });""")
         self.assertFalse(out["R"]["views"], "the page drew its own view switch next to the shell's")
-        self.assertEqual(out["R"]["gets"], ["/api/health/summary", "/api/health/machine", "/api/health/toolbox"])  # sd:15863
+        self.assertEqual(out["R"]["gets"], ["/api/health/summary", "/api/machines/machine", "/api/machines/toolbox"])  # sd:15863
         self.assertIn('id="a-disk"', out["R"]["machine"])
         doc = self.run_doc()
         self.assertEqual(out["R"]["counts"], {view: wanting(doc, view) for view in PAGES["machines"][1]})
@@ -3494,7 +3495,7 @@ hide('no such row'); R.det = ELS.details.html; hide('nor this one');""")
 window.shell.view.show('machine'); window.shell.view.show('status'); await flush();
 R.cur = window.shell.view.current();""", doc, view="status")
         self.assertEqual(out["R"]["cur"], "status")
-        self.assertIn("/api/health/machine", out["gets"])
+        self.assertIn("/api/machines/machine", out["gets"])
         self.assertEqual(out["sel"], [], "the Machine read cleared the Service status selection")
 
     def test_state_starts_on_the_problem_states_and_none_pressed_lists_every_row(self):
@@ -3544,8 +3545,20 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-fclear]' ? {} 
         self.assertNotRegex(HEALTH_JS, r"e\.key === '[jk]'")
 
 
-class TheToolboxRoute(unittest.TestCase):
-    """sd:11202: `/api/health/toolbox` is Management's old Machine read, less the Containers part Health's area has, and
+class TheBadgeAddress(Collectors, ScreenCase):
+    run_doc, run_page = TheScript.run_doc, TheScript.run_page
+
+    def test_the_summary_is_read_where_the_rail_s_badge_is_remembered(self):
+        """sd:16361: the server remembers Machines' badge from a read of that page's own count address. Jobs reads the
+        summary too, so while Machines is on it asks there, and while it is off at the core's address."""
+        for pages, at in (("{ Machines: '/machines' }", "/api/machines/summary"), ("{ Jobs: '/jobs' }", "/api/health/summary")):
+            with self.subTest(at=at):
+                out = self.run_page("", view="jobs", pre=f"window.SHELL_PAGES = {pages};\n")
+                self.assertEqual([path for path in out["gets"] if path.endswith("/summary")], [at])
+
+
+class TheToolboxRoute(ScreenCase):
+    """sd:11202: `/api/machines/toolbox` is Management's old Machine read, less the Containers part Health's area has, and
     less the Cron jobs table (sd:15783): Jobs > Schedules lists every one of those jobs."""
 
     TILE = {"title": "Toolbox", "rows": [],
@@ -3556,8 +3569,9 @@ class TheToolboxRoute(unittest.TestCase):
                          {"heading": "Drift"}, {"listing": ["brew: example"]}]}
 
     def route(self):
+        with_built_ins(self)
         page = next(entry for entry in v2.registry.PAGES if entry.section == "Machines")
-        return next(api for api in page.api if api.path == "/api/health/toolbox")
+        return next(api for api in page.api if api.path == "/api/machines/toolbox")
 
     def test_the_route_answers_the_tile_without_cron_jobs_or_containers_or_its_refusal(self):
         with patch("sd_dashboard.reports_screen.collect", return_value=self.TILE) as collect:
@@ -3585,7 +3599,7 @@ class TheSchedules(Collectors, ScreenCase):
             (jobs.logs_dir / f".{name}.stamp").write_text(text)
         for name, text in logs:
             (jobs.logs_dir / f"{name}.log").write_text(text)
-        return health_page.schedules(self.connection, jobs, NOW)
+        return fleet_routes.schedules(self.connection, jobs, NOW)
 
     def failed_doc(self, **change):
         doc = {**self.run_doc(), "schedules": self.schedules(
@@ -3751,7 +3765,7 @@ R.shown = cmd('jobs.log').run(C.get('cron:busy')); R.after = ELS.details.html;""
     def test_a_cadence_read_that_failed_says_why_and_keeps_the_jobs(self):
         jobs = JobsBackend(self.tmp.name, jobs=[("quiet", "idle", 0, None)])
         jobs.logs_dir = None
-        out = health_page.schedules(self.connection, jobs, NOW)
+        out = fleet_routes.schedules(self.connection, jobs, NOW)
         self.assertEqual([j["name"] for j in out["jobs"]], ["quiet"])
         self.assertIsNone(out["cadence"])
         self.assertIn("no logs folder", out["cadence_error"])
@@ -3830,11 +3844,11 @@ class TheRoutinePanel(Collectors, ScreenCase):
         the Jobs read carries them as `about`, and the job's Details show them."""
         about = "# Sends the day's digest.\n#   Reads <the> store.\n" + self.PROMPT + "# " + "x" * 300 + "\n"
         backend = self.backend({"digest": about, "bare": self.PROMPT, "unfiled": None})
-        found = health_page.schedules(self.connection, backend, NOW)
+        found = fleet_routes.schedules(self.connection, backend, NOW)
         said = {job["name"]: job["about"] for job in found["jobs"]}
         self.assertEqual(said["digest"][:60], "Sends the day's digest. Reads <the> store. " + "x" * 17)
         self.assertEqual((len(said["digest"]), said["bare"], said["unfiled"]), (220, "", ""))
-        self.assertEqual(health_page.stated(backend.jobs_dirs, "digest", NOW[:10])["about"], said["digest"])
+        self.assertEqual(fleet_routes.stated(backend.jobs_dirs, "digest", NOW[:10])["about"], said["digest"])
         doc = {**self.run_doc(), "schedules": found}
         pick = "PANEL().listeners.click[0]({ target: { closest: s => s === 'tbody tr[data-id]' ? { dataset: { id: 'cron:%s' } } : null } }); await flush();"
         out = self.run_page(pick % "digest" + " R.digest = ELS.details.html;" + pick % "bare" + " R.bare = ELS.details.html;", doc, view="jobs")
@@ -3852,7 +3866,7 @@ class TheRoutinePanel(Collectors, ScreenCase):
         return records.get_row(self.connection, item)
 
     def jobs(self, files):
-        return {job["name"]: job for job in health_page.schedules(self.connection, self.backend(files), NOW)["jobs"]}
+        return {job["name"]: job for job in fleet_routes.schedules(self.connection, self.backend(files), NOW)["jobs"]}
 
     def test_a_routine_job_carries_its_row_its_body_and_the_bodies_edits_replaced(self):
         item = self.routine()
@@ -3892,7 +3906,7 @@ class TheRoutinePanel(Collectors, ScreenCase):
         item = self.routine()
         self.edited(item)
         jobs = self.backend({"digest": self.PROMPT, "plain": 'JOB_COMMAND="echo hi"\n'})
-        return item, {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+        return item, {**self.run_doc(), "schedules": fleet_routes.schedules(self.connection, jobs, NOW)}
 
     PICK = ("const pick = id => PANEL().listeners.click[0]({ target: { closest: s => s === 'tbody tr[data-id]' ? { dataset: { id } } : null } });\n")
 
@@ -3942,7 +3956,7 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: 'other' }; shellRun(c, o);
         item = self.routine(body="    Print this example.\n")
         revision = records.get_row(self.connection, item)["revision"]
         jobs = self.backend({"digest": self.PROMPT})
-        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+        doc = {**self.run_doc(), "schedules": fleet_routes.schedules(self.connection, jobs, NOW)}
         answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/items/" + str(item)
                   + "' ? [200, { item: {}, revision: 'r2' }] : [404, { error: 'no answer' }];\n")
         out = self.run_page(answer + """const c = cmd('routine.edit'), o = C.get('cron:digest'); R.verbatim = c.fields(o)[0].verbatim;
@@ -3969,7 +3983,7 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example tw
             def __getattr__(self, name):
                 return getattr(self.inner, name)
 
-        routine = health_page.routine_of(Failing(self.connection), self.backend({"digest": self.PROMPT}).jobs_dirs, "digest")
+        routine = fleet_routes.routine_of(Failing(self.connection), self.backend({"digest": self.PROMPT}).jobs_dirs, "digest")
         assert routine is not None
         self.assertEqual(routine["name"], "daily-digest")
         self.assertIn("the routine could not be read: database is locked", routine["error"])
@@ -3983,7 +3997,7 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example tw
                 self.connection.execute("DELETE FROM item")
                 item = self.routine(body=body)
                 jobs = self.backend({"digest": self.PROMPT})
-                doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+                doc = {**self.run_doc(), "schedules": fleet_routes.schedules(self.connection, jobs, NOW)}
                 field = self.run_page("R.field = cmd('routine.edit').fields(C.get('cron:digest'))[0];", doc, view="jobs")["R"]["field"]
                 typed = textarea_value(field)
                 answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/items/" + str(item)
@@ -3999,7 +4013,7 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example tw
         revision = records.get_row(self.connection, item)["revision"]
         records.edit_row(self.connection, item, ROUTINE_RULES, revision=revision, who="dashboard", body="\n\n# Digest v2 & <b>\n")
         jobs = self.backend({"digest": self.PROMPT})
-        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+        doc = {**self.run_doc(), "schedules": fleet_routes.schedules(self.connection, jobs, NOW)}
         out = self.run_page(self.PICK + "pick('cron:digest'); await flush(); R.d = ELS.details.html;", doc, view="jobs")
         self.assertEqual(parsed_text(out["R"]["d"], "pre")[-2:], ["\n\n# Digest v2 & <b>\n", "\n# Digest\n"])
 
@@ -4007,7 +4021,7 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example tw
         """A textarea turns U+0000 into U+FFFD, so an untouched confirm would post a changed body: Edit routine is off."""
         self.routine(body="a\u0000b\n")
         jobs = self.backend({"digest": self.PROMPT})
-        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+        doc = {**self.run_doc(), "schedules": fleet_routes.schedules(self.connection, jobs, NOW)}
         out = self.run_page("R.off = cmd('routine.edit').when(C.get('cron:digest'));", doc, view="jobs")
         self.assertIn("NUL", out["R"]["off"])
 
@@ -4291,7 +4305,7 @@ R.kept = c.fields(C.get('cron:digest'))[0].value === BIG;""", doc, view="jobs")
         self.assertEqual((out["R"]["reopened"], out["R"]["kept"]), (0, True))
 
     def test_a_routine_not_read_says_why_in_details(self):
-        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
+        doc = {**self.run_doc(), "schedules": fleet_routes.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
         out = self.run_page(self.PICK + "pick('cron:digest'); await flush(); R.d = ELS.details.html;"
                             " R.off = cmd('routine.edit').when(C.get('cron:digest'));", doc, view="jobs")
         self.assertIn("<b>Routine not read:</b> no routine row has the title", out["R"]["d"])
@@ -4300,7 +4314,7 @@ R.kept = c.fields(C.get('cron:digest'))[0].value === BIG;""", doc, view="jobs")
     def staged(self, stage, answer):
         """A digest job on a routine at `stage`, with Pause and Resume run on it against `answer`'s stage route."""
         item = self.routine(stage=stage)
-        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
+        doc = {**self.run_doc(), "schedules": fleet_routes.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
         revision = records.get_row(self.connection, item)["revision"]
         route = f"/api/items/{item}/stage"
         script = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === " + json.dumps(route) + " ? " + answer
@@ -4349,17 +4363,20 @@ shellRun(R.pause === true ? p : r, o); await flush();""")
         self.assertIn("/api/health/jobs", out["gets"])
 
     def test_pause_and_resume_are_off_for_a_routine_not_read(self):
-        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
+        doc = {**self.run_doc(), "schedules": fleet_routes.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
         out = self.run_page("R.off = ['routine.pause', 'routine.resume'].map(id => cmd(id).when(C.get('cron:digest')));", doc, view="jobs")
         for off in out["R"]["off"]:
             self.assertIn("no routine row has the title", off)
 
 
-class TheRegistration(Registers, unittest.TestCase):
+class TheRegistration(Registers, ScreenCase):
     page, section, route, api = ("machines", "Machines", "/machines",
-                                 ("/api/health", "/api/health/toolbox", "/api/health/summary", "/api/health/cleanup",
-                                  "/api/management", "/api/management/research", "/api/repos/land/preview", "/api/repos/land",
-                                  "/api/repos/standard/preview", "/api/repos/standard", "/api/claude-sessions/end"))
+                                 ("/api/machines", "/api/machines/toolbox", "/api/machines/summary", "/api/machines/sessions/end",
+                                  "/api/machines/satellites/refresh", "/api/machines/upload/regenerate"))
+
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
 
 
 if __name__ == "__main__":

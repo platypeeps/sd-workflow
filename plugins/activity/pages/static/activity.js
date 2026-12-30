@@ -634,7 +634,7 @@ addEventListener('DOMContentLoaded', () => {
         : ev(o).ended ? 'the run ended; its outcome is recorded' : true,
       run: o => landing(reconcile(o), out => out.unknown
         || `Outcome of note ${o.note} recorded · ${out.exit_code == null ? 'no exit code' : `exit ${out.exit_code}`}`) },
-    // The journal (sd:2180). build: output reads /api/executions/<note>, as v1 Operations > Commands does.
+    // The journal (sd:2180). build: output reads /api/activity/executions/<note>, as v1 Operations > Commands does.
     { id: 'command.output', on: 'command', label: 'Show output', does: 'Reads the run\'s saved output and shows it in Details.', key: 'o', icon: 'terminal', risk: 'safe', primary: () => true,
       when: o => ev(o).source === 'runner' ? 'a runner record keeps its log in the retained clone, not in the execution log directory'
         : ev(o).expired ? `the output expired ${ev(o).expired}` : true,
@@ -648,7 +648,7 @@ addEventListener('DOMContentLoaded', () => {
     try {
       let offset = 0, text = '', out;
       for (;;) {
-        out = await window.shell.getJSON(`/api/executions/${o.note}?offset=${offset}`);
+        out = await window.shell.getJSON(`/api/activity/executions/${o.note}?offset=${offset}`);
         text += out.output || '';
         const full = out.next_offset - offset === OUTPUT_PAGE;
         offset = out.next_offset;

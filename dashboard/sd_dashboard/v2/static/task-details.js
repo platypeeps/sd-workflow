@@ -454,8 +454,10 @@
     // The palette's flow (sd:13654 review): read the inventory for the item, pick a command, fill its other placeholders, then
     // prepare under the read's revisions and run it. A mutating worktree command queues a build; the rest run now, and
     // Activity holds the output. A failed run says to inspect it there first: an unfinished execution is reconciled, not retried.
+    // With the Activity plugin off (sd:16359) no page holds the output, so no word names it.
     async function runRegistered(t) {
-      const S = window.shell;
+      const S = window.shell, activity = !window.SHELL_PAGES || !!window.SHELL_PAGES.Activity;
+      const look = activity ? 'Inspect it in Activity before running it again.' : 'Check what it did before running it again.';
       let inv;
       try { inv = await S.getJSON(`/api/palette?screen=item&item=${t.id}`); } catch (err) { toast(`Registered commands not read: ${err.message}`); return; }
       if (!inv.configured) { toast(inv.message); return; }
@@ -471,7 +473,7 @@
         : kind === 'build' ? { name, label: 'Attempt', options: inv.builds.map(b => ({ value: String(b.id), label: `#${b.id} · ${b.status}${b.run ? ` · attempt ${b.run.run}` : ' · queued'}` })) }
         : { name, label: 'Provider', options: inv.providers.map(p => ({ value: p, label: p })) });
       const body = e.scope !== 'worktree' ? 'Controls the chosen attempt.' : e.mutates ? 'Queues an isolated checkout; the runner keeps its output.'
-        : "Runs now in the item's checkout; Activity keeps its output.";
+        : `Runs now in the item's checkout${activity ? '; Activity keeps its output' : ''}.`;
       const go = await S.ask({ title: `Run ${e.label} on ${label(t)}?`, body, ok: 'Run', keep: 'Cancel', danger: !!e.mutates, fields });
       if (!go.yes) return;
       const values = {}; let target = null;
@@ -495,10 +497,9 @@
           if (p.builds.length) return `${e.label}: queued build #${p.builds[0].id}`;
           const out = await S.post(`/api/palette/${n}/execute`, {});
           if (typeof out.exit_code !== 'number') throw new Error('the answer named no exit code');
-          return `${e.label} ended with exit ${out.exit_code} · output in Activity`; }));
+          return `${e.label} ended with exit ${out.exit_code}${activity ? ' · output in Activity' : ''}`; }));
       } catch (err) {
-        toast(refused ? `${e.label} not run: ${err.message}. Inspect it in Activity before running it again.`
-          : `${e.label} outcome unknown: ${err.message}. Inspect it in Activity before running it again.`);
+        toast(`${e.label} ${refused ? 'not run' : 'outcome unknown'}: ${err.message}. ${look}`);
       }
     }
     // Add note (sd:13654, round-cap ruling #138724): the item page's note form, text of any length with one of the five
@@ -869,7 +870,7 @@
       if (id === 'det-exp' || id === 'det-exp-row') { const x = detOf(t)?.experiment, r = v.trim();
         const spec = id === 'det-exp' ? (v && v !== x?.value ? v : null) : r === (x?.row || '') ? null : r ? `row:${r}` : 'new';
         if (!spec) return false;
-        write(t.key, y => `/api/items/${y.id}/experiment`, { experiment: [spec] }).then(() => toast(`${label(t)} experiments → ${spec} · sd task edit ${t.id} --experiment ${window.shell.shq(spec)}`),
+        write(t.key, y => `/api/project/items/${y.id}/experiment`, { experiment: [spec] }).then(() => toast(`${label(t)} experiments → ${spec} · sd task edit ${t.id} --experiment ${window.shell.shq(spec)}`),
           err => { failed(label(t), err); err.status === 409 ? refused() : redrawDet(t.id); });
         return true; }
       // sd:6231: a move to a kind that carries no repository clears the repo in the same edit, as sd task edit --kind needs

@@ -1,6 +1,6 @@
 """Activity: one timeline of the last 24 hours, behind the default UI's Activity page (sd:2111).
 
-The page is `v2/activity.html`; it holds no rows. It reads one JSON
+The page is the built-in plugin `plugins/activity/` (sd:16359); it holds no rows. It reads one JSON
 document, `/api/activity`, built here from records the library already
 keeps, so the port adds no collector:
 

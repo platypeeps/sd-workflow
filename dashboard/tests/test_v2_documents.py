@@ -1159,8 +1159,7 @@ class TheAreas(ScreenCase):
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "documents", "Documents", "/documents", ("/api/documents", "/api/documents/view", "/api/documents/publish", "/api/documents/unpublish",
-                                                                         "/api/documents/publish-now", "/api/documents/publish-now/drain-x-20261018T000000Z")
+    page, section, route, api = "documents", "Documents", "/documents", ("/api/documents", "/api/documents/view")
 
 
 if __name__ == "__main__":

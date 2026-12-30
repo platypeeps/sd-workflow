@@ -583,6 +583,17 @@ class WritingMirror(unittest.TestCase):
         self.assertIn("mirror: piece not queued: sd_research_publish ships with the research plugin, "
                       "which is not registered here (sd plugin add)", errors)
 
+    def test_off_publishing_a_write_verb_stands_and_queues_nothing(self):
+        """sd:16364: the mirror is Publishing's; the verb is Writing's, so it answers as before and says nothing of it."""
+        expected = self.gate()[:2]
+        self.enqueue.reset_mock()
+        config = self.repo / "config/sd-ai-command-pack/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"plugins_off": ["publish"]}', encoding="utf-8")
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.repo / "config")}):
+            self.assertEqual(self.gate(), (*expected, ""))
+        self.enqueue.assert_not_called()
+
     def test_a_read_verb_queues_nothing(self):
         self.assertEqual(self.call("get", "--piece", "2026/a")[0], 0)
         self.enqueue.assert_not_called()

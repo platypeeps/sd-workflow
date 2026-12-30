@@ -327,7 +327,7 @@ function sections(S) {
         }
       } catch (err) { /* down while it restarts */ }
     }
-    out.textContent = 'The dashboard did not answer within 90 seconds. Machines names its kickstart line, under This machine.';
+    out.textContent = 'The dashboard did not answer within 90 seconds. In a terminal, dashboard.sh health says why.';
   }
   const on = (id, f) => document.getElementById(id).addEventListener('click', f);
   on('main', e => {
