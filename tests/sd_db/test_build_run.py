@@ -1700,6 +1700,29 @@ class Supervise(Case):
         self.assertIn("left no commit", self.supervisor().run()["blocked"])
         self.assertEqual(item_state(self.db, one)["item"]["status"], "blocked")
 
+    def test_a_no_change_close_keeps_an_open_operator_action_owed(self):
+        """sd:16448: the close skipped the completion policy, so Today hid an action nobody had resolved."""
+        self.press()
+        action = add_note(self.db, self.items[0], "action", "Rotate the key by hand")
+        self.report(f"No change needed: sd:{self.items[0]} - done before")
+        self.plan(claude=["report"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "done")
+        self.assertEqual(item_state(self.db, self.items[0])["item"]["status"], "done")
+        self.assertIn(action, [row["id"] for row in reads.open_notes(self.db, "action")])
+
+    def test_a_no_change_close_of_a_recurring_task_opens_the_next_one(self):
+        """sd:16448: the close moved the row alone, so the series stopped without a word."""
+        self.press()
+        self.db.execute("UPDATE item SET due = '2026-01-05', recurrence = 'FREQ=WEEKLY' WHERE id = ?",
+                        (self.items[0],))
+        self.db.commit()
+        self.report(f"No change needed: sd:{self.items[0]} - done before")
+        self.plan(claude=["report"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "done")
+        series = [tuple(row) for row in self.db.execute(
+            "SELECT status, due FROM item WHERE id = ? OR recurrence IS NOT NULL ORDER BY id", (self.items[0],))]
+        self.assertEqual(series, [("done", "2026-01-05"), ("planning", "2026-01-12")])
+
     def test_a_cancel_asked_before_a_run_ends_empty_still_parks_its_item(self):
         """sd:16345: the operator's cancel is read in the write that ends the run, so it outranks the report."""
         self.press()
