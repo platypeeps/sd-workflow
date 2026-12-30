@@ -90,6 +90,9 @@ _PACK = str(pathlib.Path(_BIN).parent / "lib" / "sd_pack")
 if _PACK not in sys.path:
     sys.path.insert(sys.path.index(_BIN) + 1, _PACK)
 
+import sd_python  # noqa: E402,F401 - first: it stops an old Python
+
+# isort: split
 import sd_check_receipts  # noqa: E402
 import sd_check_scope  # noqa: E402
 import sd_gate_slots  # noqa: E402

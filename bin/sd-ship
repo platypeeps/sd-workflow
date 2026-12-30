@@ -17,6 +17,7 @@ import sys
 # The helper modules, beside bin/ since sd:11310; bin/ is sys.path[0] as for any script.
 sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
 
+import sd_python  # noqa: E402,F401 - first: it stops an old Python
 from sd_ship_cli import main  # noqa: E402 - needs the path above
 
 if __name__ == "__main__":

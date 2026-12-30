@@ -103,9 +103,11 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 ### The install line stops at once
 
-- **You see.** `sd needs Git.` or `sd needs Python 3.14 or newer as python3.`
-- **Why.** The pack needs both, and the Python that comes with macOS is older.
-- **Fix.** For Git, run `xcode-select --install`. For Python, install it from [python.org](https://www.python.org/downloads/). Open a new terminal and run the install line again.
+- **You see.** `sd needs Git.` or `sd needs Python 3.14 or newer as python3`, from the install line, or later from `sd`, `sd-check`, `sd-review` or `sd-ship`.
+- **Why.** The pack needs both, and the Python that comes with macOS is older. Each command starts the first `python3` on `PATH`.
+- **Fix.** For Git, run `xcode-select --install`. For Python, run `brew install python`; without Homebrew, install it from [python.org](https://www.python.org/downloads/).
+  When the install line finds a newer Python under another name, it prints the `export PATH=…` line that makes it `python3`: run that line, and add it to your shell profile.
+  Open a new terminal and run the install line again.
 - **Check.** `python3 --version` prints 3.14 or newer, and `git --version` prints a version.
 
 ### The install line changes nothing
