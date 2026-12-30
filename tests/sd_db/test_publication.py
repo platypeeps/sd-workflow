@@ -113,7 +113,7 @@ class Publication(WritingCase):
                         patch.object(cli.sd_handoff_rows, "library", return_value=sd_db),
                         patch.object(cli.sd_handoff_rows, "connect", open_),
                         patch.object(cli.sd_lib, "repo_root", return_value=self.repo),
-                        patch.object(cli.sd_lib, "main_worktree_root", return_value=self.repo),
+                        patch.object(cli.sd_lib, "main_worktree_root", return_value=self.repo.resolve()),
                         patch.object(cli.sd_lib, "stored_repo", return_value=str(self.repo))):
             self.enterContext(patcher)
 
