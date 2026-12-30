@@ -1116,7 +1116,7 @@ const aRun = (id, item, repo, start, eta, more) => ({ run: 'r' + id, repo, items
 const meet = (id, title, start, end, response) => ({ id: 'work:' + id, area: 'work', title, start: at(start), end: at(end), all_day: false, response, meet: '', link: '' });
 DOC0.zone = { name: 'UTC' };
 DOC0.builders = { error: '', rows: [aRun(1, 431, 'example/widgets', -37, 38), aRun(3, 428, 'example/gadgets', -117, -27, { teammate: true })] };
-const ended = (build, items, kind, start, end, more) => ({ build, items, teammate: false, repo: 'example/widgets', kind, started: at(start), ended: at(end), ...more });
+const ended = (build, items, kind, start, end, more) => ({ build, run: 'r' + build, items, teammate: false, repo: 'example/widgets', kind, started: at(start), ended: at(end), ...more });
 DOC0.jobs_day = { error: '', rows: [
   { name: 'feed-sweep', state: 'failed', last_exit: 1, last_signal: null, per_day: 4, slots: [at(-1080), at(-360), at(0), at(360), at(1080)] },
   { name: 'backup-nightly', state: 'idle', last_exit: 0, last_signal: null, per_day: 1, slots: [at(-590), at(850)] },
@@ -1289,6 +1289,13 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         self.assertRegex(earlier, r'<a href="[^"]*443" data-k="\d+"><time>02:00</time><span class="g g-warning"')
         self.assertIn("5 meetings, 4 job slots, 7 builder runs", out["sum"])
         self.assertIn("Builders: start to end, or to due while one runs", earlier)
+
+    def test_a_requeued_build_shows_its_ended_run_and_its_running_one(self):
+        """Review of sd:16445: the ring hid a running run whose build had an ended one, as it matched them by build."""
+        ring = self.dial("DOC0.builders.rows = [aRun(5, 450, 'example/docs', -60, 30)];"
+                         " DOC0.runs_day = { error: '', rows: [{ ...ended(5, [450], 'blocked', -200, -90), run: 'r4' }] };")["ring"]
+        self.assertEqual(self.titles(ring, "d-run blocked"), ["sd:450, 08:40 to 10:30, blocked"])
+        self.assertEqual(self.titles(ring, "d-run"), ["sd:450, started 11:00, due 12:30"])
 
     def test_each_end_of_a_run_has_its_own_style_and_legend_line(self):
         out = self.run_page(self.RUNS + self.SHOW + "R.legend = ELS['dial-marks'].html;", before=self.PLUGIN,

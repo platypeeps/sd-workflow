@@ -196,8 +196,31 @@ class TheRunsOfTheDay(TodayCase):
             builds.append(self.build(items[-1], status=status, parent=builds[0] if builds else None))
             self.connection.execute("UPDATE build SET scope = ?, started = ?, ended = ? WHERE id = ?",
                                     (scope, started, None if status == "running" else ended, builds[-1]))
+        if started:
+            self.ran(builds[0], started, None if statuses[0] == "running" else ended, outcome=statuses[0])
         self.connection.commit()
         return builds, items
+
+    def ran(self, lead, created, released, *, outcome="done", step="cleaning", beat=None, start_step="claimed"):
+        """The next run of a bundle's lead, its id `r<build>-<number>`; each build of the bundle was in it."""
+        number = self.connection.execute("SELECT count(*) + 1 FROM runner_run WHERE build = ?", (lead,)).fetchone()[0]
+        self.connection.execute(
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at,"
+            " step, start_step, heartbeat_at, outcome, released_at) VALUES (?, ?, ?, ?, 'build/sd-1', 'fixture', '/wt', '/wt', ?, ?, ?, ?, ?, ?, ?)",
+            (f"r{lead}-{number}", lead, number, self.repo_path, created, created, step, start_step, beat, outcome if released else None, released))
+        self.connection.execute("UPDATE build SET run_count = ? WHERE id = ? OR parent = ?", (number, lead, lead))
+        self.connection.commit()
+
+    def claim(self, lead, status, started=None, ended=None):
+        """What a requeue and its next claim leave on the build row: the earlier start and end are gone from it."""
+        self.connection.execute("UPDATE build SET status = ?, started = ?, ended = ? WHERE id = ?", (status, started, ended, lead))
+        self.connection.commit()
+
+    def spans(self):
+        """Each run as its id, its kind and its start and end hour."""
+        found = self.today()["runs_day"]
+        self.assertEqual(found["error"], "")
+        return [(row.get("run"), row["kind"], row["started"][11:16], row["ended"][11:16]) for row in found["rows"]]
 
     def landed(self, item, at):
         note = self.note(item, "Code delivery https://github.com/example/pack/pull/7 at 0123456789abcdef", kind="comment")
@@ -228,6 +251,41 @@ class TheRunsOfTheDay(TodayCase):
         self.run_of("running", "cancelled")  # a member left; its run goes on, and Today's builders hold it
         self.assertEqual(self.kinds(), {lead: ("landed", [first, second])}, f"sd:{left} left the bundle")
 
+    def test_a_run_that_skipped_its_lead_is_what_it_delivered(self):
+        """Review of sd:16445: no commit cited the lead, so its build ended cancelled or blocked beside a delivered member."""
+        [cancelled, _], [_, first] = self.run_of("cancelled", "done")
+        [blocked, _], [_, second] = self.run_of("blocked", "done")
+        self.landed(second, ago(minutes=30))
+        self.assertEqual(self.kinds(), {cancelled: ("ended", [first]), blocked: ("landed", [second])})
+
+    def test_a_requeued_build_keeps_its_earlier_run(self):
+        """Review of sd:16445: a requeue clears the build's start and end, and the next claim writes its own."""
+        [lead], [item] = self.run_of("blocked", started="2026-09-06T06:00:00Z", ended="2026-09-06T07:00:00Z")
+        first = (f"r{lead}-1", "blocked", "06:00", "07:00")
+        self.claim(lead, "queued")
+        self.assertEqual(self.spans(), [first], "queued again")
+        self.claim(lead, "running", "2026-09-06T08:00:00Z")
+        self.ran(lead, "2026-09-06T08:00:00Z", None)
+        self.assertEqual(self.spans(), [first], "running again")
+        self.assertEqual([row["run"] for row in self.today()["builders"]["rows"]], [f"r{lead}-2"])
+        self.claim(lead, "done", "2026-09-06T08:00:00Z", "2026-09-06T09:00:00Z")
+        self.landed(item, ago(minutes=30))
+        self.assertEqual(self.spans(), [first, (f"r{lead}-2", "landed", "08:00", "09:00")], "the merge is the second run's")
+
+    def test_an_earlier_run_says_how_it_ended(self):
+        [lead], _ = self.run_of("done", started="2026-09-06T01:00:00Z", ended="2026-09-06T09:00:00Z")
+        self.connection.execute("DELETE FROM runner_run")
+        # The lane failed it at 03:00; its builder's last beat was at 02:00.
+        self.ran(lead, "2026-09-06T01:00:00Z", "2026-09-06T03:00:00Z", outcome="lane_failed", step="enqueued", beat="2026-09-06T02:00:00Z")
+        self.ran(lead, "2026-09-06T04:00:00Z", "2026-09-06T05:00:00Z", outcome="interrupted", step="building")
+        self.ran(lead, "2026-09-06T06:00:00Z", "2026-09-06T07:00:00Z", outcome="cancelled", step="building")
+        self.claim(lead, "done", "2026-09-06T08:00:00Z", "2026-09-06T09:00:00Z")
+        # Lost at a lane step, then resumed there: one builder run, and the open run is the one Today's builders hold.
+        self.ran(lead, "2026-09-06T08:00:00Z", "2026-09-06T10:00:00Z", outcome="interrupted", step="checking")
+        self.ran(lead, "2026-09-06T10:00:00Z", None, start_step="checking")
+        self.assertEqual(self.spans(), [(f"r{lead}-1", "ended", "01:00", "02:00"), (f"r{lead}-2", "failed", "04:00", "05:00"),
+                                        (f"r{lead}-3", "cancelled", "06:00", "07:00"), (f"r{lead}-5", "ended", "08:00", "09:00")])
+
     def test_only_builder_runs_of_the_last_day_are_listed(self):
         [mate], items = self.run_of("done", scope="teammate")
         self.run_of("done", scope="draft")
@@ -238,7 +296,7 @@ class TheRunsOfTheDay(TodayCase):
         self.assertEqual([row["teammate"] for row in self.today()["runs_day"]["rows"]], [True, False])
 
     def test_a_read_that_failed_is_its_reason_never_no_run(self):
-        with mock.patch.object(reads, "recent_builds", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch("sd_db.activity_reads.recent_runs", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.today()["runs_day"], {"rows": [], "error": "database is locked"})
         self.run_of("done", started="yesterday")
         self.assertIn("'yesterday'", self.today()["runs_day"]["error"], "a start that cannot be read is no run that never started")

@@ -65,6 +65,22 @@ def notify_marks(connection: sqlite3.Connection, *, since: str) -> list[tuple[st
         "OR substr(key, 1, 7) = 'unsent:') ORDER BY id", (since[:10],))]
 
 
+def recent_runs(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
+    """Each build and teammate run still open, or released on or after the day of `since`, a row a build that was in it,
+    the lead first, in run order (sd:16445): the run's own stamps, step and outcome, and the build's `item`, `status`,
+    `started` and `ended`. A requeue clears those two on the build, so an earlier run's times are the run's alone.
+
+    A coarse bound, as `delivery_notes`; a build that left the bundle keeps the `run_count` of its last run."""
+    return connection.execute(
+        "SELECT runner_run.id, runner_run.build, runner_run.repo, runner_run.start_step, runner_run.step, runner_run.outcome, "
+        "runner_run.created_at, runner_run.heartbeat_at, runner_run.released_at, member.scope, member.item, member.status, "
+        "member.started, member.ended FROM runner_run JOIN build AS member ON (member.id = runner_run.build "
+        "OR member.parent = runner_run.build) AND member.run_count >= runner_run.run "
+        "WHERE member.scope IN ('build', 'teammate') "
+        "AND (runner_run.released_at IS NULL OR substr(runner_run.released_at, 1, 10) >= ?) "
+        "ORDER BY runner_run.build, runner_run.run, member.parent IS NOT NULL, member.id", (since[:10],)).fetchall()
+
+
 def item_runs(connection: sqlite3.Connection, items: Iterable[int]) -> list[sqlite3.Row]:
     """Each build and teammate run that worked on one of `items`, oldest first (sd:16350): its `build`, `repo`,
     `branch`, `work_path`, `created_at`, `released_at` and `outcome`. A bundle's run is its lead's, so a member's build answers with that one;

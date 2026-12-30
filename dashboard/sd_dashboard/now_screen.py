@@ -1245,44 +1245,66 @@ def _teammate(connection: sqlite3.Connection, run: dict, clock: datetime) -> dic
 
 def runs_day(connection: sqlite3.Connection, now: str) -> dict:
     """`{rows, error}` for the day dial's builder band (sd:16445): each builder run that ended in the last 25 hours, the
-    longest day a zone has; the page keeps its own day's. A run still open is in `builders`.
+    longest day a zone has; the page keeps its own day's. A run still building is in `builders`.
 
-    The builds are Activity's (`reads.recent_builds`, `operations.build_state`), of the two scopes `builders` reads. A
-    bundle is one row, its lead's: the lead's start, end and status, and the items whose build ended as the lead's did, as
-    one that left the bundle ended on its own. `kind` is `failed`, `blocked` or `cancelled`, else `landed` when a merge
-    delivered one of the items since the start, else `ended`: a run waiting in the lane is `ended`. A read that failed is
-    `error`, so the page says so, never that no run ended.
+    A row is a run (`activity_reads.recent_runs`), not a build: a requeued build ran more than once. A bundle's run is
+    one row, and so is a run lost at a lane step with the run that resumed it there: `run` is the later one's id.
+    The build rows hold how the newest run ended; one that skipped its lead ended as the builds it delivered
+    did. An earlier run has only its own outcome, and one the lane failed ended at its builder's last beat. `kind` is
+    `failed`, `blocked` or `cancelled`, else `landed` when a merge delivered one of the items before the next run, else
+    `ended`: a run waiting in the lane is `ended`. A read that failed is `error`, never no run.
     """
-    from sd_db import build, teammate
+    from sd_db import activity_reads, build, teammate
 
     try:
         clock = datetime.fromisoformat(now)
         since = clock - timedelta(hours=25)
-        bundles: dict[int, list[dict]] = {}
-        for ident, path, _ in reads.recent_builds(connection, since=_utc(since.timestamp())):
-            state = operations.build_state(connection, ident)
-            if state["scope"] in (build.SCOPE, teammate.SCOPE):
-                bundles.setdefault(state["parent"] or ident, []).append({**state, "repo": Path(path or "").name})
-        merged = activity_screen.merges(connection, since, clock)
+        bundles: dict[int, dict[str, list[sqlite3.Row]]] = {}
+        for row in activity_reads.recent_runs(connection, since=_utc(since.timestamp())):
+            bundles.setdefault(row["build"], {}).setdefault(row["id"], []).append(row)
+        merged = [(mark["item"], datetime.fromisoformat(mark["at"])) for mark in activity_screen.merges(connection, since, clock)]
         rows = []
-        for ident, states in bundles.items():
-            # A lead not in the read neither started nor ended in it: a member that ended since had left its run.
-            lead = next((state for state in states if state["id"] == ident), None)
-            if lead is None or not lead["started"] or not lead["ended"]:
-                continue
-            started, ended = _at(lead["started"]), _at(lead["ended"])
-            if started is None or ended is None:
-                raise ValueError(f"build {ident} ran from {lead['started']!r} to {lead['ended']!r}, which is no time")
-            if ended < since:
-                continue
-            items = [state["item"] for state in states if state["item"] and state["status"] == lead["status"]]
-            landed = any(mark["item"] in items and datetime.fromisoformat(mark["at"]) >= started for mark in merged)
-            rows.append({"build": ident, "items": items, "repo": lead["repo"], "teammate": lead["scope"] == teammate.SCOPE,
-                         "kind": lead["status"] if lead["status"] in ("failed", "blocked", "cancelled") else "landed" if landed else "ended",
-                         "started": _utc(started.timestamp()), "ended": _utc(ended.timestamp())})
+        for ident, bundle in bundles.items():
+            runs: list[tuple[str, list[sqlite3.Row]]] = []
+            for run, members in bundle.items():
+                if members[0]["start_step"] not in build.LANE_STEPS:
+                    runs.append((run, members))
+                elif runs:
+                    runs[-1] = (run, runs[-1][1])
+            following: datetime | None = None
+            for run, members in reversed(runs):
+                lead, before = members[0], following
+                started = following = _stamp(lead, "created_at")
+                if before is None and lead["started"] and lead["ended"] and started >= _stamp(lead, "started"):
+                    own = next((member for member in members if member["status"] == "done"), lead)
+                    ended, kind = _stamp(own, "ended"), own["status"]
+                    members = [member for member in members if member["status"] == kind]
+                elif lead["released_at"]:
+                    ended = _stamp(lead, "heartbeat_at" if lead["step"] == "enqueued" and lead["heartbeat_at"] else "released_at")
+                    kind = ("blocked" if lead["outcome"] in build.HELD else "failed" if lead["outcome"] in build.LOSSES
+                            and lead["step"] not in build.LANE_STEPS else lead["outcome"])
+                else:
+                    continue
+                if ended < since:
+                    continue
+                items = [member["item"] for member in members if member["item"]]
+                if kind not in ("failed", "blocked", "cancelled"):
+                    kind = "landed" if any(item in items and at >= started and (before is None or at < before)
+                                           for item, at in merged) else "ended"
+                rows.append({"run": run, "build": ident, "items": items, "repo": Path(lead["repo"] or "").name,
+                             "teammate": lead["scope"] == teammate.SCOPE, "kind": kind,
+                             "started": _utc(started.timestamp()), "ended": _utc(ended.timestamp())})
     except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
         return {"rows": [], "error": str(failure) or "the ended build runs could not be read"}
-    return {"rows": rows, "error": ""}
+    return {"rows": sorted(rows, key=lambda row: (row["build"], row["started"])), "error": ""}
+
+
+def _stamp(row: sqlite3.Row, name: str) -> datetime:
+    """The run stamp `name`; one that is no time fails the read, never drops the run."""
+    at = _at(row[name])
+    if at is None:
+        raise ValueError(f"build run {row['id']} has {name} {row[name]!r}, which is no time")
+    return at
 
 
 def _mail(connection: sqlite3.Connection, now: str) -> dict:

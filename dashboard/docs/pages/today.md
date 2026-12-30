@@ -116,8 +116,8 @@ read failed draws a hatched lane with the reason, even in a window with no
 mark. A tick links to its event on Activity, at 7 days when the tile says 7d. The key's Landed counts the last 24 hours.
 Under the chart, and under the day ring, a legend shows each mark style drawn now (sd:16283).
 Each ring of the day has its own colour, and its legend names every ring, marks or none (sd:16306).
-The Builders ring draws the open runs (`builders`) and the ended ones (`runs_day`, sd:16445), a bundle as one arc;
-an ended run says landed, ended, failed, blocked or cancelled, and a failed read of either hatches the ring.
+The Builders ring draws the open runs (`builders`) and the ended ones (`runs_day`, sd:16445), a bundle as one arc and
+a requeued build as one arc for each run; an ended run says landed, ended, failed, blocked or cancelled, and a failed read of either hatches the ring.
 
 A page that sits under Today keeps Today's views in the rail beside it, as
 links (`SHELL_VIEWS` in `/ui/sections.js`, sd:15969).

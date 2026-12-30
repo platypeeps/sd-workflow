@@ -1535,13 +1535,13 @@ window.TODAY_PINNED = [];
     // A span's minutes on the day, or null when none of it is on the day.
     const span = (a, b) => { const from = clamp(a), to = clamp(b); if (to <= from && !on(a)) return null;
       const end = Math.min(1440, Math.max(to, from + DIAL_MIN)); return [Math.min(from, end - DIAL_MIN), end]; };
-    const runId = (first, n) => `sd:${first}${n > 1 ? `+${n - 1}` : ''}`, ended = (DOC.runs_day || {}).rows || [], gone = new Set(ended.map(r => r.build));
+    const runId = (first, n) => `sd:${first}${n > 1 ? `+${n - 1}` : ''}`, ended = (DOC.runs_day || {}).rows || [], gone = new Set(ended.map(r => r.run));
     ended.forEach(r => {
       const u = +new Date(r.ended), arc = span(+new Date(r.started), u), id = r.items.length ? runId(r.items[0], r.items.length) : `build ${r.build}`; if (!arc) return;
       marks.push({ band: 'run', arc, cls: `d-run ${r.kind}`, at: u, past: true, g: { landed: 'ok', failed: 'warning', blocked: 'caution' }[r.kind] || '', title: `${id}, ${clockAt(r.started)} to ${clockAt(r.ended)}, ${r.kind}`,
         what: `${id} ${r.kind}, started ${clockAt(r.started)}, ${r.repo}`, label: r.teammate ? 'teammate' : 'builder', href: r.items.length ? shell.itemHref(r.items[0]) : '' });
     });
-    ((DOC.builders || {}).rows || []).filter(b => !b.items.some(i => gone.has(i.build))).forEach(b => {
+    ((DOC.builders || {}).rows || []).filter(b => !gone.has(b.run)).forEach(b => {
       const start = +new Date(b.started), eta = b.eta ? +new Date(b.eta) : null, over = eta != null && now >= eta, arc = span(start, eta == null ? now : eta);
       const item = b.items[0], id = item ? runId(item.item, b.items.length) : `run ${b.run}`, late = b.teammate ? 'over budget' : 'past its usual time';
       marks.push({ band: 'run', arc, late: over ? span(eta, now) : null, cls: 'd-run', at: eta == null ? start : eta, past: false, g: over ? 'caution' : 'queued',
