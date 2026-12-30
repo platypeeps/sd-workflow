@@ -451,6 +451,16 @@ class ThePanel(PreviewCase):
         self.assertEqual(sorted(self.slices()), [("landed", "feat: a", ""), *(
             ("waiting", name, "built, not in the lane") for name in ("enqueuing", "fixing", "lost", "reviewing"))])
 
+    def test_a_cancelled_retry_leaves_the_failure_it_would_have_replaced(self):
+        self.served()
+        for branch, item in (("one", self.train), ("two", self.plain)):  # the retry may name another item of the branch
+            self.entry(f"{branch}-failed", "failed", item=self.train, branch=branch)
+            self.entry(f"{branch}-retry", "cancelled", item=item, branch=branch, at="2026-01-03T00:00:00Z")
+        self.run_of(self.train, "three", released="2026-01-01T01:00:00+00:00", outcome="done")
+        self.entry("three-dropped", "cancelled", item=self.train, branch="three")  # the operator took it out of the lane
+        self.assertEqual(self.slices(), [("waiting", "feat: one-failed", "failed in the lane"),
+                                         ("waiting", "feat: two-failed", "failed in the lane")])
+
     def test_a_side_branch_is_a_slice_of_the_branch_it_merges_into(self):
         """`teammate start --into`: the side branch lands with its bundle, as `teammate.unlanded` reads it."""
         self.served()

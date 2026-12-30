@@ -427,7 +427,8 @@ def _slices(connection, items: set[int], runs) -> list[dict]:
     for key, _, entry in sorted({row[0]: row for rows in held.values() for row in rows}.values(), key=lambda row: row[1]):
         repository, branch, status = key.split(":")[2], entry.get("branch"), str(entry.get("status"))
         slot = (repository, str(branch or key))
-        ahead.pop(slot, None)
+        if status != "cancelled":  # a cancelled retry leaves the failure it was to replace, as `reads.stale_lane_ended` does
+            ahead.pop(slot, None)
         if at := _instant(entry.get("enqueued_at")):
             queued[slot] = at
         if status == "merged":
