@@ -690,8 +690,9 @@ class BuildSteps:
         findings, parked blockers and standing rulings the Retry's builder would have, each as written, so a
         reversal still cancels its ruling. So does one that follows a build which ended waiting on a question
         (`build.NEEDS_ANSWER`): it left no commit, so what the operator sent it is still to do (review of
-        build/sd-5283). So does one that follows a fresh build the claim refused for a question its item waited on
-        (sd:16479), but for a closed press of several: its finding was the whole bundle's (review of build/sd-5289).
+        build/sd-5283). So does one that follows a fresh build the claim refused before it ran, whatever for
+        (sd:16479). A closed bundle's finding was sent to it whole, so only a build that holds each item of that press
+        steps back over a build of it (`build.press_items`, review of build/sd-5289).
         Through each such Build in turn; None for any other build.
         Beside it, the lead build of each held bundle the walk passed: the bundles whose questions it carries."""
         since, seen, bundles = None, set(), set()
@@ -708,16 +709,13 @@ class BuildSteps:
                 was = self.db.execute("SELECT id FROM build WHERE item = ? AND (id = ? OR parent = ?) ORDER BY id DESC",
                                       (item, split["build"], split["build"])).fetchone()
             else:
-                was = self.db.execute("SELECT build.*, item.fields FROM build JOIN item ON item.id = build.item WHERE item = ? "
-                                      "AND build.id < ? AND scope = ? ORDER BY build.id DESC LIMIT 1",
+                was = self.db.execute("SELECT id, status, result, run_count, parent FROM build WHERE item = ? "
+                                      "AND id < ? AND scope = ? ORDER BY id DESC LIMIT 1",
                                       (item, ident, build.SCOPE)).fetchone()
-                if was is None:
-                    break
-                result = was["result"] or ""
-                refused = (was["status"] == "blocked" and not was["run_count"] and was["parent"] is None
-                           and result.startswith(f"item {item} waits on question note #")
-                           and len(build.closed_with(was)) < 2)
-                if not refused and not (was["status"] == "cancelled" and build.NEEDS_ANSWER in result):
+                if was is None or not (
+                        was["status"] == "blocked" and not was["run_count"] and was["parent"] is None
+                        or was["status"] == "cancelled" and build.NEEDS_ANSWER in (was["result"] or "")
+                ) or not build.press_items(self.db, item, was["id"]) <= {self.lead, *self.others}:
                     break
             first = was and self.db.execute(
                 "SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",

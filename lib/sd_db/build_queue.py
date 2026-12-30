@@ -84,7 +84,7 @@ from .build_base import (
     work_kind,
     worktree,
 )
-from .build_closed import CLOSED, buildable_row, closed_refusal, ready_first
+from .build_closed import _close, buildable_row, closed_refusal, ready_first
 from .database import transaction
 from .needs_sweep import cap_waits
 from .runner import (
@@ -209,19 +209,6 @@ def _in_bundle(connection, item: int) -> str:
                               f"AND status IN {OWNING} ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
     return (f"item {item} is in the open bundle of build {held['parent'] or held['id']}, {held['status']}; a closed "
             f"bundle takes only items no bundle holds") if held else ""
-
-
-def _close(connection, items: list[int], builds: list[int]) -> None:
-    """Write a closed press's mark (`CLOSED`), the builds it queued, on each of its items, or refuse: an item
-    whose `fields` are no JSON object cannot carry it, and its row would read open and bundle with any other."""
-    for item in items:
-        try:
-            fields = json.loads(connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0] or "{}")
-        except (TypeError, ValueError, RecursionError):
-            fields = None
-        if not isinstance(fields, dict):
-            raise BuildRefused(f"item {item}'s fields are no JSON object, so they cannot name its closed bundle")
-        set_item_fields(connection, item, fields={**fields, CLOSED: builds})
 
 
 def queue(connection, items: list[int], *, who: str, expected_revisions: dict | None = None,
