@@ -25,7 +25,7 @@
     return { state: 'ok', short: words, sub: at, text: next ? html`Runs ${words}. Next run ${at}.` : 'It has no schedule: it runs only when you start it.' };
   }
   function status(j) {
-    const r = j.last_run || { state: 'unread', reason: 'not read' }, ended = r.state === 'finished';
+    const r = j.last_run?.state ? j.last_run : { state: 'unread', reason: 'not read' }, ended = r.state === 'finished';
     const at = ended || r.state === 'open' ? html`<time class="rel" datetime="${ended ? r.ended : r.started}"></time>` : '';
     const last = ended ? html`Its last run ended ${at} with exit ${r.exit}.` : at ? html`A run started ${at} and has no recorded end.` : `Its last run is not known: ${r.reason}.`;
     return { state: jobState(j), short: j.state, sub: at || 'no run stamp', text: html`${jobState(j) === 'ok' ? `Installed, ${j.state}. ` : ''}${last}` };
@@ -116,20 +116,29 @@
 
   // The page's views share one clock: the times here count from this view's own reading.
   const clock = () => { if (!shown()) return; if (read) document.body.dataset.observed = read; else delete document.body.dataset.observed; };
+  // What an answer does not hold whole is not read: one bad facet, or one bad entry, leaves the others.
+  const facet = make => { try { const f = make(); if ((f.state === 'ok' || f.state === 'gap' || Object.hasOwn(GLYPH, f.state)) && [f.short, f.text].every(t => t && (typeof t === 'string' || t.text != null))) return f; } catch { /* not whole */ }
+    return { state: 'unknown', short: 'not read', sub: '', text: 'Not read: the answer does not hold it.', sort: '' }; };
+  const job = j => ({ ...j, id: `facets:${j.name}`, ai: typeof j.ai === 'boolean' ? j.ai : null, about: typeof j.about === 'string' ? j.about : '',
+    facets: Object.fromEntries(FACETS.map(([id]) => [id, facet(() => (id === 'cadence' ? (j.schedule === null || Array.isArray(j.schedule)) && cadence(j) : id === 'status' ? status(j) : j.facets[id]))])) });
   function adopt(doc) {
-    const s = doc.schedules || {}, source = '/api/health/jobs';
-    known = Array.isArray(s.jobs); read = doc.read || ''; clock();
-    JOBS = (known ? s.jobs : []).map(j => ({ ...j, id: `facets:${j.name}`, facets: { ...j.facets, cadence: cadence(j), status: status(j) } }));
+    const s = doc.schedules || {}, source = '/api/health/jobs', all = Array.isArray(s.jobs) ? s.jobs : null;
+    JOBS = (all || []).filter(j => j && typeof j.name === 'string' && j.name).map(job);
+    const bad = (all || []).length - JOBS.length;
+    known = !!all && (!bad || JOBS.length > 0); read = doc.read || ''; clock();
     // What wants a look leads, then the jobs with the most gaps.
     const rank = j => FACETS.reduce((sum, [id]) => sum + (j.facets[id].state === 'ok' ? 0 : j.facets[id].state === 'gap' ? 1 : 100), 0);
     JOBS.sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name));
     return { objects: JOBS.map(j => ({ id: j.id, type: 'job facets', label: j.name })),
-      state: !known ? { kind: 'error', text: `The jobs were not read: ${s.error || 'the answer held no jobs'}. Reload retries it.`, source } : JOBS.length ? null : { kind: 'empty', title: 'No jobs', text: 'No scheduled job is installed on this machine.', source } };
+      state: !known ? { kind: 'error', text: `The jobs were not read: ${s.error || (bad ? 'the answer held no job this page can read' : 'the answer held no jobs')}. Reload retries it.`, source }
+        : bad ? { kind: 'partial', text: `${plural(bad, 'entry', 'entries')} of the answer ${plural.word(bad, 'is', 'are')} no job this page can read. The other jobs are below.`, source } : JOBS.length ? null : { kind: 'empty', title: 'No jobs', text: 'No scheduled job is installed on this machine.', source } };
   }
   for (const id of ['annunciator-facets', 'facet-strip', 'filters-facets']) $(id).addEventListener('click', press);
   $('facets-rows').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true); });
   document.addEventListener('shell:open', e => { if (shown() && listed().some(j => j.id === e.detail)) select(e.detail, true); });
   document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if (e.detail.view === 'facets' && q !== F.q) { F.q = q; update(); } });
+  // A link that names a filter of this view opens it, unless #view= names another view; the shell's first shell:view follows.
+  document.addEventListener('DOMContentLoaded', () => { if (!shown() && !/^#view=/.test(location.hash) && (F.kind || F.show || F.facet)) window.shell.view.show('facets'); });
   document.addEventListener('shell:view', e => {
     if (e.detail.id !== 'facets') { if (!reader) count(); return; }
     window.PAGE_AGAIN = { title: 'Read the jobs again', run: () => reader.load() };

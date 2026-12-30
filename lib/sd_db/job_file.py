@@ -25,9 +25,9 @@ def _nested() -> tuple[str, str]:
 
 _STRING, _SUBSTITUTION = _nested()
 _WORD = rf"""(?:{_STRING}|{_SUBSTITUTION}|\$(?!\()|[^\s;&|<>()'"\\$`])*"""
-#: Strings and substitutions are matched whole, so a `#` or a `NAME=` inside one is its text. `open` is a quote with no end, `lost` a substitution.
+#: Strings and substitutions are matched whole, so a `#` or a `NAME=` inside one is its text; the last part is the empty end. `open` is a quote with no end, `lost` a substitution.
 _PARTS = re.compile(rf"""(?<![^\s;&|()])(?:(?P<comment>\#[^\n]*)|(?P<name>[A-Za-z_]\w*)(?P<more>\+?)=(?P<word>{_WORD}))
-                         |{_STRING}|(?:{_SUBSTITUTION})[^\s;&|<>()'"\\$`]*|(?P<open>['"])|(?P<lost>\$\(|`)|(?<!<)<<(?!<)""", re.S | re.X)
+                         |{_STRING}|(?:{_SUBSTITUTION})[^\s;&|<>()'"\\$`]*|(?P<open>['"])|(?P<lost>\$\(|`)|(?<!<)<<(?!<)|\Z""", re.S | re.X)
 _NESTED, _HEREDOC = re.compile(r"\$\(|`"), re.compile(r"(?<!<)<<(?!<)")
 _PIECES = re.compile(rf"""'(?P<single>[^']*)'|\\(?P<escaped>.)|(?P<double>"(?:\\.|{_SUBSTITUTION}|[^"\\])*")|(?P<bare>(?:{_SUBSTITUTION}|[^'"\\])+)""", re.S)
 #: Inside double quotes: an escaped character, a substitution, else a variable's name. Bare text holds no backslash of its own.
@@ -38,9 +38,12 @@ RUN = "$_"
 ONE, MANY = "\0", "\1"
 _VARIABLE = re.compile(r"""\$(?:\w+|[?$!#*@-]|\{(?:[^{}"'`$\\]|\$\w+|"(?:[^"`$\\]|\$\w+)*")*\})""")
 _REDIRECT = re.compile(r"&>>?|<<<|<<|<>|>>|>\||>&|<&|<|>")
-#: The words that open and close a branch, a loop, a group or a function, in the text between `_PARTS`.
-_FLOW = re.compile(r"""(?P<opens>(?<![^\s;&|()])(?:if|for|while|until|case|select|\{)(?![^\s;&|()])|(?<![^\s;&|(])\()
-                       |(?:\A|[\n;])[ \t]*(?:fi|done|esac|\}|\))(?![^\s;&|()])""", re.X)
+#: The words that open and close a branch, a loop, a group or a function, in the text between `_PARTS`, and each `unset`.
+_FLOW = re.compile(r"""(?P<opens>(?<![^\s;&|()])(?:if|for|while|until|case|select|\{)(?![^\s;&|()])|\()
+                       |(?P<closes>(?:\A|[\n;])[ \t]*(?:fi|done|esac|\})(?![^\s;&|()])|\))
+                       |(?P<unset>(?<![^\s;&|()])unset(?![^\s;&|()]))""", re.X)
+#: The words after an `unset`, over continued lines.
+_NAMES = re.compile(r"(?:(?:[ \t]|\\\n)+-?\w+)*")
 #: In a substitution, the word may start a `case`, and the `)` of its pattern reads as the substitution's end.
 _CASE = re.compile(r"(?<![\w-])case(?![\w-])")
 _HEADER = re.compile(r"#\s*(Done when|Review by):(.*)")
@@ -79,18 +82,39 @@ def read(text: str) -> JobFile:
     whose text is not told from the file's own lines, and for a value whose end is not told."""
     about, headers = [], {}
     values: dict[str, str] = {}
-    own, last, depth, code = "", 0, 0, ""  # `code` is the command so far: comments left out, an `x` for each string and setting
+    own, last, code = "", 0, ""  # `code` is the command so far: comments left out, an `x` for each string and setting
+    opened: list[str] = []  # the words of `_FLOW` still open
+
+    def command(so_far: str) -> str:
+        """The command `so_far` ends in; a line that ends in `&&` or `|` goes on in the next one."""
+        return re.split(r"[;\n]", re.sub(r"(&&|\|&?)\s+", r"\1 ", so_far))[-1]
+
+    def sure(before: str, end: int) -> bool:
+        """Whether the words up to `end` run each time: outside each branch, and a command of their own."""
+        return not opened and before.strip() in ("", "export") and text[end:].partition("\n")[0].strip()[:1] in ("", "#", ";")
 
     def refuse(at: int, why: str) -> None:
         raise ValueError("it has a heredoc, which this page does not read" if _HEREDOC.search(text[at:].split("\n", 1)[0]) else why)
 
     for part in _PARTS.finditer(text):
         for word in _FLOW.finditer(text, last, part.start()):
-            depth = max(0, depth + (1 if word["opens"] else -1))
+            if word["opens"]:
+                opened.append(word["opens"])
+            elif word["closes"]:
+                if opened and (word["closes"] != ")" or opened[-1] == "("):  # else it ends the pattern of a `case`
+                    opened.pop()
+            elif (names := _NAMES.match(text, word.end())) and "-f" not in names[0].split():
+                if re.match(r"[ \t]*[^\s;&|()<>#]", text[names.end():]):
+                    refuse(word.start(), f"the names of an unset on line {text.count(chr(10), 0, word.start()) + 1} are not told")
+                runs = sure(command(code + text[last:word.start()]), names.end())
+                for name in set(re.findall(r"(?<![\w-])\w+", names[0])) & set(values):
+                    if runs:
+                        del values[name]
+                    else:
+                        values[name] = f"${name}"
         between = text[last:part.start()]
-        # A line that ends in `&&` or `|` goes on in the next one.
-        code, last = re.split(r"[;\n]", re.sub(r"(&&|\|&?)\s+", r"\1 ", code + between))[-1], part.end()
-        before = code.strip()
+        code, last = command(code + between), part.end()
+        before = code
         code += "" if part["comment"] or part[0] == "\\\n" else "x"
         bare = "" if part["comment"] else re.sub(r"\\.", "", part[0], flags=re.S)
         own += between + ("" if part["comment"] else f"{part['name']}=x" if part["name"] in ("JOB_PROMPT", "JOB_COMMAND") and not _NESTED.search(bare) else part[0])
@@ -105,9 +129,7 @@ def read(text: str) -> JobFile:
         if part["name"]:
             if text[part.end():part.end() + 1] in tuple("($`"):
                 refuse(part.start(), f"the end of the value of {part['name']} is not told")
-            # Sure to run: outside each branch, and a command of its own. Else only a run knows its value.
-            after = text[part.end():].partition("\n")[0].strip()
-            if depth or before not in ("", "export") or after and after[0] not in "#;":
+            if not sure(before, part.end()):  # only a run knows its value
                 values[part["name"]] = f"${part['name']}"
                 continue
             values[part["name"]] = (values.get(part["name"], "") if part["more"] else "") + _unquoted(part["word"], values)
@@ -117,7 +139,7 @@ def read(text: str) -> JobFile:
                 headers[header[1]] = header[2].strip()
             else:
                 about.append(part["comment"].lstrip("# ").strip())
-    return JobFile(" ".join(filter(None, about)), headers, values, own + text[last:])
+    return JobFile(" ".join(filter(None, about)), headers, values, own)
 
 
 def commands(text: str) -> list[list[str]]:

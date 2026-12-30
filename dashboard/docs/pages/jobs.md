@@ -31,13 +31,17 @@ Two header lines in the file are facets of their own:
 A facet is stated, a gap (a dashed box), something to look at (`▲`, `■`), or not
 read (`▨`, with the reason). The line per facet counts the jobs that state it
 and lists the others. `?kind=ai|script`, `?show=gap|look`, `?facet=<id>` and
-`?q=<text>` open the view filtered. The read sends counts and MCP server names, never a prompt or
+`?q=<text>` open the view filtered, and the first three open it from a link with
+no `#view=`. The read sends counts and MCP server names, never a prompt or
 a tool rule. A model or a limit inside a script that a job starts is not seen.
 A command's limits are the flags of its agent's own words. Where the file does
 not settle those words (`sh -c`, a value from outside, a heredoc), scope, spend
 and proof are not read, and a file with a heredoc is not read at all. An agent
 command's proof is "not known": only a prompt's `JOB_RESULT_OK` states one. A
-file whose settings the runner refuses says `refused`.
+file whose settings the runner refuses says `refused`. A setting that the file
+unsets counts as not set. Speaks names `SD_REPORT_ATTENTION` only where the job
+prints it, and `notify.sh` only where the job runs it. A facet or a job that the
+answer does not hold whole reads "not read", and the other rows stay.
 The view writes nothing.
 
 ## Cadence
