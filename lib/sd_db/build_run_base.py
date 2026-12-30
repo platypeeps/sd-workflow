@@ -221,7 +221,8 @@ Your final message is your report: the commits, the tests run with their result 
 """
 
 #: The report line that ends an item with no commit, whole on its line: the item, the reason (sd:16345).
-UNCHANGED = re.compile(r"^No change needed: sd:([0-9]{1,18}) - (\S.*)$", re.MULTILINE)
+#: One with a NUL is no such line: the close refuses that reason, and the run could not end.
+UNCHANGED = re.compile(r"^No change needed: sd:([0-9]{1,18}) - ([^\s\0][^\n\0]*)$", re.MULTILINE)
 
 #: A sent finding that rejects a review finding: the lane's prepare refuses its blocker until a disposition is
 #: recorded at the reviewed head, so the builder records it (sd:10010). Prepare alone checks it, at the final
