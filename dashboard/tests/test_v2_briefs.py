@@ -739,8 +739,21 @@ fire('click', act('reject')); await flush(); await flush();""", hold_a=False, ho
         self.assertEqual(out["R"]["sub"], "All read")
         self.assertEqual(out["states"][0]["kind"], "loading")
         self.assertIsNone(out["states"][-1])
-        # sd:11229: every seeded brief is new, so the rail counts them.
-        self.assertEqual(out["attention"], {"state": "caution", "n": 5, "what": "new briefs"})
+        # sd:11229: every seeded brief is new, so the rail counts those in range.
+        self.assertEqual(out["attention"], {"state": "caution", "n": 4, "what": "new briefs in the last 7 days"})
+
+    def test_the_badge_is_the_tally_of_the_default_view_and_mark_all_read_there_clears_it(self):
+        """sd:16435: the badge counted every new brief, so no press on the default view could clear it."""
+        for stem in ("2026-08-31 - First Day", "2026-08-30 - Day Before", "2026-09-07 - Next Day"):
+            routine_briefs.add(self.connection, stem, "---\nseries: x\n---\n\nText.\n", repo=REPO, who="test", at=f"{stem[:10]}T18:00:00+00:00")
+        self.connection.commit()
+        self.page_doc = self.doc()
+        out = self.run_page("""R.tally = ELS.tally.html;
+ELS.tally.listeners.click[0]({ target: { closest: s => /read-all/.test(s) ? {} : null } }); await flush(); await flush();""")
+        self.assertIn(f"<span>{out['attention']['n']} new</span>", out["R"]["tally"])
+        self.assertEqual(out["attention"]["n"], 5)
+        briefs_screen.read_request(out["posts"][0][1])(self.connection)
+        self.assertEqual(self.doc()["attention"], {"state": "ok", "n": 0, "what": "no new brief in the last 7 days"})
 
     def test_a_new_brief_shows_new_first_and_mark_all_read_clears_them(self):
         """sd:11229: a brief no read mark holds is New and leads the list; Mark all read marks every new one at once."""
@@ -760,7 +773,7 @@ ELS.tally.listeners.click[0]({ target: { closest: s => /read-all/.test(s) ? {} :
                          "the read brief follows every new one")
         self.assertIn("5 new", out["R"]["tally"])
         self.assertIn("Mark all read", out["R"]["tally"])
-        self.assertEqual(out["attention"], {"state": "caution", "n": 5, "what": "new briefs"})
+        self.assertEqual(out["attention"]["n"], 4, "the badge keeps the default range under another one")
         # The Slack digests are their own series in the Source filter.
         self.assertIn("Slack Digest", out["R"]["filters"])
         [post] = out["posts"]
@@ -1434,12 +1447,12 @@ class TheReadMark(BriefCase):
     """sd:11229: the document's `new` and badge, and POST /api/briefs/read's checks."""
 
     def test_the_badge_counts_new_briefs_and_a_mark_clears_one(self):
-        self.assertEqual(self.doc()["attention"], {"state": "caution", "n": 5, "what": "new briefs"})
+        self.assertEqual(self.doc()["attention"], {"state": "caution", "n": 4, "what": "new briefs in the last 7 days"})
         item = self.ids[NO_COPY]
         self.assertEqual(briefs_screen.read_request({"items": [{"item": item, "sha256": self.sha(item)}]})(self.connection),
                          {"marked": [item], "already": [], "changed": []})
         doc = self.doc()
-        self.assertEqual(doc["attention"]["n"], 4)
+        self.assertEqual(doc["attention"]["n"], 3)
         self.assertEqual([b["new"] for b in doc["briefs"] if b["item"] == item], [False])
 
     def test_a_bad_request_is_refused_before_any_write(self):
@@ -1455,7 +1468,7 @@ class TheReadMark(BriefCase):
         with self.assertRaisesRegex(ValueError, "is not a brief"):
             briefs_screen.read_request({"items": [{"item": self.ids[NO_COPY], "sha256": self.sha(self.ids[NO_COPY])},
                                                   {"item": task, "sha256": "a" * 64}]})(self.connection)
-        self.assertEqual(self.doc()["attention"]["n"], 5, "a refused mark writes nothing")
+        self.assertEqual(self.doc()["attention"]["n"], 4, "a refused mark writes nothing")
 
 
     def sha(self, item):
@@ -1470,7 +1483,7 @@ class TheReadMark(BriefCase):
         self.assertEqual(row["sha256"], self.sha(item))
         self.assertEqual(briefs_screen.read_request({"items": [{"item": item, "sha256": "f" * 64}]})(self.connection),
                          {"marked": [], "already": [], "changed": [item]})
-        self.assertEqual(self.doc()["attention"]["n"], 5)
+        self.assertEqual(self.doc()["attention"]["n"], 4)
 
 
 class TheFullList(BrowserSession):

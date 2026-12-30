@@ -1,7 +1,7 @@
 """Briefs (sd:2112): the routine briefs the workflow database holds (sd:3459), each read on its item page. An adversarial
 review's brief lists its recommendations from `/api/briefs/<item>/recommendations` and rules each at `/api/briefs/rule` (sd:5064, `review_screen`). Publish to
 posts /api/briefs/publish, its untick /api/briefs/unpublish (sd:5489), and Publish now /api/briefs/publish-now, whose run is read at /api/briefs/publish-now/<id> (sd:5102). Mark read posts
-/api/briefs/read, and the rail badge counts the new briefs (sd:11229). Topics is this page's second document, at /briefs/topics
+/api/briefs/read, and the rail badge counts the new briefs of the last 7 days (sd:11229, sd:16435). Topics is this page's second document, at /briefs/topics
 (sd:15977): Briefs opens it, and the rail lists no entry for it.
 
 A built-in plugin since sd:16354. `sd_dashboard.briefs_screen` stays in the core, as Today and the area pages read it, and
