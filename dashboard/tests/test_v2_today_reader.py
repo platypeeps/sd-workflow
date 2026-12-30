@@ -534,13 +534,14 @@ class TheTimeline(ReaderCase):
     def test_off_the_timeline_draws_no_activity_lane_and_reads_none(self):
         """sd:16359: with the Activity plugin off nothing answers `/api/activity`, so its lanes go and no link names it."""
         self.doc["track"] = self.TRACK
-        out = self.run_page("showTimeline(); await flush(); range('7d'); await flush();" + self.DRAWN,
+        out = self.run_page("showTimeline(); await flush(); range('7d'); await flush();" + self.DRAWN + "R.key = ELS.flowkey.html;",
                             before="window.SHELL_PAGES = { Today: '/today', Briefs: '/briefs' };\n",
                             after=self.ANSWER % json.dumps(self.ACTIVITY))
         self.assertEqual(out["gets"], ["/api/now"])
         self.assertEqual(re.findall(r'<text class="lane-l" x="0" y="\d+">(\w+)</text>', out["R"]["plot"]), ["Landed", "Jobs", "Briefs", "Live"])
         self.assertIn('aria-label="Last 7 days: 2 landed, 0 jobs failed, 0 briefs filed, 0 sessions live"', out["R"]["plot"])
-        self.assertNotIn("/activity", out["R"]["plot"] + out["R"]["rows"])
+        self.assertNotIn("/activity", out["R"]["plot"] + out["R"]["rows"] + out["R"]["key"])
+        self.assertIn("<li>Landed today</li>", out["R"]["key"])
 
     def test_the_timeline_carries_the_activity_lanes_under_todays(self):
         out = self.run_timeline("R.before = ELS['track-plot'].html; showTimeline(); await flush();" + self.DRAWN)

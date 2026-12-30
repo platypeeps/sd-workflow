@@ -1458,7 +1458,7 @@ window.TODAY_PINNED = [];
       .filter(([on]) => on).map(([, shape, what]) => [shape, what]));
     const K2 = T.key;
     put($('flowkey'), html`<li><a href="/tasks?view=list&amp;status=done&amp;age=0&amp;realm=all">Landed 24h</a></li><li><b>${K2.landed}</b></li>
-      <li><a href="/activity?area=all#view=timeline">Landed today</a></li><li><b>${T.landed.filter(m => Date.parse(m.at) >= day0).length}</b></li>
+      <li>${ACTIVITY ? html`<a href="/activity?area=all#view=timeline">Landed today</a>` : 'Landed today'}</li><li><b>${T.landed.filter(m => Date.parse(m.at) >= day0).length}</b></li>
       <li><a href="#view=queue">Landing</a></li><li><b>${K2.landing}</b></li>
       <li><a href="/tasks?view=list&amp;due=week&amp;realm=all">Due this week</a></li><li><b>${K2.due_week}</b></li>
       <li><a href="/tasks?view=list&amp;status=blocked&amp;realm=all">Blocked</a></li><li><b>${K2.blocked}</b></li>`);
