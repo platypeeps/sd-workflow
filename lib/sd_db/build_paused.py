@@ -114,7 +114,9 @@ def hold_unstarted(connection, hosts: Collection[str | None]) -> set[str]:
 def still_running(connection) -> list[dict]:
     """What the stop leaves to finish, on every host (ruling #164835): each unreleased build, draft and teammate run,
     but one that waits in the lane, then each running lane entry. `end` is the command that ends it by hand, empty
-    where none does; `started` is False for a run no supervisor took up, which waits for Resume (`hold_unstarted`)."""
+    where none does, and `first` what to do before it: `beat --end` releases a teammate run and stops no process, so
+    its builder would write on beside the next one; `started` is False for a run no supervisor took up, which waits for
+    Resume (`hold_unstarted`)."""
     from . import draft, teammate  # noqa: PLC0415 -- they import `build`
     found = []
     for kind, rows in (("build", open_runs(connection)), ("draft build", draft.open_runs(connection)),
@@ -129,6 +131,7 @@ def still_running(connection) -> list[dict]:
                 "host": "its lead's session" if led else run_host(run["owner"]) or "the hub",
                 "step": "building" if led else run["outcome"] or run["step"] or "claimed",
                 "started": led or run["supervisor_pid"] is not None,
+                "first": "stop its builder in its lead's session" if led else "",
                 "end": f"sd builds beat {item} --end" if led else
                        f"sd builds cancel {run['build']}" if (run["step"] or "claimed") in CANCELLABLE else ""})
     for row in reads.lane_rows(connection):
@@ -137,7 +140,7 @@ def still_running(connection) -> list[dict]:
             found.append({"what": f"lane entry {row.entry.get('id')}", "item": row.entry.get("item"),
                           "repo": row.key.removeprefix(reads.LANE_KEYS[0]).rpartition(":")[0],
                           "host": (holder.get("host") if isinstance(holder, dict) else None) or "a host not recorded",
-                          "step": row.entry.get("step") or "claimed", "started": True, "end": ""})
+                          "step": row.entry.get("step") or "claimed", "started": True, "first": "", "end": ""})
     return found
 
 

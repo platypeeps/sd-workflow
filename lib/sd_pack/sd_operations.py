@@ -391,7 +391,8 @@ def print_stop(stop: dict) -> None:
     for run in stop["running"] or []:
         print(f"  {'still runs' if run['started'] else 'waits for resume'}: {run['what']}, sd:{run['item']} in "
               f"{run['repo']}, {run['step']} on {run['host']}; "
-              + (f"end it: {run['end']}" if run["end"] else "no command ends it at this step"))
+              + (f"end it: {run['first'] and run['first'] + ', then '}{run['end']}" if run["end"]
+                 else "no command ends it at this step"))
     if not stop["running"]:
         print("  nothing still runs" if stop["running"] == [] else f"  what still runs was not read: {stop['unread']}")
 

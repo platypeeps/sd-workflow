@@ -1152,9 +1152,11 @@ class OperationsCLI(unittest.TestCase):
         database = self.pickup_database()
         kick = Mock(return_value={"ok": True, "why": ""})
         runs = [{"what": "build 12", "item": 5, "repo": "/fixture/a", "host": "the hub", "step": "building",
-                 "started": True, "end": "sd builds cancel 12"},
+                 "started": True, "first": "", "end": "sd builds cancel 12"},
+                {"what": "teammate run 14", "item": 7, "repo": "/fixture/c", "host": "its lead's session", "step": "building",
+                 "started": True, "first": "stop its builder in its lead's session", "end": "sd builds beat 7 --end"},
                 {"what": "build 13", "item": 6, "repo": "/fixture/b", "host": "work", "step": "worktree",
-                 "started": False, "end": ""}]
+                 "started": False, "first": "", "end": ""}]
         with patch.object(cli, "kickstart_dispatch", kick, create=True):
             for words in (("stop",), ("stop", "--reason", "x", "--belongs-to", "/fixture/a"), ("resume",)):
                 with self.subTest(words=words), self.assertRaises(cli.WorkRefusal):
@@ -1165,6 +1167,8 @@ class OperationsCLI(unittest.TestCase):
             self.assertRegex(output, r"^every build stopped since \S+ by \S+: runaway spend\n")
             self.assertIn("  still runs: build 12, sd:5 in /fixture/a, building on the hub; end it: sd builds cancel 12\n",
                           output)
+            self.assertIn("building on its lead's session; end it: stop its builder in its lead's session, then "
+                          "sd builds beat 7 --end\n", output)
             self.assertIn("  waits for resume: build 13, sd:6 in /fixture/b, worktree on work; no command ends it at "
                           "this step\n", output)
             # The stop holds whether or not the list reads, so a failed list is not a failed stop.

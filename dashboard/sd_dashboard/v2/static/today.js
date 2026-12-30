@@ -1027,7 +1027,7 @@ window.TODAY_PINNED = [];
     const held = $('queue-stop'), left = (stop && stop.running) || [], waits = left.filter(r => !r.started).length, run = left.length - waits;
     held.hidden = !stop;
     put(held, stop ? html`▲ Every build is stopped since ${atOn(stop.since)} by ${stop.by}: ${stop.reason || 'no reason recorded'}. ${!stop.running ? `What still runs was not read: ${stop.unread}.`
-      : left.length ? html`${[run ? `${run} still ${run === 1 ? 'runs' : 'run'}` : '', waits ? `${waits} ${waits === 1 ? 'waits' : 'wait'} for Resume` : ''].filter(Boolean).join(', ')}.<ul class="listing">${left.map(r => html`<li>${r.what}: ${r.item ? `sd:${r.item} in ` : ''}${folder(r.repo)}, ${r.started ? '' : 'waits for Resume at '}${r.step} on ${r.host}.${r.end ? html` End it: <code>${r.end}</code>` : ''}</li>`)}</ul>`
+      : left.length ? html`${[run ? `${run} still ${run === 1 ? 'runs' : 'run'}` : '', waits ? `${waits} ${waits === 1 ? 'waits' : 'wait'} for Resume` : ''].filter(Boolean).join(', ')}.<ul class="listing">${left.map(r => html`<li>${r.what}: ${r.item ? `sd:${r.item} in ` : ''}${folder(r.repo)}, ${r.started ? '' : 'waits for Resume at '}${r.step} on ${r.host}.${r.end ? html` End it: ${r.first ? `${r.first}, then ` : ''}<code>${r.end}</code>` : ''}</li>`)}</ul>`
         : 'Nothing still runs.'}` : html``);
     // sd:15969 (operator 2026-12-26), sd:16123: Show opens with Parked, then Suggested; then the list that is no step of
     // the work. sd:13784: External last. Auto-pickup and the stop close the row, at its right end (shell.css). The view menu is row 1's.

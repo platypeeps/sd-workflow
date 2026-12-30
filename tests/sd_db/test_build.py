@@ -6729,6 +6729,9 @@ class Hosts(Case):
             f"build {there['build']}": ("work", "enqueuing", ""),
             f"teammate run {lead}": ("its lead's session", "building", f"sd builds beat {led} --end"),
             "lane entry one": ("hub", "merge", "")})
+        # `beat --end` only releases the run, and its builder writes on, so the row says to stop that first.
+        self.assertEqual({what: row["first"] for what, row in found.items() if row["first"]},
+                         {f"teammate run {lead}": "stop its builder in its lead's session"})
         self.assertEqual([found[f"build {here['build']}"][key] for key in ("item", "repo", "started")],
                          [here["members"][0]["item"], A, True])
         self.assertEqual((found["lane entry one"]["item"], found["lane entry one"]["repo"]), (71, "example/repo"))

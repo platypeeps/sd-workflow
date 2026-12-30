@@ -656,17 +656,21 @@ class TodayDraws(ScreenCase):
     def test_the_stop_names_who_and_why_and_lists_what_still_runs(self):
         """sd:16451, ruling #164835: the page lists each run that finishes, with the way to end it."""
         running = [{"what": "build 12", "item": 5, "repo": "/repos/alpha", "host": "the hub", "step": "building",
-                    "started": True, "end": "sd builds cancel 12"},
+                    "started": True, "first": "", "end": "sd builds cancel 12"},
+                   {"what": "teammate run 14", "item": 7, "repo": "/repos/beta", "host": "its lead's session", "step": "building",
+                    "started": True, "first": "stop its builder in its lead's session", "end": "sd builds beat 7 --end"},
                    {"what": "build 13", "item": 6, "repo": "/repos/<b>", "host": "work", "step": "worktree",
-                    "started": False, "end": ""}]
+                    "started": False, "first": "", "end": ""}]
         stop = {"since": NOW, "by": "operator", "reason": "runaway <spend>", "running": running, "unread": ""}
         out = self.stopped({"stop": stop}, press="resume")
         self.assertRegex(out["R"]["bar"], r'data-pause="resume" data-repo-path="\*"[^>]*>Resume all builds</button>$')
         self.assertFalse(out["R"]["hidden"])
         self.assertRegex(out["R"]["stop"], r"^▲ Every build is stopped since [^<]* by operator: runaway &lt;spend&gt;\."
-                                           r" 1 still runs, 1 waits for Resume\.<ul class=.listing.>")
+                                           r" 2 still run, 1 waits for Resume\.<ul class=.listing.>")
         self.assertIn("<li>build 12: sd:5 in alpha, building on the hub. End it: <code>sd builds cancel 12</code></li>",
                       out["R"]["stop"])
+        self.assertRegex(out["R"]["stop"], r"building on its lead(?:'|&#39;)s session\. End it: stop its builder in its lead"
+                                           r"(?:'|&#39;)s session, then <code>sd builds beat 7 --end</code></li>")
         self.assertIn("<li>build 13: sd:6 in &lt;b&gt;, waits for Resume at worktree on work.</li>", out["R"]["stop"])
         self.assertEqual([body for path, body, _ in out["posts"] if "pickup" in path],
                          [{"on": True, "value": "held", "repo": "*"}])
