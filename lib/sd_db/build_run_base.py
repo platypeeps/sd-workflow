@@ -361,6 +361,39 @@ that start "Option:", the recommended one first, ending " (Recommended)". Leave 
 is none.>
 """
 
+#: sd:16453: the brief of the read-only agent that reads a written design before its first build. Its reply has the
+#: draft's form, which `draft.parse` reads.
+DESIGN_CHECK = """You are a fresh reader, run by the build dispatcher (sd:16453). A builder starts on this design next.
+Say what you would still ask before you build it. You hold the read tools only: read `{design}`, the
+repository's CLAUDE.md and AGENTS.md, and the code the item touches. You write nothing; the dispatcher
+writes your reply on the item.
+
+The item is sd:{item}, in {repo}:
+Title: {title}
+{body}
+
+Rulings already made on it, never to be asked again:
+{rulings}
+
+Ask only what would change the build and what the design, the rulings and the repository cannot answer. This
+is the one round of questions. Each question stops the build until the operator answers it.
+
+Your final message is the reply, in exactly this form and nothing else:
+
+## Spec
+
+<what you would build, in a few lines, then each point the design leaves open that you would settle yourself,
+with your choice>
+
+## Questions
+
+<At most {questions}, only those whose answer changes the build. Each is its text, then two or more lines
+that start "Option:", the recommended one first, ending " (Recommended)". Leave the section out when there
+is none.>
+"""
+#: How the note of a design's one check starts, the design's folder and a colon next: no later build checks it.
+DESIGN_CHECKED = "Design check of "
+
 #: Added to a bundle's brief for each design item it carries (sd:10096).
 DESIGNS = """
 Each design below is a design item's whole work, written by its design run. Commit it, with the rulings
