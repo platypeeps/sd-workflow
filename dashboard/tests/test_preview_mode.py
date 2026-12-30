@@ -545,7 +545,6 @@ class TheControls(PreviewCase):
     def test_turn_on_adds_the_id_and_turn_off_removes_the_id_and_keeps_the_others(self):
         self.served()
         self.switch(f"15925,9{self.train},7")
-        self.assertEqual(self.panel()["controls"]["on"]["cli"], f"sd config set sd.preview 15925,9{self.train},7,{self.train}")
         self.press("on")
         self.assertEqual(self.held()[0], f"15925,9{self.train},7,{self.train}")
         self.assertEqual((self.panel()["state"], self.offered()), ("everyone", ["off", "stop"]))
@@ -555,7 +554,6 @@ class TheControls(PreviewCase):
     def test_turning_the_last_id_off_unsets_the_row(self):
         self.switch(str(self.train))
         with mock.patch.object(preview, "TRAIN", self.train):
-            self.assertEqual(self.panel()["controls"]["off"]["cli"], "sd config unset sd.preview")
             self.press("off")
             self.assertIsNone(self.held()[0])
             self.assertIsNone(self.panel())
@@ -613,24 +611,23 @@ class TheControls(PreviewCase):
                 preview.request(payload)
         self.assertEqual(self.press("on", 99999)[0], 404)
 
-    def test_no_line_carries_a_repositorys_declaration(self):
-        """`sd db repo declare` replaces the whole declaration in the live store, and this server may read an older copy."""
-        lib = pack_module("sd_lib")
-        for environ in ("", "15925"):
-            for named, action in (({}, "start"), ({str(self.train): self.train}, "stop")):
-                with self.subTest(environ=environ, action=action), mock.patch.dict(os.environ, {"SD_PREVIEW": environ}):
-                    self.declare(self.checkout, {"kind": "served", "start": ["old-serve"], "address": "http://127.0.0.1:8768/", "trains": named})
-                    places = preview._places(self.connection, lib).get(str(self.train), [])
-                    why, cli, _ = preview._controls(self.connection, lib, self.train, places, "15925")[action]
-                    self.assertNotIn("old-serve", why + cli)
-                    self.assertEqual((why, cli.partition(":")[0]), ("this server is a preview; press it on the live dashboard", "")
-                                     if environ else ("", "no sd verb"))
+    def test_no_control_gives_a_line_with_a_value_to_copy(self):
+        """`sd db repo declare` and `sd config set` replace the whole row: a line copied from the panel would write an old
+        declaration, or drop an id another turned on since the panel loaded."""
+        for environ, held in (("", "15925,7"), ("", f"15925,7,{self.train}"), ("15925", "15925,7"), ("15925", f"15925,7,{self.train}")):
+            for trains in ({}, {str(self.train): self.train}):
+                with self.subTest(environ=environ, held=held, trains=trains), mock.patch.dict(os.environ, {"SD_PREVIEW": environ}):
+                    self.switch(held)
+                    self.declare(self.checkout, {"kind": "served", "start": ["old-serve"], "address": "http://127.0.0.1:8768/", "trains": trains})
+                    said = json.dumps((self.panel() or {"controls": {}})["controls"])
+                    for part in ("old-serve", "sd config", "15925"):
+                        self.assertNotIn(part, said)
 
-    def test_a_preview_server_offers_none_and_gives_the_line(self):
+    def test_a_preview_server_offers_none_and_names_the_live_dashboard(self):
         self.served()
         with mock.patch.dict(os.environ, {"SD_PREVIEW": "15925"}):
             self.assertEqual(self.offered(), [])
-            self.assertIn(f"run: sd config set sd.preview 15925,{self.train}", self.panel()["controls"]["on"]["why"])
+            self.assertEqual(self.panel()["controls"]["on"]["why"], "this server is a preview; press it on the live dashboard")
 
     def trial(self):
         """The fixture page as a server that starts now registers it."""

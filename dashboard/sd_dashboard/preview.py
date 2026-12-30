@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -127,7 +126,7 @@ def panel(connection, item: int, now: str) -> dict | None:
     or `none` for an item that is no preview item yet, which has no places, slices or size.
     The row is the live store's, as the pages registry reads it, never `connection`'s: a copy's is up to a day old.
     `places` is each repository whose declaration names `item`, with its address, None where it runs no preview.
-    `size` is `_size`'s. `controls` is each of `ACTIONS` with `why` it is off, "" when it is offered, and its `cli` line.
+    `size` is `_size`'s. `controls` is each of `ACTIONS` with `why` it is off, "" when it is offered.
     `turns` names what the item turns on, and `restart` is the line that makes a changed row take effect, or "".
     """
     lib = pack_module("sd_lib")
@@ -140,7 +139,7 @@ def panel(connection, item: int, now: str) -> dict | None:
     except (lib.ConfigError, SdDbError) as problem:
         return {"error": str(problem)}
     everyone, here = str(item) in (held or "").split(","), str(item) in shown
-    controls = {action: {"why": why, "cli": cli} for action, (why, cli, _) in _controls(connection, lib, item, places, held).items()}
+    controls = {action: {"why": why} for action, (why, _) in _controls(connection, lib, item, places, held).items()}
     said, served, hidden = _turns(item)
     # A page registers when the server starts, so a row that moved since then is pending. A preview server follows its variable.
     pending = not shown and (hidden if everyone else served)
@@ -168,10 +167,9 @@ def _turns(item: int) -> tuple[list[str], bool, bool]:
     return said, bool(served), bool(hidden)
 
 
-def _controls(connection, lib, item: int, places: list[tuple], held: str | None) -> dict[str, tuple[str, str, Any]]:
-    """By action, `(why it is off or "", its CLI line, the value it writes)`; an action that is off has no line and no value.
-    The declaration is `connection`'s, which a copy holds up to a day old, and `sd db repo declare` replaces the live one
-    whole: so Start and Stop give no line. `held` is the live store's.
+def _controls(connection, lib, item: int, places: list[tuple], held: str | None) -> dict[str, tuple[str, Any]]:
+    """By action, `(why it is off or "", the value it writes)`; an action that is off has no value. None gives an `sd` line:
+    `sd db repo declare` and `sd config set` replace the whole row, so a copied one would undo a change made since.
 
     Start preview and Stop preview write the `preview` declaration of `item`'s repository, whose service
     Health's Services starts and stops. The other two write the `sd.preview` row, `held` being what it holds.
@@ -212,14 +210,8 @@ def _controls(connection, lib, item: int, places: list[tuple], held: str | None)
         "on": ",".join([*ids, name]), "off": ",".join(one for one in ids if one != name) or None}
     found = {}
     for action in ACTIONS:
-        why, cli = off.get(action, ""), ""
-        if not why:
-            switch = action in ("on", "off")
-            cli = ("no sd verb: sd db repo declare replaces the whole declaration" if not switch else
-                   shlex.join(["sd", "config", "set", "sd.preview", values[action]] if values[action] else ["sd", "config", "unset", "sd.preview"]))
-            if lib.preview_items():
-                why, cli = "this server is a preview; press it on the live dashboard" + (f", or run: {cli}" if switch else ""), ""
-        found[action] = (why, cli, None if why else values[action])
+        why = off.get(action, "") or ("this server is a preview; press it on the live dashboard" if lib.preview_items() else "")
+        found[action] = (why, None if why else values[action])
     return found
 
 
@@ -263,12 +255,12 @@ def _press(connection, item: int, action: str):
 
         if action in ("on", "off"):
             # The row is the live store's, written through `sd`'s own connection: no transaction is open on this one.
-            why, _, value = control()
+            why, value = control()
             if not why and not lib.set_fleet_setting("preview", value, before=held)[0]:
                 raise ValueError("This machine has no workflow database, so nothing was written.")
         else:
             with transaction(connection):
-                why, _, value = control()
+                why, value = control()
                 if not why:
                     repos.set_declaration(connection, keys.expand(row["repo"]), "preview", value)
     except SettingStale:

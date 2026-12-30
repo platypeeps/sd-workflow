@@ -45,7 +45,8 @@ named, and then the size is never fine.
 Its four controls (sd:16352) post `{item, action}` to `/api/tasks/preview` (`preview.request`), which works the write out again from the rows at
 the press. `start` and `stop` write the `preview` declaration of the item's repository; `on` and `off` write the live `sd.preview` row, `on` only where
 the policy mode of every repository of the item is `managed`. One that no longer applies answers 409 and writes nothing. A preview server offers
-none and gives the `sd` line of `on` and `off` alone: `sd db repo declare` replaces a declaration whole, and a copy's may be old. The first turn-on of 15925 itself has no panel yet: use Settings or `sd config set sd.preview 15925`.
+none. No control gives an `sd` line: `sd db repo declare` and `sd config set` replace the whole row, so a copied line would undo a change made since.
+The first turn-on of 15925 itself has no panel yet: use Settings.
 
 An item's Experiments field (sd:4639) shows its designation for the team experiments database (pack sd:3982).
 `POST /api/items/<id>/experiment` sends the values `sd task edit <id> --experiment` takes to `projection.designate`;

@@ -103,7 +103,7 @@ addEventListener('DOMContentLoaded', () => {
     { action: 'off', label: 'Turn off', risk: 'confirm', does: 'Takes the item out of sd.preview, so its pages hide again after a restart.',
       consequence: o => `Turns off sd:${o.item} for everyone: ${turns(o)}. A page hides once the dashboard restarts.` },
   ].map(({ action, ...c }) => ({ ...c, id: `item.preview.${action}`, on: 'preview', when: o => o.controls[action].why || true,
-    cli: o => o.controls[action].cli, run: o => press(o, action) })));
+    cli: () => 'no sd verb: sd replaces the whole row, so a copied line would undo a change made since', run: o => press(o, action) })));
   // A read that failed leaves the page's last reading, named; the first one that failed draws why in its place.
   async function load(mark = true) {
     if (!ID) { draw(); TD.renderDetails(); return false; }
