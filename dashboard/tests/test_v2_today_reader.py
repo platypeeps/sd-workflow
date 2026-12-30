@@ -800,6 +800,18 @@ press('.run-mk'); R.other = fold.open; press('.run-more'); R.more = fold.open; R
         self.assertEqual((out["other"], out["more"]), (False, True))
         self.assertNotIn('href="#view=queue"', out["band"])
 
+    def test_n_more_becomes_collapse_and_hides_the_table_again(self):
+        """Operator 2026-12-29: "when the Running now item list is expanded, the "X more" button should change into
+        "Collapse" and allow me to hide the list again". The table's own control changes the words too."""
+        out = self.run_page("""const fold = { open: false }, more = { dataset: { n: '1', stage: 'Gate' }, setAttribute(k, v) { this[k] = v; } };
+ELS.running.querySelector = s => s === 'details' ? fold : null; ELS.running.querySelectorAll = s => s === '.run-more' ? [more] : [];
+const toggled = () => { ELS.running.listeners.toggle.forEach(f => f({ target: fold })); return [fold.open, more.textContent, more['aria-label'], more['aria-expanded']]; };
+const press = () => { ELS.running.listeners.click.forEach(f => f({ target: { closest: s => s === '.run-more' ? more : null } })); return toggled(); };
+R.first = press(); R.second = press(); fold.open = true; R.summary = toggled(); refresh(); await flush(); R.band = ELS.running.html;""", before=RUNNING)["R"]
+        opened = [True, "Collapse", "Collapse the Running now table", "true"]
+        self.assertEqual((out["first"], out["second"], out["summary"]), (opened, [False, "1 more", "1 more in Gate: open the table", "false"], opened))
+        self.assertRegex(out["band"], r'<button class="linkbtn run-more"[^>]* aria-expanded="true" aria-label="Collapse the Running now table">Collapse</button>', "a refresh keeps the word")
+
     def test_a_run_with_no_item_is_no_link(self):
         """It linked to the Queue view, which is where it is now."""
         out = self.run_page("R.band = ELS.running.html;", before=RUNNING + "DOC0.builders.rows[0].items = [];\n")["R"]["band"]
@@ -846,7 +858,7 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
         # Gate shows two markers and opens the table for the rest; an entry at its merge step is in Merge. The lane
         # lists a stopped entry last: it is first in its stage, then a held one, so "1 more" never hides either.
         self.assertEqual(self.stage(band, "Gate"), ("3 1 more", [("sd:409", "docs", "blocked"), ("sd:420", "gadgets", "held")]))
-        self.assertIn('<button class="linkbtn run-more" type="button" aria-label="1 more in Gate: open the table">1 more</button>', band)
+        self.assertIn('<button class="linkbtn run-more" type="button" data-n="1" data-stage="Gate" aria-expanded="false" aria-label="1 more in Gate: open the table">1 more</button>', band)
         self.assertEqual(self.stage(band, "Merge"), ("1", [("sd:411", "widgets", "6m")]))
         self.assertIn('<a class="run-landed" href="#view=timeline"><b>7</b><span>landed today</span></a>', band)
         # A marker is a link to its item, and says in words what its ring or glyph shows.

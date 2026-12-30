@@ -241,8 +241,8 @@ class Changed(Served):
         self.assertFalse(self.out.exists())
 
     def test_files_map_to_their_pages_and_a_shared_file_to_today(self) -> None:
-        self.assertEqual(shots.pages_for(["tasks.html", "static/metrics.css", "static/today.js", "pages/today.py"]),
-                         ["/metrics", "/tasks", "/today"])
+        self.assertEqual(shots.pages_for(["tasks.html", "static/settings.css", "static/today.js", "pages/today.py"]),
+                         ["/settings", "/tasks", "/today"])
         self.assertEqual(shots.pages_for(["static/tokens.css"]), ["/today"])
         self.assertEqual(shots.pages_for(["machines.html", "static/places.js"]), ["/machines", "/places"])
 
