@@ -702,15 +702,16 @@ class TheCoverage(ScreenCase):
     #: the plugin may not serve on this machine is refused.
     PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/songs/studio", "Home": "/home", "HOA": "/hoa",
               "Research": "/research", "GitHub": "/github", "Messages": "/messages", "Designs": "/designs",
-              "Notes": "/notes", "Briefs": "/briefs", "Learning": "/vault/learning", "Metrics": "/metrics"}
+              "Notes": "/notes", "Briefs": "/briefs", "Learning": "/vault/learning", "Metrics": "/metrics",
+              "Tickets": "/issues"}
 
     def test_help_md_names_each_renamed_page_by_its_new_name(self):
-        """sd:15772: Issues is Tickets and Intake is Skills; GitHub is a plugin's page, so no link."""
+        """sd:15772: Issues is Tickets and Intake is Skills; GitHub is a plugin's page, so no link, and Tickets too (sd:16363)."""
         body = help_screen.HELP.read_text(encoding="utf-8")
         named = dict(re.findall(r"^- \[([^\]]+)\]\((/[^)\s]*)\)", body, re.M))
-        for page in ("Tickets", "Skills"):
-            self.assertEqual(named.get(page), v2.SECTIONS[page], page)
-        for gone in ("Issues", "Intake", "GitHub", "Contributions"):
+        self.assertEqual(named.get("Skills"), v2.SECTIONS["Skills"])
+        self.assertIn("- Tickets, at `/issues`, built in", body)
+        for gone in ("Issues", "Intake", "GitHub", "Contributions", "Tickets"):
             self.assertNotIn(gone, named)
             self.assertNotIn(gone, v2.SECTIONS)
         self.assertIn("counted on Metrics, under Settled", body)
