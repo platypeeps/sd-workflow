@@ -702,7 +702,8 @@ class TheCoverage(ScreenCase):
     #: the plugin may not serve on this machine is refused.
     PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/songs/studio", "Home": "/home", "HOA": "/hoa",
               "Research": "/research", "GitHub": "/github", "Messages": "/messages", "Designs": "/designs",
-              "Notes": "/notes", "Briefs": "/briefs", "Learning": "/vault/learning", "Tickets": "/issues"}
+              "Notes": "/notes", "Briefs": "/briefs", "Learning": "/vault/learning", "Metrics": "/metrics",
+              "Tickets": "/issues"}
 
     def test_help_md_names_each_renamed_page_by_its_new_name(self):
         """sd:15772: Issues is Tickets and Intake is Skills; GitHub is a plugin's page, so no link, and Tickets too (sd:16363)."""

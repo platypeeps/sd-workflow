@@ -42,7 +42,7 @@ from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
 PAGE_JS = (V2 / "static" / "contributions.js").read_text(encoding="utf-8")
-SETTLED_JS = (V2 / "static" / "settled.js").read_text(encoding="utf-8")
+SETTLED_JS = (V2.parents[2] / "plugins" / "metrics" / "pages" / "static" / "settled.js").read_text(encoding="utf-8")
 GITHUB_JS = (V2 / "static" / "github.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
@@ -403,7 +403,7 @@ class ThePage(BrowserSession):
         self.assertEqual(self.request("/contributions", headers=cookie)[0], 404)
         self.assertIsNone(v2.SECTIONS.get("Contributions"))
         self.assertEqual(self.request("/classic/contributions")[0], 404)
-        for script in ("contributions.js", "settled.js", "github.js", "contributions.css"):
+        for script in ("contributions.js", "github.js", "contributions.css"):
             self.assertEqual(self.request(f"/ui/{script}")[0], 200, script)
 
     def test_settings_hosts_the_contribution_routes(self):
@@ -1358,6 +1358,8 @@ document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q: 'lib' } })
         """Settled is Metrics' Settled view. `/contributions` answers 404, so the script redirects nothing from it."""
         at = "location.hash = '#view=settled'; location.pathname = '/github';\n"
         self.assertEqual(self.run_page("", search="?scope=external", extra=at).get("replaced"), "/metrics?scope=external#view=settled")
+        off = "window.SHELL_PAGES = { Today: '/today' };\n"
+        self.assertNotIn("replaced", self.run_page("", extra=at + off), "sd:16362: Metrics is off, so nothing serves that address")
         self.assertNotIn("'/contributions'", PAGE_JS)
         self.assertNotIn("replaced", self.run_page("", extra="location.hash = '#view=open'; location.pathname = '/github';\n"))
 
