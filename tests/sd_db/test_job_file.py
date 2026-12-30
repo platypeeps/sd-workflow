@@ -134,6 +134,21 @@ class TheJobFile(unittest.TestCase):
         kept = job_file.read("if a; then b; fi\nA=1 # c\nfor x in y; do { z; }; done\nB=2; C=3\n").values
         self.assertEqual((kept["A"], kept["B"]), ("1", "2"))
 
+    def test_a_setting_after_a_semicolon_is_the_files_own(self):
+        for text in ("B=1; A=1\n", "B='x;y'; A=1; C=3 # c\n", "B=1 ; export A=1\n", "set -u; A=1\n", "false && B=1; A=1\n", "false &&\nB=1; A=1\n", "if x; then B=1; fi; A=1\n", "\\\nA=1\n"):
+            with self.subTest(text=text):
+                self.assertEqual(job_file.read(f"A=0\n{text}").values["A"], "1")
+        for text in ("true; false && A=1\n", "echo ';' A=1\n", "echo \\; A=1\n", "B=1; if x; then A=1; fi\n", "B=1; A=1 true\n", "true |&\nA=1\n", "true |\nexport A=1\n", "false || # c\n\nA=1\n"):
+            with self.subTest(text=text):
+                self.assertEqual(job_file.read(f"A=0\n{text}").values["A"], "$A")
+
+    def test_a_case_inside_a_substitution_is_refused(self):
+        """The `)` of its pattern looks like the substitution's end, so its settings would count as the file's."""
+        for text in ("B=$(case x in x)\nA=0; echo ok;; esac)\n", 'B="$(true; case x in x)\nA=0;; esac)"\n', "echo $(case x in x)\nA=0;; esac)\n"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "the end of a substitution on line 1 is not told"):
+                job_file.read(text)
+        self.assertEqual(job_file.read('A="$(date), in case x is in y"\n').values, {"A": "$_, in case x is in y"})
+
     def test_an_open_quote_is_no_answer(self):
         with self.assertRaisesRegex(ValueError, "a quote opened on line 2 is never closed"):
             job_file.read('# Review by: 2027-01-01\nJOB_PROMPT="never ends\n# Done when: x\n')

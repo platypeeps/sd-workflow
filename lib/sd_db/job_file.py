@@ -41,6 +41,8 @@ _REDIRECT = re.compile(r"&>>?|<<<|<<|<>|>>|>\||>&|<&|<|>")
 #: The words that open and close a branch, a loop, a group or a function, in the text between `_PARTS`.
 _FLOW = re.compile(r"""(?P<opens>(?<![^\s;&|()])(?:if|for|while|until|case|select|\{)(?![^\s;&|()])|(?<![^\s;&|(])\()
                        |(?:\A|[\n;])[ \t]*(?:fi|done|esac|\}|\))(?![^\s;&|()])""", re.X)
+#: A `case` that runs inside a substitution: the `)` of its pattern reads as the substitution's end.
+_CASE = re.compile(r"(?:[;&|(\n]|\b(?:do|then|else)\s)\s*case\s[^\n]*\sin\b")
 _HEADER = re.compile(r"#\s*(Done when|Review by):(.*)")
 
 
@@ -70,7 +72,7 @@ def read(text: str) -> JobFile:
     whose text is not told from the file's own lines, and for a value whose end is not told."""
     about, headers = [], {}
     values: dict[str, str] = {}
-    last, depth, code = 0, 0, ""  # `code` ends as the last words do, comments left out
+    last, depth, code = 0, 0, ""  # `code` is the command so far: comments left out, an `x` for each string and setting
 
     def refuse(at: int, why: str) -> None:
         raise ValueError("it has a heredoc, which this page does not read" if _HEREDOC.search(text[at:].split("\n", 1)[0]) else why)
@@ -78,22 +80,23 @@ def read(text: str) -> JobFile:
     for part in _PARTS.finditer(text):
         for word in _FLOW.finditer(text, last, part.start()):
             depth = max(0, depth + (1 if word["opens"] else -1))
-        code = (code + text[last:part.start()]).rstrip()[-2:]
-        joined, last = code.endswith(("\\", "&&", "|")), part.end()
-        code += "" if part["comment"] else part[0]
+        # A line that ends in `&&` or `|` goes on in the next one.
+        code, last = re.split(r"[;\n]", re.sub(r"(&&|\|&?)\s+", r"\1 ", code + text[last:part.start()]))[-1], part.end()
+        before = code.strip()
+        code += "" if part["comment"] or part[0] == "\\\n" else "x"
         bare = "" if part["comment"] else re.sub(r"\\.", "", part[0], flags=re.S)
         if bare == "<<" or _NESTED.search(bare) and _HEREDOC.search(bare):
             raise ValueError("it has a heredoc, which this page does not read")
         if part["open"]:
             refuse(part.start(), f"a quote opened on line {text.count(chr(10), 0, part.start()) + 1} is never closed")
-        if part["lost"]:
+        if part["lost"] or "$(" in bare and _CASE.search(bare):
             refuse(part.start(), f"the end of a substitution on line {text.count(chr(10), 0, part.start()) + 1} is not told")
         if part["name"]:
             if text[part.end():part.end() + 1] in tuple("($`"):
                 refuse(part.start(), f"the end of the value of {part['name']} is not told")
-            # Sure to run: outside each branch, first on its line, no command after it. Else only a run knows its value.
-            before, after = text[:part.start()].rpartition("\n")[2], text[part.end():].partition("\n")[0].strip()
-            if depth or joined or before.strip() not in ("", "export") or after and after[0] not in "#;":
+            # Sure to run: outside each branch, and a command of its own. Else only a run knows its value.
+            after = text[part.end():].partition("\n")[0].strip()
+            if depth or before not in ("", "export") or after and after[0] not in "#;":
                 values[part["name"]] = f"${part['name']}"
                 continue
             values[part["name"]] = (values.get(part["name"], "") if part["more"] else "") + _unquoted(part["word"], values)
