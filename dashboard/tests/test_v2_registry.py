@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 
 from sd_dashboard import v2
+from support import with_built_ins  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession
 
 HERE = Path(__file__).resolve().parents[1]
@@ -201,6 +202,7 @@ class TheRegistry(unittest.TestCase):
     def test_sections_js_names_the_views_of_every_page_a_core_one_too(self):
         """sd:15969: the rail lists an entry's own views on the pages under it, where the entry's script does not run. They are
         read from the document and the scripts it loads; a view whose panel is on another page is that page's."""
+        with_built_ins(self, "issues")
         declared = {key: json.loads(value) for key, value in re.findall(r"^window\.(SHELL_\w+) = (.*);$", v2.sections().decode(), re.M)}
         named = {section: {v["id"]: v["label"] for v in found} for section, found in declared["SHELL_VIEWS"].items()}
         self.assertEqual(named["Today"], {"needs": "Needs you", "queue": "Queue", "digest": "Since yesterday", "timeline": "Timeline"})
@@ -232,6 +234,7 @@ class TheRegistry(unittest.TestCase):
 
         from sd_dashboard import fix_session
 
+        with_built_ins(self)  # the herdr commands go with Sessions (sd:16358)
         with tempfile.TemporaryDirectory() as root:
             with mock.patch.object(fix_session, "HERDR", Path(root) / "local-herdr" / "herdr.sh"):
                 self.assertEqual(v2.herdr(), "herdr not installed: local-herdr/herdr.sh is missing")

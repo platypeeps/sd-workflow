@@ -1,4 +1,4 @@
-"""The v2 Metrics page (sd:2119).
+"""The Metrics page (sd:2119), a built-in plugin since sd:16362.
 
 What this slice promises: `/metrics` answers under the shared policy and loads
 its script before `shell.js`; `/api/metrics` carries the month exactly as
@@ -10,8 +10,8 @@ unknown with the reason. By model sums this month's run rows per model the
 run reported (sd:12593). CI health reads the merge
 lane's gate runs (sd:5473); the flaky heads moved to Today (pack sd:7663).
 
-Cap and Configure (sd:3387) post `/api/bills/<bill>/cap` and
-`/api/providers/configure` with the registry revision `/api/metrics` read. A
+Cap and Configure (sd:3387) post `/api/metrics/cap` and
+`/api/metrics/providers` with the registry revision `/api/metrics` read. A
 400 or 409 wrote nothing; any other failure leaves the outcome unknown.
 
 `metrics.js` runs under JavaScriptCore (osascript) against the stand-in page
@@ -35,7 +35,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import metrics_screen, plugin_budget, server, v2, waste_screen
+from sd_dashboard import (
+    metrics_screen,
+    pack_library,
+    server,
+    v2,
+    waste_screen,
+)
 from sd_dashboard.v2 import pages as registry
 from sd_dashboard.v2 import plugins
 from sd_db import (
@@ -47,17 +53,32 @@ from sd_db import (
     workflow,
 )
 from sd_db.testing.family import patch_family
-from support import NOW, ScreenCase, before_5648, record_cost
+from support import (
+    NOW,
+    ScreenCase,
+    before_5648,
+    built_ins_off,
+    record_cost,
+    with_built_ins,
+)
 from test_v2_queue import RealLane
 from test_v2_read import READ_SHELL
-from test_v2_registry import Registers
+from test_v2_shell_shared import TheRail
 from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
-METRICS_JS = (V2 / "static" / "metrics.js").read_text(encoding="utf-8")
+#: Metrics is a built-in plugin (sd:16362): its page serves once `sd plugin list` names it.
+PLUGIN = pack_library().parent / "plugins" / "metrics" / "pages"
+METRICS_JS = (PLUGIN / "static" / "metrics.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
+
+
+def metrics_page(case):
+    """The page the Metrics plugin registers, served for `case`."""
+    with_built_ins(case)
+    return next(page for page in registry.PAGES if page.section == "Metrics")
 
 
 class Fixture(ScreenCase):
@@ -168,10 +189,30 @@ class TheDocument(Fixture):
         self.connection.commit()
         doc = self.doc()
         self.assertEqual(doc["usage"]["meter"], [
-            {"provider": "claude", "bill": None, "window_minutes": 10080, "used_percent": 76.0, "timestamp": "2026-09-06T11:38:00Z"},
-            {"provider": "codex", "bill": None, "window_minutes": 300, "used_percent": 12.0, "timestamp": "2026-09-06T11:50:00Z"},
-            {"provider": "codex", "bill": None, "window_minutes": 10080, "used_percent": 91.5, "timestamp": "2026-09-06T11:50:00Z"}])
+            {"provider": "claude", "bill": None, "window_minutes": 10080, "used_percent": 76.0, "name": "", "timestamp": "2026-09-06T11:38:00Z"},
+            {"provider": "codex", "bill": None, "window_minutes": 300, "used_percent": 12.0, "name": "", "timestamp": "2026-09-06T11:50:00Z"},
+            {"provider": "codex", "bill": None, "window_minutes": 10080, "used_percent": 91.5, "name": "", "timestamp": "2026-09-06T11:50:00Z"}])
         self.assertEqual(doc["attention"]["state"], "caution", doc["attention"])
+
+    def heartbeat(self, provider, **body):
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('heartbeat', ?, ?, ?)",
+                                (f"usage:{provider}", NOW, json.dumps({"status": "ok", "read_at": "2026-09-06T11:50:00Z", **body})))
+        self.connection.commit()
+
+    def test_claudes_listed_week_and_its_active_accounts_are_one_reading(self):
+        """sd:16424: the claude reading lists its seven days, and its active account carries them again: one row, the
+        account's. Without an account that has a share, the listed week is the reading; another window stays."""
+        listed = [{"name": "seven_day", "window_minutes": 10080, "used_percent": 90},
+                  {"name": "five_hour", "window_minutes": 300, "used_percent": 7}]
+        for name, account, week in (("active", {"active": True, "pct": 91}, 91.0), ("not active", {"pct": 91}, 90.0),
+                                    ("no share", {"active": True}, 90.0)):
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM state WHERE kind = 'heartbeat'")
+                self.heartbeat("claude", windows=listed, accounts=[{"number": 1, "fetchedAt": "2026-09-06T11:49:00Z", **account}])
+                doc = self.doc()
+                self.assertEqual([(row["window_minutes"], row["used_percent"]) for row in doc["usage"]["meter"]],
+                                 [(300, 7.0), (10080, week)])
+                self.assertEqual(doc["attention"]["n"], 1, "the badge counts the week once")
 
     def test_a_meter_reading_past_the_usage_strips_age_is_not_current(self):
         """sd:13866 lane review: an interrupted collector left its last reading as the current budget and lit the badge.
@@ -1312,9 +1353,7 @@ class TheShares(Fixture):
                 repository=repository, item=item)
         from types import SimpleNamespace
 
-        from sd_dashboard.v2.pages import metrics
-
-        read = next(each for each in metrics.PAGE.api if each.path == "/api/metrics/snapshot").read
+        read = next(each for each in metrics_page(self).api if each.path == "/api/metrics/snapshot").read
         assert read is not None
         snap = read(SimpleNamespace(parameters={}, connection=self.connection, now=NOW))
         text = json.dumps(snap)
@@ -1326,7 +1365,7 @@ class TheShares(Fixture):
         self.assertEqual(read(SimpleNamespace(parameters={"x": ["1"]}, connection=self.connection, now=NOW))[0], 400)
 
     def test_the_page_draws_both_lines_and_saves_the_snapshot_locally(self):
-        html = (V2 / "metrics.html").read_text(encoding="utf-8")
+        html = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
         for name in ("share-line", "snapshot-save"):
             self.assertIn(f'id="{name}"', html)
         self.assertIn("getJSON('/api/metrics/snapshot')", METRICS_JS)
@@ -1461,9 +1500,7 @@ class TheBillSplit(Fixture):
         self.assertIn("u.split?.error", METRICS_JS)
 
     def test_the_setting_is_the_pages_own_and_the_bars_draw_the_split(self):
-        from sd_dashboard.v2.pages import metrics
-
-        self.assertEqual([(row.key, row.pattern) for row in metrics.PAGE.settings], [(metrics_screen.SPLIT_KEY, "on|off"), (plugin_budget.KEY, "")])
+        self.assertEqual([(row.key, row.pattern) for row in metrics_page(self).settings], [(metrics_screen.SPLIT_KEY, "on|off")])
         self.assertIn("splitLine(b.name)", METRICS_JS)
         self.assertIn("Work and personal split not read", METRICS_JS)
 
@@ -2273,8 +2310,8 @@ class ThePhaseLook(unittest.TestCase):
     """sd:15135: every phase `metrics_screen.PHASES` names has a fill, a legend swatch and a table column; the
     tripped phase had none, so its rect drew in the SVG default, black."""
 
-    CSS = (V2 / "static" / "metrics.css").read_text(encoding="utf-8")
-    HTML = (V2 / "metrics.html").read_text(encoding="utf-8")
+    CSS = (PLUGIN / "static" / "metrics.css").read_text(encoding="utf-8")
+    HTML = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
 
     def test_each_phase_has_a_token_fill_and_a_legend_swatch(self):
         for phase in (*metrics_screen.PHASES, "gated"):
@@ -2947,7 +2984,7 @@ class TheGateRuns(Fixture):
         doc = self.doc()
         self.assertNotIn("flaky", doc["ci"])
         self.assertEqual(doc["attention"], metrics_screen._attention(doc["usage"], doc["trend"]))
-        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
         self.assertNotIn('id="flaky-', page)
         self.assertNotIn(".flaky", METRICS_JS)
 
@@ -3101,6 +3138,7 @@ class TheWrites(BrowserSession):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         (self.path.parent / "providers.yaml").write_text(REGISTRY)
 
     def controls(self):
@@ -3110,26 +3148,77 @@ class TheWrites(BrowserSession):
 
     def test_the_cap_lands_on_the_read_revision_and_a_second_post_of_it_is_stale(self):
         read = self.controls()
-        status, _, answer = self.post("/api/bills/capped/cap", {"revision": read["revision"], "cap_usd_month": 50})
+        status, _, answer = self.post("/api/metrics/cap", {"bill": "capped", "revision": read["revision"], "cap_usd_month": 50})
         self.assertEqual(status, 200, answer)
         self.assertEqual(self.connection.execute("SELECT cap_usd_month FROM bill WHERE name = 'capped'").fetchone()[0], 50.0)
         before = self.snapshot()
-        self.assertEqual(self.post("/api/bills/capped/cap", {"revision": read["revision"], "cap_usd_month": 60})[0], 409)
+        self.assertEqual(self.post("/api/metrics/cap", {"bill": "capped", "revision": read["revision"], "cap_usd_month": 60})[0], 409)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.controls()["revision"], answer["revision"])
+
+    def test_a_cap_on_a_bill_that_is_no_name_is_refused_before_the_store(self):
+        """sd:16362: the bill left the address for the body, so its type and shape are checked there."""
+        read, before = self.controls(), self.snapshot()
+        for bill in (None, 7, ["capped"], {"name": "capped"}, "", "a/b", "capped\n", "x" * 201):
+            with self.subTest(bill=bill):
+                status, _, answer = self.post("/api/metrics/cap", {"bill": bill, "revision": read["revision"], "cap_usd_month": 5})
+                self.assertEqual((status, answer["error"]), (400, "That is not a bill name."))
+        self.assertEqual(self.post("/api/metrics/cap", {"revision": read["revision"], "cap_usd_month": 5})[0], 400)
+        self.assertEqual(self.snapshot(), before)
 
     def test_configure_lands_on_the_read_revision_and_a_refusal_writes_nothing(self):
         read = self.controls()
         before = self.snapshot()
         refused = {"revision": read["revision"], "enabled": {"claude": True, "kimi": True}, "orders": {"author": ["kimi"], "reviewer": ["kimi"]}}
-        self.assertEqual(self.post("/api/providers/configure", refused)[0], 400)
+        self.assertEqual(self.post("/api/metrics/providers", refused)[0], 400)
         self.assertEqual(self.snapshot(), before)
-        status, _, answer = self.post("/api/providers/configure", {**refused, "orders": {"author": ["kimi", "claude"], "reviewer": ["claude", "kimi"]}})
+        status, _, answer = self.post("/api/metrics/providers", {**refused, "orders": {"author": ["kimi", "claude"], "reviewer": ["claude", "kimi"]}})
         self.assertEqual(status, 200, answer)
         self.assertEqual(self.controls()["orders"], {"author": ["kimi", "claude"], "reviewer": ["claude", "kimi"], "fallback": []})
 
 
 class ThePage(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
+    def off(self):
+        """Every built-in plugin turned off, and the dashboard started again."""
+        built_ins_off()
+        plugins.install()
+
+    def test_off_each_address_the_page_declares_answers_404(self):
+        """sd:16362: Metrics is a built-in plugin. The addresses are the page's own: its route, reads, writes and files."""
+        [page] = [page for page in v2.registry.PAGES if page.section == "Metrics"]
+        assets = re.findall(r'"(/ui/[^"?]*(?:metrics|lane-runs|settled)\.(?:js|css))', self.request("/metrics")[2])
+        self.assertEqual(len(assets), 4)
+        reads = [*page.routes, *(entry.path for entry in page.api if entry.read), *assets]
+        writes = [entry.path for entry in page.api if entry.write]
+
+        def answers():
+            return ([self.request(path, headers={"Cookie": self.cookie})[0] for path in reads],
+                    [self.post(path, {})[0] for path in writes])
+
+        self.assertEqual(answers(), ([200] * 8, [400] * 2))
+        self.off()
+        self.assertEqual(answers(), ([404] * 8, [404] * 2))
+
+    def test_the_older_write_addresses_answer_404(self):
+        """Design of sd:15816: an address moves to its plugin's prefix, and the old one is gone with no redirect."""
+        for path in ("/api/providers/configure", "/api/bills/capped/cap"):
+            with self.subTest(path=path):
+                self.assertEqual(self.post(path, {})[0], 404)
+
+    def test_off_the_rail_draws_no_metrics_entry(self):
+        """sd:16362: the rail's markup from the served sections, by address."""
+        def rail():
+            _, nav = TheRail().rail(before=self.request("/ui/sections.js")[2])
+            return re.findall(r'<a href="([^"]*)" data-section="(Metrics)"', nav)
+
+        self.assertEqual(rail(), [("/metrics", "Metrics")])
+        self.off()
+        self.assertEqual(rail(), [])
+
     def test_the_route_answers_under_the_shared_policy(self):
         status, headers, body = self.request("/metrics")
         self.assertEqual(status, 200)
@@ -3137,7 +3226,7 @@ class ThePage(BrowserSession):
         self.assertIn("<title>Metrics · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "metrics.js", "lane-runs.js", "settled.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "metrics/metrics.js", "metrics/lane-runs.js", "metrics/settled.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
@@ -3214,7 +3303,7 @@ const showView = id => { SHOWN = id; document.dispatchEvent(new CustomEvent('she
     def settled(self, body, page=None, status=200):
         answer = (f"\n{{ const was = ANSWER; ANSWER = (path, body) => path === '/api/contributions/page'"
                   f" ? [{status}, {json.dumps(self.SETTLED if page is None else page)}] : was(path, body); }}\n")
-        return self.run_page(body, after=self.SETTLED_PAGE + answer + (V2 / "static" / "settled.js").read_text(encoding="utf-8"))
+        return self.run_page(body, after=self.SETTLED_PAGE + answer + (PLUGIN / "static" / "settled.js").read_text(encoding="utf-8"))
 
     def test_settled_reads_the_contributions_when_it_first_shows_and_counts_them(self):
         """sd:15977: Settled is a view of Metrics; it was Reports' GitHub Settled."""
@@ -3274,12 +3363,12 @@ window.PAGE_AGAIN.run(); showView('settled'); const n = R.sel.length; await flus
 
     def test_the_settled_view_shows_without_the_readings_strip_and_the_range(self):
         """sd:15977: the strip and the range and month picks are the four readings views'; Settled counts 28 days of its own."""
-        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
         readings = 'data-views="cost flow review spend"'
         self.assertIn(f"<annunciator-strip {readings}>", page)
         self.assertIn(f'<div {readings}><div id="state" hidden></div></div>', page, "the readings' state is not Settled's")
         self.assertRegex(page, f'<div class="filters toolbar-2" id="filterbar" {readings}')
-        self.assertIn({"id": "settled", "label": "Settled"}, v2.plugins.page_views(V2 / "metrics.html"))
+        self.assertIn({"id": "settled", "label": "Settled"}, v2.plugins.page_views(PLUGIN / "metrics.html"))
 
     def test_every_command_is_registered_with_the_design_id_risk_and_key(self):
         out = self.run_page("R.reg = REG.map(c => [c.id, c.on, c.risk, c.key, c.executes]);")
@@ -3317,6 +3406,30 @@ window.PAGE_AGAIN.run(); showView('settled'); const n = R.sel.length; await flus
         self.assertEqual(out["attention"][-1], {"state": "caution", "n": 1, "what": "readings past a threshold"})
         self.assertIsNone(out["states"][-1])
 
+    def test_two_windows_of_one_length_are_told_apart_by_name(self):
+        """sd:16424: a provider with two weekly windows drew two tiles and two bars with one label and one id, so a
+        click on either showed one of them. Each carries its window's name; a lone window keeps the plain label."""
+        self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('heartbeat', 'usage:kimi', ?, ?)", (
+            NOW, json.dumps({"status": "ok", "read_at": "2026-09-06T11:50:00Z", "windows": [
+                {"name": "general", "window_minutes": 240, "used_percent": 5},
+                {"name": "general weekly", "window_minutes": 10080, "used_percent": 20},
+                {"name": "video <b>", "window_minutes": 10080, "used_percent": 30}]})))
+        self.connection.commit()
+        r = self.run_page("""R.lamps = ELS.annunciator.html; R.windows = ELS.windows.html;
+open('win:kimi:10080:general weekly'); R.general = ELS.details.html; open('win:kimi:10080:video <b>'); R.video = ELS.details.html;""")["R"]
+        for label, at in (("claude week", "claude:10080"), ("kimi general weekly", "kimi:10080:general weekly"),
+                          ("kimi video &lt;b&gt;", "kimi:10080:video &lt;b&gt;")):
+            self.assertEqual(r["lamps"].count(label), 1, label)
+            self.assertEqual(r["lamps"].count(f'data-ev="win:{at}"'), 1, at)
+            self.assertEqual(r["windows"].count(f'data-ev="win:{at}"'), 1, at)
+        self.assertNotIn("kimi week", r["lamps"])
+        cells = re.findall(r'data-cell="(w-[^"]+)"', r["lamps"])
+        self.assertEqual((len(cells), len(set(cells))), (3, 3), "a click finds its tile by this id")
+        self.assertIn("<small>general weekly · 10080 min window</small>", r["windows"])
+        self.assertIn("<small>240 min window</small>", r["windows"])
+        self.assertIn("20%", r["general"])
+        self.assertIn("30%", r["video"])
+
     def test_the_spend_lamp_counts_a_row_on_no_bill(self):
         """pack sd:7219: a start session's row may name no bill; the month lamp read it as $0.00."""
         self.cost("run", "2026-09-04T10:00:00Z", provider="claude", bill=None, role="author", usd=3)
@@ -3343,7 +3456,7 @@ window.PAGE_AGAIN.run(); showView('settled'); const n = R.sel.length; await flus
                          [("cost", "Cost and attention"), ("flow", "Delivery flow"), ("review", "Review quality"),
                           ("spend", "Spend")])
         self.assertEqual(re.findall(r"id: '([a-z]+)', label: '[^']+', first: true", views), ["spend"])
-        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
         self.assertLess(page.index('id="annunciator"'), page.index('<div id="view-'), "Readings stay at the top")
         groups = {m.group(1): m.group(2)
                   for m in re.finditer(r'<div id="view-([a-z]+)"(.*?)(?=<div id="view-|<section [^>]*id="view-settled"|</main>)', page, re.S)}
@@ -3472,7 +3585,7 @@ window.PAGE_AGAIN.run(); showView('settled'); const n = R.sel.length; await flus
         """sd:11731 lead review: the panel moved out of `#view-phases`, so its fills lost their colour variables."""
         from html.parser import HTMLParser
 
-        css = (V2 / "static" / "metrics.css").read_text(encoding="utf-8")
+        css = (PLUGIN / "static" / "metrics.css").read_text(encoding="utf-8")
         scopes = re.findall(r"([^{}]+)\{[^{}]*--ph-queue\s*:", css)
         self.assertTrue(scopes, "a rule defines --ph-queue")
         ids = {m for scope in scopes for m in re.findall(r"#([\w-]+)", scope)}
@@ -3498,7 +3611,7 @@ window.PAGE_AGAIN.run(); showView('settled'); const n = R.sel.length; await flus
                     self.stack.pop()
 
         parser = Ancestors()
-        parser.feed((V2 / "metrics.html").read_text(encoding="utf-8"))
+        parser.feed((PLUGIN / "metrics.html").read_text(encoding="utf-8"))
         for chart in ("ph-summary", "ph-chart"):
             self.assertIn(chart, parser.found)
             self.assertTrue(ids & set(parser.found[chart]),
@@ -3720,7 +3833,7 @@ await flush();"""
         self.assertIn('<td class="hide-sm">ready</td><td class="hide-sm" data-sort-value="">-</td>',
                       out["R"]["body"])
         self.assertIn('<th scope="col" class="hide-sm">Status</th><th scope="col" class="hide-sm">Finished</th>',
-                      (V2 / "metrics.html").read_text(encoding="utf-8"))
+                      (PLUGIN / "metrics.html").read_text(encoding="utf-8"))
         self.assertEqual(re.findall(r'<td class="num[^"]*">(.*?)</td>', out["R"]["body"])[:7],
                          ["5", "2", "1", "2", "1,200", "30", "$3.50"])
         self.assertEqual(out["R"]["note"], "The 2 costliest of 3 items.")
@@ -3735,7 +3848,7 @@ await flush();"""
         self.assertEqual(out["R"]["line"], "201 review rounds across 201 items, $201.00.")
 
     def card(self, panel):
-        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
         return re.search(rf'<section class="panel" id="{panel}".*?</section>', page, re.S).group(0)
 
     def test_review_quality_shows_the_fix_rate_line_with_its_tables_closed(self):
@@ -3856,7 +3969,7 @@ await flush();"""
                                            "$1.25 per shipped item · research 0 items, $0.00, — per shipped item.")
         self.assertIn('<td class="what">week of 2026-08-31</td><td class="num">2 · $6.50</td>', out["R"]["body"])
         self.assertIn("$0.50 not tied to an item or a repo", out["R"]["note"])
-        page = (v2.HERE / "metrics.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
         card = re.search(r'<section class="panel" id="cost".*?</section>', page, re.S)
         assert card is not None, "no Cost and attention card"
         self.assertRegex(card.group(0), r'<p class="headline" id="area-line"></p>\s*<details class="more"><summary>')
@@ -3913,7 +4026,7 @@ await flush();"""
         self.assertEqual([re.findall(r'<td class="num[^"]*">(.*?)</td>', row)[:4] for row in rows],
                          [["1", "0", "0", "0"], ["0", "1", "0", "0"]])
         self.assertIn("lead claude", rows[1])
-        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
         card = page.split('<section class="panel" id="reviews"', 1)[1].split("</section>", 1)[0]
         self.assertIn("Review quality", card)
         details = re.findall(r"<details[^>]*>", card)
@@ -3980,7 +4093,7 @@ await flush();"""
     def test_every_guarded_part_of_the_document_counts_toward_a_partial_read(self):
         """Review of sd:12593: `models` failed and the page claimed every reading current. Each part the document
         guards on its own is in metrics.js's partial-read list."""
-        js = (V2 / "static" / "metrics.js").read_text(encoding="utf-8")
+        js = (PLUGIN / "static" / "metrics.js").read_text(encoding="utf-8")
         found = re.search(r"const parts = \[\.\.\.\[([^\]]+)\]", js)
         assert found is not None, "metrics.js names its parts list"
         listed = set(re.findall(r"'(\w+)'", found.group(1)))
@@ -4143,7 +4256,7 @@ HELD.forEach(f => f()); await flush(); R.after = OUT.slots; R.read = ELS.month.v
         self.assertRegex(r["month"] or "", r"^\d{4}-\d{2}$")
         self.assertEqual(r["after"], [[s, None] for s in sections])
         self.assertEqual(r["read"], "2026-09")
-        page = (V2 / "metrics.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "metrics.html").read_text(encoding="utf-8")
         for s in sections:
             self.assertIn(f'<div id="{s}" hidden></div>', page)
 
@@ -4188,8 +4301,8 @@ class TheControlsScript(Controlled):
         revision = self.doc()["controls"]["revision"]
         out = self.write("""open('bill:capped'); FIELD_VALUES = { cap: '50' }; C.run(cmd('bill.cap'), OBJ.get('bill:capped')); await flush();
 R.said = said(); lastUndo().undo(); await flush();""")
-        self.assertEqual(out["posts"][0][:2], ["/api/bills/capped/cap", {"revision": revision, "cap_usd_month": 50}])
-        self.assertEqual(out["posts"][1][:2], ["/api/bills/capped/cap", {"revision": "after-1", "cap_usd_month": 100.0}])
+        self.assertEqual(out["posts"][0][:2], ["/api/metrics/cap", {"bill": "capped", "revision": revision, "cap_usd_month": 50}])
+        self.assertEqual(out["posts"][1][:2], ["/api/metrics/cap", {"bill": "capped", "revision": "after-1", "cap_usd_month": 100.0}])
         self.assertEqual(out["confirms"], ["bill.cap"])
         self.assertEqual(out["toasts"][:1], [["Cap set to $50.00 · capped bill", True]])
         self.assertEqual(out["toasts"][-1], ["Cap set to $50.00 undone · capped bill", False])
@@ -4219,7 +4332,7 @@ R.sub = cmd('bill.cap').when(OBJ.get('bill:sub'));""")
         out = self.write("""R.fields = cmd('bill.cap').fields(OBJ.get('bill:sub')); R.ask = cmd('bill.cap').askFirst;
 C.run(cmd('bill.cap'), OBJ.get('bill:sub')); await flush();""")
         self.assertEqual((out["R"]["fields"], out["R"]["ask"]), ([], True))
-        self.assertEqual(out["posts"][0][:2], ["/api/bills/sub/cap", {"revision": self.doc()["controls"]["revision"], "cap_usd_month": None}])
+        self.assertEqual(out["posts"][0][:2], ["/api/metrics/cap", {"bill": "sub", "revision": self.doc()["controls"]["revision"], "cap_usd_month": None}])
         self.assertEqual(out["toasts"], [["Cap cleared · sub bill", False]])
 
     def test_every_read_of_the_metrics_document_says_so_whoever_asks(self):
@@ -4244,7 +4357,7 @@ await step(() => ELS.month.listeners.change[0]({ target: { value: '2026-08' } })
     def test_the_lane_queue_reads_with_each_metrics_read_on_the_page(self):
         """Review of build/sd-4116: metrics.js and lane-runs.js as the page loads them. Each read of the Metrics
         document comes with one of the lane queue: the first, Read again, the palette's, and a write's reread."""
-        lane = (V2 / "static" / "lane-runs.js").read_text(encoding="utf-8")
+        lane = (PLUGIN / "static" / "lane-runs.js").read_text(encoding="utf-8")
         with mock.patch(f"{__name__}.METRICS_JS", METRICS_JS + lane):
             out = self.run_page(WRITE + """await window.PAGE_AGAIN.run(); await flush();
 await window.PAGE_COMMANDS[0].run(); await flush();
@@ -4282,9 +4395,9 @@ POSTED = () => [502, { error: 'bad gateway' }]; lastUndo().undo(); await flush()
         revision = self.doc()["controls"]["revision"]
         out = self.write("""FIELD_VALUES = { enabled: 'kimi, claude', reviewer: 'claude, kimi' }; C.run(cmd('providers.configure'), OBJ.get('sc:kimi')); await flush();
 lastUndo().undo(); await flush();""")
-        self.assertEqual(out["posts"][0][:2], ["/api/providers/configure", {"revision": revision, "enabled": {"claude": True, "kimi": True},
+        self.assertEqual(out["posts"][0][:2], ["/api/metrics/providers", {"revision": revision, "enabled": {"claude": True, "kimi": True},
                                                                          "orders": {"author": ["claude", "kimi"], "reviewer": ["claude", "kimi"], "fallback": []}}])
-        self.assertEqual(out["posts"][1][:2], ["/api/providers/configure", {"revision": "after-1", "enabled": {"claude": True, "kimi": True},
+        self.assertEqual(out["posts"][1][:2], ["/api/metrics/providers", {"revision": "after-1", "enabled": {"claude": True, "kimi": True},
                                                                          "orders": {"author": ["claude", "kimi"], "reviewer": ["kimi", "claude"], "fallback": []}}])
         self.assertEqual(out["toasts"][0], ["Providers configured · kimi", True])
 
@@ -4355,10 +4468,6 @@ class TheLaneTimes(RealLane):
 
         self.assertFalse(hasattr(queue_screen, "times"))
         self.assertNotIn("times", queue_screen.document(self.connection, now=NOW)["lanes"][0])
-
-
-class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "metrics", "Metrics", "/metrics", ("/api/metrics", "/api/metrics/lane-runs", "/api/metrics/snapshot")
 
 
 if __name__ == "__main__":

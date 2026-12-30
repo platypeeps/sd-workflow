@@ -419,8 +419,9 @@ class RefusalTests(PluginFixture):
         # key list keeps it from `remove`; the whole `build` namespace is the backbone's.
         # Class pass, next round: `sweep.<realm>.*` is the realm sweep's, keyed per realm, the one other core
         # settings namespace a plugin prefix fits.
-        # sd:15114: eight letters fit `refresh.*`, `skills.*`, `display.*` and `issues.*`, core rows too.
-        for reserved in ("sd", "se", "build", "sweep", "refresh", "skills", "display", "issues"):
+        # sd:15114: eight letters fit `refresh.*`, `skills.*` and `display.*`, core rows too. `issues` was one until
+        # Tickets took it as a built-in plugin (sd:16363); its core row is in CORE_SETTINGS.
+        for reserved in ("sd", "se", "build", "sweep", "refresh", "skills", "display"):
             with self.subTest(prefix=reserved):
                 self.assert_refused(
                     "plugin", "add", str(self.plugin(reserved, prefix=reserved)),
@@ -3091,9 +3092,10 @@ class LifecycleTests(PluginFixture):
                 self.assertTrue(config.declarable(prefix, key))
 
     def test_core_settings_names_every_key_the_core_reads_under_a_plugin_prefix(self) -> None:
-        """The keys `remove` keeps: the build runner's, and no area's (sd:16355)."""
+        """The keys `remove` keeps: the build runner's, and Tickets' categories (sd:16363), whose prefix is a built-in
+        plugin's; no area's (sd:16355)."""
         from sd_db import build as sd_build  # noqa: PLC0415
-        self.assertLessEqual({sd_build.AUTO_PICKUP, sd_build.PAUSED}, load_sd().CORE_SETTINGS)
+        self.assertLessEqual({sd_build.AUTO_PICKUP, sd_build.PAUSED, "issues.categories"}, load_sd().CORE_SETTINGS)
 
     def test_remove_keeps_settings_another_registered_plugin_names(self) -> None:
         """Review of sd:12087: a manifest edited after registration took another plugin's prefix; removing it

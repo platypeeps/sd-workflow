@@ -40,6 +40,7 @@ The work items and where they stand.
   - **Checkouts**: the worktrees, merged branches and missing checkouts of this machine, with their cleanup.
   - **Repos**: the repository table and each repository's settings.
 - **Tickets**: the tickets assigned to you, filed by you or watched. A plugin can add the tickets of its own tracker.
+  It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Tasks**: every item except ideas and your followups, with its notes, status and controls.
   Each item also has its own page at `/items/<n>`.
 - **Research** and **Writing**: the research repositories, and each writing piece with its stage.
@@ -76,7 +77,7 @@ Each entry answers one question. A plugin can add its own pages under one.
 - **Activity**: what happened? The merges, runner work and jobs of the last 24 hours.
 - **Jobs**: what runs on a schedule, and what did it say? Its views are Reports, Schedules and Cadence.
 - **Machines**: are the machines well? Its views are Overview (the hub and its satellites), This machine, Services and Sessions.
-- **Metrics**: what does it cost, and how fast is it? Spend, delivery flow, review quality, cost and attention, and the settled contributions.
+- **Metrics**: what does it cost, and how fast is it? Spend, delivery flow, review quality, cost and attention, and the settled contributions. It is a built-in plugin: Settings, under Plugins, turns it off.
 
 ### Settings and Help
 

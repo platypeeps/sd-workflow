@@ -344,8 +344,8 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
         "FROM build JOIN item ON item.id = build.item "
         "LEFT JOIN repo ON repo.path = item.repo WHERE build.status = 'queued' AND build.scope = ?",
         (SCOPE,)).fetchall()
-    held = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
-                                   and not _rides(connection, row)])
+    held = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]])
+    waits = {row["item"] for row in queued if row["id"] in held}  # a held ride sizes no bundle: it joins none yet
     # A paused repository's press waits for Resume, so it holds no pickup elsewhere (sd:11820).
     halted = paused_repos(connection)["paused"]
     if any(not is_paused(halted, row["repo"]) and _route(connection, row["lane_host"], _lead(row)) in hosts
@@ -366,18 +366,18 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
     # A ride takes no slot and leads nothing, so pickup only queues it.
     rides = {row["id"] for row in rows if work_kind(connection, row["id"]) == DESIGN_KIND
              and draft_design(connection, row["id"]) is not None}
+    # An item a bundle in the lane would hold stays ready: queued, the claim would only hold it (sd:11408).
+    held = lane_holds(connection, [
+        {"id": row["id"], "item": row["id"], "repo": row["repo"], "lead_fields": fields, "fields": fields}
+        for row in rows
+        for fields in [connection.execute("SELECT fields FROM item WHERE id = ?", (row["id"],)).fetchone()[0]]])
     riders: dict[str, list[int]] = {}
     for row in rows:
         if row["repo"] not in riders:
             # The claim's own rides (`_riding`): no design a question or a pause holds (lead review of sd:11299).
-            riders[row["repo"]] = sorted(_riding(connection, row["repo"]))
-        if row["id"] in rides:
+            riders[row["repo"]] = sorted(_riding(connection, row["repo"]) - waits)
+        if row["id"] in rides and row["id"] not in held:
             riders[row["repo"]].append(row["id"])
-    # An item a bundle in the lane would hold stays ready: queued, the claim would only hold it (sd:11408).
-    held = lane_holds(connection, [
-        {"id": row["id"], "item": row["id"], "repo": row["repo"], "lead_fields": fields, "fields": fields}
-        for row in rows if row["id"] not in rides
-        for fields in [connection.execute("SELECT fields FROM item WHERE id = ?", (row["id"],)).fetchone()[0]]])
     for row in rows:
         repo = row["repo"]
         if row["id"] in held:
@@ -1262,8 +1262,8 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             "SELECT status FROM build WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
         # A fresh item that touches what a bundle in the lane changes waits for that merge (sd:11408).
         passing: dict[str, tuple[int, Any]] = {}
-        held_back = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
-                                            and not _rides(connection, row)], passing)
+        held_back = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]],
+                               passing)
         for row in queued:
             if row["id"] in held_back:
                 note_once(connection, row["item"], held_back[row["id"]])
@@ -1287,7 +1287,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
             slot = bundle_of(connection, [row for row in queued if row["repo"] == repo and row["parent"] is None
                                       and not row["run_count"] and not _rides(connection, row)
                                       and closed_with(row) == shut],
-                             () if shut else _riding(connection, repo))
+                             () if shut else _riding(connection, repo) & {row["item"] for row in queued})
             others = [row for row in others if _rides(connection, row) or (
                 row["id"] in slot and slot[row["id"]] == slot[best["id"]])]
             # The ordinary bundle a P1 leads past a lane hold takes only its own rides (sd:13585).

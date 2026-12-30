@@ -320,7 +320,7 @@ def sync_job(connection: sqlite3.Connection, backend) -> dict:
 
 
 def view(payload: dict):
-    """`POST /api/github/issues/view` (sd:6175): `{"key", "hidden"}`, as `designs.request` and
+    """`POST /api/issues/view` (sd:6175): `{"key", "hidden"}`, as `designs.request` and
     `contribution_screen.view` take, or `{"key", "category"}` (pack sd:7708), a listed category's name or None to clear
     it; the write as `action_route` returns one. The write reads the lists again, so a key they no longer list is
     refused as stale and nothing is written; so is a category the list no longer holds. A Hide or Unhide reads the
@@ -393,7 +393,7 @@ def category_names(names) -> list[str]:
 
 
 def categories(payload: dict):
-    """`POST /api/github/issues/categories` (pack sd:7708): `{"categories", "before"}` saves the list, or
+    """`POST /api/issues/categories` (pack sd:7708): `{"categories", "before"}` saves the list, or
     `{"rename", "to", "before"}` renames one category and every issue under it, in one transaction. `before` is the list
     the page read; a list that changed since is refused as stale and nothing is written. Answers the list written."""
     from sd_db import workflow

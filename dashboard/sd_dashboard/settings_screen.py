@@ -1117,14 +1117,15 @@ def _github_keys() -> set[str]:
 
 def _list(key: str):
     """A core list's parser: text to problems."""
-    from . import places, reports_screen, usage_screen, v2
+    from . import places, plugin_budget, reports_screen, usage_screen, v2
 
     return {"dashboard.rail_order": lambda text: v2.parse_rail_order(text)[1],
             "dashboard.realms": lambda text: places.parse_realms(text)[1],
             "dashboard.report_families": lambda text: reports_screen.parse_families(text)[1],
             # pack sd:9257, sd:9260: system's agent-meter reads these two.
             "dashboard.usage_providers": lambda text: usage_screen.parse_providers(text)[1],
-            "dashboard.status_services": lambda text: usage_screen.parse_services(text)[1]}[key]
+            "dashboard.status_services": lambda text: usage_screen.parse_services(text)[1],
+            "dashboard.plugin_budgets": lambda text: plugin_budget.parse(text)[1]}[key]
 
 
 def rows(connection) -> dict:
@@ -1133,7 +1134,7 @@ def rows(connection) -> dict:
     from sd_db.contribution_github import AUTOMATION_SETTINGS
     from sd_db.errors import SdDbError
 
-    from . import issues, setting_rows
+    from . import issues, setting_rows, v2
     from .adversarial import DEEP
     from .adversarial import SETTINGS as REVIEW
     from .now_screen import (
@@ -1166,7 +1167,8 @@ def rows(connection) -> dict:
                           "source": "database" if found is not None else "unset",
                           "problem": "", "digest": setting_rows.digest(origin, found),
                           "description": text, "choices": None, **_owner(key)})
-        lists.append(issues.settings_row(connection))
+        if "Tickets" in v2.SECTIONS:  # its plugin's row (sd:16363): off, not listed, and the names stay
+            lists.append({**issues.settings_row(connection), "plugin": "issues"})
     except (SdDbError, sqlite3.Error, LookupError) as failed:
         out.update(dashboard=None, dashboard_reason=f"the workflow database did not answer: {failed}")
     else:
@@ -1262,9 +1264,9 @@ def request_list(payload) -> object:
     """`POST /api/settings/list {key, text, before}`: one dashboard list's row, or `ValueError` (400)."""
     from sd_db import writes
 
-    from . import issues, setting_rows
+    from . import issues, setting_rows, v2
 
-    if set(payload) == {"key", "text", "before"} and payload["key"] == issues.CATEGORIES_SETTING:
+    if set(payload) == {"key", "text", "before"} and payload["key"] == issues.CATEGORIES_SETTING and "Tickets" in v2.SECTIONS:
         return issues.save_lines(payload)
     own = _declared(lines=True)
     known = (*setting_rows.LISTS, *own)

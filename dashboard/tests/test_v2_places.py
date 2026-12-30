@@ -23,6 +23,7 @@ from unittest import mock
 import sd_dashboard
 import test_v2_tasks
 from sd_dashboard import (
+    issues,
     places,
     reports_screen,
     snooze,
@@ -42,7 +43,7 @@ from sd_db import (
     writes,
 )
 from sd_db import votes as sd_votes
-from support import NOW, ScreenCase, before_5648
+from support import NOW, ScreenCase, before_5648, with_built_ins
 from test_now_screen import JobsBackend
 from test_v2_tasks import SHELL, STAND_IN, without_targets
 from test_v2_today import OSASCRIPT
@@ -907,14 +908,16 @@ class TheAreas(RealmFixture):
 
     def test_a_plugins_rows_are_in_one_area_on_messages_and_on_tickets(self):
         """A page under an area's entry (`Area(under=)`) was that area's on Messages and Personal's on Tickets."""
-        from sd_dashboard.v2 import github_routes
+        with_built_ins(self)  # before the fixture pages: they take its place, and its read still lists their rows
+        _, tickets = v2.api("/api/issues")
         from sd_dashboard.v2.pages import Read
 
         pond = Page(section="Pond", routes=("/pond",), html="x.html", item="sd:15863", area=Area("box", under="Home"),
                     issues=lambda read: [{"key": "pond:1", "title": "A leak"}])
         self.plugins(self.HOME, pond)
         self.assertEqual(places.owner_areas(), {"home": "home", "pond": "home"})
-        rows = github_routes._contributed(Read(connection=self.connection, now=NOW), set())
+        with mock.patch.object(issues, "with_views", return_value={}), mock.patch.object(issues, "sync_job", return_value={}):
+            rows = tickets.read(Read(connection=self.connection, now=NOW))["issues"]
         self.assertEqual([(row["key"], row["area"]) for row in rows], [("pond:1", "home")])
 
     def test_a_later_page_that_names_no_area_leaves_its_plugins_area_in_place(self):
@@ -1019,7 +1022,7 @@ class TheAreas(RealmFixture):
 
 
 class RealmIssues(RealmFixture):
-    """sd:6164: a realm place's Tasks also lists the operator's open GitHub and Jira issues that /api/github/issues reads
+    """sd:6164: a realm place's Tasks also lists the operator's open GitHub and Jira issues that /api/issues reads
     (issue sources and the shadow sync), only those of the realm's repos, each with its source; issue Hide (sd:6175)
     marks a row hidden, which the page leaves out until Hidden or All."""
 
@@ -1034,6 +1037,7 @@ class RealmIssues(RealmFixture):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         upsert_repo(self.connection, self.site, remote="git@github.com:example/acme-site.git")
         for number, state in ((30, "open"), (31, "closed")):
             upsert_shadow(self.connection, tracker="github", url=f"https://github.com/example/acme-site/issues/{number}",
@@ -1054,6 +1058,14 @@ class RealmIssues(RealmFixture):
                          [("Jira", "ACME-8", True), ("GitHub", "#12", False), ("GitHub", "#30", False)])
         self.assertEqual((doc["issues_reason"], doc["issues_store"]), ("", {"available": True, "reason": ""}))
         self.assertEqual(self.ids(doc), [self.acme_item], "the item rows stay as they were")
+
+    def test_off_the_place_counts_no_ticket(self):
+        """sd:16363: the count links to Tickets, so with that plugin off the read leaves the issues out."""
+        self.assertIn("issues", self.doc())
+        v2_plugins.install([])
+        doc = self.doc()
+        self.assertNotIn("issues", doc)
+        self.assertEqual(self.ids(doc), [self.acme_item])
 
     def test_a_failed_issue_read_is_named_and_an_area_with_no_repos_lists_none(self):
         with mock.patch.object(repos, "mine_issues", create=True, side_effect=sqlite3.OperationalError("database is locked")):
@@ -1438,10 +1450,10 @@ shellRun(cmd('report.ack'), C.get('r{self.fun}')); await flush(); R.det = ELS.de
         # view reads again, or the next Fix is refused stale. A refusal that wrote nothing (400) reads nothing.
         for status, reads in ((503, 2), (400, 1)):
             docs = self.docs("home")
-            docs[f"/api/items/{self.fun}/fix"] = [status, {"error": "Fix failed: herdr.sh launch: session sd is not running."}]
+            docs[f"/api/sessions/items/{self.fun}/fix"] = [status, {"error": "Fix failed: herdr.sh launch: session sd is not running."}]
             out = self.run_page(self.BRIEF_CLICK + f"""await go('#view=reports'); clickRow('r{self.fun}'); await flush();
 shellRun(cmd('report.fix'), C.get('r{self.fun}')); await flush(); await flush();""", docs, place="home")
-            self.assertEqual([p[0] for p in out["posts"]], [f"/api/items/{self.fun}/fix"], status)
+            self.assertEqual([p[0] for p in out["posts"]], [f"/api/sessions/items/{self.fun}/fix"], status)
             self.assertEqual(out["gets"], ["/api/home/reports"] * reads, status)
 
     def task_docs(self):
@@ -2195,25 +2207,33 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         for view in ("tasks", "briefs", "reports"):
             self.assertNotIn(f'id="view-{view}"', PLACE_HTML)
 
-    def test_off_an_area_page_draws_no_briefs_link(self):
-        """sd:16354: with the Briefs plugin off the link would open a 404. The words around it close up."""
+    def off_line(self, *off):
+        """The Overview's line of links, as an area page shows it with these built-in plugins off."""
         [line] = re.findall(r'<p class="note" id="lists".*?</p>', PLACE_HTML)
-        r = self.run_script(STAND_IN + MARKUP_JS + f"""
-window.SHELL_PAGES = {{ Tasks: '/tasks' }};
+        pages = {name: "/x" for name in ("Tasks", "Briefs", "Tickets") if name not in off}
+        return self.run_script(STAND_IN + MARKUP_JS + f"""
+window.SHELL_PAGES = {json.dumps(pages)};
 document.body.dataset.place = 'acme'; document.documentElement = {{ hasAttribute: () => false }};
 // The line as its nodes: each link, and the text after it.
-const NODES = [...{json.dumps(line)}.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\\/a>([^<]*)/g)].flatMap(m => {{
-  const text = {{ data: m[3], remove() {{ text.gone = true; }} }}, a = {{ href: m[1], data: m[2], nextSibling: text, remove() {{ a.gone = true; }} }};
-  return [a, text]; }});
-document.querySelectorAll = sel => sel === '[data-area-pick][href^="/briefs"]' ? NODES.filter(n => (n.href || '').startsWith('/briefs')) : [];
+let NODES = [...{json.dumps(line)}.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\\/a>([^<]*)/g)].flatMap(m => [{{ href: m[1], data: m[2] }}, {{ data: m[3] }}]);
+NODES.forEach(n => {{ n.remove = () => {{ NODES = NODES.filter(o => o !== n); }};
+  Object.defineProperty(n, 'nextSibling', {{ get: () => NODES[NODES.indexOf(n) + 1] }});
+  Object.defineProperty(n, 'previousSibling', {{ get: () => NODES[NODES.indexOf(n) - 1] }}); }});
+document.querySelectorAll = sel => {{ const at = (/^\\[data-area-pick\\]\\[href\\^="([^"]+)"\\]$/.exec(sel) || [])[1]; return at ? NODES.filter(n => (n.href || '').startsWith(at)) : []; }};
 var R = {{}};
 try {{
 {PLACES_JS}
-R.text = NODES.filter(n => !n.gone).map(n => n.data).join('');
+R.text = NODES.map(n => n.data).join('');
 }} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
 function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
-""")
-        self.assertEqual(r["text"], "Tasks, Ideas, Followups, Reports and Tickets.")
+""")["text"]
+
+    def test_off_an_area_page_draws_no_briefs_or_tickets_link(self):
+        """sd:16354, sd:16363: with the plugin off the link would open a 404. The words around it close up."""
+        self.assertEqual(self.off_line(), "Tasks, Ideas, Followups, Briefs, Reports and Tickets.")
+        self.assertEqual(self.off_line("Briefs"), "Tasks, Ideas, Followups, Reports and Tickets.")
+        self.assertEqual(self.off_line("Tickets"), "Tasks, Ideas, Followups, Briefs and Reports.")
+        self.assertEqual(self.off_line("Briefs", "Tickets"), "Tasks, Ideas, Followups and Reports.")
 
     def test_a_realm_place_names_the_page_and_points_each_view_at_its_route(self):
         r = self.place("?realm=acme", [{"id": "acme", "label": "Acme", "place": "map"}])

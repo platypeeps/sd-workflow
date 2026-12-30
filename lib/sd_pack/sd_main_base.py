@@ -36,13 +36,14 @@ KIND_REQUIRED = ("fields", "initial-status")
 # surfaces that folded into it, whose renders may still exist on some machine.
 # `build` is the build runner's settings namespace, its keys per host (`build.rate_hold.<host>`): a plugin
 # holding it would let `remove` clear a live rate-limit hold (lead review of sd:12211).
-# `sweep` likewise: the realm sweep's keys are per realm (`sweep.work.mail_query`). `refresh`, `skills`,
-# `display` and `issues` are core rows too (sd:15114). These are every core settings namespace a plugin
+# `sweep` likewise: the realm sweep's keys are per realm (`sweep.work.mail_query`). `refresh`, `skills`
+# and `display` are core rows too (sd:15114). These are every core settings namespace a plugin
 # prefix fits whose keys no fixed list names.
-RESERVED_PREFIXES = frozenset({"sd", "se", "build", "sweep", "refresh", "skills", "display", "issues"})
+RESERVED_PREFIXES = frozenset({"sd", "se", "build", "sweep", "refresh", "skills", "display"})
 #: Settings rows the core reads under a prefix a plugin may hold (review of sd:12087): `remove`
-#: never deletes them. build.* is the build runner's; an area's keys are its plugin's to declare (sd:16355).
-CORE_SETTINGS = frozenset({"build.auto_pickup", "build.paused_repos"})
+#: never deletes them. build.* is the build runner's; issues.categories is Tickets' list, a built-in
+#: plugin's (sd:16363); an area's keys are its plugin's to declare (sd:16355).
+CORE_SETTINGS = frozenset({"build.auto_pickup", "build.paused_repos", "issues.categories"})
 # Eight letters fit `research`, whose plugin keeps its URLs (sd:15114).
 PREFIX_PATTERN = re.compile(r"^[a-z]{2,8}$")
 # A tab or action name reaches an argv. Leading dashes and

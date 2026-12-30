@@ -282,6 +282,13 @@ class TheTrack(ReportsCase):
         self.assertEqual(found["live"], [])
         self.assertEqual(found["key"], {"landed": 1, "landing": 1, "due_week": 1, "blocked": 3})
 
+    def test_a_landing_is_marked_when_it_was_delivered_not_at_a_later_close(self):
+        """sd:16450: an item delivered two days ago and closed by hand today counted as today's landing here, and not on
+        Activity's wall, which reads `landed`."""
+        found = self.track(JobsBackend(self.tmp.name), delivered=[
+            {"id": 7, "title": "Seven", "at": "2026-09-06T10:00:00Z", "landed": "2026-09-04T08:00:00Z"}])
+        self.assertEqual(([m["at"] for m in found["landed"]], found["key"]["landed"]), (["2026-09-04T08:00:00Z"], 0))
+
     def test_a_session_started_before_the_window_is_live_from_the_windows_start(self):
         """sd:6710: Live shows every session running now; one started before the 7 days spans the whole window."""
         from sd_db import today

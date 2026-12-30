@@ -124,7 +124,9 @@ A second start is refused while a run is live, or while another `sd shadow sync`
 A satellite refuses a start: the lock sits beside the hub's database file.
 The run calls `gh` with the LaunchAgent's environment; gh's keychain login under launchd is not yet verified.
 
-Fix on Tasks, Jobs and Today (sd:3456, `fix_session.py`) runs
+Fix on Tasks, Jobs and Today (sd:3456, `fix_session.py`) is the built-in plugin
+Sessions (sd:16358, `plugins/sessions/`): off, no page draws it, its addresses
+answer 404 and nothing asks herdr. It runs
 `local-herdr/herdr.sh launch` from this checkout: a new workspace in the
 operator's herdr session, with claude given a builder prompt for a task or an
 debug prompt for a report. It never starts a process of its own:

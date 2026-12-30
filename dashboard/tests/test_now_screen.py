@@ -318,7 +318,7 @@ class Document(ScreenCase):
         self.assertEqual((document["snoozed"], document["snooze_error"]), ([], "database is locked"))
 
     def test_a_work_row_carries_the_kind_and_revision_fix_posts(self):
-        """sd:3456. Today's Fix posts /api/items/<id>/fix with the revision this read gave, as Tasks and Reports do;
+        """sd:3456. Today's Fix posts /api/sessions/items/<id>/fix with the revision this read gave, as Tasks and Reports do;
         `kind` stays the row's (`item`), and `item_kind` is the item's."""
         from sd_db import workflow
 

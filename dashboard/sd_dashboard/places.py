@@ -452,6 +452,7 @@ def tasks(connection, area: str, *, now: str) -> dict:
     owns, why, unread = _place(connection, area)
     if owns is None:
         return {**_unknown(now, area, why, done=[]), **({"state": "error"} if unread else {})}
+    from . import v2
     from .operations_screen import one_snapshot
     from .tasks_screen import has_lead
 
@@ -459,12 +460,14 @@ def tasks(connection, area: str, *, now: str) -> dict:
         rows, done = task_rows(connection, owns, now=now)
         lead = has_lead(connection)
         # An issue is placed by its repo alone, so an area that names no repo has none to list.
-        more = realm_issues(connection, owns, now=now) if area == "personal" or _names_repos(connection, area) else {}
+        # sd:16363: the page draws a count that links to Tickets, so none while that built-in plugin is off.
+        lists = "Tickets" in v2.SECTIONS and (area == "personal" or _names_repos(connection, area))
+        more = realm_issues(connection, owns, now=now) if lists else {}
     return {"read": now, "area": area, "state": "read", "reason": "", "rows": rows, "done": done, "lead": lead, **more}
 
 
 def realm_issues(connection, owns, *, now: str) -> dict:
-    """sd:6164: a realm place's issues: the open Your issues rows `/api/github/issues` reads (`issues.with_github`), each
+    """sd:6164: a realm place's issues: the open Your issues rows `/api/issues` reads (`issues.with_github`), each
     with its `tracker`, whose repo the realm owns. A GitHub row outside the issue sources has no `repo_path`, so its
     registered checkout stands in; an upstream one has neither and stays off. `hidden` is issue Hide's (sd:6175);
     `issues_reason` names a source that did not read, and `issues_store` whether Hide's store did."""

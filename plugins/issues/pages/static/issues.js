@@ -3,7 +3,7 @@
 // Issue intake (sd:4840), Issues' Issue Intake view (GitHub's Intake until pack sd:7682), is at the end.
 // pack sd:7682: only issues.html loads this script, after github.js, so the Issues page's views are declared here.
 window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'intake', label: 'Ticket Intake' }];
-// The rows are /api/github/issues' `issues` (issues.document over sd_db.repos.mine_issues); github.js hands them over
+// The rows are /api/issues' `issues` (issues.document over sd_db.repos.mine_issues); github.js hands them over
 // with an issues:read event after each read, `error` set when the read failed. A failure is a row naming it, never an empty list.
 // Markup is html`…` from markup.js: every value is escaped, and only an https address the server kept becomes a link.
 // sd:5877: a row of either list, its title or a press on the row, opens its Details in the right pane, as a pull request
@@ -12,7 +12,7 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
 // sd:5899: one Jira and GitHub list: the operator's GitHub issues the Pull requests view listed are here too
 // (issues.with_github), and `github` names that read when it failed. State open, the default, hides a closed row; with
 // closed (?iss=closed) shows it, as the Pull requests view's State does.
-// sd:6175: Hide and Unhide on a row of either list post /api/github/issues/view, the view state Contributions' Hide writes,
+// sd:6175: Hide and Unhide on a row of either list post /api/issues/view, the view state Contributions' Hide writes,
 // each with Undo. A hidden row leaves its list, the tally and the tab count; Open | Hidden (sd:6701), at the left of
 // each list's filter bar and kept as ?hidden=1, lists the hidden rows alone, with Unhide. A view store the read could not read hides nothing and turns
 // both commands off with its reason.
@@ -22,8 +22,8 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
 // the first with a row, opens on the first draw. Uncategorized is the last group. pack sd:7753: GitHub rows group by repo,
 // one group per repo, before the categories, by repo name with case ignored; the same one open group covers both kinds,
 // and a repo group has no Actions. Each row gets an Actions cell (the ⋯ menu); Set category (jira issue.category) and the Category select in
-// Details post /api/github/issues/view with the category, each with Undo. A group's Rename and Remove post
-// /api/github/issues/categories with the list the page read; Remove asks nothing, offers Undo, and leaves the group's
+// Details post /api/issues/view with the category, each with Undo. A group's Rename and Remove post
+// /api/issues/categories with the list the page read; Remove asks nothing, offers Undo, and leaves the group's
 // issues uncategorized. sd:11204: the list itself is a lines box in Settings; the section head links there. A view store not read groups nothing: a line says why, and the commands are off.
 // pack sd:7841: a GitHub row whose issue a pull request closes (`pulls`, issues.with_pulls) shows a pull request icon that
 // opens the first on GitHub in a new tab, as Today's pull request icon does (pack sd:7776); Details' Open PR opens the
@@ -168,18 +168,18 @@ window.PAGE_VIEWS = [{ id: 'issues', label: 'Your tickets', key: 'y' }, { id: 'i
     [...ISSUES, ...INTAKE].filter(r => r.key === key).forEach(r => { r.hidden = hidden; });
     draw(); drawIntake();
   }
-  const NO_VIEW_CLI = 'no CLI: view state; the dashboard writes it (POST /api/github/issues/view)';
+  const NO_VIEW_CLI = 'no CLI: view state; the dashboard writes it (POST /api/issues/view)';
   // pack sd:7787: a bulk Hide sends one write per row, BULK_RUNS at a time (shell.js, pack sd:7852); the page reads
   // again once, after the group (shell.afterBulk), and after a refusal too.
   const settled = () => window.shell.afterBulk('issues', () => window.githubIssues?.again());
-  const view = (o, hidden) => window.shell.post('/api/github/issues/view', { key: o.key, hidden })
+  const view = (o, hidden) => window.shell.post('/api/issues/view', { key: o.key, hidden })
     .then(v => { landed(o.key, hidden); settled(); return v; }, e => { settled(); throw e; });
   // pack sd:7708: a category set or cleared moves its row at once and opens the group it went to; the page then reads again.
   const NO_CAT_CLI = 'no CLI: issue categories are view state; the dashboard writes them';
-  const categorize = (key, category) => window.shell.post('/api/github/issues/view', { key, category })
+  const categorize = (key, category) => window.shell.post('/api/issues/view', { key, category })
     .then(v => { ISSUES.filter(r => r.key === key).forEach(r => { r.category = category; }); OPEN = category ? `cat:${category}` : 'none';
       draw(); redetail(key); window.githubIssues?.again(); return v; }, e => { window.githubIssues?.again(); throw e; });
-  const categories = body => window.shell.post('/api/github/issues/categories', body)
+  const categories = body => window.shell.post('/api/issues/categories', body)
     .then(v => { READ = { ...READ, categories: v.categories }; draw(); window.githubIssues?.again(); return v; }, e => { window.githubIssues?.again(); throw e; });
   // Details showing the row redraw with its new category.
   const redetail = key => { const id = `iss:${key}`; if (window.shell?.commands?.selected?.()?.id === id) details(id, false); };

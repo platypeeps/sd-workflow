@@ -443,6 +443,12 @@
     document.querySelectorAll('[data-place-view="briefs"], [data-place-panel="briefs"]').forEach(el => el.remove());
     document.querySelectorAll('[data-area-pick][href^="/briefs"]').forEach(a => { if (a.nextSibling?.data === ', ') a.nextSibling.remove(); a.remove(); });
   }
+  // sd:16363: Tickets ends that line, so with its plugin off the link before it takes the "and".
+  if (window.SHELL_PAGES && !window.SHELL_PAGES.Tickets) document.querySelectorAll('[data-area-pick][href^="/issues"]').forEach(a => {
+    const and = a.previousSibling, comma = and?.previousSibling?.previousSibling;
+    if (and?.data === ' and ' && comma?.data === ', ') { comma.data = and.data; and.remove(); }
+    a.remove();
+  });
   const blocks = [...document.querySelectorAll('[data-place-view]')];
   // Each panel with its view and its read: a view's [data-place-panel] blocks, or the view itself when it has none.
   const PANELS = blocks.flatMap(b => {

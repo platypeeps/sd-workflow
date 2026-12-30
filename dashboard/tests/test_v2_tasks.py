@@ -32,6 +32,7 @@ from sd_dashboard import server, tasks_screen, v2
 from sd_db import connect, create_item, reads, set_item_fields, upsert_repo, workflow
 from sd_db.testing.family import patch_family
 from support import NOW, ScreenCase, transition, upsert_shadow
+from test_v2_commands import DRAWN  # type: ignore[import-not-found]
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
 from test_v2_today import OSASCRIPT, Refused
@@ -3260,8 +3261,15 @@ shellRun(cmd('item.fix'), C.get('{plan}')); await flush();""", answer)
         self.assertEqual(out["confirms"], ["item.fix"])
         self.assertIn(f"Opens a Claude session on #{plan} in herdr", out["R"]["what"])
         self.assertTrue(out["R"]["cli"].startswith("no sd verb:"))
-        self.assertEqual(out["posts"], [[f"/api/items/{plan}/fix", {"revision": self.row("plan")["revision"]}, 64]])
+        self.assertEqual(out["posts"], [[f"/api/sessions/items/{plan}/fix", {"revision": self.row("plan")["revision"]}, 64]])
         self.assertEqual(out["toasts"], [[f"Fix started · #{plan} · builder session in herdr pane w9:p1", False]])
+
+    def test_off_sessions_a_task_draws_no_fix(self):
+        """sd:16358: Fix goes with the Sessions plugin; the row keeps its other commands."""
+        plan = self.ids["plan"]
+        out = self.run_page(DRAWN + f"R.on = drawn('{plan}'); window.SHELL_HERDR = null; R.off = drawn('{plan}');")["R"]
+        self.assertIn("item.fix", out["on"])
+        self.assertEqual(out["off"], [c for c in out["on"] if c != "item.fix"])
 
     def test_adversarial_review_starts_in_the_background_and_details_follow_the_run(self):
         """sd:5064: the row posts {kind: task, target}; the page reads the run until it is filed, and Details link the brief."""

@@ -35,7 +35,7 @@ already answered for v1: status, edit (priority, due, recurrence), note
 resolve, task cancel (`/cancel-task`, the bulk
 Close of sd:3012), Unpark (the edit route with `parked: false`, sd:3012), and Park (the
 same route with `parked: true`, sd:5906, sd:11275).
-Fix (`/fix`, sd:3456) is new, and Reports and Today post it too: `fix_session`
+Fix (`/api/sessions/items/<id>/fix`, sd:3456) is new, and Reports and Today post it too: `fix_session`
 starts a herdr session for the item and adds a note. Draft email (`/draft-email`, sd:3463) is Tasks' alone:
 the mail plugin's `sd_mail_email_draft` has claude write an email about a task or followup and saves it as a Gmail draft, never sent, with a note
 naming it. File GitHub issue and File Jira issue (`/file-issue`, sd:5103) are `issue_filing`'s: each row carries
