@@ -25,8 +25,8 @@ Steps, each one state of the run file `<state>/runs/<id>.json`:
    repository must still enable that same target, the text must pass `findings` and the scan again, and the lock must
    be free. The run is written `filing` before the call, so a server that dies mid-call leaves a run that reads
    `unknown`, and Confirm refuses it. GitHub: `gh issue create`, once (a server process has no MCP session, so gh is
-   its one way; sessions use the GitHub MCP tools). Jira: `POST /rest/api/3/issue` through `sd_db.shadow_jira`'s
-   transport and settings (`JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, from the server's environment). Only an
+   its one way; sessions use the GitHub MCP tools). Jira: `POST /rest/api/3/issue`, by the Jira plugin's
+   `sd_jira_filing` (sd:16365); while that plugin is off a Jira run neither starts, files nor is checked. Only an
    answer that proves a refusal (a 4xx but 408, gh's checks before it creates, no sign-in) returns the run to
    `ready` for another Confirm. Any other outcome is not known: the run looks for its issue (`find_github` lists the
    repository's newest issues, `find_jira` runs JQL by project and age; both match only the run's token, never a
@@ -381,15 +381,31 @@ def _git(directory: Path, *args: str) -> str | None:
 # -- step 1: the target and the start --------------------------------------------------------------------------------
 
 
+JIRA_OFF = "Jira is off on this machine (Settings, Plugins)"
+
+
+def _jira_off() -> str | None:
+    """Why no Jira run files or is looked for (sd:16365): the plugin is off, or its switch did not read; None while on."""
+    from sd_db import trackers
+    from sd_db.errors import SdDbError
+
+    try:
+        return None if "jira" in trackers() else JIRA_OFF
+    except SdDbError as problem:
+        return f"the setting could not be read: {problem}"
+
+
 def target_of(connection, repo_path: str | None, kind: str) -> dict:
     """`{"ok", "target", "why"}`: where a `kind` issue for a repository goes, or why it cannot go.
 
-    GitHub needs `policy.issues` ask or file (pack sd:6849, sd:15778) and a github.com remote; Jira needs `jira_project` set. A store that cannot answer
-    is not on: the reason says so.
+    GitHub needs `policy.issues` ask or file (pack sd:6849, sd:15778) and a github.com remote; Jira needs its plugin on and
+    `jira_project` set. A store that cannot answer is not on: the reason says so.
     """
     from sd_db import repos
     from sd_db.errors import SdDbError
 
+    if kind == "jira" and (off := _jira_off()):
+        return {"ok": False, "target": None, "why": off}
     if not repo_path:
         return {"ok": False, "target": None, "why": "the item names no repository"}
     row = repos.row_for(connection, repo_path)
@@ -413,8 +429,8 @@ def target_of(connection, repo_path: str | None, kind: str) -> dict:
 
 
 def targets(connection, repo_path: str | None) -> dict:
-    """Both targets for one repository, as Tasks' rows carry them."""
-    return {kind: target_of(connection, repo_path, kind) for kind in TARGETS}
+    """Both targets for one repository, as Tasks' rows carry them; GitHub's alone while Jira is off."""
+    return {kind: found for kind in TARGETS if (found := target_of(connection, repo_path, kind))["why"] != JIRA_OFF}
 
 
 def _text(body) -> str:
@@ -754,50 +770,21 @@ def file_github(target: dict, title: str, body: str) -> tuple[str, str]:
     return found[0], f"github:{repo}#{found[3]}"
 
 
-def _adf(body: str) -> dict:
-    """The body as an Atlassian document: one paragraph per blank-line block, its lines as hard breaks."""
-    content = []
-    for block in re.split(r"\n\s*\n", body):
-        lines = [line for line in block.splitlines()]
-        parts = []
-        for index, line in enumerate(lines):
-            if index:
-                parts.append({"type": "hardBreak"})
-            if line:
-                parts.append({"type": "text", "text": line})
-        if any(part["type"] == "text" for part in parts):
-            content.append({"type": "paragraph", "content": parts})
-    return {"type": "doc", "version": 1, "content": content}
+def _jira(name: str, failure: type[Exception]):
+    """`name` of the Jira plugin's `sd_jira_filing` (sd:16365), looked up when it is called: `target_of` and `check` refuse
+    while Jira is off, and a load that fails all the same is a `failure`, so nothing left."""
+    def call(*args):
+        from . import plugin_module
+
+        try:
+            module = plugin_module("sd_jira_filing")
+        except ImportError as problem:
+            raise failure(str(problem)) from None
+        return getattr(module, name)(*args)
+    return call
 
 
-def file_jira(target: dict, title: str, body: str, transport=None, environ=None) -> tuple[str, str]:
-    """`(url, ref)` for one `POST /rest/api/3/issue`, as a Task; `NotFiled` or `Unknown` otherwise."""
-    from sd_db import shadow_jira
-
-    config = shadow_jira.settings(environ)
-    missing = shadow_jira.missing(config)
-    if missing:
-        raise NotFiled(f"Jira is not configured: {', '.join(missing)} not set"
-                       f"{' (' + config['refused'] + ')' if config['refused'] else ''}; set them in "
-                       f"<config>/project-dashboard/.env and restart the dashboard")
-    fields = {"project": {"key": target["project"]}, "summary": title, "issuetype": {"name": "Task"},
-              "description": _adf(body)}
-    payload, error = shadow_jira._request(config["base"] + "/rest/api/3/issue", config, {"fields": fields}, transport)
-    if error:
-        # Only a refusal proves nothing was filed: the credentials, a redirect that was not followed, a 4xx but 408. A
-        # 5xx, a 408 or a connection that broke after the request left may have filed.
-        status = re.match(r"Jira returned ([0-9]{3})\b", error)
-        if error.startswith(("Jira rejected", "Jira redirected")) or (
-                status and 400 <= int(status[1]) < 500 and status[1] != "408"):
-            raise NotFiled(error)
-        raise Unknown(error)
-    key = (payload or {}).get("key") or ""
-    if not re.fullmatch(re.escape(target["project"]) + r"-[1-9][0-9]*", key):
-        raise Unknown("Jira answered without the new issue's key")
-    return f"{config['base']}/browse/{key}", f"jira:{key}"
-
-
-FILERS = {"github": file_github, "jira": file_jira}
+FILERS = {"github": file_github, "jira": _jira("file_jira", NotFiled)}
 
 
 def find_github(target: dict, token: str, since: datetime.datetime) -> tuple[str, str] | None:
@@ -835,39 +822,7 @@ def find_github(target: dict, token: str, since: datetime.datetime) -> tuple[str
     return None
 
 
-def find_jira(target: dict, token: str, since: datetime.datetime, transport=None,
-              environ=None) -> tuple[str, str] | None:
-    """`(url, ref)` of the issue in the project, created since `since`, whose description carries this run's `token`,
-    or None; `Unknown` when the check fails. JQL selects by project and age; the token is compared here, since `text ~`
-    is a word search, and only the token identifies the filing."""
-    from sd_db import shadow_jira
-
-    config = shadow_jira.settings(environ)
-    if shadow_jira.missing(config):
-        raise Unknown(f"the check could not run: {', '.join(shadow_jira.missing(config))} not set")
-    minutes = max(1, int((_now() - since).total_seconds() // 60) + 1)
-    # The project key passed the column's CHECK (an upper-case letter, then letters, digits or `_`), so it needs no
-    # escaping inside the quotes.
-    jql = f'project = "{target["project"]}" AND created >= -{minutes}m ORDER BY created DESC'
-    payload, error = shadow_jira._request(config["base"] + "/rest/api/3/search/jql", config,
-                                          {"jql": jql, "maxResults": 50, "fields": ["description"]}, transport)
-    if error or not isinstance(payload, dict) or not isinstance(payload.get("issues"), list):
-        raise Unknown(f"the check failed: {error or 'Jira answered without an issue list'}")
-    # An issue or its fields not an object is an answer of another shape, not "not filed" (sd:6061).
-    if any(not isinstance(issue, dict) or not isinstance(issue.get("fields") or {}, dict)
-           for issue in payload["issues"]):
-        raise Unknown("the check failed: Jira listed an issue that is not an object")
-    line = TOKEN_LINE["jira"].format(token=token)
-    for issue in payload["issues"]:
-        key = str(issue.get("key", ""))
-        # The description is an Atlassian document; the token line is one text node in it.
-        description = json.dumps((issue.get("fields") or {}).get("description"))
-        if line in description and re.fullmatch(re.escape(target["project"]) + r"-[1-9][0-9]*", key):
-            return f"{config['base']}/browse/{key}", f"jira:{key}"
-    return None
-
-
-FINDERS = {"github": find_github, "jira": find_jira}
+FINDERS = {"github": find_github, "jira": _jira("find_jira", Unknown)}
 #: How far before `filing_at` Jira's query reaches, for a clock that differs from the tracker's.
 LOOK_SKEW = 120
 
@@ -1001,6 +956,8 @@ def check(connection, run_id: str, *, finders=None):
     if document["state"] != "unknown":
         return 409, {"error": f"Run {run_id} is {document['state']}; only a run whose outcome is not known is "
                               f"checked."}
+    if document["kind"] == "jira" and (off := _jira_off()):
+        return 409, {"error": f"Run {run_id} was not checked: {off}."}
     if _look(record, document, f"{TRACKER[document['kind']]} lists no issue with this title yet", finders) is None:
         return 409, {"error": document["reason"] + "."}
     return _linked(connection, record, document)

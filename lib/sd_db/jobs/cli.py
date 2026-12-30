@@ -75,6 +75,7 @@ from ..repos import (
 from ..repos import add as add_repo
 from ..repos import seed as seed_repos
 from ..schema import SCHEMA_VERSION
+from ..shadow_sync import trackers
 from ..sources import index_cache, issues, register
 from ..sources import run as run_sitting
 from ..sources import verify as verify_source
@@ -724,7 +725,8 @@ def command_repo(argv: list[str]) -> int:
     lists every third-party issue (`all`) or only those that reach the
     operator (`mine`). `list` does not show it.
     `jira-project` sets `repo.jira_project` (sd:5103): the Jira project the
-    dashboard files a sanitized issue in, or `off`. `list` does not show it,
+    dashboard files a sanitized issue in, or `off`; it refuses while the Jira
+    plugin is off on this machine (sd:16365). `list` does not show it,
     so no reader that counts fields moves. `declare` prints or sets
     `repo.declarations` (sd:5109), the objects the pack's readers once read
     from `.github/sd-<kind>.json`; `bin/sd db` checks a kind's object with its
@@ -747,6 +749,10 @@ def command_repo(argv: list[str]) -> int:
     if argv[0] == "remove":
         return _remove("repo", argv[1:])
     verb, rest = argv[0], argv[1:]
+    if verb == "jira-project" and "jira" not in trackers():
+        print("sd-db repo jira-project: Jira is off on this machine, so nothing was written: turn it on in Settings, Plugins",
+              file=sys.stderr)
+        return 2
     connection = _open_for_write()
     try:
         if verb == "add":

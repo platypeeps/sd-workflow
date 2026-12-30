@@ -776,27 +776,6 @@ def companions(repo: str, value: str | None) -> list[str]:
     return []
 
 
-#: A research repository's tracked sources (the research-repo standard); `watched` reads it.
-WATCHLIST = Path("20-map") / "MAP-source-watchlist.md"
-_WATCHED = re.compile(r"(?:github\.com/|`)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
-
-
-def watched(connection: sqlite3.Connection, root: Path | str) -> list[str]:
-    """The registered repositories `root`'s watchlist names, by `owner/name`, in its order; `[]` without one.
-
-    A research repository's companions for `sd today --here` (sd:8844): no setting row, the file says.
-    """
-    try:
-        text = (Path(root) / WATCHLIST).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return []
-    from .today import repo_keys
-
-    keys = repo_keys(connection)
-    named = (keys.get(slug.lower().removesuffix(".git")) for slug in _WATCHED.findall(text))
-    return list(dict.fromkeys(path for path in named if path))
-
-
 #: The `shadow.reason` values that make an issue the operator's (sd:4636).
 #: `watched` and NULL (unknown) rows stay synced; neither needs the operator.
 MINE = ("assigned", "filed")
@@ -814,10 +793,14 @@ def mine_issues(connection: sqlite3.Connection) -> dict[str, list[dict]]:
     match), newest `last_seen` first; `reason` says which. A row's tracker and `shadow.repo` must match one
     of `issue_sources`; GitHub's `owner/name` matches in any case, as GitHub
     reads it. Pull requests stay out: they are contributions, not issues.
+    The rows of a tracker that is off here stay out too (`shadow_sync.trackers`).
     """
+    from .shadow_sync import trackers
+
+    on = trackers()
     found: dict[str, list[dict]] = {}
     for (path,) in connection.execute("SELECT path FROM repo WHERE channels IS NOT NULL ORDER BY path").fetchall():
-        sources = issue_sources(connection, path)
+        sources = {tracker: name for tracker, name in issue_sources(connection, path).items() if tracker in on}
         if not sources:
             continue
         match = " OR ".join("(tracker = ? AND repo = ? COLLATE NOCASE)" for _ in sources)

@@ -1167,7 +1167,7 @@ def rows(connection) -> dict:
                           "source": "database" if found is not None else "unset",
                           "problem": "", "digest": setting_rows.digest(origin, found),
                           "description": text, "choices": None, **_owner(key)})
-        if "Tickets" in v2.SECTIONS:  # its plugin's row (sd:16363): off, not listed, and the names stay
+        if "Tickets" in v2.SECTIONS and v2.part("Jira"):  # groups of Jira issues on Tickets (sd:16363, sd:16365): one off, not listed, and the names stay
             lists.append({**issues.settings_row(connection), "plugin": "issues"})
     except (SdDbError, sqlite3.Error, LookupError) as failed:
         out.update(dashboard=None, dashboard_reason=f"the workflow database did not answer: {failed}")
@@ -1266,7 +1266,7 @@ def request_list(payload) -> object:
 
     from . import issues, setting_rows, v2
 
-    if set(payload) == {"key", "text", "before"} and payload["key"] == issues.CATEGORIES_SETTING and "Tickets" in v2.SECTIONS:
+    if set(payload) == {"key", "text", "before"} and payload["key"] == issues.CATEGORIES_SETTING and "Tickets" in v2.SECTIONS and v2.part("Jira"):
         return issues.save_lines(payload)
     own = _declared(lines=True)
     known = (*setting_rows.LISTS, *own)
