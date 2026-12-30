@@ -75,13 +75,6 @@ def _post_issue_run(post, match, values):
     return issue_filing.discard_request(match[1], values)
 
 
-def _post_now_fix(post, match, values):
-    from . import fix_session
-
-    # sd:5652: Fix on a Today Now row no other command addresses, read again through the server's fleet seam.
-    return fix_session.row_request(values, fleet=post.fleet_backend, jobs=post.operations_backend)
-
-
 def _post_run_action(post, match, values):
     from . import run_actions
 
@@ -414,11 +407,6 @@ def _post_item(post, match, values):
         if set(values) == {"reason"}:
             return lambda connection: progress.cancel_work(connection, number, reason=values["reason"], **options)
         raise ValueError("Provide the cancellation reason.")
-    if entity == "items" and suffix == "/fix":
-        from . import fix_session
-
-        # Fix (sd:3456): Tasks, Reports and Today post it, so it is no one page's `Api` write.
-        return fix_session.request(number, values, revision)
     if entity == "items" and suffix == "/draft-email":
         from . import tasks_screen
 
@@ -660,7 +648,6 @@ ROUTES: dict[str, tuple[Route, ...]] = {
     ),
     "today": (
         Route("GET", "/api/now", "/api/now", _get_now),
-        Route("POST", "/api/now/fix", "/api/now/fix", _post_now_fix),
     ),
     "tasks": (
         Route("GET", r"/api/issue-runs/([^/]+)", "/api/issue-runs/r1", _get_issue_run, store=False),
@@ -706,7 +693,7 @@ ROUTES: dict[str, tuple[Route, ...]] = {
     "items": (
         Route("POST", "/api/items", "/api/items", _post_items),
         Route("POST", r"/api/(items|notes)/([1-9][0-9]{0,18})(/status|/notes|/resolve|/answer|/cancel|/cancel-task"
-                      r"|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", "/api/notes/1/resolve",
+                      r"|/stage|/park|/revive|/draft-email|/file-issue|/experiment)?", "/api/notes/1/resolve",
               _post_item),
     ),
 }

@@ -231,7 +231,9 @@ class TheRegistry(unittest.TestCase):
         from unittest import mock
 
         from sd_dashboard import fix_session
+        from support import with_built_ins  # type: ignore[import-not-found]
 
+        with_built_ins(self)  # the herdr commands go with Sessions (sd:16358)
         with tempfile.TemporaryDirectory() as root:
             with mock.patch.object(fix_session, "HERDR", Path(root) / "local-herdr" / "herdr.sh"):
                 self.assertEqual(v2.herdr(), "herdr not installed: local-herdr/herdr.sh is missing")

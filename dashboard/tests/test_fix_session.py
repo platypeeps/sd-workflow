@@ -17,8 +17,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import fix_session
+from sd_dashboard import fix_session, now_screen, server, v2
+from sd_dashboard.v2 import plugins
 from sd_db import workflow
+from support import built_ins_off, with_built_ins  # type: ignore[import-not-found]
 from test_now_screen import JobsBackend, fleet_document, repo, tree
 from test_workflow_actions import BrowserSession
 
@@ -44,6 +46,12 @@ class FixCase(BrowserSession):
         self.addCleanup(environment.stop)
         os.environ.pop("HERDR_SESSION", None)
         os.environ.pop("HERDR_SOCKET_PATH", None)
+        with_built_ins(self)  # Fix is the Sessions plugin's (sd:16358)
+
+    def off(self):
+        """Every built-in plugin turned off, and the dashboard started again."""
+        built_ins_off()
+        plugins.install()
 
     def running(self):
         (self.fixture / "session-list.json").write_text(json.dumps(RUNNING))
@@ -59,7 +67,7 @@ class FixCase(BrowserSession):
         return workflow.item_state(self.connection, item)["revision"]
 
     def fix(self, item, **body):
-        return self.post(f"/api/items/{item}/fix", {"revision": self.revision(item), **body})
+        return self.post(f"/api/sessions/items/{item}/fix", {"revision": self.revision(item), **body})
 
     def fix_notes(self, item):
         """The Fix notes on the item: a started session's, or a failed launch's (pack sd:7756)."""
@@ -69,6 +77,49 @@ class FixCase(BrowserSession):
     def task(self, title="Make the thing", **columns):
         columns.setdefault("repo", self.repo(str(self.work)))
         return self.item(title, kind="task", **columns)
+
+
+class TheSwitch(FixCase):
+    """sd:16358: Sessions is a built-in plugin. Off, no address, Run action or read of it starts or asks herdr."""
+
+    def test_off_each_fix_post_answers_404_launches_nothing_and_writes_no_note(self):
+        self.running()
+        item = self.task()
+        self.off()
+        for path, body in ((f"/api/sessions/items/{item}/fix", {"revision": self.revision(item)}),
+                           ("/api/sessions/rows/fix", {"row": "dark:repos"}),
+                           (f"/api/items/{item}/fix", {"revision": self.revision(item)}),
+                           ("/api/now/fix", {"row": "dark:repos"})):
+            with self.subTest(path=path):
+                self.assertEqual(self.post(path, body)[0], 404)
+        self.assertEqual((self.calls(), self.fix_notes(item)), ([], []))
+
+    def test_on_the_addresses_fix_had_before_answer_404(self):
+        self.running()
+        item = self.task()
+        self.assertEqual(self.post(f"/api/items/{item}/fix", {"revision": self.revision(item)})[0], 404)
+        self.assertEqual(self.post("/api/now/fix", {"row": "dark:repos"})[0], 404)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_page_learns_from_the_shell_that_sessions_is_off(self):
+        """`null` draws no control; a string says why a drawn one cannot run (sd:11306)."""
+        with patch.object(fix_session, "HERDR", Path(self.tmp.name) / "gone"):
+            self.assertIn("herdr not installed", v2.herdr())
+            self.off()
+            self.assertIsNone(v2.herdr())
+
+    def test_off_today_asks_herdr_for_no_agent(self):
+        self.running()
+        self.assertEqual(self.fix(self.task())[0], 200)
+        asked = []
+        with patch("sd_dashboard.active_sessions.herdr_agents", lambda: asked.append(1) or []):
+            def source():
+                document = now_screen.document(self.connection, now=server._now(), jobs=JobsBackend(self.tmp.name))
+                return len(asked), document["active"]["sources"]["herdr"]
+
+            self.assertEqual(source(), (1, ""))
+            self.off()
+            self.assertEqual(source(), (1, ""), "herdr is not asked again")
 
 
 class TheLaunch(FixCase):
@@ -148,7 +199,7 @@ class TheFailedLaunch(FixCase):
         self.assertEqual(status, 201, filed)
         item = filed["item"]["id"]
         before = self.notes(item)
-        status, _, answer = self.post(f"/api/items/{item}/fix", {"revision": filed["revision"]})
+        status, _, answer = self.post(f"/api/sessions/items/{item}/fix", {"revision": filed["revision"]})
         self.assertEqual(status, 503)
         self.assertEqual(answer["error"], f"Fix failed: herdr.sh launch: {DOWN}. A note on sd:{item} keeps the cause.")
         self.assertEqual(self.notes(item), [*before, ("comment", "dashboard", f"Fix: launch failed: herdr.sh launch: {DOWN}")])
@@ -253,9 +304,9 @@ class TheRefusals(FixCase):
         self.running()
         item = self.task()
         revision = self.revision(item)
-        self.assertEqual(self.post(f"/api/items/{item}/fix", {"revision": revision})[0], 200)
+        self.assertEqual(self.post(f"/api/sessions/items/{item}/fix", {"revision": revision})[0], 200)
         launched = len(self.calls())
-        status, _, answer = self.post(f"/api/items/{item}/fix", {"revision": revision})
+        status, _, answer = self.post(f"/api/sessions/items/{item}/fix", {"revision": revision})
         self.assertEqual(status, 409)
         self.assertTrue(answer["reload"])
         self.assertEqual(len(self.calls()), launched)
@@ -299,11 +350,11 @@ class TheRefusals(FixCase):
         good = {"revision": self.revision(item)}
         for payload in ({}, {"revision": "x"}, {**good, "who": "me"}, {**good, "prompt": "anything"}):
             with self.subTest(payload=payload):
-                self.assertEqual(self.post(f"/api/items/{item}/fix", payload)[0], 400)
-        self.assertEqual(self.post("/api/items/999999/fix", good)[0], 404)
-        self.assertEqual(self.post("/api/items/0/fix", good)[0], 404)
-        self.assertEqual(self.post(f"/api/items/{item}/fix", good, **{"X-SD-CSRF": "0" * 64})[0], 403)
-        self.assertEqual(self.post(f"/api/items/{item}/fix", good, Origin="http://example.test")[0], 403)
+                self.assertEqual(self.post(f"/api/sessions/items/{item}/fix", payload)[0], 400)
+        self.assertEqual(self.post("/api/sessions/items/999999/fix", good)[0], 404)
+        self.assertEqual(self.post("/api/sessions/items/0/fix", good)[0], 404)
+        self.assertEqual(self.post(f"/api/sessions/items/{item}/fix", good, **{"X-SD-CSRF": "0" * 64})[0], 403)
+        self.assertEqual(self.post(f"/api/sessions/items/{item}/fix", good, Origin="http://example.test")[0], 403)
         self.assertEqual(self.calls(), [])
 
 
@@ -333,7 +384,7 @@ class TheNowRow(FixCase):
                            "path": str(self.work), **{k: v for k, v in counts.items() if k not in ("ahead", "dirty")}})
 
     def fix_row(self, row):
-        return self.post("/api/now/fix", {"row": row})
+        return self.post("/api/sessions/rows/fix", {"row": row})
 
     def test_a_repo_row_starts_a_session_in_its_checkout_on_the_kinds_prompt(self):
         self.running()
@@ -415,8 +466,8 @@ class TheNowRow(FixCase):
         for payload in ({}, {"row": 7}, {"row": "dirty:pushy:2", "prompt": "anything"}, {"row": "job:nightly:7"},
                         {"row": "pr:example/project#4:4"}, {"row": "dark:prs"}, {"row": "item:7"}):
             with self.subTest(payload=payload):
-                self.assertEqual(self.post("/api/now/fix", payload)[0], 400)
-        self.assertEqual(self.post("/api/now/fix", {"row": "dirty:pushy:2"}, Origin="http://example.test")[0], 403)
+                self.assertEqual(self.post("/api/sessions/rows/fix", payload)[0], 400)
+        self.assertEqual(self.post("/api/sessions/rows/fix", {"row": "dirty:pushy:2"}, Origin="http://example.test")[0], 403)
         self.assertEqual(self.calls(), [])
 
     def test_every_dark_row_today_raises_starts_a_session_while_the_read_still_raises_it(self):

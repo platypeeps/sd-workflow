@@ -176,13 +176,20 @@ def _core_request(method: str, api) -> bool:
                for routes in ROUTES.values() for route in routes)
 
 
+def _html(page) -> list[str]:
+    """The files a page serves; a part with no page serves none."""
+    return [*([page.html] if page.routes else []), *(html for _, html in page.more)]
+
+
 def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: set, core_more: list, taken: set) -> str:
     """Why one plugin page cannot serve, or "". `core_more` is the core pages' detail addresses, and `taken` the
     section names the plugin pages loaded so far hold."""
-    from .pages import Area
+    from .pages import Area, Page
 
-    if not page.routes:
-        return "a page has no route"  # `routes[0]` names it on the rail and in Health (lane review of sd:12211)
+    # `routes[0]` names a page on the rail and in Health (lane review of sd:12211). A part with none holds writes alone (sd:16358).
+    if not page.routes and (not page.api or any(api.read or not api.write for api in page.api) or page != Page(
+            page.section, (), "", page.item, api=page.api, name=page.name, commands=page.commands, preview=page.preview)):
+        return "a page has no route, and a part without one declares writes and their commands alone"
     for route in page.routes:
         if not _under(route, prefix):
             return f"route {route} is outside /{prefix}"
@@ -226,7 +233,7 @@ def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: s
         if any(entry.matches(route) for route in (*core_routes, *page.routes)) or any(
                 _overlap(entry.pattern or entry.path, pattern) for pattern in core_more):
             return f"raw route {where} answers a page's address"
-    for name in (page.html, *(html for _, html in page.more)):
+    for name in _html(page):
         html = (folder / name).resolve()
         if folder not in html.parents or not html.is_file():
             return f"{name} is not a file inside {folder}"
@@ -454,7 +461,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
             try:
                 data = {name: (path.read_bytes(), types[path.suffix]) for name, path in files.items()}
                 for page in found:
-                    for name in (page.html, *(html for _, html in page.more)):
+                    for name in _html(page):
                         path = (folder / name).resolve()
                         texts[str(path)] = path.read_text(encoding="utf-8")
             except Exception as error:  # noqa: BLE001 - named on Health with the plugin
@@ -464,7 +471,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
             continue
         if folder is not None:
             # Absolute, so `v2.page` finds each page's HTML, its detail routes' too, in the text read above.
-            pages.extend(replace(page, html=str((folder / page.html).resolve()),
+            pages.extend(replace(page, html=page.html and str((folder / page.html).resolve()),
                                  more=tuple((pattern, str((folder / html).resolve())) for pattern, html in page.more))
                          for page in found)
         held, taken = keys, names  # a skipped plugin's keys and section names stay free
@@ -473,7 +480,7 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
         loaded.append({"prefix": prefix, "root": root, "head": entry.get("head"), "name": entry.get("name"),
                        "builtin": bool(entry.get("builtin")),
                        "area_key": "area" in (entry.get("config") or ()),
-                       "routes": [page.routes[0] for page in found]})
+                       "routes": [page.routes[0] for page in found if page.routes]})
     return tuple(pages), assets, html, loaded, skipped
 
 

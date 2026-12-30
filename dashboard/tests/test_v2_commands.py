@@ -150,6 +150,12 @@ def block(name):
     return re.search(rf"  function {name}\(.*?\n  \}}\n", SHELL, re.S).group(0)
 
 
+#: The commands shell.js draws for a row, read from its own `cmdsFor`, which its row, Act bar, menu and keys all ask: a page's
+#: script test runs it in the stand-in shell (sd:16358).
+DRAWN = (re.findall(r"  const cmdsFor = .*\n", SHELL)[0]
+         + "const drawn = id => cmdsFor(window.shell.commands.get(id)).map(c => c.id);\n")
+
+
 def block_tip():
     return re.search(r"  const tipOf = \(c, o\) => \{\n.*?\n  \};\n", SHELL, re.S).group(0)
 
@@ -239,7 +245,7 @@ class OneItemAddress(unittest.TestCase):
     def test_only_the_shell_builds_an_items_address(self):
         """sd:3526 (review 2026-10-12, A2 F12): Reports linked /item/<n>, Management /tasks?row=<n>, and five pages wrote
         the address themselves. Every page links an item through shell.itemHref and opens one through shell.openItem."""
-        built = re.compile(r"(?<!/api)/items?/\$\{|tasks\?row=|\.Tasks\b")
+        built = re.compile(r"(?<!/api)(?<!/api/sessions)/items?/\$\{|tasks\?row=|\.Tasks\b")
         self.assertEqual(sorted(name for name, body in SCRIPTS.items() if built.search(body)), ["shell.js"])
 
 

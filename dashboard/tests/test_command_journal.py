@@ -145,9 +145,10 @@ class ThePost(BrowserSession):
         from sd_db import workflow
 
         item = self.item("Fix me")
+        with_built_ins(self)  # Fix is the Sessions plugin's (sd:16358)
         revision = workflow.item_state(self.connection, item)["revision"]
         with mock.patch("sd_dashboard.fix_session.start", return_value={"started": True}) as start:
-            self.assertEqual(self.post(f"/api/items/{item}/fix", {"revision": revision})[0], 200)
+            self.assertEqual(self.post(f"/api/sessions/items/{item}/fix", {"revision": revision})[0], 200)
         self.assertEqual(start.call_count, 1)
         [record] = records(self.connection)
         self.assertEqual((record["command"], record["exit_code"]), (f"Fix session · sd:{item}", 0))

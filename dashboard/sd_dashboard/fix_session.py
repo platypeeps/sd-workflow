@@ -2,7 +2,7 @@
 
 The operator ruled on 2026-10-12 (a note on sd:3456): Fix on a task starts a builder session for that task, and Fix on
 a report (kind `report`) starts a debug and fix session for that report. Tasks, Reports and Today post
-`/api/items/<id>/fix` with the item revision they read; `request` checks the body before the server opens a writer, and
+`/api/sessions/items/<id>/fix` with the item revision they read; `request` checks the body before the server opens a writer, and
 `start` runs in the write, in three steps:
 
 1. The item as it is now. Its revision must be the one the page read (`StaleItem`, a 409), so a second click from the
@@ -23,18 +23,18 @@ a report (kind `report`) starts a debug and fix session for that report. Tasks, 
 `LAUNCHING` holds one launch at a time, so two clicks that cross pass step 1 one after the other: the second then reads
 the first one's note in the revision and is refused.
 
-**Grill and Apply answers on a piece** (pack sd:6700). Writing posts `/api/items/<id>/fix` with `{"grill": "ask"}`:
+**Grill and Apply answers on a piece** (pack sd:6700). Writing posts `/api/sessions/items/<id>/fix` with `{"grill": "ask"}`:
 step 2 starts claude on `GRILL`, which reads the draft and writes 5 to 10 question notes on the piece; the author
 answers them on Writing's Details through `/api/decisions/answer`. `{"grill": "apply"}` starts claude on `ANSWERS`,
 which edits the draft to follow each ruling and leaves the edit uncommitted; it is refused while a question is open or
 before one is answered.
 
-**Apply review on a piece** (pack sd:6699). Writing posts `/api/items/<id>/fix` with `{"apply": "adversarial"}` for a
+**Apply review on a piece** (pack sd:6699). Writing posts `/api/sessions/items/<id>/fix` with `{"apply": "adversarial"}` for a
 piece whose `adversarial.md` digest stamp names the current draft (pack sd:6977): step 2 then starts claude on `APPLY`,
 which edits the draft for each finding or rejects it with a reason, records each with `sd writing reconcile`, and
 leaves the edit an uncommitted diff in the piece's repository. It commits, stages and publishes nothing.
 
-**Fix on a Today Now row** (sd:5652). Today posts `/api/now/fix` with a Now row's id for the rows no other command
+**Fix on a Today Now row** (sd:5652). Today posts `/api/sessions/rows/fix` with a Now row's id for the rows no other command
 addresses: a repo ahead, dirty or pinned, the abandoned worktrees, and every dark row but the pull request collector's
 (a failed job shows Run now, a pull request Open on GitHub and the pull request collector Sync from GitHub, each
 under its own name, sd:6709). `start_row` reads that source again and launches only while the read still raises the row: a row it no longer
@@ -527,7 +527,7 @@ def start_row(connection, row: str, *, fleet=None, jobs=None):
 
 
 def row_request(values: dict, *, fleet=None, jobs=None):
-    """`/api/now/fix`'s checks, before the server opens a writer: one Now row id that no other route fixes."""
+    """`/api/sessions/rows/fix`'s checks, before the server opens a writer: one Now row id that no other route fixes."""
     if set(values) != {"row"} or not isinstance(values["row"], str) or not ROW_ID.fullmatch(values["row"]):
         raise ValueError("Fix takes one Now row: a repo ahead, dirty or pinned, the abandoned worktrees, or a dark "
                          f"{', '.join(DARK)} row.")

@@ -25,6 +25,7 @@ from sd_dashboard import now_screen, queue_screen, v2
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend, fleet_document, repo
 from test_today_needs import blocked, lane, work
+from test_v2_commands import DRAWN  # type: ignore[import-not-found]
 from test_v2_read import READ_SHELL
 from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT
@@ -1368,7 +1369,7 @@ R.lane = lane.dataset.state; R.ses = ELS['lamp-sessions'].dataset.state;""")
 
 
 class TheFix(ReaderCase):
-    """sd:3456: Fix on a work row Today lists posts /api/items/<id>/fix with the revision the Now read gave."""
+    """sd:3456: Fix on a work row Today lists posts /api/sessions/items/<id>/fix with the revision the Now read gave."""
 
     def setUp(self):
         super().setUp()
@@ -1392,7 +1393,7 @@ shellRun(cmd('work item.fix'), C.get('item:{self.task}')); await flush();""")
         self.assertIn(f"Opens a Claude session on report #{self.report} in herdr. It finds the cause", out["R"]["report"])
         self.assertTrue(out["R"]["on"])
         self.assertEqual(out["confirms"], ["work item.fix"])
-        self.assertEqual(out["posts"], [[f"/api/items/{self.task}/fix", {"revision": self.revisions[self.task]}, 64]])
+        self.assertEqual(out["posts"], [[f"/api/sessions/items/{self.task}/fix", {"revision": self.revisions[self.task]}, 64]])
         self.assertEqual(out["toasts"][-1]["msg"], f"Fix started · #{self.task} · builder session in herdr pane w9:p1")
         self.assertEqual(out["gets"], ["/api/now", "/api/now"])
 
@@ -1453,7 +1454,7 @@ shellRun(fix, o); await flush();""")
         self.assertIn(f"Opens a Claude session on report #{plain} in herdr", out["R"]["says"])
         self.assertIn("hub-triage has it (in_progress)", out["R"]["details"])
         self.assertEqual(out["confirms"], ["report.fix"])
-        self.assertEqual(out["posts"], [[f"/api/items/{plain}/fix", {"revision": revision}, 64]])
+        self.assertEqual(out["posts"], [[f"/api/sessions/items/{plain}/fix", {"revision": revision}, 64]])
         self.assertEqual(out["toasts"][-1]["msg"], f"Fix started · #{plain} · debug session in herdr pane w9:p1")
 
     def test_a_stale_fix_reads_now_again_and_says_why(self):
@@ -1972,6 +1973,18 @@ R.posts = OUT.posts.filter(p => p[0] === '/api/items').map(p => p[1]);""")
         self.assertEqual(r["said"], "Filed sd:52 and queued its build")
         self.assertEqual(r["again"], "sd:52 is already open for this row; nothing filed")
 
+    def test_off_sessions_no_row_draws_a_session_fix_and_a_broken_row_files_a_task(self):
+        """sd:16358: Fix goes with the Sessions plugin. A broken row it served then has no Fix of its own, so it gains
+        review-and-fix, which files a task and starts no session."""
+        out = self.run_page(DRAWN + ACT + """DOC0.needs.push(DARK('jobs')); refresh(); await flush();
+const live = id => drawn(id).filter(c => { const k = cmd(c), w = k.when ? k.when(C.get(id)) : true; return k.label === 'Fix' && w === true; });
+const look = () => ({ repo: drawn('ahead:pushy:1').filter(c => cmd(c).label === 'Fix'), jobs: live('dark:jobs') });
+R.on = look(); window.SHELL_HERDR = null; R.off = look();
+R.left = REG.filter(c => c.label === 'Fix' && !(c.hidden && c.hidden({}))).map(c => c.id);""")["R"]
+        self.assertEqual(out["on"], {"repo": ["repo.fix", "today.broken.fix.repo"], "jobs": ["collector.fix"]})
+        self.assertEqual(out["off"], {"repo": ["today.broken.fix.repo"], "jobs": ["today.broken.fix.collector"]})
+        self.assertEqual([c for c in out["left"] if not c.startswith(("today.broken.fix.", "today.flaky.fix"))], [])
+
     def test_after_exit_127_print_stays_the_act(self):
         self.doc["needs"][0]["exit"] = 127
         out = self.run_page(ACT + "R.act = act('job:nightly-sync:7');")
@@ -1986,20 +1999,20 @@ shellRun(cmd('collector.sync'), C.get('dark:prs')); await flush();""")
         self.assertEqual(out["toasts"][-1]["msg"], "Shadow sync started · Today reads again when it ends")
 
     def test_fix_on_a_repo_row_asks_first_and_posts_the_row_for_a_herdr_session(self):
-        out = self.run_page("""ANSWER = (path, body) => path === '/api/now/fix' ? [200, { fix: { pane: 'w9:p1', checkout: '/repos/pushy', workspace: 'fix-ahead-pushy' } }] : [200, DOC0];
+        out = self.run_page("""ANSWER = (path, body) => path === '/api/sessions/rows/fix' ? [200, { fix: { pane: 'w9:p1', checkout: '/repos/pushy', workspace: 'fix-ahead-pushy' } }] : [200, DOC0];
 const c = cmd('repo.fix'), o = C.get('ahead:pushy:1'); R.says = c.consequence(o);
 shellRun(c, o); await flush();""")
         self.assertEqual(out["confirms"], ["repo.fix"])
         self.assertIn("herdr", out["R"]["says"])
-        self.assertEqual(out["posts"], [["/api/now/fix", {"row": "ahead:pushy:1"}, 64]])
+        self.assertEqual(out["posts"], [["/api/sessions/rows/fix", {"row": "ahead:pushy:1"}, 64]])
         self.assertEqual(out["toasts"][-1]["msg"], "Fix started · pushy has 1 unpushed commit · claude in herdr workspace fix-ahead-pushy, pane w9:p1")
         self.assertEqual(out["gets"], ["/api/now", "/api/now"])
 
     def test_fix_on_another_dark_collector_posts_the_row_and_a_stale_one_reads_now_again(self):
-        out = self.run_page("""ANSWER = (path, body) => path === '/api/now/fix' ? [409, { error: 'the jobs collector reads now; read Now again', reload: true }] : [200, DOC0];
+        out = self.run_page("""ANSWER = (path, body) => path === '/api/sessions/rows/fix' ? [409, { error: 'the jobs collector reads now; read Now again', reload: true }] : [200, DOC0];
 DOC0.needs.push({ rank: 0, kind: 'dark', id: 'dark:jobs', what: 'jobs could not be read', detail: 'no reason', source: 'jobs', band: 'broken', lamp: 'jobs' });
 refresh(); await flush(); shellRun(cmd('collector.fix'), C.get('dark:jobs')); await flush();""")
-        self.assertEqual(out["posts"], [["/api/now/fix", {"row": "dark:jobs"}, 64]])
+        self.assertEqual(out["posts"], [["/api/sessions/rows/fix", {"row": "dark:jobs"}, 64]])
         self.assertEqual(out["toasts"][-1]["msg"], "jobs could not be read not changed: the jobs collector reads now; read Now again")
         self.assertEqual(out["gets"][-1], "/api/now")
 
