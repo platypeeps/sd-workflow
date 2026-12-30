@@ -1897,7 +1897,7 @@ class TheDashboardSettings(BrowserSession):
     def setUp(self):
         super().setUp()
         pack_home(self)
-        with_built_ins(self, "issues")  # Tickets, for its categories row
+        with_built_ins(self, "issues", "jira")  # Tickets, for its categories row, and the Jira issues it groups (sd:16365)
 
     def read(self):
         status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})

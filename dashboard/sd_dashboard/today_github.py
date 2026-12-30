@@ -107,7 +107,10 @@ def _closes(row) -> list[str]:
 
 
 def _ticket_rule(connection) -> dict[str, set[str]]:
-    """GitHub owner -> the repo names of it that need no ticket, lower case, from each plugin's `owners` and `exempt_repos`."""
+    """GitHub owner -> the repo names of it that need no ticket, lower case, from each plugin's `owners` and `exempt_repos`.
+    None while Jira is off (sd:16365): a ticket is a Jira issue the shadow lists."""
+    if "jira" not in shadow_sync.trackers():
+        return {}
     prefixes = [match[1] for key in writes.setting_keys(connection, "") if (match := TICKET_OWNERS.fullmatch(key))]
     held = writes.read_settings(connection, [f"{prefix}.{name}" for prefix in prefixes for name in ("owners", "exempt_repos")])
 

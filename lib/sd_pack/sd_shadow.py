@@ -13,8 +13,9 @@ on the collect's own success. A run that reports "wrote 4, cursor held" is
 therefore not a contradiction -- it is the design -- and the report says both
 numbers rather than one summary word that would have to pick.
 
-The verb runs once per tracker the library names in `sd_db.TRACKERS`, in the
-library's order, and prefixes every line with `shadow sync[<tracker>]:` so a
+The verb runs once per tracker the library names in `sd_db.TRACKERS`, less one
+whose built-in plugin is off here (sd:16365), in the library's order, and
+prefixes every line with `shadow sync[<tracker>]:` so a
 log with two blocks reads as two. A tracker whose variables are unset is one
 `not collected (<reason>)` line and exit 0, `--strict` or not: an absent
 configuration is not a failed collect. `--since` and `--until` bound GitHub
@@ -266,6 +267,17 @@ def issue_loop(sd_db, connection, *, strict: bool, recovery: bool = False, **bud
     return 0 if result.ok else (1 if strict else 0)
 
 
+def _trackers(sd_db) -> list[str]:
+    """The trackers this run syncs. GitHub is no plugin, so no off list drops it; a list that does not read refuses."""
+    import sd_lib
+    import sd_main_plugin
+
+    off = sd_main_plugin.turned_off(sd_lib.machine_config())
+    # A pin that predates the export has one tracker, and the verb's tests
+    # keep passing at either pin (design.md, "The library exports the order").
+    return [name for name in getattr(sd_db, "TRACKERS", ("github",)) if name == "github" or name not in off]
+
+
 def shadow_sync(args) -> int:
     """Run one sync per tracker and report what moved, then the issue loop. The sync writes rows and closes nothing.
 
@@ -289,9 +301,7 @@ def shadow_sync(args) -> int:
         ) if value is not None
     }
     sd_db = rows.library()
-    # A pin that predates the export has one tracker, and the verb's tests
-    # keep passing at either pin (design.md, "The library exports the order").
-    names = getattr(sd_db, "TRACKERS", ("github",))
+    names = _trackers(sd_db)
     # The recovery window is GitHub's: the library refuses `since` for any
     # other tracker, and a relative-minutes Jira window could not honour
     # `--until` anyway. So a bounded run is GitHub's alone, and the others

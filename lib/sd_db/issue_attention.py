@@ -16,6 +16,7 @@ files nothing. A wait is a wait however old, so a mention files on the first rea
     failure                      result
     a mention read fails or cut  that state is in `unread`: what it read files, none of that state clears or is forgotten
     Jira is not configured       `jira_mentioned` is unread, with no complaint: a machine without Jira is not broken
+    Jira is off (sd:16365)       its open alerts and seen states stand; one no read saw files once Jira is on
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import re
 import sqlite3
 from datetime import datetime
 
-from . import pr_attention, shadow_jira
+from . import pr_attention, shadow_jira, shadow_sync
 from .shadow_sync import _run
 
 JOB = "issue-attention"
@@ -93,10 +94,14 @@ def _github(found: dict[str, dict], runner, timeout: float) -> str:
 
 
 def _assigned(connection: sqlite3.Connection) -> dict[str, dict]:
+    """The issues assigned. While a tracker is off its rows are frozen (sd:16365): one an earlier read saw stands, so
+    its alert stays open and it is not new later; one no read saw waits for the tracker to be on."""
+    on, seen = shadow_sync.trackers(), pr_attention.last_read(connection, SEEN_KEY).get("seen")
     found: dict[str, dict] = {}
-    for row in connection.execute("SELECT repo, number, url, title FROM shadow WHERE kind = 'issue' AND state = 'open' "
-                                  "AND reason = 'assigned' ORDER BY url"):
-        _add(found, "assigned", dict(row))
+    for row in connection.execute("SELECT tracker, repo, number, url, title FROM shadow WHERE kind = 'issue' "
+                                  "AND state = 'open' AND reason = 'assigned' ORDER BY url"):
+        if row["tracker"] in on or seen is None or f"assigned {row['url']}" in seen:
+            _add(found, "assigned", dict(row))
     return found
 
 

@@ -1,7 +1,7 @@
 """Move a linked Jira ticket when its sd item changes status (sd:8117).
 
 The operator ruled on 2026-11-08 (sd:8117 #49086): a hub job, not a hook in
-every status writer. This is that job's step: `shadow_sync._sync_jira` runs
+every status writer. This is that job's step: `shadow_jira.sync` runs
 it after the Jira collect, in the hourly `sd shadow sync`, with the same
 `JIRA_*` environment and transport. Nothing else calls it.
 
