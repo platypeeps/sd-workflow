@@ -534,7 +534,7 @@ class TheControls(PreviewCase):
     def test_a_refused_declaration_writes_nothing(self):
         self.declare(self.checkout, {"kind": "served", "start": [], "address": "http://127.0.0.1:8768/", "trains": {str(self.train): 1}})
         before = self.held()
-        for action in ("start", "stop"):
+        for action in ("start", "stop", "on"):
             with self.subTest(action=action):
                 status, answer = self.press(action)
                 self.assertEqual((status, answer["reload"]), (409, True))

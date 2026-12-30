@@ -203,7 +203,9 @@ def _controls(connection, lib, item: int, places: list[tuple], held: str | None)
         off["on"] = "it is on for everyone already"
     else:
         off["off"] = "it is not on for everyone"
-        off["on"] = _unmanaged(connection, {path for path, _, _ in places} | ({own["path"]} if own else set())) if places else "start its preview first"
+        off["on"] = "start its preview first" if not places else (
+            next((place["error"] for _, _, place in places if place["error"]), "")
+            or _unmanaged(connection, {path for path, _, _ in places} | ({own["path"]} if own else set())))
     values: dict[str, Any] = {
         "start": {**value, "trains": {**trains, name: item}},
         "stop": {**value, "trains": {key: member for key, member in trains.items() if key != name}},
