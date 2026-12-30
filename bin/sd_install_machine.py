@@ -179,6 +179,13 @@ def reviewer_cli(ctx: Any, pair: Any) -> str:
     return "found" if shutil.which(pair.recipient, path=ctx.environ.get("PATH")) else "not found"
 
 
+def offer_line(ctx: Any, pair: Any) -> str:
+    """The offer `pair` as the consent question shows it. A URL's recipient is its netloc, whose user part can hold a
+    credential: the consent line keeps it, the screen does not."""
+    shown = pair if pair.fingerprint else f"{pair.entry}@{pair.recipient.rpartition('@')[2]}"
+    return f"{shown}: {reviewer_cli(ctx, pair)}"
+
+
 def _machine_policy(installer: Any, ctx: Any) -> bool:
     """Whether the machine's `external_reviews` answers for each repository, which `--reviewers` would replace. One
     that does not read counts: unknown, never off."""

@@ -1155,6 +1155,17 @@ class ConsentPromptTests(InstallerHarness):
         self.assertIsNone(self.consent_line(repo))
         stdin.readline.assert_not_called()
 
+    def test_the_question_shows_no_sign_in_a_reviewers_url_holds(self):
+        """Review of sd:16461: the question printed `user:password@host` of a URL entry, before it saw a terminal."""
+        for ranked in ("userinfo, ", ""):
+            with self.subTest(ranked=ranked):
+                self.seed_registry(REGISTRY_FIXTURE.replace("userinfo, commaed", f"{ranked}commaed"))
+                out = io.StringIO()
+                with unittest.mock.patch.object(sys, "stdin", unittest.mock.Mock(isatty=lambda: False)):
+                    self.assertEqual(sd_install.main(["--repo", str(self.make_repo(f"quiet{len(ranked)}")), "--home", str(self.home)], out=out), 0)
+                self.assertIn("  userinfo@host.example: a URL, no CLI\n", out.getvalue())
+                self.assertNotIn("p:pw", out.getvalue())
+
     def test_the_flag_needs_a_value(self):
         """`main` directly: `run_cli` appends `--home`, which the flag would
         swallow as its value, and the refusal under test would never fire."""

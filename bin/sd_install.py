@@ -1610,7 +1610,7 @@ def repo_consent(ctx: Context, repo: Path, answer: str | None, out) -> str | Non
     if answer is None:
         print("which of these may receive this repository's diff? (found: on PATH; the sign-in is not checked)", file=out)
         for pair in offers:
-            print(f"  {pair}: {sibling('sd_install_machine').reviewer_cli(ctx, pair)}", file=out)
+            print(f"  {sibling('sd_install_machine').offer_line(ctx, pair)}", file=out)
         print("names, space- or comma-separated; empty for none:", file=out)
         if not sys.stdin.isatty():
             print("no answer supplied; this repository consents to nobody", file=out)
