@@ -50,6 +50,7 @@ from sd_db.checkouts import clock as DATABASE_CLOCK
 from sd_db.writes import record_state, snooze
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend
+from test_v2_commands import DRAWN  # type: ignore[import-not-found]
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
@@ -2744,7 +2745,7 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-f]' ? { datase
         warn = next(row for row in rows if row["state"] == "caution")
         out = self.run_page(
             "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/items' ? [201, { item: { id: 42 }, revision: 'r42' }]"
-            " : path === '/api/items/42/fix' ? [200, { fix: { session: 'builder', pane: 'p1' } }] : [404, { error: 'no answer' }];\n"
+            " : path === '/api/sessions/items/42/fix' ? [200, { fix: { session: 'builder', pane: 'p1' } }] : [404, { error: 'no answer' }];\n"
             f"var o = C.get({json.dumps(warn['id'])}), k = C.get('doc:ok');\n"
             "const on = x => REG.filter(c => c.on === x.type).filter(c => !c.id.endsWith('.snooze') && !c.id.endsWith('.ignore'))"
             ".map(c => [c.label, c.when ? c.when(x) : true]);\n"
@@ -2754,8 +2755,18 @@ PANEL().listeners.click[0]({ target: { closest: s => s === '[data-f]' ? { datase
         self.assertEqual(out["R"]["ok"], [["Run doctor", True], ["Fix", "a passing doctor line has nothing to fix"]])
         self.assertEqual([post[:2] for post in out["posts"]], [
             ["/api/items", {"title": warn["what"], "body": f"Doctor: {warn['detail']}", "ref": "doctor:" + warn["id"][4:]}],
-            ["/api/items/42/fix", {"revision": "r42"}]])
+            ["/api/sessions/items/42/fix", {"revision": "r42"}]])
         self.assertEqual(out["toasts"][-1][0], "Fix started · #42 · builder session in herdr pane p1")
+
+    def test_off_sessions_a_doctor_row_draws_no_fix(self):
+        """sd:16358: Fix goes with the Sessions plugin; Run doctor stays."""
+        doc = health_screen.document(self.connection, now=NOW, fleet=fleet_of(TREES), ports=ports_snapshot,
+                                     protection=protection_of(PROTECTION), doctor=lambda: DOCTOR)
+        rows = next(area for area in doc["areas"] if area["id"] == "doc")["rows"]
+        warn = json.dumps(next(row for row in rows if row["state"] == "caution")["id"])
+        out = self.run_page(DRAWN + f"R.on = drawn({warn}); window.SHELL_HERDR = null; R.off = drawn({warn});", doc=doc, view="machine")["R"]
+        self.assertIn("doctor check.fix", out["on"])
+        self.assertEqual(out["off"], [c for c in out["on"] if c != "doctor check.fix"])
 
     def test_an_area_with_no_reader_is_an_unknown_lamp_that_names_what_it_does_not_read(self):
         doc = health_screen.document(self.connection, now=NOW, fleet=fleet_of(TREES), ports=ports_snapshot, protection=protection_of(PROTECTION))

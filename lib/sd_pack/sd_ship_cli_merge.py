@@ -198,9 +198,13 @@ class MergeSteps(ShipState):
         remote, message = f"refs/remotes/origin/{base}", f"Merge origin/{base} into {self.branch}"
         merged = sd_lib.git_output(["merge", "--no-ff", "--no-edit", "-m", message, remote], self.root)
         if merged is None:
+            files = (sd_lib.git_output(["diff", "--name-only", "--diff-filter=U"], self.root) or "").splitlines()
             self.abort_catch_up(head)
+            # Named for the lane's fix run, whose finding quotes this refusal (sd:16343).
+            more = f" and {len(files) - 10} more" if len(files) > 10 else ""
+            where = f" in {', '.join(files[:10])}{more}" if files else ""
             notes = "".join(f"; {note}" for note in self.squash_notes(base, head))
-            raise Refusal(f"merging origin/{base} into {self.branch} conflicts; the branch is unchanged{notes}",
+            raise Refusal(f"merging origin/{base} into {self.branch} conflicts{where}; the branch is unchanged{notes}",
                           code="merge_conflict", boundary="ci", state="operator_decision",
                           next_action=f"Run git merge origin/{base}, resolve the conflict, commit, then run prepare again.")
         return current_head(self.root)

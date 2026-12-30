@@ -1329,6 +1329,10 @@ def _document(connection: sqlite3.Connection, *, now: str, fleet, jobs, jev, her
     except (SdDbError, sqlite3.Error) as failure:
         items, work_error = [], str(failure) or "the work items could not be read"
     work, work_snoozed = snooze.split("today", items, snoozes)
+    from . import v2
+
+    if herdr is None and not v2.sessions():  # off: nothing asks herdr (sd:16358)
+        herdr = list
     active = active_sessions.document(connection, now=now, sessions=kept.get("sessions") or {},
                                       sessions_error=sources["sessions"], herdr=herdr)
     # When each fleet area was read, and why its newest read failed, from the server's snapshot (sd:4955).

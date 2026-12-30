@@ -22,6 +22,7 @@ from pathlib import Path
 
 from sd_dashboard import health_screen, v2
 from sd_db import upsert_repo
+from test_v2_commands import DRAWN  # type: ignore[import-not-found]
 from test_v2_tasks import MARKUP_JS, SHELL, STAND_IN
 from test_v2_today import OSASCRIPT
 from test_workflow_actions import BrowserSession
@@ -180,7 +181,7 @@ show(); await flush(); window.shell.view.areaSet('work'); R.rows = ELS['dependab
         doc = health_screen.dependabot_document(FOUND)
         answer = (f"(path, body) => path === '/api/github/dependabot' ? [200, {json.dumps(doc)}]"
                   " : path === '/api/items' ? [201, { item: { id: 77 }, revision: 'a'.repeat(64) }]"
-                  " : path === '/api/items/77/fix' ? [200, { fix: { session: 'builder', pane: 'p1' } }] : [404, { error: 'no answer' }]")
+                  " : path === '/api/sessions/items/77/fix' ? [200, { fix: { session: 'builder', pane: 'p1' } }] : [404, { error: 'no answer' }]")
         out = self.run_page("show(); await flush(); const c = cmd('dependabot alerts.fix'), o = C.get('dep:/checkouts/bellows');"
                             " R.ask = !!c.askFirst; R.on = c.when(o); shellRun(c, o); await flush();", answer)
         self.assertEqual((out["R"]["ask"], out["R"]["on"]), (True, True))
@@ -189,8 +190,15 @@ show(); await flush(); window.shell.view.areaSet('work'); R.rows = ELS['dependab
                          {"title": "Dependabot: 100+ open alerts in example/bellows", "repo": "/checkouts/bellows",
                           "ref": "dependabot:example/bellows"})
         self.assertIn("2 critical or high", posts[0][1]["body"])
-        self.assertEqual(posts[1], ["/api/items/77/fix", {"revision": "a" * 64}])
+        self.assertEqual(posts[1], ["/api/sessions/items/77/fix", {"revision": "a" * 64}])
         self.assertEqual(out["toasts"][-1], "Fix started · #77 · builder session in herdr pane p1")
+
+    def test_off_sessions_a_group_draws_no_fix(self):
+        doc = health_screen.dependabot_document(FOUND)
+        out = self.run_page(DRAWN + "show(); await flush(); const id = 'dep:/checkouts/bellows'; R.on = drawn(id); window.SHELL_HERDR = null; R.off = drawn(id);",
+                            f"(path, body) => [200, {json.dumps(doc)}]")["R"]
+        self.assertIn("dependabot alerts.fix", out["on"])
+        self.assertNotIn("dependabot alerts.fix", out["off"])
 
     def test_a_failed_launch_after_filing_names_the_filed_item_and_its_note(self):
         """pack sd:7756: the item is filed and the launch answers 503; the toast said "not changed" and the cause alone,
@@ -200,10 +208,10 @@ show(); await flush(); window.shell.view.areaSet('work'); R.rows = ELS['dependab
                  " exited 1. A note on sd:77 keeps the cause.")
         answer = (f"(path, body) => path === '/api/github/dependabot' ? [200, {json.dumps(doc)}]"
                   " : path === '/api/items' ? [201, { item: { id: 77 }, revision: 'a'.repeat(64) }]"
-                  f" : path === '/api/items/77/fix' ? [503, {{ error: {json.dumps(error)} }}] : [404, {{ error: 'no answer' }}]")
+                  f" : path === '/api/sessions/items/77/fix' ? [503, {{ error: {json.dumps(error)} }}] : [404, {{ error: 'no answer' }}]")
         out = self.run_page("show(); await flush(); const c = cmd('dependabot alerts.fix'), o = C.get('dep:/checkouts/bellows');"
                             " shellRun(c, o); await flush();", answer)
-        self.assertEqual([post[0] for post in out["posts"]], ["/api/items", "/api/items/77/fix"])
+        self.assertEqual([post[0] for post in out["posts"]], ["/api/items", "/api/sessions/items/77/fix"])
         self.assertEqual(out["toasts"][-1], f"example/bellows not changed: filed sd:77, but {error}")
 
     def test_a_failed_read_is_a_row_naming_it_never_an_empty_list(self):

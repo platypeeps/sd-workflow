@@ -18,6 +18,7 @@ from .backup import BULK_PATTERN
 from .build_run_base import (
     CAP_ASKED,
     CONFLICT_FIX,
+    CONFLICT_FIXES,
     EFFORT,
     ESCALATE_AFTER,
     FIX,
@@ -29,7 +30,8 @@ from .build_run_base import (
     STRONGEST,
     Lost,
 )
-from .build_run_dispatch import CAP_SPLIT, log_dir
+from .build_run_dispatch import CAP_SPLIT, _ship_body, log_dir
+from .build_run_judge import Unread
 from .database import transaction
 from .writes import add_note, record_state
 
@@ -113,23 +115,19 @@ class FixSteps:
                 f"`N: fix|file|reject - reason` (`1: fix - <reason>`), in a decision note that answers this "
                 f"question, then Retry:")
         options = "\nOption: Fix each blocker in the next build (Recommended)\nOption: Reject each blocker and deliver"
-        room = build.FINDING_MAX - len(head) - len(options) - 80
-        lines: list[str] = []
-        for at, row in enumerate(self.blockers, 1):
-            # One line each, cut, so a long one leaves room to name the rest; the blockers note holds them whole.
-            line = f"{at}. {' '.join(self.summary([row], None)[2:].split())}"
-            line = line if len(line) <= CAP_LINE else line[:CAP_LINE - 3] + "..."
-            if sum(len(each) + 1 for each in lines) + len(line) + 1 > room:
-                lines.append(f"{len(self.blockers) - at + 1} more in the `{build.ROUND_BLOCKERS.strip()}` note")
-                break
-            lines.append(line)
-        question = "\n".join([head, *lines]) + options
+        question = self.listed(head, self.blockers, options)
         mark = f"Build run {self.ident}: {CAP_ASKED}"
 
         # The members the cap does not name, which the dispatch tick drops once the reap releases the run: its
         # lease holds while this supervisor lives, and a drop refuses a held run (sd:15113, ruling #147855).
         skipped = set(self.skipped()) - {self.lead}
-        uncapped = [item for item in [self.lead, *self.others] if item not in skipped and item not in capped]
+        members = [item for item in [self.lead, *self.others] if item not in skipped]
+        # An item whose rounds all met a blocker in one file leaves instead, on a design question: one more patch
+        # is not the way, and the others wait for nothing of theirs (sd:16342). Every member so, none leaves.
+        repeats = self.repeats(members)
+        design = {str(item): self.design_question(item, rows) for item, rows in repeats.items()
+                  } if len(repeats) < len(members) else {}
+        out = list(repeats) if design else [item for item in members if item not in capped]
 
         def ask() -> None:
             # Found by its opening, as `rule` finds its note: a supervisor that walks here again without its marks
@@ -138,21 +136,75 @@ class FixSteps:
                 if not self.db.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'question' AND substr(body, 1, ?) "
                                        "= ?", (self.lead, len(mark), mark)).fetchone():
                     asked = add_note(self.db, self.lead, "question", question)
-                    if uncapped:
+                    if out:
                         record_state(self.db, "checkpoint", key=f"{CAP_SPLIT}{self.ident}",
-                                     body={"question": asked, "items": uncapped})
+                                     body={"question": asked, "items": out, "design": design})
 
         self.once("cap-question", ask)
         return self.finish(
             "blocked", f"{CAP_ASKED}{ITEM_ROUNDS} blocking review rounds per item ({counted}): review rounds "
                        f"left blockers for the lead to rule fix, file or reject: {self.summary(self.blockers)}")
 
+    def listed(self, head: str, blockers: list[dict], options: str) -> str:
+        """A question of `head`, one numbered line per blocker as `FINDING_MAX` has room, and `options`."""
+        room = build.FINDING_MAX - len(head) - len(options) - 80
+        lines: list[str] = []
+        for at, row in enumerate(blockers, 1):
+            # One line each, cut, so a long one leaves room to name the rest; the blockers note holds them whole.
+            line = f"{at}. {' '.join(self.summary([row], None)[2:].split())}"
+            line = line if len(line) <= CAP_LINE else line[:CAP_LINE - 3] + "..."
+            if sum(len(each) + 1 for each in lines) + len(line) + 1 > room:
+                lines.append(f"{len(blockers) - at + 1} more in the `{build.ROUND_BLOCKERS.strip()}` note")
+                break
+            lines.append(line)
+        return "\n".join([head, *lines]) + options
+
+    def repeats(self, members: list[int]) -> dict[int, list[dict]]:
+        """This round's blockers in a file each of the last `ITEM_ROUNDS` blocking rounds named, by the one member
+        whose commits alone touch that file (sd:16342). Read from this build's rounds' notes on the lead: an
+        earlier build's are of another bundle, which a new member had no part in (review of build/sd-5245). A lane
+        round has none, a note cut at `FINDING_MAX` may lack the file, and a file with no one owner names no
+        item: each counts as no repeat, so the cap question holds the bundle."""
+        notes = [body.splitlines() for (body,) in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'comment' AND substr(body, 1, ?) = ? "
+            "AND timestamp >= (SELECT MIN(created_at) FROM runner_run WHERE build = ?) ORDER BY id DESC LIMIT ?",
+            (self.lead, len(build.ROUND_BLOCKERS), build.ROUND_BLOCKERS, self.row["build"], ITEM_ROUNDS))]
+        found: dict[int, list[dict]] = {}
+        for row in self.blockers if len(notes) == ITEM_ROUNDS else ():
+            path = self.locations(row)[0][0]
+            starts = tuple(f"{lead}{name}:" for lead in ("- ", f"{build.ROUND_BLOCKERS}- ")
+                           for name in {path, str(row.get("path"))})
+            if all(any(line.startswith(starts) for line in lines) for lines in notes):
+                owners = self.owners(path)
+                if len(owners) == 1 and owners <= set(members):
+                    found.setdefault(owners.pop(), []).append(row)
+        return found
+
+    def owners(self, path: str) -> set[int]:
+        """The items the branch's commits on `path` cite or slice; none when git cannot say."""
+        ship = _ship_body()
+        try:
+            commits = self.commits(f"{self.base()}..HEAD", path)
+        except Unread:
+            return set()
+        return {item for commit in commits for item in (*ship.cited_ids("", [commit]), *ship.trailer_refs([commit]))}
+
+    def design_question(self, item: int, blockers: list[dict]) -> str:
+        """What a repeat item's question asks once it left its bundle. It does not open as a run's own question
+        (`Build run <id>`) does: it is the item's, not its old bundle's."""
+        files = ", ".join(sorted({f"`{self.locations(row)[0][0][:CAP_LINE]}`" for row in blockers})[:5])
+        return self.listed(
+            f"Design question from build run {self.ident}: each of the last {ITEM_ROUNDS} review rounds left a "
+            f"blocker in {files}, so one more patch is not the way. The item left its bundle and builds again only "
+            f"on a changed design. What replaces the approach? The blockers:", blockers,
+            f"\nOption: Write its design first (`sd task edit {item} --work-kind design`), then Build it (Recommended)"
+            "\nOption: Build it with the approach this answer names\nOption: Park it")
+
     def conflict_fix(self, reason: str, head: str) -> str | dict:
         """One fix round for a head enqueue refused `MERGE_CONFLICT` (sd:12837), or the blocked end past its bound.
 
-        No review round: it is counted by its own notes on the lead, up to `build.CONFLICT_REBUILDS`, as the
-        lane's conflict rebuild was, so a run at its review bound still recovers. It keeps the last blocking
-        round's record (`round_file`, its head) as it was: the ruling round's rulings stay applied to it.
+        No review round: it is counted by its own notes on the lead, up to `CONFLICT_FIXES`, so a run at its review
+        bound still recovers. It keeps the last blocking round's record (`round_file`, its head) as it was: the ruling round's rulings stay applied to it.
         """
         done = self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ?",
                                (self.lead, CONFLICT_FIX + "%")).fetchone()[0]
@@ -161,11 +213,11 @@ class FixSteps:
         # the same child, so its note, already counted, does not count twice. A note whose answer was lost
         # (`unknown`) passed the bound before it was sent: `once` asks the hub, as `precheck_fix` does (sd:13128).
         mark = f"conflict:{(self.last or {}).get('pid')}"
-        if mark not in self.marks and mark not in self.unknown and done >= build.CONFLICT_REBUILDS:
+        if mark not in self.marks and mark not in self.unknown and done >= CONFLICT_FIXES:
             return self.finish("blocked", f"sd-ship lane enqueue refused after {done} conflict fix rounds: {reason}")
         self.once(mark, lambda: add_note(
             self.db, self.lead, "comment",
-            f"{CONFLICT_FIX}{min(done + 1, build.CONFLICT_REBUILDS)} of {build.CONFLICT_REBUILDS} at {head[:12]}: "
+            f"{CONFLICT_FIX}{min(done + 1, CONFLICT_FIXES)} of {CONFLICT_FIXES} at {head[:12]}: "
             f"{reason}"[:build.FINDING_MAX]))
         self.blockers = [{"path": "enqueue check", "line": "-", "summary": reason}]
         part = self.conflict_file.with_name(f".{self.conflict_file.name}.{os.getpid()}.part")

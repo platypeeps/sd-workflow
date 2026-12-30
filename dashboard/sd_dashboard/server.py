@@ -454,14 +454,14 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
     from . import v2
     from .routes import Post, route_for
 
+    post = Post(path, principal, operations_backend, services_backend, fleet_backend)
     registered = v2.action(path)
     if registered is not None:
-        return registered.write(payload, principal)
+        return registered.write(payload, post if registered.post else principal)
     served, match = route_for("POST", path)
     if served is None:
         raise NotFound(path)
-    return served.handler(Post(path, principal, operations_backend, services_backend, fleet_backend), match,
-                         dict(payload))
+    return served.handler(post, match, dict(payload))
 
 
 class Dashboard(BaseHTTPRequestHandler):

@@ -691,7 +691,7 @@ function human(schedule) {
       // with its ref, then starts a builder on it through the item's Fix (commands.js).
       { id: 'doctor check.run', on: 'doctor check', label: 'Run doctor', does: 'Runs the machine self-check and shows the result in Details.', key: 'e', icon: 'rotate-ccw', risk: 'safe', executes: true, primary: () => true,
         cli: o => o.cli, sends: o => `POST /api/actions/run {action: check.run, row: ${o.id}}`, run: o => run(o, 'check.run', { row: o.id }) },
-      { ...DOCTOR_FIX, sends: o => `POST /api/items {title, body, ref: doctor:${pathOf(o)}}, then POST /api/items/<id>/fix {revision}`,
+      { ...DOCTOR_FIX, sends: o => `POST /api/items {title, body, ref: doctor:${pathOf(o)}}, then POST /api/sessions/items/<id>/fix {revision}`,
         consequence: o => `Files "${o.what}" in the system repo, or reuses the open item that has it, then opens a Claude session that fixes it (herdr).`,
         run: o => shell.post('/api/items', { title: o.what, body: `Doctor: ${o.detail}`, ref: `doctor:${pathOf(o)}` }).then(filed => DOCTOR_FIX.run({ ...o, filed })) },
       { id: 'storage folder.du', on: 'storage folder', label: 'Show biggest', does: 'Lists this folder\'s biggest entries in Details.', key: 'b', icon: 'chart-no-axes-column', risk: 'safe', executes: true, primary: () => true,

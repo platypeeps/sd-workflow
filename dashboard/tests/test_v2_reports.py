@@ -35,6 +35,7 @@ from sd_db import reporting, workflow
 from sd_db.writes import set_setting
 from support import ScreenCase, with_built_ins
 from test_now_screen import JobsBackend
+from test_v2_commands import DRAWN  # type: ignore[import-not-found]
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
@@ -661,7 +662,7 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""", answer=answer)
         self.assertEqual(out["confirms"], ["report.fix"])
         self.assertIn(f"Opens a Claude session on report #{n} in herdr.", out["R"]["what"])
         self.assertEqual(out["R"]["off"], "already acknowledged")
-        self.assertEqual(out["posts"], [[f"/api/items/{n}/fix", {"revision": revision}, 64]])
+        self.assertEqual(out["posts"], [[f"/api/sessions/items/{n}/fix", {"revision": revision}, 64]])
         self.assertEqual(out["toasts"][-1], [f"Fix started · #{n} · debug session in herdr pane w9:p1", False])
         self.assertEqual(out["gets"], ["/api/reports", "/api/reports"])
 
@@ -673,6 +674,17 @@ shellRun(cmd('report.fix'), C.get('r{n}')); await flush();""",
                             prelude="window.SHELL_HERDR = 'herdr not installed: local-herdr/herdr.sh is missing';")
         self.assertEqual(out["R"]["off"], "herdr not installed: local-herdr/herdr.sh is missing")
         self.assertEqual([p for p in out["posts"] if p[0].endswith("/fix")], [])
+
+    def test_off_sessions_a_report_draws_no_fix_but_an_expired_login_keeps_its_link(self):
+        """sd:16358: Fix goes with the Sessions plugin; on an expired login it opens the login's row and starts nothing."""
+        n = self.ids["failed"]
+        look = DRAWN + (f"R.on = drawn('r{n}').includes('report.fix'); window.SHELL_HERDR = null; R.off = drawn('r{n}');"
+                        f" C.get('r{n}').source.login = {{ href: '/jobs', row: 'cred:x' }}; R.login = drawn('r{n}').includes('report.fix');")
+        out = self.run_page(look)["R"]
+        self.assertTrue(out["on"])
+        self.assertNotIn("report.fix", out["off"])
+        self.assertIn("report.ack", out["off"])
+        self.assertTrue(out["login"])
 
     def test_a_failed_fix_launch_reads_the_reports_again_so_the_next_fix_has_the_new_revision(self):
         """pack sd:7783: a failed launch (5xx) notes its cause on the report, and a post with no answer may have noted

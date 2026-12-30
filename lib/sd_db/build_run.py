@@ -80,6 +80,7 @@ from .build_run_base import (
     TIDY_CHECKED,
     TIDY_LINES,
     TIMEOUT_SECONDS,
+    UNCHANGED,
     Adopted,
     Cancelled,
     Lost,
@@ -90,6 +91,7 @@ from .build_run_base import (
 )
 from .build_run_base import BRIEF as BRIEF
 from .build_run_base import CONFLICT_FIX as CONFLICT_FIX
+from .build_run_base import CONFLICT_FIXES as CONFLICT_FIXES
 from .build_run_base import CUT as CUT
 from .build_run_base import ENQUEUE_TRIES as ENQUEUE_TRIES
 from .build_run_base import ESCALATE_AFTER as ESCALATE_AFTER
@@ -523,8 +525,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         """The child an earlier image kept, an end waiting to be written, then the walk."""
         self.adopt()
         if self.ending is not None:
-            outcome, detail, question = self.ending
-            return self.finish(outcome, detail, question=question)
+            outcome, detail, question, *empty = self.ending
+            return self.finish(outcome, detail, question=question, empty=empty[0] if empty else None)
         return self.walk()
 
     def walk(self) -> dict:
@@ -563,12 +565,14 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             return {"run": self.ident, "outcome": None, "step": "enqueued"}
         return self.finish("blocked", f"no supervisor step for {step}")
 
-    def finish(self, outcome: str, detail: str, *, question: str | None = None) -> dict:
-        self.ending = (outcome, detail, question)  # kept: a hub fault here must not lose how the run ended
+    def finish(self, outcome: str, detail: str, *, question: str | None = None,
+               empty: list[tuple[int, str]] | None = None) -> dict:
+        self.ending = (outcome, detail, question, empty)  # kept: a hub fault here must not lose how the run ended
         if outcome in ("blocked", "done"):
             self.note_target()
         skipped = self.skipped() if outcome == "blocked" else []
-        ended = build.end(self.db, self.ident, outcome, detail, question=question, skipped=skipped)
+        ended = build.end(self.db, self.ident, outcome, detail, question=question, skipped=skipped,
+                          empty=empty)
         return ended or {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
 
     def skipped(self) -> list[int]:
@@ -707,12 +711,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                 return self.claude(brief, session=session or self.fresh()["session_id"], then=then,
                                    role=role, model=model, fallback=fallback)
             problem = problem or self.tidy_closed()
-            # A builder that skipped every item with a question left no
-            # commit on purpose: the run waits on the answers (sd:9219).
-            items = [self.lead, *self.others]
-            if problem.startswith("the builder left no commit") and all(
-                    build.open_question(self.db, [item], self.row["asked_since"], pending=True) for item in items):
-                problem = f"{build.ASKED}{', '.join(f'sd:{item}' for item in sorted(items))}"
+            if problem.startswith("the builder left no commit") and (ending := self.no_commit(final)):
+                return self.finish("done", ending[0], empty=ending[1])
             return self.finish("blocked", problem) if problem else then
         if verdict["state"] == "denied":
             # The first denial at a step is a loss: `_settle` requeues it once, the call in its brief (pack
@@ -739,6 +739,28 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
                 return self.claude(asked, session=session, then=then, role=role, model=fallback)
             return self.finish(build.RATE_LIMITED, f"{verdict['why']}; log {self.log}")
         return self.finish("blocked", f"{verdict['why']}{sandbox_down(self.out('claude.err'))}; log {self.log}")
+
+    def no_commit(self, final: object) -> tuple[str, list[tuple[int, str]]] | None:
+        """How a run that left no commit on purpose ends (sd:16345): its detail, and each item the report says
+        needs no change with the reason. An item whose question waits on the operator needs an answer, whatever
+        the report says of it (sd:9219). None when an item has neither: the builder just left no commit."""
+        report = final.get("result") if isinstance(final, dict) else None
+        said = {int(item): reason.strip()[:REASON_MAX]
+                for item, reason in UNCHANGED.findall(report if isinstance(report, str) else "")}
+        items = sorted([self.lead, *self.others])
+        asked = [item for item in items
+                 if build.open_question(self.db, [item], self.row["asked_since"], pending=True)]
+        # Only a task ends by itself: a report item's end is the operator's, and a design is read first.
+        tasks = {row["id"] for row in self.db.execute(
+            f"SELECT id FROM item WHERE kind = 'task' AND id IN ({', '.join('?' for _ in items)})", items)}
+        tasks -= build.aboard(self.db, items)
+        unchanged = [(item, said[item]) for item in items if item not in asked and item in said and item in tasks]
+        if len(asked) + len(unchanged) < len(items):
+            return None
+        parts = [f"{build.NO_CHANGE}sd:{item} - {reason}" for item, reason in unchanged]
+        if asked:
+            parts.append(f"{build.NEEDS_ANSWER}{', '.join(f'sd:{item}' for item in asked)}")
+        return "; ".join(parts), unchanged
 
     def losses(self) -> int:
         """The losses earlier runs of this bundle had at this run's step: `_settle` retries while under `RETRIES`."""
@@ -809,9 +831,11 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         return (f"the tidy round closed {', '.join(f'sd:{item}' for item in new)}, which no commit before it "
                 f"closed" if new else "")
 
-    def commits(self, span: str) -> list[tuple[str, ...]]:
-        """`(sha, message)` of each commit in `span`, merges aside, as the lane reads citations; raises `Unread`."""
-        raw = _read([*self.tools.git, "-C", str(self.work), "log", "--no-merges", "--format=%H%x1f%B%x1e", span],
+    def commits(self, span: str, path: str = "") -> list[tuple[str, ...]]:
+        """`(sha, message)` of each commit in `span`, merges aside, as the lane reads citations; those on `path`
+        alone when given; raises `Unread`."""
+        raw = _read([*self.tools.git, "-C", str(self.work), "log", "--no-merges", "--format=%H%x1f%B%x1e", span,
+                     *(["--", f":(top,literal){path}"] if path else [])],
                     env=self.env)
         return [tuple(entry.strip("\n").split("\x1f", 1)) for entry in raw.split("\x1e") if "\x1f" in entry]
 
@@ -1171,7 +1195,7 @@ class DraftSupervisor(Supervisor):
         except Survivor as survivor:
             return self.finish("blocked", str(survivor))
 
-    def finish(self, outcome: str, detail: str, *, question: str | None = None) -> dict:
+    def finish(self, outcome: str, detail: str, *, question: str | None = None, empty: object = None) -> dict:
         self.ending = (outcome, detail, question)
         ended = draft.end(self.db, self.ident, outcome, detail)
         return ended or {"run": self.ident, "outcome": None, "why": "the run ended or moved before its last write"}
