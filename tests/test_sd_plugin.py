@@ -2947,12 +2947,14 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
         again = self.run_sd(*shlex.split(named[1])[1:])
         self.assertIn("not set in the workflow database", again.stderr)
-        # The core's own rows, and every other verb, still need a registered prefix.
-        for args in (("--shared", "skills.off"), ("--shared", "hoa.google_account"), ("aa.drive_writing_folder",)):
+        # The core's own rows, and every other verb, still need a registered prefix that declares the key.
+        for args, why in ((("--shared", "skills.off"), "no plugin registered"),
+                          (("--shared", "issues.categories"), "issues declares no `config` keys"),
+                          (("aa.drive_writing_folder",), "no plugin registered")):
             with self.subTest(args=args):
                 refused = self.run_sd("config", "unset", *args)
                 self.assertEqual(refused.returncode, 1, refused.stdout)
-                self.assertIn("no plugin registered", refused.stderr)
+                self.assertIn(why, refused.stderr)
 
     def test_the_shared_row_command_a_remove_names_keeps_the_kept_line(self) -> None:
         """Lane review of sd:13217: a remove named one `sd config unset` for its kept file line and for a
