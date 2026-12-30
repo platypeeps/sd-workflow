@@ -1252,7 +1252,9 @@ def runs_day(connection: sqlite3.Connection, now: str) -> dict:
     The build rows hold how the newest run ended; one that skipped its lead ended as the builds it delivered
     did. An earlier run has only its own outcome, and one the lane failed ended at its builder's last beat. `kind` is
     `failed`, `blocked` or `cancelled`, else `landed` when a merge delivered, before the next run, an item the run
-    delivered, never one it skipped, which may land from a build of its own; else `ended`, as a run waiting in the lane is. A read that failed is `error`, never no run.
+    delivered, never one it skipped, which may land from a build of its own, and before a later build of that item
+    started (`_others`): that merge is the later build's. Else `ended`, as a run waiting in the lane is. A read that
+    failed is `error`, never no run.
     """
     from sd_db import activity_reads, build, build_lane, teammate
 
@@ -1263,6 +1265,7 @@ def runs_day(connection: sqlite3.Connection, now: str) -> dict:
         for row in activity_reads.recent_runs(connection, since=_utc(since.timestamp())):
             bundles.setdefault(row["build"], {}).setdefault(row["id"], []).append(row)
         merged = [(mark["item"], datetime.fromisoformat(mark["at"])) for mark in activity_screen.merges(connection, since, clock)]
+        others = _others(bundles)
         rows = []
         for ident, bundle in bundles.items():
             runs: list[tuple[str, list[sqlite3.Row]]] = []
@@ -1293,6 +1296,7 @@ def runs_day(connection: sqlite3.Connection, now: str) -> dict:
                 items = [member["item"] for member in members if member["item"]]
                 if kind not in ("failed", "blocked", "cancelled"):
                     kind = "landed" if any(item == member["item"] and at >= started and (before is None or at < before)
+                                           and not any(build != ident and started < begun <= at for begun, build in others.get(item, ()))
                                            for item, at in merged for member in landing) else "ended"
                 rows.append({"run": run, "build": ident, "items": items, "repo": Path(lead["repo"] or "").name,
                              "teammate": lead["scope"] == teammate.SCOPE, "kind": kind,
@@ -1300,6 +1304,18 @@ def runs_day(connection: sqlite3.Connection, now: str) -> dict:
     except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
         return {"rows": [], "error": str(failure) or "the ended build runs could not be read"}
     return {"rows": sorted(rows, key=lambda row: (row["build"], row["started"])), "error": ""}
+
+
+def _others(bundles: dict[int, dict[str, list[sqlite3.Row]]]) -> dict[int, list[tuple[datetime, int]]]:
+    """Each item's runs as `(start, build)`, an open run too: a merge at or after a later build's start is not an
+    earlier build's (review of sd:16445). A build's own later run bounds it in `runs_day`."""
+    found: dict[int, list[tuple[datetime, int]]] = {}
+    for ident, bundle in bundles.items():
+        for members in bundle.values():
+            for member in members:
+                if member["item"]:
+                    found.setdefault(member["item"], []).append((_stamp(members[0], "created_at"), ident))
+    return found
 
 
 def _stamp(row: sqlite3.Row, name: str) -> datetime:
