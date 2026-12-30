@@ -644,17 +644,17 @@ class TheTimeline(ReaderCase):
         self.assertNotIn("sd:4 Last night", out["rows"])
         self.assertEqual(re.findall(r'<text class="axis"[^>]*>([^<]+)</text>', out["plot"]), ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00"])
         self.assertIn('<a href="/activity?kind=merge&amp;row=merge%3A41">', out["plot"])
-        # 1 November 2026 has 25 hours in Denver: midnight is 13 hours before noon.
-        self.doc["zone"] = {"name": "America/Denver", "error": ""}
-        self.TRACK = {**self.TRACK, "until": "2026-11-01T19:00:00Z", "landed": [
-            {"at": "2026-11-01T05:59:00Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"},
-            {"at": "2026-11-01T06:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
+        # 25 October 2026 has 25 hours in London: midnight is 13 hours before noon.
+        self.doc["zone"] = {"name": "Europe/London", "error": ""}
+        self.TRACK = {**self.TRACK, "until": "2026-10-25T12:00:00Z", "landed": [
+            {"at": "2026-10-24T22:59:00Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"},
+            {"at": "2026-10-24T23:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
         self.assertIn('<line class="land" x1="84.0"', self.run_timeline(pick)["R"]["plot"])
         self.TRACK = {**self.TRACK, "landed": []}
         self.assertIn("Nothing landed, failed, was filed or ran today.", self.run_timeline("ACT.events = []; ACT.sources = {};" + pick)["R"]["plot"])
         # A read at midnight itself has a chart, not a division by nothing.
-        self.TRACK = {**self.TRACK, "until": "2026-11-01T06:00:00Z", "landed": [
-            {"at": "2026-11-01T05:59:30Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"}, {"at": "2026-11-01T06:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
+        self.TRACK = {**self.TRACK, "until": "2026-10-24T23:00:00Z", "landed": [
+            {"at": "2026-10-24T22:59:30Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"}, {"at": "2026-10-24T23:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
         out = self.run_timeline(pick)["R"]
         self.assertNotIn("NaN", out["plot"])
         self.assertNotIn("sd:4 Last night", out["rows"])
