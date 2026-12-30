@@ -4140,7 +4140,8 @@ class Supervise(Case):
         reads it; another closed bundle and a build of one item do not, though the next closed press replaced the
         mark on the item, or an edit by hand dropped it."""
         for name, again, marked, carried in (("the same bundle", (0, 1), True, [0, 1]), ("another", (0, 2), True, []),
-                                           ("alone", (0,), False, []), ("its mate alone", (1,), False, [])):
+                                             ("alone", (0,), False, []), ("its mate alone", (1,), False, []),
+                                             ("alone, closed", (0,), True, [])):
             for ended in ("refused", "asked"):
                 with self.subTest(pressed=name, ended=ended):
                     self.setUp()
@@ -4165,7 +4166,7 @@ class Supervise(Case):
                         self.db.execute(f"UPDATE item SET fields = json_remove(fields, '$.{build.CLOSED}')")
                     # A fresh Build each time: the plain verb retries a bundle that ran, whole and on its branch.
                     press = build.queue_again if ended == "refused" else build.queue
-                    press(self.db, [self.items[n] for n in again], who="operator", closed=len(again) > 1)
+                    press(self.db, [self.items[n] for n in again], who="operator", closed=marked)
                     self.assertEqual(self.sent(self.next_brief()), carried)
 
     def test_a_build_refused_for_a_reopened_dependency_keeps_its_finding(self):
