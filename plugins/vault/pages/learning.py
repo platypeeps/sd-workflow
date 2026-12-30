@@ -1,7 +1,7 @@
 """Learning (sd:6260, sd:6261, sd:15772): the vault's books, articles, courses and videos as one list, and the vault's areas.
 
 A page of the built-in plugin Vault (sd:15850), at `/vault/learning`. It reads one JSON document, `/api/vault/learning`,
-built here from the vault's learning base rows (`records.list_rows(connection, "learning")`, the `sdw.learning` kind).
+built here from the vault's learning base rows (`records.list_rows(connection, "learning")`).
 Nothing here writes: a row's stage and kind stay as the store holds them. `/api/vault/areas` is the vault tile that the
 Notes page draws while this plugin is on.
 
@@ -18,7 +18,7 @@ row's stage in the page's words (`READ`, `WATCHED`); a stage the map does not na
 `http` or `https` is no link: `url` is empty and `url_text` keeps what the row holds, so the page shows it as text.
 
 **Categories (pack sd:7669).** Books and videos each have a small fixed set, `CATEGORIES`, chosen from the vault's rows; each
-document says its own in the kind's declared `category` field, which `sd store set sdw.learning TITLE category X`
+document says its own in the kind's declared `category` field, which `sd store set <prefix>.learning TITLE category X`
 writes. The document sends the set and each row's `category` as text, one off the set too, for Details and search.
 Each row's `filed` (pack sd:7695) is the tile it counts under: the first of its values the set names, compared
 case-insensitively and spelled as the set spells it, else "", which the page files under Other. A list such as
@@ -150,11 +150,13 @@ def videos(connection, *, now: str) -> dict:
 
 def _read(read):
     """The list, each row with its area: the item's own (`fields.area`), else its repo's (sd:15772)."""
+    from sd_dashboard import v2
     from sd_dashboard.places import placer
 
     doc, area = learning(read.connection, now=read.now), placer(read.connection)
     for row in doc["rows"]:
         row["area"] = area(repo=row.pop("repo"), own=row.pop("own"))
+    doc["add"] = v2.run_action("learning.add")  # the writing plugin's, which Add book and Add video post (sd:16366)
     return doc
 
 

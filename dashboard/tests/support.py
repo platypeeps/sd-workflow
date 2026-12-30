@@ -57,6 +57,28 @@ def with_built_ins(case, *only: str) -> None:
     case.assertEqual(plugins.SKIPPED, [])
 
 
+def with_actions(case, *endings: str, prefix: str = "pen", more: tuple = ()) -> dict:
+    """The built-in plugins, and a stand-in for the writing plugin whose page declares the Run action `<prefix>.<ending>` for
+    each (sd:16366). It answers the stand-in's `sd plugin list` entry; `more` holds such entries, installed beside it."""
+    from sd_dashboard import pack_module
+    from sd_dashboard.v2 import plugins
+
+    folder = Path(case.tmp.name) / prefix / "pages"
+    folder.mkdir(parents=True)
+    (folder / f"{prefix}.html").write_text("<!doctype html><title>Stand-in</title>", encoding="utf-8")
+    (folder / f"{prefix}.py").write_text(
+        "from sd_dashboard.v2.pages import Action, Page\n"
+        f"PAGE = Page(section='{prefix}', routes=('/{prefix}',), html='{prefix}.html', item='sd:16366', actions=tuple(\n"
+        f"    Action('{prefix}.' + name, name, lambda connection, values, jobs: (200, {{'took': values}})) for name in {endings!r}))\n",
+        encoding="utf-8")
+    entry = {"prefix": prefix, "root": str(folder.parent), "readable": True, "head": None, "pages": str(folder)}
+    pack = pack_module("sd_main_plugin")
+    case.addCleanup(plugins.install, [])
+    plugins.install([*(pack.describe(root) for root in pack.shipped().values()), *more, entry])
+    case.assertEqual(plugins.SKIPPED, [])
+    return entry
+
+
 def built_ins_off() -> None:
     """This test's machine config with every built-in plugin off (sd:16113), for a test about its own fixture plugins."""
     from sd_dashboard import pack_module

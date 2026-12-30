@@ -40,31 +40,11 @@ RULES = {
 #: The pack's own slug: its badge, clone URL, action address and documentation site name it.
 OWN = re.compile(r"platypeeps(?:/|\.github\.io/)(?:sd-workflow|sd-ai-command-pack)\b", re.IGNORECASE)
 
-#: Plugin kinds that still sit in core until their page moves to its plugin.
-_SDW = "leaves core when the sdw plugin serves its pages (sd:11262)"
-
 ALLOWED = {
     ("*", SELF): "spells the patterns it searches for",
     ("*", "docs/work/"): "dated design records: history a later reader needs, not a default the pack runs",
     ("org", "AGENTS.md"): "the maintainer's own agent instructions name the companion checkouts they work in",
     ("org", "LICENSE"): "the copyright holder is the pack's publisher, a fact, not a default",
-    ("plugin", "dashboard/REFERENCE.md"): _SDW,
-    ("plugin", "dashboard/RUNTIME-REFERENCE.md"): _SDW,
-    ("plugin", "dashboard/docs/pages/briefs.md"): _SDW,
-    ("plugin", "dashboard/docs/pages/notes.md"): _SDW,
-    ("plugin", "dashboard/sd_dashboard/briefs_screen.py"): _SDW,
-    ("plugin", "plugins/vault/pages/learning.py"): _SDW,
-    ("plugin", "dashboard/sd_dashboard/notes_screen.py"): _SDW,
-    ("plugin", "dashboard/sd_dashboard/run_actions.py"): _SDW,
-    ("plugin", "plugins/notes/pages/notes.html"): _SDW,
-    ("plugin", "plugins/notes/pages/notes.py"): _SDW,
-    ("plugin", "plugins/briefs/pages/static/topics.js"): _SDW,
-    ("plugin", "plugins/vault/pages/static/learning.js"): _SDW,
-    ("plugin", "plugins/notes/pages/static/notes.js"): _SDW,
-    ("plugin", "dashboard/tests/test_run_actions.py"): _SDW,
-    ("plugin", "dashboard/tests/test_v2_briefs.py"): _SDW,
-    ("plugin", "dashboard/tests/test_v2_vault.py"): _SDW,
-    ("plugin", "dashboard/tests/test_v2_notes.py"): _SDW,
 }
 
 
