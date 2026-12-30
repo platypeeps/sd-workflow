@@ -58,6 +58,7 @@ from .build_lane import _skip
 from .database import transaction
 from .runner import restoration_pending
 from .ship import this_host
+from .workflow import change_status
 from .writes import (
     add_note,
     create_item,
@@ -112,15 +113,21 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
 def _empty(connection, row: dict, unchanged: dict[int, str], stamp: str) -> None:
     """End each build of run `row`, which rightly left no commit (sd:16345): a member in `unchanged` is done with
     its reason; any other goes back to ready, unparked, where its question holds every fresh build
-    (`build_asked.asked`). An item moved by hand since the claim stays where it was put."""
+    (`build_asked.asked`). A close is a delivery's (sd:16448): an open action stays owed, and a recurring task
+    opens its next occurrence. An item moved by hand since the claim stays where it was put."""
     for member in _members(connection, row["build"]):
         reason = unchanged.get(member["item"])
-        status, target, why = (("cancelled", "ready", f"build run {row['id']} left no commit; it waits on its question")
-                               if reason is None else ("done", "done", f"build run {row['id']}: {NO_CHANGE}{reason}"))
         connection.execute("UPDATE build SET status = ?, ended = ?, result = ? WHERE id = ?",
-                           (status, stamp, row["detail"] if reason is None else NO_CHANGE + reason, member["id"]))
-        if connection.execute("SELECT status FROM item WHERE id = ?", (member["item"],)).fetchone()[0] == "in_progress":
-            transition(connection, member["item"], target, who="build", reason=why)
+                           ("cancelled" if reason is None else "done", stamp,
+                            row["detail"] if reason is None else NO_CHANGE + reason, member["id"]))
+        if connection.execute("SELECT status FROM item WHERE id = ?", (member["item"],)).fetchone()[0] != "in_progress":
+            continue
+        if reason is None:
+            transition(connection, member["item"], "ready", who="build",
+                       reason=f"build run {row['id']} left no commit; it waits on its question")
+        else:
+            change_status(connection, member["item"], "done", who="build", followups=(),
+                          reason=f"build run {row['id']}: {NO_CHANGE}{reason}")
 
 
 class Probe:
