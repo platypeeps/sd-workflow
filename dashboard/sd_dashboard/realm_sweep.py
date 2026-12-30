@@ -1,7 +1,7 @@
 """What a headless `claude -p` run started from the dashboard shares, whoever starts it.
 
 The Work and Personal sweeps this module ran live in the mail plugin (`sd_mail_realm_sweep`, sd:13652). It keeps its
-name because `research_experiments`, `research_slides`, `sd_research_publish_queue` and the hoa, research and mail plugins import
+name because `research_experiments`, `research_slides`, `sd_research_publish_queue` and the plugins import
 these parts by it:
 
 - `ask`, the bounded run and the judging of its reply; `claude_binary`, `write_record` and `alive`, around it;
@@ -38,8 +38,8 @@ REAP_SECONDS = 5
 #: The sweep settings (sd:5109) and what each holds, as Settings lists them. The mail plugin
 #: reads them; they stay here because their rows are the core's and Settings edits them with no plugin registered.
 SETTINGS = {
-    "sweep.personal.mail_query": "The Personal sweep's Gmail search. Leave out the HOA aliases (-to:, -from:): the HOA sweep reads them, and the sent-mail read keeps those exclusions.",
-    "sweep.personal.drive_exclude": "Shared Drives the Personal sweep skips, comma-separated: the HOA Drives.",
+    "sweep.personal.mail_query": "The Personal sweep's Gmail search. Leave out an address another sweep reads (-to:, -from:); the sent-mail read keeps those exclusions.",
+    "sweep.personal.drive_exclude": "Shared Drives the Personal sweep skips, comma-separated: those another sweep reads.",
     "sweep.work.mail_query": "The Work sweep's Gmail search. The sent-mail read keeps the terms it leaves out (-term).",
     "sweep.work.drive_exclude": "Shared Drives the Work sweep skips, comma-separated.",
     "sweep.work.notion_scope": "The Notion teamspaces or pages the Work sweep searches. Unset skips Notion.",

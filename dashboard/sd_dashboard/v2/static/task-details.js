@@ -13,7 +13,7 @@
 //               'place' on a place page, where Done is every row's primary act, its acknowledge (sd:5752)
 //     got       a Details reading answered (Tasks' linked item, sd:5462): true selects it
 //     unread    a Details reading failed, with why (Tasks' linked item, sd:16020): its row's `unread`, so nothing runs on it
-//     draftFirst  a task whose first action is Draft email, not its next status (HOA's followups, sd:5671)
+//     draftFirst  a task whose first action is Draft email, not its next status (a followup list's, sd:5671)
 //     empty, note, foot, more   the page's lines: nothing selected, under the title, the footer, a link to Tasks
 //     landed    marks a landed write's card
 //     lead      whether the store takes a lead (tasks_screen.has_lead, pack sd:5648): the Lead field shows and writes
@@ -181,7 +181,7 @@
     const bound = seconds => seconds && typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(seconds * 1000) : undefined;
     const unknown = e => Object.assign(new Error(`${e && e.name === 'TimeoutError' ? `the dashboard did not answer within ${WRITE_SECONDS} s`
       : `no answer (${(e && e.message) || e})`}, so whether it changed is not known; the rows were read again`), { unknown: true });
-    // sd:11416 review: a write can move its row out of the host's read (a shorter lead schedules it, as on HOA), so an
+    // sd:11416 review: a write can move its row out of the host's read (a shorter lead schedules it, as on an area's page), so an
     // Undo, which carries the revision its write answered, falls back to the row that write wrote; the revision checks hold.
     const pending = new Map(), wrote = new Map();
     function write(key, path, body, { sent, check, rev, wait, seconds } = {}) {
@@ -625,8 +625,8 @@
       // as a Gmail draft with no recipient. Nothing sends it. It asks first, since it runs a model and writes to Gmail. An
       // answered refusal reads the rows again: a failure writes a note, so the row's revision moved. A post with no answer
       // may have saved a draft, so it says that. No Undo: the draft stays in Gmail for the operator to send or delete.
-      // sd:5671: HOA's Draft followup posted this route too; merged here, it keeps its key d, and a host's draftFirst rows
-      // (HOA's followups) take it as their first action.
+      // sd:5671: an area page's Draft followup posted this route too; merged here, it keeps its key d, and a host's draftFirst rows
+      // take it as their first action.
       { id: 'item.email', on: 'item', label: 'Draft email', key: 'd', risk: 'safe', askFirst: true, executes: true, icon: 'mail',
         primary: o => draftFirst(T(o)),
         does: 'Has Claude draft an email about this task in Gmail; sends nothing.',
@@ -828,16 +828,16 @@
         // sd:13589: a folder row keeps its repo, so a repo-less kind, whose save clears it, is not offered.
         (KINDS.includes(t.kind) ? KINDS : [t.kind, ...KINDS]).filter(k => k === t.kind || !(t.repo_locked && REPO_LESS.includes(k))).map(k => html`<option value="${k}"${k === t.kind ? html` selected` : ''}>${k}</option>`)}</select></dd>`;
     }
-    // pack sd:8021: Area, the item's own place (sd task edit --area, pack sd:8010): Home, HOA, Personal or a realm (pack sd:8062) shows it in that tab
+    // pack sd:8021: Area, the item's own place (sd task edit --area, pack sd:8010): Personal, a plugin's area or a realm (pack sd:8062) shows it in that tab
     // alone; None lets its repo place it. `area_set` says the row's area is its own, not the repo rule's.
-    // pack sd:8062: Personal and each dashboard.realms realm (SHELL_REALMS) are areas too.
-    const AREAS = [['', 'None'], ['home', 'Home'], ['hoa', 'HOA'], ['personal', 'Personal'],
-      ...(window.SHELL_REALMS || []).filter(r => /^[a-z0-9][a-z0-9-]*$/.test(r.id) && !['home', 'hoa', 'personal', 'all'].includes(r.id)).map(r => [r.id, r.label])];
+    // The shell's areas (SHELL_AREAS: Personal and each plugin's), then a dashboard.realms realm no plugin stands for (pack sd:8062).
+    const AREAS = [['', 'None'], ...(window.SHELL_AREAS || []).map(a => [a.id, a.label])];
+    (window.SHELL_REALMS || []).forEach(r => { if (/^[a-z0-9][a-z0-9-]*$/.test(r.id) && r.id !== 'all' && !AREAS.some(a => a[0] === r.id)) AREAS.push([r.id, r.label]); });
     const ownArea = t => t.area_set ? t.area : '';
     const areaName = v => AREAS.find(a => a[0] === (v || ''))?.[1] || v;
     function areaField(t, dis) {
       return html`<dt><label for="det-area">Area</label>${hint('Area', 'The area you pick shows the item there alone, whatever its repo; None lets its repo place it.')}</dt><dd><select id="det-area" class="fld"${dis}>${
-        AREAS.map(([v, name]) => html`<option value="${v}"${v === ownArea(t) ? html` selected` : ''}>${name}</option>`)}</select></dd>`;
+        (AREAS.some(a => a[0] === ownArea(t)) ? AREAS : [...AREAS, [ownArea(t), ownArea(t)]]).map(([v, name]) => html`<option value="${v}"${v === ownArea(t) ? html` selected` : ''}>${name}</option>`)}</select></dd>`;
     }
     // The repos a task can move to: every registered one (the capture's list) once read, else the ones these rows name.
     function repoOptions(t, list) {

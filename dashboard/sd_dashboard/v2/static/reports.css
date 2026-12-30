@@ -18,7 +18,7 @@
 #view-reports .ledger tbody tr[data-picked] .g::after { content: " ✓"; color: var(--color-accent); }
 #view-reports .ledger .day td { height: auto; padding: var(--space-sm) var(--space-xs) var(--space-2xs); font: 600 var(--text-2xs)/1 var(--font-label); letter-spacing: 0.09em; text-transform: uppercase; color: var(--color-muted); background: transparent; cursor: default; border-bottom: var(--rule-hair) solid var(--color-rule); }
 
-/* Details additions. A report's Details: report-details.css (sd:5636), shared with the HOA and Home pages. */
+/* Details additions. A report's Details: report-details.css (sd:5636), shared with the area pages. */
 .rel { border-bottom: 1px dotted var(--color-rule); cursor: pointer; }
 .details .done { font: 500 var(--text-sm)/1 var(--font-data); color: var(--color-ok); display: inline-flex; align-items: center; gap: var(--space-2xs); min-height: var(--row-touch); }
 

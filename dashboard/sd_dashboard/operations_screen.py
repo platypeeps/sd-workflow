@@ -17,7 +17,7 @@ def _signal_name(number):
 def one_snapshot(connection):
     """One deferred read transaction around a page's reads, so they compare one snapshot of the store.
 
-    Tasks, Places, HOA and Reports read through it. Deferred: the connection is read-only and `isolation_level=None`,
+    Tasks, Places and Reports read through it. Deferred: the connection is read-only and `isolation_level=None`,
     and WAL keeps a reader's snapshot from its first read to its COMMIT. Inside a caller's transaction it adds none.
     """
     if connection.in_transaction:
