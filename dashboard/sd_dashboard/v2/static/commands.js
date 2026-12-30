@@ -22,12 +22,14 @@
   // the page's next press carries the moved revision; Fix, Grill, Apply answers and Apply review each take it.
   // sd:6964: `login(o)` is a report's expired login (job_failures.login): no session can sign in for the operator, so Fix
   // then opens that login's row on Jobs > Schedules, where Sign in is, and asks nothing first.
+  // sd:16360: with the Jobs plugin off no page holds that row, so Fix is off and says so.
+  const noJobs = () => window.SHELL_PAGES && !window.SHELL_PAGES.Jobs ? 'an expired login: its Sign in is on Jobs, and the Jobs plugin is off' : '';
   // sd:11306: sections.js sets SHELL_HERDR to why herdr cannot start a session here, or ''; each herdr command is then off.
   // sd:16358: null is the Sessions plugin off: no page draws a herdr command (`hidden`, shell.js), and none runs.
   const noSessions = () => window.SHELL_HERDR === null;
   const noHerdr = () => noSessions() ? 'the Sessions plugin is off' : window.SHELL_HERDR || '';
   function fix(on, { item, report, login = () => null, when = () => true, post, again = () => {} }) {
-    return { id: `${on}.fix`, on, label: 'Fix', hidden: o => noSessions() && !login(o), does: o => login(o) ? 'Opens the expired login\'s row on Jobs, where Sign in is.' : report(o) ? 'Asks first, then opens a Claude session (herdr) to fix this report.' : 'Asks first, then opens a Claude session (herdr) to build this item.', key: 'f', risk: 'safe', askFirst: o => !login(o), executes: true, icon: 'bot', when: o => (!login(o) && noHerdr()) || when(o),
+    return { id: `${on}.fix`, on, label: 'Fix', hidden: o => noSessions() && !login(o), does: o => login(o) ? 'Opens the expired login\'s row on Jobs, where Sign in is.' : report(o) ? 'Asks first, then opens a Claude session (herdr) to fix this report.' : 'Asks first, then opens a Claude session (herdr) to build this item.', key: 'f', risk: 'safe', askFirst: o => !login(o), executes: true, icon: 'bot', when: o => (login(o) ? noJobs() : noHerdr()) || when(o),
       cli: o => login(o) ? `no CLI: opens ${login(o).href}` : 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
       sends: o => login(o) ? `GET ${login(o).href}` : `POST /api/sessions/items/${item(o)}/fix {revision}`,
       consequence: o => report(o)

@@ -1,5 +1,5 @@
 // Facets (sd:16400): a view of Jobs, one row per installed job and one column per facet a standing job should state, from
-// /api/health/jobs (job_facets.py reads the job's file). Cadence and status are launchd's, worded here with health.js's own
+// /api/jobs/schedules (job_facets.py reads the job's file). Cadence and status are launchd's, worded here with health.js's own
 // functions, so this script loads after it. A dashed box is a gap, a glyph is something to look at. Read-only.
 (() => {
   const { html, put, plural, cells } = window.markup;
@@ -117,7 +117,7 @@
   // The page's views share one clock: the times here count from this view's own reading.
   const clock = () => { if (!shown()) return; if (read) document.body.dataset.observed = read; else delete document.body.dataset.observed; };
   function adopt(doc) {
-    const s = doc.schedules || {}, source = '/api/health/jobs';
+    const s = doc.schedules || {}, source = '/api/jobs/schedules';
     known = Array.isArray(s.jobs); read = doc.read || ''; clock();
     JOBS = (known ? s.jobs : []).map(j => ({ ...j, id: `facets:${j.name}`, facets: { ...j.facets, cadence: cadence(j), status: status(j) } }));
     // What wants a look leads, then the jobs with the most gaps.
@@ -136,7 +136,7 @@
     window.PAGE_LIST = { when: shown, rows: () => $('facets-rows').querySelectorAll('tr[data-id]'), current: () => selected, select: id => select(id), clear: clearAll };
     clock(); address(); // another view of the page wrote its own query
     if (reader) { select(selected); reader.load(); return; } // a retry on Schedules may have changed a row
-    reader = window.shell.read({ source: '/api/health/jobs', what: 'the jobs', slot: 'state-facets', active: shown,
+    reader = window.shell.read({ source: '/api/jobs/schedules', what: 'the jobs', slot: 'state-facets', active: shown,
       adopt, clear: () => { JOBS = []; known = false; read = ''; clock(); }, draw, current: () => selected, first: () => listed()[0]?.id, select, unselect });
     reader.load();
   });

@@ -338,7 +338,7 @@ def job_rows(jobs: list[dict], logs_dir: Path | None) -> list[dict]:
         log = None if logs_dir is None else logs_dir / f"{name}.log"
         if state in ("failed", "interrupted"):
             logged = _log_time(log)
-            retry = f"launchctl kickstart {service}" if service else "retry on Jobs, under Schedules"
+            retry = f"launchctl kickstart {service}" if service else "press Retry: launchd names no service"
             row.update(detail=logged, retry=retry, job=name, exit=code, at=_log_at(log),
                        revision=job.get("revision"), capability=(job.get("capabilities") or {}).get("retry"))
         if state == "failed":

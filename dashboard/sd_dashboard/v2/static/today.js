@@ -61,9 +61,11 @@ window.TODAY_PINNED = [];
   const BRIEFS = !window.SHELL_PAGES || !!window.SHELL_PAGES.Briefs;
   // sd:16357: with the Decide plugin off no link goes to it.
   const DECIDE = !window.SHELL_PAGES || !!window.SHELL_PAGES.Decide;
+  // sd:16360: Jobs is a built-in plugin; with it off its jobs and reports stay here, with their commands and no link.
+  const JOBS = !window.SHELL_PAGES || !!window.SHELL_PAGES.Jobs;
   if (!DECIDE) document.getElementById('foot-decide').remove();
-  const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/machines#view=sessions', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
-    lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/jobs#view=reports', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
+  const SRC = { jobs: ['Jobs', 'activity', JOBS ? '/jobs#view=jobs' : '', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/machines#view=sessions', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
+    lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', JOBS ? '/jobs#view=reports' : '', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
   const TYPE = { job: 'job', pr: 'pull request', ahead: 'repo', dirty: 'repo', pinned: 'repo', worktree: 'sessions', dark: 'collector', item: 'work item',
     report: 'report', mail: 'mail thread', lane: 'lane entry', flaky: 'flaky head', group: 'group', triage: 'decision queues' };
@@ -221,10 +223,10 @@ window.TODAY_PINNED = [];
     });
     runs.forEach(b => found.set(`run:${b.run}`, { obj: { type: 'build run', label: `Build run ${b.run}` }, draw: () => runDetails(b) }));
     (T.landed || []).forEach(m => found.set(`landed:${m.item}`, { obj: { type: 'delivered item', label: m.what, item: m.item }, draw: () => landedDetails(m) }));
-    [['jobs', 'Job', '/jobs#view=jobs', 'Schedules'], ['briefs', 'Brief', '/briefs', 'Briefs']].forEach(([k, kind, href, where]) => (T[k] || [])
+    [['jobs', 'Job', SRC.jobs[2], 'Schedules'], ['briefs', 'Brief', '/briefs', 'Briefs']].forEach(([k, kind, href, where]) => (T[k] || [])
       .filter(m => !ALL.has(m.id)).forEach(m => found.set(m.id, { obj: { type: 'day mark', label: m.what }, draw: () => html`<p class="kind"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> ${kind} · not listed</p>
         <h2>${m.what}</h2><dl><dt>At</dt><dd>${whenAt(m.at)}</dd></dl>
-        <p class="why">This mark's row is no longer on Needs you: it was snoozed, marked seen, or a later read cleared it.</p><p><a href="${href}">Open ${where}</a></p>` })));
+        <p class="why">This mark's row is no longer on Needs you: it was snoozed, marked seen, or a later read cleared it.</p>${href ? html`<p><a href="${href}">Open ${where}</a></p>` : ''}` })));
     return found;
   }
   function liveDetails(item, rows, b, n) {
@@ -1560,7 +1562,7 @@ window.TODAY_PINNED = [];
         const more = t > now ? '' : t !== last ? 'Result not kept: launchd holds only the last one' : j.why ? `Why: ${j.why}` : '';
         marks.push({ band: 'job', arc: [Math.max(0, m - DIAL_SLOT), Math.min(1440, m + DIAL_SLOT)], cls: t === last && failed ? 'd-job failed' : 'd-job', at: t, past: t <= now,
           g: t > now || (t === last && j.state === 'running') ? 'queued' : t !== last ? '' : failed ? 'warning' : ok ? 'ok' : 'caution',
-          more, title: `${j.name}, ${clockAt(t)}${said ? `, ${said}` : ''}`, what: `${j.name}${said && t <= now ? `, ${said}` : ''}`, next: `${j.name} runs`, label: 'job', href: '/jobs#view=jobs' }); });
+          more, title: `${j.name}, ${clockAt(t)}${said ? `, ${said}` : ''}`, what: `${j.name}${said && t <= now ? `, ${said}` : ''}`, next: `${j.name} runs`, label: 'job', href: SRC.jobs[2] }); });
     });
     ((hasCalendar() && AG.doc || {}).rows || []).forEach(e => {
       const answer = { declined: 'declined', tentative: 'maybe', needsAction: 'not answered' }[e.response] || '', no = e.response === 'declined';
@@ -1622,7 +1624,7 @@ window.TODAY_PINNED = [];
     const often = ((DOC.jobs_day || {}).rows || []).filter(j => !j.slots.length).length, fold = (said, list) => list.length
       ? html`<details class="dial-fold"><summary>${said}</summary><ul class="dial-next" aria-label="${said}">${list.map(row)}</ul></details>` : '';
     const key = html`<ul class="dial-key" aria-label="Bands, outside in">${cal ? html`<li>${unread.meet ? dialSaid(ag && ag.state === 'partial' ? 'Meetings, in part' : 'Meetings were not read', unread.meet) : html`Meetings: Calendar, read <time datetime="${ag.read}">${clockAt(ag.read)}</time>`}</li>` : ''}
-      <li>${unread.job ? dialSaid('Job slots were not read', unread.job) : `Jobs: launchd slots and the last result${often ? `; ${plural(often, 'job')} that ${often === 1 ? 'runs' : 'run'} more often ${often === 1 ? 'is' : 'are'} on Jobs, not drawn` : ''}`}</li>
+      <li>${unread.job ? dialSaid('Job slots were not read', unread.job) : `Jobs: launchd slots and the last result${often ? `; ${plural(often, 'job')} that ${often === 1 ? 'runs' : 'run'} more often ${often === 1 ? 'is' : 'are'} ${JOBS ? 'on Jobs, ' : ''}not drawn` : ''}`}</li>
       <li>${unread.run ? dialSaid(`${(DOC.builders || {}).error ? 'Builder' : 'Finished builder'} runs were not read`, unread.run) : 'Builders: start to end, or to due while one runs'}</li></ul>`;
     const quiet = !marks.length && !unread.run && !unread.job && !unread.meet;
     put($('dial-side'), quiet ? html`<p class="dial-empty"><b>Nothing on the day yet.</b> No ${cal ? 'meeting, ' : ''}job slot or builder run.</p>${key}`
@@ -1870,7 +1872,7 @@ window.TODAY_PINNED = [];
         primary: o => o.group === 'group:late', when: o => o.group === 'group:late' || 'only the past-due group triages',
         cli: () => 'sd today', run: go('/tasks?view=list&due=overdue&realm=all', 'Tasks opens on the past-due items') },
       { id: 'today.group.open', on: 'item group', label: 'Open', does: 'Opens the members on Tasks, Writing (posts to send) or Reports (pull requests).', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false,
-        primary: o => o.group !== 'group:late', cli: () => 'sd today',
+        primary: o => o.group !== 'group:late', when: o => o.group !== 'group:pr-attention' || JOBS || 'the Jobs plugin is off, and its Reports hold these', cli: () => 'sd today',
         run: o => { location.href = { 'group:ready': '/sdw/writing', 'group:pr-attention': '/jobs?job=pr-attention#view=reports' }[o.group] || '/tasks?view=list&realm=all'; return 'Opens'; } },
       { id: 'today.group.snooze', on: 'item group', label: 'Snooze all 1w', does: 'Hides every member for a week, one snooze each.', key: 'z', risk: 'safe',
         askFirst: o => o.members.length > BULK, consequence: o => `Writes ${o.members.length} snoozes, one per member; each member comes back on its own after a week or by Unsnooze.`,

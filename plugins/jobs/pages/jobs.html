@@ -2,10 +2,10 @@
 <!--
   Jobs (sd:15977), at /jobs: what runs on a schedule, and what it said. Four views, each drawn by its own script, which adds
   the views whose panel this document holds and reads its document when its view first shows:
-    Schedules  health.js, /api/health/jobs: each launchd job and the credentials the jobs need (Health's Jobs view until then).
-    Reports    reports.js, /api/reports: the newest 200 database reports (sd:2121). It owns the badge and the head's count, so it
+    Schedules  health.js, /api/jobs/schedules: each launchd job and the credentials the jobs need (Health's Jobs view until then).
+    Reports    reports.js, /api/jobs: the newest 200 database reports (sd:2121). It owns the badge and the head's count, so it
                reads when the page opens. Writes: report acknowledge, its Undo, resolve and job retry.
-    Facets     job-facets.js, /api/health/jobs (sd:16400): what each job's file states about itself, a row per job. Read-only.
+    Facets     job-facets.js, /api/jobs/schedules (sd:16400): what each job's file states about itself, a row per job. Read-only.
     Cadence    cadence.js, /api/briefs: each brief source's days (the Brief Cadence page until then).
   Each view has its own lamp strip, and the shell shows the strip of the view on screen (data-views). Nothing here is sample data.
 -->
@@ -22,9 +22,9 @@
 <link rel="stylesheet" href="/ui/shell.css">
 <link rel="stylesheet" href="/ui/annunciator-strip.css">
 <link rel="stylesheet" href="/ui/health.css">
-<link rel="stylesheet" href="/ui/reports.css">
-<link rel="stylesheet" href="/ui/job-facets.css">
-<link rel="stylesheet" href="/ui/cadence.css">
+<link rel="stylesheet" href="/ui/jobs/reports.css">
+<link rel="stylesheet" href="/ui/jobs/job-facets.css">
+<link rel="stylesheet" href="/ui/jobs/cadence.css">
 <link rel="stylesheet" href="/ui/report-details.css">
 </head>
 <body data-page="Jobs" data-scope="fleet">
@@ -97,10 +97,10 @@
 <script src="/ui/snooze.js"></script>
 <script src="/ui/commands.js"></script>
 <script src="/ui/report-details.js"></script>
-<script src="/ui/reports.js"></script>
+<script src="/ui/jobs/reports.js"></script>
 <script src="/ui/health.js"></script>
-<script src="/ui/job-facets.js"></script>
-<script src="/ui/cadence.js"></script>
+<script src="/ui/jobs/job-facets.js"></script>
+<script src="/ui/jobs/cadence.js"></script>
 <script src="/ui/shell.js"></script>
 </body>
 </html>

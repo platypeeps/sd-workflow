@@ -10,6 +10,8 @@ const { html, put, plural, cells, tile } = window.markup;
 // sd:15977: Machines holds health.js's views too. The first script to declare a view owns the badge and the subhead; while
 // another script's view shows, `view` is null and this one draws nothing outside its own panels.
 const HAS = id => !!document.getElementById(`view-${id}`);
+// sd:16360: with the Jobs plugin off nothing here leads to it.
+const JOBS = !window.SHELL_PAGES || !!window.SHELL_PAGES.Jobs;
 const REPOS_AT = HAS('repos') ? '' : (window.SHELL_PAGES?.Repos || '');
 if (HAS('repos')) window.PAGE_AREAS = 'repos';
 const OWNER = !window.PAGE_VIEWS;
@@ -989,7 +991,7 @@ function machineDetails(host, open) {
     ${m.tiles.map(x => html`<h3>${x.label}</h3>${x.id === 'fallback' ? html`<p class="why">${host} takes over as hub when the hub is lost. The test rehearses that on ${host} and leaves it as it is.</p>` : ''}
       <ul class="reasons">${x.actions.map(a => html`<li>${a.label}: ${ranOf(a.last)}${a.last?.output ? html` <details><summary>Output${a.last.cut ? ', the end' : ''}</summary><pre class="mono">${a.last.output}</pre></details>` : ''}</li>`)}</ul>
       <p class="tile-acts">${x.actions.map(a => html`<button class="btn" type="button" data-tile="${x.id}" data-tile-act="${a.label}" title="${a.help || a.command}"${RUNS.has(a.last?.state) ? html` aria-busy="true" disabled` : ''}>${a.label}</button>`)}</p>`)}
-    <h3>Open</h3><p><a href="#view=machine" data-machine-health="${host}">Every finding on ${host}</a>${REPOS_AT || HAS('repos') ? html` · <a href="${REPOS_AT}#view=repos">Repos</a>` : ''}${HAS('sessions') ? html` · <a href="#view=sessions">Sessions</a>` : ''}${m.hub ? html` · <a href="/jobs#view=jobs">Jobs</a>` : ''}</p>
+    <h3>Open</h3><p><a href="#view=machine" data-machine-health="${host}">Every finding on ${host}</a>${REPOS_AT || HAS('repos') ? html` · <a href="${REPOS_AT}#view=repos">Repos</a>` : ''}${HAS('sessions') ? html` · <a href="#view=sessions">Sessions</a>` : ''}${m.hub && JOBS ? html` · <a href="/jobs#view=jobs">Jobs</a>` : ''}</p>
     ${m.sat && shell.commands.get('sats:request') ? html`<h3>Act</h3>${shell.commands.bar('sats:request')}` : ''}`);
   swap(); shell.setContext(host);
   if (open) shell.openPane('tab-details');
@@ -1136,7 +1138,7 @@ const LISTED = window.PAGE_LIST;
 window.PAGE_REPO = o => o && o.type === 'repo' ? o.path : null;
 
 window.PAGE_COMMANDS = [...(window.PAGE_COMMANDS || []),
-  { label: 'Show scheduled jobs', icon: 'calendar-clock', run: () => location.href = '/jobs#view=jobs' },
+  ...(JOBS ? [{ label: 'Show scheduled jobs', icon: 'calendar-clock', run: () => location.href = '/jobs#view=jobs' }] : []),
   // sd:15784: only where the Repos page is; without it the address would name a view this document does not hold.
   ...(REPOS_AT || HAS('repos') ? [{ label: 'Open system repo settings', icon: 'settings', run: () => location.href = `${REPOS_AT}?repo=${encodeURIComponent('~/repos/system')}#view=repos` }] : []),
 ];

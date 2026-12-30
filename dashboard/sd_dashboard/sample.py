@@ -42,7 +42,7 @@ OFF = "Sample data: this control is off. Install sd to use it."
 #: reads this machine's processes and jobs. `test_a_page_that_is_on_touches_only_the_sample` watches each one here.
 READS = re.compile(
     r"/api/(?:now|queue(?:/builds|/runner)?|tasks(?:/[1-9][0-9]{0,18}|/sweep/status)?|items/[1-9][0-9]{0,18}/capture-context"
-    r"|capture-repos|palette|activity(?:/wins)?|reports|messages"
+    r"|capture-repos|palette|activity(?:/wins)?|messages"
     r"|documents|designs|usage(?:/strip)?"
     r"|contributions(?:/page)?|shadow/state|today/github|github/(?:dependabot|tracked)|settings|help)")
 OFF_PAGE = "Sample data: this page is off. It would show your machine or its files. Install sd to use it."

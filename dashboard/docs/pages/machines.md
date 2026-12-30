@@ -57,7 +57,8 @@ its counts and warnings) and Protection (`protection.rows`, drawn as a matrix
 with one column per repository and a table carrying the same cells; an unread
 repository shows no cell).
 
-Each view is its own read, `GET /api/health/<view>`
+Each view is its own read, `GET /api/health/<view>`, or
+`GET /api/jobs/schedules` for Schedules, the Jobs plugin's (sd:16360)
 (`health_screen.part`): Checkouts (Worktrees, Branches, Missing
 checkouts), This machine (`machine`: Disk,
 Services, Ports, Containers, Doctor, AWS), Schedules (`jobs`: Credentials)

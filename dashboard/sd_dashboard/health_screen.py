@@ -112,7 +112,7 @@ AREAS = (
 #: The page's views, by the operator's task (sd:2115): id, name and the areas each reads, in AREAS' order within it.
 #: Machine is this Mac (its disks, services, ports and doctor); Checkouts the local git cleanups; GitHub what the nightly
 #: sync stored; Jobs the heartbeats unattended jobs leave; Service status the services the operator depends on (pack
-#: sd:9260). Each is one request, `/api/health/<view>`.
+#: sd:9260). Each is one request, `/api/health/<view>`; Jobs' is the Jobs plugin's `/api/jobs/schedules` (sd:16360).
 VIEWS = (
     ("checkouts", "Checkouts", ("wt", "br", "gone")),
     ("machine", "This machine", ("disk", "svc", "ports", "ctr", "doc", "aws")),

@@ -358,7 +358,7 @@ def page_views(html: str | Path) -> list[dict]:
             declared = _script_views(*_stamp((page.parent if own else Path(__file__).parent) / "static" / name))
         except OSError:
             continue
-        found += [view for view in declared if own or view[0] in panels and (on or view[0] != "cadence")]
+        found += [view for view in declared if (own or view[0] in panels) and (on or (name, view[0]) != ("cadence.js", "cadence"))]
     return [{"id": id_, "label": label} for id_, label in sorted(found, key=lambda view: (view[1] != "Overview", view[1].casefold()))]
 
 
