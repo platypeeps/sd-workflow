@@ -615,7 +615,8 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     closes counts), in the week of its newest such note; else, as a publication, in its `shipped_at` week.
     A cost row is its build's item's area; one with no item is its own repo's, and one with neither is `unplaced`.
     A row with no dollar figure adds to `unknown` (`unplaced_unknown`), never to the dollars (sd:11368).
-    `realms` says whether the realm list read; without it no repo row is work or research."""
+    A realm list that did not read is an error, as in `bill_split`: without it a work row would count as personal
+    (sd:16485)."""
     from sd_db import today
     from sd_db.workflow import item_area
 
@@ -627,8 +628,9 @@ def area_weeks(connection, *, now: str, zone=None) -> dict:
     since = (datetime(monday.year, monday.month, monday.day, tzinfo=zone) if zone
              else datetime(monday.year, monday.month, monday.day).astimezone()).astimezone(timezone.utc)
     found = realms(connection)
-    rules = None if found["state"] == "error" else found["list"]  # a row never set names no realm: Personal (sd:15785)
-    types = read_area_types()
+    if found["state"] == "error":
+        return {"error": f"the realm list did not read: {'; '.join(found['problems'])}"}
+    rules, types = found["list"], read_area_types()  # read, or never set: then no realm, so Personal (sd:15785)
     hours = math.ceil((_stamp(now) - since).total_seconds() / 3600) + 24
     landed = {row["id"]: row["at"] for row in today.delivered(connection, now=now, hours=hours)}
     shipped, costs = reads.area_week_rows(connection, since.strftime("%Y-%m-%dT%H:%M:%SZ"), landed)

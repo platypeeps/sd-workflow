@@ -1556,6 +1556,20 @@ class TheAreaWeeks(Fixture):
                 self.assertIn(named, found["error"])
                 self.assertNotIn("weeks", found)
 
+    def test_a_repo_list_that_did_not_read_is_the_areas_error_never_personals_items(self):
+        """sd:16485: one plugin's unread repo list drops every area's rules, so a work item and its spend read as Personal."""
+        from sd_dashboard import places, setting_rows
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|acme|Acme|/srv/client/*\n")
+        self.work_area("acme")
+        self.shipped("Work change", repo=self.repo("/srv/client/example"), usd=6.5)
+        why = "board.repos did not read: locked"
+        for unread in (mock.patch.object(places, "plugin_repos", return_value={"board": why}),
+                       mock.patch.object(setting_rows, "text", return_value=(None, "dashboard.realms", why))):
+            with self.subTest(unread=unread.attribute), unread:
+                self.assertEqual(self.doc()["areas"], {"error": f"the realm list did not read: {why}"})
+
     def test_a_run_of_unknown_cost_is_counted_never_read_as_zero(self):
         """sd:11368: a cost row with no dollars made its area read $0, as if the run were free."""
         from sd_db.writes import create_build

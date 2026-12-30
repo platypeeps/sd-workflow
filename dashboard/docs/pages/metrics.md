@@ -91,7 +91,9 @@ area first, then the repo's area. An area whose plugin
 declares it of type work is work (sd:16132, `places.area_types`), research is
 itself, and the rest is personal. While a plugin is skipped its area is
 unknown, so Areas and the bill split say which one did not load and why, and
-show no figures (`places.read_area_types`); Health names it too.
+show no figures (`places.read_area_types`); Health names it too. A realm
+list or a plugin's repo list that did not read stops both the same way
+(sd:16485).
 
 Phases (sd:11155) shows where the workflow spent time on each bundle the
 lane delivered in its window: today since local midnight, 7d or 30d
