@@ -291,7 +291,8 @@ def filed_view(connection, *, now):
     `created_at` yet is listed with None, never dropped; one whose filer is not synced is counted per tracker. Each tracker
     carries its freshness; one that does not read is `unread`, and a pack with no filed flag `unrecorded`, with the reason.
     """
-    from sd_db import progress
+    from sd_db import SdDbError, progress
+    from sd_db import trackers as serving
 
     from .trackers_screen import reference
 
@@ -300,9 +301,11 @@ def filed_view(connection, *, now):
     rows, trackers = [], {}
     for tracker in FILED_TRACKERS:
         try:
+            if tracker not in serving():  # Jira is off (sd:16365)
+                continue
             items = progress.tracker_items(connection, tracker=tracker, state=None)
             fresh = progress.tracker_freshness(connection, tracker=tracker, now=moment)
-        except (ValueError, sqlite3.Error) as error:
+        except (ValueError, sqlite3.Error, SdDbError) as error:
             trackers[tracker] = {"state": "unread", "reason": f"{type(error).__name__}: {error}", "last_success_at": None,
                                  "filer_unknown": 0}
             continue

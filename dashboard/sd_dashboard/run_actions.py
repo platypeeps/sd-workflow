@@ -18,7 +18,7 @@ The actions in `SESSIONS`, and the herdr branch of `credentials.signin`, go with
 | credentials.probe  | nothing                                      | `credentials.check`, as `sd db credentials`   |
 | credentials.signin | a probe `credentials.signin` finds on disk   | its consent URL, or its login in herdr        |
 | check.run          | a Health check row id this module knows      | the row's read, see `CHECKS`                  |
-| skill.scan         | nothing                                      | `sd skill scan`                               |
+| skill.scan         | nothing; skill.* goes with Skills            | `sd skill scan`                               |
 | needs.sweep        | nothing                                      | `sd reports sweep`                            |
 | idea.capture       | `quick_text`'s rules, while Notes serves     | `sd store add sdw.blog-idea <text> ...`       |
 | declaration.write  | a registered repo row, the page's `before`   | `repos.set_declaration`, as `repo declare`    |
@@ -918,8 +918,10 @@ def _all() -> dict:
         del found["idea.capture"]
     if "Learning" not in v2.SECTIONS:  # off: the name stays in the core until the writing plugin owns the kind (sd:15850)
         del found["learning.add"]
-    if "Briefs" not in v2.SECTIONS:  # off: only its Topics page posts them (sd:16354)
-        found = {name: action for name, action in found.items() if not name.startswith("topic.")}
+    # Off, only the page itself posts these: Briefs' Topics (sd:16354) and Skills (sd:16356).
+    for section, prefix in (("Briefs", "topic."), ("Skills", "skill.")):
+        if section not in v2.SECTIONS:
+            found = {name: action for name, action in found.items() if not name.startswith(prefix)}
     if not v2.sessions():  # off: the names stay in the core, as other plugins' pages post them (sd:16358)
         found = {name: action for name, action in found.items() if name not in SESSIONS}
     return found

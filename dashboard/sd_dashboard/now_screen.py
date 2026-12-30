@@ -91,6 +91,7 @@ from sd_db.lane_rows import WAITS_ON_PR, lane_read_once
 
 from . import (
     active_sessions,
+    activity_screen,
     job_failures,
     pack_module,
     snooze,
@@ -1242,6 +1243,73 @@ def _teammate(connection: sqlite3.Connection, run: dict, clock: datetime) -> dic
             "worktree": run["work_path"], "branch": run["branch"]}
 
 
+def runs_day(connection: sqlite3.Connection, now: str) -> dict:
+    """`{rows, error}` for the day dial's builder band (sd:16445): each builder run that ended in the last 25 hours, the
+    longest day a zone has; the page keeps its own day's. A run still building is in `builders`.
+
+    A row is a run (`activity_reads.recent_runs`), not a build: a requeued build ran more than once. A bundle's run is
+    one row, and so is a run lost at a lane step with the run that resumed it there: `run` is the later one's id.
+    The build rows hold how the newest run ended; one that skipped its lead ended as the builds it delivered
+    did. An earlier run has only its own outcome, and one the lane failed ended at its builder's last beat. `kind` is
+    `failed`, `blocked` or `cancelled`, else `landed` when a merge delivered, before the next run, an item the run
+    delivered, never one it skipped, which may land from a build of its own; else `ended`, as a run waiting in the lane is. A read that failed is `error`, never no run.
+    """
+    from sd_db import activity_reads, build, build_lane, teammate
+
+    try:
+        clock = datetime.fromisoformat(now)
+        since = clock - timedelta(hours=25)
+        bundles: dict[int, dict[str, list[sqlite3.Row]]] = {}
+        for row in activity_reads.recent_runs(connection, since=_utc(since.timestamp())):
+            bundles.setdefault(row["build"], {}).setdefault(row["id"], []).append(row)
+        merged = [(mark["item"], datetime.fromisoformat(mark["at"])) for mark in activity_screen.merges(connection, since, clock)]
+        rows = []
+        for ident, bundle in bundles.items():
+            runs: list[tuple[str, list[sqlite3.Row]]] = []
+            for run, members in bundle.items():
+                if members[0]["start_step"] not in build.LANE_STEPS:
+                    runs.append((run, members))
+                elif runs:
+                    runs[-1] = (run, runs[-1][1])
+            following: datetime | None = None
+            for run, members in reversed(runs):
+                lead, before = members[0], following
+                started = following = _stamp(lead, "created_at")
+                if before is None and lead["started"] and lead["ended"] and started >= _stamp(lead, "started"):
+                    own = next((member for member in members if member["status"] == "done"), lead)
+                    ended, kind = _stamp(own, "ended"), own["status"]
+                    members = landing = [member for member in members if member["status"] == kind]
+                elif lead["released_at"]:
+                    ended = _stamp(lead, "heartbeat_at" if lead["step"] == "enqueued" and lead["heartbeat_at"] else "released_at")
+                    kind = ("blocked" if lead["outcome"] in build.HELD else "failed" if lead["outcome"] in build.LOSSES
+                            and lead["step"] not in build.LANE_STEPS else lead["outcome"])
+                    # The build rows moved on: only a result that still names this run tells what it delivered.
+                    mine = f"{build_lane.DELIVERED[0]}{lead['id']}{build_lane.DELIVERED[1]}"
+                    landing = [member for member in members if (member["result"] or "").startswith(mine)]
+                else:
+                    continue
+                if ended < since:
+                    continue
+                items = [member["item"] for member in members if member["item"]]
+                if kind not in ("failed", "blocked", "cancelled"):
+                    kind = "landed" if any(item == member["item"] and at >= started and (before is None or at < before)
+                                           for item, at in merged for member in landing) else "ended"
+                rows.append({"run": run, "build": ident, "items": items, "repo": Path(lead["repo"] or "").name,
+                             "teammate": lead["scope"] == teammate.SCOPE, "kind": kind,
+                             "started": _utc(started.timestamp()), "ended": _utc(ended.timestamp())})
+    except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
+        return {"rows": [], "error": str(failure) or "the ended build runs could not be read"}
+    return {"rows": sorted(rows, key=lambda row: (row["build"], row["started"])), "error": ""}
+
+
+def _stamp(row: sqlite3.Row, name: str) -> datetime:
+    """The run stamp `name`; one that is no time fails the read, never drops the run."""
+    at = _at(row[name])
+    if at is None:
+        raise ValueError(f"build run {row['id']} has {name} {row[name]!r}, which is no time")
+    return at
+
+
 def _mail(connection: sqlite3.Connection, now: str) -> dict:
     """Your mail, from the mail plugin (sd:13652). Without it, a repo that names a mail alias makes the mail unread,
     never none; with no such repo there is nothing to say."""
@@ -1289,6 +1357,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     `advisories` is the Queue view's advisory filter (sd:10915, `advisories`): the open advisory items and its row.
     `builders` is the builder runs Details read (sd:6003, `builders`): each open build run's items, stage, start and ETA.
     `jobs_day` is the day dial's job band (pack sd:15867, `jobs_day`): each job's slots around today and its last result.
+    `runs_day` is its builder band's finished runs (sd:16445, `runs_day`): each with its start, its end and how it ended.
     `digest` is Since yesterday (sd:6002, `digest`): merged per repo, failed with why and fix, questions waiting.
     The flaky heads (pack sd:7663, `flaky_rows`) are look rows in `needs`, a group of two or more; a lane read that failed,
     or lane entries it could not read (pack sd:7706), is the partial `dark:flaky` row.
@@ -1389,7 +1458,7 @@ def _document(connection: sqlite3.Connection, *, now: str, fleet, jobs, jev, her
                              unread=digest_unread(sources, queue)),
             "spend": spend(connection, now),
             "builders": builders(connection, now), "queues": queues(connection, now), "advisories": advisories(connection),
-            "jobs_day": jobs_day(scheduled, now, sources["jobs"], rows),
+            "jobs_day": jobs_day(scheduled, now, sources["jobs"], rows), "runs_day": runs_day(connection, now),
             "zone": display_zone(connection), "attention": _attention(listed), **mail, **reported}
 
 

@@ -416,6 +416,11 @@ a.run-mk:active { background: var(--color-well); }
 .dial .d-job { fill: var(--ring-job); }
 .dial .d-job.failed { fill: var(--color-warning); }
 .dial .d-run { fill: var(--ring-run); stroke: var(--color-paper); stroke-width: 1; }
+.dial .d-run.landed { fill: color-mix(in oklab, var(--ring-run) 45%, var(--color-paper)); stroke: var(--ring-run); }
+.dial .d-run.ended { fill: none; stroke: var(--ring-run); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.dial .d-run.failed { fill: var(--color-warning); }
+.dial .d-run.blocked { fill: none; stroke: var(--color-caution); stroke-width: 1.5; }
+.dial .d-run.cancelled { fill: none; stroke: var(--color-muted); stroke-width: 1.5; stroke-dasharray: 3 3; }
 .dial .d-late { fill: url(#dial-hatch-c); stroke: var(--color-caution); stroke-width: 1; }
 .dial .d-unread { fill: none; stroke: url(#dial-hatch); }
 .dial .d-hatch { stroke: var(--color-hatch); stroke-width: 1; }
@@ -460,6 +465,6 @@ a.run-mk:active { background: var(--color-well); }
 }
 @media (max-width: 40rem) { .dial-wrap { grid-template-columns: minmax(0, 1fr); } }
 @media (forced-colors: active) {
-  .dial :is(.d-meet:not(.tent, .no), .d-run, .d-job) { fill: CanvasText; }
+  .dial :is(.d-meet:not(.tent, .no), .d-run:not(.landed, .ended, .blocked, .cancelled), .d-job) { fill: CanvasText; }
   .dial :is(.d-hand, .d-sel) { stroke: Highlight; }
 }

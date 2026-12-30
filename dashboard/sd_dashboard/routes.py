@@ -129,15 +129,6 @@ def _post_palette_run(post, match, values):
     return lambda connection: operation(connection, int(match[1]))
 
 
-def _post_skill(post, match, values):
-    from sd_db import skills_catalog
-
-    if set(values) - {"revision", "path_name"} or "revision" not in values:
-        raise ValueError("Provide the current skill revision and optional workflow path.")
-    return lambda connection: skills_catalog.request(connection, match[1], match[2],
-        expected_revision=values["revision"], path_name=values.get("path_name"), who="dashboard")
-
-
 def _post_skill_review(post, match, values):
     from sd_db import skills_catalog
 
@@ -200,8 +191,7 @@ def _post_repo_setting(post, match, values):
     # The sd db repo verbs Management runs (sd:2118); `before` is what the page showed, refused when stale.
     # A lane host is `hub` or a typed host name (sd:3075): `repos.set_lane_host` refuses a bad one by its rule.
     def word(value) -> bool:
-        if match[1] in ("lane-host", "jira-project"):
-            # A Jira key or `off` (sd:5103): `repos.set_jira_project` refuses a bad key by its rule.
+        if match[1] == "lane-host":
             return isinstance(value, str) and value != ""
         words = {"runner-merge": ("manual", "auto"), "github-issues": ("off", "read", "ask", "file"),
                  "issues-scope": ("all", "mine")}
@@ -642,10 +632,6 @@ ROUTES: dict[str, tuple[Route, ...]] = {
               _post_contribution_acknowledge),
     ),
     "research": (Route("POST", "/api/research/intake", "/api/research/intake", _post_research_intake),),
-    "intake": (
-        Route("POST", r"/api/skills/(sd-[a-z0-9-]+)/(review|promote|demote)", "/api/skills/sd-review/review",
-              _post_skill),
-    ),
     "reports": (
         Route("POST", r"/api/reports/([1-9][0-9]*)/(acknowledge|reopen)", "/api/reports/1/reopen", _post_report),
     ),
@@ -657,8 +643,8 @@ ROUTES: dict[str, tuple[Route, ...]] = {
         Route("POST", "/api/repos/refresh", "/api/repos/refresh", _post_repos_refresh),
         Route("POST", "/api/satellites/refresh", "/api/satellites/refresh", _post_satellites_refresh),
         Route("POST", "/api/shared-upload/regenerate", "/api/shared-upload/regenerate", _post_upload_regenerate),
-        Route("POST", r"/api/repos/(runner-merge|managed|lane-host|channels|dependabot|github-issues|issues-scope"
-                      r"|jira-project)", "/api/repos/lane-host", _post_repo_setting),
+        Route("POST", r"/api/repos/(runner-merge|managed|lane-host|channels|dependabot|github-issues|issues-scope)",
+              "/api/repos/lane-host", _post_repo_setting),
     ),
     "items": (
         Route("POST", "/api/items", "/api/items", _post_items),

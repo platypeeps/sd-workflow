@@ -1,7 +1,7 @@
 // Intake (sd:2123; Skills until sd:13303): the design source's products/system/designs/pages/skills.js at 2729265, ported. Each change from the
 // reference is marked "build:". The rows are /api/skills (skills_screen.document): the catalog the old screen renders, each
 // skill's use in the last three Monday-start weeks, and the use records no catalog skill explains; never sample data.
-// Review, Promote and Demote ask first and post the routes the old screen posts: a
+// Review, Promote and Demote ask first and post /api/skills/request: a
 // request files an sd item that closes in Tasks (system sd:5477), so none carries the reference's Undo. Schedule is copy only: a
 // job is a launchd agent and sd adds none. Scan runs `sd skill scan` through /api/actions/run (sd:5886); Run and Adopt ask first and
 // start claude in a new herdr workspace through /api/actions/run (sd:5887), and Details shows which. Re-import and Evaluate (sd:3992) post /api/skills/intake, which runs `sd skill intake` and answers its report;
@@ -667,7 +667,7 @@ const adoptPrompt = source => `Adopt the outside skill github.com/${source} with
   // Review, Promote and Demote file an sd item and queue no runner work: it waits in Tasks like any other (system sd:5477).
   const sk = o => byName[o.id] || o, asked = (o, l) => sk(o).q.includes(l) ? `${l} already` : true;
   const pend = (o, label) => { const s = byName[o.id]; if (!s) return; s.q = [...s.q.filter(x => x !== label), label]; drawRows(); if (selected === s.name) show(s.name); };
-  const write = (o, action, label, done, body = {}) => window.shell.post(`/api/skills/${encodeURIComponent(o.id)}/${action}`, { revision: sk(o).revision, ...body })
+  const write = (o, action, label, done, body = {}) => window.shell.post('/api/skills/request', { skill: o.id, action, revision: sk(o).revision, ...body })
     .then(out => { pend(o, label); reread(); return done(out); }, e => { load(); throw e; });
   const itemOf = out => ` in Tasks${out?.item?.id ? ` as item #${out.item.id}` : ''}`;
   const PROMOTE = { id: 'skill.promote.queue', on: 'skill form', label: 'Promote', does: 'Files a task in Tasks that moves the skill onto this path.', risk: 'safe', askFirst: true,

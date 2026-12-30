@@ -80,7 +80,7 @@ class Run:
         try:
             connection = sd_db.connect(database)
             try:
-                for name in sd_db.TRACKERS:
+                for name in sd_db.trackers():
                     # The library refuses a budget that is not positive; Jira, asked last, is held by its transport.
                     options = {"max_seconds": max(deadline - time.monotonic(), 1)}
                     if name == "jira":

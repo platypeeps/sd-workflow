@@ -70,7 +70,7 @@ from .repos import add as add_repo
 from .repos import registered as registered_repos
 from .repos import seed as seed_repos
 from .schema import SCHEMA_VERSION, TABLES
-from .shadow_sync import TRACKERS, Collected, Synced, read_watermark
+from .shadow_sync import TRACKERS, Collected, Synced, read_watermark, trackers
 from .shadow_sync import sync as sync_shadow
 from .sources import (
     Counts,
@@ -206,6 +206,7 @@ __all__ = [
     "tables",
     "today_items",
     "TRACKERS",
+    "trackers",
     "transaction",
     "transition",
     "TransitionRefused",

@@ -32,7 +32,7 @@ roles:
 class WorkflowControls(BrowserSession):
     def setUp(self):
         super().setUp()
-        with_built_ins(self)
+        with_built_ins(self)  # the Skills and Metrics pages are plugins (sd:16356)
         root = Path(self.tmp.name).resolve()
         provider_file = root / "providers.yaml"
         provider_file.write_text(REGISTRY)
@@ -51,7 +51,7 @@ class WorkflowControls(BrowserSession):
 
     def test_every_new_route_refuses_bad_session_before_work(self):
         before = self.snapshot()
-        for path in ("/api/metrics/providers", "/api/metrics/cap", "/api/skills/sd-fixture/review", "/api/skill-reviews/1/apply", "/api/reports/1/acknowledge"):
+        for path in ("/api/metrics/providers", "/api/metrics/cap", "/api/skills/request", "/api/skill-reviews/1/apply", "/api/reports/1/acknowledge"):
             self.assertEqual(self.post(path, {}, **{"X-SD-CSRF": "0" * 64})[0], 403, path)
             self.assertEqual(self.request(path)[0], 404, path)
         self.assertEqual(before, self.snapshot())
