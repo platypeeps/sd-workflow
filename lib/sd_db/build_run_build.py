@@ -659,7 +659,9 @@ class BuildSteps:
         """The note id the brief window of `item`'s build `ident` also opens after when a held split's run queued
         it (`fresh_build`): the held build's first queue note, so the fresh builder reads the Send to builder
         findings, parked blockers and standing rulings the Retry's builder would have, each as written, so a
-        reversal still cancels its ruling. Through each such Build in turn; None for any other build.
+        reversal still cancels its ruling. So does one that follows a build which ended waiting on a question
+        (`build.NEEDS_ANSWER`): it left no commit, so what the operator sent it is still to do (review of
+        build/sd-5283). Through each such Build in turn; None for any other build.
         Beside it, the lead build of each held bundle the walk passed: the bundles whose questions it carries."""
         since, seen, bundles = None, set(), set()
         while ident not in seen:
@@ -670,17 +672,23 @@ class BuildSteps:
                 if note else None
             run = self.db.execute("SELECT build, outcome, detail FROM runner_run WHERE id = ?",
                                   (queued[1],)).fetchone() if queued else None
-            if run is None or run["outcome"] != "cancelled" or build.SPLIT not in (run["detail"] or ""):
-                break
-            was = self.db.execute("SELECT id FROM build WHERE item = ? AND (id = ? OR parent = ?) ORDER BY id DESC",
-                                  (item, run["build"], run["build"])).fetchone()
+            split = run if run and run["outcome"] == "cancelled" and build.SPLIT in (run["detail"] or "") else None
+            if split:
+                was = self.db.execute("SELECT id FROM build WHERE item = ? AND (id = ? OR parent = ?) ORDER BY id DESC",
+                                      (item, split["build"], split["build"])).fetchone()
+            else:
+                was = self.db.execute("SELECT id, status, result FROM build WHERE item = ? AND id < ? AND scope = ? "
+                                      "ORDER BY id DESC LIMIT 1", (item, ident, build.SCOPE)).fetchone()
+                if was is None or was["status"] != "cancelled" or build.NEEDS_ANSWER not in (was["result"] or ""):
+                    break
             first = was and self.db.execute(
                 "SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",
                 (item, *build.worded(f"Build {was['id']} queued %"))).fetchone()[0]
             if not first:
                 break
             since, ident = first, was["id"]
-            bundles.add(run["build"])
+            if split:
+                bundles.add(split["build"])
         return since, bundles
 
     def older_cap_answers(self, items: list[int], *,

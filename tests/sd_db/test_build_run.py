@@ -3938,6 +3938,40 @@ class Supervise(Case):
         brief = self.calls("claude")[1]["argv"]
         self.assertIn(f"Ruling on note #{asked}: B", brief[brief.index("-p") + 1])
 
+    def test_a_design_question_keeps_the_finding_sent_to_its_builder(self):
+        """Review of build/sd-5283: the question ends the build, and the next one's window opened after the finding.
+        Each build that ended on a question is stepped back over; the one before those is not."""
+        item = create_item(self.db, kind="task", title="Build me", repo=str(self.repo), status="ready")
+        gone = build.queue_again(self.db, [item], who="operator", finding="a cancelled build's order")[0]["id"]
+        self.db.execute("UPDATE build SET status = 'cancelled', result = 'by hand' WHERE id = ?", (gone,))
+        path = self.repo / self.CHECKED / "design.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"# Parent\n\n{self.TABLE}", encoding="utf-8")
+        support.git(self.repo, "add", str(path))
+        support.git(self.repo, "commit", "-qm", "docs: a design")
+        support.git(self.repo, "push", "-q", "origin", "main")
+        self.names_design(item, f"{self.CHECKED}/design.md")
+        self.plan(claude=["draft", "draft"])
+        for finding in ("pin the clock", ""):
+            build.queue_again(self.db, [item], who="operator", finding=finding)
+            claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                  root=self.root / "worktrees")
+            assert claimed is not None
+            self.assertEqual(self.supervisor(claimed["id"]).run()["outcome"], "done")
+            asked = self.db.execute("SELECT MAX(id) FROM note WHERE kind = 'question'").fetchone()[0]
+            add_note(self.db, item, "decision", f"Ruling on note #{asked}: B")
+            resolve_note(self.db, asked)
+            # As if the design had no check yet, so the item's next build asks as well.
+            self.db.execute("UPDATE note SET body = replace(body, 'Design check of ', 'An older check of ')")
+        build.queue(self.db, [item], who="operator")
+        claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                              root=self.root / "worktrees")
+        assert claimed is not None
+        prompt = build_run.BRIEF.format(**self.supervisor(claimed["id"]).brief())
+        self.assertIn(f"- sd:{item}: pin the clock", prompt)
+        self.assertEqual(prompt.count(f"Ruling on note #{asked}: B"), 1)
+        self.assertNotIn("a cancelled build's order", prompt)
+
     def test_a_design_with_no_question_builds_in_the_same_run(self):
         self.checked_design()
         self.plan(claude=["draft-plain", "pass"], sd_review=["clean"])
