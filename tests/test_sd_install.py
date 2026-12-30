@@ -2952,7 +2952,7 @@ class SoloTests(InstallerHarness):
 
     def test_the_dashboard_command_holds_a_checkout_with_a_space_as_one_argument(self):
         """sd:15934: printed bare, the pasted command ran a program that does not exist."""
-        installer = unittest.mock.Mock(link_directory=lambda *_: Path("/example/bin"))
+        installer = unittest.mock.Mock(link_directory=lambda *_: Path("/example/bin"), consent_offers=lambda _: ([], ""))
         ctx = unittest.mock.Mock(environ={"PATH": "/example/bin"}, checkout=Path("/example/my repos/sd-workflow"))
         out = io.StringIO()
         self.machine._next_steps(installer, ctx, None, 8767, out)
