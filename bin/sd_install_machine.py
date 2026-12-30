@@ -179,6 +179,16 @@ def reviewer_cli(ctx: Any, pair: Any) -> str:
     return "found" if shutil.which(pair.recipient, path=ctx.environ.get("PATH")) else "not found"
 
 
+def _machine_policy(installer: Any, ctx: Any) -> bool:
+    """Whether the machine's `external_reviews` answers for each repository, which `--reviewers` would replace. One
+    that does not read counts: unknown, never off."""
+    lib = installer.sibling("sd_lib")
+    try:
+        return lib.core_setting("external_reviews", installer.home_environ(ctx)) is not None
+    except lib.ConfigError:
+        return True
+
+
 def _next_steps(installer: Any, ctx: Any, repo: Path | None, port: int, out) -> None:
     """What `--solo` ends on: where the commands are, how to start the dashboard at `port`, and each tool the machine lacks."""
     search = ctx.environ.get("PATH")
@@ -196,7 +206,7 @@ def _next_steps(installer: Any, ctx: Any, repo: Path | None, port: int, out) -> 
     offers = [pair for pair in installer.consent_offers(ctx)[0] if pair.fingerprint is not None]  # a URL entry has no CLI
     found = [pair.entry for pair in offers if reviewer_cli(ctx, pair) == "found"]
     if repo is None:
-        allow = f" --reviewers {shlex.quote(found[0])}" if found else ""
+        allow = f" --reviewers {shlex.quote(found[0])}" if found and not _machine_policy(installer, ctx) else ""
         print(f"  Set a repo up: {script} --repo PATH{allow}", file=out)
     lacks = [("gh", "shipping a change needs `gh auth login`")]
     if found:

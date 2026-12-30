@@ -3066,6 +3066,38 @@ class SoloTests(InstallerHarness):
                     self.assertIn(f"Reviewers found on PATH, sign-in not checked: {found}.\n", output)
                 self.assertFalse((self.home / sd_install.LOCAL_BLOCK_FILE).exists(), "an install consents to nobody")
 
+    def test_the_offers_follow_the_database_not_the_file_alone(self):
+        """Review of sd:16461: a reviewer disabled in the database filled the set-up line, and the question offered it."""
+        self.assertEqual(self.solo()[0], 0)
+        from sd_db import database, registry
+
+        with contextlib.closing(database.connect(self.database, write=True)) as connection:
+            registry.seed(connection, registry.read(home=self.home))
+            connection.execute("UPDATE provider SET enabled = 0, reason = 'off' WHERE name = 'codex'")
+            connection.commit()
+        rc, output = self.solo("--dry-run", path=self.tools("codex", "agy"))
+        self.assertEqual(rc, 0, output)
+        self.assertIn("--repo PATH --reviewers agy\n", output)
+        self.assertIn("sign-in not checked: agy.\n", output)
+        repo = self.home / "project"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=clean_environment())
+        rc, output = self.run_cli("--repo", str(repo), "--reviewers", "codex")
+        self.assertEqual(rc, 2, output)
+        self.assertIn("offers no entry named codex", output)
+
+    def test_a_machine_policy_keeps_the_set_up_line_plain(self):
+        """Review of sd:16461: `--reviewers` in the line replaced the machine's external_reviews for that repository."""
+        config = self.home / ".config/sd-ai-command-pack/config.json"
+        config.parent.mkdir(parents=True)
+        for text in ('{"config":{"sd":{"external_reviews":"configured"}}}', '{"config":{"sd":[]}}'):
+            with self.subTest(text=text):  # the second does not read: a policy may be there, so nothing replaces it
+                config.write_text(text, encoding="utf-8")
+                rc, output = self.solo("--dry-run", path=self.tools("codex"))
+                self.assertEqual(rc, 0, output)
+                self.assertIn("--repo PATH\n", output)
+                self.assertIn("sign-in not checked: codex.\n", output)
+
     def test_with_no_reviewer_found_the_end_list_names_the_registrys_first(self):
         """sd:16461: the line named codex whatever the registry held."""
         registry = self.home / sd_install.REGISTRY_RELATIVE

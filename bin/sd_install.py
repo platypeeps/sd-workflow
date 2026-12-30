@@ -1524,7 +1524,7 @@ def consent_offers(ctx: Context) -> tuple[list, str]:
     `providers.yaml` otherwise reads as nobody enabled (sd:3494).
     """
     sd_registry = sibling("sd_registry")
-    found, reason = sd_registry.read_or_report(sd_registry.machine_or_shipped(ctx.home))
+    found, reason = sd_registry.read_or_report(sd_registry.machine_or_shipped(ctx.home), home=ctx.home, with_database=True)
     return [sd_registry.recipient(entry) for entry in found.order("reviewer")], reason
 
 
