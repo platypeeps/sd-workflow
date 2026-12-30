@@ -44,7 +44,7 @@ READS = re.compile(
     r"/api/(?:now|queue(?:/builds|/runner)?|tasks(?:/[1-9][0-9]{0,18}|/sweep/status)?|items/[1-9][0-9]{0,18}/capture-context"
     r"|capture-repos|palette|activity(?:/wins)?|decisions|review|triage/leads|reports|messages"
     r"|documents|designs|metrics(?:/lane-runs|/snapshot)?|usage(?:/strip)?|skills(?:/usage)?"
-    r"|contributions(?:/page)?|shadow/state|today/github|github/(?:issues|dependabot|tracked)|settings|help)")
+    r"|contributions(?:/page)?|shadow/state|today/github|github/(?:dependabot|tracked)|settings|help)")
 OFF_PAGE = "Sample data: this page is off. It would show your machine or its files. Install sd to use it."
 #: What Help shows for a value it reads from this machine.
 OFF_VALUE = "off in a sample"

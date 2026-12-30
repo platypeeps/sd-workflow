@@ -40,6 +40,7 @@ The work items and where they stand.
   - **Checkouts**: the worktrees, merged branches and missing checkouts of this machine, with their cleanup.
   - **Repos**: the repository table and each repository's settings.
 - **Tickets**: the tickets assigned to you, filed by you or watched. A plugin can add the tickets of its own tracker.
+  It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Tasks**: every item except ideas and your followups, with its notes, status and controls.
   Each item also has its own page at `/items/<n>`.
 - **Research** and **Writing**: the research repositories, and each writing piece with its stage.
