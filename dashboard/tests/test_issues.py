@@ -1,7 +1,7 @@
 """Your issues (sd:4628): each repo's Jira and GitHub issues assigned to or filed by the operator.
 
 sd:5645 moved the section off Tasks to Today's Issues view, and Tasks keeps no copy. sd:5781 moved it, and Issue intake,
-to the GitHub page's Your issues and Intake tabs, read from `/api/github/issues` instead of Today's `/api/now`.
+to the GitHub page's Your issues and Intake tabs, read from `/api/issues` instead of Today's `/api/now`.
 
 The rows come from `sd_db.repos.mine_issues` (pack sd:4636), which filters `shadow` on its `reason` column. The pin in
 `.sd-pack-rev` predates both, so these stub the read: what is under test is the page's half, the document, its failure
@@ -15,24 +15,29 @@ import re
 import sqlite3
 import subprocess
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
-from sd_dashboard import issues, now_screen, places, tasks_screen, v2
+from sd_dashboard import issues, now_screen, pack_module, places, tasks_screen, v2
+from sd_dashboard.v2 import github_routes, plugins
 from sd_dashboard.v2 import pages as registry
 from sd_dashboard.v2.pages import Area, Page, Read
 from sd_db import progress, repos, upsert_shadow, workflow, writes
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, built_ins_off, page_files, with_built_ins
 from test_now_screen import JobsBackend, fleet_document
+from test_v2_shell_shared import TheRail  # type: ignore[import-not-found]
 from test_v2_tasks import ASIDE_JS, LIST_JS, MARKUP_JS, SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, run_js
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
+PLUGIN = V2.parents[2] / "plugins" / "issues"
 # The shell's list grammar for a stand-in shell: the intake list pages over it (sd:16106).
 LIST = """list: (() => { const { html, plural } = window.markup, ICON = () => '';
 """ + LIST_JS + """
     return list; })()"""
-ISSUES_JS = (V2 / "static" / "issues.js").read_text(encoding="utf-8") if (V2 / "static" / "issues.js").exists() else ""
+[ISSUES_JS] = [path.read_text(encoding="utf-8") for path in page_files("js") if path.name == "issues.js"]
+[ISSUES_HTML] = [path.read_text(encoding="utf-8") for path in page_files("html") if path.name == "issues.html"]
 
 FOUND = {
     "/home/example/repos/acme/anvil": [
@@ -66,10 +71,20 @@ class SomeJobs(JobsBackend):
         return super().inspect(name)
 
 
+#: The Tickets plugin's read (sd:16363), kept by `setUpModule`: a test that serves other pages in its place still calls it.
+READ: Any = None
+
+
+def setUpModule():
+    global READ
+    plugins.install([pack_module("sd_main_plugin").describe(PLUGIN)])
+    READ = v2.api("/api/issues")[1].read
+    plugins.install([])
+
+
 def github_issues(connection, jobs=None):
-    """What the GitHub page's Your issues and Intake tabs read: /api/github/issues."""
-    _, route = v2.api("/api/github/issues")
-    return route.read(Read(connection=connection, now=NOW, path="/api/github/issues", jobs=jobs or NoJobs()))
+    """What the Tickets page's Your tickets and Ticket Intake read: /api/issues."""
+    return READ(Read(connection=connection, now=NOW, path="/api/issues", jobs=jobs or NoJobs()))
 
 
 def stub(**kwargs):
@@ -213,11 +228,11 @@ class ThePages(ScreenCase):
 
     def test_issues_draws_the_section_and_loads_its_script_before_the_shell(self):
         # pack sd:7682: the Issues page holds Your issues, GitHub's view until then.
-        html = (V2 / "issues.html").read_text(encoding="utf-8")
+        html = ISSUES_HTML
         self.assertIn('<tbody id="issues">', html)
         self.assertIn('id="issues-tally"', html)
         self.assertIn('<link rel="stylesheet" href="/ui/issues.css">', html)
-        scripts = re.findall(r'<script src="/ui/([a-z-]+\.js)"></script>', html)
+        scripts = re.findall(r'<script src="/ui/(?:issues/)?([a-z-]+\.js)"></script>', html)
         self.assertLess(scripts.index("github.js"), scripts.index("issues.js"))
         self.assertLess(scripts.index("issues.js"), scripts.index("shell.js"))
         self.assertIn("issues:read", (V2 / "static" / "github.js").read_text(encoding="utf-8"))
@@ -226,7 +241,7 @@ class ThePages(ScreenCase):
     def test_tasks_keeps_no_copy_of_the_section(self):
         # sd:5645: the section moved to Today; Tasks draws none, loads neither its script nor its sheet, and reads none.
         html = (V2 / "tasks.html").read_text(encoding="utf-8")
-        for gone in ('id="issues-h"', '<tbody id="issues">', 'id="issues-tally"', "/ui/issues.js", "/ui/issues.css",
+        for gone in ('id="issues-h"', '<tbody id="issues">', 'id="issues-tally"', "/ui/issues/issues.js", "/ui/issues.css",
                      "Your issues"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, html)
@@ -296,7 +311,7 @@ window.shell = { """ + LIST + """, aside: (() => { const { html } = window.marku
         drawn = self.drawn({"issues": rows, "error": ""})["issues"]
         self.assertIn('<td class="when"><time class="rel" datetime="2026-11-01T10:00:00Z"></time></td>', drawn)
         self.assertIn('<td class="when"><span class="ph">not stored</span></td>', drawn)
-        self.assertIn("<th>Updated</th>", (V2 / "issues.html").read_text(encoding="utf-8"))
+        self.assertIn("<th>Updated</th>", ISSUES_HTML)
 
     def test_a_closed_row_shows_with_closed_only_and_a_failed_github_read_is_said(self):
         # sd:5899: Your issues holds the operator's closed GitHub issues of the window; State open hides them.
@@ -541,7 +556,7 @@ class TheIntake(ScreenCase):
         self.assertEqual((found["intake_error"], len(found["issues"])), ("database is locked", 3))
 
     def test_issues_draws_the_section_and_hands_the_rows_over(self):
-        html = (V2 / "issues.html").read_text(encoding="utf-8")
+        html = ISSUES_HTML
         self.assertIn('<tbody id="intake">', html)
         self.assertIn('id="intake-tally"', html)
         self.assertIn("intake:read", (V2 / "static" / "github.js").read_text(encoding="utf-8"))
@@ -718,7 +733,7 @@ class TheGitHubPage(ScreenCase):
     The stand-in server keeps the hidden keys a view POST writes and answers each read with them."""
 
     def run_page(self, body, *, issues_rows=None, intake_rows=None, sync=None, states=("idle",), store=None, synced=None,
-                 categories=(), refuse=None):
+                 categories=(), refuse=None, page="Tickets"):
         doc = {"issues": issues_rows if issues_rows is not None else [
                    {"repo": "anvil", "tracker": "Jira", "ref": "EXAMPLE-8", "key": "jira:EXAMPLE-8", "title": "Fix the widget",
                     "reason": "filed", "url": None, "state": None, "hidden": False},
@@ -739,19 +754,19 @@ class TheGitHubPage(ScreenCase):
   return (path, body) => {
     if (path === '/api/items') { if (REFUSE[body.ref]) return [400, { error: REFUSE[body.ref] }];
       FILED.add(body.ref); return [201, { item: { id: 900 + Number(body.ref.split('#')[1]) } }]; }
-    if (path === '/api/github/issues/view' && 'category' in body) { CAT[body.key] = body.category; return [200, { key: body.key, category: body.category }]; }
-    if (path === '/api/github/issues/categories') {
+    if (path === '/api/issues/view' && 'category' in body) { CAT[body.key] = body.category; return [200, { key: body.key, category: body.category }]; }
+    if (path === '/api/issues/categories') {
       DOC.categories = body.rename ? DOC.categories.map(n => n === body.rename ? body.to : n) : body.categories.map(n => n.trim());
       if (body.rename) DOC.issues.forEach(r => { if ((r.key in CAT ? CAT[r.key] : r.category) === body.rename) CAT[r.key] = body.to; });
       return [200, { categories: DOC.categories, moved: 0 }]; }
-    if (path === '/api/github/issues/view') { if (body.hidden) HID.add(body.key); else HID.delete(body.key); return [200, { key: body.key, hidden: body.hidden }]; }
+    if (path === '/api/issues/view') { if (body.hidden) HID.add(body.key); else HID.delete(body.key); return [200, { key: body.key, hidden: body.hidden }]; }
     if (path.startsWith('/api/jobs/')) return [200, { request: { status: 'accepted', message: 'kickstarted' } }];
     const state = STATES[Math.min(reads++, STATES.length - 1)];
     const mark = r => ({ ...r, hidden: HID.has(r.key), ...(r.key in CAT ? { category: CAT[r.key] } : {}) });
     return [200, { ...DOC, issues: DOC.issues.map(mark), intake: DOC.intake.filter(r => !FILED.has(r.key)).map(mark), sync: DOC.sync.error ? DOC.sync : { ...DOC.sync, state } }];
   }; })()""" % (json.dumps(doc), json.dumps(list(states)), json.dumps(refuse or {}))
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL + COMMANDS_JS
-                  + "\nANSWER = " + answer + ";\n"
+                  + "\nANSWER = " + answer + "; document.body.dataset.page = " + json.dumps(page) + ";\n"
                   + "window.shell.row = () => null; window.shell.url = q => { location.search = q ? '?' + q : ''; };\n"
                   + GITHUB_JS + ISSUES_JS
                   + "\nvar R = {};\nconst show = id => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id } }));\n"
@@ -784,8 +799,8 @@ class TheGitHubPage(ScreenCase):
         self.assertIn('data-aside="hidden" data-v="aside" aria-pressed="false">Hidden <span class="n">1</span>', r["bar"])
         self.assertIn("Hidden · Jira EXAMPLE-8", r["toast"])
         self.assertIn("Fix the widget", r["back"])
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/github/issues/view", {"key": "jira:EXAMPLE-8", "hidden": True}],
-                                                         ["/api/github/issues/view", {"key": "jira:EXAMPLE-8", "hidden": False}]])
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/issues/view", {"key": "jira:EXAMPLE-8", "hidden": True}],
+                                                         ["/api/issues/view", {"key": "jira:EXAMPLE-8", "hidden": False}]])
 
     def test_the_type_chip_watching_lists_the_watched_rows_alone(self):
         # sd:11381: the bar's Type group picks one type; a second press shows every type again.
@@ -881,8 +896,16 @@ class TheGitHubPage(ScreenCase):
         self.assertEqual((r["label"], r["cli"]), ("Sync from GitHub", "sd jobs retry shadow-sync-nightly"))
         self.assertEqual([p[:2] for p in out["posts"]], [["/api/jobs/shadow-sync-nightly/retry", {"revision": "r1"}]])
         # The first read, then one while the run is going, then the one after it ends; then no more.
-        self.assertEqual(out["gets"], ["/api/github/issues"] * 3)
+        self.assertEqual(out["gets"], ["/api/issues"] * 3)
         self.assertIn("Sync from GitHub started in the background", r["toast"])
+
+    def test_the_github_plugins_page_reads_the_sync_state_alone_with_tickets_off_or_on(self):
+        """sd:16363: `/api/issues` is the Tickets plugin's, so GitHub's page, which loads github.js too, reads the core's."""
+        out = self.run_page("show('pulls'); await flush(); R.line = ELS['pulls-sync'].html + ELS['pulls-said'].html;", page="GitHub",
+                            synced={"last_success_at": "2026-09-06T08:00:00Z"})
+        self.assertEqual(out["gets"], ["/api/github/sync"])
+        self.assertIn("<span>Sync from GitHub</span>", out["R"]["line"])
+        self.assertIn('GitHub read <time class="rel" datetime="2026-09-06T08:00:00Z">', out["R"]["line"])
 
     def test_sync_now_is_off_with_the_reason_while_the_job_runs_or_is_not_installed(self):
         # The stand-in's timers run at once; a run that never ends would read forever, so this one holds its poll.
@@ -922,12 +945,11 @@ class TheGitHubPage(ScreenCase):
         sd:7214: the tally is the head's own item, beside .tools, so Refresh ends the row."""
         # pack sd:7682: Your issues and Issue Intake are on the Issues page, which keeps Sync from GitHub too.
         # sd:15772: the GitHub page (github.html, its Pull requests head) is the github plugin's; the pack holds Tickets' two.
-        for page, view, tally in (("issues", "issues", "issues-tally"), ("issues", "intake", "intake-tally")):
-            html = (V2 / f"{page}.html").read_text(encoding="utf-8")
+        for view, tally in (("issues", "issues-tally"), ("intake", "intake-tally")):
             cats = '<span id="issues-cats"></span>' if view == "issues" else ""
-            self.assertIn(f'<p class="tally" id="{tally}"></p>\n          <div class="tools">{cats}<span id="{view}-sync"></span></div>', html)
-            self.assertIn(f'<p class="why" id="{view}-said"></p>', html)
-        self.assertIn('id="intake-filters"', (V2 / "issues.html").read_text(encoding="utf-8"))
+            self.assertIn(f'<p class="tally" id="{tally}"></p>\n          <div class="tools">{cats}<span id="{view}-sync"></span></div>', ISSUES_HTML)
+            self.assertIn(f'<p class="why" id="{view}-said"></p>', ISSUES_HTML)
+        self.assertIn('id="intake-filters"', ISSUES_HTML)
 
 
 AREA_ROWS = [
@@ -939,7 +961,7 @@ AREA_ROWS = [
      "reason": "assigned", "url": None, "state": "closed", "hidden": False, "area": "personal"},
     {"repo": "kiln", "tracker": "GitHub", "ref": "#14", "key": "github:example/project#14", "title": "Put aside",
      "reason": "assigned", "url": None, "state": "open", "hidden": True, "area": "personal"},
-    # A plugin's own row (github_routes._contributed): its tracker and repo are the plugin's name, its area the plugin's.
+    # A plugin's own row (the Tickets plugin's `_contributed`): its tracker and repo are the plugin's name, its area the plugin's.
     {"repo": "3D-Printing", "repo_path": None, "tracker": "3D-Printing", "ref": "P-4", "key": "print:P-4", "title": "Nozzle order",
      "reason": "filed", "url": None, "state": "open", "hidden": False, "area": "print", "plugin": "3D-Printing"}]
 AREA_INTAKE = [
@@ -984,7 +1006,7 @@ class TheTicketsAreas(ScreenCase):
         # The bar's own counts are the area's too: Work holds no hidden row and one Jira ticket.
         self.assertIn('data-aside="hidden" data-v="aside" aria-pressed="false">Hidden <span class="n">0</span>', r["bar"])
         self.assertEqual(re.findall(r'<option value="([^"]+)">', r["bar"]), ["Jira"])
-        self.assertEqual(out["gets"], ["/api/github/issues"], "a pick read the list again")
+        self.assertEqual(out["gets"], ["/api/issues"], "a pick read the list again")
 
     def test_the_area_pick_narrows_ticket_intake_and_a_read_keeps_it(self):
         out = self.page("show('intake'); await flush(); R.all = ELS.intake.html; R.n = OUT.counts.intake;"
@@ -1047,7 +1069,7 @@ class TheTicketsAreas(ScreenCase):
 
 
 class ThePluginRows(ScreenCase):
-    """sd:15772: /api/github/issues gives each row the area of its checkout, for the Area pick, and adds the rows each
+    """sd:15772: /api/issues gives each row the area of its checkout, for the Area pick, and adds the rows each
     plugin page's `issues` read returns, in the list's shape, each with its plugin's area and name."""
 
     REALMS = "realm|work|Work|/home/example/repos/acme/*\n"
@@ -1179,7 +1201,7 @@ class TheIntakeBulk(ScreenCase):
         self.assertEqual(r["hidden"], [self.ID.format(22)])
         self.assertEqual(r["none"], [])
         self.assertEqual(r["filtered"], [self.ID.format(21)])
-        html = (V2 / "issues.html").read_text(encoding="utf-8")
+        html = ISSUES_HTML
         self.assertIn('<thead id="intake-head"></thead>', html)
         self.assertIn('class="sel"><label class="pick"><input type="checkbox" id="intake-all" aria-label="Select every intake issue shown">', r["thead"])
         self.assertIn('<tbody id="intake"><tr class="empty"><td colspan="6">', html)
@@ -1389,7 +1411,7 @@ class TheIntakeBulk(ScreenCase):
                 for n in range(31, 41)]
         out = self.run_page(self.PICK + "show('intake'); await flush(); all(true); await flush();"
                             " const was = ANSWER, held = []; let now = 0; R.most = 0;"
-                            " ANSWER = (p, b) => p !== '/api/github/issues/view' ? was(p, b) : new Promise(ok => {"
+                            " ANSWER = (p, b) => p !== '/api/issues/view' ? was(p, b) : new Promise(ok => {"
                             " now++; R.most = Math.max(R.most, now); held.push(() => { now--; ok(was(p, b)); }); });"
                             " bulk('github issue.hide'); await flush(); R.first = held.length; R.gets = OUT.gets.length;"
                             " while (held.length) { held.shift()(); await flush(); }"
@@ -1458,7 +1480,7 @@ class TheIntakeBulk(ScreenCase):
         gone = "github:example/project#12"
         out = self.page(
             f"show('issues'); await flush(); C.pick('iss:{gone}'); R.before = [...PICKED];"
-            " const was = ANSWER; ANSWER = (p, b) => { const a = was(p, b); if (p !== '/api/github/issues') return a;"
+            " const was = ANSWER; ANSWER = (p, b) => { const a = was(p, b); if (p !== '/api/issues') return a;"
             f" return [a[0], {{ ...a[1], issues: a[1].issues.filter(r => r.key !== '{gone}') }}]; }};"
             f" await window.PAGE_AGAIN.run(); await flush(); R.after = [...PICKED]; R.type = C.get('iss:{gone}').type;")
         r = out["R"]
@@ -1475,7 +1497,7 @@ class TheIntakeBulk(ScreenCase):
             # The page's first read, begun before the filing landed, answers late and still lists the row.
             f" document.dispatchEvent(new CustomEvent('intake:read', {{ detail: {{ intake: {listed}, error: '',"
             " store: { available: true }, read: 1 } })); R.early = ELS.intake.html;"
-            " const was = ANSWER; ANSWER = (p, b) => { const a = was(p, b); if (p !== '/api/github/issues') return a;"
+            " const was = ANSWER; ANSWER = (p, b) => { const a = was(p, b); if (p !== '/api/issues') return a;"
             f" return [a[0], {{ ...a[1], intake: {listed} }}]; }};"
             " await window.githubIssues.again(); await flush(); R.late = ELS.intake.html;"
             " R.off = C.offWhy(cmd('github issue.file'), C.get('iss:github:example/project#21'));")
@@ -1536,8 +1558,8 @@ class TheCategoryGroups(ScreenCase):
                         " lastUndo().undo(); await flush(); R.back = ELS.issues.html;"
                         " R.github = REG.filter(c => c.on === 'github issue').map(c => c.id);")
         r = out["R"]
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/github/issues/view", {"key": "jira:EXAMPLE-9", "category": "Ingest"}],
-                                                         ["/api/github/issues/view", {"key": "jira:EXAMPLE-9", "category": None}]])
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/issues/view", {"key": "jira:EXAMPLE-9", "category": "Ingest"}],
+                                                         ["/api/issues/view", {"key": "jira:EXAMPLE-9", "category": None}]])
         self.assertIn(("cat:Ingest", "true"), re.findall(self.GROUPS, r["after"]))
         self.assertIn("Tune the alarm", r["after"])
         self.assertIn("Category Ingest · Jira EXAMPLE-9", r["toast"])
@@ -1555,8 +1577,8 @@ class TheCategoryGroups(ScreenCase):
         self.assertIn('<select class="cap-in" data-iss-cat="iss:jira:EXAMPLE-8" aria-label="Category">', r["details"])
         self.assertIn('<option value="Alerts" selected>Alerts</option>', r["details"])
         self.assertIn('<option value="">None (Uncategorized)</option>', r["details"])
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/github/issues/view", {"key": "jira:EXAMPLE-8", "category": None}],
-                                                         ["/api/github/issues/view", {"key": "jira:EXAMPLE-8", "category": "Alerts"}]])
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/issues/view", {"key": "jira:EXAMPLE-8", "category": None}],
+                                                         ["/api/issues/view", {"key": "jira:EXAMPLE-8", "category": "Alerts"}]])
         self.assertIn("Category cleared · Jira EXAMPLE-8", r["toast"])
         self.assertIn(("none", "true"), re.findall(self.GROUPS, r["after"]))
         self.assertIn(("cat:Alerts", "true"), re.findall(self.GROUPS, r["back"]))
@@ -1620,8 +1642,8 @@ class TheCategoryGroups(ScreenCase):
         r = out["R"]
         self.assertEqual(out["confirms"], [])
         self.assertEqual([p[:2] for p in out["posts"]], [
-            ["/api/github/issues/categories", {"categories": ["Ingest"], "before": ["Alerts", "Ingest"]}],
-            ["/api/github/issues/categories", {"categories": ["Alerts", "Ingest"], "before": ["Ingest"]}]])
+            ["/api/issues/categories", {"categories": ["Ingest"], "before": ["Alerts", "Ingest"]}],
+            ["/api/issues/categories", {"categories": ["Alerts", "Ingest"], "before": ["Ingest"]}]])
         self.assertEqual(re.findall(self.GROUPS, r["after"]), [("repo:anvil", "true"), ("cat:Ingest", "false"), ("none", "false")])
         self.assertIn("Fix the widget", r["none"])
         self.assertIn("Tune the alarm", r["none"])
@@ -1638,8 +1660,8 @@ class TheCategoryGroups(ScreenCase):
         self.assertNotIn("New category", r["button"])
         self.assertFalse(r["add"])
         self.assertEqual([p[:2] for p in out["posts"]], [
-            ["/api/github/issues/categories", {"rename": "Ingest", "to": "Paging", "before": ["Alerts", "Ingest"]}],
-            ["/api/github/issues/categories", {"rename": "Paging", "to": "Ingest", "before": ["Alerts", "Paging"]}]])
+            ["/api/issues/categories", {"rename": "Ingest", "to": "Paging", "before": ["Alerts", "Ingest"]}],
+            ["/api/issues/categories", {"rename": "Paging", "to": "Ingest", "before": ["Alerts", "Paging"]}]])
         self.assertIn('data-cat="cat:Paging"', r["renamed"])
         self.assertIn('data-cat="cat:Ingest"', r["back"])
         self.assertNotIn("New category", ISSUES_JS)
@@ -1810,43 +1832,129 @@ class TheHideCheck(ScreenCase):
         self.assertEqual(calls["n"], 2, "the stored read, then the full lists' own read")
 
 
+class TheSwitch(BrowserSession):
+    """sd:16363: Tickets is a built-in plugin, so its addresses, its rail entry and its Settings row go while it is off."""
+
+    WAS = ("/api/github/issues", "/api/github/issues/view", "/api/github/issues/categories")
+
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+        job = {"name": "shadow-sync-nightly", "error": "not installed here"}
+        for patch in (stub(return_value=FOUND), stub_intake(return_value=INTAKE), mock.patch.object(issues, "sync_job", return_value=job)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def off(self):
+        """Every built-in plugin turned off, and the dashboard started again."""
+        built_ins_off()
+        plugins.install()
+
+    def get(self, path):
+        return self.request(path, headers={"Cookie": self.cookie})
+
+    def test_off_each_address_the_page_declares_answers_404(self):
+        """The addresses are the page's own: its route, its read, its writes and its script."""
+        [page] = [page for page in v2.registry.PAGES if page.section == "Tickets"]
+        reads = [*page.routes, *(entry.path for entry in page.api if entry.read), "/ui/issues/issues.js"]
+        writes_ = [entry.path for entry in page.api if entry.write]
+        self.assertEqual((reads, writes_), (["/issues", "/api/issues", "/ui/issues/issues.js"], ["/api/issues/view", "/api/issues/categories"]))
+
+        def answers():
+            return [self.get(path)[0] for path in reads], [self.post(path, {})[0] for path in writes_]
+
+        self.assertEqual(answers(), ([200] * 3, [400] * 2))
+        self.off()
+        self.assertEqual(answers(), ([404] * 3, [404] * 2))
+
+    def test_the_older_addresses_answer_404(self):
+        """No redirect: the reads and writes sat under GitHub's name, and the script under the core's."""
+        for path in (*self.WAS, "/ui/issues.js"):
+            self.assertEqual(self.get(path)[0], 404, path)
+        for path in self.WAS[1:]:
+            self.assertEqual(self.post(path, {})[0], 404, path)
+
+    def test_off_the_reads_and_writes_the_github_page_draws_still_answer(self):
+        """The GitHub plugin draws them, so they are the core's; `/api/github/sync` gives it Sync from GitHub's job."""
+        self.off()
+        for entry in github_routes.APIS:
+            with self.subTest(path=entry.path):
+                if entry.read and not entry.query:
+                    self.assertEqual(self.get(entry.path)[0], 200)
+                elif entry.write:
+                    self.assertNotEqual(self.post(entry.path, {"no": "such field"})[0], 404)
+        found = json.loads(self.get("/api/github/sync")[2])
+        self.assertEqual((sorted(found), found["sync"]["name"], found["synced"]["state"]), (["sync", "synced"], "shadow-sync-nightly", "never"))
+
+    def test_off_the_rail_draws_no_tickets_entry(self):
+        """The rail's markup from the served sections, by address."""
+        def rail():
+            _, nav = TheRail().rail(before=self.request("/ui/sections.js")[2])
+            return re.findall(r'<a href="([^"]*)" data-section="(Tickets)"', nav)
+
+        self.assertEqual(rail(), [("/issues", "Tickets")])
+        self.off()
+        self.assertEqual(rail(), [])
+
+    def test_off_settings_neither_lists_nor_saves_the_categories_and_keeps_them(self):
+        issues.categories({"categories": ["Alerts"], "before": []})(self.connection)
+        self.connection.commit()
+
+        def row():
+            return next((k for k in json.loads(self.get("/api/settings")[2])["dashboard"] if k["key"] == issues.CATEGORIES_SETTING), None)
+
+        def save(digest):
+            return self.post("/api/settings/list", {"key": issues.CATEGORIES_SETTING, "text": "Paging", "before": digest})
+
+        shown = row()
+        self.assertEqual((shown["value"], shown.get("plugin")), ("Alerts", "issues"), "it sits on the plugin's own view")
+        self.off()
+        self.assertIsNone(row())
+        self.assertEqual(save(shown["digest"])[0], 400)
+        self.assertEqual(issues.listed(writes.views(self.connection)), ["Alerts"])
+
+
 class TheViewRoute(BrowserSession):
-    """sd:6175: POST /api/github/issues/view writes a listed row's view state, as /api/contributions/view does; a key the
+    """sd:6175: POST /api/issues/view writes a listed row's view state, as /api/contributions/view does; a key the
     issue read no longer lists writes nothing."""
+
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
 
     def test_hide_writes_the_view_state_the_read_carries_back_and_unhide_clears_it(self):
         job = {"name": "shadow-sync-nightly", "error": "not installed here"}
         with stub(return_value=FOUND), stub_intake(return_value=INTAKE), mock.patch.object(issues, "sync_job", return_value=job):
             def read():
-                return json.loads(self.request("/api/github/issues", headers={"Cookie": self.cookie})[2])
+                return json.loads(self.request("/api/issues", headers={"Cookie": self.cookie})[2])
             self.assertFalse(read()["issues"][0]["hidden"])
             before = self.snapshot()
             for payload in ({"key": "jira:EXAMPLE-8"}, {"key": "jira:EXAMPLE-8", "hidden": "yes"}, {"key": 3, "hidden": True},
                             {"key": "jira:EXAMPLE-8", "hidden": True, "extra": 1}):
-                self.assertEqual(self.post("/api/github/issues/view", payload)[0], 400, payload)
-            self.assertEqual(self.post("/api/github/issues/view", {"key": "jira:EXAMPLE-8", "hidden": True}, **{"X-SD-CSRF": "0" * 64})[0], 403)
-            status, _, refused = self.post("/api/github/issues/view", {"key": "github:example/gone#9", "hidden": True})
+                self.assertEqual(self.post("/api/issues/view", payload)[0], 400, payload)
+            self.assertEqual(self.post("/api/issues/view", {"key": "jira:EXAMPLE-8", "hidden": True}, **{"X-SD-CSRF": "0" * 64})[0], 403)
+            status, _, refused = self.post("/api/issues/view", {"key": "github:example/gone#9", "hidden": True})
             self.assertEqual((status, refused.get("reload")), (409, True))
             self.assertEqual(self.snapshot(), before)
-            status, _, out = self.post("/api/github/issues/view", {"key": "jira:EXAMPLE-8", "hidden": True})
+            status, _, out = self.post("/api/issues/view", {"key": "jira:EXAMPLE-8", "hidden": True})
             self.assertEqual((status, out), (200, {"key": "jira:EXAMPLE-8", "pinned": False, "hidden": True, "tags": []}))
             self.assertEqual([row["hidden"] for row in read()["issues"]], [True, False, False])
             self.assertEqual(writes.views(self.connection)["issue:jira:example-8"]["hidden"], True)
-            status, _, out = self.post("/api/github/issues/view", {"key": "github:example/project#21", "hidden": True})
+            status, _, out = self.post("/api/issues/view", {"key": "github:example/project#21", "hidden": True})
             self.assertEqual(status, 200, out)
             self.assertEqual([row["hidden"] for row in read()["intake"]], [True, False])
-            self.assertEqual(self.post("/api/github/issues/view", {"key": "jira:EXAMPLE-8", "hidden": False})[0], 200)
+            self.assertEqual(self.post("/api/issues/view", {"key": "jira:EXAMPLE-8", "hidden": False})[0], 200)
             self.assertEqual([row["hidden"] for row in read()["issues"]], [False, False, False])
 
     def test_the_category_routes_write_the_list_and_a_rows_category(self):
         job = {"name": "shadow-sync-nightly", "error": "not installed here"}
         with stub(return_value=FOUND), stub_intake(return_value=INTAKE), mock.patch.object(issues, "sync_job", return_value=job):
-            status, _, out = self.post("/api/github/issues/categories", {"categories": ["Alerts"], "before": []})
+            status, _, out = self.post("/api/issues/categories", {"categories": ["Alerts"], "before": []})
             self.assertEqual((status, out), (200, {"categories": ["Alerts"], "moved": 0}))
-            status, _, refused = self.post("/api/github/issues/categories", {"categories": [], "before": []})
+            status, _, refused = self.post("/api/issues/categories", {"categories": [], "before": []})
             self.assertEqual((status, refused.get("reload")), (409, True))
-            self.assertEqual(self.post("/api/github/issues/categories", {"categories": ["uncategorized"], "before": ["Alerts"]})[0], 400)
-            status, _, out = self.post("/api/github/issues/view", {"key": "jira:EXAMPLE-8", "category": "Alerts"})
+            self.assertEqual(self.post("/api/issues/categories", {"categories": ["uncategorized"], "before": ["Alerts"]})[0], 400)
+            status, _, out = self.post("/api/issues/view", {"key": "jira:EXAMPLE-8", "category": "Alerts"})
             self.assertEqual((status, out["category"]), (200, "Alerts"))
-            read = json.loads(self.request("/api/github/issues", headers={"Cookie": self.cookie})[2])
+            read = json.loads(self.request("/api/issues", headers={"Cookie": self.cookie})[2])
             self.assertEqual((read["categories"], read["issues"][0]["category"]), (["Alerts"], "Alerts"))

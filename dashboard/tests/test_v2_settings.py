@@ -42,7 +42,7 @@ from sd_dashboard import (
 )
 from sd_db import connect, initialise, upsert_repo, writes
 from sd_db.database import local_path
-from support import built_ins_off  # type: ignore[import-not-found]
+from support import built_ins_off, with_built_ins  # type: ignore[import-not-found]
 from test_v2_registry import GROUPS, Registers
 from test_v2_tasks import FETCH_JS, STAND_IN, parsed_text
 from test_v2_today import OSASCRIPT
@@ -102,7 +102,13 @@ class TheSettingsHelp(unittest.TestCase):
 
 class TheRegistration(Registers, unittest.TestCase):
     # sd:15772: /api/settings/plugins/preview is the install gate's read, before Install or Update runs.
-    page, section, route, api = "settings", "Settings", "/settings", ("/api/settings", "/api/settings/fleet", "/api/settings/plugin", "/api/settings/plugins", "/api/settings/plugins/preview", "/api/settings/restart", "/api/settings/row", "/api/settings/list")
+    page, section, route, api = "settings", "Settings", "/settings", ("/api/settings", "/api/settings/fleet", "/api/settings/plugin", "/api/settings/plugins", "/api/settings/plugins/preview", "/api/settings/restart", "/api/settings/row", "/api/settings/list",
+        # sd:16363: the core's GitHub routes, `github_routes.APIS`, which Settings hosts.
+        "/api/today/github", "/api/github/sync", "/api/github/dependabot", "/api/github/tracked", "/api/github/protection",
+        "/api/today/github/copilot-review", "/api/today/github/merge/preview", "/api/today/github/merge",
+        "/api/today/github/close/preview", "/api/today/github/close",
+        "/api/contributions/page", "/api/contributions/task", "/api/contributions/dismiss", "/api/contributions/view",
+        "/api/shadow/sync", "/api/shadow/state")
 
 
 class TheUnsetHint(unittest.TestCase):
@@ -1891,6 +1897,7 @@ class TheDashboardSettings(BrowserSession):
     def setUp(self):
         super().setUp()
         pack_home(self)
+        with_built_ins(self, "issues")  # Tickets, for its categories row
 
     def read(self):
         status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})
@@ -1969,8 +1976,8 @@ class TheDashboardSettings(BrowserSession):
             self.assertEqual(settings_screen._owner("contributions.automation_logins"), {"plugin": "github"})
             self.assertEqual(settings_screen._owner("policy.owner.example"), {"plugin": "github"})
             self.assertEqual(settings_screen._owner("dashboard.realms"), {})
-        # The read carries it: with no plugin page here, no row names one.
-        self.assertEqual([key for key, row in self.read().items() if "plugin" in row], [])
+        # The read carries it: Tickets is the one plugin page here, and its categories (sd:16363) the one row that names one.
+        self.assertEqual({key: row["plugin"] for key, row in self.read().items() if "plugin" in row}, {issues.CATEGORIES_SETTING: "issues"})
 
     def test_a_text_with_a_problem_is_refused_and_writes_nothing(self):
         shown = self.read()["dashboard.report_families"]

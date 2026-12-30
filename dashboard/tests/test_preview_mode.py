@@ -51,7 +51,7 @@ PAGE = Page(section="Trial", routes=("/trial",), html="today.html", item="sd:159
 ROWS_ONLY = {
     "/api/briefs/read", "/api/contributions/acknowledge", "/api/contributions/dismiss", "/api/contributions/task",
     "/api/contributions/view", "/api/decisions/answer", "/api/decisions/reverse", "/api/designs/view",
-    "/api/documents/view", "/api/github/issues/categories", "/api/github/issues/view", "/api/items", "/api/items/1",
+    "/api/documents/view", "/api/issues/categories", "/api/issues/view", "/api/items", "/api/items/1",
     "/api/items/1/cancel", "/api/items/1/cancel-task", "/api/items/1/notes", "/api/items/1/status",
     "/api/messages/read", "/api/notes/1/answer", "/api/notes/1/resolve", "/api/reports/1/acknowledge",
     "/api/reports/1/reopen", "/api/review/rule", "/api/review/withdraw", "/api/snooze", "/api/triage/decline",

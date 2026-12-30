@@ -2,10 +2,10 @@
 // shell.js, which read what it declares. GitHub's views: Pull requests (today-github.js, sd:5608), Dependabot, Tracked and
 // Protection (protection.js, sd:11202);
 // Issues' views: Your issues (sd:4628) and Issue Intake (sd:4840), GitHub's until pack sd:7682 and Today's Issues view
-// until sd:5781. It declares GitHub's views; issues.js, which only issues.html loads, declares the Issues page's after it. Your issues and Intake are one read, /api/github/issues (issues.document, issues.intake),
+// until sd:5781. It declares GitHub's views; issues.js, which only the Tickets page loads, declares the Issues page's after it. The Issues page is the Tickets plugin's (plugins/issues/); this script stays the core's, as GitHub's page loads it too. Your issues and Intake are one read, /api/issues (issues.document, issues.intake),
 // made when either view first shows and on Read again; issues.js draws them from the issues:read and intake:read events,
 // and counts each tab. A failed read is each table's row naming it, never an empty list.
-// Sync from GitHub (sd:6175, pack sd:6702): the same read carries shadow-sync-nightly, the job that runs sd shadow
+// Sync from GitHub (sd:6175, pack sd:6702): the same read, on GitHub's page /api/github/sync (sd:16363), carries shadow-sync-nightly, the job that runs sd shadow
 // sync (issues.sync_job), and `synced`, when GitHub was last read. It is the shared Run now (commands.js, jobs.retry),
 // which posts /api/jobs/<name>/retry with the revision the read brought, as HOA's Refresh now does, and shows on all
 // three views. launchd runs it in the background: while it runs the page reads again every SYNC_POLL ms, and the read
@@ -18,19 +18,20 @@ window.PAGE_AREAS = ['pulls', 'dependabot', 'tracked', 'issues', 'intake'];
 window.PAGE_VIEWS = [{ id: 'open', label: 'Contributions' }, { id: 'dependabot', label: 'Dependabot' }, { id: 'protection', label: 'Protection' },
   { id: 'pulls', label: 'Pull requests', first: true }, { id: 'tracked', label: 'Tracked' }];
 // moved:start
-// pack sd:7682: an old /github address of Your issues or Intake opens the Issues page, keeping its query (?row=, ?hidden=).
+// pack sd:7682: an old /github address of Your issues or Intake opens the Issues page, keeping its query (?row=, ?hidden=). sd:16363: with the Tickets plugin off nothing serves that page.
 {
-  const was = (/^#view=(issues|intake)$/.exec(location.hash) || [])[1];
+  const was = window.SHELL_PAGES?.Tickets && (/^#view=(issues|intake)$/.exec(location.hash) || [])[1];
   if (was && location.pathname === '/github') location.replace(`/issues${location.search}#view=${was}`);
 }
 // moved:end
 (() => {
+  const READ = document.body.dataset.page === 'Tickets' ? '/api/issues' : '/api/github/sync';
   const SYNC_POLL = 15000, JOB = 'job:shadow-sync-nightly';
   let reads = 0, started = false, SYNC = null, SYNCED = null, polling = 0;
   async function load() {
     const n = ++reads; started = true;
     let detail;
-    try { detail = await window.shell.getJSON('/api/github/issues'); } catch (e) { detail = { issues_error: e.message, intake_error: e.message }; }
+    try { detail = await window.shell.getJSON(READ); } catch (e) { detail = { issues_error: e.message, intake_error: e.message }; }
     if (n !== reads) return; // of overlapping reads only the newest draws
     document.dispatchEvent(new CustomEvent('issues:read', { detail: { issues: detail.issues || [], error: detail.issues_error || '', github: detail.github_error || '', filed: detail.filed_error || '', store: detail.store, categories: detail.categories || [] } }));
     document.dispatchEvent(new CustomEvent('intake:read', { detail: { intake: detail.intake || [], error: detail.intake_error || '', store: detail.store, read: n } }));
