@@ -6297,6 +6297,43 @@ class Supervise(Case):
         self.assertEqual(self.statuses(), ["ready"])
         self.assertEqual(self.calls("sd-review"), [])
 
+    def test_a_stop_now_ends_the_builder_and_resume_goes_on_in_its_worktree(self):
+        """sd:16550: the supervisor reads the stop at its next beat and ends its builder's group. The branch and its
+        worktree stay, nothing is lost or blocked, and the claim after Resume builds on there."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["hang", "pass"], sd_review=["clean"])
+
+        def stop():
+            with contextlib.closing(connect(self.database)) as other:
+                self.wait_for_builder(other)
+                build.set_paused(other, build.EVERY, True, by="operator", reason="fixture stop", now=True)
+
+        thread = threading.Thread(target=stop)
+        thread.start()
+        started = time.monotonic()
+        ended = self.supervisor().run()
+        thread.join()
+        self.assertLess(time.monotonic() - started, 20, "the hang was cut short")
+        self.assertEqual((ended["outcome"], ended["retry"], ended["blocked"]), (build.STOPPED, None, None))
+        self.assertTrue(group_gone(build.run(self.db, self.bundle["id"])["builder_pgid"]))
+        self.assertEqual((self.statuses(), item_state(self.db, self.items[0])["item"]["status"]), (["ready"], "ready"))
+        self.assertTrue(Path(self.bundle["work_path"]).is_dir(), "the worktree stays")
+
+        def claimed():
+            return build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                               root=self.root / "worktrees")
+        self.assertIsNone(claimed(), "held until Resume")
+        build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
+        again = claimed()
+        assert again is not None
+        self.assertEqual((again["build"], again["work_path"], again["branch"]),
+                         (self.bundle["build"], self.bundle["work_path"], self.bundle["branch"]))
+        self.supervisor(again["id"]).run()
+        [_, resumed] = [call["argv"] for call in self.calls("claude")]
+        self.assertEqual(resumed[resumed.index("--resume") + 1], "session-fixture")
+        self.assertIn(f"Continue the brief in {self.bundle['work_path']}", resumed[resumed.index("-p") + 1])
+
     def test_a_lost_run_stops_before_the_next_step(self):
         """Failure table, Any step: a run the reap ended mid-step; the beat changes no row, so the group is killed
         and nothing after it runs."""
@@ -10624,6 +10661,29 @@ class Tick(Case):
         build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
         self.assertEqual((self.tick(probe=gone)["spawned"], self.spawned), ([reaped["retry"]], [reaped["retry"]]))
 
+    def test_a_stop_now_reaches_a_run_the_press_could_not_see(self):
+        """sd:16550: a run claimed as the stop was pressed is marked at the next tick; one no supervisor took up is
+        reaped, queued again and started by Resume, with no loss."""
+        item = create_item(self.db, kind="task", title="Built", repo=str(self.repo), status="ready")
+        build.queue(self.db, [item], who="operator")
+        [first] = self.tick()["claimed"]
+        self.spawned.clear()
+        build.set_paused(self.db, build.EVERY, True, by="operator", reason="fixture stop", now=True)
+        self.db.execute("UPDATE runner_run SET cancel_requested = NULL WHERE id = ?", (first,))
+        self.db.commit()
+        gone = mock.Mock(alive=lambda pid: False, group=lambda pgid: False, started=lambda pid: None)
+        self.assertEqual((self.tick(probe=gone)["claimed"], self.spawned), ([], []))
+        self.assertTrue(build.stop_marked(build.run(self.db, first)["cancel_requested"]))
+        self.db.execute("UPDATE runner_run SET created_at = '2020-01-01T00:00:00+00:00', heartbeat_at = "
+                        "'2020-01-01T00:00:00+00:00' WHERE id = ?", (first,))
+        self.db.commit()
+        [reaped] = self.tick(probe=gone)["reaped"]
+        self.assertEqual((reaped["run"], reaped["outcome"], reaped["retry"]), (first, build.STOPPED, None))
+        self.assertEqual((build.still_running(self.db), self.spawned), ([], []))
+        build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
+        [again] = self.tick(probe=gone)["claimed"]
+        self.assertEqual((build.run(self.db, again)["build"], self.spawned), (build.run(self.db, first)["build"], [again]))
+
     def test_the_stop_leaves_a_merged_builds_cleanup_to_run(self):
         """sd:16451: a run past its merge starts no builder, so the stop holds none of its last steps."""
         run = self.enqueued()
@@ -13593,6 +13653,33 @@ class Drafts(Case):
         again = draft.claim(self.db, owner="fixture", available=room)
         assert again is not None
         self.assertEqual((again["build"], again["run"]), (self.build, 2), "the same draft, again")
+
+    def test_a_stop_now_ends_the_draft_and_resume_drafts_it_again(self):
+        """sd:16550: a draft's supervisor read no cancel, so a stopped draft ran on; it ends, is no loss and waits
+        queued for Resume."""
+        run = self.claimed()
+        self.plan(claude=["hang", "draft"])
+
+        def stop():
+            with contextlib.closing(connect(self.database)) as other:
+                for _ in range(200):
+                    if self.calls("claude") and build.run(other, run["id"])["builder_pgid"]:
+                        break
+                    time.sleep(0.05)
+                build.set_paused(other, build.EVERY, True, by="operator", reason="fixture stop", now=True)
+
+        thread = threading.Thread(target=stop)
+        thread.start()
+        ended = self.drafter(run["id"]).run()
+        thread.join()
+        self.assertEqual((ended["outcome"], ended["retry"], ended["blocked"]), (build.STOPPED, None, None))
+        self.assertTrue(group_gone(build.run(self.db, run["id"])["builder_pgid"]))
+        self.assertEqual((self.build_status(), self.statuses()), ("queued", ["planning"]))
+        build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
+        again = draft.claim(self.db, owner="fixture", available=build.room(self.db, load=1.0, load_cap=40.0,
+                                                                          interactive=[]))
+        assert again is not None
+        self.assertEqual((again["build"], self.drafter(again["id"]).run()["outcome"]), (self.build, "done"))
 
     def test_a_hung_draft_is_killed_and_retried_once(self):
         """Failure table, Drafting: the bound kills the group; a fresh run retries once, then a followup blocks it."""

@@ -582,8 +582,10 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
     # with no way to clear them (pack sd:8606).
     if row["status"] == "queued":
         reason = ""
-    elif row["status"] == "running" and row["scope"] == "build" and row["build_run"] and row["cancel_requested"]:
-        # Asked once is enough: a repeat posted the note again and changed nothing (pack sd:9375).
+    elif (row["status"] == "running" and row["scope"] == "build" and row["build_run"] and row["cancel_requested"]
+          and not build.stop_marked(row["cancel_requested"])):
+        # Asked once is enough: a repeat posted the note again and changed nothing (pack sd:9375). After the
+        # emergency stop's mark a cancel still parks what Resume would start again (sd:16550).
         reason = (f"{row['cancel_requested']}; build run {row['build_run']} stops at its supervisor's next "
                   "beat, or at the reap")
     elif row["status"] == "running" and row["scope"] == "build" and row["build_run"]:

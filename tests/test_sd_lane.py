@@ -56,6 +56,7 @@ case "$2" in
 esac
 """
 real_scratch_git = sd_lane.scratch_git
+import sd_lane_process  # noqa: E402
 import sd_lane_train  # noqa: E402
 import sd_lane_watch  # noqa: E402
 import sd_lib  # noqa: E402
@@ -3093,12 +3094,12 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["prepared"])
 
-    def stop_builds(self, on: bool) -> None:
+    def stop_builds(self, on: bool, *, now: bool = False) -> None:
         import sd_db
         from sd_db import build
         connection = sd_db.connect(home=self.tmp)
         try:
-            build.set_paused(connection, build.EVERY, on, by="operator", reason="fixture stop")
+            build.set_paused(connection, build.EVERY, on, by="operator", reason="fixture stop", now=now)
         finally:
             connection.close()
 
@@ -3114,6 +3115,44 @@ class Runner(Lane):
         self.stop_builds(False)
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["failed", "prepared"])
+
+    def test_a_check_the_stop_ended_waits_at_its_place_with_no_retry_spent(self) -> None:
+        """sd:16550: the ended check failed its entry, or spent a retry. It is pending at its old place, and Resume
+        runs it first."""
+        for item, tree in ((1, "topic"), (2, "second")):
+            sd_lane.enqueue_entry(self.worktree(tree), item, "fix: x", self.body, self.environ, manual=True, claim="deliver")
+        before = self.entries()
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            self.stop_builds(True, now=True)
+            return {"ok": False, "error": "every build is stopped", "workflow": sd_lane.sd_ship_workflow.blocked(
+                sd_lane.BUILDS_STOPPED, "runtime", "Resume", state="retryable_failure")}
+        answer = sd_lane.run_lane(self.repo, self.environ, ship)
+        self.assertIn("every build", answer["stopped"])
+        self.assertEqual([(row["id"], row["status"]) for row in self.entries()],
+                         [(row["id"], "pending") for row in before])
+        for spent in ("reclaims", "retryable_retries", "hub_retries", "slot_waits"):
+            self.assertNotIn(spent, self.entries()[0])
+        self.stop_builds(False)
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual([(c[2], c[4]) for c in self.calls],
+                         [("prepare", "1"), ("merge", "1"), ("prepare", "2"), ("merge", "2")])
+
+    def test_a_stop_now_starts_no_merge_and_lets_one_that_began_finish(self) -> None:
+        """sd:16550: pressed as the check ends, the entry goes back to its place; pressed in the merge, or as a
+        plain stop, the entry merges, since half a merge is worse."""
+        for step, now, ended in (("prepare", True, "pending"), ("prepare", False, "merged"), ("merge", True, "merged")):
+            with self.subTest(step=step, now=now):
+                self.setUp()
+                sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+
+                def ship(argv: list[str], log: pathlib.Path, step: str = step, now: bool = now) -> dict:
+                    if argv[2] == step:
+                        self.stop_builds(True, now=now)
+                    return self.ship(argv, log)
+                sd_lane.run_lane(self.repo, self.environ, ship)
+                self.assertEqual([row["status"] for row in self.entries()], [ended])
+                self.assertEqual([c[2] for c in self.calls], ["prepare"] if ended == "pending" else ["prepare", "merge"])
 
     def test_a_claim_that_landed_before_the_stop_is_found_again(self) -> None:
         """sd:16451: a claim whose answer was lost landed; its replay finds its entry, and the stop holds the next."""
@@ -13946,6 +13985,47 @@ class ShipProcess(Lane):
         else:
             os.kill(pid, signal.SIGKILL)
             self.fail("the gate's child outlived the stop")
+
+    def test_a_stop_now_ends_a_prepare_and_never_a_merge(self) -> None:
+        """sd:16550: the runner's probe ends the running check; a merge's `sd-ship` runs on to its own answer."""
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        (fake / "sd-ship").write_text("import sys, time\ntime.sleep(60 if 'prepare' in sys.argv else 1)\n"
+                                      "print('{\"ok\": true}')\n", encoding="utf-8")
+        with patch_family(sd_lane, "BIN", fake), patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.1), \
+                patch_family(sd_lane, "build_refused", lambda: None), \
+                patch_family(sd_lane, "stopped_now", lambda: "every build is stopped"):
+            started = time.monotonic()
+            prepared = sd_lane_process.default_ship(["-C", str(self.repo), "prepare"], self.tmp / "logs/prepare.log")
+            self.assertLess(time.monotonic() - started, 30)
+            merged = sd_lane_process.default_ship(["-C", str(self.repo), "merge"], self.tmp / "logs/merge.log")
+        self.assertEqual((prepared["ok"], prepared["workflow"]["blocker"]["code"]), (False, sd_lane.BUILDS_STOPPED))
+        self.assertEqual(merged, {"ok": True})
+
+    def test_a_stop_now_ends_a_speculative_gate_and_a_trains_own(self) -> None:
+        """sd:16550: neither gate is an entry's `sd-ship`, so each ran on for its whole length after the stop."""
+        import sd_local_gate
+        argv = [sys.executable, "-c", "import time; time.sleep(60)"]
+        ended: list[int] = []
+
+        def gate(*_: Any, run: Any = None, **__: Any) -> dict[str, Any]:
+            ended.append((run or sd_lane.gate_run())(argv, dict(os.environ), pathlib.Path.cwd(), 50)[0])
+            return {"status": "failure"}
+        started = time.monotonic()
+        with patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.5), mock.patch.object(sd_local_gate, "local_gate", gate), \
+                patch_family(sd_lane, "stopped_now", lambda: "every build is stopped"):
+            ahead = sd_lane.SpeculativeGate(gate, "ahead")
+            ahead.start()
+            ahead.join(30)
+            sd_lane.train_gate(None, self.repo, "a" * 40, "main")
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((ended, ahead.why), ([-signal.SIGTERM] * 2, "every build is stopped"))
+
+    def test_a_stop_that_does_not_read_ends_no_check(self) -> None:
+        """sd:16550: an unanswered hub is not a stop; and a plain stop is none either."""
+        import sd_db.build
+        with mock.patch.object(sd_db.build, "stop_said", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertIsNone(sd_lane.stopped_now())
 
     def test_a_hub_that_answers_lets_the_prepare_run(self) -> None:
         with patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.05), \

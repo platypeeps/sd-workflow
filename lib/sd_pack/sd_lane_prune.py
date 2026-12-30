@@ -12,6 +12,7 @@ from typing import Any
 import sd_lib
 from sd_lane_base import (
     BRANCH_BUSY,
+    BUILDS_STOPPED,
     HEAD_GONE,
     HEAD_MOVED,
     NOTED,
@@ -140,6 +141,7 @@ def requeue(queue: Queue, entry: dict[str, Any], token: str, outcome: dict[str, 
     review pass `RETRYABLE_RETRIES` times (sd:3478); a gate slot wait that
     ran out every time, counted in `slot_waits`: no gate ran, and the kept
     review serves the next prepare (pack sd:7412). Each has its own count.
+    One the operator's stop ended (`BUILDS_STOPPED`, sd:16550) counts nowhere.
     A refusal after a train that may have landed (`kept_landed`'s mark,
     `step: train`, or prepare's `train_landed`) is held past its retries,
     never failed: main may hold its train, and its delivery is owed (sd:9923).
@@ -152,11 +154,11 @@ def requeue(queue: Queue, entry: dict[str, Any], token: str, outcome: dict[str, 
     waited = outcome.pop("slot_wait", False)
     retries = int(entry.get("hub_retries" if hub else "retryable_retries") or 0)
     landed = outcome.pop("landed", False) or train_may_have_landed(outcome)
+    if outcome.get("code") == BUILDS_STOPPED:
+        return stopped_put_back(queue, entry, token)
     if not (hub or retryable or waited) or (retryable and retries >= (math.inf if landed else RETRYABLE_RETRIES)):
         return None
-    tree, branch = pathlib.Path(entry["worktree"]), str(entry.get("branch") or "")
-    # a fenced lead's copy is at its fenced head
-    expected = pushed_catch_up(tree, branch, entry["expected_head"], queue, entry["item"])
+    expected = head_to_keep(queue, entry)
     fault: dict[str, Any] = {key: outcome[key] for key in ("step", "reason", "prepare_log", "merge_log", "log_host")
                              if key in outcome}
     fields = (hub_fields(retries, fault) if hub else
@@ -169,6 +171,18 @@ def requeue(queue: Queue, entry: dict[str, Any], token: str, outcome: dict[str, 
                 f"`sd-ship lane release {entry['item']}` runs it again")
     met = "a hub fault" if hub else "a gate slot wait that ran out at the run's budget" if waited else "a retryable refusal"
     return f"{met}; it is pending again, and the next run retries it"
+
+
+def head_to_keep(queue: Queue, entry: dict[str, Any]) -> str:
+    """The `expected_head` an entry goes back with; a fenced lead's copy is at its fenced head."""
+    return pushed_catch_up(pathlib.Path(entry["worktree"]), str(entry.get("branch") or ""),
+                           entry["expected_head"], queue, entry["item"])
+
+
+def stopped_put_back(queue: Queue, entry: dict[str, Any], token: str) -> str:
+    """`requeue` of an entry the operator's stop ended (sd:16550): no retry spent and no fault recorded."""
+    put_back(queue, entry, token, head_to_keep(queue, entry))
+    return "the stop of every build; it is pending again at its place, and Resume starts it"
 
 
 def train_may_have_landed(outcome: dict[str, Any]) -> bool:

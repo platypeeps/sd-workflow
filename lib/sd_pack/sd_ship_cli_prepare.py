@@ -43,13 +43,14 @@ class PrepareSteps(ShipState):
         """
         before = self.history.spent(self.state)
         self.unpushed_rewrite: tuple[str, str] | None = None
-        try:
-            return self.prepare_head()
-        except Refusal as error:
-            error.details["passes_spent"] = self.history.spent(self.state) - before
-            raise
-        finally:
-            self.put_back_rewrite()
+        with sd_lib.term_ends_group():  # a SIGTERM in the review or the gate unwinds too (sd:16550)
+            try:
+                return self.prepare_head()
+            except Refusal as error:
+                error.details["passes_spent"] = self.history.spent(self.state) - before
+                raise
+            finally:
+                self.put_back_rewrite()
 
     def put_back_rewrite(self) -> None:
         """Put the branch back at the head prepare was given when its rewrite was never pushed (sd:14929).

@@ -5,16 +5,13 @@ Part of `sd_lane`, split by verb (pack sd:11310); it imports lower lane siblings
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
 import os
 import pathlib
 import re
-import signal
 import subprocess
 import sys
-import threading
 import time
 from typing import Any, Callable
 
@@ -22,6 +19,7 @@ import sd_lib
 import sd_ship_workflow
 from sd_lane_base import (
     BIN,
+    BUILDS_STOPPED,
     HEAD_MOVED,
     LANE_CHILD,
     LANE_ELSEWHERE,
@@ -37,6 +35,9 @@ from sd_lane_base import (
     Stop,
     lane_base,
     lane_git,
+    probed_group,
+    stop_of,
+    stopped_now,
     this_host,
 )
 from sd_lane_checks import left_stop
@@ -54,9 +55,6 @@ from sd_lane_train import (
     prepare_step,
     prepare_stop,
 )
-
-#: How often a running `sd-ship` child's runner asks whether the hub still takes this build (sd:12064).
-HUB_PROBE_SECONDS = 60.0
 
 
 def build_refused() -> str | None:
@@ -77,7 +75,7 @@ def build_refused() -> str | None:
     return None
 
 
-def ship_process(argv: list[str], log: pathlib.Path, timeout: int) -> dict[str, Any]:
+def ship_process(argv: list[str], log: pathlib.Path, timeout: int, *, stoppable: bool = False) -> dict[str, Any]:
     """Run `sd-ship` with `--json`; its whole output goes to `log`, its answer comes back.
 
     It leads a process group of its own (`sd_lib.run_group`), so the timeout
@@ -90,46 +88,32 @@ def ship_process(argv: list[str], log: pathlib.Path, timeout: int) -> dict[str, 
     group ends at once and the answer is `hub_unavailable`: the entry goes
     back, the run stops, and follow runs. The gate's pass could not stand
     anyway: its receipt binds the pack files follow replaces.
+
+    A `stoppable` child also ends when the operator stops everything now
+    (sd:16550), with `BUILDS_STOPPED`; a merge is not, as half a merge is worse.
     """
     log.parent.mkdir(parents=True, exist_ok=True)
-    guard, ended = threading.Lock(), threading.Event()
-    group: list[int] = []
-    refused: list[str] = []
 
-    def group_heard(pid: int | None) -> None:
-        with guard:
-            group[:] = [pid] if pid else []
+    def why_ended() -> tuple[str, str] | None:
+        if why := build_refused():
+            return sd_ship_workflow.HUB_UNAVAILABLE, f"the hub refuses this build mid-run; sd-ship stopped: {why}"
+        why = stopped_now() if stoppable else None
+        return (BUILDS_STOPPED, why) if why else None
 
-    def watch_hub_build() -> None:
-        while not ended.wait(HUB_PROBE_SECONDS):
-            why = build_refused()
-            if why:
-                with guard:  # a child already ended keeps its own answer
-                    if group:
-                        refused.append(why)
-                        with contextlib.suppress(ProcessLookupError, PermissionError):
-                            os.killpg(group[0], signal.SIGTERM)
-                return
-
-    watcher = threading.Thread(target=watch_hub_build, name="sd-lane-hub-probe", daemon=True)
-    watcher.start()
-    try:
-        done = sd_lib.run_group([sys.executable, str(BIN / "sd-ship"), *argv], cwd=pathlib.Path("."),
-                                env={**os.environ, LANE_CHILD: "1"}, timeout=timeout, started=group_heard)
-        out, err = done.stdout, done.stderr
-    except sd_lib.GroupTimeout as error:
-        out, err = error.stdout, f"timed out after {timeout} s\n{error.stderr}"
-    finally:
-        ended.set()  # not joined: a probe may wait on a silent hub for minutes, and its answer no longer counts
-    with guard:
-        stopped = list(refused)
+    with probed_group(why_ended) as (started, stopped):
+        try:
+            done = sd_lib.run_group([sys.executable, str(BIN / "sd-ship"), *argv], cwd=pathlib.Path("."),
+                                    env={**os.environ, LANE_CHILD: "1"}, timeout=timeout, started=started)
+            out, err = done.stdout, done.stderr
+        except sd_lib.GroupTimeout as error:
+            out, err = error.stdout, f"timed out after {timeout} s\n{error.stderr}"
     if stopped:
-        why = f"the hub refuses this build mid-run; sd-ship stopped: {stopped[0]}"
+        code, why = stopped[0]
         log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}\n--- stopped ---\n{why}\n",
                        encoding="utf-8")
         return {"ok": False, "error": why, "workflow": sd_ship_workflow.blocked(
-            sd_ship_workflow.HUB_UNAVAILABLE, "runtime", "Run repo-sync follow, then the lane again.",
-            state="retryable_failure")}
+            code, "runtime", "Resume on the Queue page, then run the lane again." if code == BUILDS_STOPPED else
+            "Run repo-sync follow, then the lane again.", state="retryable_failure")}
     log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}", encoding="utf-8")
     try:
         answer = json.loads(out)
@@ -139,7 +123,8 @@ def ship_process(argv: list[str], log: pathlib.Path, timeout: int) -> dict[str, 
 
 
 def default_ship(argv: list[str], log: pathlib.Path) -> dict[str, Any]:
-    return ship_process(argv, log, MERGE_SECONDS if "merge" in argv[2:4] else PREPARE_SECONDS)
+    return ship_process(argv, log, MERGE_SECONDS if "merge" in argv[2:4] else PREPARE_SECONDS,
+                        stoppable="prepare" in argv[2:4])
 
 
 def reviewers_named(answer: dict[str, Any]) -> dict[str, list[str]]:
@@ -325,6 +310,8 @@ def train_landing(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
         refused = merge_refusal(entry)
         if refused is not None:
             return landing, {"status": "prepared", **refused}
+        if stop := stop_of(queue, now=True):  # no merge has begun, so none begins (sd:16550)
+            return landing, {"status": "failed", "step": "prepare", "code": BUILDS_STOPPED, "reason": stop}
         advance()
     return landing, None
 

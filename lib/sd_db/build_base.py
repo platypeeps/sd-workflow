@@ -213,6 +213,8 @@ IN_LANE = (f"(runner_run.outcome IS NULL AND runner_run.step IS NOT NULL "
 DRAFT_PULL = "draft pull request "
 #: The steps a cancel may stop: from `enqueuing` on, the lane may hold the branch (design, "Liveness").
 CANCELLABLE = ("claimed", "worktree", "building", "reviewing", "fixing")
+#: The steps a supervisor's beat ends its child at once `cancel_requested` is set: a draft run's own too (sd:16550).
+STOPPABLE = (*CANCELLABLE, "drafting")
 ACTIVE = ("queued", "running", "ending")
 #: Auto-pickup: "on", or none for off; On stays on until Off or a safety turn-off (pack sd:8930). The old
 #: build's key, `build.auto_pickup_until`, held a 09:00 end; nothing reads it, so it reads off.
@@ -233,6 +235,11 @@ HEALTH = "Auto-pickup off: health failed after the merge of "
 #: A run whose builder hit its account's usage limit (pack sd:9907): no loss and no block. `_settle` queues
 #: the bundle again and holds the run's host, the setting `HOLD` + `hold_key`, until the limit resets.
 RATE_LIMITED = "rate_limited"
+#: A run the emergency stop ended (sd:16550), `STOP_MARK` in its `cancel_requested`: no loss, no block and no
+#: park. `_settle` queues the bundle again, and the claim after Resume goes on where it stopped.
+STOPPED = "stopped"
+#: The outcomes whose bundle is queued again, for a claim that resumes the run's step, session and round.
+QUEUED_AGAIN = (RATE_LIMITED, STOPPED)
 HOLD = "build.rate_hold."
 #: How long a hold lasts with no `resetsAt` ahead, and the furthest one may read: a weekly limit, and a day.
 HOLD_SECONDS, HOLD_MAX_SECONDS = 3600, 8 * 86400

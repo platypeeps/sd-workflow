@@ -2296,6 +2296,24 @@ roles:
         self.delivering()
         self.assertNotEqual(_git(self.remote.path, "rev-parse", "topic"), queued)
 
+    def test_a_rebase_prepare_ended_by_sigterm_puts_the_branch_back(self):
+        """sd:16550. A stop ends the lane's prepare with SIGTERM, which skipped the put-back: the checkout stayed at
+        a head never pushed, and the entry the stop put back was refused as moved."""
+        self.rebase_branch()
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        queued = _git(self.root, "rev-parse", "HEAD")
+        kill, ended = os.kill, []
+
+        def terminated(*_, **__):
+            self.assertIsNot(signal.getsignal(signal.SIGTERM), signal.SIG_DFL, "a SIGTERM here ends it with no unwind")
+            signal.raise_signal(signal.SIGTERM)
+        with patch.object(ship.Ship, "review", side_effect=terminated), \
+                patch("os.kill", side_effect=lambda pid, number: ended.append(number) if pid == os.getpid()
+                      else kill(pid, number)), self.assertRaises(ship.sd_lib._Terminated):
+            self.delivering()
+        self.assertEqual(ended, [signal.SIGTERM], "the signal still ends this process")
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), queued)
+
     def test_a_rebase_prepare_keeps_the_head_a_blocked_review_read(self):
         """sd:14929 review. A review that blocks was read at the rewritten head: the branch stays there,
         so the findings are ruled and fixed on that head, and the next prepare pushes the fix."""
