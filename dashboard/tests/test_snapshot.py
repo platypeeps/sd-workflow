@@ -21,7 +21,8 @@ from sd_dashboard import (
     server,
     snapshot,
 )
-from support import NOW, ScreenCase
+from sd_dashboard.v2 import plugins
+from support import NOW, ScreenCase, built_ins_off, with_built_ins
 from test_workflow_actions import BrowserSession
 
 
@@ -400,6 +401,7 @@ class TheServer(BrowserSession):
         self.assertEqual(warmed, [1])
 
     def test_metrics_reads_its_slow_parts_from_the_kept_reads(self):
+        with_built_ins(self)
         status, _, body = self.request("/api/metrics", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200, body)
         doc = json.loads(body)
@@ -411,7 +413,8 @@ class TheServer(BrowserSession):
         self.assertEqual((usage["error"], usage["month"]), ("", server._now()[:7]))
         self.assertIn("observed", kept("numbers"))
 
-    def test_main_serves_the_fleet_from_the_snapshot(self):
+    def served(self):
+        """The options `server.main` builds the server with."""
         built = {}
 
         def build(*args, **options):
@@ -420,12 +423,24 @@ class TheServer(BrowserSession):
 
         from unittest import mock
 
+        self.addCleanup(plugins.install, [])
         with mock.patch.object(server, "build", build), mock.patch.object(server.runtime, "installed_library"):
             with self.assertRaises(SystemExit):
                 server.main(["--port", "0"])
+        return built
+
+    def test_main_serves_the_fleet_from_the_snapshot(self):
+        built = self.served()
         self.assertIsInstance(built["fleet_backend"], snapshot.Fleet)
         self.assertIsInstance(built["metrics_backend"], snapshot.Kept)
         self.assertEqual(tuple(built["metrics_backend"]._kept), metrics_screen.SLOW)
+        self.assertIsInstance(built["usage_backend"], snapshot.Snapshot)
+
+    def test_main_keeps_no_metrics_read_while_that_plugin_is_off(self):
+        """sd:16362: a part that is off runs no code, and the start warms each kept read."""
+        built_ins_off()
+        built = self.served()
+        self.assertIsNone(built.get("metrics_backend"))
         self.assertIsInstance(built["usage_backend"], snapshot.Snapshot)
 
 

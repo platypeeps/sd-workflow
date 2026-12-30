@@ -2369,7 +2369,7 @@
       <span class="ws">${body}</span>${flag}<span class="age">${r.read_at ? html`read <time class="rel" datetime="${r.read_at}"></time>` : 'not read'}</span></li>`;
   }
   function usageBody(U) {
-    const links = html`<a href="${U.providers || '/settings#f-dashboard.usage_providers'}">Providers in Settings</a> · <a href="/metrics">Spend in Metrics</a>`;
+    const links = html`<a href="${U.providers || '/settings#f-dashboard.usage_providers'}">Providers in Settings</a>${!window.SHELL_PAGES || window.SHELL_PAGES.Metrics ? html` · <a href="/metrics">Spend in Metrics</a>` : ''}`;
     if (U.error) return html`<p class="foot">Not read: ${U.error}. Opening it again tries again. ${links}</p>`;
     const nosource = U.nosource || [], none = !U.rows.length && !nosource.length;
     return html`${U.rows.length ? html`<ul class="urows">${U.rows.map(usageRow)}</ul>` : ''}

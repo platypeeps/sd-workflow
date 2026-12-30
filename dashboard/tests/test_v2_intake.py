@@ -30,7 +30,7 @@ from sd_dashboard.v2.pages import Read
 from sd_db import skills_catalog
 from sd_db.writes import record_skill_use
 from support import ScreenCase
-from test_v2_metrics import METRICS_JS
+from test_v2_metrics import METRICS_JS, PLUGIN
 from test_v2_nav_split import moved
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
@@ -1285,7 +1285,7 @@ class TheUsage(Pack, ScreenCase):
             self.assertIn(f'<section id="{section}"', page)
         self.assertFalse((V2 / "skills.html").exists())
         self.assertEqual(views(METRICS_JS), ["cost", "flow", "review", "spend"])  # sd:11196; by name (operator 2026-12-24)
-        self.assertNotIn("view-skills", (V2 / "metrics.html").read_text(encoding="utf-8"))
+        self.assertNotIn("view-skills", (PLUGIN / "metrics.html").read_text(encoding="utf-8"))
         self.assertNotIn("skills", metrics_screen.document(self.connection, now=NOW))
 
     def test_an_old_metrics_skills_address_opens_usage_with_its_query(self):

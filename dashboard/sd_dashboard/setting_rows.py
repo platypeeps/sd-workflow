@@ -38,6 +38,12 @@ LISTS = {
     "dashboard.rail_order": ("The order of the sidebar's dashboards where it is not the default: one "
                              "order|<group>|<entry>, <entry>, ... line per group, and per entry for its sub-entries. An entry not named follows the "
                              "named ones, in the default order. Settings' Sidebar view writes it; empty is the default."),
+    # Here and not on the Metrics page, a built-in plugin: the core stops the runs with that page off too.
+    "dashboard.plugin_budgets": ("Each plugin's model budget for a calendar month, in UTC: one <prefix> <usd> "
+                                 "line per plugin, such as hoa 10. A plugin at or over its budget starts no further model run that "
+                                 "month; a run under way finishes, so one can pass it. 0 stops every run, and a plugin with no line "
+                                 "has no stop. A run its plugin starts without its prefix is neither counted nor stopped. "
+                                 "Metrics shows each plugin's spend beside its budget."),
 }
 
 

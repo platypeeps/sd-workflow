@@ -1391,17 +1391,19 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
     # Only the served dashboard asks Jev; every test build passes no command. The live server asks for a preview too.
     options["jev"] = None if shown else runtime.jev_command()
     # Only the served dashboard keeps the fleet's slow reads in a snapshot (sd:4955); a test build reads its own seam.
+    from . import v2
     from .snapshot import Fleet
 
     options["fleet_backend"] = Fleet()
-    options["metrics_backend"] = _metrics_kept(arguments.database)
     options["usage_backend"] = _usage_kept(arguments.database)
     plugins.install()  # sd:12087: each plugin's pages, read once; Health names a skip
+    if "Metrics" in v2.SECTIONS:  # off, its slow parts are never read (sd:16362)
+        options["metrics_backend"] = _metrics_kept(arguments.database)
     server = build(arguments.database, port=arguments.port, bind=serve, **options)
     if not serve:
         server.server_close()
         return 0
-    kept = (options["fleet_backend"], options["metrics_backend"], options["usage_backend"])
+    kept = tuple(options[name] for name in ("fleet_backend", "metrics_backend", "usage_backend") if name in options)
     server.warm_up = lambda: _warm(arguments.database, kept, getattr(server.RequestHandlerClass, "served_commit", None))
     # A preview does neither (sd:15925): the live server sweeps the pieces and watches the open runs, whose logs a copy names too.
     if not shown:
