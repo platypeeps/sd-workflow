@@ -244,7 +244,7 @@ class TheStrip(ScreenCase):
 USAGE = re.search(r"^  // usage:start\n(.*?)^  // usage:end$", SHELL_JS, re.S | re.M)
 
 
-def run_usage(body, *, answer=None, tz=None):
+def run_usage(body, *, answer=None, tz=None, pages=None):
     """Runs shell.js's usage block (pack sd:9569) with a stub read that answers `answer` (a dict, or an Exception's text)."""
     assert USAGE, "shell.js has no usage:start block: the Usage dropdown is not the shell's"
     script = "var window = globalThis;\n" + MARKUP_JS + r"""
@@ -256,6 +256,7 @@ var OUT = { gets: [], error: null }, R = {}, ANSWER = """ + json.dumps(answer) +
 var setInterval = () => 0;
 const getJSON = async path => { OUT.gets.push(path); if (typeof ANSWER === 'string') throw new Error(ANSWER); return ANSWER; };
 const flush = async () => { for (let i = 0; i < 50; i++) await null; };
+window.SHELL_PAGES = """ + json.dumps(pages) + r""";
 (async () => { try {
 """ + USAGE.group(1) + body + r"""
 } catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();
@@ -299,6 +300,9 @@ class TheStripInTheUsageDropdown(ScreenCase):
         self.assertIn("No reader for gemini.", body)
         self.assertIn('href="/settings#f-dashboard.usage_providers"', body)
         self.assertIn('href="/metrics"', body)
+        off = run_usage("R.body = usageBody(ANSWER).text;", answer=self.strip(), pages={"Today": "/today"})["R"]["body"]
+        self.assertIn('href="/settings#f-dashboard.usage_providers"', off)
+        self.assertNotIn("Metrics", off, "sd:16362: Metrics is off, so nothing links it")
         self.assertIn('read <time class="rel" datetime="2026-09-06T11:50:00Z">', body)
         # The outage on codex's service is the worst state the summary shows.
         self.assertEqual(out["R"]["state"], "warning")
