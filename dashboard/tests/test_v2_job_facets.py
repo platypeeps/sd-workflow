@@ -195,6 +195,8 @@ class TheFacets(health.Collectors, ScreenCase):
     def test_a_command_that_hides_its_program_is_not_read_and_a_plain_script_still_is(self):
         lines = {"JOB_COMMAND='\"$AGENT\" -p go'": None, "JOB_COMMAND='$AGENT -p go'": None, "JOB_COMMAND='$RUN'": None, "JOB_COMMAND='eval claude -p go'": None, """JOB_COMMAND='exec "${CLAUDE_BIN:-claude}" -p go'""": None,
                  """JOB_COMMAND='timeout 60 "$AGENT" -p go'""": None, """JOB_COMMAND='env A=1 $AGENT -p go'""": None, "JOB_COMMAND='exec $RUN'": None,
+                 **{f"JOB_COMMAND='{lead} $RUN'": None for lead in ("timeout 60", "env A=1", "caffeinate -i", "nice -n 10", "exec timeout -s KILL 5m", "env -u X")},
+                 "JOB_COMMAND='exec x.sh $ARGS -p'": False, "JOB_COMMAND='caffeinate -i x.sh $ARGS'": False,
                  """JOB_COMMAND='exec python3 "$HOME/x.py" $ARGS'""": False, "JOB_COMMAND='sh -c \"$RUN\"'": None, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
                  "JOB_COMMAND=$(claude -p go)": None, "JOB_COMMAND=$(cat (x) \"a)\")": None, "JOB_COMMAND=`claude -p go`": None,
                  "JOB_COMMAND='\"${SD_ROOT:-$HOME/sd}/bin/sd\" builds dispatch'": False, "JOB_COMMAND='sh \"$ROOT/a.sh\" -p'": False,
