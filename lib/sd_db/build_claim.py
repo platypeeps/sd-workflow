@@ -817,9 +817,9 @@ def room_for(available: dict, repo: str, *, urgent: bool = False) -> int:
     return max(0, min(available["machine"], repo_cap() - available["used"].get(repo, 0)))
 
 
-def _mechanical(connection, item: int) -> bool:
-    """Whether `item`'s `fields.work_kind` is `mechanical`: the one size signal an item carries."""
-    return work_kind(connection, item) == "mechanical"
+def mechanical(connection, items: list[int]) -> bool:
+    """Whether every item's `fields.work_kind` is `mechanical`: the one size signal an item carries."""
+    return all(work_kind(connection, item) == "mechanical" for item in items)
 
 
 #: What `sd.build_model` may hold: a model alias or id the builder's `--model` takes (sd:9942).
@@ -833,7 +833,7 @@ def build_model(environ: dict[str, str] | None = None) -> str | None:
 
 def _model(connection, items: list[int]) -> str:
     """The builder's model: `sd.build_model` when set; else sonnet for an all-mechanical bundle, opus otherwise."""
-    return build_model() or (SONNET if all(_mechanical(connection, item) for item in items) else OPUS)
+    return build_model() or (SONNET if mechanical(connection, items) else OPUS)
 
 
 def _machine_setting(key: str, pattern: str, default: int, environ: dict[str, str] | None) -> int:

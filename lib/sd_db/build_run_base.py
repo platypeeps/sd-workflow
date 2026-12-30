@@ -43,9 +43,9 @@ CAP_ASKED = "past the cap of "
 #: 2026-11-23, sd:10192); the park stays.
 ESCALATE_AFTER = 1  # with REVIEW_ROUNDS 2, the second fix escalates (sd:10128)
 STRONGEST = "fable"
-#: Every builder call, build or fix, whatever its model (operator 2026-12-17, sd:14540): without the flag a
-#: build inherits the machine's own effort setting.
-EFFORT = "high"
+#: A builder call's effort, whatever its model (operator 2026-12-17, sd:14540): without the flag a build inherits
+#: the machine's own setting. An all-mechanical bundle runs at the second until its fixes escalate (sd:16452).
+EFFORT, MECHANICAL_EFFORT = "high", "medium"
 #: A rate-limited review waits this long, beating, then asks again, up to `RATE_LIMIT_WAITS` times before it
 #: blocks: a quota window passes, and a block parked the item for a manual Retry (sd:9882).
 RATE_LIMIT_WAIT_SECONDS = 900
