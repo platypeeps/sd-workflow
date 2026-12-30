@@ -297,6 +297,7 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
     record_state(connection, "heartbeat", key=HEARTBEAT if hub else f"{HEARTBEAT}@{build.this_host()}",
                  body={"pid": os.getpid(), "owner": owner, "why": why, "build": remote.build_digest(),
                        "load": build.over_load(load, load_cap) if not build.unread(load, load_cap, []) else ""})
+    build.hold_unstarted(connection, hosts)  # before the reap, which would read a held run as lost (sd:16451)
     reaped = build.reap(connection, probe=probe, kill=kill, hosts=hosts)
     if hub:
         reaped += draft.reap(connection, probe=probe, kill=kill, hosts=hosts)
@@ -331,9 +332,10 @@ def dispatch(connection, *, owner: str, load: float | None, load_cap: float | No
         available = build.room(connection, load=load, load_cap=load_cap, interactive=interactive, hosts=hosts)
         taken = draft.claim(connection, owner=owner, available=available)
         drafted += [taken["id"]] if taken else []
-    spawned = []
+    spawned, held = [], build.hold_unstarted(connection, hosts)  # the retry the reap opened (sd:16451)
     for row in [*build.open_runs(connection, hosts), *draft.open_runs(connection, hosts)]:
-        if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] != "enqueued":
+        if row["outcome"] is None and row["supervisor_pid"] is None and row["step"] != "enqueued" \
+                and row["id"] not in held:
             spawn(row["id"])
             spawned.append(row["id"])
     return {"reaped": reaped, "split": split, "moved": moved, "swept": swept, "stopped": stopped, "released": released,

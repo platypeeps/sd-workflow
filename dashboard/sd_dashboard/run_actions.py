@@ -20,24 +20,11 @@ The actions in `SESSIONS`, and the herdr branch of `credentials.signin`, go with
 | check.run          | a Health check row id this module knows      | the row's read, see `CHECKS`                  |
 | skill.scan         | nothing; skill.* goes with Skills            | `sd skill scan`                               |
 | needs.sweep        | nothing                                      | `sd reports sweep`                            |
-| idea.capture       | `quick_text`'s rules, while Notes serves     | `sd store add sdw.blog-idea <text> ...`       |
 | declaration.write  | a registered repo row, the page's `before`   | `repos.set_declaration`, as `repo declare`    |
 | skill.run          | a skill on disk, a registered repo row       | claude `/<skill>` in herdr (`fix_session`)    |
 | skill.adopt        | an owner/repo[/path] source                  | claude adopts it with `sd-skill-adopt`, herdr |
 | contribution.nudge | a contribution row and its revision          | `gh pr|issue comment <url> --body-file -`     |
 | repo.pull          | `pull_refusal`, read again under the lock    | `git pull --ff-only`, under the lane's lock   |
-| watch.refresh      | an active market row, its routine row        | claude, one market-watch entity, in herdr     |
-| watch.add          | an http(s) URL, an optional name             | `sd store add sdw.market <name> ...`          |
-| watch.remove       | a market row not declined                    | `records.edit_row`, stage declined            |
-| watch.restore      | a declined market row                        | `records.edit_row`, stage candidate           |
-| watch.delete       | a market row                                 | `sd db item remove <id>`, preview then apply  |
-| idea.restore       | a declined blog-idea row                     | `records.edit_row`, stage inbox               |
-| tip.restore        | a declined tip row                           | `records.edit_row`, stage inbox               |
-| topic.add          | a topic title; topic.* goes with Briefs      | `sd store add sdw.topic <title> ...`          |
-| topic.remove       | a topic row not retired                      | `records.edit_row`, stage retired             |
-| topic.restore      | a retired topic row                          | `records.edit_row`, stage candidate           |
-| topic.delete       | a topic row                                  | `sd db item remove <id>`, preview then apply  |
-| learning.add       | books or videos, an http(s) URL, a title     | `sd store add sdw.learning <title> ...`       |
 | studio.check       | a Studio project the server finds again      | `make check` in its checkout                  |
 | studio.episode     | an episode project, a verb in its list       | `tools/episode.py <verb> <folder>`            |
 | studio.song        | a song project, a verb in its list           | `tools/song_pipeline.py <verb> <song>`; for   |
@@ -60,7 +47,6 @@ import shlex
 import subprocess
 import threading
 import time
-import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -84,14 +70,6 @@ LOG_LINES = 200
 BIGGEST = 15
 #: The longest nudge, in characters: a comment, not a page.
 NUDGE_MAX = 4000
-#: The market-watch routine, a `sys.routine` row (sd:11253): Refresh runs its per-entity step for one watch (sd:6264).
-WATCH_ROUTINE = "market-watch"
-#: The vault folder the routines leave on import (`sd store import sys.routine <folder>`), and market-watch's file there,
-#: which Refresh reads until the row exists: the upgrade lands before the lead imports.
-VAULT_ROUTINES = "System/Scheduled Tasks"
-VAULT_ROUTINE = f"{VAULT_ROUTINES}/{WATCH_ROUTINE}/SKILL.md"
-#: The longest URL Add watch takes.
-URL_MAX = 2000
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
 SKILL = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
 #: The bound on a login printing its device URL and code, in seconds (sd:6957).
@@ -390,36 +368,6 @@ def skill_scan(connection, values, jobs=None) -> Step:
 
 # ---------- Local writes (sd:5887) ----------
 
-def _store_add(kind: str, title: str, fields: list[str], sections: tuple[str, ...] = ()) -> Step:
-    """The `sd store add` its line names, made by the pack's own function in this process (sd:15112)."""
-    import shlex
-
-    from . import pack_call
-
-    def call():
-        try:
-            row = pack_call("sd_main_store", "added", kind, title, [(False, pair) for pair in fields],
-                            [(False, pair) for pair in sections])
-        except ValueError as error:
-            return 1, str(error)
-        return 0, f"added item {row['id']} at {row['path']}"
-
-    args = [kind, title, *(part for pair in fields for part in ("--field", pair)),
-            *(part for pair in sections for part in ("--section", pair))]
-    return Step(line="sd store add " + " ".join(shlex.quote(a) for a in args), call=call)
-
-
-def idea_capture(connection, values, jobs=None) -> Step:
-    """A blog idea in the vault's inbox, through `sd store add`, as Notes keeps a quick note."""
-    from .notes_screen import quick_text
-
-    text = quick_text(_fields(values, {"text"})["text"])
-    if text.startswith("-"):
-        # The idea is the note's title, a positional argument: a leading dash would read as an option.
-        raise ValueError("An idea starts with a letter or digit, not a dash; nothing ran.")
-    return _store_add("sdw.blog-idea", text, ["status=inbox"])
-
-
 def declaration_write(connection, values, jobs=None):
     """`sd db repo declare <path> review <json>`, on the database this server serves.
 
@@ -639,223 +587,6 @@ def repo_pull(connection, values, jobs=None) -> Step:
     return Step(line=f"git -C {path} pull --ff-only", call=call, seconds=120)
 
 
-# ---------- Watches (sd:6264) ----------
-
-def watch_refresh(connection, values, jobs=None) -> Step:
-    """Refresh: claude in a new herdr workspace in the vault, told to run the market-watch routine's per-entity step for
-    one active market row only. The routine refreshes three a run from its own queue; this is the one-entity run it
-    lacks. The row's title is read from the store here, never taken from the page."""
-    from sd_db import records
-
-    from .notes_screen import _vault
-
-    item = _fields(values, {"item"})["item"]
-    if type(item) is not int:
-        raise ValueError("Name the watch by its item number; nothing ran.")
-    row = next((r for r in records.list_rows(connection, "market") if r["id"] == item), None)
-    if row is None:
-        raise ValueError(f"#{item} is not a market row; nothing ran.")
-    if row.get("stage") != "active":
-        raise ValueError(f"{row['title']} is {row.get('stage') or 'not active'}: the routine refreshes active watches only; nothing ran.")
-    vault = _vault(os.environ)
-    try:
-        records.get_row(connection, kind="routine", title=WATCH_ROUTINE)
-        read = f"Run `sd store get sys.routine {WATCH_ROUTINE} --field body`"
-    except records.MissingItem:
-        if not (vault / VAULT_ROUTINE).is_file():
-            folder = shlex.quote(str(vault / VAULT_ROUTINES))
-            raise ValueError(f"There is no {WATCH_ROUTINE} routine row and no {VAULT_ROUTINE} in the vault: import the "
-                             f"routines with `sd store import sys.routine {folder}`; nothing ran.") from None
-        read = f"Read '{VAULT_ROUTINE}'"
-    title = row["title"]
-    text = (f"You are a one-entity run of the 'market-watch' routine, started from the dashboard's Watches page. {read} "
-            f"and carry out its per-entity refresh, with its lock, for the market row "
-            f"{json.dumps(title)} only: skip the newsletter sweep, the queue and the Sunday suggestions.")
-    return Step(line=f"cd {vault} && claude {json.dumps(text)}", call=_herdr(vault, f"watch-{item}", text), seconds=100)
-
-
-def _watch_title(url: str, name: str) -> str:
-    """The row's title: the name typed, else a repository's name or the site's host; the characters a vault file name
-    cannot hold go, as the routine strips them."""
-    parts = urllib.parse.urlsplit(url)
-    path = [p for p in parts.path.split("/") if p]
-    title = name or (path[1] if parts.hostname in ("github.com", "gitlab.com") and len(path) >= 2
-                     else (parts.hostname or "").removeprefix("www."))
-    return re.sub(r"\s+", " ", re.sub(r"[/\\:()~#\[\]|\"]", " ", title)).strip()
-
-
-def watch_add(connection, values, jobs=None) -> Step:
-    """Add watch: a candidate market row for a URL, through `sd store add`, as Capture idea files a blog idea. The URL is
-    its first source; the operator activates it, after which the routine writes its profile."""
-    from datetime import date
-
-    given = _fields(values, {"url", "name"})
-    url = _text(given["url"], "URL")
-    name = given["name"].strip() if isinstance(given["name"], str) else ""
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname or len(url) > URL_MAX or re.search(r"\s", url):
-        raise ValueError(f"A watch is an http or https URL of at most {URL_MAX} characters, with no spaces; nothing ran.")
-    title = _watch_title(url, name)
-    if not title or title.startswith("-") or len(title) > 120:
-        raise ValueError("Name the watch: a name starts with a letter or digit and has at most 120 characters; nothing ran.")
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-    if not slug:
-        raise ValueError("Name the watch with at least one letter or digit; nothing ran.")
-    kind = "repository" if parts.hostname in ("github.com", "gitlab.com") else "company"
-    today = date.today().isoformat()
-    return _store_add("sdw.market", title, [f"content-type={kind}", f"slug={slug}", f"dateCreated={today}", "tags+=market-watch"],
-                      (f"Sources=- {url}", f"Provenance=Added on the dashboard's Watches page, {today}."))
-
-
-def topic_add(connection, values, jobs=None) -> Step:
-    """Add topic: a candidate topic row through `sd store add`, as Add watch files a market row (sd:6703). The brief
-    routines read active topics only, so it waits for the operator to activate it in Tasks."""
-    from datetime import date
-
-    title = _text(_fields(values, {"title"})["title"], "topic")
-    title = re.sub(r"\s+", " ", re.sub(r"[/\\:()~#\[\]|\"]", " ", title)).strip()
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-    if not slug or title.startswith("-") or len(title) > 120:
-        raise ValueError("Name the topic: a title starts with a letter or digit and has at most 120 characters; nothing ran.")
-    today = date.today().isoformat()
-    return _store_add("sdw.topic", title, [f"slug={slug}", f"dateCreated={today}"],
-                      (f"Provenance=Added on the dashboard's Briefs page, {today}.",))
-
-
-#: Add book and Add video (pack sd:7081): each view's content type for a new row, and the hosts a video is youtube on.
-LEARNING_KINDS = {"books": "book", "videos": "video"}
-YOUTUBE_HOSTS = ("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be")
-
-
-def learning_add(connection, values, jobs=None) -> Step:
-    """Add book or Add video: a to-read or to-watch learning row for a URL, through `sd store add`, as Add watch files a
-    market row. The title is the one typed, else the page's `<title>` through the source intake's bounded fetch; a URL
-    a learning row already holds is refused by that row's number."""
-    import time
-    from datetime import date
-
-    from sd_db import records
-
-    from . import source_intake
-
-    given = _fields(values, {"view", "url", "title"})
-    if given["view"] not in LEARNING_KINDS:
-        raise ValueError("Add to books or videos; nothing ran.")
-    url = _text(given["url"], "URL")
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname or len(url) > URL_MAX or re.search(r"\s", url):
-        raise ValueError(f"Add an http or https URL of at most {URL_MAX} characters, with no spaces; nothing ran.")
-    held = next((row["id"] for row in records.list_rows(connection, "learning") if row["fields"].get("url") == url), None)
-    if held is not None:
-        raise ValueError(f"That URL is already in Learning as #{held}; nothing ran.")
-    typed = given["title"].strip() if isinstance(given["title"], str) else ""
-    if typed and re.search(r"[/\\]", typed):
-        raise ValueError("Name the row without a slash: its title is a vault file name; nothing ran.")
-    title = typed or source_intake._title(url, time.monotonic() + source_intake.TITLE_SECONDS).removesuffix(" - YouTube")
-    title = re.sub(r"\s+", " ", re.sub(r"[/\\:#\[\]|\"]", " ", title)).strip()
-    if not title or title.startswith((".", "-")) or len(title) > 120:
-        raise ValueError("Name the row: a title starts with a letter or digit and has at most 120 characters; nothing ran.")
-    kind = "youtube" if given["view"] == "videos" and parts.hostname in YOUTUBE_HOSTS else LEARNING_KINDS[given["view"]]
-    return _store_add("sdw.learning", title, [f"content-type={kind}", f"url={url}", f"dateCreated={date.today().isoformat()}"])
-
-
-# ---------- Remove and Delete (sd:6703) ----------
-
-#: The stage Remove moves a row to: the one its routine skips. market-watch refreshes active watches and the brief
-#: routines read active topics, so a removed row keeps its body, Memory and Sources and gets no new run.
-RETIRED = {"market": "declined", "topic": "retired", "blog-idea": "declined", "tip": "declined"}
-
-
-def _store_row(connection, values, kind: str) -> dict:
-    """The `sdw.<kind>` row the page names by its item number, read from the store here, never taken from the page."""
-    from sd_db import records
-
-    item = _fields(values, {"item"})["item"]
-    if type(item) is not int:
-        raise ValueError(f"Name the {kind} row by its item number; nothing ran.")
-    row = next((r for r in records.list_rows(connection, kind) if r["id"] == item), None)
-    if row is None:
-        raise ValueError(f"#{item} is not a {kind} row; nothing ran.")
-    return row
-
-
-def _move(kind: str, restore: bool = False):
-    """Remove: the row's stage moves to `RETIRED[kind]`; Restore moves it from there back to the stage its queue waits
-    in (`triage.QUEUES`): candidate (sd-writing sd:6828 added that move), inbox for a declined idea or tip (sd:8014). Both go through `records.edit_row`, as Tasks moves a base row. The dashboard is the
-    operator, so the plugin's `human-only` stage is its to set; `sd store set` refuses it to agents."""
-
-    def check(connection, values, jobs=None) -> Step:
-        from sd_db import records, workflow
-
-        from . import triage
-
-        row = _store_row(connection, values, kind)
-        current = row.get("stage") or ""
-        stage = dict((k, s) for k, s, _, _ in triage.QUEUES)[kind] if restore else RETIRED[kind]
-        if restore and current != RETIRED[kind]:
-            raise ValueError(f"{row['title']} is {current}, not {RETIRED[kind]}; nothing ran.")
-        if current == stage:
-            raise ValueError(f"{row['title']} is {stage} already; nothing ran.")
-        rules = records.rules_for(kind, home=Path.home())
-        if rules.transitions is not None and stage not in rules.transitions.get(current, []):
-            raise ValueError(f"{row['title']} is {current}: its plugin allows no move to {stage}; nothing ran.")
-
-        def call():
-            try:
-                revision = workflow.item_state(connection, row["id"])["revision"]
-                records.edit_row(connection, row["id"], rules, revision=revision, who="dashboard", stage=stage)
-            except workflow.WorkflowError as error:
-                return 1, str(error)
-            return 0, f"{row['title']}: stage {current} -> {stage}. Its body stays; " + (
-                f"it waits in its {stage} again." if restore else "Restore brings it back, Delete removes the row.")
-
-        return Step(line=f"stage {current} -> {stage} on #{row['id']} (records.edit_row, as Tasks moves it)", call=call)
-
-    return check
-
-
-def _delete(kind: str):
-    """Delete: the row, its notes and its builds go for good, through `sd db item remove`. Its preview's
-    fingerprint is handed to its apply at once, and only when the verb's default store is the database the row was read
-    from. The verb files its removal record and backs the store up first, and
-    refuses a row another one still needs (an open question, a running build)."""
-
-    def check(connection, values, jobs=None) -> Step:
-        from sd_db import database
-
-        row = _store_row(connection, values, kind)
-        # `sd db item remove` opens the default store, and the dashboard may serve another (`--database`): the same id
-        # there is another row, so Delete runs only when both are one file (review of build/sd-206).
-        served = next((r[2] for r in connection.execute("PRAGMA database_list") if r[1] == "main"), "")
-        target = Path(str(database.default_path(Path.home())))
-        if not served or Path(served).resolve() != target.resolve():
-            raise ValueError(f"sd db item remove opens {target}, another database than the one this dashboard serves "
-                             f"({served or 'no file'}); nothing ran. Delete #{row['id']} with sd db on its own store.")
-        verb = [_command("sd"), "db", "item", "remove", str(row["id"]), "--who", "dashboard",
-                "--reason", f"Deleted on the dashboard: sdw.{kind} {row['title']}"]
-
-        def call():
-            said = []
-            try:
-                preview = subprocess.run(verb, capture_output=True, text=True, timeout=30, check=False)
-                said.append((preview.stdout + preview.stderr).strip())
-                found = re.search(r"^sd-db: fingerprint: ([0-9a-f]+)$", preview.stdout, re.M)
-                if preview.returncode != 0 or not found:
-                    return preview.returncode or 1, "\n".join(said)
-                done = subprocess.run([*verb, "--apply", "--if-fingerprint", found.group(1)], capture_output=True,
-                                      text=True, timeout=80, check=False)
-                said.append((done.stdout + done.stderr).strip())
-                return done.returncode, "\n".join(said)
-            except subprocess.TimeoutExpired:
-                return None, "\n".join([*said, f"sd db item remove gave no answer, so whether #{row['id']} is gone is not known."])
-            except OSError as error:
-                return 1, f"{verb[0]} did not start: {error}; nothing ran."
-
-        return Step(line=" ".join(shlex.quote(a) for a in ["sd", *verb[1:]]), call=call, seconds=120)
-
-    return check
-
-
 def needs_sweep(connection, values, jobs=None) -> Step:
     """sd:9759: Today's Clean up, the line the nightly sweep job runs too."""
     _fields(values, set())
@@ -875,24 +606,11 @@ ACTIONS = {
     "check.run": ("Re-check", check_run),
     "skill.scan": ("Scan", skill_scan),
     "needs.sweep": ("Clean up", needs_sweep),
-    "idea.capture": ("Capture idea", idea_capture),
     "declaration.write": ("Write declaration", declaration_write),
     "skill.run": ("Run skill", skill_run),
     "skill.adopt": ("Adopt skill", skill_adopt),
     "contribution.nudge": ("Post nudge", contribution_nudge),
     "repo.pull": ("Pull", repo_pull),
-    "watch.refresh": ("Refresh watch", watch_refresh),
-    "watch.add": ("Add watch", watch_add),
-    "watch.remove": ("Remove watch", _move("market")),
-    "watch.restore": ("Restore watch", _move("market", restore=True)),
-    "watch.delete": ("Delete watch", _delete("market")),
-    "idea.restore": ("Restore idea", _move("blog-idea", restore=True)),
-    "tip.restore": ("Restore tip", _move("tip", restore=True)),
-    "topic.add": ("Add topic", topic_add),
-    "topic.remove": ("Remove topic", _move("topic")),
-    "topic.restore": ("Restore topic", _move("topic", restore=True)),
-    "topic.delete": ("Delete topic", _delete("topic")),
-    "learning.add": ("Add", learning_add),
 }
 
 
@@ -906,7 +624,7 @@ _studio()
 
 
 #: The actions whose step is a claude session in herdr: each goes with the Sessions plugin (sd:16358).
-SESSIONS = {"skill.run", "skill.adopt", "watch.refresh", "studio.session"}
+SESSIONS = {"skill.run", "skill.adopt", "studio.session"}
 
 
 def _all() -> dict:
@@ -914,14 +632,8 @@ def _all() -> dict:
     from . import v2
 
     found = {**ACTIONS, **v2.run_actions()}
-    if "Notes" not in v2.SECTIONS:  # off: the name stays in the core, as the Writing page posts it (sd:16346)
-        del found["idea.capture"]
-    if "Learning" not in v2.SECTIONS:  # off: the name stays in the core until the writing plugin owns the kind (sd:15850)
-        del found["learning.add"]
-    # Off, only the page itself posts these: Briefs' Topics (sd:16354) and Skills (sd:16356).
-    for section, prefix in (("Briefs", "topic."), ("Skills", "skill.")):
-        if section not in v2.SECTIONS:
-            found = {name: action for name, action in found.items() if not name.startswith(prefix)}
+    if "Skills" not in v2.SECTIONS:  # off: only the page itself posts these (sd:16356)
+        found = {name: action for name, action in found.items() if not name.startswith("skill.")}
     if not v2.sessions():  # off: the names stay in the core, as other plugins' pages post them (sd:16358)
         found = {name: action for name, action in found.items() if name not in SESSIONS}
     return found

@@ -41,7 +41,7 @@ from .. import caching
 from . import pages as registry
 
 __all__ = ["ASSETS", "Badges", "PAGES", "SECTIONS", "VERSIONS", "action", "api", "asset", "digests", "extend", "listing",
-           "page", "raw", "raw_answer", "run_actions", "sections", "settings", "upload"]
+           "page", "raw", "raw_answer", "run_action", "run_actions", "sections", "settings", "upload"]
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
@@ -429,6 +429,13 @@ def raw_answer(entry, read) -> tuple:
 def run_actions() -> dict:
     """Each Run action a page declares, by name: its label and check, as `run_actions.ACTIONS` holds the core's (sd:14967)."""
     return {entry.name: (entry.label, entry.check) for page in registry.PAGES for entry in page.actions}
+
+
+def run_action(ending: str) -> str:
+    """The loaded plugin action named `<prefix>.<ending>`, or "" unless exactly one plugin declares it (sd:16366): a built-in
+    page offers a writing plugin's action, as the core names no such plugin's prefix."""
+    found = [name for name in run_actions() if name.partition(".")[2] == ending]
+    return found[0] if len(found) == 1 else ""
 
 
 def settings() -> dict:

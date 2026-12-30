@@ -176,6 +176,7 @@ class NeverPostsTests(unittest.TestCase):
             # `gh` and posting-fragment assertions above cover the entry point
             # that would have to do the posting.
             "sd_registry",
+            "sd_python",  # Only stops an old Python; no network.
             # Focused local readers; only sd-check explicitly calls receipt writers.
             "sd_check_receipts",
             "sd_review_material",

@@ -190,6 +190,14 @@ class Claim(Case):
         build.set_paused(self.db, A, False, by="operator", reason="fixture")
         self.assertEqual(self.claim()["build"], held)
 
+    def test_the_stop_holds_a_queued_draft_until_resume(self):
+        """sd:16451: a draft is a paid run too."""
+        _, held = self.queued()
+        build.set_paused(self.db, build.EVERY, True, by="operator", reason="fixture")
+        self.assertIsNone(self.claim())
+        build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
+        self.assertEqual(self.claim()["build"], held)
+
     def test_a_moved_item_ends_its_draft_cancelled(self):
         moved, build = self.queued()
         transition(self.db, moved, "ready", who="operator")
