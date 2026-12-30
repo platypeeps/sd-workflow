@@ -53,7 +53,7 @@ ROWS = (
     r"/api/decisions/(answer|reverse)",
     r"/api/review/(rule|withdraw)",
     r"/api/contributions/(acknowledge|dismiss|task|view)",
-    r"/api/github/issues/(categories|view)",
+    r"/api/issues/(categories|view)",
     r"/api/(designs|documents)/view",
     r"/api/(briefs|messages)/read",
     r"/api/(snooze|triage/decline)",
