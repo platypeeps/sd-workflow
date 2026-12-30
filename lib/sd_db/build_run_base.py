@@ -88,6 +88,11 @@ BLOCKER_CLASSES = (
 )
 CHECKLIST_TOP = 10
 CHECKLIST_DAYS = 30
+#: One recorded blocker, as `summary` writes it: its path, then its text without the class and instances (sd:16454).
+BLOCKER_LINE = re.compile(r"- (\S.*?):(?:[0-9]+|\?|None) (.*?)(?: \(class [^()]*; instances: .*)?$")
+#: The brief's lines for blocker classes that came back on a file its items name, and the longest one (sd:16454).
+LESSONS_TOP = 5
+LESSON_CHARS = 300
 #: The columns a failure table's header names, in order (sd:9770).
 FAILURE_COLUMNS = ("step", "state", "failure", "recovery", "test")
 #: A table's header separator row, `| --- | :-: |`: no data.
@@ -216,7 +221,8 @@ Your final message is your report: the commits, the tests run with their result 
 """
 
 #: The report line that ends an item with no commit, whole on its line: the item, the reason (sd:16345).
-UNCHANGED = re.compile(r"^No change needed: sd:([0-9]{1,18}) - (\S.*)$", re.MULTILINE)
+#: One with a NUL is no such line: the close refuses that reason, and the run could not end.
+UNCHANGED = re.compile(r"^No change needed: sd:([0-9]{1,18}) - ([^\s\0][^\n\0]*)$", re.MULTILINE)
 
 #: A sent finding that rejects a review finding: the lane's prepare refuses its blocker until a disposition is
 #: recorded at the reviewed head, so the builder records it (sd:10010). Prepare alone checks it, at the final
