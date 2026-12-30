@@ -215,8 +215,9 @@ class TheFacets(health.Collectors, ScreenCase):
                  """JOB_COMMAND='timeout 60 "$HOME/.local/bin/claude" --dangerously-skip-permissions -p sh'""": True, """JOB_COMMAND='env A="$B" sh x.sh'""": False,
                  """JOB_COMMAND='timeout 60 sh "$HOME/x.sh"'""": False, """JOB_COMMAND='caffeinate -i x.sh "$ARG"'""": False,
                  """JOB_COMMAND='python3 "$HOME/x.py" $ARGS'""": False, "JOB_COMMAND='sh -c \"$RUN\"'": None,
-                 **{f"JOB_COMMAND='{line}'": None for line in ('RUN="claude -p"; bash -c "$RUN go"', 'eval "$RUN go"', 'sh -c "echo ok && $RUN"', 'bash -e -c "cd /x; $A$B"', 'eval echo "$RUN"')},
-                 """JOB_COMMAND='sh -c "ls /x" _ "$FILE"'""": False, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
+                 **{f"JOB_COMMAND='{line}'": None for line in ('RUN="claude -p"; bash -c "$RUN go"', 'eval "$RUN go"', 'sh -c "echo ok && $RUN"', 'bash -e -c "cd /x; $A$B"', 'eval echo "$RUN"', 'bash -c -o pipefail "$RUN"',
+                                                              'bash -c +x "$RUN go"', 'eval -- "$RUN"', 'sh -c "ls /x" _ "$FILE"')},
+                 """JOB_COMMAND='sh -c "ls /x" _ /y'""": False, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
                  "JOB_COMMAND=$(claude -p go)": None, "JOB_COMMAND=$(cat (x) \"a)\")": None, "JOB_COMMAND=`claude -p go`": None,
                  "JOB_COMMAND='\"${SD_ROOT:-$HOME/sd}/bin/sd\" builds dispatch'": False, "JOB_COMMAND='sh \"$ROOT/a.sh\" -p'": False, """JOB_COMMAND='"$ROOT/bin/sd-ship" -C "$ROOT" lane run'""": False,
                  # The file runs the program in an unescaped substitution when it is read, and only a run knows its output.
@@ -246,8 +247,9 @@ class TheFacets(health.Collectors, ScreenCase):
                  "command": "JOB_COMMAND='claude -p go'\n[ -d /x ] || JOB_COMMAND='exit 1'\n"}
         for facet, want in {"spend": ("not read",) * 3, "proof": ("not known", "no proof", "not read"), "scope": ("not read", "not read", "not read"), "fails": ("not read", "2 h", "2 h")}.items():
             self.assertEqual(tuple(short for _, short, _ in self.marks(facet, files).values()), want, facet)
-        chosen = "JOB_PROMPT=go\nif x; then\nJOB_ALLOWED_TOOLS=Read\nelse\nJOB_UNRESTRICTED=1\nfi\n"
-        self.assertEqual(self.marks("scope", {"chosen": chosen})["chosen"][:2], ("unknown", "not read"), "a run sets one of the two")
+        free = "if x; then\nJOB_UNRESTRICTED=1\nfi\n"
+        for chosen in ("if x; then\nJOB_ALLOWED_TOOLS=Read\nelse\nJOB_UNRESTRICTED=1\nfi\n", f"JOB_ALLOWED_TOOLS=Read\n{free}", free):
+            self.assertEqual(self.marks("scope", {"chosen": f"JOB_PROMPT=go\n{chosen}"})["chosen"][:2], ("unknown", "not read"), chosen)
         self.assertIn("in some cases only", self.schedules({"job": files["command"]})["jobs"][0]["facets"]["scope"]["text"])
 
     def test_a_variable_the_command_uses_counts_and_a_script_that_names_an_agent_stays_a_script(self):

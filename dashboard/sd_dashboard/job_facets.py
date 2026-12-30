@@ -105,10 +105,8 @@ def _agent(words: list[str]) -> list[str] | None:
         words, names = words[at:], names[at:]
     program, given = names[0], words[1:]
     if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c", word) for word in given):
-        scripts = [" ".join(given)] if program == "eval" else given
-        at = 0 if program == "eval" else next(i for i, word in enumerate(given) if re.fullmatch(r"-\w*c", word)) + 1
-        # The script is the first word after -c that is no flag. A value in it is shell code, so it may be an agent.
-        if re.search(f"[{ONE}{MANY}]", next((word for word in scripts[at:] if not word.startswith("-")), "")) or any(map(agents, scripts)):
+        # Which word is the script depends on the shell's flags, so a value in any word may be shell code that runs an agent.
+        if any(re.search(f"[{ONE}{MANY}]", word) or agents(word) for word in ([" ".join(given)] if program == "eval" else given)):
             raise Unread(f"the command may start an agent inside {'eval' if program == 'eval' else f'{program} -c'}")
         return None
     if program in AGENTS:
@@ -190,6 +188,8 @@ def _command_scope(values: dict[str, str], given: list[str]) -> dict:
 
 def _prompt_scope(values: dict[str, str], given: list[str]) -> dict:
     where, rules = _where(values), values.get("JOB_ALLOWED_TOOLS", "")
+    if "$" in values.get("JOB_UNRESTRICTED", ""):
+        raise Unread("only a run knows if JOB_UNRESTRICTED is set")
     denied = _tools(values.get("JOB_DISALLOWED_TOOLS", "")) or set()
     named = {tool for tool in denied if not tool.startswith("$")}
     also = f" It blocks rules of {_plural(len(named), 'tool')}{' and a shared list' if named != denied else ''}." if denied else ""
