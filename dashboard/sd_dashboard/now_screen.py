@@ -91,6 +91,7 @@ from sd_db.lane_rows import WAITS_ON_PR, lane_read_once
 
 from . import (
     active_sessions,
+    activity_screen,
     job_failures,
     pack_module,
     snooze,
@@ -1242,6 +1243,48 @@ def _teammate(connection: sqlite3.Connection, run: dict, clock: datetime) -> dic
             "worktree": run["work_path"], "branch": run["branch"]}
 
 
+def runs_day(connection: sqlite3.Connection, now: str) -> dict:
+    """`{rows, error}` for the day dial's builder band (sd:16445): each builder run that ended in the last 25 hours, the
+    longest day a zone has; the page keeps its own day's. A run still open is in `builders`.
+
+    The builds are Activity's (`reads.recent_builds`, `operations.build_state`), of the two scopes `builders` reads. A
+    bundle is one row, its lead's: the lead's start, end and status, and the items whose build ended as the lead's did, as
+    one that left the bundle ended on its own. `kind` is `failed`, `blocked` or `cancelled`, else `landed` when a merge
+    delivered one of the items since the start, else `ended`: a run waiting in the lane is `ended`. A read that failed is
+    `error`, so the page says so, never that no run ended.
+    """
+    from sd_db import build, teammate
+
+    try:
+        clock = datetime.fromisoformat(now)
+        since = clock - timedelta(hours=25)
+        bundles: dict[int, list[dict]] = {}
+        for ident, path, _ in reads.recent_builds(connection, since=_utc(since.timestamp())):
+            state = operations.build_state(connection, ident)
+            if state["scope"] in (build.SCOPE, teammate.SCOPE):
+                bundles.setdefault(state["parent"] or ident, []).append({**state, "repo": Path(path or "").name})
+        merged = activity_screen.merges(connection, since, clock)
+        rows = []
+        for ident, states in bundles.items():
+            # A lead not in the read neither started nor ended in it: a member that ended since had left its run.
+            lead = next((state for state in states if state["id"] == ident), None)
+            if lead is None or not lead["started"] or not lead["ended"]:
+                continue
+            started, ended = _at(lead["started"]), _at(lead["ended"])
+            if started is None or ended is None:
+                raise ValueError(f"build {ident} ran from {lead['started']!r} to {lead['ended']!r}, which is no time")
+            if ended < since:
+                continue
+            items = [state["item"] for state in states if state["item"] and state["status"] == lead["status"]]
+            landed = any(mark["item"] in items and datetime.fromisoformat(mark["at"]) >= started for mark in merged)
+            rows.append({"build": ident, "items": items, "repo": lead["repo"], "teammate": lead["scope"] == teammate.SCOPE,
+                         "kind": lead["status"] if lead["status"] in ("failed", "blocked", "cancelled") else "landed" if landed else "ended",
+                         "started": _utc(started.timestamp()), "ended": _utc(ended.timestamp())})
+    except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
+        return {"rows": [], "error": str(failure) or "the ended build runs could not be read"}
+    return {"rows": rows, "error": ""}
+
+
 def _mail(connection: sqlite3.Connection, now: str) -> dict:
     """Your mail, from the mail plugin (sd:13652). Without it, a repo that names a mail alias makes the mail unread,
     never none; with no such repo there is nothing to say."""
@@ -1289,6 +1332,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     `advisories` is the Queue view's advisory filter (sd:10915, `advisories`): the open advisory items and its row.
     `builders` is the builder runs Details read (sd:6003, `builders`): each open build run's items, stage, start and ETA.
     `jobs_day` is the day dial's job band (pack sd:15867, `jobs_day`): each job's slots around today and its last result.
+    `runs_day` is its builder band's finished runs (sd:16445, `runs_day`): each with its start, its end and how it ended.
     `digest` is Since yesterday (sd:6002, `digest`): merged per repo, failed with why and fix, questions waiting.
     The flaky heads (pack sd:7663, `flaky_rows`) are look rows in `needs`, a group of two or more; a lane read that failed,
     or lane entries it could not read (pack sd:7706), is the partial `dark:flaky` row.
@@ -1389,7 +1433,7 @@ def _document(connection: sqlite3.Connection, *, now: str, fleet, jobs, jev, her
                              unread=digest_unread(sources, queue)),
             "spend": spend(connection, now),
             "builders": builders(connection, now), "queues": queues(connection, now), "advisories": advisories(connection),
-            "jobs_day": jobs_day(scheduled, now, sources["jobs"], rows),
+            "jobs_day": jobs_day(scheduled, now, sources["jobs"], rows), "runs_day": runs_day(connection, now),
             "zone": display_zone(connection), "attention": _attention(listed), **mail, **reported}
 
 

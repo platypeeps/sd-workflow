@@ -180,6 +180,70 @@ class TheBuilders(TodayCase):
             self.assertEqual(self.today()["builders"], {"rows": [], "error": "no such column: step"})
 
 
+class TheRunsOfTheDay(TodayCase):
+    """sd:16445: each builder run that ended since a day before the read, a bundle as its lead's one run, for the day ring."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo_path = self.repo("/repos/pack")
+
+    def run_of(self, *statuses, scope="build", started="2026-09-06T09:00:00Z", ended="2026-09-06T11:00:00Z"):
+        """A bundle, one build a status, the lead first: its build ids and its items."""
+        builds: list[int] = []
+        items: list[int] = []
+        for status in statuses:
+            items.append(self.item("Build me", kind="task", repo=self.repo_path))
+            builds.append(self.build(items[-1], status=status, parent=builds[0] if builds else None))
+            self.connection.execute("UPDATE build SET scope = ?, started = ?, ended = ? WHERE id = ?",
+                                    (scope, started, None if status == "running" else ended, builds[-1]))
+        self.connection.commit()
+        return builds, items
+
+    def landed(self, item, at):
+        note = self.note(item, "Code delivery https://github.com/example/pack/pull/7 at 0123456789abcdef", kind="comment")
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE id = ?", (at, note))
+        self.connection.commit()
+
+    def kinds(self):
+        found = self.today()["runs_day"]
+        self.assertEqual(found["error"], "")
+        return {row["build"]: (row["kind"], row["items"]) for row in found["rows"]}
+
+    def test_an_ended_run_carries_its_start_its_end_and_how_it_ended(self):
+        [landed], [item] = self.run_of("done")
+        self.landed(item, ago(minutes=30))
+        [again], [older] = self.run_of("done")
+        self.landed(older, ago(hours=5))  # an earlier build of the item landed, not this one
+        ended = {status: self.run_of(status) for status in ("failed", "blocked", "cancelled")}
+        self.run_of("running")
+        self.assertEqual(self.kinds(), {landed: ("landed", [item]), again: ("ended", [older]),
+                                        **{build: (status, items) for status, ([build], items) in ended.items()}})
+        row = self.today()["runs_day"]["rows"][0]
+        self.assertEqual((row["repo"], row["teammate"], row["started"], row["ended"]),
+                         ("pack", False, "2026-09-06T09:00:00Z", "2026-09-06T11:00:00Z"))
+
+    def test_a_bundle_is_its_leads_one_run(self):
+        [lead, *_], [first, second, left] = self.run_of("done", "done", "cancelled")
+        self.landed(second, ago(minutes=30))
+        self.run_of("running", "cancelled")  # a member left; its run goes on, and Today's builders hold it
+        self.assertEqual(self.kinds(), {lead: ("landed", [first, second])}, f"sd:{left} left the bundle")
+
+    def test_only_builder_runs_of_the_last_day_are_listed(self):
+        [mate], items = self.run_of("done", scope="teammate")
+        self.run_of("done", scope="draft")
+        self.run_of("done", started=ago(hours=30), ended=ago(hours=26))
+        self.run_of("cancelled", started=None)  # cancelled in the queue: it never ran
+        [late], more = self.run_of("done", started=ago(hours=30), ended=ago(hours=2))
+        self.assertEqual(self.kinds(), {mate: ("ended", items), late: ("ended", more)})
+        self.assertEqual([row["teammate"] for row in self.today()["runs_day"]["rows"]], [True, False])
+
+    def test_a_read_that_failed_is_its_reason_never_no_run(self):
+        with mock.patch.object(reads, "recent_builds", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.today()["runs_day"], {"rows": [], "error": "database is locked"})
+        self.run_of("done", started="yesterday")
+        self.assertIn("'yesterday'", self.today()["runs_day"]["error"], "a start that cannot be read is no run that never started")
+
+
 BUILDER = {"run": "live", "repo": "pack", "items": [{"item": 7, "title": "Port the page"}], "step": "reviewing",
            "stage": "review", "model": "opus", "started": "2026-09-06T11:30:00Z", "elapsed": "30m",
            "eta": "2026-09-06T12:20:00Z", "eta_why": "median of the last 3 done runs", "state": "running", "quiet": 20,

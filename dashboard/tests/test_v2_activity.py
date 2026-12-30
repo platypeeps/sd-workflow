@@ -1668,6 +1668,12 @@ showView('timeline'); await flush(); R.events = [ELS['wall-band'].hidden, OUT.ge
         self.assertEqual(re.findall(r'<tr><td><time[^>]*>([\d:]+)</time></td><td>([^<]+)</td><td>([^<]+)</td></tr>', r["table"]),
                          [("06:00", "job", "sweep-0 ran"), ("09:31", "landed", "Landing 412"), ("11:00", "job failed", "sweep-1 ran")])
 
+    def test_the_key_tells_a_running_bar_from_an_ended_one(self):
+        """sd:16445: one key line, "running, or ended with no landing: dashed", named both, so a run that waits in the lane read as running."""
+        page = (V2 / "activity.html").read_text(encoding="utf-8")
+        key = re.findall(r'<li><span class="g g-queued" aria-hidden="true">◌</span> ([^<]+)</li>', page)
+        self.assertEqual(key, ["running: solid outline", "ended, not landed or still in the lane: dashed outline"])
+
     def test_a_run_past_its_due_time_is_hatched_and_one_with_no_budget_has_no_line(self):
         r = self.run_page(self.DAY_PARTS, doc=self.day_doc(), view="day")["R"]
         self.assertEqual(re.findall(r'<rect class="late" x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', r["chart"]), [("526.88", "36.63")],
