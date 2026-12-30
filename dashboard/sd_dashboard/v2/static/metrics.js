@@ -57,6 +57,11 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   const ctlBill = name => DOC?.controls?.bills?.find(b => b.name === name) || null;
   const ctlProvider = name => DOC?.controls?.providers?.find(p => p.name === name) || null;
 
+  // sd:16424: a provider's windows of one length differ by name alone, so the name is in each id, and shown on twins.
+  const winId = m => `win:${m.provider}:${m.window_minutes}${m.name ? `:${m.name}` : ''}`;
+  const twinName = m => DOC.usage.meter.some(o => o !== m && o.provider === m.provider && o.window_minutes === m.window_minutes) && m.name || '';
+  const winSpan = m => `${twinName(m) ? `${twinName(m)} · ` : ''}${m.window_minutes} min`;
+
   // ---------- Evidence: every bar, row and cell names its facts and its CLI line ----------
   function evidence() {
     EV = {};
@@ -65,7 +70,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
       u.bills.forEach(b => put1(`bill:${b.name}`, { type: 'bill', kind: `Bill · ${u.month}`, title: `${b.name} · ${b.cost_basis}`, label: `${b.name} bill`, bill: b.name, basis: b.cost_basis, cap: b.cap,
         revision: d.controls.revision, control: ctlBill(b.name),
         facts: [['Spent', money(b.spent)], ['Estimated', money(b.estimated)], ['Held', money(b.held)], ['Cap', b.cap == null ? 'none' : money(b.cap)], ['Room', b.room == null ? '—' : money(b.room)], ...(splitOf(b.name) ? [['Work', money(splitOf(b.name).work)], ['Personal', money(splitOf(b.name).personal)], ['Unassigned', money(splitOf(b.name).unassigned)]] : []), ['Source', 'usage.read: cost run + bound rows']], cli: `sd db usage --month ${u.month}` }));
-      u.meter.forEach(m => put1(`win:${m.provider}:${m.window_minutes}`, { kind: 'Budget window', title: `${m.provider} · ${m.window_minutes} min`, s: pctState(m.used_percent),
+      u.meter.forEach(m => put1(winId(m), { kind: 'Budget window', title: `${m.provider} · ${winSpan(m)}`, s: pctState(m.used_percent),
         facts: [['Used', `${m.used_percent}%`], ['Read', m.timestamp], ['Source', `heartbeat usage:${m.provider}`]], cli: 'sd db usage --json' }));
       u.roles.forEach((r, i) => put1(`role:${i}`, { kind: `Usage · ${u.month}`, title: `${r.bill || '-'} · ${r.provider || '-'} · ${r.role || '-'}`,
         facts: [['Calls', r.calls], ['Spent', money(r.spent)], ['Held', money(r.held)], ['Tokens in', fmt(r.tokens_in)], ['Tokens out', fmt(r.tokens_out)]], cli: `sd db usage --month ${u.month}` }));
@@ -127,7 +132,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     const d = DOC, u = d.usage, out = [], stale = u.stale ? 'unknown' : '';
     out.push(u.error ? { id: 'spend', label: 'Spend month', view: 'spend', state: 'unknown', val: html`<b>—</b> not read`, small: u.error }
       : { id: 'spend', label: 'Spend month', view: 'spend', state: stale || 'ok', ev: 'spend', val: html`<b>${money(u.spent)}</b>`, small: `${u.month}${u.today == null ? '' : ' to date'} · ${plural(u.bills.length, 'bill')}` });
-    if (!u.error) u.meter.filter(m => m.window_minutes === d.trend.window).forEach(m => out.push({ id: `w-${m.provider}`, label: `${m.provider} week`, view: 'spend', state: stale || pctState(m.used_percent), ev: `win:${m.provider}:${m.window_minutes}`,
+    if (!u.error) u.meter.filter(m => m.window_minutes === d.trend.window).forEach(m => out.push({ id: `w-${m.provider}${m.name ? `:${m.name}` : ''}`, label: `${m.provider} ${twinName(m) || 'week'}`, view: 'spend', state: stale || pctState(m.used_percent), ev: winId(m),
       val: html`<b>${Math.round(m.used_percent)}%</b> used`, small: `meter ${String(m.timestamp).slice(5, 16).replace('T', ' ')}Z` }));
     if (!u.error) out.push({ id: 'bound', label: 'Estimated spend', view: 'spend', state: stale || (u.bound.length ? 'caution' : 'ok'), ev: 'bound', val: html`<b>${u.bound.length}</b> bound`, small: u.bound.length ? 'rows to check against invoices' : 'no row to check' });
     const ci = d.ci, runs = ci.error ? 0 : ci.repos.reduce((n, r) => n + r.passed + r.gate, 0), passed = ci.error ? 0 : ci.repos.reduce((n, r) => n + r.passed, 0);
@@ -175,7 +180,7 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     $('bills-note').textContent = `Total ${money(u.spent)} spent${parts} and ${money(u.held)} held in ${u.month}. ▨ marks a bill that spends a vendor window, not a zero.${u.split?.error ? ` Work and personal split not read: ${u.split.error}.` : u.split ? ` Work, personal and unassigned: ${u.split.rule}` : ''}`;
     burns(u);
     // A past month keeps this month's meter (metrics_screen._past); meter_error says that read failed.
-    put($('windows'), u.meter_error ? html`<li>${unknownBlock(u.meter_error)}</li>` : u.meter.length ? html`${u.meter.map(m => { const st = pctState(m.used_percent); return bar(`win:${m.provider}:${m.window_minutes}`, m.provider, `${m.window_minutes} min window`, m.used_percent, `${m.used_percent}%`, st === 'ok' ? 's1' : st, st === 'ok' ? '' : st); })}` : html`<li class="why">No current meter reading.</li>`);
+    put($('windows'), u.meter_error ? html`<li>${unknownBlock(u.meter_error)}</li>` : u.meter.length ? html`${u.meter.map(m => { const st = pctState(m.used_percent); return bar(winId(m), m.provider, `${winSpan(m)} window`, m.used_percent, `${m.used_percent}%`, st === 'ok' ? 's1' : st, st === 'ok' ? '' : st); })}` : html`<li class="why">No current meter reading.</li>`);
   }
   // pack sd:7524: Operations Usage's burn line (charts.burn_svg), drawn here. A capped bill that is not a plan bill draws
   // spend to date as cumulative points, flat from its last row to today, the cap as a dashed rule, and, in the month

@@ -951,6 +951,7 @@
   // See products/system/commands.md. A page registers commands and puts its row objects:
   //   shell.commands.register({ id, on, label, key, cli: o => '…', risk: 'safe'|'undo'|'confirm', primary: o => bool, when: o => true|'reason', run: o => 'result', undo: o => {} })
   //   bulk: true offers it in the bulk bar, one run per picked object; batch: (objs, done) => {} hands the bar's group over in one call.
+  //   hidden: o => true draws it nowhere for that row, off reason included: the plugin that serves it is off (sd:16358).
   //   shell.commands.put({ id, type, label, …facts })   shell.commands.select(id)
   // build (sd:2124): run may return a promise for a write; see settleOne and settleBulk below.
   const REG = [], OBJ = new Map(), picked = new Set();
@@ -1065,7 +1066,7 @@
   const { plural } = window.markup;
   let selId = null;
   const offWhy = (c, o) => { const w = c.when ? c.when(o) : true; return w === true ? '' : (w || 'not available'); };
-  const cmdsFor = o => o ? REG.filter(c => c.on === o.type) : [];
+  const cmdsFor = o => o ? REG.filter(c => c.on === o.type && !c.hidden?.(o)) : [];
   const live = o => cmdsFor(o).filter(c => !offWhy(c, o));
   // Every shell dialog opens through modal(): Tab and Shift+Tab cycle inside it, Esc closes it (native), and focus goes back
   // to the control that opened it, or, when a re-render replaced that control, to the same command or the row's ⋯ (patterns.md).

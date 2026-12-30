@@ -7,23 +7,22 @@ none imports it.
 from __future__ import annotations
 
 import os
-import re
 import signal
 import subprocess
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from pathlib import Path
 
 from .build_asked import bundle_asked, run_cap_question, waits_on_operator
 from .build_base import (
     _SAME,
-    ASKED,
     AUTO_PICKUP,
     CANCEL_PARKED,
     DRAFT,
     LANE_STEPS,
     LOSSES,
     MISMATCH_SECONDS,
+    NO_CHANGE,
     OPUS,
     PARKED,
     PICKUP_GUARD,
@@ -59,12 +58,18 @@ from .build_lane import _skip
 from .database import transaction
 from .runner import restoration_pending
 from .ship import this_host
-from .writes import add_note, create_item, set_attributed_setting, set_setting
+from .writes import (
+    add_note,
+    create_item,
+    set_attributed_setting,
+    set_setting,
+    transition,
+)
 from .writes import now as clock
 
 
 def end(connection, ident: str, outcome: str, detail: str, *, question: str | None = None,
-        skipped: Collection[int] = ()) -> dict | None:
+        skipped: Collection[int] = (), empty: Iterable[tuple[int, str]] | None = None) -> dict | None:
     """The supervisor ends its own run, its groups confirmed gone; `_settle`'s answer, or None once the run moved.
 
     One compare-and-set from an open outcome, then `_settle` in the same
@@ -74,7 +79,8 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
     `RATE_LIMITED` queues it again and holds its host, and `done` releases
     it. `question` adds a question note on the lead (sd:13852). `skipped` names
     the members no commit cites while another's does: a block leaves them
-    out (`_settle`, sd:11248).
+    out (`_settle`, sd:11248). `empty` ends a run that rightly left no commit `done`: the `(item, reason)` of
+    each member that needs no change; every other member waits on its question (`_empty`, sd:16345).
     """
     if outcome not in ("cancelled", "blocked", "done", RATE_LIMITED, *LOSSES):
         raise BuildRefused(f"no supervisor outcome {outcome!r}")
@@ -89,8 +95,11 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
             # still waits, parked, with its commits on the branch, once the lead's copy is answered.
             for member in _members(connection, row["build"], "done" if row["step"] in LANE_STEPS else "running")[:1]:
                 add_note(connection, member["item"], "question", question)
-        if outcome == "done":
+        # An empty run is still building, so a cancel may have come since its last beat: `_settle` ends it.
+        if outcome == "done" and not (empty is not None and row["cancel_requested"]):
             stamp = clock()
+            if empty is not None:
+                _empty(connection, row, dict(empty), stamp)
             connection.execute("UPDATE runner_run SET released_at = ?, updated_at = ? WHERE id = ?",
                                (stamp, stamp, ident))
             connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL",
@@ -98,6 +107,20 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
             _cancel_unwanted(connection, row["build"], ident, stamp)
             return {"run": ident, "outcome": "done", "retry": None, "blocked": None}
         return _settle(connection, row, block=detail if outcome == "blocked" else None, skipped=skipped)
+
+
+def _empty(connection, row: dict, unchanged: dict[int, str], stamp: str) -> None:
+    """End each build of run `row`, which rightly left no commit (sd:16345): a member in `unchanged` is done with
+    its reason; any other goes back to ready, unparked, where its question holds every fresh build
+    (`build_asked.asked`). An item moved by hand since the claim stays where it was put."""
+    for member in _members(connection, row["build"]):
+        reason = unchanged.get(member["item"])
+        status, target, why = (("cancelled", "ready", f"build run {row['id']} left no commit; it waits on its question")
+                               if reason is None else ("done", "done", f"build run {row['id']}: {NO_CHANGE}{reason}"))
+        connection.execute("UPDATE build SET status = ?, ended = ?, result = ? WHERE id = ?",
+                           (status, stamp, row["detail"] if reason is None else NO_CHANGE + reason, member["id"]))
+        if connection.execute("SELECT status FROM item WHERE id = ?", (member["item"],)).fetchone()[0] == "in_progress":
+            transition(connection, member["item"], target, who="build", reason=why)
 
 
 class Probe:
@@ -509,7 +532,7 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
                 for member in left:
                     _skip(connection, member, ident, row["final"], stamp)
                 members = [member for member in members if member not in left]
-            _block(connection, members, reason, stamp, followup=not asked(row, reason))
+            _block(connection, members, reason, stamp)
             return {"run": ident, "outcome": "blocked", "retry": None, "blocked": block}
         connection.execute("UPDATE runner_run SET released_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, ident))
         connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL", (stamp, ident))
@@ -609,24 +632,12 @@ def _blocked(row, block: str) -> str:
             f"cancel; log {row['log_path'] or 'none'}, worktree {row['work_path']}")
 
 
-def asked(row, reason: str) -> bool:
-    """Whether `reason` is, whole, run `row`'s reason for an `ASKED` block, its list `sd:N, sd:N` read from the
-    reason itself. The recorded reason alone decides: members and notes move after the run ends (class pass of
-    sd:9219), and a reason that only quotes `ASKED`, such as a review finding, is another block."""
-    head, tail = _blocked(row, ASKED + "\0").split("\0")
-    return re.fullmatch(re.escape(head) + r"sd:\d+(, sd:\d+)*" + re.escape(tail), reason) is not None
-
-
 def _park(connection, ident: str, lead: int, stamp: str) -> None:
     """Park each item of a blocked run, once the run and its lease are released, as the nightly prune parks an idle
-    one (pack sd:6132, sd:6008). A run blocked by its questions (`ASKED`) parks none: its items wait on the
-    operator's answers, and a park would hide them (sd:9219). Nor does it park an item whose own pull request
+    one (pack sd:6132, sd:6008), but no item whose own pull request
     waits (`_pull_waits`): it is in review, and a park hid it (sd:12225). Only this park skips one: a cancel's or
     a wait's park holds auto-pickup, which must not take the item once its pull request closes (review of
     sd:12225)."""
-    row = connection.execute("SELECT * FROM runner_run WHERE id = ?", (ident,)).fetchone()
-    if asked(row, row["detail"] or ""):
-        return
     for member in _members(connection, lead, "blocked"):
         if _pull_waits(connection, member["item"]):
             continue

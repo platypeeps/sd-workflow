@@ -1384,10 +1384,10 @@ shellRun(cmd('report.ack'), C.get('r{self.fun}')); await flush(); R.det = ELS.de
         # view reads again, or the next Fix is refused stale. A refusal that wrote nothing (400) reads nothing.
         for status, reads in ((503, 2), (400, 1)):
             docs = self.docs("home")
-            docs[f"/api/items/{self.fun}/fix"] = [status, {"error": "Fix failed: herdr.sh launch: session sd is not running."}]
+            docs[f"/api/sessions/items/{self.fun}/fix"] = [status, {"error": "Fix failed: herdr.sh launch: session sd is not running."}]
             out = self.run_page(self.BRIEF_CLICK + f"""await go('#view=reports'); clickRow('r{self.fun}'); await flush();
 shellRun(cmd('report.fix'), C.get('r{self.fun}')); await flush(); await flush();""", docs, place="home")
-            self.assertEqual([p[0] for p in out["posts"]], [f"/api/items/{self.fun}/fix"], status)
+            self.assertEqual([p[0] for p in out["posts"]], [f"/api/sessions/items/{self.fun}/fix"], status)
             self.assertEqual(out["gets"], ["/api/home/reports"] * reads, status)
 
     def task_docs(self):
