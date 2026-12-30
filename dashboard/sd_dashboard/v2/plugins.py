@@ -186,10 +186,10 @@ def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: s
     section names the plugin pages loaded so far hold."""
     from .pages import Area, Page
 
-    # `routes[0]` names a page on the rail and in Health (lane review of sd:12211). A part with none holds writes alone (sd:16358).
-    if not page.routes and (not page.api or any(api.read or not api.write for api in page.api) or page != Page(
+    # `routes[0]` names a page on the rail and in Health (lane review of sd:12211). A part with none holds its API alone (sd:16358, sd:16364).
+    if not page.routes and (not page.api or page != Page(
             page.section, (), "", page.item, api=page.api, name=page.name, commands=page.commands, preview=page.preview)):
-        return "a page has no route, and a part without one declares writes and their commands alone"
+        return "a page has no route, and a part without one declares API routes and their commands alone"
     for route in page.routes:
         if not _under(route, prefix):
             return f"route {route} is outside /{prefix}"

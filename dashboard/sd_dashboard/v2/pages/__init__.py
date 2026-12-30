@@ -139,7 +139,7 @@ class Area:
 @dataclass(frozen=True)
 class Page:
     """One v2 page. `routes[0]` is the address the rail opens. A plugin's part with no page of its own (sd:16358) names no
-    route and no `html`, and holds writes and their `commands` alone: it is in `PARTS`, never in `PAGES`."""
+    route and no `html`, and holds API routes and their `commands` alone: it is in `PARTS`, never in `PAGES`."""
 
     section: str
     routes: tuple[str, ...]

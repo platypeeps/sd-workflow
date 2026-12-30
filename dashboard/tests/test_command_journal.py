@@ -62,6 +62,7 @@ class ThePost(BrowserSession):
         self.enterContext(mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(base)}))
         self.enterContext(mock.patch.object(command_journal, "POLL_SECONDS", 0.05))
         super().setUp()
+        with_built_ins(self)  # Publish now is the Publishing plugin's (sd:16364), Fix the Sessions plugin's (sd:16358)
 
     def publish(self, state, log):
         """Publish now, answered by a drain whose run file already says how it ended."""
@@ -70,7 +71,7 @@ class ThePost(BrowserSession):
             return 202, {"id": RUN}
 
         with mock.patch("sd_dashboard.publish_drain.request", return_value=start):
-            return self.post("/api/documents/publish-now", DOCUMENT)
+            return self.post("/api/publish/documents/publish-now", DOCUMENT)
 
     def test_run_now_writes_one_record_ended_with_its_answer(self):
         state = operations.job_state(self.connection, "failed-fixture", backend=self.backend)
@@ -91,7 +92,7 @@ class ThePost(BrowserSession):
         before = self.snapshot()
         self.assertEqual(self.post("/api/jobs/failed-fixture/retry", {"revision": "0" * 64})[0], 409)
         with mock.patch("sd_dashboard.publish_drain.request", return_value=lambda connection: (409, {"error": "A drain is running"})):
-            self.assertEqual(self.post("/api/documents/publish-now", DOCUMENT)[0], 409)
+            self.assertEqual(self.post("/api/publish/documents/publish-now", DOCUMENT)[0], 409)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.backend.calls, [])
 
@@ -137,7 +138,6 @@ class ThePost(BrowserSession):
         from sd_db import workflow
 
         item = self.item("Fix me")
-        with_built_ins(self)  # Fix is the Sessions plugin's (sd:16358)
         revision = workflow.item_state(self.connection, item)["revision"]
         with mock.patch("sd_dashboard.fix_session.start", return_value={"started": True}) as start:
             self.assertEqual(self.post(f"/api/sessions/items/{item}/fix", {"revision": revision})[0], 200)
@@ -177,6 +177,7 @@ class TheSteps(ScreenCase):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)  # Publish now is the Publishing plugin's (sd:16364), Fix the Sessions plugin's (sd:16358)
         self.enterContext(mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(Path(self.tmp.name) / "state")}))
         self.state = publish_drain.state_dir() / "runs"
         self.state.mkdir(parents=True)
@@ -184,7 +185,7 @@ class TheSteps(ScreenCase):
         self.watch = self.watching.start()
         self.addCleanup(self.watching.stop)
 
-    def opened(self, path="/api/documents/publish-now", payload=None, answer=(202, {"id": RUN})):
+    def opened(self, path="/api/publish/documents/publish-now", payload=None, answer=(202, {"id": RUN})):
         note = command_journal.record(self.path, self.connection, path, payload or DOCUMENT, "local",
                                       writes.now(), answer)
         self.assertIsNotNone(note)

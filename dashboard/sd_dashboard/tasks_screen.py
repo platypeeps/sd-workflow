@@ -871,13 +871,17 @@ def _blocked_by(connection, state) -> list[dict]:
     return out
 
 
-def _experiment(connection, state, fields: dict | None) -> dict:
+def _experiment(connection, state, fields: dict | None) -> dict | None:
     """The item's experiments designation (sd:4639, pack sd:3982), as `sd task edit --experiment` spells it.
 
     `value` is `yes`, `of:<m>`, `off` or None; `choices` are the `of:<m>` values for each other designated experiment,
     none for an experiment with tasks (one level). A pack without the projection, or a designation that cannot be read,
-    is `reason`, never read as no designation.
+    is `reason`, never read as no designation. None while the Experiments part is off (sd:16364): no field is drawn.
     """
+    from .v2 import part
+
+    if not part("Experiments"):
+        return None
     item = state["item"]
     try:
         import sd_db.projection as projection

@@ -2193,10 +2193,10 @@ open({port}); await flush(); R.port = ELS.details.html;""", self.ECHO)
         self.assertIn('<p class="why" id="det-exp-off">this sd_db has no projection; update the command pack.</p>', out["R"]["port"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
         self.assertEqual(bodies, [
-            (f"/api/items/{plan}/experiment", {"experiment": ["of:7"]}),
-            (f"/api/items/{ask}/experiment", {"experiment": ["row:https://example.test/3cff52b15782806aacb0ca0c8f41524b"]}),
-            (f"/api/items/{ask}/experiment", {"experiment": ["new"]}),
-            (f"/api/items/{ask}/experiment", {"experiment": ["off"]})])
+            (f"/api/project/items/{plan}/experiment", {"experiment": ["of:7"]}),
+            (f"/api/project/items/{ask}/experiment", {"experiment": ["row:https://example.test/3cff52b15782806aacb0ca0c8f41524b"]}),
+            (f"/api/project/items/{ask}/experiment", {"experiment": ["new"]}),
+            (f"/api/project/items/{ask}/experiment", {"experiment": ["off"]})])
         msgs = [t[0] for t in out["toasts"]]
         self.assertIn(f"#{plan} experiments → of:7 · sd task edit {plan} --experiment 'of:7'", msgs)
         self.assertIn(f"#{ask} experiments → new · sd task edit {ask} --experiment 'new'", msgs)

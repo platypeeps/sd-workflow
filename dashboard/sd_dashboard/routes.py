@@ -435,17 +435,6 @@ def _post_item(post, match, values):
 
         # File issue (sd:5103): a tool-less claude drafts a sanitized issue in the background; nothing files until Confirm.
         return issue_filing.request(number, values, revision)
-    if entity == "items" and suffix == "/experiment":
-        # sd:4639: the values `sd task edit <n> --experiment` takes, to the same `projection.designate` (pack sd:3982).
-        specs = values.get("experiment")
-        if set(values) != {"experiment"} or not isinstance(specs, list) or not 1 <= len(specs) <= 2 \
-                or not all(isinstance(spec, str) for spec in specs):
-            raise ValueError("Provide the experiment values: yes, of:M or off, and row:ID or new.")
-        try:
-            import sd_db.projection as projection
-        except ImportError:
-            raise ValueError("This sd_db has no projection; update the command pack.") from None
-        return lambda connection: projection.designate(connection, number, specs, **options)
     if entity == "items" and suffix == "/cancel-task":
         from sd_db import progress
 
@@ -713,7 +702,7 @@ ROUTES: dict[str, tuple[Route, ...]] = {
     "items": (
         Route("POST", "/api/items", "/api/items", _post_items),
         Route("POST", r"/api/(items|notes)/([1-9][0-9]{0,18})(/status|/notes|/resolve|/answer|/cancel|/cancel-task"
-                      r"|/stage|/park|/revive|/draft-email|/file-issue|/experiment)?", "/api/notes/1/resolve",
+                      r"|/stage|/park|/revive|/draft-email|/file-issue)?", "/api/notes/1/resolve",
               _post_item),
     ),
 }

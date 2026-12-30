@@ -43,7 +43,8 @@ requests that wait for a reviewer; a GitHub sync that was cut leaves that figure
 named, and then the size is never fine.
 
 An item's Experiments field (sd:4639) shows its designation for the team experiments database (pack sd:3982).
-`POST /api/items/<id>/experiment` sends the values `sd task edit <id> --experiment` takes to `projection.designate`;
+It is the Experiments plugin's (sd:16364): off, the item shows no such field, and a published row keeps its link.
+`POST /api/project/items/<id>/experiment` sends the values `sd task edit <id> --experiment` takes to `projection.designate`;
 a pack without the projection turns the field off. Published links the row once a drain records its URL.
 
 Waits on (pack sd:9570) lists each item `sd task edit <id> --blocked-by` named, with its status and repo, read-only.

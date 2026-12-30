@@ -53,7 +53,7 @@ def rail_map() -> dict:
     from sd_dashboard import forge
     from sd_dashboard.v2 import plugins
 
-    return {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr(), "SHELL_PLUGINS": [],
+    return {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr(), "SHELL_PARTS": [], "SHELL_PLUGINS": [],
             "SHELL_VIEWS": {page.section: found for page in v2.CORE if (found := plugins.page_views(v2.HERE / page.html))},
             "SHELL_INSTALLED": [], "SHELL_AREAS": [{"id": "personal", "label": "Personal", "type": "personal"}], "SHELL_ORDER": {}, "SHELL_FIRST_RUN": False,
             "SHELL_PREVIEW": None,

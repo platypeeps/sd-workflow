@@ -50,7 +50,7 @@ LISTED = {
      "management"),
     ("POST", "/api/items", "items"),
     ("POST", r"/api/(items|notes)/([1-9][0-9]{0,18})(/status|/notes|/resolve|/answer|/cancel|/cancel-task|/stage|/park"
-             r"|/revive|/draft-email|/file-issue|/experiment)?", "items"),
+             r"|/revive|/draft-email|/file-issue)?", "items"),
 }
 
 

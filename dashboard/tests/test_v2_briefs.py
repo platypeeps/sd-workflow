@@ -412,7 +412,7 @@ class Off(BrowserSession):
         reads = [*page.routes, *(pattern for pattern, _ in page.more), "/api/briefs", *assets]
         examples = [entry.example for entry in page.api if entry.example]
         writes = [entry.path for entry in page.api if entry.write]
-        self.assertEqual((len(reads), len(examples), len(writes)), (6, 2, 4))
+        self.assertEqual((len(reads), len(examples), len(writes)), (6, 1, 1))
 
         def answers():
             return ([self.request(path, headers={"Cookie": self.cookie})[0] for path in reads],
@@ -1499,7 +1499,7 @@ class TheFullList(BrowserSession):
         limit = served("/api/briefs/read").limit
         longest = json.dumps({"item": 2**63 - 1, "sha256": "f" * 64}) + ", "
         self.assertGreaterEqual(limit, briefs_screen.ROWS * len(longest) + len('{"items": []}'))
-        for path, size in (("/api/briefs/read", limit), ("/api/briefs/publish", server.MAX_BODY)):
+        for path, size in (("/api/briefs/read", limit), ("/api/publish/briefs/publish", server.MAX_BODY)):
             for over in (0, 1):
                 with self.subTest(path=path, over=over):
                     body = {"pad": "x" * (size - len('{"pad": ""}') + over)}
@@ -1544,8 +1544,7 @@ class TheRegistration(Registers, unittest.TestCase):
         super().setUp()
         with_built_ins(self)
 
-    page, section, route, api = "briefs", "Briefs", "/briefs", ("/api/briefs", "/api/briefs/7/recommendations", "/api/briefs/publish", "/api/briefs/unpublish",
-                                                                "/api/briefs/publish-now", "/api/briefs/read", "/api/briefs/publish-now/drain-x-20261018T000000Z")
+    page, section, route, api = "briefs", "Briefs", "/briefs", ("/api/briefs", "/api/briefs/7/recommendations", "/api/briefs/read")
 
 
 if __name__ == "__main__":

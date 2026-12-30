@@ -38,7 +38,7 @@ A module without `PAGE` fails the load, so keep helper code in `pages/lib/`, a f
 The fields of `Page` a module may set. The first four are required:
 
 - `section`: the page's name in the sidebar. It must differ from the name of every registered core page and of every other loaded plugin page.
-- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first. A part with no page of its own sets `routes=()` and `html=""`, and may then set only `api`, with writes alone, `commands` and `preview`.
+- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first. A part with no page of its own sets `routes=()` and `html=""`, and may then set only `api`, `commands` and `preview`.
 - `html`: the page's HTML file, inside the `pages` folder.
 - `item`: a reference to the work item behind the page. The core does not check it.
 - `api`: the page's API routes, each an `Api` at `/api/<prefix>` or under `/api/<prefix>/`.
@@ -300,8 +300,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Vault, at `plugins/vault/`, and Sessions, at `plugins/sessions/`, are built in; each is also a plugin to read as an example.
-Sessions has no page. It answers Fix, and turning it off also takes away each button that starts a Claude session.
+Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Publishing, at `plugins/publish/`, and Experiments, at `plugins/project/`, are built in; each is also a plugin to read as an example.
+Sessions, Publishing and Experiments have no page.
+Sessions answers Fix, and turning it off also takes away each button that starts a Claude session.
+Publishing answers Publish to and Publish now on Documents and Briefs. Experiments answers the Experiments field on a task.
 
 A new install, made with `sd_install.py --solo`, starts with every built-in off. On any other machine each one is on until you turn it off.
 In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.

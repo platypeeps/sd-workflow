@@ -25,8 +25,16 @@ from unittest import mock
 import research_engine
 import test_v2_briefs as brief_tests
 import test_v2_documents as document_tests
-from sd_dashboard import documents_screen, publish_drain, publishing, research_slides
-from support import NOW, ScreenCase
+from sd_dashboard import (
+    briefs_screen,
+    documents_screen,
+    publish_drain,
+    publishing,
+    research_slides,
+    server,
+)
+from sd_dashboard.v2 import plugins
+from support import NOW, ScreenCase, built_ins_off, with_built_ins
 
 CONF = '''DOCS = [
     dict(
@@ -53,10 +61,82 @@ def setUpModule():
     unittest.enterModuleContext(research_engine.loaded())
 
 
+class TheSwitch(brief_tests.BrowserSession):
+    """sd:16364: Publishing is a built-in plugin with no page. Off, no address, page read or sweep reaches the engine."""
+
+    POSTS = (("documents", {"root": "lab", "file": "plan.html"}), ("briefs", {"item": 1}))
+    RUN = "drain-lab.plan-20261020T120000Z"
+
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+        # Each entry the routes call, so that nothing runs and a call shows.
+        self.called: list[str] = []
+        for module, name in ((publishing, "request"), (publishing, "unrequest"), (publishing, "brief_request"),
+                             (publishing, "brief_unrequest"), (publish_drain, "request"), (publish_drain, "brief_request")):
+            said = f"{module.__name__.rsplit('.', 1)[1]}.{name}"
+            self.enterContext(mock.patch.object(module, name, lambda payload, said=said: lambda connection: self.answer(said)))
+        self.enterContext(mock.patch.object(publish_drain, "status", lambda run: (200, {"id": run, "state": "done"})))
+
+    def answer(self, said):
+        self.called.append(said)
+        return {"said": said}
+
+    def off(self):
+        built_ins_off()
+        plugins.install()
+
+    def answers(self, base):
+        """The status of each address under `base`, by page: the three posts, then the run's read."""
+        return [[*(self.post(f"{base.format(page)}/{verb}", body)[0] for verb in ("publish", "unpublish", "publish-now")),
+                 self.request(f"{base.format(page)}/publish-now/{self.RUN}", headers={"Cookie": self.cookie})[0]]
+                for page, body in self.POSTS]
+
+    def test_off_every_publish_address_answers_404_and_reaches_nothing(self):
+        self.assertEqual(self.answers("/api/publish/{}"), [[200] * 4] * 2)
+        self.assertEqual(self.called, ["publishing.request", "publishing.unrequest", "publish_drain.request",
+                                       "publishing.brief_request", "publishing.brief_unrequest", "publish_drain.brief_request"])
+        self.off()
+        self.called.clear()
+        self.assertEqual(self.answers("/api/publish/{}"), [[404] * 4] * 2)
+        self.assertEqual(self.called, [])
+
+    def test_on_the_addresses_it_had_before_answer_404(self):
+        self.assertEqual(self.answers("/api/{}"), [[404] * 4] * 2)
+        self.assertEqual(self.called, [])
+
+    def test_off_a_piece_write_and_the_sweep_queue_nothing(self):
+        with mock.patch.object(publishing, "kit") as kit:
+            kit.return_value.enqueue_pieces.return_value = ["mirror: queued"]
+            self.assertEqual(publishing.queue_piece(self.connection, 1), ["mirror: queued"])
+            self.off()
+            self.assertEqual(publishing.queue_piece(self.connection, 1), [])
+            server._piece_sweep(self.path)
+        kit.assert_called_once_with()
+
+    def test_off_documents_and_briefs_read_no_engine_and_carry_no_choice(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        document_tests.fixture(base)
+        row = {"id": 1, "title": "2026-09-06 - Intel Brief", "repo": "~/repos/system", "body": "b", "fields": {"brief": {}}}
+
+        def pubs():
+            documents = documents_screen.document(self.connection, now=NOW, config_path=base / "none.conf", repo_root=base)["documents"]
+            with mock.patch.object(briefs_screen, "rows", return_value=([{"item": 1, "id": row["title"], "new": False}], 0)):
+                briefs = briefs_screen.document(self.connection, now=NOW, reader=lambda connection: [row])["briefs"]
+            return [next(r for r in documents if r["file"] == "plan.html")["pub"], briefs[0]["pub"]]
+
+        self.assertNotIn(None, pubs())
+        self.off()
+        with mock.patch.object(publishing, "kit", side_effect=AssertionError("the engine was read")), \
+                mock.patch.object(publishing, "read_channels", side_effect=AssertionError("the setting was read")):
+            self.assertEqual(pubs(), [None, None])
+
+
 class NoPlugin(unittest.TestCase):
     """The research plugin holds the engine (sd:13594): without it a POST refuses and a write says what is missing."""
 
     def setUp(self):
+        with_built_ins(self)
         self.enterContext(mock.patch.dict(sys.modules))
         sys.modules.pop("sd_research_publish", None)
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -207,7 +287,7 @@ class Designate(unittest.TestCase):
 
 
 class Request(unittest.TestCase):
-    """POST /api/documents/publish: `{root, file, channel}` naming a research document the page serves."""
+    """POST /api/publish/documents/publish: `{root, file, channel}` naming a research document the page serves."""
 
     def setUp(self):
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -361,6 +441,7 @@ class Copies(ScreenCase):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.checkout = self.base / "repos" / "lab"
         self.checkout.mkdir(parents=True)
@@ -487,6 +568,10 @@ class BriefRows(brief_tests.BriefCase):
     run_page = brief_tests.TheScript.run_page
     STEM = "2026-09-06 - Intel Brief"
 
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     def publish(self):
         item = self.ids[self.STEM]
         self.connection.execute("UPDATE item SET fields = json_set(COALESCE(fields, '{}'), '$.published', json(?)) WHERE id = ?",
@@ -524,18 +609,28 @@ class BriefRows(brief_tests.BriefCase):
         keys = re.findall(r'<span class="key"><span class="pub">.*?</svg></span></span> ([^<]+)</span>', out["R"]["help"])
         self.assertEqual(keys, out["R"]["pub"])
 
+    def test_off_publishing_the_list_draws_no_publish_control_and_no_fill(self):
+        """sd:16364. The part named in SHELL_PARTS or no list at all, as in a mockup, is on."""
+        self.page_doc = self.doc()
+        look = "R.ids = REG.map(c => c.id).filter(id => /publish|queue-copy/.test(id)); R.help = String(ELS['list-help'].html).includes('pub-notion');"
+        four = [f"brief.{name}" for name in ("publish", "unpublish", "queue-copy", "publish-now")]
+        for parts, want in (("undefined", four), ("['Sessions', 'Publishing']", four), ("['Sessions']", [])):
+            with self.subTest(parts=parts):
+                out = self.run_page(look, pre=f"window.SHELL_PARTS = {parts};\n")["R"]
+                self.assertEqual((out["ids"], out["help"]), (want, bool(want)))
+
     def test_queue_copy_queues_each_designated_destination_that_has_no_copy(self):
         """A row drawn "designated, no copy yet" offers Queue copy, which posts Publish to again for each such destination."""
         self.page_doc = self.doc()
         stem, item = self.page_doc["briefs"][0]["id"], self.page_doc["briefs"][0]["item"]
         self.page_doc["briefs"][0]["pub"] = {"unread": "", "choice": {"notion": True, "drive": True, "why": ""},
                                              "copies": [{"channel": "notion", "url": NOTION_URL, "state": "published", "title": "Notion"}]}
-        answer = f"""(path, body) => path === '/api/briefs/publish' ? [200, {{ designated: body.channel, already: true, queued: true, exit: 0, lines: [] }}]
+        answer = f"""(path, body) => path === '/api/publish/briefs/publish' ? [200, {{ designated: body.channel, already: true, queued: true, exit: 0, lines: [] }}]
   : [200, {json.dumps(self.page_doc)}]"""
         out = self.run_page(f"""R.when = cmd('brief.queue-copy').when(C.get({json.dumps(stem)}));
 shellRun(cmd('brief.queue-copy'), C.get({json.dumps(stem)})); await flush();""", answer)
         self.assertIs(out["R"]["when"], True)
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/briefs/publish", {"item": item, "channel": "drive"}]])
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/publish/briefs/publish", {"item": item, "channel": "drive"}]])
         self.assertIn(f"Queued one copy · {stem}; Publish now sends it", [t[0] for t in out["toasts"]])
 
     def test_queue_copy_rereads_and_names_what_queued_when_a_later_destination_fails(self):
@@ -548,7 +643,7 @@ shellRun(cmd('brief.queue-copy'), C.get({json.dumps(stem)})); await flush();""",
         after["briefs"][0]["pub"]["copies"] = [{"channel": "drive", "url": None, "state": "queued", "title": "Google Drive: queued"}]
         toasts = []
         for status, error in ((409, "the brief changed"), (500, "pack crashed")):
-            answer = f"""(path, body) => path === '/api/briefs/publish' ? (body.channel === 'drive'
+            answer = f"""(path, body) => path === '/api/publish/briefs/publish' ? (body.channel === 'drive'
     ? (window.QUEUED = true, [200, {{ designated: 'drive', already: true, queued: true, exit: 0, lines: [] }}])
     : [{status}, {{ error: {json.dumps(error)} }}])
   : [200, window.QUEUED ? {json.dumps(after)} : {json.dumps(self.page_doc)}]"""
@@ -581,6 +676,7 @@ class BriefDesignation(brief_tests.BriefCase):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.checkout = self.base / "system"
         self.checkout.mkdir()
@@ -681,6 +777,7 @@ class PieceMirror(ScreenCase):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         from sd_db import upsert_repo, writing
 
         self.checkout = (Path(self.tmp.name) / "writing").resolve()
@@ -757,6 +854,7 @@ class BriefUndesignation(brief_tests.BriefCase):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.checkout = self.base / "system"
         self.checkout.mkdir()
@@ -834,6 +932,7 @@ class DocumentRows(ScreenCase):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         document_tests.fixture(base)
         self.doc = documents_screen.document(now=NOW, config_path=base / "none.conf", repo_root=base)
@@ -908,6 +1007,19 @@ R.kind = [un.risk, un.askFirst];""", row="'lab/plan.html'")
         self.assertIn("Undo", out["R"]["says"])
         self.assertEqual(out["R"]["kind"], ["undo", True])
         self.assertIn("nothing is queued", out["R"]["now"])
+
+    def test_off_publishing_the_page_draws_no_publish_to_no_destination_filter_and_no_fill(self):
+        """sd:16364: the server sends no `pub`, and an address that kept the Destination filter hides no row."""
+        self.plan({"unread": "", "copies": [], "choice": {"notion": True, "drive": False, "why": ""}})
+        look = """R.ids = REG.map(c => c.id).filter(id => /publish|queue-copy/.test(id)); R.pane = ELS.details.html.includes('Publish to');
+R.filter = String(ELS.facets.html).includes('Destination'); R.legend = String(ELS['list-help'].html).includes('pub-notion');
+R.marks = ELS.rows.html.includes('class="pub"'); R.rows = ELS.rows.html.split('<tr data-id').length - 1;"""
+        on = self.run_page(look, row="'lab/plan.html'", shell_more="window.SHELL_PARTS = ['Publishing'];\n")["R"]
+        self.assertEqual((len(on["ids"]), on["pane"], on["filter"], on["legend"], on["marks"]), (4, True, True, True, True))
+        for row in self.doc["documents"]:
+            row["pub"] = None
+        off = self.run_page(look, row="'lab/plan.html'", search="?dest=drive", shell_more="window.SHELL_PARTS = ['Sessions'];\n")["R"]
+        self.assertEqual(off, {"ids": [], "pane": False, "filter": False, "legend": False, "marks": False, "rows": on["rows"]})
 
     def test_publish_now_is_off_while_every_queued_copy_is_held(self):
         """sd:16001: the server refuses it, so the control says why instead."""
