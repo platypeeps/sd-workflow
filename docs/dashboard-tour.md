@@ -55,7 +55,7 @@ What you keep and read.
   - **Learning**: one list of books, articles, courses and videos. Its built-in plugin is Vault: Settings, under Plugins, turns it off.
   - **Studio**: the creative projects and their files.
 - **Notes**: the last seven days, with merges, items and, while Vault is on, the daily note. It is a built-in plugin: Settings, under Plugins, turns it off.
-- **Skills**: the skills the pack ships, and the repositories watched for ideas.
+- **Skills**: the skills the pack ships, and the repositories watched for ideas. It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Watches**: the company and product watches.
 
 ### Areas

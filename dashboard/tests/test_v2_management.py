@@ -2172,14 +2172,19 @@ C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; aw
         self.assertEqual(out["R"]["cmd"], f"sd db repo jira-project '{path}' 'EXAMPLE'")
         self.assertIn("Jira project EXAMPLE", out["R"]["note"])
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
-                         [("/api/repos/jira-project", {"path": path, "value": "EXAMPLE", "before": "off"}),
-                          ("/api/repos/jira-project", {"path": path, "value": "off", "before": "EXAMPLE"})])
+                         [("/api/jira/project", {"path": path, "value": "EXAMPLE", "before": "off"}),
+                          ("/api/jira/project", {"path": path, "value": "off", "before": "EXAMPLE"})])
         self.assertEqual(out["R"]["toast"], "Ran locally · Jira project: off → EXAMPLE")
         next(r for r in doc["repos"] if r["path"] == path)["jira_project"] = None
         page = self.run_page("R.page = ELS['view-repos'].html;", doc=doc, search=f"?repo={path}")["R"]["page"]
         cell = page.split('data-key="jira_project"')[1].split('<div class="row"')[0]
         self.assertIn("not read", cell)
         self.assertNotIn('data-set="jira_project"', cell)
+        # sd:16365: off, the server sends no Jira project, and the page draws no row for it.
+        del next(r for r in doc["repos"] if r["path"] == path)["jira_project"]
+        page = self.run_page("R.page = ELS['view-repos'].html;", doc=doc, search=f"?repo={path}")["R"]["page"]
+        self.assertIn('data-key="github_issues"', page)
+        self.assertNotIn("Jira", page)
 
     def test_the_repo_page_shows_dependabot_and_the_toggle_runs_the_verb_and_undoes(self):
         """sd:3984: yes or no for a repo outside the owner rule; an owner's or a denied repo shows the rule and no toggle."""

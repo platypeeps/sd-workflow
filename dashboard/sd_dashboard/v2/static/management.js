@@ -46,7 +46,7 @@ function absorb(doc) {
     const m = (r.remote || '').match(/github\.com[:/]([^/]+)\/(.+?)(\.git)?$/);
     return { path: r.path, remote: r.remote, managed: r.managed, merge: r.runner_merge, lane: r.lane_host || 'hub', mode: r.mode, ci: r.ci,
       channels: r.channels || 'none', chProblem: r.channels_problem || null,
-      dependabot: r.dependabot ?? null, depGate: r.dependabot_gate || null, github_issues: r.github_issues ?? null, issues_scope: r.issues_scope ?? null, jira_project: r.jira_project ?? null,
+      dependabot: r.dependabot ?? null, depGate: r.dependabot_gate || null, github_issues: r.github_issues ?? null, issues_scope: r.issues_scope ?? null, jira_project: r.jira_project, // no key while the Jira plugin is off (sd:16365)
       created: r.created_at, updated: r.updated_at, review: r.review, protection: r.protection, runtimes: r.runtimes,
       owner: m ? m[1] : '?', slug: m ? `${m[1]}/${m[2]}` : '', name: nameOf(r.path), registered: true, git: gitBy[r.path] || null, area: r.area };
   });
@@ -371,7 +371,7 @@ function renderRepoPage(el) {
         r.github_issues == null ? lock(why('repos') || 'the policy declaration did not read') : seg('github_issues', ['off', 'read', 'ask', 'file'], r.github_issues), html` data-key="github_issues"`)}
       ${setRow(html`Issue intake <button class="help" type="button" aria-label="Help: Issue intake" data-help="<b>Which outside issues the intake list shows for this repo.</b> <b>all</b>, where every repo starts: every open issue no task carries. <b>mine</b>: only issues assigned to you, mentioning you or asking your review. It changes what you see, not what agents may write.">${I('circle-help')}</button>`, r.issues_scope ?? html`<span class="no">not read</span>`,
         r.issues_scope == null ? lock(why('repos') || 'the policy declaration did not read') : seg('issues_scope', ['all', 'mine'], r.issues_scope), html` data-key="issues_scope"`)}
-      ${setRow(html`Jira project <button class="help" type="button" aria-label="Help: Jira project" data-help="<b>The Jira project that File Jira issue files in,</b> by its key, such as EXAMPLE. <b>off</b>, where every repo starts, hides that action. The Jira sign-in lives in the dashboard's settings file.">${I('circle-help')}</button>`, r.jira_project ?? html`<span class="no">not read</span>`,
+      ${r.jira_project === undefined ? '' : setRow(html`Jira project <button class="help" type="button" aria-label="Help: Jira project" data-help="<b>The Jira project that File Jira issue files in,</b> by its key, such as EXAMPLE. <b>off</b>, where every repo starts, hides that action. The Jira sign-in lives in the dashboard's settings file.">${I('circle-help')}</button>`, r.jira_project ?? html`<span class="no">not read</span>`,
         r.jira_project == null ? lock(why('repos') || 'the row has no jira_project column') : html`<input class="fld" type="text" data-set="jira_project" value="${r.jira_project}" placeholder="KEY or off" aria-label="Jira project" autocomplete="off" spellcheck="false">`, html` data-key="jira_project"`)}
       ${setRow(html`Publishing <button class="help" type="button" aria-label="Help: Publishing" data-help="<b>Where this repo's briefs and documents publish:</b> a page in Notion, a path in Drive; Documents serves the HTML. A checked place is on; an empty folder uses the default, shown greyed. A document still opts in to Notion or Drive under Publish to on Documents. <b>none</b>: each document's own settings and the default folders. A change takes effect at the next render.">${I('circle-help')}</button>`, chShown(r), chForm(r), html` data-key="channels"`)}
       ${setRow(html`Email aliases <button class="help" type="button" aria-label="Help: Email aliases" data-help="<b>The mail aliases this repo owns.</b> Today lists mail sent to them that waits on you. Names only: the addresses stay in the mail settings file.">${I('circle-help')}</button>`, chAliases(r).join(', ') || html`<span class="no">none</span>`,
@@ -565,7 +565,7 @@ function landing(promise, msg, inverse) {
 // The command's undo: the shell passes what the run answered.
 const undoOf = (o, r) => r && r.undo ? r.undo() : false;
 async function setRepo(field, r, value, before) {
-  const got = await window.shell.post(`/api/repos/${field}`, { path: r.path, value, before });
+  const got = await window.shell.post(field === 'jira-project' ? '/api/jira/project' : `/api/repos/${field}`, { path: r.path, value, before });
   await reread();
   return got;
 }

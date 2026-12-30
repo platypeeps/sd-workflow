@@ -1513,7 +1513,8 @@ window.TODAY_PINNED = [];
   // One 24-hour ring at the top of the Timeline view, midnight at the top, in the display zone. Bands, outside in:
   // meetings, job slots, builder runs. Meetings are the Calendar plugin's agenda, asked only when a plugin lists the
   // route /calendar, each time the Timeline view shows; with no such plugin the band is left out and the ring closes
-  // up. Job slots are `jobs_day` and runs are `builders`, both in /api/now, so the dial adds no read to the page's own.
+  // up. Job slots are `jobs_day` and runs are `builders`, open, and `runs_day`, ended (sd:16445), all in /api/now, so the
+  // dial adds no read to the page's own. An ended run is a past mark from its start to its end, though it waits in the lane.
   // A band that was not read is hatched and the key says why: never a free day. The hand is the time of the read, and
   // the dial moves on a read, never on a timer. The rows beside the ring are the controls: each is a link, and the row
   // under focus or the pointer marks its arc. launchd keeps one result per job, so only a job's newest slot behind the
@@ -1537,9 +1538,15 @@ window.TODAY_PINNED = [];
     // A span's minutes on the day, or null when none of it is on the day.
     const span = (a, b) => { const from = clamp(a), to = clamp(b); if (to <= from && !on(a)) return null;
       const end = Math.min(1440, Math.max(to, from + DIAL_MIN)); return [Math.min(from, end - DIAL_MIN), end]; };
-    ((DOC.builders || {}).rows || []).forEach(b => {
+    const runId = (first, n) => `sd:${first}${n > 1 ? `+${n - 1}` : ''}`, ended = (DOC.runs_day || {}).rows || [], gone = new Set(ended.map(r => r.run));
+    ended.forEach(r => {
+      const u = +new Date(r.ended), arc = span(+new Date(r.started), u), id = r.items.length ? runId(r.items[0], r.items.length) : `build ${r.build}`; if (!arc) return;
+      marks.push({ band: 'run', arc, cls: `d-run ${r.kind}`, at: u, past: true, g: { landed: 'ok', failed: 'warning', blocked: 'caution' }[r.kind] || '', title: `${id}, ${clockAt(r.started)} to ${clockAt(r.ended)}, ${r.kind}`,
+        what: `${id} ${r.kind}, started ${clockAt(r.started)}, ${r.repo}`, label: r.teammate ? 'teammate' : 'builder', href: r.items.length ? shell.itemHref(r.items[0]) : '' });
+    });
+    ((DOC.builders || {}).rows || []).filter(b => !gone.has(b.run)).forEach(b => {
       const start = +new Date(b.started), eta = b.eta ? +new Date(b.eta) : null, over = eta != null && now >= eta, arc = span(start, eta == null ? now : eta);
-      const item = b.items[0], id = item ? `sd:${item.item}` : `run ${b.run}`, late = b.teammate ? 'over budget' : 'past its usual time';
+      const item = b.items[0], id = item ? runId(item.item, b.items.length) : `run ${b.run}`, late = b.teammate ? 'over budget' : 'past its usual time';
       marks.push({ band: 'run', arc, late: over ? span(eta, now) : null, cls: 'd-run', at: eta == null ? start : eta, past: false, g: over ? 'caution' : 'queued',
         title: `${id}, started ${clockAt(b.started)}, ${eta == null ? `no due time: ${b.eta_why}` : `due ${clockAt(b.eta)}`}`, lateTitle: over ? `${id}, ${mins(now - eta)} ${late}` : '',
         what: `${id} ${eta == null ? 'running, no due time' : over ? late : 'due'}, ${b.repo}`, next: `${id} is due`, label: b.teammate ? 'teammate' : 'builder', href: item ? shell.itemHref(item.item) : '' });
@@ -1574,7 +1581,7 @@ window.TODAY_PINNED = [];
     const here = dayAt(now), marks = dialMarks(now, dayAt, here.day), cal = hasCalendar(), ag = AG.doc;
     DIAL.sel = null;  // a read numbers the marks again
     // Why each band is not read, '' when it was. Meetings wait for the agenda: a band that waits is not a free day.
-    const unread = { run: (DOC.builders || {}).error || '', job: (DOC.jobs_day || { error: 'the document carried no job slots' }).error || '',
+    const unread = { run: (DOC.builders || {}).error || (DOC.runs_day || { error: 'the document carried no finished run' }).error || '', job: (DOC.jobs_day || { error: 'the document carried no job slots' }).error || '',
       meet: !cal ? '' : AG.error || (!ag ? 'the calendar is being read' : ag.state !== 'read' || (ag.unread || []).length ? ag.reason || `the calendar answered ${ag.state || 'no state'}` : '') };
     const bands = ['run', 'job', ...(cal ? ['meet'] : [])], count = b => marks.filter(m => m.band === b).length;
     const tally = [...(cal ? [unread.meet ? 'meetings not read' : plural(count('meet'), 'meeting')] : []), unread.job ? 'job slots not read' : plural(count('job'), 'job slot'), unread.run ? 'builder runs not read' : plural(count('run'), 'builder run')];
@@ -1594,7 +1601,7 @@ window.TODAY_PINNED = [];
         <circle class="d-rim" cx="${c}" cy="${c}" r="${R}"/>${here.min ? html`<path class="d-gone" d="M${pt(R, 0)}A${R} ${R} 0 ${here.min > 720 ? 1 : 0} 1 ${pt(R, here.min)}"><title>The part of the day that has passed</title></path>` : ''}
         ${Array.from({ length: 24 }, (_, h) => html`<path class="d-tick" d="M${pt(R, h * 60)}L${pt(R + (h % 6 ? 3 : 6), h * 60)}"/>`)}
         <text x="${c}" y="${c - R - 9}" text-anchor="middle">00</text><text x="${c + R + 9}" y="${c + 4}" text-anchor="start">06</text><text x="${c}" y="${c + R + 19}" text-anchor="middle">12</text><text x="${c - R - 9}" y="${c + 4}" text-anchor="end">18</text>
-        ${marks.map(m => html`${m.arc ? html`<path class="${m.cls}" data-k="${m.k}" d="${arc(m.band, m.arc)}" data-tip="${m.band === 'job' ? marks.filter(x => x.band === 'job' && x.at === m.at).map(dialTip).join('\n') : m.title}"/>` : ''}${m.late ? html`<path class="d-late" data-k="${m.k}" d="${arc(m.band, m.late)}" data-tip="${m.lateTitle}"/>` : ''}`)}
+        ${[...marks.filter(m => m.past), ...marks.filter(m => !m.past)].map(m => html`${m.arc ? html`<path class="${m.cls}" data-k="${m.k}" d="${arc(m.band, m.arc)}" data-tip="${m.band === 'job' ? marks.filter(x => x.band === 'job' && x.at === m.at).map(dialTip).join('\n') : m.title}"/>` : ''}${m.late ? html`<path class="d-late" data-k="${m.k}" d="${arc(m.band, m.late)}" data-tip="${m.lateTitle}"/>` : ''}`)}
         ${picked ? html`<path class="d-sel" data-k="${picked.k}" d="${arc(picked.band, [(picked.arc || picked.late)[0], (picked.late || picked.arc)[1]], 1)}"/>` : ''}
         <path class="d-hand" d="M${pt(DIAL_HUB - 2, here.min)}L${pt(R + 6, here.min)}"/><circle class="d-hub" cx="${c}" cy="${c}" r="${DIAL_HUB - 2}"/>
         <text class="d-clock" x="${c}" y="${c + 3}" text-anchor="middle">${clockAt(DOC.now)}</text><text x="${c}" y="${c + 19}" text-anchor="middle">read${zone ? `, ${zone}` : ''}</text></svg>`);
@@ -1603,7 +1610,8 @@ window.TODAY_PINNED = [];
     // Each ring is named with its colour, outside in, marks or none; then its other styles, when drawn (sd:16306).
     // `d-late` is a second arc on an overdue run, so it is asked of the mark's `late`, not of its class.
     const styles = new Set(marks.flatMap(m => [m.arc && m.cls, m.late && 'd-late']));
-    const NAMED = { meet: ['Meetings', ['d-meet tent', 'Meeting, maybe or not answered'], ['d-meet no', 'Declined meeting']], job: ['Jobs', ['d-job failed', 'Failed job']], run: ['Builders', ['d-late', 'Builder past due']] };
+    const NAMED = { meet: ['Meetings', ['d-meet tent', 'Meeting, maybe or not answered'], ['d-meet no', 'Declined meeting']], job: ['Jobs', ['d-job failed', 'Failed job']], run: ['Builders', ['d-run landed', 'Landed build'], ['d-run ended', 'Build ended, not landed'],
+      ['d-run failed', 'Failed build'], ['d-run blocked', 'Blocked build'], ['d-run cancelled', 'Cancelled build'], ['d-late', 'Builder past due']] };
     markKey('dial-marks', 'dial', [...[...bands].reverse().flatMap(b => { const [name, ...more] = NAMED[b];
       return [[`d-${b}`, name], ...more.filter(([cls]) => styles.has(cls))]; })
       .map(([cls, what]) => [html`<rect class="${cls}" x="2" y="2" width="10" height="10"/>`, what]), ...(here.min ? [[html`<path class="d-gone" d="M0 7H14"/>`, 'Day so far']] : [])]);
@@ -1614,7 +1622,7 @@ window.TODAY_PINNED = [];
       ? html`<details class="dial-fold"><summary>${said}</summary><ul class="dial-next" aria-label="${said}">${list.map(row)}</ul></details>` : '';
     const key = html`<ul class="dial-key" aria-label="Bands, outside in">${cal ? html`<li>${unread.meet ? dialSaid(ag && ag.state === 'partial' ? 'Meetings, in part' : 'Meetings were not read', unread.meet) : html`Meetings: Calendar, read <time datetime="${ag.read}">${clockAt(ag.read)}</time>`}</li>` : ''}
       <li>${unread.job ? dialSaid('Job slots were not read', unread.job) : `Jobs: launchd slots and the last result${often ? `; ${plural(often, 'job')} that ${often === 1 ? 'runs' : 'run'} more often ${often === 1 ? 'is' : 'are'} on Jobs, not drawn` : ''}`}</li>
-      <li>${unread.run ? dialSaid('Builder runs were not read', unread.run) : 'Builders: start to due'}</li></ul>`;
+      <li>${unread.run ? dialSaid(`${(DOC.builders || {}).error ? 'Builder' : 'Finished builder'} runs were not read`, unread.run) : 'Builders: start to end, or to due while one runs'}</li></ul>`;
     const quiet = !marks.length && !unread.run && !unread.job && !unread.meet;
     put($('dial-side'), quiet ? html`<p class="dial-empty"><b>Nothing on the day yet.</b> No ${cal ? 'meeting, ' : ''}job slot or builder run.</p>${key}`
       : html`<p class="dial-lead">${next ? html`<b>Next:</b> ${next.next} at <time>${clockAt(next.at)}</time>, in ${mins(next.at - now)}.` : rest.length ? 'Nothing more starts or is due today.' : marks.length ? 'Nothing more on the day.' : 'No mark on the bands that were read.'}</p>

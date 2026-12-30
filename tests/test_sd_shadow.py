@@ -659,6 +659,27 @@ class TheShadowSyncOverTrackers(unittest.TestCase):
         self.assertEqual(["github"], [call.get("tracker") for call in calls])
         self.assertIn("shadow sync[jira]: skipped (recovery window is GitHub's)", lines)
 
+    def test_off_the_verb_names_no_such_tracker(self):
+        """sd:16365: Jira is a built-in plugin; off, it is not synced and has no line, on a recovery run either."""
+        for fields in ({}, {"since": datetime(2026, 9, 6, 10, tzinfo=timezone.utc)}):
+            with self.subTest(fields=fields), patch("sd_lib.machine_config", return_value={"plugins_off": ["jira"]}):
+                code, lines, calls = self.sync({"github": self.Synced()}, **fields)
+                self.assertEqual((0, ["github"]), (code, [call.get("tracker") for call in calls]))
+                self.assertEqual([], [line for line in lines if "jira" in line.lower()], lines)
+
+    def test_a_config_that_does_not_read_refuses_before_any_sync(self):
+        import sd_lib
+        import sd_main_base
+
+        for config, refusal in (({"plugins_off": "jira"}, sd_main_base.Refusal), (sd_lib.ConfigError("bad file"), sd_lib.ConfigError)):
+            library = self.Library({}, ("github", "jira"))
+            with self.subTest(config=config), patch("sd_lib.machine_config", side_effect=[config]), \
+                    patch.object(sd_handoff_rows, "library", return_value=library), \
+                    patch.object(sd_handoff_rows, "connect") as connect, self.assertRaises(refusal):
+                sd_shadow.shadow_sync(Args())
+            self.assertEqual([], library.calls)
+            connect.assert_not_called()
+
     def test_a_pin_without_the_export_runs_github_alone(self):
         """The `getattr` default, so the verb's tests pass at either pin."""
         self.assertFalse(hasattr(self.Library({}, None), "TRACKERS"))

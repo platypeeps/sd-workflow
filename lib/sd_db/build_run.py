@@ -73,6 +73,7 @@ from .build_run_base import (
     GRACE_SECONDS,
     HUB_FAULTS,
     MAX_TURNS,
+    MECHANICAL_EFFORT,
     PRECEDES,
     PROVIDER,
     TIDIED,
@@ -146,7 +147,7 @@ from .build_run_fix import FixSteps
 from .build_run_heart import Heart, diagnose_signals, last_tool_call, process_tree, say
 from .build_run_judge import ASIDE as ASIDE
 from .build_run_judge import RATE_LIMIT_MARKERS as RATE_LIMIT_MARKERS
-from .build_run_judge import READ_SECONDS, Unlisted, Unread, _read, judge
+from .build_run_judge import READ_SECONDS, Unlisted, Unread, _read, judge, judge_reader
 from .build_run_judge import changed_lines as changed_lines
 from .build_run_judge import defined_names as defined_names
 from .build_run_judge import function_words as function_words
@@ -654,9 +655,12 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         """One builder call and where the walk goes next. A usage limit on a call that ran on another model than
         `fallback` runs that call once more on `fallback` (operator 2026-12-17, sd:14590): Fable's allowance
         can run out on every account while Opus still answers."""
+        # Only an escalated fix names a `model`.
+        small = model is None and build.mechanical(self.db, [self.lead, *self.others])
         argv = [*self.tools.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--allowedTools", *ALLOWED, "--permission-mode", "auto", "--max-turns", str(MAX_TURNS),
-                "--model", model or self.row["model"] or build.OPUS, "--effort", EFFORT]
+                "--model", model or self.row["model"] or build.OPUS,
+                "--effort", MECHANICAL_EFFORT if small else EFFORT]
         if session:
             argv += ["--resume", session]
         try:
@@ -941,8 +945,9 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
     # -------------------------------------------------------------- children
 
     def child(self, argv: list[str], *, cwd: Path, name: str, out: Path | None = None, session: bool = False,
-              descendants: bool = False, offset: int = 0, role: str | None = None, env: dict | None = None) -> int:
-        """Run one child in its own process group, recorded before it runs; its exit code.
+              descendants: bool = False, offset: int = 0, role: str | None = None, env: dict | None = None,
+              timeout: float | None = None) -> int:
+        """Run one child in its own process group, recorded before it runs; its exit code. `timeout` replaces the run's.
 
         The child waits on a pipe until `builder_pgid` and `builder_start`
         are written, then execs `argv`; a failed write closes the pipe and
@@ -990,7 +995,8 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             self.unknown.pop(mark, None)
         self.down_since = None
         self.groups = {} if descendants else None
-        return self.waited(process, name, session=session, deadline=time.monotonic() + self.timeout)
+        return self.waited(process, name, session=session,
+                           deadline=time.monotonic() + (self.timeout if timeout is None else timeout))
 
     def waited(self, process, name: str, *, session: bool, deadline: float) -> int:
         """Wait out one recorded child, beating; its exit code once its group is gone.
@@ -1204,9 +1210,7 @@ class DraftSupervisor(Supervisor):
         title, body = draft.item_text(self.db, self.item)
         prompt = (DESIGN if draft.is_design(self.db, self.item) else DRAFT).format(item=self.item, repo=self.row["repo"], title=title, body=body.strip() or "(no body)",
                               questions=draft.QUESTIONS_MAX)
-        return [*self.tools.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
-                "--tools", *draft.TOOLS, "--permission-mode", "dontAsk", "--strict-mcp-config",
-                "--max-turns", str(draft.MAX_TURNS), "--model", self.row["model"] or build.OPUS]
+        return self.reader_argv(prompt)
 
     def drafting(self) -> dict:
         if not build.write(self.db, self.ident, step="drafting", heartbeat_at=now(),
@@ -1218,7 +1222,7 @@ class DraftSupervisor(Supervisor):
         with open(self.log, "rb") as handle:
             handle.seek(offset)
             lines = handle.read().decode("utf-8", "replace").splitlines()
-        verdict = judge(lines, session=self.fresh()["session_id"])
+        verdict = judge_reader(lines, session=self.fresh()["session_id"])
         final = verdict.get("final")
         if final is not None:
             fields: dict[str, Any] = {"final": json.dumps(final, sort_keys=True)[:65536]}
@@ -1229,9 +1233,6 @@ class DraftSupervisor(Supervisor):
             self.once("cost", lambda: self.cost(final))
         if verdict["state"] == "rate_limited":  # queued again, and this host held (sd:9938)
             return self.finish(build.RATE_LIMITED, f"{verdict['why']}; nothing was written; log {self.log}")
-        if (verdict["state"] == "denied" and set(verdict["tools"]) <= set(draft.TOOLS) and isinstance(final, dict)
-                and final.get("subtype") == "success" and final.get("is_error") is False):
-            verdict["state"] = "pass"  # the child holds read tools only: a refused read voids no reply (sd:12173)
         if verdict["state"] != "pass":
             # A turn limit is no loss here: a fresh run has no session to resume, so it blocks as any other end.
             return self.finish("blocked", f"{verdict['why']}; nothing was written; log {self.log}")

@@ -643,6 +643,8 @@
       // background and the server strips internal names from it; nothing is filed here. Each is on where the item's repo
       // enables it (Management's github_issues and jira_project), and off with the reason otherwise.
       ...Object.entries(TRACKER).map(([kind, name]) => ({ id: `item.file-${kind}-issue`, on: 'item', label: `File ${name} issue`, risk: 'safe', executes: true, icon: 'send',
+        // sd:16365: the server names no target for a tracker whose plugin is off.
+        hidden: o => { const x = T(o)?.issueTargets; return !!x && !(kind in x); },
         when: o => { const t = T(o), x = t?.issueTargets?.[kind]; return !t ? 'the task is no longer listed' : !x ? "the repo's issue settings were not read" : x.ok || x.why; },
         does: () => `Drafts a public ${name} issue, internal names removed; files nothing yet.`,
         cli: () => 'no sd verb: the dashboard drafts with claude -p, then files through gh or the Jira API on File issue',

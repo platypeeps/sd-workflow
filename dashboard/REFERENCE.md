@@ -221,13 +221,13 @@ Decline posts the core's `/api/triage/decline`, which Today's page declares.
 Decide's Ideas shows the newsroom's inbox leads under News leads, from
 `/api/triage/leads`, with the same Decline at score 10 and 14 days.
 
-**Skills** is `/skills`, the v2 Skills page: the command pack's skill
+**Skills** is `/skills`, a built-in plugin (sd:16356): the command pack's skill
 catalog with each skill's use in the last three weeks, read from
-`GET /api/skills` (`skills_screen.document`). Try, Review, Promote and Demote
-post the routes the classic screen posted; Re-import and Evaluate run
+`GET /api/skills` (`skills_screen.document`). Review, Promote and Demote
+post `POST /api/skills/request`; Re-import and Evaluate run
 `sd skill intake` and install only on an approved revision, and
 Rollback swaps back to the copy the last install replaced; Run,
-Schedule, Adopt and Scan are copy only. The classic screen was retired in sd:3402; [`docs/pages/skills.md`](docs/pages/skills.md) has the detail.
+Schedule, Adopt and Scan are copy only. The classic screen was retired in sd:3402; [`docs/pages/intake.md`](docs/pages/intake.md) has the detail.
 
 **Operations** is gone: each area moved to the page that holds its subject, and the
 rail's Fleet group no longer lists it; its addresses answer 404.
@@ -251,6 +251,7 @@ Trackers moved to GitHub's Tracked view in pack sd:7525 (`/github#view=tracked`,
 `trackers_screen.document`): every open pull request and issue `sd shadow sync` keeps, of every tracker,
 watched rows and Jira's too, with each tracker's sync health under the table. A row's reference is the
 last path segment of its URL: `LOG-23818` for a Jira ticket, `owner/repo#4321` on GitHub. Read-only.
+Jira's rows show only while its plugin is on.
 sd:3402 retired the other six, and each one's controls live on a new page:
 Jobs on Jobs' Schedules view and on Activity, a queued build's cancel on its Item page,
 Ports on Machines, Progress's age buckets as Tasks' `age` filter

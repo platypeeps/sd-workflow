@@ -14,6 +14,7 @@ import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Iterable
 
 from . import hub
@@ -432,6 +433,25 @@ def repo_paths(connection: sqlite3.Connection) -> dict[str, list[str]]:
 def repo_keys(connection: sqlite3.Connection) -> dict[str, str]:
     """Each registered repository's key by its lower-case GitHub `owner/name`, the last registered of a shared one."""
     return {slug: found[-1] for slug, found in repo_paths(connection).items()}
+
+
+#: A research repository's tracked sources (the research-repo standard); `watched` reads it.
+WATCHLIST = Path("20-map") / "MAP-source-watchlist.md"
+_WATCHED = re.compile(r"(?:github\.com/|`)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
+
+
+def watched(connection: sqlite3.Connection, root: Path | str) -> list[str]:
+    """The registered repositories `root`'s watchlist names, by `owner/name`, in its order; `[]` without one.
+
+    A research repository's companions for `sd today --here` (sd:8844): no setting row, the file says.
+    """
+    try:
+        text = (Path(root) / WATCHLIST).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    keys = repo_keys(connection)
+    named = (keys.get(slug.lower().removesuffix(".git")) for slug in _WATCHED.findall(text))
+    return list(dict.fromkeys(path for path in named if path))
 
 
 def issues(connection: sqlite3.Connection, *, repos: Iterable[str | None]) -> list[dict]:
