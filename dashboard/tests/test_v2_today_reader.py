@@ -1932,6 +1932,22 @@ ROWS_EL.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dat
         self.assertNotIn("Open Repos", bare["R"]["repos"])
         self.assertNotIn("/management", bare["R"]["repos"])
 
+    def test_today_links_to_machines_only_where_that_page_is(self):
+        """sd:16361: Machines is a built-in plugin. Off, a session row's Details has no link to its Sessions view, and the
+        line under the lists does not send the reader there for the findings."""
+        self.assertRegex((V2 / "today.html").read_text(encoding="utf-8"),
+                         r'<span id="foot-machines">[^\n]*<a href="/machines">Machines</a>[^\n]*</span>')
+        spy = "document.getElementById('foot-machines').remove = () => { OUT.gone = true; };\n"
+        body = BAR + ACT + """DOC0.needs.push(DARK('sessions')); refresh(); await flush();
+ROWS_EL.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id: 'dark:sessions' } } : null } }); R.details = ELS.details.html;"""
+        there = self.run_page(body, before=spy + "window.SHELL_PAGES = { Machines: '/machines' };\n")
+        self.assertIn('<a href="/machines#view=sessions">Open Sessions in Machines</a>', there["R"]["details"])
+        self.assertNotIn("gone", there)
+        off = self.run_page(body, before=spy + "window.SHELL_PAGES = { Today: '/today' };\n")
+        self.assertIn("dark:sessions", off["R"]["details"])
+        self.assertNotIn("/machines", off["R"]["details"])
+        self.assertTrue(off.get("gone"))
+
     def test_a_broken_row_with_no_fix_gains_one_on_the_row_and_in_details(self):
         """pack sd:8113: a broken row no Fix serves (the pull request collector) shows review-and-fix among its icons and
         in Details; one with its own Fix (another collector) shows exactly one Fix; Fix files and queues the build."""

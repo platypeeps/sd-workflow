@@ -289,11 +289,11 @@ class TheReads(unittest.TestCase):
         found = {route.example for routes in ROUTES.values() for route in routes if route.method == "GET"}
         found |= {route.example or route.path for page in v2.registry.PAGES for route in page.api if route.read}
         return found | {"/api/briefs", "/api/notes", "/api/vault/areas", "/api/vault/learning", "/documents/1", "/designs/a.html", "/lane-shots/a/b.png", "/research/deck/a", "/research/source/a",
-                        "/studio/files/1", "/api/health/toolbox", "/api/no-such-read"}
+                        "/studio/files/1", "/api/machines", "/api/machines/toolbox", "/api/machines/summary", "/api/no-such-read"}
 
     def test_a_read_of_this_machine_is_refused(self):
         off = [path for path in sorted(self.addresses()) if self.read(path)[0] == 403]
-        for path in ("/api/management", "/api/management/research", "/api/health", "/api/health/summary", "/api/health/toolbox",
+        for path in ("/api/management", "/api/management/research", "/api/machines", "/api/health/summary", "/api/machines/toolbox", "/api/machines/summary",
                      "/api/github/protection", "/api/skills/intake/repos", "/api/briefs", "/api/notes", "/api/vault/areas", "/api/vault/learning", "/api/tasks/start-next",
                      "/api/settings/plugins/preview", "/api/place/acme/overview", "/api/why", "/documents/1", "/designs/a.html",
                      "/lane-shots/a/b.png", "/research/deck/a", "/research/source/a", "/studio/files/1", "/api/no-such-read"):

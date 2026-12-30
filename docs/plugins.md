@@ -67,7 +67,7 @@ Files in `pages/static/` serve at `/ui/<prefix>/<name>`.
 Mark each element that draws a credential (a signed link, a token, a sign-in code) with `data-secret`, and give a command whose line holds one `secret: true`: a feedback snapshot leaves both out.
 
 The dashboard reads plugins once, at its start.
-A plugin that breaks a rule above is skipped whole, and Machines names why, under This machine. The other pages keep serving.
+A plugin that breaks a rule above is skipped whole, and its view in Settings, under Plugins, says why. The other pages keep serving.
 
 ## Read state
 
@@ -218,7 +218,7 @@ A manifest's `interface` names the version the plugin was written for, and the p
 - **A newer one:** `sd plugin add` and `sd plugin update` refuse. Update the pack, or pin an older commit of the plugin with `sd plugin update <prefix> --commit SHA`.
 - **One the pack no longer serves:** both refuse. Update the plugin, by the table below.
 
-An installed plugin can fall out of range when the pack moves. Only its pages stop, and Machines names why; the other plugins go on.
+An installed plugin can fall out of range when the pack moves. Only its pages stop, and its view in Settings, under Plugins, says why; the other plugins go on.
 
 The version rises when a form plugins use is replaced or removed. A new manifest key, `Page` field or importable name does not raise it.
 Each pull request that raises it adds a row here. The names in the pack are `INTERFACE` and `INTERFACE_OLDEST`, in `lib/sd_pack/sd_main_base.py`:
@@ -299,7 +299,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, and Vault, at `plugins/vault/`, are built in; each is also a plugin to read as an example.
+Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Vault, at `plugins/vault/`, and Machines, at `plugins/machines/`, are built in; each is also a plugin to read as an example.
 
 A new install, made with `sd_install.py --solo`, starts with every built-in off. On any other machine each one is on until you turn it off.
 In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.

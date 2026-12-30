@@ -206,7 +206,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 - **You see.** `dashboard.sh: unset, its @secret did not resolve: ...`, or `secret ... gave no answer within 10 s`.
 - **Why.** The secret store was locked, slow or offline when the dashboard started. Only the parts that need that value stop.
-- **Fix.** Wait: the dashboard tries again in the background. When Machines says `no more tries`, unlock the store and restart the dashboard. If it comes back, use a `keychain:` reference for that value.
+- **Fix.** Wait: the dashboard tries again in the background. When Machines, a built-in plugin, says `no more tries`, unlock the store and restart the dashboard. If it comes back, use a `keychain:` reference for that value.
 - **Check.** The warning is gone from Machines. [Security](configuration.md#security) says how tools read secrets.
 
 ## Plugins
@@ -215,17 +215,17 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 - **You see.** Its page is missing, or a message such as `a page module did not import`, `did not answer within` or `the plugin is written for interface ...`.
 - **Why.** The dashboard reads plugins once, at its start. It skips one that fails and shows the rest.
-- **Fix.** Run `sd plugin list`; then fix the cause that Machines names.
+- **Fix.** Run `sd plugin list`; then fix the cause its view in Settings, under Plugins, names.
   - Not in the list: `sd plugin add PATH`.
   - A newer interface: update the pack, or run `sd plugin update NAME --commit SHA` with an older commit.
   - No answer: the plugin's folder is on a disk that is slow or not connected.
 
   Then restart the dashboard.
-- **Check.** The page is in the sidebar, and Machines names no skipped plugin.
+- **Check.** The page is in the sidebar, and its view in Settings names no cause.
 
 ### A built-in page is off
 
-- **You see.** Messages, Designs, Notes, Briefs or Learning is not in the sidebar and its address, such as `/messages`, is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`. With Notes off, Capture idea on the Writing page answers `Choose one of` and a list of actions. With Briefs off, Today shows no briefs line and Jobs has no Cadence view. With Vault off, Learning is gone, and Notes shows no daily note and no Vault section.
+- **You see.** Messages, Designs, Notes, Briefs, Learning or Machines is not in the sidebar and its address, such as `/messages`, is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`. With Notes off, Capture idea on the Writing page answers `Choose one of` and a list of actions. With Briefs off, Today shows no briefs line and Jobs has no Cadence view. With Vault off, Learning is gone, and Notes shows no daily note and no Vault section.
 - **Why.** The built-in plugin is off on this machine: a new install starts that way, or someone turned it off. Its settings and rows stay.
 - **Fix.** In Settings, under Plugins, press **Turn on** beside it under Built in; Learning is in Vault. Then restart the dashboard.
 - **Check.** `sd plugin list` shows it as built-in, and the page is in the sidebar. Run the refused command again: it wrote nothing.

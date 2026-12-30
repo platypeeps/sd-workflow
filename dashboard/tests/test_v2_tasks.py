@@ -3406,12 +3406,17 @@ R.shown = D.html; R.before = OUT.posts.length; D.returnValue = 'start'; D.onclos
         self.assertNotIn("view=sessions", out["R"]["shown"])
         self.assertEqual(out["posts"], [])
         full = dict(self.START_PLAN, running=6, room=0, start=[], refusal="6 builders run already; the cap is 6. Stalled: "
-                    "research b4211 (3h 0m). End a session in Machines > Sessions to free its slots",
+                    "research b4211 (3h 0m). End a session to free its slots",
                     holders=[{"session": "research", "repo": "research", "agent": "b4211", "state": "stalled", "age": 10800}])
         out = self.start_next(full, "[500, { error: 'not called' }]")
         self.assertIn("Stalled: research b4211 (3h 0m).", out["R"]["shown"])
         self.assertIn('<a class="btn quiet" href="/machines#view=sessions">Open Machines › Sessions</a>', out["R"]["shown"])
         self.assertEqual(out["posts"], [])
+        # sd:16361: with the Machines plugin off nothing serves that page, so the refusal stands with no link to it.
+        with patch.object(type(self), "START", "window.SHELL_PAGES = { Tasks: '/tasks' };\n" + self.START):
+            off = self.start_next(full, "[500, { error: 'not called' }]")["R"]["shown"]
+        self.assertIn("Stalled: research b4211 (3h 0m).", off)
+        self.assertNotIn("/machines", off)
         queued = "[200, { queued: [{ id: 7, item: 11 }, { id: 8, item: 12 }], kickstart: { ok: true } }]"
         out = self.start_next(dict(self.START_PLAN, room=3), queued, count="3")
         self.assertEqual(len(out["posts"][0][1]["items"]), 2)  # the plan listed two; a count past them sends no more

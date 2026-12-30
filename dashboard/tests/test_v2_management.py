@@ -27,10 +27,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import management_screen, queue_screen, upload_link, v2
+from sd_dashboard import management_screen, pack_library, queue_screen, upload_link, v2
 from sd_db import repos, upsert_repo, upsert_shadow, workflow, writes
 from sd_db.errors import SdDbError
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, with_built_ins
 from test_now_screen import JobsBackend, fleet_document, tree
 from test_v2_read import READ_SHELL
 from test_v2_tasks import SHELL, STAND_IN
@@ -1165,6 +1165,7 @@ class ThePage(BrowserSession):
         self.addCleanup(self.tmp.cleanup)
         self.backend = JobsBackend(self.tmp.name, jobs=[("quiet", "idle", 0, None)])
         super().setUp()
+        with_built_ins(self)
         self.ids = seed(self)
 
     def test_the_old_address_answers_404(self):
@@ -1259,7 +1260,7 @@ class ThePage(BrowserSession):
     def test_end_session_is_a_route_that_refuses_a_post_without_its_evidence(self):
         """sd:5126: the page-registered write answers; a post that does not name a session id and pid ends nothing."""
         for body in ({}, {"id": "s-wait"}, {"id": "s-wait", "pid": "100"}):
-            status, _, got = self.post("/api/claude-sessions/end", body)
+            status, _, got = self.post("/api/machines/sessions/end", body)
             self.assertEqual(status, 400)
             self.assertIn("Name the session's id and the pid the page showed.", got["error"])
 
@@ -1273,12 +1274,12 @@ class ThePage(BrowserSession):
 
     def test_refresh_satellites_writes_a_new_request_and_takes_no_values(self):
         """sd:5108: each post is a new request id; a post that carries values is refused and writes nothing."""
-        status, _, first = self.post("/api/satellites/refresh", {})
+        status, _, first = self.post("/api/machines/satellites/refresh", {})
         self.assertEqual(status, 200)
         self.assertRegex(first["id"], r"^[0-9a-f]{16}$")
-        status, _, second = self.post("/api/satellites/refresh", {})
+        status, _, second = self.post("/api/machines/satellites/refresh", {})
         self.assertNotEqual(second["id"], first["id"])
-        status, _, got = self.post("/api/satellites/refresh", {"host": "sat-a"})
+        status, _, got = self.post("/api/machines/satellites/refresh", {"host": "sat-a"})
         self.assertEqual(status, 400)
         self.assertIn("takes no values", got["error"])
         doc = json.loads(self.request("/api/management", headers={"Cookie": self.cookie})[2])
@@ -1286,20 +1287,20 @@ class ThePage(BrowserSession):
 
     def test_regenerate_signs_through_the_route_and_takes_no_values(self):
         """sd:5405: the post carries nothing; the answer holds the expiry, the document the link."""
-        status, _, got = self.post("/api/shared-upload/regenerate", {})
+        status, _, got = self.post("/api/machines/upload/regenerate", {})
         self.assertEqual(status, 400)
         self.assertIn("Shared upload is not set up", got["error"])
         upload_config(self)
-        status, _, got = self.post("/api/shared-upload/regenerate", {"prefix": "other/"})
+        status, _, got = self.post("/api/machines/upload/regenerate", {"prefix": "other/"})
         self.assertEqual(status, 400)
         self.assertIn("takes no values", got["error"])
         with patch.object(upload_link._tool(), "credentials", keys):
-            status, _, got = self.post("/api/shared-upload/regenerate", {})
+            status, _, got = self.post("/api/machines/upload/regenerate", {})
         self.assertEqual((status, sorted(got)), (200, ["expiry", "prefix", "temporary"]))
         doc = json.loads(self.request("/api/management", headers={"Cookie": self.cookie})[2])
         self.assertEqual((doc["upload"]["link_state"], doc["upload"]["link"]["expiry"]), ("current", got["expiry"]))
         with patch.object(upload_link._tool(), "credentials", no_keys):
-            status, _, got = self.post("/api/shared-upload/regenerate", {})
+            status, _, got = self.post("/api/machines/upload/regenerate", {})
         self.assertEqual(status, 502)
         self.assertIn("No link was signed", got["error"])
 
@@ -1350,7 +1351,7 @@ window.shell.view = { ...window.shell.view,
 # The two documents that load management.js (sd:15784, sd:15977): Machines holds Fleet and Sessions; Repos is the GitHub
 # plugin's page, whose document holds the one panel. Each entry is the address and the panels.
 PAGES = {"machines": ("/machines", ["machines", "sessions"]), "repos": ("/github/repos", ["repos"])}
-# Health's Machine document of one machine as Machines reads it (/api/health/machine): the hub alone, nothing to watch.
+# Health's Machine document of one machine as Machines reads it (/api/machines/machine): the hub alone, nothing to watch.
 HUB = "hub-a"
 
 
@@ -1390,7 +1391,7 @@ class PageScript(ScreenCase):
                   + f"location.pathname = location.pathname || {json.dumps(pathname)}; PANELS = {json.dumps(panels)};\n"
                   + """ANSWER = (path, body) => {
   if (path === '/api/management') return [200, DOC0];
-  if (path.split('?')[0] === '/api/health/machine') { const host = new URLSearchParams(path.split('?')[1] || '').get('host') || Object.keys(MACHINES0)[0];
+  if (path.split('?')[0] === '/api/machines/machine') { const host = new URLSearchParams(path.split('?')[1] || '').get('host') || Object.keys(MACHINES0)[0];
     const got = MACHINES0[host]; return typeof got === 'string' ? [503, { error: got }] : [200, got]; }
   return WRITE ? WRITE(path, body) : [200, {}];
 };\n""" + answers + COMMANDS_JS + PAGE_JS + "\nvar R = {};\n(async () => { try {\n(DOC_LISTENERS.DOMContentLoaded || []).forEach(f => f());\nawait flush();\n"
@@ -1724,10 +1725,10 @@ C.run(cmd('cs.end'), o); await flush();""", doc=doc, search="?view=sessions", pa
         self.assertIn("stay; 1 lane watch it started is not signalled.", out["R"]["why"])
         self.assertEqual(out["R"]["cli"], "kill -TERM 100")
         self.assertEqual(out["R"]["primary"], [True, False])
-        self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/claude-sessions/end", {"id": "s-wait", "pid": 100})])
+        self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/machines/sessions/end", {"id": "s-wait", "pid": 100})])
         self.assertEqual(out["toasts"][0], ["End requested · hoa", False])
         # sd:15772: Management reads the machines once, for its Machines view; a write reads the document again, not them.
-        self.assertEqual(out["gets"], ["/api/management", "/api/health/machine", "/api/management"])
+        self.assertEqual(out["gets"], ["/api/management", "/api/machines/machine", "/api/management"])
 
     def test_end_session_is_off_without_a_pid(self):
         doc = json.loads(json.dumps(self.doc))
@@ -2577,7 +2578,7 @@ class TheViews(PageScript):
     declared where its panel is, so Machines declares Fleet and Sessions, and the Repos document Repos alone."""
 
     def test_the_areas_are_page_views_and_the_page_has_no_tabs_of_its_own(self):
-        page = (V2 / "machines.html").read_text(encoding="utf-8")
+        page = (pack_library().parent / "plugins" / "machines" / "pages" / "machines.html").read_text(encoding="utf-8")
         self.assertNotRegex(page, r'role="tab|class="subviews|class="sv"')
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]);")
         # pack sd:7115: the Ship lane view folded into Queue (its Overview since pack sd:7217).
@@ -2604,7 +2605,7 @@ class TheViews(PageScript):
         got = out["R"]
         self.assertEqual((got["views"], got["commands"]), (["machine", "machines", "sessions"], ["theirs", "Show scheduled jobs"]))
         self.assertEqual((got["before"], got["urls"], got["det"]), ([], 0, "theirs"))
-        self.assertEqual(got["after"][:2], ["/api/management", "/api/health/machine"], "the first of its views to show starts the read")
+        self.assertEqual(got["after"][:2], ["/api/management", "/api/machines/machine"], "the first of its views to show starts the read")
         self.assertEqual((got["again"], got["list"], got["q"]), ("Refresh this page", True, ""), "another view's text is not this one's")
         self.assertEqual((got["away"], got["still"]), (False, got["n"]))
         self.assertEqual((got["sub"], out.get("attention") or []), ("", []), "the badge and the head's count are the first script's")
@@ -2714,7 +2715,7 @@ class TheResearchFilter(PageScript):
         self.assertEqual(got["reads"], 0)
 
     def test_the_route_answers_the_research_tile(self):
-        page = next(entry for entry in v2.registry.PAGES if entry.section == "Machines")
+        page = next(entry for entry in v2.registry.PAGES if entry.section == "Settings")
         route = next(api for api in page.api if api.path == "/api/management/research")
         with patch("sd_dashboard.reports_screen.collect", return_value={"paths": []}) as collect:
             self.assertEqual(route.read(None), {"paths": []})
@@ -2879,11 +2880,11 @@ class TheSatellites(PageScript):
                       out["R"]["mac"])
         self.assertEqual(out["confirms"], ["sats.refresh"])
         self.assertIn("updates to the hub's versions", out["R"]["why"])
-        self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/satellites/refresh", {})])
+        self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/machines/satellites/refresh", {})])
         self.assertEqual(out["R"]["early"], 0, "the toast came before the write landed")
         self.assertEqual(out["toasts"][0], ["Refresh requested · ab12cd34ef56ab78", False])
-        self.assertEqual([g for g in out["gets"] if not g.startswith("/api/health/machine")], ["/api/management", "/api/management"])
-        self.assertEqual([g for g in out["gets"] if g.startswith("/api/health/machine")], ["/api/health/machine", "/api/health/machine?host=sat-a"])
+        self.assertEqual([g for g in out["gets"] if not g.startswith("/api/machines/machine")], ["/api/management", "/api/management"])
+        self.assertEqual([g for g in out["gets"] if g.startswith("/api/machines/machine")], ["/api/machines/machine", "/api/machines/machine?host=sat-a"])
 
 
 class TheMachines(PageScript):
@@ -2924,7 +2925,7 @@ const pressTile = () => ELS.details.listeners.click.forEach(f => f({ target: { c
         doc["repos"][0].update(managed="yes", lane_host=self.SAT)
         out = self.run_page("R.m = ELS['view-machines'].html; R.counts = OUT.counts;", doc=doc, machines=self.fleet())
         html = out["R"]["m"]
-        self.assertEqual(out["gets"][:3], ["/api/management", "/api/health/machine", "/api/health/machine?host=sat-b"])
+        self.assertEqual(out["gets"][:3], ["/api/management", "/api/machines/machine", "/api/machines/machine?host=sat-b"])
         self.assertIn('<p class="tally"><span>2 machines</span><span>1 satellite</span></p>', html)
         top, below = html.split('<div class="fleet-sats">')
         self.assertIn(f'<div class="fleet-hub"><article class="machine" data-id="machine:{HUB}"', top)
@@ -2952,7 +2953,7 @@ const pressTile = () => ELS.details.listeners.click.forEach(f => f({ target: { c
 
     #: Each machine read waits until the test answers it: `held.get(host)(doc)`, the hub's under ''.
     HELD = """const held = new Map(), was = ANSWER;
-ANSWER = (path, body) => path.split('?')[0] !== '/api/health/machine' ? was(path, body)
+ANSWER = (path, body) => path.split('?')[0] !== '/api/machines/machine' ? was(path, body)
   : new Promise(ok => held.set(new URLSearchParams(path.split('?')[1] || '').get('host') || '', () => ok(was(path, body))));
 """
 
@@ -2960,7 +2961,7 @@ ANSWER = (path, body) => path.split('?')[0] !== '/api/health/machine' ? was(path
     PAGE_HELD = """const page = [], own = ANSWER;
 ANSWER = (path, body) => path !== '/api/management' ? own(path, body) : new Promise(ok => page.push(got => ok(got || own(path, body))));
 """
-    MACHINE_READS = "OUT.gets.filter(g => g.split('?')[0] === '/api/health/machine').length"
+    MACHINE_READS = "OUT.gets.filter(g => g.split('?')[0] === '/api/machines/machine').length"
 
     def test_the_machine_reads_start_when_the_pages_own_read_has_answered_or_failed(self):
         """sd:15865: the Machines view started the hub's Machine read, 3.7 s of git and du, with the page, and the two
@@ -2988,8 +2989,8 @@ R.named = ELS.details.html;""" + press_card(self.SAT) + """ R.det = ELS.details.
 held.get('sat-c')(); await flush(); R.failed = ELS['view-machines'].html;
 held.get('sat-b')(); await flush(); R.all = ELS['view-machines'].html; R.lamp2 = ELS.annunciator.html; R.filled = ELS.details.html;""",
                             doc=doc, machines=machines, answers=self.HELD)
-        self.assertEqual(sorted(g for g in out["gets"] if g.startswith("/api/health/machine")),
-                         ["/api/health/machine", "/api/health/machine?host=sat-b", "/api/health/machine?host=sat-c", "/api/health/machine?host=sat-gone"],
+        self.assertEqual(sorted(g for g in out["gets"] if g.startswith("/api/machines/machine")),
+                         ["/api/machines/machine", "/api/machines/machine?host=sat-b", "/api/machines/machine?host=sat-c", "/api/machines/machine?host=sat-gone"],
                          "each machine is read once")
         out = out["R"]
         self.assertIn('id="claude-h"', out["sessions"], "Sessions is drawn while no machine is read")
@@ -3048,7 +3049,7 @@ held.get('sat-b')(); await flush(); R.all = ELS['view-machines'].html; R.lamp2 =
 
     #: Each hub read waits until the test answers it: `hubs[i]()`, or `hubs[i]([503, { error }])` to fail it.
     HUBS = """const hubs = [], real = ANSWER;
-ANSWER = (path, body) => path !== '/api/health/machine' ? real(path, body) : new Promise(ok => hubs.push(got => ok(got || real(path, body))));
+ANSWER = (path, body) => path !== '/api/machines/machine' ? real(path, body) : new Promise(ok => hubs.push(got => ok(got || real(path, body))));
 """
 
     def test_of_two_hub_reads_the_newer_answer_shows_whenever_the_older_one_fails(self):
@@ -3207,7 +3208,7 @@ R.all = rows(); window.shell.view.areaSet('work'); R.work = rows(); R.n = OUT.co
 
     def test_the_route_gives_each_repo_its_area(self):
         """sd:15772: `/api/management` tags each repo with the area the rail's pick narrows by (`places.placer`)."""
-        page = next(entry for entry in v2.registry.PAGES if entry.section == "Machines")
+        page = next(entry for entry in v2.registry.PAGES if entry.section == "Settings")
         route = next(api for api in page.api if api.path == "/api/management")
         assert route.read is not None
         read = types.SimpleNamespace(connection=self.connection, now=NOW, fleet=fleet, jobs=JobsBackend(self.tmp.name, jobs=[]), services=NoServices())
@@ -3257,6 +3258,18 @@ class TheSharedUpload(PageScript):
         self.assertIn("<dt>Config</dt><dd class=\"mono\">/config/shared-upload/.env</dd>", det)
         self.assertIn("deactivate the uploader's access key in IAM", det)
 
+    def test_the_palette_lists_what_the_machines_page_serves_only_while_it_is_on(self):
+        """sd:16361: the Repos document lists these objects too, and with the Machines plugin off nothing answers their
+        commands: End session, Refresh satellites and Regenerate posted to an address that is gone."""
+        doc = {**self.up(), "satellites": {**self.doc["satellites"], "satellites": [{"host": "sat-a"}]}}
+        body = "R.types = [...new Set(objects().map(o => o.type))];"
+        own = {"claude session", "satellite refresh", "upload link"}
+        on = self.run_page(body, doc=doc, page="repos", extra="window.SHELL_PAGES = { Machines: '/machines' };\n")["R"]["types"]
+        self.assertLessEqual(own | {"repo"}, set(on))
+        off = self.run_page(body, doc=doc, page="repos", extra="window.SHELL_PAGES = { Repos: '/github/repos' };\n")["R"]["types"]
+        self.assertIn("repo", off)
+        self.assertEqual(own & set(off), set())
+
     def test_the_help_says_no_upload_replaces_another(self):
         """Review of build/sd-2328: the section never said where an upload lands; each one gets its own folder."""
         out = self.run_page("R.dep = ELS['view-machines'].html;", doc=self.up())
@@ -3290,9 +3303,9 @@ class TheSharedUpload(PageScript):
                             answer="(p, b) => [200, {prefix: 'inbox/', expiry: '2026-09-13T11:05:00Z', temporary: null}]")
         self.assertEqual(out["confirms"], ["upload.regenerate"])
         self.assertIn("Links already handed out keep working until they expire.", out["R"]["why"])
-        self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/shared-upload/regenerate", {})])
+        self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/machines/upload/regenerate", {})])
         self.assertEqual(out["R"]["early"], 0, "the toast came before the write landed")
         self.assertEqual(out["toasts"][0], ["Upload link signed · expires 2026-09-13 11:05 UTC", False])
-        self.assertEqual(out["gets"], ["/api/management", "/api/health/machine", "/api/management"])
+        self.assertEqual(out["gets"], ["/api/management", "/api/machines/machine", "/api/management"])
 
 
