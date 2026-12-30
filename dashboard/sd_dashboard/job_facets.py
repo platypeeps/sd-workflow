@@ -73,7 +73,7 @@ def _refused(values: dict[str, str]) -> str:
         torn = True
     checks = (
         (not values.get("JOB_SCHEDULE"), "it sets no JOB_SCHEDULE"),
-        (rules and free, "it sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED"),
+        (rules and free and rules != "$JOB_ALLOWED_TOOLS" and free != "$JOB_UNRESTRICTED", "it sets both JOB_ALLOWED_TOOLS and JOB_UNRESTRICTED"),
         (tools is None, "JOB_ALLOWED_TOOLS has a parenthesis or a quote with no partner"),
         ("Skill" in (tools or ()), "JOB_ALLOWED_TOOLS names Skill, and a job with a tool list loads no skills"),
         (free not in ("", "1") and "$" not in free, "JOB_UNRESTRICTED may only be 1"),
@@ -105,7 +105,10 @@ def _agent(words: list[str]) -> list[str] | None:
         words, names = words[at:], names[at:]
     program, given = names[0], words[1:]
     if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c", word) for word in given):
-        if any(word == ONE or agents(word) for word in ([" ".join(given)] if program == "eval" else given)):
+        scripts = [" ".join(given)] if program == "eval" else given
+        at = 0 if program == "eval" else next(i for i, word in enumerate(given) if re.fullmatch(r"-\w*c", word)) + 1
+        # The script is the first word after -c that is no flag. A value in it is shell code, so it may be an agent.
+        if re.search(f"[{ONE}{MANY}]", next((word for word in scripts[at:] if not word.startswith("-")), "")) or any(map(agents, scripts)):
             raise Unread(f"the command may start an agent inside {'eval' if program == 'eval' else f'{program} -c'}")
         return None
     if program in AGENTS:
@@ -173,9 +176,10 @@ def _command_scope(values: dict[str, str], given: list[str]) -> dict:
     where, kind = _where(values), "AI command"
     if _open(given):
         return _facet("caution", "all tools", "A command that runs an agent with every permission check off." + where, kind)
-    tools, mode = _tools(" ".join(_flag(given, *TOOL_FLAGS, many=True))), _flag(given, "--permission-mode")
-    if tools is None:
-        raise Unread("the agent's tool list has a parenthesis with no partner")
+    listed, mode = _flag(given, *TOOL_FLAGS, many=True), _flag(given, "--permission-mode")
+    tools = _tools(" ".join(listed))
+    if tools is None or listed and not tools:
+        raise Unread(f"the agent's tool list {'is empty' if tools is not None else 'has a parenthesis with no partner'}")
     if tools:
         count = _plural(len(tools), "tool")
         return _facet("ok", count, f"A command that runs an agent, with a list of {count}." + where, kind)
