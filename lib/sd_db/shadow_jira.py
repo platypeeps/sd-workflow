@@ -110,13 +110,27 @@ import json
 import math
 import os
 import re
+import sqlite3
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from .shadow_sync import Collected, iso, parse_iso, reason_of
+from .database import transaction
+from .errors import SdDbError
+from .shadow_sync import (
+    Collected,
+    Synced,
+    iso,
+    issue_alerts,
+    parse_iso,
+    read_watermark,
+    reason_of,
+    store,
+    write_watermark,
+)
+from .writes import record_state
 
 TRACKER = "jira"
 TIMEOUT_SECONDS = 30
@@ -760,4 +774,74 @@ def collect(watermark: str | None, now: datetime, seam=None, environ=None, *,
         window_start=covered,
         window_end=iso(now),
         requests=spent,
+    )
+
+
+def sync(connection: sqlite3.Connection, moment: datetime, transport, since, *, alerts: bool,
+         max_seconds: float, mention_days: int | None) -> Synced:
+    """Jira's sync: the GitHub shape with every GitHub-only stage left out.
+
+    An unconfigured Jira is not a failure of the run. It writes the heartbeat
+    with the missing variables' names, so a reader on the same machine can say
+    why there is no row, and returns `configured=False` before any request.
+    """
+    if since is not None:
+        raise ValueError("since is GitHub's recovery window; the jira tracker takes none")
+    configured = not missing(settings())
+    previous = read_watermark(connection, TRACKER)
+    # `collect` checks the configuration first: unconfigured, it answers with
+    # no request, no issues and `ok` False, so nothing below stores or moves.
+    result = collect(previous, moment, transport)
+    # Collection holds no write lock; recheck the cursor under the transaction.
+    with transaction(connection):
+        written = store(connection, result.issues)
+        previous_time = parse_iso(read_watermark(connection, TRACKER))
+        # A custom `JIRA_JQL` run has no window (empty `window_start`), so it
+        # holds the cursor; `windowed` lets `tracker_freshness` count it (pack sd:5376).
+        windowed = bool(result.window_start)
+        moved = result.ok and windowed and (previous_time is None or moment > previous_time)
+        if moved:
+            write_watermark(connection, TRACKER, iso(moment), result.window_start)
+        record_state(
+            connection, "heartbeat", key=f"tracker-sync:{TRACKER}",
+            timestamp=datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="seconds"),
+            body={"ok": result.ok, "reason": result.reason, "truncated": result.truncated,
+                  "window_start": result.window_start, "window_end": result.window_end,
+                  "windowed": windowed, "requests": result.requests, "coverage": result.coverage,
+                  "queued": 0, "incomplete": []},
+        )
+    # Ticket moves (sd:8117) are a side step, as the lane notes are: said, never a failed sync.
+    # A failed collect says Jira did not answer this run, so no move reads a failure as a ticket's own.
+    moves: list[str] = []
+    if configured and not result.ok:
+        moves = ["jira moves: not run, the collect failed; cursor held"]
+    elif configured:
+        try:
+            from . import jira_moves
+
+            moves = jira_moves.run(connection, transport)
+        except Exception as error:  # noqa: BLE001 - a side step never fails the sync
+            moves = [f"jira moves: not run: {type(error).__name__}: {error}"]
+    if alerts:
+        from . import issue_attention
+
+        try:
+            found, unread, reason = issue_attention.read_jira(
+                connection, transport=transport, deadline=time.monotonic() + max_seconds, now=moment,
+                days=mention_days or MENTION_DAYS)
+            moves = moves + issue_alerts(connection, found, unread, reason, moment)
+        except (SdDbError, sqlite3.Error, OSError, ValueError) as error:
+            moves = moves + [f"issue alerts not filed: {error}"]
+    return Synced(
+        ok=result.ok,
+        reason=result.reason,
+        written=written,
+        truncated=result.truncated,
+        window_start=result.window_start,
+        watermark_moved=moved,
+        window_end=result.window_end,
+        requests=result.requests,
+        coverage=result.coverage,
+        configured=configured,
+        attention=moves,
     )

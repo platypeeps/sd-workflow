@@ -1,6 +1,6 @@
 """Suggest labels (sd:12212): the `fallback` provider role suggests an option for one Scoring row; it never labels.
 
-`/api/review/suggest` takes `{item, note}`, one open question the page has selected; the page bounds the batch and posts
+`/api/decide/review/suggest` takes `{item, note}`, one open question the page has selected; the page bounds the batch and posts
 its rows one at a time. `request` checks the body before the server opens a connection; `suggest` then
 
 1. takes `ASKING` without waiting, so a second press while one runs answers 409 and is never a second charge;

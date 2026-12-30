@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from sd_db import progress
 from sd_db.errors import SdDbError
-from sd_db.shadow_sync import TRACKERS
+from sd_db.shadow_sync import trackers as serving
 
 #: The kinds listed: Trackers' PRs view held GitHub `pull` rows, its Issues view every tracker's `issue` rows.
 KINDS = ("pull", "issue")
@@ -48,7 +48,7 @@ def document(connection: sqlite3.Connection, *, now: str) -> dict:
     moment = datetime.fromisoformat(now.replace("Z", "+00:00"))
     try:
         trackers, rows = [], []
-        for tracker in TRACKERS:
+        for tracker in serving():
             health = progress.tracker_freshness(connection, tracker=tracker, now=moment)
             trackers.append({"tracker": tracker, **{k: health[k] for k in ("state", "last_success_at", "reason")}})
             rows += [{"key": row["url"], "tracker": tracker, "kind": row["kind"], "ref": reference(row),

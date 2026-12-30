@@ -119,7 +119,7 @@ complete proposal passes the author/reviewer guard. The machine and vault views 
 read-only collectors; research configuration is parsed as data, never executed.
 The obsolete Obsidian Skill Proposals action is replaced by the Skills workflow.
 Sync from GitHub on Contributions, Machines and Checkouts runs `sd_db.sync_shadow` for each tracker in a server thread (sd:2207, sd:2894, `shadow_run`).
-A run has one 120-second deadline; a Jira request in flight may take 30 seconds more.
+A run has one 120-second deadline; a Jira request in flight may take 30 seconds more. Jira is asked only while its plugin is on.
 A second start is refused while a run is live, or while another `sd shadow sync` holds the library's shadow-sync lock.
 A satellite refuses a start: the lock sits beside the hub's database file.
 The run calls `gh` with the LaunchAgent's environment; gh's keychain login under launchd is not yet verified.
@@ -164,7 +164,7 @@ A draft call with no answer is recorded as not known, never as no draft.
 
 Chat in every page's right pane (sd:5294, `chat.py`) runs `claude_env.command`, the `claude -p` line with `--tools Read,Grep,Glob`.
 `POST /api/chat` waits for the answer: the page, the scope, the selected row and its item go on stdin with the question.
-The run's directory is the selected item's repo, else the pack checkout for scope `pack`, the hoa repo for `hoa`, else this checkout; an item whose repo is not on disk gets no answer.
+The run's directory is the selected item's repo, else the pack checkout for scope `pack`, the one registered checkout a plugin's area names for that area's id, else this checkout; an item whose repo is not on disk gets no answer.
 It also reads the pack's `docs/` (`--add-dir`), so a setup question is answered from the troubleshooting pages, with the page's site address.
 It has 120 seconds, plus its own `perl` alarm 10 seconds later, so a run a restarted server left still ends. One run at a time: a second question is a 409.
 It writes nothing: no write, shell or web tool, no settings files (`--restricted`) and no MCP servers.
@@ -189,7 +189,7 @@ The link is the workflow database setting row `dashboard.shared_upload_link`; th
 Run sweep on Tasks under Realm Personal or Work: `POST /api/tasks/sweep {"realm"}` has the mail plugin's `sd_mail_sweep` (sd:13652) run its `sd_mail_realm_sweep.py run <realm>`, detached, from this folder, and answers 202 at once; without that plugin it is a 400, and Tasks names the plugin beside each realm.
 Each realm holds its own lock, `~/.local/state/system/<realm>-sweep/lock`, so the two may run together, and a second start of one is a 409; the run keeps `last.json` and `runs/` there.
 The start (`sd_dashboard/sweep.py`, `spawn`) adds `~/.local/bin` to the LaunchAgent's PATH, for `sd` and `claude`; the run's stdout and stderr go to `start.log` beside the lock.
-A plugin page starts its own sweep through the same `spawn`, as the hoa plugin's `POST /api/hoa/sweep` does with the hoa checkout's `tools/sweep.py run` (sd:14967).
+A plugin page starts its own sweep through the same `spawn`, as an area's plugin does with its own checkout's `tools/sweep.py run` (sd:14967).
 It reads its filters from the workflow database's `sweep.<realm>.*` settings (sd:5109, Settings edits them) and `google.accounts.<realm>.email` from that database or the pack's config.json; it files its brief with `sd reports brief add`, under this checkout.
 Publishing (sd:5102, `publishing.py`, `publish_drain.py`) uses the research plugin's mirror queue and receipts; it adds no store. While the plugin is not registered, a tick is refused, a write queues nothing, and each says so.
 Publish to on Documents adds the contract's `drive=dict()` or `notion=dict()` key to a trusted `research.conf.py` entry, then runs the plugin's `sd-research-kit publish`.
@@ -220,6 +220,7 @@ File GitHub issue and File Jira issue on Tasks (sd:5103, `issue_filing.py`) draf
 `POST /api/items/<id>/file-issue` answers 202 with a run id; `GET /api/issue-runs/<id>` reads the draft; only `POST /api/issue-runs/<id>/confirm` with the previewed text's digest files.
 One draft or filing at a time: the runner holds `~/.local/state/system/issue-filing/lock`. A draft that `local-leak-guard/leak-guard.sh scan` refuses, or that finds no `<config>/privacy-patterns`, is blocked.
 GitHub files through `gh issue create`, on the LaunchAgent's PATH or at `/opt/homebrew/bin/gh`, signed in as the operator; Jira through `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, read from the server's environment (`<config>/project-dashboard/.env` or exported), as the Sync from GitHub reads them.
+Jira's two calls are the Jira plugin's (`plugins/jira/lib/sd_jira_filing.py`, sd:16365). While it is off, a Jira run neither starts, files nor is checked (409), and its record stays as it is; `POST /api/jira/project`, which sets a repository's Jira project, answers 404.
 Only an answer that proves a refusal is recorded as not filed. After any other failure the run looks for its issue: `gh api` lists the repository's newest issues, or JQL by project and age. It links the issue if found, or records the run as not known.
 `POST /api/issue-runs/<id>/check` looks again for a not-known run's issue and never files.
 

@@ -22,6 +22,7 @@ two runs on the same data and the same `now` print the same bytes.
 from __future__ import annotations
 
 import datetime
+import re
 from typing import Any, Callable, Iterable
 
 #: Rows a capped section shows before its `… N more` line.
@@ -105,6 +106,16 @@ def repo_short(repo: Any) -> str:
     from sd_db.repos import NO_REPO, short
 
     return short(repo) or NO_REPO
+
+
+#: A GitHub pull request or issue URL, read for its short `<name>#<number>` cell.
+_GITHUB_REF = re.compile(r"github\.com/[^/]+/([^/]+)/(?:pull|issues)/([0-9]+)")
+
+
+def contribution_ref(row: dict[str, Any]) -> str:
+    """`widget#7` for a pull request or issue, else the key (`item:14`): a URL key is wider than a cell."""
+    found = _GITHUB_REF.search(str(row.get("url") or row.get("issue_url") or row.get("key") or ""))
+    return f"{found[1]}#{found[2]}" if found else str(row.get("key") or "-")
 
 
 def _state(row: dict[str, Any]) -> str:

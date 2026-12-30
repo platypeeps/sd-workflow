@@ -23,7 +23,7 @@ def parse(text: str) -> tuple[dict[str, float], list[str]]:
             continue
         found = LINE.fullmatch(line.strip())
         if found is None:
-            problems.append(f"line {number} is not a plugin's prefix and its dollars, such as 'hoa 10': {line.strip()[:60]!r}")
+            problems.append(f"line {number} is not a plugin's prefix and its dollars, such as 'mail 10': {line.strip()[:60]!r}")
         elif found[1] in budgets:
             problems.append(f"line {number} repeats {found[1]}")
         else:

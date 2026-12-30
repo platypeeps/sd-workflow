@@ -733,8 +733,8 @@ class TheGitHubPage(ScreenCase):
     The stand-in server keeps the hidden keys a view POST writes and answers each read with them."""
 
     def run_page(self, body, *, issues_rows=None, intake_rows=None, sync=None, states=("idle",), store=None, synced=None,
-                 categories=(), refuse=None, page="Tickets"):
-        doc = {"issues": issues_rows if issues_rows is not None else [
+                 categories=(), refuse=None, page="Tickets", document=None):
+        doc = document or {"issues": issues_rows if issues_rows is not None else [
                    {"repo": "anvil", "tracker": "Jira", "ref": "EXAMPLE-8", "key": "jira:EXAMPLE-8", "title": "Fix the widget",
                     "reason": "filed", "url": None, "state": None, "hidden": False},
                    {"repo": "anvil", "tracker": "GitHub", "ref": "#12", "key": "github:example/project#12", "title": "Crash on start",
@@ -1681,6 +1681,10 @@ class TheCategoryGroups(ScreenCase):
 
 class TheCategoryStore(ScreenCase):
     """pack sd:7708: a Jira row's category is its view row's tag that names a listed category; the list is one view row."""
+
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self, "jira")
 
     def write(self, request):
         with stub(return_value=FOUND), stub_intake(return_value=INTAKE):

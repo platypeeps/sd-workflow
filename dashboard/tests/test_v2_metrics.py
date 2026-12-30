@@ -1520,7 +1520,7 @@ class TheAreaWeeks(Fixture):
         self.connection.commit()
         return made
 
-    def test_a_work_repo_item_and_a_home_area_item_land_in_their_own_columns(self):
+    def test_a_work_repo_item_and_an_untyped_areas_item_land_in_their_own_columns(self):
         from sd_db import writes
 
         writes.set_setting(self.connection, "dashboard.realms", "realm|acme|Acme|/srv/client/*\n")
@@ -1529,12 +1529,12 @@ class TheAreaWeeks(Fixture):
         self.shipped("Vault chore", area="home", usd=1.25)
         self.shipped("Old work", repo="/srv/client/example", at="2026-06-01T10:00:00Z", usd=99)
         found = self.doc()["areas"]
-        self.assertEqual((found["error"], found["areas"]), ("", ["work", "personal", "home", "research"]))
+        self.assertEqual((found["error"], found["areas"]), ("", ["work", "personal", "research"]), "no area of a plugin has a column of its own (sd:16355)")
         self.assertEqual([week["week"] for week in found["weeks"]][-2:], ["2026-08-24", "2026-08-31"])
         self.assertEqual(len(found["weeks"]), 8)
         week = found["weeks"][-1]["areas"]
         self.assertEqual(week["work"], {"items": 1, "usd": 6.5, "unknown": 0})
-        self.assertEqual(week["home"], {"items": 1, "usd": 1.25, "unknown": 0})
+        self.assertEqual(week["personal"], {"items": 1, "usd": 1.25, "unknown": 0})
         self.assertEqual(week["research"], {"items": 0, "usd": 0.0, "unknown": 0})
         self.assertEqual(sum(w["areas"]["work"]["usd"] for w in found["weeks"]), 6.5, "a week past the eight is out")
 
@@ -1565,7 +1565,7 @@ class TheAreaWeeks(Fixture):
         self.cost("run", "2026-09-03T11:00:00Z", role="author", build=lead, usd=None)
         self.cost("run", "2026-09-03T11:00:00Z", role="author", usd=None)
         found = self.doc()["areas"]["weeks"][-1]
-        self.assertEqual(found["areas"]["home"], {"items": 1, "usd": 2.0, "unknown": 1})
+        self.assertEqual(found["areas"]["personal"], {"items": 1, "usd": 2.0, "unknown": 1})
         self.assertEqual(found["unplaced_unknown"], 1)
         self.assertIn("unknown", METRICS_JS[METRICS_JS.index("function areas()"):METRICS_JS.index("function reviews()")])
         self.assertIn("costUnknown", METRICS_JS)
@@ -1584,17 +1584,15 @@ class TheAreaWeeks(Fixture):
         def area(*row):
             return metrics_screen._area(*row, {"acme": "work", "work": "personal"})
 
-        self.assertEqual(area("/srv/client/app", "task", None, rules, None), "work")
-        self.assertEqual(area("/srv/notes/one", "task", None, rules, None), "research")
-        self.assertEqual(area("~/repos/research/notes", "task", None, None, None), "personal",
+        self.assertEqual(area("/srv/client/app", "task", None, rules), "work")
+        self.assertEqual(area("/srv/notes/one", "task", None, rules), "research")
+        self.assertEqual(area("~/repos/research/notes", "task", None, None), "personal",
                          "no realm list: no folder decides")
-        self.assertEqual(area("/srv/client/app", "task", None, None, None), "personal")
+        self.assertEqual(area("/srv/client/app", "task", None, None), "personal")
         self.assertFalse(hasattr(metrics_screen, "AREA_FOLDERS"))
-        self.assertEqual(area("~/repos/hoa", "task", None, rules, "~/repos/hoa"), "home")
-        self.assertEqual(area(None, "task", "ha", rules, None), "home")
-        self.assertEqual(area(None, "task", None, rules, None), "personal")
+        self.assertEqual(area(None, "task", None, rules), "personal")
         # sd:16132: an item's own area is work by its type too, never by its id.
-        self.assertEqual([area(None, "task", own, rules, None) for own in ("acme", "work", "gone")], ["work", "personal", "personal"])
+        self.assertEqual([area(None, "task", own, rules) for own in ("acme", "work", "gone")], ["work", "personal", "personal"])
 
     def test_a_failed_read_is_the_parts_error(self):
         from sd_db import reads
@@ -1618,17 +1616,17 @@ class TheAreaWeeks(Fixture):
     def test_a_task_sd_ship_closes_counts_as_delivered_with_no_shipped_at(self):
         made = self.closed("Shipped task", f"delivered at {'a' * 40} on origin/main", area="home")
         self.assertIsNone(self.connection.execute("SELECT shipped_at FROM item WHERE id = ?", (made,)).fetchone()[0])
-        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 1)
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["personal"]["items"], 1)
 
     def test_a_task_closed_by_hand_is_not_delivered(self):
         self.closed("Closed by hand", "no longer needed", area="home")
-        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 0)
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["personal"]["items"], 0)
 
     def test_an_item_with_shipped_at_and_a_delivery_note_counts_once(self):
         made = self.closed("Both", f"delivered at {'b' * 40} on origin/main", area="home")
         self.connection.execute("UPDATE item SET shipped_at = ? WHERE id = ?", ("2026-09-03T10:00:00Z", made))
         self.connection.commit()
-        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["home"]["items"], 1)
+        self.assertEqual(self.doc()["areas"]["weeks"][-1]["areas"]["personal"]["items"], 1)
 
 
 class ThePhases(Fixture):
@@ -3963,11 +3961,11 @@ await flush();"""
                         "realms_problems": [], "weeks": [
                             {"week": "2026-08-24", "areas": week, "unplaced": 0.0},
                             {"week": "2026-08-31", "areas": {**week, "work": {"items": 2, "usd": 6.5},
-                                                             "home": {"items": 1, "usd": 1.25}}, "unplaced": 0.5}]}
+                                                             "personal": {"items": 1, "usd": 1.25}}, "unplaced": 0.5}]}
         out = self.run_page("R.line = ELS['area-line'].textContent; R.body = ELS['area-body'].html;"
                             " R.note = ELS['area-note'].textContent;", doc)
         self.assertEqual(out["R"]["line"], "Last 2 weeks: work 2 items, $6.50, $3.25 per shipped item"
-                                           " · personal 0 items, $0.00, — per shipped item · home 1 item, $1.25, "
+                                           " · personal 1 item, $1.25, "
                                            "$1.25 per shipped item · research 0 items, $0.00, — per shipped item.")
         self.assertIn('<td class="what">week of 2026-08-31</td><td class="num">2 · $6.50</td>', out["R"]["body"])
         self.assertIn("$0.50 not tied to an item or a repo", out["R"]["note"])
@@ -4000,14 +3998,14 @@ await flush();"""
 
     def test_an_area_that_shipped_nothing_shows_a_dash_and_keeps_its_dollars(self):
         """sd:15847: never $0 and never a division by zero."""
-        out = self.area_total(home={"items": 0, "usd": 3.0, "unknown": 0})
-        self.assertIn("home 0 items, $3.00, — per shipped item", out["line"])
-        self.assertEqual(out["cells"], ["area spend per shipped item", "—", "—", "—", "—"])
+        out = self.area_total(personal={"items": 0, "usd": 3.0, "unknown": 0})
+        self.assertIn("personal 0 items, $3.00, — per shipped item", out["line"])
+        self.assertEqual(out["cells"], ["area spend per shipped item", "—", "—", "—"])
 
     def test_an_area_with_an_unknown_cost_marks_the_figure(self):
         """sd:15847: a partial sum is never shown as the full price, and no known dollar is no figure at all."""
-        out = self.area_total(work={"items": 4, "usd": 20.0, "unknown": 2}, home={"items": 2, "usd": 0.0, "unknown": 1})
-        self.assertEqual(out["cells"], ["area spend per shipped item", "$5.00 + 2 unknown", "—", "1 unknown", "—"])
+        out = self.area_total(work={"items": 4, "usd": 20.0, "unknown": 2}, personal={"items": 2, "usd": 0.0, "unknown": 1})
+        self.assertEqual(out["cells"], ["area spend per shipped item", "$5.00 + 2 unknown", "1 unknown", "—"])
 
     def test_review_quality_shows_one_line_per_metric_with_every_details_closed(self):
         """sd:11190 layout ruling: the Review quality card leads with one headline line per metric, each

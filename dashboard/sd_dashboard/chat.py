@@ -24,7 +24,7 @@ import re
 import threading
 from pathlib import Path
 
-from sd_db import paths, workflow
+from sd_db import paths, repos, workflow
 from sd_db.config import system_checkout
 
 from . import claude_env
@@ -96,7 +96,9 @@ def checkout(connection, scope: str, row: dict | None) -> Path:
     """The run's directory, or `OSError` naming why there is none.
 
     An item that names a repo gets that checkout or nothing: answering from another repo would answer about the wrong
-    code. Scope `pack` is the command pack's checkout, `hoa` the registered hoa repo; any other scope is this one.
+    code. Scope `pack` is the command pack's checkout; an area's id is the one registered checkout its repo
+    list names (`places.realms`), this one when it names none or several, and nothing when that list did not read;
+    any other scope is this one.
     """
     if row is not None and row.get("repo"):
         directory = paths.expand(row["repo"])
@@ -107,12 +109,18 @@ def checkout(connection, scope: str, row: dict | None) -> Path:
         from . import pack_library
 
         directory = pack_library().parent
-    elif scope == "hoa":
+    else:
         from . import places
 
-        directory = places.checkout(connection)[1] or CHECKOUT
-    else:
         directory = CHECKOUT
+        if scope in places.plugin_areas():
+            found = places.realms(connection)
+            # A skipped line may be this area's own, so it counts while no line that read names the area.
+            if found["problems"] and all(realm["id"] != scope for realm in found["list"]):
+                raise OSError(f"the {scope} scope's checkout is not known: {found['source']}: {found['problems'][0]}")
+            held = [each["path"] for each in repos.registered(connection)
+                    if places.realm_of(each["path"], "chat", found["list"]) == scope]
+            directory = paths.expand(held[0]) if len(held) == 1 else CHECKOUT
     if not directory.is_dir():
         raise FileNotFoundError(f"the {scope} scope's checkout {directory} is not a directory on this machine")
     return directory

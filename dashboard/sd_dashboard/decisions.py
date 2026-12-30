@@ -12,7 +12,7 @@ with fewer than two choices or none recommended (pack sd:6708); an older free-te
 place of buttons. An old prose "Decision needed" comment stays a comment: it lists nothing here, because only a
 `question` note asks.
 
-- `document` is `/api/decisions`: every unresolved decision on an open item Tasks lists (`reads.backlog_items`,
+- `document` is `/api/decide/decisions`: every unresolved decision on an open item Tasks lists (`reads.backlog_items`,
   `reads.brief_notes`), and on a done item (`reads.open_notes`): a delivery answers none of its questions
   (pack sd:6329); a cancel answers them all (`progress.cancel_work`, sd:7992). The item's priority first, then the oldest, each with the revision `workflow.item_state` gives,
   read for every item in one `reads.revisions`.
@@ -42,7 +42,7 @@ place of buttons. An old prose "Decision needed" comment stays a comment: it lis
 - `rulings` is the document's `rulings` (pack sd:6015): the `decision` notes of the last `RULINGS_DAYS`, one group per
   note session, newest group first, each ruling with its item, the item's state and the question it answered. A grill
   files many rulings in one session; the group reads them together.
-- `reverse` is `/api/decisions/reverse`, posted with the item, the ruling note and the item revision: one transaction
+- `reverse` is `/api/decide/decisions/reverse`, posted with the item, the ruling note and the item revision: one transaction
   writes a `decision` note `Reversed ruling #<note>: question #<q> asks again.` and reopens question `<q>`
   (`writes.reopen_note`), so it waits in Decisions again with its options. Only a ruling that answered a question
   (`Ruling on note #<q>: ...`) reverses; a stale revision writes nothing.
@@ -78,8 +78,8 @@ def document(connection, *, now: str | None = None, sessions: int | None = RULIN
 
     open_items = {row["id"]: row for row in reads.backlog_items(connection, include_done_days=0, now=now)
                   if row["status"] != "done" and not is_scheduled(row)}
-    # A parked item lists the questions `open_notes` lists for it: a build's round-cap question (pack sd:13655),
-    # each question when a blocked build parked it (sd:14276), or skill intake's watch question (sd:15819).
+    # A parked item lists the questions `open_notes` lists for it: each one when no hand parked it (sd:14276,
+    # sd:16447), or skill intake's watch question (sd:15819).
     parked: dict[int, set[int]] = {}
     for note in reads.open_notes(connection, "question", batches=False, limit=None):
         if note["item_status"] in ("done", "parked") and note["item"] not in open_items:

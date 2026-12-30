@@ -222,8 +222,11 @@ class ThePluginPages(BrowserSession):
                       .replace("/ex/area", "/acme").replace("ex.html", "acme.html"))
         manifest = self.tmp / "ex" / "sd-plugin.json"
         manifest.write_text(json.dumps({"prefix": "ex", "dashboard": {"pages": "pages"},
-                                        "config": {"area": {"description": "The area the page sits under"}}}), encoding="utf-8")
+                                        "config": {"area": {"description": "The area the page sits under"},
+                                                   "repos": {"description": "The area's checkouts"}}}), encoding="utf-8")
         plugins.install()
+        self.assertEqual({p["prefix"]: (p["area_key"], p["repos_key"]) for p in plugins.LOADED if p["prefix"] in ("ex", "acme")},
+                         {"ex": (True, True), "acme": (False, False)})
         self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] in ("ex", "acme")], [])
 
         def listed(headers):

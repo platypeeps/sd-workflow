@@ -1,4 +1,4 @@
-/* A brief's Details (brief-details.js, sd:5620): Briefs, and the HOA and Home pages' Briefs views, draw them in the shell's
+/* A brief's Details (brief-details.js, sd:5620): Briefs, and the area pages' Briefs views, draw them in the shell's
  * Details pane. Moved from briefs.css, scoped to .brief-det so a page's own Details keep their look. Tokens only.
  * Hallmark · component: brief details · genre: modern-minimal · theme: design.md instrument panel
  * states: default · hover · focus (rec boxes) · disabled (busy, an off command) · loading (Reading its recommendations…) ·

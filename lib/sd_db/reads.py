@@ -427,20 +427,20 @@ _KEPT_OPEN = (f"note.id IN (SELECT value FROM json_each(CASE WHEN json_valid(ite
 
 #: The session of skill intake's watch questions, a copy of `sd_skill_intake.REVIEW_SESSION`: a test holds them equal.
 WATCH_SESSION = "skill-intake-review"
-#: SQL: a question that waits on the operator though its item is parked. On one a build parked, not a hand
-#: (`writes.park_record`'s `hand`): its round-cap question, whose answer lets Retry go on (pack sd:13655), and each one
-#: when the park left `blocked` (sd:14276). On any: a watch question, as a watch stays parked by hand (sd:15819).
-_CAP_PARKED = (f"(note.kind = 'question' AND item.status = 'parked' AND CASE WHEN note.session IS '{WATCH_SESSION}' THEN 1 "
-               "WHEN json_valid(item.fields) THEN json_type(item.fields, '$.park') IS 'object' "
-               "AND json_type(item.fields, '$.park.hand') IS NULL AND (note.body LIKE 'Build run %: past the cap of %' "
-               "OR json_extract(item.fields, '$.park.from') IS 'blocked') ELSE 0 END)")
+#: SQL: a question that waits on the operator though its item is parked. On one no hand parked (`writes.park_record`'s
+#: `hand`): each one, whatever status the park left (sd:14276, sd:16447); a writing piece's park is a person's, with no
+#: `hand`. On any: a watch question, as a watch stays parked by hand (sd:15819).
+_ASKS_PARKED = ("(note.kind = 'question' AND item.status = 'parked' AND CASE "
+                f"WHEN note.session IS '{WATCH_SESSION}' THEN 1 "
+                "WHEN json_valid(item.fields) THEN json_type(item.fields, '$.park') IS 'object' "
+                "AND json_type(item.fields, '$.park.hand') IS NULL AND item.piece IS NULL ELSE 0 END)")
 
 
 def open_notes(connection: sqlite3.Connection, kind: str, *, limit: int | None = 200,
                batches: bool = True, repos: set[str | None] | None = None,
                without: Iterable[int] = ()) -> list[sqlite3.Row]:
     """Unresolved `kind` notes on items that are not parked, oldest first (sd:3501), and the questions a
-    parked item still asks: those of a build that parked it, and skill intake's watch questions (`_CAP_PARKED`).
+    parked item still asks: those on one no hand parked, and skill intake's watch questions (`_ASKS_PARKED`).
 
     A followup on a done item is not owed, so only an open item's lists,
     unless the delivery that closed it kept it open (sd:9869). A
@@ -471,7 +471,7 @@ def open_notes(connection: sqlite3.Connection, kind: str, *, limit: int | None =
               FROM note JOIN item ON item.id = note.item
              WHERE note.kind = ? AND note.resolved_at IS NULL
                AND (item.status != 'done' OR note.kind = 'question' OR {_KEPT_OPEN})
-               AND ({_unparked_clause(connection, documents=True)} OR {_CAP_PARKED})
+               AND ({_unparked_clause(connection, documents=True)} OR {_ASKS_PARKED})
                AND {"1" if batches else "NOT " + REVIEW_BATCH} AND {where}
              ORDER BY note.timestamp ASC, note.id ASC
              LIMIT ?

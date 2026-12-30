@@ -42,6 +42,7 @@ from sd_db import (
     build_asked,
     build_run,
     build_run_base,
+    build_run_build,
     build_run_dispatch,
     build_run_heart,
     build_run_lane,
@@ -58,6 +59,7 @@ from sd_db import (
     repos,
     runner,
     sessions,
+    today,
     workflow,
     writes,
 )
@@ -3874,6 +3876,201 @@ class Supervise(Case):
         ended = self.supervisor().run()
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("sd-review")), 1)
+
+    CHECKED = "docs/work/2026-10-01-parent"
+
+    def checked_design(self):
+        """A pressed item that names a design its base holds (sd:16453)."""
+        path = self.repo / self.CHECKED / "design.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"# Parent\n\n{self.TABLE}", encoding="utf-8")
+        support.git(self.repo, "add", str(path))
+        support.git(self.repo, "commit", "-qm", "docs: a design")
+        support.git(self.repo, "push", "-q", "origin", "main")
+        self.press()
+        self.names_design(self.items[0], f"{self.CHECKED}/design.md")
+        self.write_pr(body=f"## Summary\n\nx\n\n```\n{self.TABLE}```\n\n## Test plan\n\ny\n")
+
+    def check_notes(self):
+        return [(row["kind"], row["body"]) for row in self.db.execute(
+            "SELECT kind, body FROM note WHERE item = ? AND (body LIKE 'Design check of %' OR kind = 'question') "
+            "ORDER BY id", (self.items[0],))]
+
+    def design_checks(self):
+        """How many claude calls so far were design checks: the read-only ones."""
+        return sum("dontAsk" in call["argv"] for call in self.calls("claude"))
+
+    def test_a_design_is_checked_once_before_its_first_build(self):
+        """sd:16453: a fresh read-only agent reads the design first. Its questions hold the build, all in one round;
+        the answer reaches the next build's brief, and that build checks nothing again."""
+        self.checked_design()
+        add_note(self.db, self.items[0], "decision", "Keep the old name")
+        self.plan(claude=["draft"])
+        ended = self.supervisor().run()
+        self.assertEqual((ended["outcome"], self.design_checks(), len(self.calls("claude"))), ("done", 1, 1))
+        call = self.calls("claude")[0]
+        argv = call["argv"]
+        self.assertEqual(argv[argv.index("--tools"):argv.index("--tools") + 4], ["--tools", "Read", "Grep", "Glob"])
+        self.assertEqual(Path(call["cwd"]).resolve(), Path(self.bundle["work_path"]).resolve())
+        prompt = argv[argv.index("-p") + 1]
+        self.assertIn(f"{self.CHECKED}/design.md", prompt)
+        self.assertIn("Keep the old name", prompt, "a ruling already made is not asked again")
+        run = self.bundle["id"]
+        self.assertEqual(self.check_notes(), [
+            ("comment", f"Design check of {self.CHECKED}: 1 question(s) (build run {run})\n\nProblem: x"),
+            ("question", f"Build run {run}: the design check of {self.CHECKED} asks: Which?\n"
+                         "Option: A (Recommended)\nOption: B")])
+        self.assertEqual([row["usd"] for row in self.db.execute("SELECT usd FROM cost WHERE pass = ?", (run,))], [0.31])
+        self.assertEqual(self.statuses(), ["ready"])
+        with self.assertRaisesRegex(build.BuildRefused, "waits on question note"):
+            build.queue(self.db, self.items, who="operator")
+        asked = self.db.execute("SELECT id FROM note WHERE kind = 'question'").fetchone()[0]
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: B")
+        resolve_note(self.db, asked)
+        build.queue(self.db, self.items, who="operator")
+        bundle = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                             root=self.root / "worktrees")
+        assert bundle is not None
+        self.bundle = bundle
+        self.write_pr(body=f"## Summary\n\nx\n\n```\n{self.TABLE}```\n\n## Test plan\n\ny\n")
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+        self.assertEqual((self.design_checks(), len(self.calls("claude"))), (1, 2), "the design was checked again")
+        brief = self.calls("claude")[1]["argv"]
+        self.assertIn(f"Ruling on note #{asked}: B", brief[brief.index("-p") + 1])
+
+    def test_a_design_question_keeps_the_finding_sent_to_its_builder(self):
+        """Review of build/sd-5283: the question ends the build, and the next one's window opened after the finding.
+        Each build that ended on a question is stepped back over; the one before those is not."""
+        item = create_item(self.db, kind="task", title="Build me", repo=str(self.repo), status="ready")
+        gone = build.queue_again(self.db, [item], who="operator", finding="a cancelled build's order")[0]["id"]
+        self.db.execute("UPDATE build SET status = 'cancelled', result = 'by hand' WHERE id = ?", (gone,))
+        path = self.repo / self.CHECKED / "design.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"# Parent\n\n{self.TABLE}", encoding="utf-8")
+        support.git(self.repo, "add", str(path))
+        support.git(self.repo, "commit", "-qm", "docs: a design")
+        support.git(self.repo, "push", "-q", "origin", "main")
+        self.names_design(item, f"{self.CHECKED}/design.md")
+        self.plan(claude=["draft", "draft"])
+        for finding in ("pin the clock", ""):
+            build.queue_again(self.db, [item], who="operator", finding=finding)
+            claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                  root=self.root / "worktrees")
+            assert claimed is not None
+            self.assertEqual(self.supervisor(claimed["id"]).run()["outcome"], "done")
+            asked = self.db.execute("SELECT MAX(id) FROM note WHERE kind = 'question'").fetchone()[0]
+            add_note(self.db, item, "decision", f"Ruling on note #{asked}: B")
+            resolve_note(self.db, asked)
+            # As if the design had no check yet, so the item's next build asks as well.
+            self.db.execute("UPDATE note SET body = replace(body, 'Design check of ', 'An older check of ')")
+        build.queue(self.db, [item], who="operator")
+        claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                              root=self.root / "worktrees")
+        assert claimed is not None
+        prompt = build_run.BRIEF.format(**self.supervisor(claimed["id"]).brief())
+        self.assertIn(f"- sd:{item}: pin the clock", prompt)
+        self.assertEqual(prompt.count(f"Ruling on note #{asked}: B"), 1)
+        self.assertNotIn("a cancelled build's order", prompt)
+
+    def test_a_design_with_no_question_builds_in_the_same_run(self):
+        self.checked_design()
+        self.plan(claude=["draft-plain", "pass"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+        self.assertEqual((self.design_checks(), len(self.calls("claude"))), (1, 2))
+        self.assertEqual(self.check_notes(), [
+            ("comment", f"Design check of {self.CHECKED}: 0 question(s) (build run {self.bundle['id']})\n\nProblem: x")])
+
+    def test_a_second_item_of_a_checked_design_runs_no_check(self):
+        """Another item's check of the design counts; one of a design whose name only starts the same does not."""
+        self.checked_design()
+        other = create_item(self.db, kind="task", title="An earlier slice", repo=str(self.repo), status="ready")
+        add_note(self.db, other, "comment", f"Design check of {self.CHECKED}: 0 question(s)")
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+        self.assertEqual((self.design_checks(), self.check_notes()), (0, []))
+        supervisor = self.supervisor()
+        self.assertTrue(supervisor.design_checked(self.CHECKED))
+        self.assertFalse(supervisor.design_checked(self.CHECKED[:-1]))
+        self.assertFalse(supervisor.design_checked(self.CHECKED.replace("parent", "paren_")), "read as a wildcard")
+
+    def test_a_design_check_with_no_answer_says_so_and_the_build_goes_on(self):
+        for mode, why in (("draft-bad", "the reply has no `## Spec`"), ("silent", "wrote no result line"),
+                          ("draft-deny", "permission denied: Write")):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.checked_design()
+                self.plan(claude=[mode, "pass"], sd_review=["clean"])
+                self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+                [(kind, body)] = self.check_notes()
+                self.assertEqual(kind, "comment")
+                self.assertIn(f"Design check of {self.CHECKED}: no answer", body)
+                self.assertIn(why, body)
+
+    def test_a_hung_design_check_is_ended_and_the_build_goes_on(self):
+        self.checked_design()
+        self.plan(claude=["hang", "pass"], sd_review=["clean"])
+        with mock.patch.object(draft, "BUDGET_MINUTES", 0.02):
+            self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+        [(_, body)] = self.check_notes()
+        self.assertIn("no answer", body)
+        self.assertIn("ran past", body)
+
+    def test_a_usage_limit_in_a_design_check_queues_the_build_again_unchecked(self):
+        self.checked_design()
+        self.plan(claude=["rate_limited"])
+        self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
+        self.assertEqual((self.check_notes(), self.design_checks(), len(self.calls("claude"))), ([], 1, 1))
+        reset = datetime.fromtimestamp(int((self.plans / "reset.txt").read_text()), UTC).isoformat(timespec="seconds")
+        self.assertEqual(writes.read_settings(self.db, ["build.rate_hold.hub"]), {"build.rate_hold.hub": reset})
+
+    def test_a_branch_with_earlier_work_runs_no_design_check(self):
+        """A question would send the items to a fresh branch, without the commits or edits this one holds."""
+        for committed in (True, False):
+            with self.subTest(committed=committed):
+                self.setUp()
+                self.checked_design()
+                supervisor = self.supervisor()
+                supervisor.logs.mkdir(parents=True, exist_ok=True)
+                self.assertEqual(supervisor.worktree(), "building")
+                (supervisor.work / "early.txt").write_text("early\n")
+                if committed:
+                    support.git(supervisor.work, "add", "early.txt")
+                    support.git(supervisor.work, "commit", "-qm", "feat: early")
+                self.assertIsNone(supervisor.design_check())
+                self.assertEqual(self.calls("claude"), [])
+
+    def test_a_replayed_design_check_asks_once(self):
+        """A hub fault at each write from the check on: one check runs, and its notes and cost are written once."""
+        for family, name in ((build_run, "record_cost"), (build_run_build, "add_note"), (build, "end")):
+            with self.subTest(at=name):
+                self.setUp()
+                self.checked_design()
+                self.plan(claude=["draft"])
+                fired: list[str] = []
+                real = getattr(family, name)
+
+                def faulty(*args, _real=real, _fired=fired, **kwargs):
+                    if not _fired:
+                        _fired.append("x")
+                        raise remote.HubUnreachable("hub.example.test", 8769, "timed out")
+                    return _real(*args, **kwargs)
+
+                with mock.patch.object(family, name, faulty):
+                    self.assertEqual(self.supervisor().run()["outcome"], "done")
+                self.assertEqual((fired, len(self.calls("claude"))), (["x"], 1))
+                self.assertEqual([kind for kind, _ in self.check_notes()], ["comment", "question"])
+                self.assertEqual(self.db.execute("SELECT COUNT(*) FROM cost").fetchone()[0], 1)
+
+    def test_a_run_lost_after_its_design_check_still_waits_on_the_question(self):
+        self.checked_design()
+        self.plan(claude=["draft"])
+        supervisor = self.supervisor()
+        with mock.patch.object(supervisor, "finish", side_effect=build_run_base.Lost):
+            self.assertIsNone(supervisor.run()["outcome"])
+        self.db.execute("UPDATE runner_run SET supervisor_pid = NULL")
+        self.assertEqual(self.supervisor().run()["outcome"], "done")
+        self.assertEqual((len(self.calls("claude")), self.statuses()), (1, ["ready"]))
 
     def test_a_question_on_one_member_keeps_the_class_pass_for_the_other(self):
         """Review of sd:9263: a question on a skipped member B must not park A, which the class pass can still fix."""
@@ -8504,6 +8701,7 @@ class ItemCap(Case):
                 self.assertIn("\nOption: Park it", question)
                 self.assertEqual(self.open_questions(other), [])
                 self.assertEqual(item_state(self.db, owner)["item"]["status"], "parked")
+                self.assertIn(owner, [row["id"] for row in today.decisions(self.db)], "Today lists it (sd:16447)")
                 with self.assertRaisesRegex(build.BuildRefused, "waits on question note"):
                     build.queue(self.db, [owner], who="operator")
                 self.claim_again()

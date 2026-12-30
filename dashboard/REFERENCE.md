@@ -71,7 +71,7 @@ once and closes the original, never merges it. A second press finds an earlier c
 Now and Work rows share one selection: pressing a row in either marks it alone, names it in
 `?row=` and shows its details; a Work row's title there opens the item on Tasks.
 
-**Decide**, at `/decide` in the rail's Now group, has two tabs: **Decisions** and **Scoring**, the review
+**Decide**, a built-in plugin at `/decide` in the rail's Now group, has two tabs: **Decisions** and **Scoring**, the review
 queue that was the Review page. Its rail badge counts both. **Decisions** list the questions that wait on the operator, one button per option.
 Under them, **Rulings by session** groups the last 7 days of `decision` notes by the session that wrote them, each with its item's state; Reverse reopens the question a ruling answered.
 Ask one with a `question` note that carries one `Option: <text>` line per choice, at least two:
@@ -219,7 +219,7 @@ The Writing page is the sdw plugin's, at `/sdw/writing` (pack sd:11262):
 its Stage, Correct, Park and Revive post the item routes above, and its bulk
 Decline posts the core's `/api/triage/decline`, which Today's page declares.
 Decide's Ideas shows the newsroom's inbox leads under News leads, from
-`/api/triage/leads`, with the same Decline at score 10 and 14 days.
+`/api/decide/leads`, with the same Decline at score 10 and 14 days.
 
 **Skills** is `/skills`, a built-in plugin (sd:16356): the command pack's skill
 catalog with each skill's use in the last three weeks, read from
@@ -251,6 +251,7 @@ Trackers moved to GitHub's Tracked view in pack sd:7525 (`/github#view=tracked`,
 `trackers_screen.document`): every open pull request and issue `sd shadow sync` keeps, of every tracker,
 watched rows and Jira's too, with each tracker's sync health under the table. A row's reference is the
 last path segment of its URL: `LOG-23818` for a Jira ticket, `owner/repo#4321` on GitHub. Read-only.
+Jira's rows show only while its plugin is on.
 sd:3402 retired the other six, and each one's controls live on a new page:
 Jobs on Jobs' Schedules view and on Activity, a queued build's cancel on its Item page,
 Ports on Machines, Progress's age buckets as Tasks' `age` filter

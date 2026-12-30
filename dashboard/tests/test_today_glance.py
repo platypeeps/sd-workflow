@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import now_screen
@@ -566,6 +567,18 @@ class TheDigestCard(ReaderCase):
         self.assertIn("#7 Fix the link</a> · pack · PR #13", card)
         self.assertIn("backup failed with exit 1</b> · the disk was full · Retry it from Today, or run: launchctl kickstart fixture/backup", card)
         self.assertIn('<a href="/decide?area=all">2 questions wait</a>', card)
+
+    def test_off_the_digest_and_the_foot_link_no_decide(self):
+        """sd:16357: with the Decide plugin off the card says how many questions wait and links nothing."""
+        self.doc["digest"] = DIGEST
+        out = self.run_page("R.digest = ELS.digest.html; R.gone = ELS['foot-decide'].gone;",
+                            before="document.getElementById('foot-decide').remove = function () { this.gone = true; };\nwindow.SHELL_PAGES = { Today: '/today' };\n")["R"]
+        self.assertIn("<li>2 questions wait</li>", out["digest"])
+        self.assertNotIn("/decide", out["digest"])
+        self.assertTrue(out["gone"])
+        page = (Path(now_screen.__file__).parent / "v2" / "today.html").read_text(encoding="utf-8")
+        [foot] = re.findall(r'<p class="foot" id="foot">.*?</p>', page)
+        self.assertNotIn("ecide", re.sub(r'<span id="foot-decide">.*?</span>', "", foot))
 
     def test_a_quiet_night_says_so_and_a_failed_read_says_why(self):
         self.doc["digest"] = {"merged": [], "more": 0, "prs": [], "failed": [], "questions": 0, "error": ""}

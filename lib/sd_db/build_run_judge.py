@@ -16,7 +16,7 @@ from collections.abc import Collection, Iterable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import sessions
+from . import draft, sessions
 from .database import transaction
 from .ship import this_host
 
@@ -112,6 +112,17 @@ def judge(lines: list[str], *, session: str | None = None) -> dict:
         return {**result, "state": "failed", "why": f"the result is {final.get('subtype')}, is_error "
                                                     f"{final.get('is_error')}"}
     return {**result, "state": "pass", "why": ""}
+
+
+def judge_reader(lines: list[str], *, session: str | None = None) -> dict:
+    """`judge` for a child that holds `draft.TOOLS` only: a refused read voids no reply that ended in success
+    (sd:12173)."""
+    verdict = judge(lines, session=session)
+    final = verdict.get("final")
+    if (verdict["state"] == "denied" and set(verdict["tools"]) <= set(draft.TOOLS) and isinstance(final, dict)
+            and final.get("subtype") == "success" and final.get("is_error") is False):
+        verdict["state"] = "pass"
+    return verdict
 
 
 def _all_unread(denials: list, lines: list[str]) -> bool:
