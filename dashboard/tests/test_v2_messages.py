@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -66,6 +67,17 @@ class ThePage(MessagesSession):
                     {"watcher": "proj-example-watch", "to": "2026-11-30T10:00:00Z"}, {"watcher": "proj-quiet-watch", "to": first},
                     {"watcher": "proj-example-watch", "to": mark + 100}):
             self.assertEqual(self.post("/api/messages/read", bad)[0], 400, bad)
+
+
+class TheColours(unittest.TestCase):
+    def test_accent_ink_is_text_on_a_solid_accent_fill_only(self):
+        """sd:16423: --color-accent-ink on --color-accent-bg, or on the panel, is dark on dark and light on light."""
+        css = re.sub(r"/\*.*?\*/", "", (ROOT / "pages" / "static" / "messages.css").read_text(encoding="utf-8"), flags=re.S)
+        rules = dict(re.findall(r"([^{}]+?)\s*\{([^{}]*)\}", css))
+        self.assertEqual([name.strip() for name, body in rules.items()
+                          if "var(--color-accent-ink)" in body and "background: var(--color-accent);" not in body], [])
+        badge = next(body for name, body in rules.items() if "#digest .count" in name)
+        self.assertIn("background: var(--color-accent-bg); color: var(--color-ink);", badge)
 
 
 class TheAreas(MessagesSession):
