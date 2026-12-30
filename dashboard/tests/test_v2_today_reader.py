@@ -564,7 +564,7 @@ class TheTimeline(ReaderCase):
         self.assertEqual(re.findall(r'<rect class="tick (\w+)"', week), ["ok", "warning", "ok"])
         self.assertIn("sd status · exit 0", out["R"]["rows"])
         self.assertIn("sd:6 Three days ago", out["R"]["rows"])
-        self.assertIn('<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range"><option value="1h">1 hour</option>'
+        self.assertIn('<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range"><option value="1h">1 hour</option><option value="today">Today</option>'
                       '<option value="24h">1 day</option><option value="7d" selected>7 days</option></select>', out["R"]["tiles"])
         self.assertEqual(out["R"]["focus"], "range", "the redraw replaced the select, so the pick lost the keyboard")
         self.assertEqual(out["R"]["h"], "The last 7 days")
@@ -613,7 +613,7 @@ class TheTimeline(ReaderCase):
         out = self.run_timeline("showTimeline(); await flush(); range('1h');" + self.DRAWN + " R.search = location.search;")
         plot, rows = out["R"]["plot"], out["R"]["rows"]
         self.assertIn('<option value="1h" selected>1 hour</option>', out["R"]["tiles"])
-        self.assertEqual(re.findall(r'<option value="(\w+)"', out["R"]["tiles"]), ["1h", "24h", "7d"])
+        self.assertEqual(re.findall(r'<option value="(\w+)"', out["R"]["tiles"]), ["1h", "today", "24h", "7d"])
         self.assertTrue(out["R"]["search"].endswith("&range=1h"), out["R"]["search"])
         self.assertEqual(out["R"]["h"], "The last hour")
         self.assertIn('aria-label="Last hour: 1 landed, 0 jobs failed, 0 briefs filed, 0 sessions live; 1 merges, 0 runs,', plot)
@@ -625,6 +625,55 @@ class TheTimeline(ReaderCase):
         # Local time labels, one each 10 minutes from 11:00 to 12:00 UTC.
         self.assertEqual(len(axis), 7, axis)
         self.assertTrue(all(re.fullmatch(r"\d\d:\d\d", a) for a in axis), axis)
+
+    def test_the_today_pick_draws_from_local_midnight_to_the_read(self):
+        """Operator 2026-12-29: "add a range for "today" to the timeline chart". Midnight is the display zone's, on a day
+        of 25 hours too, and Activity, which has no such range, opens on its 24 hours."""
+        pick = "showTimeline(); await flush(); range('today');" + self.DRAWN + " R.search = location.search;"
+        self.doc["zone"] = {"name": "Asia/Kolkata", "error": ""}
+        self.TRACK = {**self.TRACK, "landed": [
+            {"at": "2026-09-05T18:29:00Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"},
+            {"at": "2026-09-05T18:30:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
+        out = self.run_timeline(pick)["R"]
+        self.assertEqual(re.findall(r'<option value="(\w+)"', out["tiles"]), ["1h", "today", "24h", "7d"])
+        self.assertIn('<option value="today" selected>Today</option>', out["tiles"])
+        self.assertTrue(out["search"].endswith("&range=today"), out["search"])
+        self.assertEqual(out["h"], "Today")
+        self.assertIn('aria-label="Today: 1 landed, ', out["plot"])
+        self.assertIn('<line class="land" x1="84.0"', out["plot"], "midnight is the chart's left edge")
+        self.assertNotIn("sd:4 Last night", out["rows"])
+        self.assertEqual(re.findall(r'<text class="axis"[^>]*>([^<]+)</text>', out["plot"]), ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00"])
+        self.assertIn('<a href="/activity?kind=merge&amp;row=merge%3A41">', out["plot"])
+        # 25 October 2026 has 25 hours in London: midnight is 13 hours before noon.
+        self.doc["zone"] = {"name": "Europe/London", "error": ""}
+        self.TRACK = {**self.TRACK, "until": "2026-10-25T12:00:00Z", "landed": [
+            {"at": "2026-10-24T22:59:00Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"},
+            {"at": "2026-10-24T23:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
+        self.assertIn('<line class="land" x1="84.0"', self.run_timeline(pick)["R"]["plot"])
+        self.TRACK = {**self.TRACK, "landed": []}
+        self.assertIn("Nothing landed, failed, was filed or ran today.", self.run_timeline("ACT.events = []; ACT.sources = {};" + pick)["R"]["plot"])
+        # A read at midnight itself has a chart, not a division by nothing.
+        self.TRACK = {**self.TRACK, "until": "2026-10-24T23:00:00Z", "landed": [
+            {"at": "2026-10-24T22:59:30Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"}, {"at": "2026-10-24T23:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
+        out = self.run_timeline(pick)["R"]
+        self.assertNotIn("NaN", out["plot"])
+        self.assertNotIn("sd:4 Last night", out["rows"])
+
+    def test_todays_landings_are_counted_beside_the_chart(self):
+        """Operator 2026-12-29: "also show todays landings in the right area next to the chart". The count is the day's in
+        the display zone, whatever the Range, and links the wall on Activity, which opens on today."""
+        self.doc["zone"] = {"name": "Asia/Kolkata", "error": ""}
+        self.TRACK = {**self.TRACK, "landed": [{"at": at, "id": f"item:{n}", "item": n, "what": f"sd:{n}"} for n, at in
+                                               enumerate(("2026-09-05T18:29:00Z", "2026-09-05T18:30:00Z", "2026-09-06T10:00:00Z"), 4)]}
+        for pick in ("", " range('1h');"):
+            key = self.run_timeline(f"showTimeline(); await flush();{pick} R.key = ELS.flowkey.html;")["R"]["key"]
+            self.assertIn('<li><a href="/activity?area=all#view=timeline">Landed today</a></li><li><b>2</b></li>', key)
+
+    def test_a_today_link_opens_on_today(self):
+        self.doc["track"] = self.TRACK
+        out = self.run_page("showTimeline(); await flush();" + self.DRAWN, search="?range=today",
+                            after=self.ANSWER % json.dumps(self.ACTIVITY))
+        self.assertEqual(out["R"]["h"], "Today")
 
     def test_a_1h_link_opens_on_the_last_hour(self):
         self.doc["track"] = self.TRACK
@@ -800,6 +849,18 @@ press('.run-mk'); R.other = fold.open; press('.run-more'); R.more = fold.open; R
         self.assertEqual((out["other"], out["more"]), (False, True))
         self.assertNotIn('href="#view=queue"', out["band"])
 
+    def test_n_more_becomes_collapse_and_hides_the_table_again(self):
+        """Operator 2026-12-29: "when the Running now item list is expanded, the "X more" button should change into
+        "Collapse" and allow me to hide the list again". The table's own control changes the words too."""
+        out = self.run_page("""const fold = { open: false }, more = { dataset: { n: '1', stage: 'Gate' }, setAttribute(k, v) { this[k] = v; } };
+ELS.running.querySelector = s => s === 'details' ? fold : null; ELS.running.querySelectorAll = s => s === '.run-more' ? [more] : [];
+const toggled = () => { ELS.running.listeners.toggle.forEach(f => f({ target: fold })); return [fold.open, more.textContent, more['aria-label'], more['aria-expanded']]; };
+const press = () => { ELS.running.listeners.click.forEach(f => f({ target: { closest: s => s === '.run-more' ? more : null } })); return toggled(); };
+R.first = press(); R.second = press(); fold.open = true; R.summary = toggled(); refresh(); await flush(); R.band = ELS.running.html;""", before=RUNNING)["R"]
+        opened = [True, "Collapse", "Collapse the Running now table", "true"]
+        self.assertEqual((out["first"], out["second"], out["summary"]), (opened, [False, "1 more", "1 more in Gate: open the table", "false"], opened))
+        self.assertRegex(out["band"], r'<button class="linkbtn run-more"[^>]* aria-expanded="true" aria-label="Collapse the Running now table">Collapse</button>', "a refresh keeps the word")
+
     def test_a_run_with_no_item_is_no_link(self):
         """It linked to the Queue view, which is where it is now."""
         out = self.run_page("R.band = ELS.running.html;", before=RUNNING + "DOC0.builders.rows[0].items = [];\n")["R"]["band"]
@@ -846,7 +907,7 @@ DOC0.lane = { ...DOC0.lane, landed: 7 };
         # Gate shows two markers and opens the table for the rest; an entry at its merge step is in Merge. The lane
         # lists a stopped entry last: it is first in its stage, then a held one, so "1 more" never hides either.
         self.assertEqual(self.stage(band, "Gate"), ("3 1 more", [("sd:409", "docs", "blocked"), ("sd:420", "gadgets", "held")]))
-        self.assertIn('<button class="linkbtn run-more" type="button" aria-label="1 more in Gate: open the table">1 more</button>', band)
+        self.assertIn('<button class="linkbtn run-more" type="button" data-n="1" data-stage="Gate" aria-expanded="false" aria-label="1 more in Gate: open the table">1 more</button>', band)
         self.assertEqual(self.stage(band, "Merge"), ("1", [("sd:411", "widgets", "6m")]))
         self.assertIn('<a class="run-landed" href="#view=timeline"><b>7</b><span>landed today</span></a>', band)
         # A marker is a link to its item, and says in words what its ring or glyph shows.

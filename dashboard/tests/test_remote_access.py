@@ -273,7 +273,7 @@ class RemoteAccess(ScreenCase):
                 ("tailscale timeout", wrapped(subprocess.TimeoutExpired(["tailscale"], 20)), "timed out")):
             with self.subTest(name):
                 self.failure = failure
-                status, _, body = self.request("/api/github/issues")
+                status, _, body = self.request("/api/github/tracked")
                 self.assertNotIn("Untrusted dashboard host", body)
                 self.assertEqual(status, 503)
                 self.assertIn("could not check its front door", json.loads(body)["error"])
@@ -304,7 +304,7 @@ class RemoteAccess(ScreenCase):
         def read():
             client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
             try:
-                client.request("GET", "/api/github/issues", headers={"Host": f"127.0.0.1:{self.port}"})
+                client.request("GET", "/api/github/tracked", headers={"Host": f"127.0.0.1:{self.port}"})
                 answer = client.getresponse()
                 results.append((answer.status, dict(answer.getheaders()), answer.read().decode()))
             finally:
@@ -373,5 +373,5 @@ class RemoteAccess(ScreenCase):
         headers = [("Host", f"127.0.0.1:{self.port}")]
         with patch.object(server.sd_db, "connect", side_effect=OSError(errno.EMFILE, "Too many open files")):
             for _ in range(10):
-                self.assertEqual(self.request("/api/github/issues", headers=headers)[0], 503)
+                self.assertEqual(self.request("/api/github/tracked", headers=headers)[0], 503)
         self.slots_back()

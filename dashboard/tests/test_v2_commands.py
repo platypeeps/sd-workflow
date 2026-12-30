@@ -64,7 +64,7 @@ class OneDeclaration(unittest.TestCase):
                    # sd:11304: Jobs draws Schedules' last-7-days strip with report-details.js.
                    "task-details.js": ["item.html", "tasks.html", "today.html"],
                    "contributions.js": [], "today-github.js": [], "dependabot.js": [],
-                   # pack sd:7682: the Tickets page loads github.js for its read and Sync from GitHub.
+                   # pack sd:7682: the Tickets plugin's page loads github.js for its read and Sync from GitHub.
                    "github.js": ["issues.html"],
                    # sd:14362: Decide's Ideas takes the shared bulk Decline for the news leads.
                    "decide-queue.js": ["decide.html"]}
