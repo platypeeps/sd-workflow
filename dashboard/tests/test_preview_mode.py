@@ -322,7 +322,7 @@ class PreviewCase(ScreenCase):
 
     def run_of(self, item, branch, *, repo=None, created="2026-01-01T00:00:00+00:00", released=None, outcome=None, parent=None,
                scope=teammate.SCOPE, status="done", work="/w", step="building"):
-        held = self.connection.execute("INSERT INTO build (item, role, status, scope, parent) VALUES (?, 'author', ?, ?, ?)",
+        held = self.connection.execute("INSERT INTO build (item, role, status, scope, parent, run_count) VALUES (?, 'author', ?, ?, ?, 1)",
                                        (item, status, scope, parent)).lastrowid
         if parent is None:
             self.connection.execute(
@@ -450,6 +450,19 @@ class ThePanel(PreviewCase):
         self.entry("a", "merged", item=self.train, branch="landed", finished_at="2026-01-02T01:00:00Z")  # enqueued by hand
         self.assertEqual(sorted(self.slices()), [("landed", "feat: a", ""), *(
             ("waiting", name, "built, not in the lane") for name in ("enqueuing", "fixing", "lost", "reviewing"))])
+
+    def test_a_landed_members_slice_stays_landed_when_its_lead_runs_again(self):
+        """Lane review of build/sd-5252: a delivered member keeps its `run_count`, so its lead's later run is not its own."""
+        self.served()
+        lead = self.run_of(self.plain, "one", scope=build.SCOPE, step="enqueued", outcome="done", released="2026-01-01T01:00:00+00:00")
+        self.run_of(self.train, "one", scope=build.SCOPE, parent=lead)
+        self.entry("a", "merged", item=self.plain, slices=[self.train], branch="one", finished_at="2026-01-02T01:00:00Z")
+        self.connection.execute("UPDATE build SET run_count = 2, status = 'blocked' WHERE id = ?", (lead,))
+        self.connection.execute(
+            "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at, released_at, "
+            "outcome, step) SELECT id || '-again', build, 2, repo, branch, owner, work_path, retained_path, '2026-01-03T00:00:00+00:00', "
+            "updated_at, '2026-01-03T01:00:00+00:00', 'blocked', 'reviewing' FROM runner_run WHERE build = ?", (lead,))
+        self.assertEqual(self.slices(), [("landed", "feat: a", "")])
 
     def test_a_cancelled_retry_leaves_the_failure_it_would_have_replaced(self):
         self.served()
