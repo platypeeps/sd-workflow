@@ -248,7 +248,11 @@ def decide_queue(row: dict) -> str | None:
 
     Every idea kind (`reads.IDEA_KINDS`, a vault plugin row is one with its `base`) is an idea, unless it is a writing
     piece: one is decided, and its kind stays idea (sd:15336); a `followup` is a followup, unless a run filed it
-    (`machine`, sd:11218): Tasks keeps both."""
+    (`machine`, sd:11218): Tasks keeps both. With the Decide plugin off (sd:16357) no tab lists a row, so Tasks keeps every one."""
+    from . import v2
+
+    if "Decide" not in v2.SECTIONS:
+        return None
     if row["kind"] in reads.IDEA_KINDS:
         return "ideas" if row.get("piece") is None else None
     return "followups" if row["kind"] == "followup" and not row.get("machine") else None

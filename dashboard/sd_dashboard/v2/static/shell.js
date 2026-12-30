@@ -61,7 +61,8 @@
   // Tasks and Decide both ask this one copy, and tests/test_v2_decide_queue.py holds it to the server's over every
   // kind, status, park and schedule: three copies of the rule let a parked idea fall between pages.
   // A writing piece keeps kind idea but is decided (sd:15336): Tasks lists it.
-  const onDecide = (t, ideas) => t.status === 'done' || t.parked || t.scheduled ? null
+  // sd:16357: with the Decide plugin off no tab lists a row, so Tasks lists every one.
+  const onDecide = (t, ideas) => window.SHELL_PAGES && !window.SHELL_PAGES.Decide || t.status === 'done' || t.parked || t.scheduled ? null
     : ideas.has(t.kind) ? (t.piece == null ? 'ideas' : null) : t.kind === 'followup' && !t.machine ? 'followups' : null;
   // item:end
   const GROUPS = [

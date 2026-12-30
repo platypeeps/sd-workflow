@@ -69,7 +69,7 @@
 
     // ---------- Create tasks (sd:5064) ----------
     // An adversarial review's brief names its review batches; each question is one recommendation, read from
-    // /api/briefs/<item>/recommendations. Create selected rules each ticked question Approve through POST /api/review/rule,
+    // /api/briefs/<item>/recommendations. Create selected rules each ticked question Approve through POST /api/briefs/rule,
     // one call at a time under its batch's revision, and Approve files the task. Reject the rest rules every open one
     // Reject. An unticked question stays open; a refused call keeps the server's sentence on its own row. Details names the
     // brief it shows in shownItem; an answer or a click for another brief changes nothing (shell.shown).
@@ -103,7 +103,7 @@
       let failed = 0;
       for (const q of picked) {
         try {
-          const out = await shell.post('/api/review/rule', { item: q.batch, note: q.note, option, revision: revision.get(q.batch) });
+          const out = await shell.post('/api/briefs/rule', { item: q.batch, note: q.note, option, revision: revision.get(q.batch) });
           revision.set(q.batch, out.revision); CHOSEN.delete(q.note);
         } catch (e) { failed++; REFUSED.set(q.note, e.message); }
       }
