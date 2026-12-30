@@ -92,7 +92,7 @@
   const FB = window.SHELL_FEEDBACK || {}, fbPlugin = (window.SHELL_PLUGINS || []).some(p => p.label === document.body.dataset.page);
   const FB_ON = 'core' in FB, fbUrl = fbPlugin ? (FB.pages || {})[document.body.dataset.page] : FB.core;
   const FEEDBACK = /^https:\/\//.test(fbUrl || '') ? fbUrl.replace('__PAGE__', encodeURIComponent(document.body.dataset.page || '')) : '';
-  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Jobs: 'jobs.html', Notes: 'notes.html', Contributions: 'contributions.html', Machines: 'machines.html', Designs: 'designs.html', Help: 'help.html' };
+  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', Skills: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Jobs: 'jobs.html', Notes: 'notes.html', Contributions: 'contributions.html', Machines: 'machines.html', Designs: 'designs.html', Help: 'help.html' };
   // places:start
   // sd:15772: a plugin page sits in the rail where its `area` says (pages.Area): in the Areas group, by name; or in the
   // group `group` names, after that group's own entries; or under the rail entry `under` names, as its sub-entry: a core
@@ -1357,7 +1357,7 @@
   const captureRepo = (list, hint) => { if (!hint) return ''; const h = String(hint), n = h.split('/').pop();
     return (list.find(r => r.path === h) || list.find(r => r.name === h) || list.find(r => r.name === n))?.path || ''; };
   const typedP = title => { const p = title.match(/\bp([1-4])\b/i); return p ? [+p[1], title.replace(/\bp[1-4]\b/gi, '').replace(/\s+/g, ' ').trim()] : [null, title]; };
-  // A capture with no repo on a page that stands for an area (Home, HOA, a plugin page whose Area names a realm) is that
+  // A capture with no repo on a page that stands for an area (a plugin page whose Area names a realm) is that
   // area's own item, as `sd task add --area` files it; elsewhere, and with a repo, the row is placed as before. A page
   // under such a page (a pond page under Home) is its area's too, one level up, as places.owner_areas places its rows.
   const pageArea = (label = document.body.dataset.page, up = true) => { const a = (window.SHELL_PLUGINS || []).find(p => p && p.label === label)?.area;

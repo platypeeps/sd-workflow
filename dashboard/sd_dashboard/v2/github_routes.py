@@ -76,7 +76,7 @@ def _issues(read):
 
     github = today_github.document(read.connection, now=read.now)
     found = issues.with_filed(issues.with_github(issues.document(read.connection), github), read.connection, now=read.now)
-    # sd:6175: each row's Hide state, and Sync from GitHub's job, as HOA's Refresh now reads its own; `synced` is
+    # sd:6175: each row's Hide state, and Sync from GitHub's job, as a plugin page reads its refresh jobs; `synced` is
     # when GitHub was last read, shown beside it (pack sd:6702).
     # pack sd:7841: each row names the pull requests that close it, from the same GitHub read.
     listed = issues.with_pulls({**found, **issues.intake(read.connection)}, github)

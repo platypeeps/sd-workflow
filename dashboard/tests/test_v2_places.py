@@ -1,8 +1,8 @@
 """The HOA and Home sub-views (Tasks, Briefs, Reports) and Tasks' Area pick (sd:6263, sd:15772).
 
-What this slice promises: one rule places a row in an area (`places.area_of`): an item of the hoa checkout is HOA, an
-item with no repo is Home, and a report is in neither, since an area's Reports view holds it. The place pages' Tasks
-views and the Tasks rows' `area` all come from that rule, so they hold the same rows.
+What this slice promises: one rule places a row in an area: an item's own area wins, else the area whose plugin names
+its checkout has it (sd:16355: the core knows neither area itself, so the fixture registers a page for each), and a report
+is in no area's Tasks, since the area's Reports view holds it.
 Briefs are the area's when their repo is the area's checkout or their series names a job of the area's report family;
 Reports are the reports of the family's jobs. The family list is `report-families.conf`; a missing family is unknown
 with the file it was looked for in, never an empty list.
@@ -72,9 +72,22 @@ def report(case, job, run, attention=False):
                             attention_basis="job exited 1" if attention else "")["item"]["id"]
 
 
+def plugin_page(section, realm, route=None):
+    """A plugin's page that stands for `realm`, as a plugin's `Area(realm=)` registers one (sd:15772)."""
+    return Page(section=section, routes=(route or f"/{realm}",), html="x.html", item="sd:15772", area=Area("box", realm=realm))
+
+
+#: The real reader, which `Fixture` replaces: no test but `TheAreas`' reads a plugin's keys.
+PLUGIN_REPOS = places.plugin_repos
+
+
 class Fixture(ScreenCase):
+    """HOA and Home as their plugins give them: a page that stands for each area, and HOA's checkout in its `repos` key."""
+
     def setUp(self):
         super().setUp()
+        self.patch(registry, "PAGES", new=[*v2.CORE, plugin_page("HOA", "hoa"), plugin_page("Home", "home")])
+        self.patch(places, "plugin_repos", return_value={"hoa": ["/repos/hoa"]})
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
@@ -97,6 +110,11 @@ class Fixture(ScreenCase):
         # The operations backend a Reports view reads its jobs through (sd:5636); weekly-scan is in no place's family.
         self.jobs = JobsBackend(self.dir, jobs=[("hoa-mission-alarms", "failed", 1, None), ("fun-events-nightly", "idle", 0, None),
                                                 ("weekly-scan", "idle", 0, None)])
+
+    def patch(self, target, name, **how):
+        patcher = mock.patch.object(target, name, **how)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
 
     def ids(self, doc):
         return sorted(row["item"] if "item" in row else row["id"] for row in doc["rows"])
@@ -137,21 +155,19 @@ class Tasks(Fixture):
         doc = places.tasks(self.connection, "home", now=NOW)
         self.assertEqual((doc["state"], self.ids(doc)), ("read", [self.home_item]))
 
-    def test_without_a_registered_hoa_checkout_hoa_tasks_are_unknown_with_the_reason(self):
-        bare = ScreenCase()
-        bare.setUp()
-        self.addCleanup(bare.doCleanups)
-        bare.repo("/repos/system")
-        doc = places.tasks(bare.connection, "hoa", now=NOW)
+    def test_with_no_plugin_page_hoa_tasks_are_unknown_with_the_reason(self):
+        self.patch(registry, "PAGES", new=v2.CORE)
+        self.patch(places, "plugin_repos", return_value={})
+        doc = places.tasks(self.connection, "hoa", now=NOW)
         self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
-        self.assertIn("no repo named hoa", doc["reason"])
+        self.assertIn("add realm|hoa|<label>|<glob>", doc["reason"])
 
     def test_tasks_hoa_and_home_views_hold_the_place_pages_tasks_rows(self):
         rows = tasks_screen.document(self.connection, now=NOW)["rows"]
-        for area in places.AREAS:
-            tasks = sorted(r["id"] for r in rows if r["area"] == area and r["status"] != "done" and not r["parked"])
+        for area in ("hoa", "home"):
+            tasks = sorted(r["id"] for r in rows if r["place"] == area and r["kind"] != "report" and r["status"] != "done" and not r["parked"])
             self.assertEqual(tasks, self.ids(places.tasks(self.connection, area, now=NOW)), area)
-        self.assertEqual({r["id"]: r["area"] for r in rows if r["id"] == self.other_item}, {self.other_item: None})
+        self.assertEqual({r["id"]: r["place"] for r in rows if r["id"] == self.other_item}, {self.other_item: "personal"})
 
     def tag(self, item, area):
         workflow.edit_item(self.connection, item, {"area": area}, who="test")
@@ -221,7 +237,7 @@ class Tasks(Fixture):
         # Its `lead` is /api/tasks' too (pack sd:5648), so Details show the Lead field where Tasks does.
         page = tasks_screen.document(self.connection, now=NOW)
         listed = {r["id"]: r for r in page["rows"]}
-        for area in places.AREAS:
+        for area in ("hoa", "home"):
             doc = places.tasks(self.connection, area, now=NOW)
             self.assertTrue(doc["rows"], area)
             self.assertEqual([without_targets(r) for r in doc["rows"]], [listed[r["id"]] for r in doc["rows"]], area)
@@ -256,6 +272,10 @@ class Realms(Fixture):
 
     RULES = [{"id": "work", "label": "Work", "globs": ["/repos/example-work/*", "/repos/system"]}]
 
+    def setUp(self):
+        super().setUp()
+        self.patch(places, "plugin_repos", return_value={})  # the setting's own lines alone
+
     def conf(self, text):
         self.realms_row(text)
         return self.connection
@@ -266,9 +286,9 @@ class Realms(Fixture):
         self.assertEqual(places.realm_of("/repos/hoa", "task", self.RULES), "personal")
         self.assertEqual(places.realm_of("/repos/system-two", "task", self.RULES), "personal")
 
-    def test_the_hoa_checkout_is_hoa_before_any_glob_and_without_a_realm_list(self):
-        """pack sd:7687: the hoa checkout (`hoa`, `area_of`'s) is HOA, not Personal, so its rows leave Personal for
-        the HOA tab; before a glob that claims it, without a realm list, and with ~ in either path."""
+    def test_a_plugins_own_checkout_is_its_area_before_any_glob_and_without_a_realm_list(self):
+        """pack sd:7687: a plugin that hands `realm_of` its own checkout gets the folder's name for it, not Personal:
+        before a glob that claims it, without a realm list, and with ~ in either path. The core hands none (sd:16355)."""
         claims = [{"id": "work", "label": "Work", "globs": ["/repos/*"]}]
         for rules in (self.RULES, claims, [], None):
             with self.subTest(rules=rules):
@@ -318,7 +338,7 @@ class Realms(Fixture):
         doc = tasks_screen.document(self.connection, now=NOW)
         realm = {r["id"]: r["realm"] for r in doc["rows"]}
         self.assertEqual((realm[self.hoa_item], realm[self.home_item], realm[self.other_item]),
-                         ("hoa", "personal", "work"))
+                         ("personal", "personal", "work"))
         # pack sd:7774: a report no rule places is Personal (`places.report_realm`), as a repo no line claims.
         self.assertEqual({r["realm"] for r in doc["rows"] if r["kind"] == "report"}, {"personal"})
         self.assertEqual(doc["realms"], {"state": "read", "source": "workflow database setting dashboard.realms",
@@ -327,7 +347,7 @@ class Realms(Fixture):
         doc = tasks_screen.document(self.connection, now=NOW)
         realm = {r["id"]: r["realm"] for r in doc["rows"]}
         # sd:15785: a row never set names no realm, so a repo row is Personal's; only a row that did not read is unknown.
-        self.assertEqual((realm[self.hoa_item], realm[self.home_item], realm[self.other_item]), ("hoa", "personal", "personal"))
+        self.assertEqual((realm[self.hoa_item], realm[self.home_item], realm[self.other_item]), ("personal", "personal", "personal"))
         self.assertEqual(doc["realms"]["state"], "missing")
 
     def pull_report(self, url, run):
@@ -361,19 +381,19 @@ class Realms(Fixture):
         unread = {r["id"]: r["realm"] for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertEqual(unread[scan], "personal", "without a realm list a report is Personal's, as a repo row is (sd:15785)")
 
-    def test_a_report_realm_is_unknown_when_its_source_did_not_read_and_hoa_without_a_realm_list(self):
-        """pack sd:7792: a family list that did not read made a report Personal, not unknown; and a missing realm list
-        returned None before the pull's checkout was looked up, so a pr-attention report on the hoa repo lost HOA."""
-        rules, hoa = [{"id": "work", "label": "Work", "globs": ["/repos/example-work/*"]}], "/repos/hoa"
+    def test_a_report_realm_is_unknown_when_its_source_did_not_read(self):
+        """pack sd:7792: a family list that did not read made a report Personal, not unknown. A pull's report asks no
+        family list: its checkout's realm places it."""
+        rules, hoa = [{"id": "work", "label": "Work", "globs": ["/repos/example-work/*"]},
+                      {"id": "hoa", "label": "HOA", "globs": ["/repos/hoa"]}], "/repos/hoa"
         basis = "review_requested https://github.com/example/hoa/pull/4"
-        self.assertIsNone(places.report_realm("weekly-scan", "", rules, hoa, checkouts={}, families=None))
-        self.assertEqual(places.report_realm("weekly-scan", "", rules, hoa, checkouts={}, families=[]), "personal")
-        self.assertEqual(places.report_realm("pr-attention", basis, None, hoa, checkouts={"example/hoa": hoa},
-                                             families=[]), "hoa")
-        self.assertIsNone(places.report_realm("pr-attention", basis, None, hoa,
+        self.assertIsNone(places.report_realm("weekly-scan", "", rules, checkouts={}, families=None))
+        self.assertEqual(places.report_realm("weekly-scan", "", rules, checkouts={}, families=[]), "personal")
+        self.assertEqual(places.report_realm("pr-attention", basis, rules, checkouts={"example/hoa": hoa}, families=None), "hoa")
+        self.assertIsNone(places.report_realm("pr-attention", basis, None,
                                               checkouts={"example/hoa": "/repos/example-work/hoa"}, families=None))
         # A pull in no registered checkout has no repo: Personal, as realm_of's row with no repo.
-        self.assertEqual(places.report_realm("pr-attention", basis, None, hoa, checkouts={}, families=None), "personal")
+        self.assertEqual(places.report_realm("pr-attention", basis, None, checkouts={}, families=None), "personal")
 
     def test_a_tasks_report_reads_its_current_basis_and_fields_that_do_not_read_are_unknown(self):
         """pack sd:7792: `_job_basis` let RecursionError and TypeError escape, so one report's fields failed the whole
@@ -406,12 +426,11 @@ class Briefs(Fixture):
         doc = places.briefs(self.connection, "home", now=NOW)
         self.assertEqual((doc["state"], self.ids(doc)), ("read", [self.fun_brief]))
 
-    def test_without_a_home_family_home_briefs_are_unknown_naming_the_file(self):
-        self.families(FAMILIES.splitlines()[0] + "\n")
+    def test_without_a_family_list_home_briefs_are_unknown_naming_the_setting(self):
+        self.families(None)
         doc = places.briefs(self.connection, "home", now=NOW)
         self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
-        self.assertIn("workflow database setting dashboard.report_families", doc["reason"])
-        self.assertIn("family|home|", doc["reason"])
+        self.assertIn("add family|home|Home|<icon>|<job>,<job>,... to dashboard.report_families on Settings", doc["reason"])
 
 
     def test_a_brief_marked_read_reads_read_here_until_its_text_grows(self):
@@ -449,12 +468,6 @@ class Reports(Fixture):
         self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
         self.assertIn("dashboard.report_families on Settings", doc["reason"])
 
-    def test_a_file_without_the_family_is_unknown_naming_the_line_to_add(self):
-        self.families(FAMILIES.splitlines()[0] + "\n")
-        doc = places.reports(self.connection, "home", now=NOW, jobs=self.jobs)
-        self.assertEqual(doc["state"], "unknown")
-        self.assertIn("names no family home", doc["reason"])
-
     def test_a_reports_details_are_the_reports_pages_document_for_the_familys_jobs_alone(self):
         # sd:5636: a Reports row's Details on HOA and Home are the Reports page's own, so the view carries that page's
         # document (reports_screen.document) for the family's jobs: their reports with bodies, installed jobs and cadence.
@@ -481,6 +494,7 @@ class TheRowWins(Fixture):
 
     def setUp(self):
         super().setUp()
+        self.patch(places, "plugin_repos", return_value={})  # the setting's own lines alone
         self.realms_row("realm|work|Work|/repos/sys*\n")
 
     def refuse(self):
@@ -562,9 +576,10 @@ class RealmPlaces(RealmFixture):
 
         return mock.patch.object(writes, "read_settings", refuse)
 
-    def test_a_realm_whose_glob_matches_the_hoa_checkout_leaves_its_items_to_hoa(self):
-        """pack sd:7687: a realm place's Tasks are its Tasks tab's rows, and the hoa checkout's rows are HOA's there."""
-        self.realms_row("realm|acme|Acme|/repos/*\n")
+    def test_the_first_line_whose_glob_matches_a_checkout_has_its_items(self):
+        """sd:16355: the core gives no checkout an area of its own, so two areas whose globs match one checkout go by
+        the list's order: a line for HOA above Acme's leaves HOA its rows."""
+        self.realms_row("realm|hoa|HOA|/repos/hoa\nrealm|acme|Acme|/repos/*\n")
         doc = places.tasks(self.connection, "acme", now=NOW)
         self.assertEqual((doc["state"], self.ids(doc)), ("read", sorted([self.acme_item, self.other_item])))
         self.assertEqual(self.ids(places.tasks(self.connection, "hoa", now=NOW)), [self.hoa_item])
@@ -619,21 +634,16 @@ class RealmPlaces(RealmFixture):
 
     def test_a_realm_is_a_place_only_when_a_family_has_its_id(self):
         self.assertEqual([(r["id"], r["place"]) for r in places.realm_places(self.connection)],
-                         [("acme", "map"), ("lab", None)])
+                         [("acme", "map"), ("lab", None), ("hoa", "house")])
         with self.refuse():
             self.assertEqual(places.realm_places(self.connection), [])
         self.families(None)
-        self.assertEqual([r["place"] for r in places.realm_places(self.connection)], [None, None])
+        self.assertEqual([r["place"] for r in places.realm_places(self.connection)], [None] * 3)
 
     def test_hoa_and_home_keep_their_rows(self):
         self.assertEqual(self.ids(places.tasks(self.connection, "hoa", now=NOW)), [self.hoa_item])
         self.assertEqual(self.ids(places.tasks(self.connection, "home", now=NOW)), [self.home_item])
         self.assertEqual(self.ids(places.briefs(self.connection, "home", now=NOW)), [self.fun_brief])
-
-
-def plugin_page(section, realm, route=None):
-    """A plugin's page that stands for `realm`, as a plugin's `Area(realm=)` registers one (sd:15772)."""
-    return Page(section=section, routes=(route or f"/{realm}",), html="x.html", item="sd:15772", area=Area("box", realm=realm))
 
 
 class TheAreas(RealmFixture):
@@ -648,15 +658,12 @@ class TheAreas(RealmFixture):
         # declares no `repos` key unless a test says so.
         self.patch(places, "_REPOS", new={"at": float("-inf"), "found": {}})
         self.pack = self.patch(sd_dashboard, "pack_call", side_effect=ValueError("no such plugin"))
+        self.patch(places, "plugin_repos", new=PLUGIN_REPOS)
+        self.plugins()
 
     def own(self, globs):
         """Each area's own repo globs, as its plugin's `repos` key gives them."""
         self.patch(places, "plugin_repos", return_value=globs)
-
-    def patch(self, target, name, **how):
-        patcher = mock.patch.object(target, name, **how)
-        self.addCleanup(patcher.stop)
-        return patcher.start()
 
     def plugins(self, *pages):
         self.patch(registry, "PAGES", new=[*v2.CORE, *pages])
@@ -706,8 +713,9 @@ class TheAreas(RealmFixture):
         area = places.placer(self.connection)
         self.assertEqual([area(repo=repo) for repo in (self.site, "/repos/lab", self.other, self.hoa, None)],
                          ["acme", "personal", "personal", "personal", "personal"])
-        # The hoa checkout is HOA's once the hoa plugin's page stands for it; without the page there is no such area.
+        # The hoa checkout is HOA's once the hoa plugin names it; without the plugin there is no such area.
         self.plugins(self.ACME, self.HOA)
+        self.own({"hoa": ["/repos/hoa"]})
         self.assertEqual(places.placer(self.connection)(repo=self.hoa), "hoa")
 
     def test_a_rows_own_area_wins_and_one_no_plugin_stands_for_falls_back_to_the_repo(self):
@@ -776,6 +784,36 @@ class TheAreas(RealmFixture):
                                    {"id": "hoa", "label": "HOA", "globs": ["/repos/hoa-*"]}]))
         area = places.placer(self.connection)
         self.assertEqual((area(repo="/srv/acme"), area(repo=self.site)), ("acme", "personal"), "the row's glob still placed a repo")
+
+    def test_rows_of_a_checkout_the_plugin_names_are_its_area_s(self):
+        """sd:16355: the core names no checkout. The area's plugin names it, whatever its folder is called, and its rows
+        are that area's on Tasks, on its place views and in the placer; without the plugin's list they are Personal's."""
+        self.plugins(plugin_page("Board", "board"))
+        self.own({"board": ["/repos/hoa"]})
+        self.assertEqual(self.ids(places.tasks(self.connection, "board", now=NOW)), [self.hoa_item])
+        rows = {row["id"]: (row["realm"], row["place"]) for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual((rows[self.hoa_item], rows[self.other_item]), (("board", "board"), ("personal", "personal")))
+        self.assertEqual(self.ids(places.briefs(self.connection, "board", now=NOW)), [self.hoa_brief])
+        self.own({})
+        self.realms_row(None)
+        rows = {row["id"]: (row["realm"], row["place"]) for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual(rows[self.hoa_item], ("personal", "personal"))
+
+    def test_an_item_s_own_area_names_a_plugin_area(self):
+        """sd:16355: an item whose `area` field holds a plugin area's id is in that area, with no repo list and no realm
+        line for it; an area no plugin and no realm line names is not configured, never an empty list."""
+        self.plugins(plugin_page("Board", "board"))
+        self.own({})
+        self.realms_row(None)
+        errand = self.item("Read the minutes", kind="task", fields={"area": "board"})
+        tagged = self.item("Sign the lease", kind="task", repo=self.other, fields={"area": "board"})
+        doc = places.tasks(self.connection, "board", now=NOW)
+        self.assertEqual((doc["state"], self.ids(doc)), ("read", sorted([errand, tagged])))
+        self.assertNotIn("issues", doc, "an area with no repo has no repo's issues")
+        self.assertNotIn(errand, self.ids(places.tasks(self.connection, "personal", now=NOW)))
+        gone = places.tasks(self.connection, "gone", now=NOW)
+        self.assertEqual((gone["state"], gone["rows"]), ("unknown", []))
+        self.assertIn("not configured", gone["reason"])
 
     def test_plugin_repos_alone_are_a_read_list_and_a_row_not_read_stays_an_error(self):
         self.plugins(self.ACME)
@@ -956,6 +994,7 @@ class TheAreas(RealmFixture):
                          ("read", "personal", sorted([self.hoa_brief, self.digest, self.fun_brief, self.system_brief])))
         self.assertEqual(doc["reader"]["state"], "read")
         self.plugins(self.ACME, self.HOA, self.HOME)
+        self.own({"hoa": ["/repos/hoa"]})
         self.assertEqual(self.ids(places.briefs(self.connection, "personal", now=NOW)), [self.system_brief])
 
     def test_personals_reports_are_those_of_no_areas_job_with_their_details(self):
@@ -1016,13 +1055,12 @@ class RealmIssues(RealmFixture):
         self.assertEqual((doc["issues_reason"], doc["issues_store"]), ("", {"available": True, "reason": ""}))
         self.assertEqual(self.ids(doc), [self.acme_item], "the item rows stay as they were")
 
-    def test_a_failed_issue_read_is_named_and_hoa_and_home_list_none(self):
+    def test_a_failed_issue_read_is_named_and_an_area_with_no_repos_lists_none(self):
         with mock.patch.object(repos, "mine_issues", create=True, side_effect=sqlite3.OperationalError("database is locked")):
             doc = places.tasks(self.connection, "acme", now=NOW)
         self.assertEqual([r["ref"] for r in doc["issues"]], ["#30"])
         self.assertIn("database is locked", doc["issues_reason"])
-        for area in ("hoa", "home"):
-            self.assertNotIn("issues", self.doc(area))
+        self.assertNotIn("issues", self.doc("home"))
 
 
 class TheRoutes(BrowserSession):
@@ -1054,9 +1092,8 @@ class TheRoutes(BrowserSession):
             # No realm list and no family list: unknown, with the line to add, never an empty list.
             self.assertEqual((status, doc["area"], doc["state"], doc["rows"]), (200, "acme", "unknown", []), path)
             self.assertIn("add ", doc["reason"], path)
-            # A Tasks place view or a malformed id is not a realm.
-            for other in ("hoa", "home", "all"):
-                self.assertEqual(self.request(f"/api/place/{other}/{view}", headers={"Cookie": self.cookie})[0], 404)
+            # Tasks' own All pick or a malformed id is not a realm.
+            self.assertEqual(self.request(f"/api/place/all/{view}", headers={"Cookie": self.cookie})[0], 404)
             # sd:15772: Personal is a place of its own, the framework's: what no plugin's area claims. It needs no realm line.
             self.assertEqual(self.request(f"/api/place/personal/{view}")[0], 403, view)
             status, _, body = self.request(f"/api/place/personal/{view}", headers={"Cookie": self.cookie})
@@ -1114,9 +1151,12 @@ document.querySelectorAll = sel => sel.startsWith('[data-place-view="briefs"]') 
         self.assertNotIn("/api/home/briefs", out["gets"])
 
     def docs(self, area="hoa"):
-        more = {"tasks": {}, "briefs": {}, "reports": {"jobs": self.jobs}, "votes": {}}
-        return {f"/api/{area}/{view}": [200, getattr(places, view)(self.connection, area, now=NOW, **more[view])]
-                for view in ("tasks", "briefs", "reports", *(("votes",) if area == "hoa" else ()))}
+        more = {"tasks": {}, "briefs": {}, "reports": {"jobs": self.jobs}}
+        found = {f"/api/{area}/{view}": [200, getattr(places, view)(self.connection, area, now=NOW, **more[view])] for view in more}
+        if area == "hoa":  # the area's plugin answers this one, over the same `sd_db.votes` rows (sd:16355)
+            found["/api/hoa/votes"] = [200, {"read": NOW, "area": area, "state": "read", "reason": "", "repo": self.hoa,
+                                            "rows": sd_votes.rows(self.connection, repo=self.hoa)}]
+        return found
 
 
     # pack sd:8050: HOA's Votes view: Open | All, open votes first, read-only.
@@ -1163,6 +1203,20 @@ shellRun(cmd('vote.edit'), C.get('vote:PG-1')); await flush();""", docs)
         self.assertEqual(out["toasts"][2]["msg"], "PG-1 not changed: vote PG-1 is at revision 2, not 1; read it again")
         self.assertIn("sd votes add 'CI-9' --motion 'Buy the <crime> policy.' --outcome 'adopted' --belongs-to '/repos/hoa'", out["R"]["addCli"])
         self.assertIn("sd votes edit 'PG-1' --if-revision 1 --outcome 'adopted' --state 'closed' --belongs-to '/repos/hoa'", out["R"]["editCli"])
+
+    def test_an_areas_page_writes_to_its_own_plugins_addresses(self):
+        """sd:16355: the page's area, not a fixed one, names the routes its votes and its phone line go to."""
+        self.VIEWS = {**self.VIEWS, "board": [["overview", "Overview", None], ["votes", "Votes", "/api/board/votes"],
+                                              ["phone", "Phone line", "/api/board/phone"]]}
+        docs = {"/api/board/votes": [200, {"read": NOW, "area": "board", "state": "read", "reason": "", "rows": [], "repo": "/repos/board"}],
+                "/api/board/vote": [200, {"vote": {}}], "/api/board/phone": [200, PHONE_ONE],
+                "/api/board/phone/plan": [200, {"revision": PHONE_ONE["revision"], "output": ""}]}
+        out = self.run_page(self.ACTS + """await go('#view=votes'); FIELD_VALUES = { key: 'CI-9', motion: 'Buy it.', state: '' };
+R.sends = cmd('vote.add').sends(C.get('votes'));
+shellRun(cmd('vote.add'), C.get('votes')); await flush();
+await go('#view=phone'); shellRun(cmd('phone.plan'), C.get('phone')); await flush();""", docs, place="board")
+        self.assertEqual([post[0] for post in out["posts"]], ["/api/board/vote", "/api/board/phone/plan"])
+        self.assertEqual(out["R"]["sends"], "POST /api/board/vote")
 
     def test_the_phone_line_view_names_members_and_redeploys_only_after_its_plan(self):
         # sd:9763: the rosters with names in ring order; Edit posts the roster typed with the revision read; Redeploy is
@@ -1266,7 +1320,7 @@ shellRun(c, o); await flush();""", docs)
 
     def test_no_vote_and_no_open_vote_say_which(self):
         out = self.run_page("await go('#view=votes'); R.none = ELS['votes-rows'].html;", self.docs())
-        self.assertIn("No vote is recorded for the hoa checkout.", out["R"]["none"])
+        self.assertIn("No vote is recorded for this checkout.", out["R"]["none"])
         sd_votes.add(self.connection, self.hoa, "CI-1", {"outcome": "adopted"})
         out = self.run_page("await go('#view=votes'); R.closed = ELS['votes-rows'].html;", self.docs())
         self.assertIn("No open vote. All lists the 1 closed vote.", out["R"]["closed"])
@@ -1866,8 +1920,8 @@ class TheTasksRealm(Fixture):
 
     def realm_doc(self, pages=PAGES, row="realm|work|Work|/repos/sys*\n"):
         self.realms_row(row)
-        # No plugin's `repos` key is read from this machine's config.
-        with mock.patch.object(registry, "PAGES", [*v2.CORE, *pages]), mock.patch.object(places, "plugin_repos", return_value={}):
+        own = {"hoa": ["/repos/hoa"]} if pages else {}
+        with mock.patch.object(registry, "PAGES", [*v2.CORE, *pages]), mock.patch.object(places, "plugin_repos", return_value=own):
             return tasks_screen.document(self.connection, now=NOW)
 
     def run_tasks(self, body, **kw):
@@ -2405,67 +2459,6 @@ class ThePages(unittest.TestCase):
         script = (STATIC / "tasks.js").read_text(encoding="utf-8")
         self.assertRegex(script, r"(?m)^window\.PAGE_AREAS = true;$")
         self.assertNotIn("window.PAGE_VIEWS", script)
-
-
-class Votes(Fixture):
-    """pack sd:8050: HOA's Votes view is the hoa checkout's `vote` rows, open first, then newest first. Read-only."""
-
-    def add(self, key, **fields):
-        return sd_votes.add(self.connection, self.hoa, key, fields)
-
-    def test_hoa_votes_are_the_checkouts_open_first_then_newest(self):
-        self.add("OLD", date="2025-03-01", outcome="adopted")
-        self.add("NEW", date="2026-03-01", outcome="failed")
-        self.add("OPEN", date="2024-01-01", outcome="pending: not voted")
-        sd_votes.add(self.connection, self.other, "ELSE", {"outcome": "pending"})
-        doc = places.votes(self.connection, "hoa", now=NOW)
-        self.assertEqual((doc["state"], [r["key"] for r in doc["rows"]]), ("read", ["OPEN", "NEW", "OLD"]))
-
-    def test_without_a_registered_hoa_checkout_votes_are_unknown_with_the_reason(self):
-        bare = ScreenCase()
-        bare.setUp()
-        self.addCleanup(bare.doCleanups)
-        doc = places.votes(bare.connection, "hoa", now=NOW)
-        self.assertEqual((doc["state"], doc["rows"]), ("unknown", []))
-        self.assertIn("no repo named hoa", doc["reason"])
-        self.assertEqual(places.votes(self.connection, "home", now=NOW)["state"], "unknown")
-
-    def test_a_store_or_library_without_the_vote_table_is_an_error_not_an_empty_list(self):
-        """Older state: a dashboard on an sd_db before 048, or a store not yet migrated."""
-        with mock.patch.object(sd_votes, "rows", side_effect=sqlite3.OperationalError("no such table: vote")):
-            doc = places.votes(self.connection, "hoa", now=NOW)
-        self.assertEqual((doc["state"], doc["rows"]), ("error", []))
-        self.assertIn("no such table: vote", doc["reason"])
-        with mock.patch.dict("sys.modules", {"sd_db.votes": None}):
-            doc = places.votes(self.connection, "hoa", now=NOW)
-        self.assertEqual(doc["state"], "error")
-        self.assertIn("migration 048", doc["reason"])
-
-
-    # pack sd:8058: Add and Edit post /api/hoa/vote; an edit names the revision it read, as `sd votes edit --if-revision`.
-    def test_a_vote_write_adds_then_edits_at_the_revision_read(self):
-        added = places.write_vote({"key": "CI-2", "revision": None, "fields": {"motion": "Buy it.", "outcome": "pending: not sent"}})(self.connection)
-        self.assertEqual((added["vote"]["revision"], added["vote"]["state"], added["vote"]["repo"]), (1, "open", self.hoa))
-        edited = places.write_vote({"key": "CI-2", "revision": 1, "fields": {"outcome": "adopted"}})(self.connection)
-        self.assertEqual((edited["vote"]["revision"], edited["vote"]["state"], edited["vote"]["motion"]), (2, "closed", "Buy it."))
-        closed = places.write_vote({"key": "CI-2", "revision": 2, "fields": {"state": "open"}})(self.connection)
-        self.assertEqual((closed["vote"]["revision"], closed["vote"]["state"]), (3, "open"))
-
-    def test_a_stale_vote_edit_is_refused_as_stale_and_writes_nothing(self):
-        self.add("CI-3", motion="Buy it.")
-        sd_votes.edit(self.connection, self.hoa, "CI-3", {"notes": "moved"})
-        with self.assertRaises(workflow.StaleItem):
-            places.write_vote({"key": "CI-3", "revision": 1, "fields": {"outcome": "adopted"}})(self.connection)
-        self.assertEqual(sd_votes.get(self.connection, self.hoa, "CI-3")["revision"], 2)
-        with self.assertRaises(sd_votes.VoteRefused):
-            places.write_vote({"key": "CI-3", "revision": None, "fields": {"motion": "again"}})(self.connection)
-
-    def test_a_malformed_vote_write_is_refused_before_it_runs(self):
-        for payload in ({"key": "A", "fields": {}}, {"key": 1, "revision": None, "fields": {}},
-                        {"key": "A", "revision": True, "fields": {}}, {"key": "A", "revision": None, "fields": {"motion": 3}},
-                        {"key": "A", "revision": None, "fields": []}, {"key": "A", "revision": None, "fields": {}, "x": 1}):
-            with self.subTest(payload=payload), self.assertRaises(ValueError):
-                places.write_vote(payload)
 
 
 class TheRule(unittest.TestCase):

@@ -1862,8 +1862,8 @@ def register(groups: Any, store: Any) -> None:
              "followup takes a checkout as a task does (an sd_db older than sd:809 files it "
              "with none), and an idea carries no repository")
     add.add_argument("--area", metavar="AREA",
-                     help="whose item it is, as edit --area sets it: home, hoa, personal or "
-                          "another area's id such as work; an idea takes one (sd:11217)")
+                     help="whose item it is, as edit --area sets it: personal or a "
+                          "plugin area's id such as work; an idea takes one (sd:11217)")
     kind.choices = LibraryKinds()  # after add_argument: see `LibraryKinds`
     _recurrence_flags(add)
     add.add_argument("--owed-by", choices=["others"],
@@ -1900,11 +1900,11 @@ def register(groups: Any, store: Any) -> None:
     branch_group.add_argument("--clear-branch", action="store_true",
                               help="clear a stale branch name; an in_progress item takes --branch instead")
     area = edit.add_mutually_exclusive_group()
-    # pack sd:8062, sd:15785: the areas are home, hoa, personal and each plugin's
+    # pack sd:8062, sd:15785: the areas are personal and each plugin's
     # or dashboard.realms line's id, so `edit_item` checks the value, not argparse.
     area.add_argument("--area", metavar="AREA",
                       help="show the item only in that dashboard Tasks tab, whatever its checkout: "
-                           "home, hoa, personal or another area's id")
+                           "personal or a plugin area's id")
     area.add_argument("--clear-area", action="store_true",
                       help="drop the item's own area, so its checkout places it again")
     # pack sd:9570: the items this one waits on, kept in `fields.blocked_by`; a build waits until each is done.

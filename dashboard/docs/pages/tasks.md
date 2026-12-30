@@ -13,7 +13,7 @@ quadrant in place (the description saves on leaving it, sd:3467), each change on
 row cannot take is off with the reason. A card's priority and due date are
 dropdowns that make the same writes; Pick a date opens Edit (sd:3440). Status, priority, due, repo and recurrence edits
 carry Undo; resolving a followup note and cancelling a build ask first.
-The Area select (pack sd:8021) sets the item's own area, Home, HOA, Personal or a realm (pack sd:8062), or
+The Area select (pack sd:8021) sets the item's own area, Personal, a plugin's area or a realm (pack sd:8062), or
 clears it with None, as `sd task edit N --area <area>` and `--clear-area` do; it asks first, and its Undo sets the
 area back.
 Completing a repeating task asks first and names the outcome (sd:2250): the next
@@ -53,11 +53,12 @@ v1's `/backlog` screen was deleted in sd:2622, and its redirect to Tasks in
 sd:11307: `/backlog` and `/classic/backlog` are 404s.
 
 Realm sub tabs (sd:6263; sd:5753 had made Realm a filter) narrow every layout to the rows of one realm or place:
-Each realm `dashboard.realms` names (Work, the first tab, opens), Personal, Home or HOA (an unknown `#view=` or `?realm=` opens Personal), and each tab carries its count of open rows (a done or cancelled row is listed, not counted, sd:8018). The filters
-apply inside each tab. Each row carries `realm` from `places.realm_of` and `area` from `places.area_of`, the rule the HOA
-and Home pages' Tasks views use: the hoa checkout's items, or items with no repo. A report is in neither. An item's own
+Each realm `dashboard.realms` names (Work, the first tab, opens), Personal, or a plugin's area (an unknown `#view=` or `?realm=` opens Personal), and each tab carries its count of open rows (a done or cancelled row is listed, not counted, sd:8018). The filters
+apply inside each tab. Each row carries `realm` from `places.realm_of` and `area` from `places.area_of`, the item's
+own area. The area pages' Tasks views use the same rule: the items of the checkouts the area's plugin names in its
+`repos` key (sd:16355), and those whose own area it is. A report is in no area's Tasks. An item's own
 area, set with `sd task edit N --area <area>` and cleared with `--clear-area` (pack sd:8010), wins over that rule: the
-row carries `area_set` and sits in that area's tab alone. The areas are home, hoa, personal and each `dashboard.realms`
+row carries `area_set` and sits in that area's tab alone. The areas are personal, each plugin's and each `dashboard.realms`
 id, read when the edit runs (pack sd:8062), so a Work repo's task tagged personal sits in Personal alone; a tag whose
 realm has no tab falls back to the repo rule. A row whose realm
 has no tab, a report or a row read without a realm list, sits in Personal, so pack sd:7216 dropped the All tab. The shell

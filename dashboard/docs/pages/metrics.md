@@ -73,14 +73,14 @@ ruled finding shows no figure. The figure changes no order.
 
 Cost and attention (sd:11194) holds one headline line per metric, its
 table in a closed `<details>`. Areas reads the last 8 local weeks: per area
-(work, personal, home, research), the items delivered and the run and bound
+(work, personal, research), the items delivered and the run and bound
 dollars spent (`metrics_screen.area_weeks`). Delivered is Today's Delivered
 rule (`today.delivered`), so a task sd-ship closes counts; a publication
 counts by its `shipped_at`. The last row, area spend per shipped item
 (sd:15847), is all of the area's dollars over those weeks by its delivered
 items: spend on work that shipped nothing counts, an unknown cost keeps its
 mark, and an area with no item shows —. The rule is `AREA_RULE`: own
-area first, then the hoa checkout, then the repo's area. An area whose plugin
+area first, then the repo's area. An area whose plugin
 declares it of type work is work (sd:16132, `places.area_types`), research is
 itself, and the rest is personal. While a plugin is skipped its area is
 unknown, so Areas and the bill split say which one did not load and why, and

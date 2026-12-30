@@ -1,9 +1,9 @@
-// Places: the HOA and Home pages' views (Overview | Tasks | Briefs | Reports; HOA adds Alarms, Votes and Phone line,
-// restored by sd:11624), a realm place's (sd:5663,
+// Places: an area page's views (Overview | Tasks | Briefs | Reports, and a Votes or Phone line view where the page has one,
+// sd:11624), a realm place's (sd:5663,
 // place.js: Overview, with links to the core pages for its rows, sd:15783) and Tasks' place views.
 // Data: a place view with data-api reads its own document when it is shown, /api/<place>/<view> (sd_dashboard/places.py).
-// Overview is the page's own read, and so is HOA's Tasks: hoa.js draws it from /api/hoa, which the annunciator and the badge
-// read anyway, with the Tasks page's Details (task-details.js, sd:5671). Which rows are a place's is decided once (places.area_of): Tasks' HOA and Home views filter on the `area` each
+// Overview is the page's own read, and so is the Tasks view of a page that draws it
+// itself, with the Tasks page's Details (task-details.js, sd:5671). Which rows are a place's is decided once (places.area_of): Tasks' area views filter on the area each
 // /api/tasks row carries, so they hold the place pages' Tasks rows. A view that did not read is unknown with its reason, never
 // an empty list. Nothing here writes; a brief's Details (brief-details.js) carry the Briefs page's commands, a report's
 // (report-details.js) the Reports page's, and a task's (task-details.js) the Tasks page's. Markup is html`…` from markup.js:
@@ -11,8 +11,8 @@
 // Open | All (sd:5752): Tasks, Briefs and Reports show their open rows, and each row's primary act is its acknowledge: a
 // task's Done (task-details.js, view 'place'), a brief's Mark read (brief-details.js), a report's Acknowledge (report.ack).
 // All adds the week's done tasks (places.task_rows), the read briefs or the acknowledged reports. The choice is the URL's
-// ?<view>=all. HOA's Votes (pack sd:8050) shows its open votes, and All adds the closed ones. HOA's Phone line (sd:9763) shows the rosters. Add vote and each row's Edit
-// (pack sd:8058) post /api/hoa/vote, as `sd votes add` and `sd votes edit --if-revision` write.
+// ?<view>=all. Votes (pack sd:8050) shows the open votes, and All adds the closed ones. Phone line (sd:9763) shows the rosters. Add vote and each row's Edit
+// (pack sd:8058) post the page's own /api/<place>/vote, as `sd votes add` and `sd votes edit --if-revision` write.
 //
 // Adapter: viewSwitch(show) is the one place a page meets the shell's view switch (shell.js view:start). The page declares
 // window.PAGE_VIEWS = [{ id, label, key?, api? }] before shell.js; show(id) runs for the view shown, at shell:ready and on
@@ -20,6 +20,8 @@
 (() => {
   const { html, put, plural } = window.markup;
   const $ = id => document.getElementById(id);
+  // sd:16355: the page's own routes, which its plugin serves for the Votes and Phone line views drawn here.
+  const API = `/api/${document.body.dataset.place}`;
 
   // Called at shell:ready, after the shell's first 'shell:view': the view already shown is shown here.
   function viewSwitch(show) {
@@ -146,13 +148,13 @@
           <td class="ref hide-sm">${r.key}</td><td class="when">${r.date || '—'}</td><td class="what">${r.topic ? html`<b>${r.topic}</b>: ` : ''}${r.motion}</td>
           <td class="hide-sm">${r.type || '—'}</td><td class="hide-sm">${[r.moved, r.seconded].filter(Boolean).join(' / ') || '—'}</td>
           <td>${tally(r)}</td><td>${r.outcome || '—'}</td><td class="hide-sm">${r.source || '—'}</td>${act(`vote:${r.key}`)}</tr>`),
-        rows.length || !doc.rows.length ? 'No vote is recorded for the hoa checkout.'
+        rows.length || !doc.rows.length ? 'No vote is recorded for this checkout.'
           : `No open vote. All lists the ${plural(doc.rows.length, 'closed vote')}.`),
         `${plural(open, 'open vote')} · ${doc.rows.length} in all`];
     },
     // sd:9763: the phone line's three rosters, each member named, in this week's ring order. Edit, Plan and Redeploy are
-    // phone() below; Calls reads Twilio's call list on demand into #phone-calls. sd:11131: a roster's Details are hoa.js's
-    // (selectPhone), from the object put here; a row selects through the page's own select (the click handler below), and
+    // phone() below; Calls reads Twilio's call list on demand into #phone-calls. sd:11131: a roster's Details are the page's own,
+    // from the object put here; a row selects through the page's own select (the click handler below), and
     // a read draws the selected roster's Details again, so a save's read shows the roster saved.
     phone: doc => {
       const name = m => m.name || html`<span class="note">no name</span>`, cur = phoneCur();
@@ -171,7 +173,7 @@
     },
   };
 
-  // sd:9763: Edit writes one roster (POST /api/hoa/phone/roster); Plan runs deploy.py --dry-run; Redeploy asks first, naming
+  // sd:9763: Edit writes one roster (POST /api/<place>/phone/roster); Plan runs deploy.py --dry-run; Redeploy asks first, naming
   // the plan, and runs deploy.py only at the revision the plan was shown at. Calls reads Twilio's newest calls.
   function phone() {
     const S = window.shell;
@@ -181,7 +183,7 @@
       const at = l.lastIndexOf(','); return at < 0 ? { name: '', number: l } : { name: l.slice(0, at).trim(), number: l.slice(at + 1).trim() }; });
     const calls = async () => {
       const box = $('phone-calls'); put(box, html`<p class="note">Reading Twilio's calls…</p>`);
-      let doc; try { doc = await S.getJSON('/api/hoa/phone/calls'); } catch (e) { doc = { state: 'unknown', reason: e.message, rows: [] }; }
+      let doc; try { doc = await S.getJSON(`${API}/phone/calls`); } catch (e) { doc = { state: 'unknown', reason: e.message, rows: [] }; }
       if (doc.state !== 'read') { put(box, unknown(doc.reason)); return 'Calls not read'; }
       const who = (n, name) => name ? html`${name} <code>${n}</code>` : html`<code>${n}</code>`;
       put(box, html`<h3>Recent calls</h3>${table('phone-calls', [['When'], ['Direction', 'hide-sm'], ['From'], ['To'], ['Status'], ['Seconds', 'num']],
@@ -191,32 +193,32 @@
     };
     S.commands.register(
       { id: 'phone.edit', on: 'phone roster', label: 'Edit', icon: 'pen-line', does: 'Saves roster and names to the env file; refused if the file changed meanwhile.', risk: 'safe', executes: true, primary: () => true,
-        sends: () => 'POST /api/hoa/phone/roster',
+        sends: () => `POST ${API}/phone/roster`,
         fields: o => [{ name: 'members', label: 'Members, one per line: name, +1 number', value: lines(o), multiline: true, placeholder: 'Ada Example, +13035550100' }],
-        cli: o => `no sd verb: edit ${o.group}_ROSTER and its # name lines in ~/.config/hoa/twilio.env`,
+        cli: o => `no sd verb: edit ${o.group}_ROSTER and its # name lines in ~/.config/${document.body.dataset.place}/twilio.env`,
         run: async (o, v) => {
           // Any edit, landed or not, may change the file the plan read: drop the plan first.
           plan = null;
-          try { await S.post('/api/hoa/phone/roster', { group: o.group, members: parsed(v?.members), revision: o.revision }); }
+          try { await S.post(`${API}/phone/roster`, { group: o.group, members: parsed(v?.members), revision: o.revision }); }
           catch (err) { if (err.stale) await window.places.reread('phone'); throw err; }
           plan = null; await window.places.reread('phone');
           return `${o.label} saved · Redeploy to ring it`;
         } },
       { id: 'phone.plan', on: 'phone line', label: 'Plan redeploy', icon: 'list-checks', does: 'Runs deploy.py --dry-run: the variable changes a redeploy would write. Writes nothing.', risk: 'safe', executes: true,
-        sends: () => 'POST /api/hoa/phone/plan', cli: o => `${o.deploy} --dry-run`,
+        sends: () => `POST ${API}/phone/plan`, cli: o => `${o.deploy} --dry-run`,
         // A failed dry run leaves no plan: an earlier one is not what the operator was last shown.
-        run: async () => { plan = null; plan = await S.post('/api/hoa/phone/plan', {}); return `Plan: ${plan.output || 'no change'}`; } },
+        run: async () => { plan = null; plan = await S.post(`${API}/phone/plan`, {}); return `Plan: ${plan.output || 'no change'}`; } },
       { id: 'phone.redeploy', on: 'phone line', label: 'Redeploy', icon: 'rocket', risk: 'confirm', executes: true,
         does: 'Asks first, then runs deploy.py: live calls use the new rosters at once.',
         when: o => plan?.unknown ? `${plan.unknown}: the line may have changed; check it, then Plan again`
           : plan && plan.revision === o.revision ? true : 'run Plan redeploy first, at this read',
         consequence: () => `Twilio's live line changes now. The plan: ${plan?.output || 'no variable change'}`,
-        sends: () => 'POST /api/hoa/phone/redeploy', cli: o => o.deploy,
+        sends: () => `POST ${API}/phone/redeploy`, cli: o => o.deploy,
         // Round 5: no answer, a 5xx (a 504 past the limit, a 502 after deploy.py wrote some variables) may have changed
         // Twilio's line: say so, and keep the plan unknown so Redeploy stays off until the line is checked and planned again.
         run: async () => {
           let out;
-          try { out = await S.post('/api/hoa/phone/redeploy', { revision: plan.revision, confirm: true }); }
+          try { out = await S.post(`${API}/phone/redeploy`, { revision: plan.revision, confirm: true }); }
           catch (err) {
             if (err.status && err.status < 500) { plan = null; throw err; } // refused: nothing ran; plan again
             plan = { unknown: 'last Redeploy got no clear answer' };
@@ -225,7 +227,7 @@
           plan = null; return out.said || 'Phone line redeployed';
         } },
       { id: 'phone.calls', on: 'phone line', label: 'Read calls', icon: 'activity', does: "Reads Twilio's newest calls with the env file's key.", risk: 'safe', executes: true,
-        sends: () => 'GET /api/hoa/phone/calls', cli: () => 'no sd verb: Twilio Console → Monitor → Logs → Calls', run: calls });
+        sends: () => `GET ${API}/phone/calls`, cli: () => 'no sd verb: Twilio Console → Monitor → Logs → Calls', run: calls });
   }
 
   // sd:5481: a click anywhere on a row opens what its link opens; a click on the link itself, or with a modifier, stays the
@@ -237,13 +239,13 @@
     // The link to a core dashboard picks this area there: the shell keeps each page's Area pick under its path.
     const to = e.target.closest('a[data-area-pick]');
     if (to) { try { localStorage.setItem(`sd.area.${new URL(to.href).pathname}`, to.dataset.areaPick); } catch (_) { /* blocked: Tickets opens on All areas */ } return; }
-    // A view that reads its own document (data-api) has its Open | All here; HOA's Tasks is hoa.js's.
+    // A view that reads its own document (data-api) has its Open | All here; a Tasks view without one is its page's.
     const f = e.target.closest('.place-view[data-api] [data-f]');
     if (OPEN[f?.dataset?.f]) { show(f.dataset.f, f.dataset.v); return; }
     const tr = e.target.closest('.place-rows tbody tr');
     const at = tr?.dataset?.id ? ownerOf(tr.dataset.id) : null;
     if (at) { if (!e.target.closest('a, .rowact')) pick(tr.dataset.id, true, at); return; }
-    // sd:11131: a row whose Details are the page's own (HOA's phone rosters, hoa.js) opens them as its menu's Open details does.
+    // sd:11131: a row whose Details are the page's own (phone rosters) opens them as its menu's Open details does.
     if (tr?.dataset?.id && !shownPanels().some(p => ROWS[p])) { if (!e.target.closest('a, button, .rowact')) document.dispatchEvent(new CustomEvent('shell:open', { detail: tr.dataset.id })); return; }
     const a = tr?.querySelector('a[href]');
     if (!a || e.target.closest('a, button') || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || getSelection().toString()) return;
@@ -259,7 +261,7 @@
   // by key(row), else by id.
   const ROWS = {}, PUT = {}, sel = {}, RAW = {}, DETAILS = {};
   const shownView = () => window.shell?.view?.current?.();
-  // sd:11195: a view holds one panel, itself, or several (as HOA's Board was, sd:11195): each [data-place-panel] in it,
+  // sd:11195: a view holds one panel, itself, or several (sd:11195): each [data-place-panel] in it,
   // keyed by its own id as a view was. A panel shows while its view does; a row belongs to the shown panel that read it.
   const shows = panel => PANELS.some(p => p.id === panel && p.view === shownView());
   const shownPanels = () => PANELS.filter(p => p.view === shownView()).map(p => p.id);
@@ -287,7 +289,7 @@
       await again();
       return out;
     };
-    // HOA's source rows are 'job' objects with HOA's own Run now (hoa.js), so a report's job is a 'report-job' here.
+    // A page's source rows may be 'job' objects with its own Run now, so a report's job is a 'report-job' here.
     const d = R.attach({ details: details(), model: () => M, write, load: again, job: 'report-job',
       more: r => html`<p class="why"><a href="/jobs?row=${encodeURIComponent(r.id)}#view=reports">Open on Jobs</a>: the run cadence, the family lamps and every report.</p>` });
     return { rows: doc => (M = R.model(doc.details || {})).rows, objects: () => d.objects(), show: d.show, forget: () => {} };
@@ -307,7 +309,7 @@
     return { key: t => t.key, rows: doc => { T = [...doc.rows || [], ...doc.done || []].map(TD.shape); d.adopt(T); return T; }, objects: rows => rows.map(d.objectOf),
       show: t => { window.shell.commands.select(t.key); d.readDet(t.id); d.renderDetails(); }, forget: () => {} };
   }
-  // pack sd:8058: Add vote and Edit, one form each (the shell's confirm fields), posting /api/hoa/vote (places.write_vote).
+  // pack sd:8058: Add vote and Edit, one form each (the shell's confirm fields), posting /api/<place>/vote, which the page's plugin serves.
   // Add sends the fields typed; Edit sends only the fields changed, with the revision the view read, so a vote changed
   // since is refused as stale (409) with nothing written. State "from the outcome" sends none: the outcome sets it.
   // Each write reads the view again, a refused stale one too.
@@ -321,17 +323,17 @@
     const typed = (o, v) => Object.fromEntries(Object.entries(v || {}).filter(([k, x]) => k !== 'key' && (k === 'state' ? x : x !== (o?.[k] || ''))));
     const flags = f => Object.entries(f).map(([k, x]) => ` --${k.replace('_', '-')} ${S.shq(x)}`).join('');
     const send = async (body, said) => {
-      try { await S.post('/api/hoa/vote', body); } catch (err) { if (err.stale) await window.places.reread('votes'); throw err; }
+      try { await S.post(`${API}/vote`, body); } catch (err) { if (err.stale) await window.places.reread('votes'); throw err; }
       await window.places.reread('votes');
       return said;
     };
     S.commands.register(
-      { id: 'vote.add', on: 'vote list', label: 'Add vote', icon: 'plus', does: 'Adds a board vote to the workflow database.', risk: 'safe', executes: true, sends: () => 'POST /api/hoa/vote',
+      { id: 'vote.add', on: 'vote list', label: 'Add vote', icon: 'plus', does: 'Adds a board vote to the workflow database.', risk: 'safe', executes: true, sends: () => `POST ${API}/vote`,
         fields: () => [{ name: 'key', label: 'Key', required: true, placeholder: 'such as CI-2' }, ...fields(null)],
         cli: (o, v) => `sd votes add ${S.shq(v?.key || 'KEY')}${flags(typed(null, v))} --belongs-to ${S.shq(o.belongs || 'PATH')}`,
         run: (o, v) => send({ key: v.key, revision: null, fields: typed(null, v) }, `Vote added · ${v.key}`) },
       { id: 'vote.edit', on: 'vote', label: 'Edit', icon: 'pen-line', does: 'Changes the vote\'s fields; refused if it changed since this read.', risk: 'safe', executes: true, primary: () => true,
-        sends: () => 'POST /api/hoa/vote', fields,
+        sends: () => `POST ${API}/vote`, fields,
         cli: (o, v) => `sd votes edit ${S.shq(o.key)} --if-revision ${o.revision}${flags(typed(o, v))} --belongs-to ${S.shq(o.belongs || 'PATH')}`,
         run: (o, v) => { const f = typed(o, v); return Object.keys(f).length ? send({ key: o.key, revision: o.revision, fields: f }, `Vote edited · ${o.key}`) : `Nothing changed · ${o.key}`; } });
     S.commands.put({ id: 'votes', type: 'vote list', label: 'Board votes' });
@@ -404,7 +406,7 @@
     settle(view, !loaded[view]++);
   }
   // sd:11135: a phone read that failed retires the rosters it put, so no Edit runs on what was read before, and the
-  // page's own Details (hoa.js selectPhone) say the selected roster is not known; it stays selected for the next read.
+  // page's own Details say the selected roster is not known; it stays selected for the next read.
   function unread(why) {
     const C = window.shell.commands, cur = phoneCur();
     if (cur && !PHONE.has(cur)) PHONE.set(cur, cur);
@@ -416,7 +418,7 @@
     const doc = RAW[view], box = $(`${view}-rows`), tally = $(`${view}-tally`), open = OPEN[view];
     const every = view === 'tasks' ? [...doc.rows, ...doc.done || []] : doc.rows, rows = !open || SHOW[view] === 'all' ? every : every.filter(open);
     const seg = (v, word, n) => ({ v, pressed: SHOW[view] === v, title: `${word}: ${n}`, label: html`${word} <span class="n">${String(n)}</span>` });
-    // pack sd:7210: one filter row, as HOA's Tasks: Open | All, then the table's column filter. No .fbar: it takes the row's width.
+    // pack sd:7210: one filter row, as an area page's own Tasks: Open | All, then the table's column filter. No .fbar: it takes the row's width.
     const bar = open ? html`<div class="filters toolbar-2" id="${view}-filters" role="group" aria-label="Filters">${window.shell.list.fseg(view, 'Shown', [seg('open', 'Open', every.filter(open).length), seg('all', 'All', every.length)])}</div>` : '';
     const [body, count] = DRAW[view](doc, rows);
     put(box, html`${doc.reason ? html`<p class="note">${doc.reason}</p>` : ''}${bar}${body}`);
@@ -432,7 +434,7 @@
     if (RAW[view]?.state === 'read') draw(view);
   }
 
-  // A place page: <body data-place="hoa|home|<realm id>"> and one block per view, id="view-<id>" with data-place-view, its data-label,
+  // A place page: <body data-place="<area or realm id>"> and one block per view, id="view-<id>" with data-place-view, its data-label,
   // and data-api when the view reads its own document. A view reads each time it shows, not only the first ('shell:view'
   // first), since nothing else reads it again. The wall display (data-kiosk on the root element, home-kiosk.js) stays on
   // the Overview: it declares no views.
@@ -450,7 +452,7 @@
   function place() {
     if (PANELS.some(p => p.id === 'briefs')) DETAILS.briefs = briefs('briefs');
     if (PANELS.some(p => p.id === 'reports')) DETAILS.reports = reports('reports');
-    // HOA's Tasks is hoa.js's table from /api/hoa, which attaches task-details.js itself (sd:5671): only a Tasks view that reads its rows.
+    // A page that draws its own Tasks attaches task-details.js itself (sd:5671): only a Tasks view that reads its rows.
     if (PANELS.some(p => p.id === 'tasks' && p.api)) DETAILS.tasks = tasks('tasks');
     if (PANELS.some(p => p.id === 'votes')) votes();
     if (PANELS.some(p => p.id === 'phone')) phone();

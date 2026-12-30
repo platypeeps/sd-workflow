@@ -700,7 +700,7 @@ class TheCoverage(ScreenCase):
 
     #: Rail entries a plugin fills (pack sd:11262, sd:11260): help.md names their address in text, as a link to a page
     #: the plugin may not serve on this machine is refused.
-    PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/songs/studio", "Home": "/home", "HOA": "/hoa",
+    PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/songs/studio", "Home": "/home",
               "Research": "/research", "GitHub": "/github", "Messages": "/messages", "Designs": "/designs",
               "Notes": "/notes", "Briefs": "/briefs", "Learning": "/vault/learning"}
 

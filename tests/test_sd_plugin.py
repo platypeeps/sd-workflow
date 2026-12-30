@@ -418,7 +418,7 @@ class RefusalTests(PluginFixture):
         # Lead review of build/sd-3014: `build.rate_hold.<host>` is the runner's, keyed per host, so no exact
         # key list keeps it from `remove`; the whole `build` namespace is the backbone's.
         # Class pass, next round: `sweep.<realm>.*` is the realm sweep's, keyed per realm, the one other core
-        # settings namespace a plugin prefix fits (hoa and home keep exact keys in CORE_SETTINGS).
+        # settings namespace a plugin prefix fits.
         # sd:15114: eight letters fit `refresh.*`, `skills.*`, `display.*` and `issues.*`, core rows too.
         for reserved in ("sd", "se", "build", "sweep", "refresh", "skills", "display", "issues"):
             with self.subTest(prefix=reserved):
@@ -3054,39 +3054,44 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.config()["plugin_setting_owners"],
                          {"aa": {"drive_writing_folder": "", "google_account": ""}})
 
+    def remove_with_core_key(self) -> tuple[str, str]:
+        """`aa` removed, its settings confirmed, while the core reads `aa.google_account` itself."""
+        sd, out, err = load_sd(), io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, self.environ()), mock.patch.object(PLUGIN, "CORE_SETTINGS", frozenset({"aa.google_account"})), \
+                mock.patch.object(sys, "stdin", io.StringIO("y\n")), contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            self.assertEqual(sd.plugin_remove(argparse.Namespace(name="aa")), 0, err.getvalue())
+        return out.getvalue(), err.getvalue()
+
     def test_remove_keeps_a_setting_the_core_dashboard_reads(self) -> None:
-        """Review of sd:12087: removing a plugin whose prefix core reads (`hoa`, until sd:11260 moves HOA
-        out) deleted `hoa.google_account`, which the core HOA page still reads. Core's keys stay."""
-        sd = load_sd()
-        self.assertIn("hoa.google_account", sd.CORE_SETTINGS)
-        self.manifest(self.checkout / "hoa", {"prefix": "hoa", "interface": 1, "config": ConfigTests.DECLARED})
-        self.assertEqual(self.run_sd("plugin", "add", str(self.checkout / "hoa")).returncode, 0)
-        sd_db.initialise(home=self.tmp / "home")
-        for key in ("hoa.google_account", "hoa.drive_writing_folder"):
-            self.assertEqual(self.run_sd("config", "set", key, "alias").returncode, 0)
-        removed = self.run_in("plugin", "remove", "hoa", stdin="y\n")
-        self.assertEqual(removed.returncode, 0, removed.stderr)
-        self.assertIn("keeps hoa.google_account: the core dashboard reads it", removed.stderr)
-        self.assertIn("kept 1 shared settings for hoa", removed.stdout)
-        self.assertNotIn("sd config unset --shared hoa.google_account", removed.stdout)
-        self.assertEqual(self.settings_row("hoa.google_account"), "alias")
+        """Review of sd:12087: removing a plugin whose prefix the core reads deleted a row a core page still read."""
+        self.with_rows()
+        out, err = self.remove_with_core_key()
+        self.assertIn("keeps aa.google_account: the core dashboard reads it", err)
+        self.assertIn("kept 1 shared settings for aa", out)
+        self.assertNotIn("sd config unset --shared aa.google_account", out)
+        self.assertEqual(self.settings_row("aa.google_account"), "alias")
 
     def test_remove_keeps_a_core_key_in_the_config_file_too(self) -> None:
         """With no database, settings sit in config.json's `config.<prefix>`; the core's key stays there."""
-        self.manifest(self.checkout / "hoa", {"prefix": "hoa", "interface": 1, "config": ConfigTests.DECLARED})
-        self.assertEqual(self.run_sd("plugin", "add", str(self.checkout / "hoa")).returncode, 0)
-        for key in ("hoa.google_account", "hoa.drive_writing_folder"):
+        self.registered()
+        for key in ("aa.google_account", "aa.drive_writing_folder"):
             self.assertEqual(self.run_sd("config", "set", key, "alias").returncode, 0)
-        self.assertEqual(self.config()["config"], {"hoa": {"google_account": "alias", "drive_writing_folder": "alias"}})
-        removed = self.run_in("plugin", "remove", "hoa", stdin="y\n")
-        self.assertEqual(removed.returncode, 0, removed.stderr)
-        self.assertIn("deleted 1 settings for hoa", removed.stdout)
-        self.assertEqual(self.config()["config"], {"hoa": {"google_account": "alias"}})
+        out, _ = self.remove_with_core_key()
+        self.assertIn("deleted 1 settings for aa", out)
+        self.assertEqual(self.config()["config"], {"aa": {"google_account": "alias"}})
         # sd:13217: the key that stays is unowned, as every key a removed root leaves is.
-        self.assertEqual(self.config()["plugin_setting_owners"], {"hoa": {"google_account": ""}})
+        self.assertEqual(self.config()["plugin_setting_owners"], {"aa": {"google_account": ""}})
+
+    def test_an_areas_keys_are_its_plugins_to_declare(self) -> None:
+        """sd:16355: the core reads no key of an area, so each of its settings is one its plugin may declare."""
+        load_sd()
+        config = importlib.import_module("sd_main_config")
+        for prefix, key in (("hoa", "google_account"), ("hoa", "water_system_folder"), ("home", "drive_folder")):
+            with self.subTest(prefix=prefix, key=key):
+                self.assertTrue(config.declarable(prefix, key))
 
     def test_core_settings_names_every_key_the_core_reads_under_a_plugin_prefix(self) -> None:
-        """The keys `remove` keeps: the build runner's. The core reads no HOA or Home row since sd:11260."""
+        """The keys `remove` keeps: the build runner's, and no area's (sd:16355)."""
         from sd_db import build as sd_build  # noqa: PLC0415
         self.assertLessEqual({sd_build.AUTO_PICKUP, sd_build.PAUSED}, load_sd().CORE_SETTINGS)
 

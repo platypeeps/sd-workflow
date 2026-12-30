@@ -5,8 +5,8 @@
   statuses and age bucket), read when the page opens and after a write; /api/tasks/<id> (tasks_screen.details: the sd task show <id> JSON split into
   status history and notes, the item's builds, and its external context), read when a task is selected.
   The operator's issues (sd:4628) moved to Today's Issues view (sd:5645): this page keeps no copy.
-  Realm sub tabs (sd:6263): Personal, each realm, HOA or Home narrows the rows to the realm or area each row carries
-  (places.realm_of, places.area_of), the HOA and Home pages' rule; ?realm=all shows every row with no tab current (pack sd:7216).
+  Realm sub tabs (sd:6263): Personal, each realm or area narrows the rows to the realm or area each row carries
+  (places.realm_of, places.area_of), the area pages' rule; ?realm=all shows every row with no tab current (pack sd:7216).
   The filters apply inside each tab.
   Writes: the v1 action routes (status, edit, note resolve, capture) and task cancel (Close, sd:3012). Nothing here is sample data.
   A task's Details, commands and writes are task-details.js's (sd:5635), which the Home and realm place pages draw too.

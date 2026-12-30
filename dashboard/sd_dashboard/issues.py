@@ -66,7 +66,7 @@ CATEGORIES_KEY = f"{VIEW_ROOT}:categories"
 UNCATEGORIZED = "Uncategorized"
 #: Settings' lines row of the categories (sd:11204), one name a line, saved by `save_lines` into `CATEGORIES_KEY`.
 CATEGORIES_SETTING = "issues.categories"
-#: The fields of `operations.job_state` a page's job row carries: Sync from GitHub's here, and HOA's refresh jobs'.
+#: The fields of `operations.job_state` a page's job row carries: Sync from GitHub's here, and a plugin page's own refresh jobs'.
 JOB_KEYS = ("name", "service", "state", "last_exit", "revision", "capabilities", "last_request")
 
 

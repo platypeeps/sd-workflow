@@ -4,7 +4,7 @@
 // A command that executes posts to a route server.action_route answers, and its toast comes after the write lands.
 // The page reads /api/reports through the shell's reader (read.js, sd:2487), which holds the generation, retirement and
 // failure rules; Acknowledge's Undo posts the reopen route with the revision the acknowledge answered (sd:2395).
-// A report's Details and commands are report-details.js's (sd:5636), which the HOA and Home pages' Reports views draw too.
+// A report's Details and commands are report-details.js's (sd:5636), which the area pages' Reports views draw too.
 // The list is the Reports view of Jobs (sd:15977), beside the views of health.js and cadence.js. The badge and the head's
 // count are the reports', so this script reads when the page opens; the address, the keys and Details are its only while its
 // view shows.

@@ -347,13 +347,13 @@ class TheRows(Lane, ScreenCase):
         with mock.patch("sd_dashboard.places.realms", return_value=unread):
             self.assertEqual([lane["realm"] for lane in queue_screen.document(self.connection, now=NOW)["lanes"]], [None])
 
-    def test_the_hoa_checkouts_lane_is_realm_hoa_before_a_glob_that_claims_it(self):
-        """pack sd:7687: the hoa checkout's lane is HOA's, as its items are on Tasks, with or without a realm list."""
-        hoa = mock.patch.object(places, "checkout", return_value=(str(self.checkout), self.checkout, []))
-        for text in (f"realm|work|Work|{self.checkout.parent}/*\n", None):
+    def test_the_lane_of_a_checkout_a_plugin_names_is_its_areas(self):
+        """pack sd:7687, sd:16355: a plugin's own checkout's lane is its area's, as its items are on Tasks, with or
+        without a realm list."""
+        for text in ("realm|work|Work|/elsewhere/*\n", None):
             set_setting(self.connection, "dashboard.realms", text)
-            with self.subTest(text=text), hoa:
-                self.assertEqual([lane["realm"] for lane in queue_screen.document(self.connection, now=NOW)["lanes"]], ["hoa"])
+            with self.subTest(text=text), mock.patch.object(places, "plugin_repos", return_value={"board": [str(self.checkout)]}):
+                self.assertEqual([lane["realm"] for lane in queue_screen.document(self.connection, now=NOW)["lanes"]], ["board"])
 
     def test_a_row_links_each_screenshot_the_lane_drew_and_says_why_it_drew_none(self):
         self.shot_entries()

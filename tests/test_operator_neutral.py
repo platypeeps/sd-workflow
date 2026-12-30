@@ -48,7 +48,6 @@ ALLOWED = {
     ("*", "docs/work/"): "dated design records: history a later reader needs, not a default the pack runs",
     ("org", "AGENTS.md"): "the maintainer's own agent instructions name the companion checkouts they work in",
     ("org", "LICENSE"): "the copyright holder is the pack's publisher, a fact, not a default",
-    ("plugin", "lib/sd_pack/sd_main_base.py"): "CORE_SETTINGS names the settings rows plugin remove keeps",
     ("plugin", "dashboard/REFERENCE.md"): _SDW,
     ("plugin", "dashboard/RUNTIME-REFERENCE.md"): _SDW,
     ("plugin", "dashboard/docs/pages/briefs.md"): _SDW,

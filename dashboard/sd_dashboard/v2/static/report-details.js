@@ -1,5 +1,5 @@
 // A report's Details and commands (sd:5636): the one renderer for a reading of /api/reports's shape (reports_screen.document).
-// Reports draws it for its selected row, and the HOA and Home pages' Reports views (places.js) draw it in their Details pane
+// Reports draws it for its selected row, and the area pages' Reports views (places.js) draw it in their Details pane
 // from the same document, read for the place's jobs alone, so a report reads and acts the same on all three. It loads after
 // commands.js and before the page script.
 //   model(doc)          one reading's rows, jobs, cadence and families: what show() and objects() read
@@ -9,7 +9,7 @@
 //     write    posts a command's write, then reads again; a refused stale write loads (the page's own write)
 //     load     reads again after a refused reason note
 //     more     optional markup under the report: the place pages' link to Reports
-//     job      the type of a job object, 'job' by default; HOA's source rows are jobs with their own Run now, so a place
+//     job      the type of a job object, 'job' by default; an area page's source rows are jobs with their own Run now, so a place
 //              page names another, and the report's Run now registers under it as <job>.retry
 (() => {
   const { html, put } = window.markup;

@@ -22,11 +22,10 @@ LISTS = {
                          "Tasks and Writing show one view per realm. One realm|<id>|<label>|<glob> line each. A task "
                          "belongs to the first realm whose glob matches its repo path (* crosses folders, ~ is home); "
                          "a task no glob matches is in Personal, the built-in realm. Ids are lower case with hyphens, "
-                         "not personal, hoa, home or all."),
+                         "not personal or all."),
     "dashboard.report_families": ("Groups jobs into families on Jobs > Reports, in this "
                                   "order; a family with an area's id gives that area a page. One "
-                                  "family|<key>|<label>|<icon>|<job>,<job>,... line each. Families hoa and home feed the "
-                                  "HOA and Home pages."),
+                                  "family|<key>|<label>|<icon>|<job>,<job>,... line each."),
     "dashboard.usage_providers": ("The providers the Usage dropdown shows: one name per line, "
                                   "# comments. claude reads each Claude account's usage and codex the Codex session "
                                   "logs; a name the dashboard cannot read shows unknown."),

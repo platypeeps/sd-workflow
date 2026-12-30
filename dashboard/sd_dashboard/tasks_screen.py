@@ -307,7 +307,6 @@ def _rows(connection, rows, found, *, now: str, label=None) -> list[dict]:
 
     from .places import (
         area_of,
-        checkout,
         own_area,
         placed_repo,
         placer,
@@ -320,7 +319,6 @@ def _rows(connection, rows, found, *, now: str, label=None) -> list[dict]:
     live = _build_states(connection, now=now)
     # sd:11468: a blocked row a live lane entry holds shows as landing; its `status` stays the store's for writes.
     landing = landing_ids(connection, rows)
-    hoa = checkout(connection)[0]
     rules = None if found["state"] == "error" else found["list"]  # a row never set names no realm: Personal (sd:15785)
     mine = placer(connection)
     out = []
@@ -380,15 +378,14 @@ def _rows(connection, rows, found, *, now: str, label=None) -> list[dict]:
                       else mine(item=state["item"])),
             # pack sd:8010: an item's own area (`fields.area`, or a house chore's home), and `area_set` says the item
             # carries one itself: Details' Area shows and sets that one.
-            "area": area_of(placed := placed_repo(row["repo"], state["item"]), row["kind"], hoa,
-                            own_area(row["repo"], state["item"])),
+            "area": area_of(placed := placed_repo(row["repo"], state["item"]), row["kind"], own=own_area(row["repo"], state["item"])),
             "area_set": bool(workflow.item_area(state["item"])) and row["kind"] != "report",
             # The operator's hotfix mark (`fields.hotfix`), `off` for none: Details' Hotfix control sets it.
             "hotfix": workflow.item_hotfix(state["item"]) or "off",
             "hotfix_off": hotfix_unread(state["item"]),
             # The realm Tasks' Realm filter narrows to: Personal, Work and the others (sd:5064, `places.realm_of`).
-            "realm": (report_realm(*_job_basis(state["item"]), rules, hoa, **sources) if row["kind"] == "report"
-                      else realm_of(placed, row["kind"], rules, hoa)),
+            "realm": (report_realm(*_job_basis(state["item"]), rules, **sources) if row["kind"] == "report"
+                      else realm_of(placed, row["kind"], rules)),
             # File GitHub issue and File Jira issue (sd:5103): where each would file, or why it is off; and the
             # issue the item's ref names, for the row's link icon.
             "issue_targets": filing[row["repo"]], "issue_link": issue_filing.link_of(state["item"]),
@@ -450,7 +447,7 @@ def _column(row, name: str):
 def is_scheduled(row) -> bool:
     """Whether a `reads.backlog_items` row is a scheduled occurrence (pack sd:5648), which a list shows only once it opens.
 
-    Home and HOA Tasks, the HOA page, Metrics' age, Start next, Scoring and Decisions hide it, as Tasks does (sd:5670).
+    An area's Tasks, Metrics' age, Start next, Scoring and Decisions hide it, as Tasks does (sd:5670).
     A pack before sd:5648 gives no `scheduled`: nothing is scheduled, and every row shows as before.
     """
     return bool(_column(row, "scheduled"))
