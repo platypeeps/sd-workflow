@@ -43,8 +43,7 @@ LISTED = {
     ("POST", "/api/repos/refresh", "management"),
     ("POST", "/api/satellites/refresh", "management"),
     ("POST", "/api/shared-upload/regenerate", "management"),
-    ("POST", r"/api/repos/(runner-merge|managed|lane-host|channels|dependabot|github-issues|issues-scope|jira-project)",
-     "management"),
+    ("POST", r"/api/repos/(runner-merge|managed|lane-host|channels|dependabot|github-issues|issues-scope)", "management"),
     ("POST", "/api/items", "items"),
     ("POST", r"/api/(items|notes)/([1-9][0-9]{0,18})(/status|/notes|/resolve|/answer|/cancel|/cancel-task|/stage|/park"
              r"|/revive|/draft-email|/file-issue|/experiment)?", "items"),

@@ -25,7 +25,7 @@ import re
 import sqlite3
 from datetime import datetime
 
-from . import pr_attention, shadow_jira
+from . import pr_attention, shadow_jira, shadow_sync
 from .shadow_sync import _run
 
 JOB = "issue-attention"
@@ -93,18 +93,23 @@ def _github(found: dict[str, dict], runner, timeout: float) -> str:
 
 
 def _assigned(connection: sqlite3.Connection) -> dict[str, dict]:
+    on = shadow_sync.trackers()
     found: dict[str, dict] = {}
     for row in connection.execute("SELECT repo, number, url, title FROM shadow WHERE kind = 'issue' AND state = 'open' "
-                                  "AND reason = 'assigned' ORDER BY url"):
+                                  f"AND reason = 'assigned' AND tracker IN ({', '.join('?' * len(on))}) ORDER BY url", on):
         _add(found, "assigned", dict(row))
     return found
 
 
 def read_github(connection: sqlite3.Connection, runner=None, *, timeout: float = 60) -> tuple[dict[str, dict], set[str], str]:
-    """`({basis: issue}, unread states, reason)` for a GitHub sync: the issues assigned and the GitHub mentions."""
+    """`({basis: issue}, unread states, reason)` for a GitHub sync: the issues assigned and the GitHub mentions.
+
+    While Jira is off no run reads its mentions, so this one clears their alerts (sd:16365).
+    """
     found = _assigned(connection)
     short = _github(found, runner, timeout)
-    return found, {"jira_mentioned", "mentioned"} if short else {"jira_mentioned"}, f"GitHub mentions: {short}" if short else ""
+    unread = {"jira_mentioned"} if "jira" in shadow_sync.trackers() else set()
+    return found, unread | {"mentioned"} if short else unread, f"GitHub mentions: {short}" if short else ""
 
 
 def read_jira(connection: sqlite3.Connection, *, deadline: float | None = None, transport=None, environ=None,

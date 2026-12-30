@@ -31,7 +31,7 @@ over its own JQL window. `sync`'s `tracker` chooses the collector: `github`
 runs the four buckets here, the intake sweep of `policy.issues`
 repositories, their contribution details and the protection sweep; `jira`
 runs `shadow_jira` with none of that, then `jira_moves`, and any other name is a `ValueError`. `sync` stays one tracker per call; the caller -- the pack's
-`sd shadow sync` -- iterates `TRACKERS` and reports each tracker on its own.
+`sd shadow sync` -- iterates `trackers()` and reports each tracker on its own.
 """
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import pack
 from .database import refuse_hub_only, transaction
 from .errors import SdDbError
 from .writes import (
@@ -67,6 +68,18 @@ TRACKER = "github"
 #: Enumerated rather than discovered: a module that exists is not a tracker
 #: until it is named here and `sync` dispatches to it.
 TRACKERS = (TRACKER, "jira")
+
+
+def trackers() -> tuple[str, ...]:
+    """`TRACKERS` without a built-in plugin this machine turned off (sd:16365); GitHub is no plugin, so it stays.
+
+    A caller that syncs or lists goes by this one. The rows of a tracker that is off stay. A machine config that
+    does not read raises `SdDbError`.
+    """
+    off = pack.plugins_off()
+    return tuple(name for name in TRACKERS if name == TRACKER or name not in off)
+
+
 GH_TIMEOUT_SECONDS = 60
 PAGE_SIZE = 100
 
@@ -258,10 +271,10 @@ def jira_rows(connection: sqlite3.Connection, keys) -> dict[str, dict]:
     The key is the last path segment of the row's url (`.../browse/KEY`), as
     `shadow_jira.normalize` writes it; a key no row holds is absent. It reads
     every Jira row and filters here: one OR'd clause per key hit SQLite's
-    expression depth (1000) at lifetime history.
+    expression depth (1000) at lifetime history. While Jira is off no key is found (`trackers`).
     """
     wanted = set(keys)
-    if not wanted:
+    if not wanted or "jira" not in trackers():
         return {}
     rows = connection.execute(
         "SELECT url, title, state FROM shadow WHERE tracker = 'jira' ORDER BY last_seen, id").fetchall()
@@ -1203,8 +1216,10 @@ def _sync(
 
     _validate_limits(max_requests, max_seconds)
     if tracker == "jira":
-        return _sync_jira(connection, moment, runner, since, alerts=alerts, max_seconds=max_seconds,
-                          mention_days=mention_days)
+        from . import shadow_jira
+
+        return shadow_jira.sync(connection, moment, runner, since, alerts=alerts, max_seconds=max_seconds,
+                                mention_days=mention_days)
     planned = contribution_sync.plan(connection)
     budget = _SearchBudget(max_requests, time.monotonic() + max_seconds)
     # Existing work must still refresh when a large search consumes its slice.
@@ -1397,10 +1412,10 @@ def _issue_attention(connection: sqlite3.Connection, runner, moment: datetime, b
         found, unread, reason = issue_attention.read_github(connection, runner, timeout=min(GH_TIMEOUT_SECONDS, left))
     except (SdDbError, sqlite3.Error, OSError, ValueError) as error:
         return [f"issue alerts not filed: {error}"]
-    return _issue_alerts(connection, found, unread, reason, moment)
+    return issue_alerts(connection, found, unread, reason, moment)
 
 
-def _issue_alerts(connection: sqlite3.Connection, found: dict, unread: set, reason: str, moment: datetime) -> list[str]:
+def issue_alerts(connection: sqlite3.Connection, found: dict, unread: set, reason: str, moment: datetime) -> list[str]:
     """File what one tracker's read found, as report lines."""
     from . import issue_attention
 
@@ -1412,75 +1427,3 @@ def _issue_alerts(connection: sqlite3.Connection, found: dict, unread: set, reas
     if reason:
         lines.append(f"issue alerts: read incomplete, those states not cleared: {reason}")
     return lines + [f"issue alerts: {problem}" for problem in done["problems"]]
-
-
-def _sync_jira(connection: sqlite3.Connection, moment: datetime, transport, since, *, alerts: bool = False,
-               max_seconds: float = MAX_SECONDS, mention_days: int | None = None) -> Synced:
-    """Jira's sync: the GitHub shape with every GitHub-only stage left out.
-
-    An unconfigured Jira is not a failure of the run. It writes the heartbeat
-    with the missing variables' names, so a reader on the same machine can say
-    why there is no row, and returns `configured=False` before any request.
-    """
-    from . import shadow_jira
-
-    if since is not None:
-        raise ValueError("since is GitHub's recovery window; the jira tracker takes none")
-    configured = not shadow_jira.missing(shadow_jira.settings())
-    previous = read_watermark(connection, shadow_jira.TRACKER)
-    # `collect` checks the configuration first: unconfigured, it answers with
-    # no request, no issues and `ok` False, so nothing below stores or moves.
-    result = shadow_jira.collect(previous, moment, transport)
-    # Collection holds no write lock; recheck the cursor under the transaction.
-    with transaction(connection):
-        written = store(connection, result.issues)
-        previous_time = parse_iso(read_watermark(connection, shadow_jira.TRACKER))
-        # A custom `JIRA_JQL` run has no window (empty `window_start`), so it
-        # holds the cursor; `windowed` lets `tracker_freshness` count it (pack sd:5376).
-        windowed = bool(result.window_start)
-        moved = result.ok and windowed and (previous_time is None or moment > previous_time)
-        if moved:
-            write_watermark(connection, shadow_jira.TRACKER, iso(moment), result.window_start)
-        record_state(
-            connection, "heartbeat", key=f"tracker-sync:{shadow_jira.TRACKER}",
-            timestamp=datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="seconds"),
-            body={"ok": result.ok, "reason": result.reason, "truncated": result.truncated,
-                  "window_start": result.window_start, "window_end": result.window_end,
-                  "windowed": windowed, "requests": result.requests, "coverage": result.coverage,
-                  "queued": 0, "incomplete": []},
-        )
-    # Ticket moves (sd:8117) are a side step, as the lane notes are: said, never a failed sync.
-    # A failed collect says Jira did not answer this run, so no move reads a failure as a ticket's own.
-    moves: list[str] = []
-    if configured and not result.ok:
-        moves = ["jira moves: not run, the collect failed; cursor held"]
-    elif configured:
-        try:
-            from . import jira_moves
-
-            moves = jira_moves.run(connection, transport)
-        except Exception as error:  # noqa: BLE001 - a side step never fails the sync
-            moves = [f"jira moves: not run: {type(error).__name__}: {error}"]
-    if alerts:
-        from . import issue_attention
-
-        try:
-            found, unread, reason = issue_attention.read_jira(
-                connection, transport=transport, deadline=time.monotonic() + max_seconds, now=moment,
-                days=mention_days or issue_attention.shadow_jira.MENTION_DAYS)
-            moves = moves + _issue_alerts(connection, found, unread, reason, moment)
-        except (SdDbError, sqlite3.Error, OSError, ValueError) as error:
-            moves = moves + [f"issue alerts not filed: {error}"]
-    return Synced(
-        ok=result.ok,
-        reason=result.reason,
-        written=written,
-        truncated=result.truncated,
-        window_start=result.window_start,
-        watermark_moved=moved,
-        window_end=result.window_end,
-        requests=result.requests,
-        coverage=result.coverage,
-        configured=configured,
-        attention=moves,
-    )
