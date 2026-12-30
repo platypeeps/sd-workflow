@@ -7,6 +7,7 @@ its methods read the supervisor's state and its other steps through `self`. It i
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -15,7 +16,7 @@ import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from . import build, draft
+from . import build, draft, paths
 from .build_run_base import (
     ADJUDICATE,
     ALWAYS_RUN_MARKER,
@@ -27,6 +28,8 @@ from .build_run_base import (
     CHECKLIST_DAYS,
     CHECKLIST_TOP,
     CUT,
+    DESIGN_CHECK,
+    DESIGN_CHECKED,
     DESIGNS,
     NO_CUT,
     NOT_APPLIED,
@@ -35,12 +38,19 @@ from .build_run_base import (
     TITLE_MAX,
     Cancelled,
     Lost,
+    TimedOut,
 )
-from .build_run_dispatch import THREAD_VARIABLES, _gate_slots, thread_cap
+from .build_run_dispatch import (
+    THREAD_VARIABLES,
+    _gate_slots,
+    builder_environment,
+    thread_cap,
+)
 from .build_run_judge import (
     Unlisted,
     Unread,
     _read,
+    judge_reader,
     kept_files,
     standing_rulings,
     unfinished,
@@ -317,6 +327,8 @@ class BuildSteps:
         session = self.fresh()["session_id"]
         if not session and not (self.fresh()["review_round"] or 0) and (waits := self.cap_unanswered()):
             return self.finish("blocked", waits)
+        if not session and (ended := self.design_check()):
+            return ended
         if not session and self.cap_ruling() and not self.will_replay("claude", "building"):
             # A rulings file from an earlier child is not this ruling round's; a replayed child keeps its own.
             self.rulings.unlink(missing_ok=True)
@@ -327,6 +339,81 @@ class BuildSteps:
                     build.note_brief(self.db, item, self.ident)
         prompt = (RESUME if session else BRIEF).format(**self.brief())
         return self.claude(prompt, session=session, then="reviewing", role="building")
+
+    def design_check(self) -> dict | None:
+        """The run's end when a check of a design its items name asks the operator (sd:16453), else None.
+
+        A read-only agent reads each written design once, before its first build. Its questions send the items back to
+        ready, where they hold every fresh build (`build.bundle_asked`), and each answer reaches the next brief
+        (`build.carried_rulings`). That build starts on a new branch, so a branch that holds work is never checked:
+        its commits or edits would stay behind. A design no file holds yet has nothing to read."""
+        named = [(item, folder) for item in [self.lead, *self.others] for folder in sorted(build.designs(self.db, item))
+                 if (self.work / folder / "design.md").is_file()]
+        if (not named or not self.ancestor("HEAD", self.default_base())
+                or _read([*self.tools.git, "-C", str(self.work), "status", "--porcelain"], env=self.env).strip()):
+            return None
+        for item, folder in named:
+            if not self.design_checked(folder) and (ended := self.check_design(item, folder)):
+                return ended
+        # Read from the notes, not kept from the check: a run lost after it wrote them waits as well.
+        waits = build.bundle_asked(self.db, self.lead)
+        return self.finish("done", f"{build.NEEDS_ANSWER}sd:{self.lead} {waits}", empty=[]) if waits else None
+
+    def design_checked(self, folder: str) -> bool:
+        """Whether a note on an item of this repository records the check of the design in `folder`."""
+        mark, probe = f"{DESIGN_CHECKED}{folder}:", paths.keys(self.row["repo"])
+        return self.db.execute(
+            f"SELECT 1 FROM note JOIN item ON item.id = note.item WHERE item.repo IN ({paths.placeholders(probe)}) "
+            "AND note.kind = 'comment' AND substr(note.body, 1, ?) = ? LIMIT 1",
+            (*probe, len(mark), mark)).fetchone() is not None
+
+    def check_design(self, item: int, folder: str) -> dict | None:
+        """Run the one check of the design in `folder` and write its notes on the lead, whose questions hold the whole
+        bundle; the run's end at a usage limit, which the next claim checks again. A check with no answer is noted
+        as that, and the build goes on: it advises the build and is no gate."""
+        title, body = draft.item_text(self.db, item)
+        rulings = "\n".join(f"- {note['body'].strip()}" for note in standing_rulings(self.db.execute(
+            "SELECT id, item, body FROM note WHERE item = ? AND kind = 'decision' ORDER BY id", (item,)).fetchall()))
+        prompt = DESIGN_CHECK.format(design=f"{folder}/design.md", item=item, repo=self.row["repo"], title=title,
+                                     body=body.strip() or "(no body)", rulings=rulings or "(none)",
+                                     questions=draft.QUESTIONS_MAX)
+        out, limit = self.out("design"), min(self.timeout, draft.BUDGET_MINUTES * 60)
+        self.empty(out, "design")
+        try:
+            self.child(self.reader_argv(prompt), cwd=self.work, name="design", timeout=limit,
+                       env=builder_environment(self.env))
+            verdict = judge_reader(out.read_text(encoding="utf-8", errors="replace").split("\n"))
+        except TimedOut:
+            verdict = {"state": "timed_out", "why": f"it ran past {limit:g} s"}
+        final = verdict.get("final")
+        if final is not None:
+            self.once("cost", lambda: self.cost(final))
+        if verdict["state"] == "rate_limited":
+            # The hold on this host reads the limit's reset from the row (`build.hold_until`).
+            if not build.write(self.db, self.ident, final=json.dumps(final, sort_keys=True)[:65536]):
+                raise Lost
+            return self.finish(build.RATE_LIMITED, f"{verdict['why']}; log {out}")
+        parsed = draft.parse(final.get("result")) if final is not None and verdict["state"] == "pass" else None
+        why = verdict["why"] or "the reply has no `## Spec`, or a question short of two Option: lines or a recommended one"
+        said, questions = parsed or (f"{why}; log {out}", [])
+        count = "no answer" if parsed is None else f"{len(questions)} question(s)"
+
+        def write() -> None:
+            with transaction(self.db):
+                add_note(self.db, self.lead, "comment",
+                         f"{DESIGN_CHECKED}{folder}: {count} (build run {self.ident})\n\n{said[:8000]}")
+                for question in questions:  # `Build run <id>` opens a question that holds the bundle (`_asked_by`)
+                    add_note(self.db, self.lead, "question",
+                             f"Build run {self.ident}: the design check of {folder} asks: {question}")
+
+        self.once(f"design:{folder}", write)
+        return None
+
+    def reader_argv(self, prompt: str) -> list[str]:
+        """One headless call that holds `draft.TOOLS` only, with no MCP server: its reply is all it leaves."""
+        return [*self.tools.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
+                "--tools", *draft.TOOLS, "--permission-mode", "dontAsk", "--strict-mcp-config",
+                "--max-turns", str(draft.MAX_TURNS), "--model", self.row["model"] or build.OPUS]
 
     def brief(self) -> dict:
         items = [self.lead, *self.others]
