@@ -795,9 +795,11 @@ class Case(unittest.TestCase):
         rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
         return [row for row in rows if role is None or row["role"] == role]
 
-    def press(self, count=1):
+    def press(self, count=1, kinds=()):
         self.items = [create_item(self.db, kind="task", title=f"Build me {n}", repo=str(self.repo), status="ready")
                       for n in range(count)]
+        for item, kind in zip(self.items, kinds, strict=False):
+            workflow.edit_item(self.db, item, {"work_kind": kind}, who="operator")
         build.queue(self.db, self.items, who="operator")
         bundle = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                              root=self.root / "worktrees")
@@ -3413,8 +3415,8 @@ class Supervise(Case):
 
     def test_fix_rounds_past_the_third_escalate(self):
         """Pack sd:9264: early fix rounds run on the bundle's model; later ones run on the strongest model
-        (sd:10192), with no class added to the brief (sd:14520); every call runs at high effort (sd:14540)
-        and the park stays."""
+        (sd:10192), with no class added to the brief (sd:14520); a bundle that is not all mechanical runs every
+        call at high effort (sd:14540) and the park stays."""
         R = build_run.REVIEW_ROUNDS
         self.press()
         self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), self.fixed_ruling()],
@@ -3436,6 +3438,22 @@ class Supervise(Case):
         escalated = [body for (body,) in self.db.execute("SELECT body FROM note WHERE item = ?", (self.items[0],))
                      if "escalated" in body]
         self.assertEqual(len(escalated), 1, "the escalation is not recorded once on the run's item")
+
+    def test_an_all_mechanical_bundle_runs_at_medium_effort_until_its_fixes_escalate(self):
+        """sd:16452: an all-mechanical bundle builds and first fixes at medium effort, whatever model it claimed;
+        the escalated fix, and the opus call that replaces a refused one, run at high. A mixed bundle stays high."""
+        for kinds, model, effort in ((("mechanical", "mechanical"), None, "medium"),
+                                     (("mechanical", "mechanical"), "opus", "medium"),
+                                     (("mechanical", "normal"), None, "high")):
+            with self.subTest(kinds=kinds, model=model):
+                self.setUp()
+                with patch_family(build, "build_model", return_value=model):
+                    self.press(2, kinds=kinds)
+                self.write_pr()
+                self.plan(claude=["pass", "fix1", "rate_limited", "fix2"], sd_review=["blocking", "blocking", "clean"])
+                self.assertEqual(self.supervisor().run().get("step"), "enqueued")
+                calls = [call["argv"] for call in self.calls("claude")]
+                self.assertEqual([argv[argv.index("--effort") + 1] for argv in calls], [effort, effort, "high", "high"])
 
     def fallback_notes(self):
         return [body for (body,) in self.db.execute("SELECT body FROM note WHERE item = ?", (self.items[0],))

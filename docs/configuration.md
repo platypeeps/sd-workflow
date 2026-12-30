@@ -386,7 +386,8 @@ The reserved `sd` namespace declares these settings:
   the body or each design.md it names holds a failure table.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
-  all-mechanical bundle. Every builder call runs at high effort, whatever the model. It grants nothing.
+  all-mechanical bundle. An all-mechanical bundle runs at medium effort, whatever the model, until its
+  fix rounds escalate; every other builder call runs at high effort. It grants nothing.
 - `sd.lane_parallel`: how many lanes run at once on this machine, 1 to 8, counting runners an earlier hosted
   run started, since a runner outlives the run that started it. Absence reads 5; the gate's slots and load limit still hold lanes back below it. It grants nothing.
 - `sd.lane_train`: how many queued entries of one repository one lane run gates at once as a stack, and
@@ -449,7 +450,8 @@ The reserved `sd` namespace declares these settings:
   A machine with no database refuses `set`. It grants nothing; docs/sd-db-reference.md § Ticket guard has the cases.
 - `sd.preview`: the preview items whose unfinished work is on for everyone, as item ids, comma-separated, such as
   `15925,16000`. `SD_PREVIEW` adds ids for one process and removes none. Absence names none. A dashboard page
-  whose `Page.preview` is one of them registers when the server starts. A server that starts with `SD_PREVIEW` set is
+  whose `Page.preview` is one of them registers when the server starts. The item page's Preview panel adds and
+  removes one id. A server that starts with `SD_PREVIEW` set is
   a preview: a strip names the items and the data, live data is read-only, and a copy takes row edits alone.
   A row every machine reads; a row that does not read is unknown, never off. It grants nothing.
 

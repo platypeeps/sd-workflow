@@ -6,6 +6,7 @@ Start next (sd:5107) reads its plan at `/api/tasks/start-next` and posts the ite
 `/api/tasks/start-next/run` (`start_next`). The palette's why search (pack sd:6019) reads `/api/why?q=`: a path or a
 rule's text, to the items whose pages say why (`why_search`). Build (pack sd:6095) reads its dialog's plan at
 `/api/tasks/build/plan?items=1,2` and posts the items it showed, with their revisions, to `/api/tasks/build` (`builds`).
+An item page's Preview panel posts its four controls to `/api/tasks/preview` (sd:16352, `preview.request`).
 The decision queues (pack sd:7527) are one line on Today's Needs you now (sd:8013, `now_screen.triage_rows`)."""
 
 from __future__ import annotations
@@ -54,6 +55,12 @@ def _build(payload, principal):
     return builds.queue(payload)
 
 
+def _preview(payload, principal):
+    from ... import preview
+
+    return preview.request(payload)
+
+
 #: An item's page address (sd:11215).
 ITEM = r"/items/[1-9][0-9]{0,18}"
 
@@ -95,6 +102,7 @@ PAGE = Page(
     item="sd:2124",
     api=(Api("/api/tasks", _rows, query=True), Api("/api/tasks/start-next", _start_plan), Api("/api/tasks/start-next/run", write=_start),
          Api("/api/tasks/build/plan", _build_plan, query=True), Api("/api/tasks/build", write=_build),
+         Api("/api/tasks/preview", write=_preview),
          Api(pattern=r"/api/tasks/[1-9][0-9]{0,18}", example="/api/tasks/1", read=_details),
          Api("/api/tasks/sweep", write=_run_sweep), Api("/api/tasks/sweep/status", _sweeps),
          Api("/api/why", _why, query=True)),
