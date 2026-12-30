@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import unittest
 
 from sd_db import job_file
@@ -113,6 +116,14 @@ class TheJobFile(unittest.TestCase):
         for text in ("echo $(a\nJOB_TIMEOUT=0\n", "echo $(a # b)\nJOB_TIMEOUT=0\n", "echo `a\nJOB_TIMEOUT=0\n"):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "not told"):
                 job_file.read(text)
+
+    def test_a_substitution_with_no_end_is_refused_at_once(self):
+        """Each `$( )` after it matched in two ways, so 22 of them took 4 seconds and each more one doubled that."""
+        code = "import sys; from sd_db import job_file\ntry: job_file.read(sys.argv[1])\nexcept ValueError: print('refused')"
+        for text in ("A=$(b\n" + "x $(c d)\n" * 60, 'A="$(b ' + "$(c $(d)) " * 60):
+            with self.subTest(text=text[:9]):
+                ran = subprocess.run([sys.executable, "-c", code, text], capture_output=True, text=True, timeout=20, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+                self.assertEqual(ran.stdout, "refused\n", ran.stderr)
 
     def test_an_open_quote_is_no_answer(self):
         with self.assertRaisesRegex(ValueError, "a quote opened on line 2 is never closed"):

@@ -154,6 +154,10 @@ class TheFacets(health.Collectors, ScreenCase):
             "out=\\$(claude -p go --max-budget-usd 5 --allowedTools Read) || exit 1": ("1 tool", "$5", "not known"),
             "claude -p a --max-budget-usd 5; claude -p b": gaps,
             "claude -p a --max-budget-usd 5; claude -p b --max-budget-usd 6": ("no limit", "not read", "not known"),
+            "claude -p a --max-budget-usd 2; claude -p b --max-budget-usd 2": ("no limit", "$2 each", "not known"),
+            "gemini --prompt=go": ("not read", "not read", "not known"),
+            "claude --print=go": gaps,
+            "claude -p a --max-budget-usd 5; gemini --prompt=go": ("not read", "not read", "not known"),
         }.items():
             with self.subTest(command=command):
                 facets = self.schedules({"job": f'OLD_ARGS="--max-budget-usd 5 --allowedTools Read"\nJOB_COMMAND="{command}"\n'})["jobs"][0]["facets"]
@@ -200,7 +204,7 @@ class TheFacets(health.Collectors, ScreenCase):
                  **{f"JOB_COMMAND='{lead} $RUN'": None for lead in ("timeout 60", "env A=1", "caffeinate -i", "nice -n 10", "exec timeout -s KILL 5m", "env -iu X", "time -o x.log", "xargs")},
                  """JOB_COMMAND='timeout 60 xargs "$AGENT" -p'""": None, """JOB_COMMAND='/usr/bin/time -o x.log "$AGENT" -p go'""": None,
                  "JOB_COMMAND='exec x.sh $ARGS'": None, "JOB_COMMAND='timeout 60 $AGENT -p fix sh'": None,
-                 """JOB_COMMAND='timeout 60 "$AGENT" -p sh'""": None, "JOB_COMMAND='timeout 60 xargs claude -p'": None, "JOB_COMMAND='timeout 60 grep claude -p x'": None,
+                 """JOB_COMMAND='timeout 60 "$AGENT" -p sh'""": None, "JOB_COMMAND='timeout 60 xargs claude -p'": None, "JOB_COMMAND='xargs gemini --prompt=go'": None, "JOB_COMMAND='timeout 60 grep claude -p x'": None,
                  """JOB_COMMAND='xargs sh -c "claude -p"'""": None, "JOB_COMMAND='command eval claude -p'": None, "JOB_COMMAND='timeout 60 $A$B'": None, "JOB_COMMAND='timeout 60 $RUN sh x.sh'": None,
                  **{f"JOB_COMMAND='{line}'": None for line in ('timeout 60 "$DIR/tool" -p sh', 'timeout 60 "$AGENT" claude -p go', 'timeout 60 "$AGENT" sh x.sh', "env A=$B sh x.sh",
                     "timeout 60 -$FLAGS sh x.sh", 'exec "$AGENT"', 'env -S "claude -p go"', 'timeout "$T" sh x.sh',

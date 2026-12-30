@@ -110,7 +110,7 @@ def _agent(words: list[str]) -> list[str] | None:
         return None
     if program in AGENTS:
         starts = AGENTS[program]
-        if any(word in starts or "-p" in starts and re.fullmatch(r"-[a-z]*p", word) for word in given):
+        if any(word.split("=", 1)[0] in starts or "-p" in starts and re.fullmatch(r"-[a-z]*p", word) for word in given):
             return [program, *given]
         if any(MANY in word for word in given):
             raise Unread("the agent's arguments come from a value the file does not set")
@@ -118,7 +118,7 @@ def _agent(words: list[str]) -> list[str] | None:
     # Any other word after a wrapper may be a flag's value, so a later one that is hidden or starts a command may be the program.
     hides = names if program in {*WRAPPERS, "xargs"} else names[:1]
     if any(MANY in words[i] or name in STARTS and i and program not in STARTS for i, name in enumerate(hides)) or any(
-            any(word in RUNS or re.fullmatch(r"-[a-z]*p", word) for word in words[i + 1:]) for i, name in enumerate(names) if name in AGENTS or {ONE, MANY} & set(name) and i < len(hides)):
+            any(word.split("=", 1)[0] in RUNS or re.fullmatch(r"-[a-z]*p", word) for word in words[i + 1:]) for i, name in enumerate(names) if name in AGENTS or {ONE, MANY} & set(name) and i < len(hides)):
         raise Unread("the command starts its agent through another program or a variable")
     return None
 
@@ -300,6 +300,8 @@ def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
         limits, model = _prompt_scope if prompt else _command_scope, values.get("JOB_MODEL", "") if prompt else ""
         scope = _each(lambda run: limits(values, _arguments(run)), runs)
         spend = _each(lambda run: _spend(model, _arguments(run)), runs)
+        if len(runs) > 1 and spend["state"] == "ok":  # one budget holds one agent, not the job
+            spend = {**spend, "short": f"{spend['short']} each", "text": f"{spend['text']} The job runs {len(runs)} agents, and each has that limit."}
         proof = _proof(bool(prompt), values.get("JOB_RESULT_OK", ""))
     else:
         scope = _facet("ok", "script", "A plain command, run as you. The runner limits nothing it touches." + _where(values))

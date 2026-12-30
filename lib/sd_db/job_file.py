@@ -17,8 +17,8 @@ def _nested() -> tuple[str, str]:
     four deep. A deeper one, or one with no end, matches neither."""
     string, substitution = r"""\\.|'[^']*'|"(?:\\.|[^"\\$`])*\"""", r"`(?:\\.|[^`\\])*`"
     for _ in range(4):
-        plain = rf"""{string}|{substitution}|[^()'"\\`#]|(?<![\s;&|()])\#|(?<=[\s;&|()])\#[^\n]*(?=\n)"""  # a comment runs to its line's end
-        substitution = rf"""\$\((?:{plain}|\((?:{plain})*\))*\)|`(?:\\.|[^`\\])*`"""
+        plain = rf"""{string}|{substitution}|\$(?!\()|[^()'"\\$`#]|(?<![\s;&|()])\#|(?<=[\s;&|()])\#[^\n]*(?=\n)"""  # a comment runs to its line's end
+        substitution = rf"""\$\((?:{plain}|\((?:{plain})*+\))*+\)|`(?:\\.|[^`\\])*`"""
         string = rf"""\\.|'[^']*'|"(?:\\.|{substitution}|\$(?!\()|[^"\\$`])*\""""
     return string, substitution
 
