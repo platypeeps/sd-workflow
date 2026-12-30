@@ -15,7 +15,8 @@ const { html, put, plural, cells } = window.markup;
 // filter on Open, Hidden in Open | Hidden, kept as ?hidden=1 (sd:5753, sd:6701); an older #view=hidden link, from when they were a view, lands on it.
 // sd:15772: Contributions is a view of the GitHub page (github.js declares it; Settled is a view of Metrics, settled.js). This script shows its head and owns the
 // selection, the list keys and the address only while one of them shows.
-if (location.hash === '#view=settled') location.replace(`/metrics${location.search}#view=settled`); // Settled is a view of Metrics
+// Settled is a view of Metrics, a built-in plugin: off, there is nowhere to go (sd:16362).
+if (location.hash === '#view=settled' && (!window.SHELL_PAGES || window.SHELL_PAGES.Metrics)) location.replace(`/metrics${location.search}#view=settled`);
 if (location.hash === '#view=hidden') {
   const p = new URLSearchParams(location.search); p.set('hidden', '1');
   try { history.replaceState(history.state, '', `${location.pathname}?${p}#view=open`); } catch (_) {}

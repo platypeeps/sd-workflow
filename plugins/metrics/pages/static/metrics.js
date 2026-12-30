@@ -3,7 +3,7 @@
 // A part that did not read, and each panel no reader covers, is unknown with its reason.
 // sd:5473: CI health reads the merge lane's gate runs (metrics_screen._ci), not GitHub Actions. The flaky heads moved
 // to Today's Needs you (pack sd:7663).
-// Writes (sd:3387): Cap and Configure post /api/bills/<bill>/cap and /api/providers/configure with the revision the page
+// Writes (sd:3387): Cap and Configure post /api/metrics/cap and /api/metrics/providers with the revision the page
 // read (controls.revision). A 400 or 409 wrote nothing; any other failure, or no answer, leaves the outcome unknown.
 // build: bars are SVG rects sized by attribute, not CSSOM widths, and the age chart is the design's bar list only.
 // sd:5080, sd:11196: the panels sit in four shell views (shell.js, view:start): Spend (spend, usage, providers, the
@@ -600,11 +600,11 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
   // The cap field: none clears; a decimal goes as a number; anything else goes as typed, and the library refuses it (400).
   const capOf = typed => /^none$/i.test(typed) ? null : /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(typed) && Number.isFinite(Number(typed)) ? Number(typed) : typed;
   function cap(o, v) {
-    const path = `/api/bills/${encodeURIComponent(o.bill)}/cap`, before = o.control.cap_usd_month;
+    const path = '/api/metrics/cap', bill = o.bill, before = o.control.cap_usd_month;
     const to = o.control.write === 'clear' ? null : capOf((v && v.cap) || '');
     // A legacy clear has no inverse: set_cap refuses a cap on a bill a start entry is billed to.
-    return write(o, to == null ? 'Cap cleared' : `Cap set to ${typeof to === 'number' ? money(to) : to}`, path, { revision: o.revision, cap_usd_month: to },
-      o.control.write === 'set' ? answer => window.shell.post(path, { revision: answer.revision, cap_usd_month: before }) : null);
+    return write(o, to == null ? 'Cap cleared' : `Cap set to ${typeof to === 'number' ? money(to) : to}`, path, { bill, revision: o.revision, cap_usd_month: to },
+      o.control.write === 'set' ? answer => window.shell.post(path, { bill, revision: answer.revision, cap_usd_month: before }) : null);
   }
   // sd:16028: a reviewer's accepted over raised blocking findings, by severity; '' with no ruled finding.
   const precision = name => (DOC?.accuracy?.precision?.[name] || []).map(s => `${s.severity} ${s.accepted}/${s.raised} (${pct(s.accepted / s.raised)})`).join(', ');
@@ -629,8 +629,8 @@ window.PAGE_VIEWS = [{ id: 'cost', label: 'Cost and attention' }, { id: 'flow', 
     // sd:12212: the fallback order (Scoring's Suggest labels) rides along; an older server's read has none to send.
     const orders = { author: v.author ? names(v.author) : c.orders.author, reviewer: v.reviewer ? names(v.reviewer) : c.orders.reviewer,
       ...(v.fallback ? { fallback: names(v.fallback) } : c.orders.fallback ? { fallback: c.orders.fallback } : {}) };
-    return write(o, 'Providers configured', '/api/providers/configure', { revision: o.revision, enabled, orders },
-      answer => window.shell.post('/api/providers/configure', { revision: answer.revision, ...before }));
+    return write(o, 'Providers configured', '/api/metrics/providers', { revision: o.revision, enabled, orders },
+      answer => window.shell.post('/api/metrics/providers', { revision: answer.revision, ...before }));
   }
 
   function ranges() {
