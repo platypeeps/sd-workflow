@@ -249,6 +249,7 @@ class TheSteps(ScreenCase):
         self.watch.assert_not_called()
 
     def test_an_answer_that_says_its_outcome_is_unknown_ends_unknown(self):
+        with_built_ins(self)  # the Skills page is a plugin, and declares the command (sd:16356)
         note = self.opened("/api/skills/intake", {"source": "https://example.test/x"},
                            (502, {"error": "no answer", "outcome": "unknown"}))
         self.assertEqual(self.connection.execute("SELECT exit_code FROM note WHERE id=?", (note,)).fetchone()[0],

@@ -9,10 +9,11 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import routes, server, skills_screen
+from sd_dashboard import routes, server, skills_screen, v2
 from sd_db import registry, runner, skills_catalog
 from sd_db.writes import upsert_repo
 
+from .support import with_built_ins
 from .test_controls_actions import REGISTRY
 from .test_workflow_actions import BrowserSession
 
@@ -27,6 +28,7 @@ class SkillStates(BrowserSession):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)  # the Skills page is a plugin (sd:16356)
         root = Path(self.tmp.name).resolve()
         provider_file = root / "providers.yaml"
         provider_file.write_text(REGISTRY)
@@ -60,7 +62,7 @@ class SkillStates(BrowserSession):
         return next(skill for skill in skills_catalog.catalog(self.connection)["skills"] if skill["name"] == name)
 
     def act(self, name, action, **payload):
-        return self.post(f"/api/skills/{name}/{action}", {"revision": self.skill(name)["revision"], **payload})
+        return self.post("/api/skills/request", {"skill": name, "action": action, "revision": self.skill(name)["revision"], **payload})
 
     def reviewed(self, name):
         """A review filed through HTTP and answered by a fixture reviewer: the
@@ -161,13 +163,29 @@ class SkillStates(BrowserSession):
         self.assertEqual(self.builds(), 0)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_a_request_with_a_wrong_body_is_refused_and_files_nothing(self):
+        """The name and the action are the body's since sd:16356: each is checked before the catalog reads it."""
+        good = {"skill": "sd-candidate", "action": "promote", "revision": self.skill("sd-candidate")["revision"], "path_name": "build"}
+        before = self.snapshot()
+        for body in ({}, {"skill": "sd-candidate", "action": "promote"}, {**good, "extra": 1}, {**good, "skill": ["sd-candidate"]},
+                     {**good, "skill": None}, {**good, "action": ["promote"]}, {**good, "action": {}}, {**good, "action": "apply"},
+                     {**good, "path_name": ["build"]}, {**good, "path_name": "no-such-path"}):
+            with self.subTest(body=body):
+                status, _, out = self.post("/api/skills/request", body)
+                self.assertEqual(status, 400, out)
+        for name in ("sd-cand", "../sd-candidate", ""):
+            with self.subTest(name=name):
+                self.assertIn(self.post("/api/skills/request", {**good, "skill": name})[0], (400, 404, 409))
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.post("/api/skills/request", good)[0], 200)
+
     def test_the_skill_arms_of_the_dashboard_call_no_git_or_gh(self):
         """Criterion 13's `no git or gh call`, narrowed the way the pack's
         #775 narrowed it: the screen and the two route arms name none of
-        the mutation surfaces. The arms are the handlers the route tables
-        give the two skill addresses (sd:13600), so a moved route still lands."""
-        arms = [inspect.getsource(routes.route_for("POST", path)[0].handler)
-                for path in ("/api/skills/sd-review/review", "/api/skill-reviews/1/apply")]
+        the mutation surfaces. The arms are the handlers the Skills page
+        and the route table give the two addresses (sd:13600), so a moved route still lands."""
+        arms = [inspect.getsource(v2.action("/api/skills/request").write),
+                inspect.getsource(routes.route_for("POST", "/api/skill-reviews/1/apply")[0].handler)]
         self.assertEqual(len(set(arms)), 2, arms)
         banned = re.compile(r"--method|git push|pr create|subprocess")
         for text in [inspect.getsource(skills_screen), *arms]:
