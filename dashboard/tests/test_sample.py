@@ -288,13 +288,13 @@ class TheReads(unittest.TestCase):
         """Every address a GET answers that is no page: the two tables, and the files that are served by prefix."""
         found = {route.example for routes in ROUTES.values() for route in routes if route.method == "GET"}
         found |= {route.example or route.path for page in v2.registry.PAGES for route in page.api if route.read}
-        return found | {"/api/briefs", "/api/decide/decisions", "/api/decide/review", "/api/notes", "/api/vault/areas", "/api/vault/learning", "/api/metrics", "/api/skills", "/api/skills/intake/repos", "/documents/1", "/designs/a.html", "/lane-shots/a/b.png", "/research/deck/a", "/research/source/a",
+        return found | {"/api/activity", "/api/briefs", "/api/decide/decisions", "/api/decide/review", "/api/notes", "/api/vault/areas", "/api/vault/learning", "/api/metrics", "/api/skills", "/api/skills/intake/repos", "/documents/1", "/designs/a.html", "/lane-shots/a/b.png", "/research/deck/a", "/research/source/a",
                         "/studio/files/1", "/api/machines", "/api/machines/toolbox", "/api/machines/summary", "/api/no-such-read"}
 
     def test_a_read_of_this_machine_is_refused(self):
         off = [path for path in sorted(self.addresses()) if self.read(path)[0] == 403]
         for path in ("/api/management", "/api/management/research", "/api/machines", "/api/health/summary", "/api/machines/toolbox", "/api/machines/summary",
-                     "/api/github/protection", "/api/skills", "/api/skills/intake/repos", "/api/briefs", "/api/decide/decisions", "/api/decide/review", "/api/notes", "/api/vault/areas", "/api/vault/learning", "/api/metrics", "/api/tasks/start-next",
+                     "/api/github/protection", "/api/skills", "/api/skills/intake/repos", "/api/activity", "/api/briefs", "/api/decide/decisions", "/api/decide/review", "/api/notes", "/api/vault/areas", "/api/vault/learning", "/api/metrics", "/api/tasks/start-next",
                      "/api/settings/plugins/preview", "/api/place/acme/overview", "/api/why", "/documents/1", "/designs/a.html",
                      "/lane-shots/a/b.png", "/research/deck/a", "/research/source/a", "/studio/files/1", "/api/no-such-read"):
             with self.subTest(path=path):
@@ -303,10 +303,10 @@ class TheReads(unittest.TestCase):
 
     def test_a_page_that_is_on_touches_only_the_sample(self):
         on = [path for path in sorted(self.addresses()) if self.read(path)[0] != 403]
-        for path in ("/api/now", "/api/queue", "/api/tasks", "/api/tasks/1", "/api/help", "/api/activity"):
+        for path in ("/api/now", "/api/queue", "/api/tasks", "/api/tasks/1", "/api/help"):
             self.assertIn(path, on)
         pages = [route for page in v2.registry.PAGES for route in page.routes]
-        for path in [*on, *pages, "/ui/sections.js", "/api/tasks?done=1", "/api/queue/builds?show=all", "/api/activity?range=7d"]:
+        for path in [*on, *pages, "/ui/sections.js", "/api/tasks?done=1", "/api/queue/builds?show=all"]:
             with self.subTest(path=path):
                 _, body, found = self.touched(path)
                 self.assertEqual(found, [])

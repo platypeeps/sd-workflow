@@ -6,7 +6,7 @@ out (Run now, Publish now, Build deck, Import to Slides, Run sweep, ...) go thro
 `COMMANDS` names the core's and each page its own (`Page.commands`, sd:13737). A route that only writes the database (hide, acknowledge, a note, a setting) is no command; nor
 is a chat question, which runs nothing, or a plugin page's route that journals itself, such as a Home Assistant call.
 
-The record is the palette's shape, so Activity and `/api/executions/<note>` read it with no second reader: `version` 1,
+The record is the palette's shape, so Activity and `/api/activity/executions/<note>` read it with no second reader: `version` 1,
 `note` its own id, `command` the button's label and target, `scope` `dashboard`, and `output_path` a
 `<database folder>/executions/<hex>.log` that `runner_exec.open_output` creates. In order:
 

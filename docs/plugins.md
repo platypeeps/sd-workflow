@@ -110,7 +110,7 @@ The sidebar lists a view named Overview first, then the rest by name. Give a sta
 `Page(issues=fn)` adds rows to "Your tickets" on the Tickets dashboard. `fn(read)` returns rows of `{key, title}`.
 A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`. Tickets is a built-in plugin: while it is off, nothing calls `fn`.
 
-`Page(events=fn)` adds one kind to Activity and one lane to the Timeline on Today, named after the page. Activity gives it a lamp, a filter and a count.
+`Page(events=fn)` adds one kind to Activity and one lane to the Timeline on Today, named after the page. Both need the built-in plugin Activity on. Activity gives it a lamp, a filter and a count.
 `fn(read)` returns rows of `{key, time, title, state}`. A row may also carry `detail` and `url`.
 
 - `key` names the row within your plugin, once per row. Another plugin may use the same key.
@@ -300,7 +300,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Skills, at `plugins/skills/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Metrics, at `plugins/metrics/`, Tickets, at `plugins/issues/`, Jira, at `plugins/jira/`, Decide, at `plugins/decide/`, and Machines, at `plugins/machines/`, are built in; each is also a plugin to read as an example.
+Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Skills, at `plugins/skills/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Metrics, at `plugins/metrics/`, Tickets, at `plugins/issues/`, Jira, at `plugins/jira/`, Decide, at `plugins/decide/`, Machines, at `plugins/machines/`, and Activity, at `plugins/activity/`, are built in; each is also a plugin to read as an example.
 Sessions has no page. It answers Fix, and turning it off also takes away each button that starts a Claude session.
 Jira has no page either. Off, no sync asks Jira, no list shows a Jira ticket, and a task has no File Jira issue.
 

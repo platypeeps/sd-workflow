@@ -447,22 +447,6 @@ def _get_palette(handler, context, match, split, parameters, connection):
         return handler._json(400, {"error": str(error)})
 
 
-def _get_execution(handler, context, match, split, parameters, connection):
-    from sd_db import runner_exec
-
-    if not handler._session(context):
-        return handler._json(403, {"error": f"Reload the page to read command details: {SESSION_ENDED}"})
-    try:
-        if set(parameters) - {"offset"} or any(len(values) != 1 for values in parameters.values()):
-            raise ValueError("Provide one output offset.")
-        offset = parameters.get("offset", ["0"])[0]
-        if not re.fullmatch(r"[0-9]{1,10}", offset):
-            raise ValueError("Invalid output offset.")
-        return handler._json(200, runner_exec.read_execution(connection, int(match[1]), offset=int(offset)))
-    except (ValueError, SdDbError) as error:
-        return handler._json(400, {"error": str(error)})
-
-
 def _get_now(handler, context, match, split, parameters, connection):
     from . import now_screen, queue_screen
 
@@ -620,8 +604,7 @@ ROUTES: dict[str, tuple[Route, ...]] = {
               _post_palette_run),
         Route("POST", r"/api/skill-reviews/([1-9][0-9]*)/apply", "/api/skill-reviews/1/apply", _post_skill_review),
     ),
-    "activity": (
-        Route("GET", r"/api/executions/([1-9][0-9]{0,18})", "/api/executions/1", _get_execution),
+    "jobs": (
         Route("POST", r"/api/(jobs|builds)/([a-z0-9][a-z0-9_-]{0,99})/(retry|cancel)", "/api/jobs/backup/retry",
               _post_operation),
     ),
