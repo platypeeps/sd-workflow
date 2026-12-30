@@ -42,7 +42,7 @@ __all__ = ["LOADED", "SKIPPED", "install", "load", "read"]
 LIST_SECONDS = 30.0
 
 #: Each plugin read at the start: `{prefix, root, head, name, area_key, repos_key, routes}`; `area_key` says that its
-#: manifest declares the `area` key (sd:16137, `places.setting_areas`), `repos_key` the `repos` key (`places.repos_unread`).
+#: manifest declares the `area` key (sd:16137, `places.setting_areas`), `repos_key` the `repos` key (`places.plugin_repos`).
 LOADED: list[dict] = []
 #: Each plugin whose pages were skipped: `{prefix, root, head, why}`.
 SKIPPED: list[dict] = []

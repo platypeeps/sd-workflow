@@ -115,12 +115,9 @@ def checkout(connection, scope: str, row: dict | None) -> Path:
         directory = CHECKOUT
         if scope in places.plugin_areas():
             found = places.realms(connection)
-            unread = places.repos_unread(scope)
             # A skipped line may be this area's own, so it counts while no line that read names the area.
-            if not unread and found["problems"] and all(realm["id"] != scope for realm in found["list"]):
-                unread = f"{found['source']}: {found['problems'][0]}"
-            if unread:
-                raise OSError(f"the {scope} scope's checkout is not known: {unread}")
+            if found["problems"] and all(realm["id"] != scope for realm in found["list"]):
+                raise OSError(f"the {scope} scope's checkout is not known: {found['source']}: {found['problems'][0]}")
             held = [each["path"] for each in repos.registered(connection)
                     if places.realm_of(each["path"], "chat", found["list"]) == scope]
             directory = paths.expand(held[0]) if len(held) == 1 else CHECKOUT

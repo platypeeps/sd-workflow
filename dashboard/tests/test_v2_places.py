@@ -800,6 +800,31 @@ class TheAreas(RealmFixture):
         rows = {row["id"]: (row["realm"], row["place"]) for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertEqual(rows[self.hoa_item], ("personal", "personal"))
 
+    def test_a_plugins_repos_key_that_did_not_read_leaves_its_rows_unknown_not_personal(self):
+        """Review of sd:16355: the failed read was dropped, so the area's rows sat in Personal and its own page was empty,
+        both unsaid. A plugin that declares no such key names no repos, which is no failed read."""
+        self.plugins(plugin_page("Board", "board"))
+        self.pack.side_effect = ValueError("database is locked")
+        why = "board.repos did not read: database is locked"
+        for text in ("realm|lab|Lab|/repos/lab\n", None):
+            self.realms_row(text)
+            with self.subTest(text=text), mock.patch.object(v2_plugins, "LOADED", [{"prefix": "board", "repos_key": True}]):
+                places._REPOS["at"] = float("-inf")
+                found = places.realms(self.connection)
+                self.assertEqual((found["state"], found["problems"], found["list"]), ("error", [why], []))
+                area = places.placer(self.connection)
+                self.assertEqual((area(repo="/repos/hoa"), area(repo="/repos/hoa", own="board"), area()), (None, "board", "personal"))
+                rows = {row["id"]: (row["realm"], row["place"]) for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+                self.assertEqual(rows[self.hoa_item], (None, None))
+                for view in (places.tasks, places.briefs):
+                    for place in ("board", "personal"):
+                        doc = view(self.connection, place, now=NOW)
+                        self.assertEqual((doc["state"], doc["reason"], doc["rows"]), ("error", f"realms {why}", []))
+        with mock.patch.object(v2_plugins, "LOADED", [{"prefix": "board", "repos_key": False}]):
+            places._REPOS["at"] = float("-inf")
+            self.assertEqual(places.realms(self.connection)["state"], "missing")
+            self.assertEqual(places.placer(self.connection)(repo="/repos/hoa"), "personal")
+
     def test_an_item_s_own_area_names_a_plugin_area(self):
         """sd:16355: an item whose `area` field holds a plugin area's id is in that area, with no repo list and no realm
         line for it; an area no plugin and no realm line names is not configured, never an empty list."""

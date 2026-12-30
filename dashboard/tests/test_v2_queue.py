@@ -346,6 +346,9 @@ class TheRows(Lane, ScreenCase):
         unread = {"state": "error", "source": "dashboard.realms", "problems": ["locked"], "list": []}
         with mock.patch("sd_dashboard.places.realms", return_value=unread):
             self.assertEqual([lane["realm"] for lane in queue_screen.document(self.connection, now=NOW)["lanes"]], [None])
+        # Review of sd:16355: a plugin's own `repos` key that did not read is the same unknown, never Personal.
+        with mock.patch.object(places, "plugin_repos", return_value={"board": "board.repos did not read: locked"}):
+            self.assertEqual([lane["realm"] for lane in queue_screen.document(self.connection, now=NOW)["lanes"]], [None])
 
     def test_the_lane_of_a_checkout_a_plugin_names_is_its_areas(self):
         """pack sd:7687, sd:16355: a plugin's own checkout's lane is its area's, as its items are on Tasks, with or
