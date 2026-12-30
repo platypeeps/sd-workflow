@@ -2180,7 +2180,7 @@ change('det-exp', 'of:7'); await flush(); change('det-exp', ''); await flush();
 open({ask}); await flush(); R.ask = ELS.details.html;
 change('det-exp-row', ' https://example.test/3cff52b15782806aacb0ca0c8f41524b '); await flush();
 change('det-exp-row', ''); await flush(); change('det-exp', 'off'); await flush();
-open({port}); await flush(); R.port = ELS.details.html;""", self.ECHO)
+open({port}); await flush(); R.port = ELS.details.html;""", self.ECHO.replace("/api/items/", "/api/project/items/"))
         html = out["R"]["plan"]
         self.assertIn('<h3><label for="det-exp">Experiments</label> ', html)
         self.assertIn('<select id="det-exp" class="fld"><option value="" selected>not projected</option>'
