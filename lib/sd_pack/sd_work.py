@@ -340,7 +340,9 @@ def _designate(sd_db: Any, args: argparse.Namespace, connection: Any, who: str,
     if _edit_changes(args):
         raise WorkRefusal("give --experiment without other changes; edit the rest in a second command")
     import sd_db.projection as projection
+    import sd_main_plugin  # noqa: PLC0415 - only this edit is a built-in plugin's (sd:16364)
 
+    sd_main_plugin.refuse_off("project", "Experiments")
     return projection.designate(connection, args.item, args.experiment, who=who, expected_revision=revision)
 
 

@@ -2,7 +2,7 @@
 
 The Details link `fields.experiments.url` in Published and read the item's
 designation, with the designated experiments a task can join. The Experiments
-field posts `POST /api/items/<n>/experiment`, whose `experiment` list holds the
+field posts `POST /api/project/items/<n>/experiment`, whose `experiment` list holds the
 values `sd task edit <n> --experiment` takes, to `projection.designate`.
 Nothing here reaches Notion: the pack's projection only writes the item row.
 """
@@ -14,8 +14,9 @@ import sys
 from unittest.mock import patch
 
 from sd_dashboard import tasks_screen
+from sd_dashboard.v2 import plugins
 from sd_db import projection, workflow
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, built_ins_off, with_built_ins
 from test_workflow_actions import BrowserSession
 
 ROW = "3c9f52b1-5782-81a7-a466-fb0e2df4d928"
@@ -25,6 +26,7 @@ URL = "https://example.test/3c9f52b1578281a7a466fb0e2df4d928"
 class Seeded:
     def setUp(self):
         super().setUp()
+        with_built_ins(self)  # the projection is the Experiments part's (sd:16364)
         self.experiment = self.item("An experiment", kind="task")
         self.task = self.item("A task", kind="task")
         self.other = self.item("Another experiment", kind="task")
@@ -66,6 +68,17 @@ class TheDetails(Seeded, ScreenCase):
         self.recorded(self.experiment, "javascript:alert(1)")
         self.assertIsNone(tasks_screen.details(self.connection, self.experiment, now=NOW)["published"][0]["links"][0]["href"])
 
+    def test_off_the_details_offer_no_designation_and_keep_the_row_a_drain_recorded(self):
+        """sd:16364: no field, not a reason; the recorded row is the item's own data."""
+        self.designate(self.experiment, "yes")
+        self.recorded(self.experiment)
+        built_ins_off()
+        plugins.install()
+        with patch.object(projection, "designation", side_effect=AssertionError("the projection was read")):
+            got = tasks_screen.details(self.connection, self.experiment, now=NOW)
+        self.assertIsNone(got["experiment"])
+        self.assertEqual([p["title"] for p in got["published"]], ["Experiments row"])
+
     def test_the_designation_and_the_experiments_a_task_can_join(self):
         self.assertEqual(tasks_screen.details(self.connection, self.task, now=NOW)["experiment"],
                          {"value": None, "row": None, "choices": [], "reason": None})
@@ -104,7 +117,7 @@ class TheRoute(Seeded, BrowserSession):
         return workflow.item_state(self.connection, item)["revision"]
 
     def post_experiment(self, item, specs, revision=None):
-        return self.post(f"/api/items/{item}/experiment",
+        return self.post(f"/api/project/items/{item}/experiment",
                          {"experiment": specs, "revision": revision or self.revision(item)})
 
     def test_the_route_designates_as_sd_task_edit_does(self):
@@ -121,6 +134,21 @@ class TheRoute(Seeded, BrowserSession):
         self.assertEqual(status, 200, out)
         self.assertNotIn("row", self.held(self.task))
 
+    def test_off_the_address_answers_404_and_so_does_the_one_it_had_before(self):
+        body = {"experiment": ["yes"], "revision": self.revision(self.task)}
+        self.assertEqual(self.post(f"/api/items/{self.task}/experiment", body)[0], 404)
+        built_ins_off()
+        plugins.install()
+        self.assertEqual(self.post(f"/api/project/items/{self.task}/experiment", body)[0], 404)
+        self.assertIsNone(self.held(self.task))
+
+    def test_an_item_no_row_holds_and_a_body_with_no_revision_are_refused(self):
+        self.assertEqual(self.post_experiment("9" * 19, ["yes"], "0" * 64)[0], 404)
+        for revision in (None, 7, "", "Z" * 64):
+            with self.subTest(revision=revision):
+                self.assertEqual(self.post(f"/api/project/items/{self.task}/experiment", {"experiment": ["yes"], "revision": revision})[0], 400)
+        self.assertIsNone(self.held(self.task))
+
     def test_a_refused_value_answers_400_and_writes_nothing(self):
         before = self.revision(self.task)
         for specs in ([f"of:{self.other}"], ["of:" + str(self.task)], ["sideways"], ["yes", "off"], [], "yes", [1],
@@ -129,7 +157,7 @@ class TheRoute(Seeded, BrowserSession):
                 status, _, out = self.post_experiment(self.task, specs, before)
                 self.assertEqual(status, 400, out)
                 self.assertEqual(self.revision(self.task), before)
-        status, _, out = self.post(f"/api/items/{self.task}/experiment",
+        status, _, out = self.post(f"/api/project/items/{self.task}/experiment",
                                    {"experiment": ["yes"], "title": "x", "revision": before})
         self.assertEqual(status, 400, out)
         self.assertIsNone(self.held(self.task))

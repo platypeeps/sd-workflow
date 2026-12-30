@@ -1,5 +1,9 @@
 """A real SQLite claim with connector-shaped failures and native readback."""
 
+import argparse
+import contextlib
+import importlib
+import io
 import json
 import os
 import sqlite3
@@ -7,8 +11,9 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import sd_db
 from sd_db import publication as pub
 from sd_db import upsert_item
 from sd_db.publication_render import md_to_html
@@ -92,6 +97,66 @@ class Publication(WritingCase):
         self.assertEqual(piece_state(self.db, self.item)["item"]["stage"], "published")
         self.assertFalse(result["active"])
         self.assertEqual(self.verify(claim, published=True), result)
+
+    def test_a_claim_made_before_off_finishes_after_on(self):
+        """sd:16364: Publishing turned off between a claim's write and its receipt. Each `sd writing publication-*` verb
+        refuses with exit 2 and the claim stays as it was. On again, the write is not sent twice and the claim finishes."""
+        lib = str(Path(sd_db.__file__).resolve().parents[1] / "sd_pack")
+        self.enterContext(patch.object(sys, "path", [lib, *sys.path]))
+        cli, base = importlib.import_module("sd_writing"), importlib.import_module("sd_main_base")
+        config = self.root / "config/sd-ai-command-pack/config.json"
+        config.parent.mkdir(parents=True)
+        parser = argparse.ArgumentParser()
+        cli.register(parser.add_subparsers(required=True))
+        open_ = Mock(side_effect=lambda library, write=False: sd_db.connect(self.path))
+        for patcher in (patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "config")}),
+                        patch.object(cli.sd_handoff_rows, "library", return_value=sd_db),
+                        patch.object(cli.sd_handoff_rows, "connect", open_),
+                        patch.object(cli.sd_lib, "repo_root", return_value=self.repo),
+                        patch.object(cli.sd_lib, "main_worktree_root", return_value=self.repo),
+                        patch.object(cli.sd_lib, "stored_repo", return_value=str(self.repo))):
+            self.enterContext(patcher)
+
+        def off(*prefixes):
+            config.write_text(json.dumps({"plugins_off": list(prefixes)}), encoding="utf-8")
+
+        def held(name, value):
+            (self.root / name).write_text(json.dumps(value), encoding="utf-8")
+            return str(self.root / name)
+
+        def verb(name, *argv):
+            args = parser.parse_args(["writing", f"publication-{name}", "--piece", self.piece, *argv, "--json"])
+            with contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(io.StringIO()):
+                args.handler(args)
+            return json.loads(said.getvalue())
+
+        context = held("context.json", self.context)
+        claim = verb("claim", "--payload-file", held("payload.json", self.payload), "--context-file", context)["claim"]
+        sent = verb("dispatch", "--claim", claim, "--context-file", context, "--confirmed")
+        self.assertTrue(sent["execute"])
+        receipt = ("receipt", "--claim", claim, "--operation", sent["operation"], "--receipt-file", held("receipt.json", {
+            "success": True, "converted": True, "mimeType": pub.NATIVE, "fileId": "doc-1"}))
+        dispatch = ("dispatch", "--claim", claim, "--context-file", context, "--confirmed")
+        reconcile = ("reconcile", "--claim", claim, "--context-file", context, "--evidence-file")
+        before = "\n".join(self.db.iterdump())
+        off("publish")
+        open_.reset_mock()
+        for argv in (receipt, dispatch, (*reconcile, held("evidence.json", self.evidence(claim))), ("status", "--claim", claim),
+                     ("render",), ("recover",), ("abandon", "--claim", claim, "--reason", "off"),
+                     ("claim", "--payload-file", str(self.root / "payload.json"), "--context-file", context)):
+            with self.subTest(verb=argv[0]), self.assertRaisesRegex(base.UsageError, "^Publishing is off on this machine, so nothing"):
+                verb(*argv)
+        open_.assert_not_called()
+        self.assertEqual("\n".join(self.db.iterdump()), before)
+        off()
+        self.assertFalse(verb(*dispatch)["execute"], "the write sent before off is not sent again")
+        verb(*receipt)
+        verb(*reconcile, held("evidence.json", self.evidence(claim)))
+        move = verb(*dispatch)
+        verb("receipt", "--claim", claim, "--operation", move["operation"], "--receipt-file",
+             held("moved.json", {"success": True, "id": "doc-1"}))
+        done = verb(*reconcile, held("evidence.json", self.evidence(claim, published=True)))
+        self.assertEqual((done["phase"], done["active"]), ("published", False))
 
     def test_lost_import_never_automatically_creates_again(self):
         claim = self.claim()

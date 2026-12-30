@@ -870,7 +870,7 @@
       if (id === 'det-exp' || id === 'det-exp-row') { const x = detOf(t)?.experiment, r = v.trim();
         const spec = id === 'det-exp' ? (v && v !== x?.value ? v : null) : r === (x?.row || '') ? null : r ? `row:${r}` : 'new';
         if (!spec) return false;
-        write(t.key, y => `/api/items/${y.id}/experiment`, { experiment: [spec] }).then(() => toast(`${label(t)} experiments → ${spec} · sd task edit ${t.id} --experiment ${window.shell.shq(spec)}`),
+        write(t.key, y => `/api/project/items/${y.id}/experiment`, { experiment: [spec] }).then(() => toast(`${label(t)} experiments → ${spec} · sd task edit ${t.id} --experiment ${window.shell.shq(spec)}`),
           err => { failed(label(t), err); err.status === 409 ? refused() : redrawDet(t.id); });
         return true; }
       // sd:6231: a move to a kind that carries no repository clears the repo in the same edit, as sd task edit --kind needs

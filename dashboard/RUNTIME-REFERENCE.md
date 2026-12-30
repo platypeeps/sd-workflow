@@ -192,6 +192,7 @@ The start (`sd_dashboard/sweep.py`, `spawn`) adds `~/.local/bin` to the LaunchAg
 A plugin page starts its own sweep through the same `spawn`, as an area's plugin does with its own checkout's `tools/sweep.py run` (sd:14967).
 It reads its filters from the workflow database's `sweep.<realm>.*` settings (sd:5109, Settings edits them) and `google.accounts.<realm>.email` from that database or the pack's config.json; it files its brief with `sd reports brief add`, under this checkout.
 Publishing (sd:5102, `publishing.py`, `publish_drain.py`) uses the research plugin's mirror queue and receipts; it adds no store. While the plugin is not registered, a tick is refused, a write queues nothing, and each says so.
+Publish to and Publish now are the Publishing plugin's (`plugins/publish/`); off, neither is drawn and nothing is queued.
 Publish to on Documents adds the contract's `drive=dict()` or `notion=dict()` key to a trusted `research.conf.py` entry, then runs the plugin's `sd-research-kit publish`.
 Publish to on Briefs writes `fields.publish.<channel>` on the item and calls the pack's `enqueue_briefs`; each brief add queues it again.
 Unticking either calls the pack's `enqueue_trash` first, then drops the key or field; the next drain moves that one copy to the trash.

@@ -18,7 +18,8 @@ const KINDS = ['report', 'research', 'design', 'dashboard'];
 const FRESH = { today: 'modified today', week: '1–7 days', older: 'older than 7 days', stale: 'render-stale' };
 function days(iso) { return Math.floor((Date.parse(new Date(OBSERVED).toISOString().slice(0, 10)) - Date.parse(iso.slice(0, 10))) / 864e5); }
 // A destination is on when the row designates it or already holds a copy there; a row with neither is None.
-const DEST = { drive: ['Drive', 'triangle'], notion: ['Notion', 'box'], none: ['None', ''] };
+// None is offered while Publishing is off (sd:16364), so an old ?dest= hides no row.
+const DEST = window.commands.publishing() ? { drive: ['Drive', 'triangle'], notion: ['Notion', 'box'], none: ['None', ''] } : {};
 function dests(d) {
   const p = d.pub || {}, on = ['drive', 'notion'].filter(ch => (p.choice && p.choice[ch]) || (p.copies || []).some(c => c.channel === ch));
   return on.length ? on : ['none'];
@@ -85,7 +86,7 @@ function renderFacets() {
   put(facets, html`${P('repo', 'Repo', shownRoots().map(r => [r.key, LABEL[r.key] || r.key, facetCount('repo', r.key), r.n === 0 ? `Nothing generated yet in ${r.path}` : '']), F.repo, { multi: true, help: hiddenRoots() })}${
     P('kind', 'Kind', KINDS.map(k => [k, k, facetCount('kind', k), KIND_OFF(k)]), F.kind, { multi: true, help: kindHelp })}${
     P('fresh', 'Freshness', Object.entries(FRESH).map(([k, l]) => [k, l, facetCount('fresh', k)]), F.fresh, { multi: true })}${
-    P('dest', 'Destination', Object.entries(DEST).map(([k, [l]]) => [k, l, facetCount('dest', k)]), F.dest, { multi: true })}${
+    window.commands.publishing() ? P('dest', 'Destination', Object.entries(DEST).map(([k, [l]]) => [k, l, facetCount('dest', k)]), F.dest, { multi: true }) : ''}${
     seg}`);
 }
 // The fold of hidden roots, each with Unhide root; it stays open across a reread while the operator has it open.
@@ -241,7 +242,7 @@ const ROOT_CMDS = [
     cli: () => ROOT_CLI, run: o => rootView(o, { hidden: false }).then(() => `Unhidden: ${o.label}`), undo: o => rootView(o, { hidden: true }) },
 ];
 // Publish to and Publish now (sd:5102): commands.js declares both, for a research-kit document here and a brief on Briefs.
-const PUBLISH_CMDS = window.commands.publishCommands('document', { base: '/api/documents', payload: o => ({ root: o.key, file: o.file }), reread: () => reading.reread(),
+const PUBLISH_CMDS = window.commands.publishCommands('document', { base: '/api/publish/documents', payload: o => ({ root: o.key, file: o.file }), reread: () => reading.reread(),
   cli: (o, channel) => `add ${channel}=dict() to the ${o.file.replace(/\.html$/, '')} entry in research.conf.py, then: cd ${shq(checkoutOf(o))} && sd-research-kit publish` });
 // Render (sd:5884) runs as Research's does: POST /api/research/render with the root's checkout key (`render`), then one
 // poll per run until it settles. One render at a time: Render is off while a run goes. When it ends, the rows are read again.

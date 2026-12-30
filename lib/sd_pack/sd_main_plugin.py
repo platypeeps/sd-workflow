@@ -93,10 +93,16 @@ def registry(config: dict[str, object]) -> list[str]:
             *(root for prefix, root in ours.items() if prefix not in off)]
 
 
+def is_off(prefix: str) -> bool:
+    """Whether this machine turned the built-in `prefix` off."""
+
+    return prefix in turned_off(sd_lib.machine_config())
+
+
 def refuse_off(prefix: str, name: str) -> None:
     """Refuse a verb of the built-in `prefix`, which people call `name`, while it is off here; before it writes."""
 
-    if prefix in turned_off(sd_lib.machine_config()):
+    if is_off(prefix):
         raise UsageError(f"{name} is off on this machine, so nothing was written: turn it on in Settings, Plugins")
 
 

@@ -2202,7 +2202,7 @@ change('det-exp', 'of:7'); await flush(); change('det-exp', ''); await flush();
 open({ask}); await flush(); R.ask = ELS.details.html;
 change('det-exp-row', ' https://example.test/3cff52b15782806aacb0ca0c8f41524b '); await flush();
 change('det-exp-row', ''); await flush(); change('det-exp', 'off'); await flush();
-open({port}); await flush(); R.port = ELS.details.html;""", self.ECHO)
+open({port}); await flush(); R.port = ELS.details.html;""", self.ECHO.replace("/api/items/", "/api/project/items/"))
         html = out["R"]["plan"]
         self.assertIn('<h3><label for="det-exp">Experiments</label> ', html)
         self.assertIn('<select id="det-exp" class="fld"><option value="" selected>not projected</option>'
@@ -2215,10 +2215,10 @@ open({port}); await flush(); R.port = ELS.details.html;""", self.ECHO)
         self.assertIn('<p class="why" id="det-exp-off">this sd_db has no projection; update the command pack.</p>', out["R"]["port"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
         self.assertEqual(bodies, [
-            (f"/api/items/{plan}/experiment", {"experiment": ["of:7"]}),
-            (f"/api/items/{ask}/experiment", {"experiment": ["row:https://example.test/3cff52b15782806aacb0ca0c8f41524b"]}),
-            (f"/api/items/{ask}/experiment", {"experiment": ["new"]}),
-            (f"/api/items/{ask}/experiment", {"experiment": ["off"]})])
+            (f"/api/project/items/{plan}/experiment", {"experiment": ["of:7"]}),
+            (f"/api/project/items/{ask}/experiment", {"experiment": ["row:https://example.test/3cff52b15782806aacb0ca0c8f41524b"]}),
+            (f"/api/project/items/{ask}/experiment", {"experiment": ["new"]}),
+            (f"/api/project/items/{ask}/experiment", {"experiment": ["off"]})])
         msgs = [t[0] for t in out["toasts"]]
         self.assertIn(f"#{plan} experiments → of:7 · sd task edit {plan} --experiment 'of:7'", msgs)
         self.assertIn(f"#{ask} experiments → new · sd task edit {ask} --experiment 'new'", msgs)

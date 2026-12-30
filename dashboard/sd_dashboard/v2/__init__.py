@@ -79,7 +79,7 @@ ASSETS = _enumerate()
 
 
 def part(section: str) -> bool:
-    """Whether a plugin's part that has no page serves (`registry.PARTS`): Sessions, or Jira (sd:16365)."""
+    """Whether a plugin's part that has no page serves (`registry.PARTS`): Sessions, Jira (sd:16365), Publishing or Experiments."""
     return any(entry.section == section for entry in registry.PARTS)
 
 
@@ -151,6 +151,7 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
     """`/ui/sections.js`: the rail's section map, as `SHELL_COUNTS` each page's kept badge from `Badges.read`, and as
     `SHELL_REALMS` the realms the dashboard.realms row names (sd:5064), each `{id, label, place}`, which Tasks and Writing
     draw as views; `place` is the icon of a realm with a report family of its id, which the rail lists as a place (sd:5663).
+    `SHELL_PARTS` names each plugin part with no page (sd:16364): a page draws no control of a built-in one it leaves out.
     `SHELL_PLUGINS` names each plugin page, `{label, route, views}`, which the rail and the palette list under Plugins (sd:12383),
     or where the page's `pages.Area` says (sd:15772), or for a page that declares none, under the area `placed` gives its
     plugin (`places.setting_areas`, sd:16137): the operator's own setting, which the server passes only with a session.
@@ -193,6 +194,7 @@ def sections(badges: dict | None = None, realms: list | None = None, pins: list 
                        ("SHELL_COUNTS", {"pages": badges or {}}),
                        ("SHELL_REALMS", [{"id": r["id"], "label": named.get(r["id"], r["label"]), "place": r.get("place")} for r in realms or []]),
                        ("SHELL_HERDR", herdr()),
+                       ("SHELL_PARTS", [entry.section for entry in registry.PARTS]),
                        ("SHELL_PLUGINS", [{"label": entry.section, "route": entry.routes[0], "views": [view["label"] for view in views[entry.section]],
                                            **place(entry)}
                                           for entry in added]),
@@ -381,8 +383,8 @@ def page(path: str) -> str | None:
 
 
 def api(path: str):
-    """The registered page and API route that answer a GET at `path`, or None."""
-    for entry in registry.PAGES:
+    """The registered page or part and API route that answer a GET at `path`, or None."""
+    for entry in (*registry.PAGES, *registry.PARTS):
         for route in entry.api:
             if route.read and route.matches(path):
                 return entry, route

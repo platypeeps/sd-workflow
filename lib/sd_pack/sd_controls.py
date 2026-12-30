@@ -343,6 +343,8 @@ def _mirror_briefs(connection: Any, stream: Any) -> None:
     try:
         import sd_main_plugin  # noqa: PLC0415 - only a hub add reaches here; the engine is the research plugin's
 
+        if sd_main_plugin.is_off("publish"):  # sd:16364
+            return
         lines = sd_main_plugin.module("research", "sd_research_publish").enqueue_briefs(connection)
     except Exception as error:  # noqa: BLE001 - reported; the row stands
         lines = [f"mirror: briefs not queued: {error or type(error).__name__}"]

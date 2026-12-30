@@ -46,6 +46,8 @@ def _mirror(connection: Any, item: int) -> None:
     try:
         import sd_main_plugin  # noqa: PLC0415 - only a write verb queues; the engine is the research plugin's
 
+        if sd_main_plugin.is_off("publish"):  # sd:16364
+            return
         lines = sd_main_plugin.module("research", "sd_research_publish").enqueue_pieces(connection, {item})
     except Exception as error:  # noqa: BLE001 - reported; the verb's result stands
         lines = [f"mirror: piece not queued: {error or type(error).__name__}"]
@@ -178,6 +180,10 @@ def run(args: argparse.Namespace) -> int:
     registered = sd_lib.main_worktree_root(root)
     repo = sd_lib.stored_repo(registered)
     action = args.writing_action
+    if action.startswith("publication-"):
+        import sd_main_plugin  # noqa: PLC0415 - as `_mirror` imports it
+
+        sd_main_plugin.refuse_off("publish", "Publishing")
     linked = registered != root
     if linked and action in REGISTERED_ONLY:
         raise WorkRefusal(f"sd writing {action} runs only in the main checkout {registered}, not a linked worktree")
