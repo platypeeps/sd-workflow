@@ -180,13 +180,13 @@ def run(args: argparse.Namespace) -> int:
     registered = sd_lib.main_worktree_root(root)
     repo = sd_lib.stored_repo(registered)
     action = args.writing_action
+    linked = registered != root
+    if linked and action in REGISTERED_ONLY:
+        raise WorkRefusal(f"sd writing {action} runs only in the main checkout {registered}, not a linked worktree")
     if action.startswith("publication-"):
         import sd_main_plugin  # noqa: PLC0415 - as `_mirror` imports it
 
         sd_main_plugin.refuse_off("publish", "Publishing")
-    linked = registered != root
-    if linked and action in REGISTERED_ONLY:
-        raise WorkRefusal(f"sd writing {action} runs only in the main checkout {registered}, not a linked worktree")
     # Looked up, not imported: the gate builds an older sd_db that lacks it.
     checkout: Any = getattr(writing, "checkout", None)
     if linked and checkout is None:
