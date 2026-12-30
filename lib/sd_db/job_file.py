@@ -70,7 +70,7 @@ def _unquoted(word: str, values: dict[str, str]) -> str:
 
 def _case_inside(part: str) -> bool:
     """Whether a `$( )` that bash runs in `part` holds the word `case`."""
-    return any(run["run"] and _CASE.search(run["run"]) for piece in _PIECES.finditer(part)
+    return any(run["run"] and _CASE.search(run["run"].replace("\\\n", "")) for piece in _PIECES.finditer(part)
                for run in _FILLED.finditer(piece["bare"] or piece["double"] or ""))
 
 
@@ -96,6 +96,8 @@ def read(text: str) -> JobFile:
         own += between + ("" if part["comment"] else f"{part['name']}=x" if part["name"] in ("JOB_PROMPT", "JOB_COMMAND") and not _NESTED.search(bare) else part[0])
         if bare == "<<" or _NESTED.search(bare) and _HEREDOC.search(bare):
             raise ValueError("it has a heredoc, which this page does not read")
+        if part[0] == "\\\n" and re.match(r"\w\\\n\w", text[max(0, part.start() - 1):]):  # it may be a word of `_FLOW`
+            refuse(part.start(), f"a word on line {text.count(chr(10), 0, part.start()) + 1} is split over two lines")
         if part["open"]:
             refuse(part.start(), f"a quote opened on line {text.count(chr(10), 0, part.start()) + 1} is never closed")
         if part["lost"] or not part["comment"] and _case_inside(part[0]):

@@ -150,10 +150,16 @@ class TheJobFile(unittest.TestCase):
         """The `)` of its pattern looks like the substitution's end, so its settings would count as the file's."""
         for text in ("B=$(case x in x)\nA=0; echo ok;; esac)\n", 'B="$(true; case x in x)\nA=0;; esac)"\n', "echo $(case x in x)\nA=0;; esac)\n",
                      *(f"B=$({lead} case x in x)\nA=0;; esac{end})\n" for lead, end in (("{", "; }"), ("!", ""), ("time", ""), ("if", "; then :; fi"))),
-                     "B=$(case x\nin x)\nA=0;; esac)\n", "B=\"${C:-$({ case x in x)\nA=0;; esac; })}\"\n"):
+                     "B=$(case x\nin x)\nA=0;; esac)\n", "B=\"${C:-$({ case x in x)\nA=0;; esac; })}\"\n", "B=$(ca\\\nse x in x)\nA=0;; esac)\n"):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "the end of a substitution on line 1 is not told"):
                 job_file.read(text)
         self.assertEqual(job_file.read('A="$(date), in case x is in y"\n').values, {"A": "$_, in case x is in y"})
+
+    def test_a_word_split_over_two_lines_is_refused(self):
+        """Bash joins `i\\` and `f` into the word that opens a branch, so A may not be set."""
+        with self.assertRaisesRegex(ValueError, "a word on line 2 is split over two lines"):
+            job_file.read("A=0\ni\\\nf false; then\nA=1\nfi\n")
+        self.assertEqual(job_file.read("A=x\\\ny\necho a \\\n  b\n").values, {"A": "xy"})
 
     def test_what_sourcing_the_file_runs_is_told(self):
         self.assertEqual(job_file.read("# a\nA='x y' # b\nJOB_PROMPT='x y'\nB=\"$(date)\"\nset -u; C=\\$\\(\n").own, "\nA='x y' \nJOB_PROMPT=x\n" 'B="$(date)"\nset -u; C=\\$\\(\n')
