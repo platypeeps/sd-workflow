@@ -59,6 +59,7 @@ from sd_db import (
     repos,
     runner,
     sessions,
+    today,
     workflow,
     writes,
 )
@@ -8700,6 +8701,7 @@ class ItemCap(Case):
                 self.assertIn("\nOption: Park it", question)
                 self.assertEqual(self.open_questions(other), [])
                 self.assertEqual(item_state(self.db, owner)["item"]["status"], "parked")
+                self.assertIn(owner, [row["id"] for row in today.decisions(self.db)], "Today lists it (sd:16447)")
                 with self.assertRaisesRegex(build.BuildRefused, "waits on question note"):
                     build.queue(self.db, [owner], who="operator")
                 self.claim_again()
