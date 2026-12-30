@@ -1350,7 +1350,7 @@ window.TODAY_PINNED = [];
 
   // The Timeline (sd:5921, pack sd:7681): one chart on one time axis. First Today's four lanes, the document's `track`
   // (7 days of marks); then one lane per Activity kind, /api/activity?range=7d, read when the view first shows and on each
-  // Read again after. The 1h / 24h / 7d tiles pick the window the chart and its table draw; ?range= keeps 1h or 7d.
+  // Read again after. The 1h / today / 24h / 7d tiles pick the window the chart and its table draw; ?range= keeps all but 24h.
   // Each mark links to its row, the same marks are a table in a details, and the key's four counts link to Tasks. A track
   // that was not read says so; a window with no mark says that in one line, never an empty axis. Landed links the items
   // done less than a day ago (sd:5934): Tasks' In status bucket 0, as a task has no merged or delivered status.
@@ -1360,9 +1360,17 @@ window.TODAY_PINNED = [];
   const CORE_KINDS = [{ id: 'merge', name: 'Merges', src: ['merge'] }, { id: 'run', name: 'Runs', src: ['run', 'job'] },
     { id: 'review', name: 'Reviews', src: ['review'] }, { id: 'command', name: 'Commands', src: ['command'] }];
   const KIND_Y = 92, KIND_STEP = 18;
-  const SPAN = { '1h': 36e5, '24h': 864e5, '7d': 7 * 864e5 }, SPAN_SAID = { '1h': 'Last hour', '24h': 'Last 24 hours', '7d': 'Last 7 days' };
+  const SPAN = { '1h': 36e5, today: null, '24h': 864e5, '7d': 7 * 864e5 }, SPAN_SAID = { '1h': 'Last hour', today: 'Today', '24h': 'Last 24 hours', '7d': 'Last 7 days' };
   const asked = new URLSearchParams(location.search).get('range');
-  let span = asked === '1h' || asked === '7d' ? asked : '24h';
+  let span = Object.hasOwn(SPAN, asked) ? asked : '24h';
+  // sd:16450: the display zone's midnight before `t1`. On a day of 23 or 25 hours the clock's minutes miss it by one hour,
+  // so the clock there says how far off it is.
+  function midnight(t1) {
+    const f = zoneFormat({ hour: 'numeric', minute: 'numeric', hourCycle: 'h23', numberingSystem: 'latn' });
+    const min = t => { const p = Object.fromEntries(f.formatToParts(t).map(q => [q.type, q.value])); return +p.hour % 24 * 60 + +p.minute; };
+    const t = Math.floor(t1 / 6e4) * 6e4 - min(t1) * 6e4, off = min(t);
+    return t - (off > 720 ? off - 1440 : off) * 6e4;
+  }
   const AV = { seen: false, doc: null, error: '', n: 0 };
   // sd:16126: Activity's document names one more kind per plugin page that has events; each is a lane under the core's.
   const allKinds = () => [...CORE_KINDS, ...((AV.doc || {}).pages || []).map(p => ({ id: p.id, name: p.name, src: [p.id], left: p.left_out }))];
@@ -1378,11 +1386,11 @@ window.TODAY_PINNED = [];
     put($(id), html`${list.map(([shape, what]) => html`<li><svg class="${cls}" width="14" height="14" aria-hidden="true">${shape}</svg>${what}</li>`)}`); };
   const markHref = (lane, m) => lane === 'landed' || lane === 'live' ? shell.itemHref(m.item) : `?row=${encodeURIComponent(m.id)}`;
   // Activity reads 24 hours unless asked, so a 7d link carries the range, or an older event opens with no row; a 1h link
-  // carries its range too, so Activity opens on the same hour (sd:11383).
-  const eventHref = e => `/activity?kind=${encodeURIComponent(e.k)}&row=${encodeURIComponent(e.id)}${span === '24h' ? '' : `&range=${span}`}`;
+  // carries its range too, so Activity opens on the same hour (sd:11383). Activity has no Today; its 24 hours hold it.
+  const eventHref = e => `/activity?kind=${encodeURIComponent(e.k)}&row=${encodeURIComponent(e.id)}${span === '24h' || span === 'today' ? '' : `&range=${span}`}`;
   const drawRange = () => put($('track-range'), shell.list.range('range', Object.keys(SPAN), span));
   function trackHead() {
-    $('track-h').textContent = `The ${SPAN_SAID[span].toLowerCase()}`;
+    $('track-h').textContent = span === 'today' ? 'Today' : `The ${SPAN_SAID[span].toLowerCase()}`;
   }
   function dayTrack() {
     trackHead();
@@ -1392,8 +1400,8 @@ window.TODAY_PINNED = [];
       put($('flowkey'), html``); put($('track-rows'), html``); markKey('track-marks', '', []); $('track-table').hidden = true; return;
     }
     const KINDS = allKinds(), TRACK_H = KIND_Y + KIND_STEP * KINDS.length + 12;
-    const t1 = Date.parse(T.until), t0 = t1 - SPAN[span], X0 = 84, W = 900;
-    const x = at => (X0 + (W - X0 - 8) * (Math.max(Date.parse(at), t0) - t0) / (t1 - t0)).toFixed(1);
+    const t1 = Date.parse(T.until), day0 = midnight(t1), t0 = span === 'today' ? day0 : t1 - SPAN[span], X0 = 84, W = 900;
+    const x = at => (X0 + (W - X0 - 8) * (Math.max(Date.parse(at), t0) - t0) / (t1 - t0 || 1)).toFixed(1);
     const inside = at => Date.parse(at) >= t0 && Date.parse(at) <= t1;
     // A live session spans from its start or the window's, whichever is later, so Live keeps every session running now.
     const marks = LANES.flatMap(([k, label]) => T[k].filter(m => k === 'live' || inside(m.at)).map(m => ({ ...m, lane: k, label })));
@@ -1406,7 +1414,7 @@ window.TODAY_PINNED = [];
     const said = `${SPAN_SAID[span]}: ${of('landed')} landed, ${plural(of('jobs'), 'job')} failed, ${BRIEFS ? `${plural(of('briefs'), 'brief')} filed, ` : ''}${plural(of('live'), 'session')} live`
       + (AV.doc || AV.error ? `; ${KINDS.map(k => kindWhy(k) ? `${k.name.toLowerCase()} not read` : `${evs(k).length} ${k.name.toLowerCase()}`).join(', ')}` : '');
     const ticks = [];
-    // A tick is a whole hour in the display zone (sd:11509): each midnight for 7d, every third hour for 24h, and
+    // A tick is a whole hour in the display zone (sd:11509): each midnight for 7d, every third hour for 24h and today, and
     // every ten minutes for 1h. The scan steps a quarter hour (five minutes for 1h), so a zone off UTC by :30 or :45
     // and a DST day of 23 or 25 hours keep their ticks.
     const HOUR = zoneFormat({ hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }), DAY = zoneFormat({ weekday: 'short', day: 'numeric' });
@@ -1439,7 +1447,7 @@ window.TODAY_PINNED = [];
       ${ticks.map(([t, label]) => { const gx = x(new Date(t).toISOString()); return html`<line class="grid" x1="${gx}" y1="6" x2="${gx}" y2="${TRACK_H - 4}"/><text class="axis" x="${gx}" y="${TRACK_H + 10}" text-anchor="middle">${label}</text>`; })}
       ${LANES.map(([, label, y]) => html`<text class="lane-l" x="0" y="${y + 4}">${label}</text>`)}
       ${marks.map(mark)}${KINDS.map(kindLane)}<line class="now" x1="${x(T.until)}" y1="4" x2="${x(T.until)}" y2="${TRACK_H - 2}"/></svg>`
-      : html`<p class="why">Nothing landed, failed, was filed or ran in the ${SPAN_SAID[span].toLowerCase()}.</p>`);
+      : html`<p class="why">Nothing landed, failed, was filed or ran ${span === 'today' ? 'today' : `in the ${SPAN_SAID[span].toLowerCase()}`}.</p>`);
     const ticked = AV.doc ? events.filter(e => !kindWhy(KINDS.find(k => k.id === e.k))) : [], state = e => e.s === 'caution' || e.s === 'warning' ? e.s : '';
     markKey('track-marks', '', [[of('landed'), html`<line class="land" x1="7" y1="1" x2="7" y2="13"/>`, 'Landed'], [of('jobs'), html`<rect class="fail" x="3" y="3" width="8" height="8"/>`, 'Failed job'],
       [of('briefs'), html`<circle class="brief" cx="7" cy="7" r="4.5"/>`, 'Brief filed'], [of('live'), html`<rect class="sess" x="0" y="5.5" width="14" height="3"/>`, 'Live session'],
@@ -1447,6 +1455,7 @@ window.TODAY_PINNED = [];
       .filter(([on]) => on).map(([, shape, what]) => [shape, what]));
     const K2 = T.key;
     put($('flowkey'), html`<li><a href="/tasks?view=list&amp;status=done&amp;age=0&amp;realm=all">Landed 24h</a></li><li><b>${K2.landed}</b></li>
+      <li><a href="/activity?area=all#view=timeline">Landed today</a></li><li><b>${T.landed.filter(m => Date.parse(m.at) >= day0).length}</b></li>
       <li><a href="#view=queue">Landing</a></li><li><b>${K2.landing}</b></li>
       <li><a href="/tasks?view=list&amp;due=week&amp;realm=all">Due this week</a></li><li><b>${K2.due_week}</b></li>
       <li><a href="/tasks?view=list&amp;status=blocked&amp;realm=all">Blocked</a></li><li><b>${K2.blocked}</b></li>`);
