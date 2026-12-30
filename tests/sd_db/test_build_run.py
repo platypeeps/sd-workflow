@@ -1695,7 +1695,8 @@ class Supervise(Case):
         one = self.items[0]
         self.report("\n".join(("No change needed", f"No change needed: sd:{one}", f"No change needed: sd:{one} - ",
                                f"I think No change needed: sd:{one} - x", f"No change needed: sd:{one}9 - x",
-                               f"> No change needed: sd:{one} - x", f"No change needed: sd:{'9' * 5000} - x")))
+                               f"> No change needed: sd:{one} - x", f"No change needed: sd:{'9' * 5000} - x",
+                               f"No change needed: sd:{one} - x\0y", f"No change needed: sd:{one} - \0")))
         self.plan(claude=["report"], sd_review=["clean"])
         self.assertIn("left no commit", self.supervisor().run()["blocked"])
         self.assertEqual(item_state(self.db, one)["item"]["status"], "blocked")
