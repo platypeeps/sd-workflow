@@ -76,8 +76,8 @@ addEventListener('DOMContentLoaded', () => {
   let PARKED = 'open';
   const scoped = t => t.parked ? window.shell.aside.shows(PARKED, true)
     : window.shell.aside.shows(PARKED, false) && !!t.scheduled === F.active.has('scheduled');
-  // sd:6263: the area the rail's pick shows. A row's area is the server's `place` (places.placer), the rule the HOA
-  // and Home pages' Tasks views use, so HOA and Home hold their rows. An address's
+  // sd:6263: the area the rail's pick shows. A row's area is the server's `place` (places.placer), the rule the area
+  // pages' Tasks views use, so each area holds its page's rows. An address's
   // ?realm= shows that tab. Metrics' and Today's drilldowns count every realm and name ?realm=all (pack sd:7216): PLACE is
   // 'all', every row shows and the head says All realms, until a tab is picked.
   const V = window.shell.view, AREA_IDS = new Set(V.areas().map(a => a.id).filter(Boolean));
@@ -518,7 +518,7 @@ addEventListener('DOMContentLoaded', () => {
     const parked = tasks.filter(t => t.parked).length, scheduled = tasks.filter(t => !t.parked && t.scheduled).length;
     // A realm list (dashboard.realms) that did not read leaves every repo row in Personal; a realm view says why (sd:5064).
     // sd:15785: a list never set is no fault: the rows are Personal's, and the plugins' own lists need no row.
-    const why = REALMS && !['hoa', 'home', 'all'].includes(place()) && REALMS.state === 'error'
+    const why = REALMS && place() !== 'all' && REALMS.state === 'error'
       ? ` · repos in no realm: ${REALMS.source} ${REALMS.problems[0] || 'was not read'}` : '';
     // Personal and a work area name their sweep's last run and carry Run sweep (sd:5096, sd:5097).
     const swept = sweepHere(), w = SWEEPS?.[swept];

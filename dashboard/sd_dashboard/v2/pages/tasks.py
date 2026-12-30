@@ -6,6 +6,7 @@ Start next (sd:5107) reads its plan at `/api/tasks/start-next` and posts the ite
 `/api/tasks/start-next/run` (`start_next`). The palette's why search (pack sd:6019) reads `/api/why?q=`: a path or a
 rule's text, to the items whose pages say why (`why_search`). Build (pack sd:6095) reads its dialog's plan at
 `/api/tasks/build/plan?items=1,2` and posts the items it showed, with their revisions, to `/api/tasks/build` (`builds`).
+`/api/decisions/answer` records a ruling on a question note (`decisions`, sd:3012): Decide and a plugin's page post it.
 An item page's Preview panel posts its four controls to `/api/tasks/preview` (sd:16352, `preview.request`).
 The decision queues (pack sd:7527) are one line on Today's Needs you now (sd:8013, `now_screen.triage_rows`)."""
 
@@ -95,6 +96,12 @@ def _run_sweep(payload, principal):
     return tasks_screen.mail_module("sd_mail_sweep").request(dict(payload))
 
 
+def _answer(payload, principal):
+    from ... import decisions
+
+    return decisions.request(payload)
+
+
 PAGE = Page(
     section="Tasks",
     routes=("/tasks",),
@@ -105,7 +112,7 @@ PAGE = Page(
          Api("/api/tasks/preview", write=_preview),
          Api(pattern=r"/api/tasks/[1-9][0-9]{0,18}", example="/api/tasks/1", read=_details),
          Api("/api/tasks/sweep", write=_run_sweep), Api("/api/tasks/sweep/status", _sweeps),
-         Api("/api/why", _why, query=True)),
+         Api("/api/why", _why, query=True), Api("/api/decisions/answer", write=_answer)),
     count="/api/tasks",
     live=True,
     # sd:11215: an item's own page, `item.html`, which reads /api/tasks/<id>; every list links an item there (itemHref).

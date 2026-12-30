@@ -569,8 +569,8 @@ class TheLibrarySelection(TreeCase):
     # (test_an_unnamed_load_joins_a_named_selection) and make none.
 
     def test_a_module_named_in_a_string_is_an_import(self) -> None:
-        """`dashboard/sd_dashboard/places.py` loads `sd_db.votes` through
-        `importlib.import_module`, which no `import` statement shows."""
+        """A module that loads `sd_db.votes` through
+        `importlib.import_module` shows it in no `import` statement."""
         (self.root / "dashboard/places.py").unlink(missing_ok=True)
         for form, source in self.DYNAMIC_FORMS.items():
             with self.subTest(form=form):

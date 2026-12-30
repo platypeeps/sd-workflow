@@ -1,11 +1,11 @@
 // Decide's Decisions (sd:3012; Today's view until sd:5781): each open question note, one button per option. It loads before
 // shell.js.
-// Rows: /api/decisions (sd_dashboard.decisions.document). A click posts /api/decisions/answer with the item, note, option
+// Rows: /api/decide/decisions (sd_dashboard.decisions.document). A click posts /api/decisions/answer with the item, note, option
 // and the item revision the read gave; the server writes the ruling and resolves the question in one transaction.
 // A question with fewer than two Option: lines (sd:5064) gets a text box: its words post as the option, the same ruling
 // `sd task note N "<words>" --kind decision --answers <note>` writes.
 // Rulings by session (pack sd:6015): the last 7 days of decision notes, one group per session, each with its item and
-// that item's state. Reverse posts /api/decisions/reverse: the server notes the reversal and reopens the question, which
+// that item's state. Reverse posts /api/decide/decisions/reverse: the server notes the reversal and reopens the question, which
 // the next read lists above again.
 // Drafts (pack sd:6361): each planning item a headless lead drafted, with its spec. Mark ready posts
 // /api/items/<id>/status with status ready and the item revision; it is off while a draft question is open, as the
@@ -146,7 +146,7 @@
   async function load() {
     const n = ++reads;
     try {
-      const doc = await window.shell.getJSON(ALL ? '/api/decisions?rulings=all' : '/api/decisions');
+      const doc = await window.shell.getJSON(ALL ? '/api/decide/decisions?rulings=all' : '/api/decide/decisions');
       if (n !== reads) return;
       LIST = doc.decisions; REVIEW = doc.review || 0; EVERY = doc.rulings || []; MORE = doc.rulings_more || { sessions: 0, rulings: 0 }; RULED.clear(); REFUSED.clear(); BUSY.clear();
       DRAFTS = doc.drafts || []; READY.clear(); MARKING.clear(); UNREADY.clear();
@@ -185,7 +185,7 @@
     if (!r || !r.answers || r.reversed || BUSY.has(-note)) return;
     BUSY.add(-note); say(''); draw();
     try {
-      await window.shell.post('/api/decisions/reverse', { item: r.item, note, revision: r.revision });
+      await window.shell.post('/api/decide/decisions/reverse', { item: r.item, note, revision: r.revision });
       say(`Reversed note #${note}: its question asks again above.`);
     } catch (e) {
       say(`Not reversed: ${e.message}.${e.stale ? ' The list was read again.' : ''}`);

@@ -61,6 +61,7 @@ if str(pathlib.Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import sd_lib  # noqa: E402
+import sd_main_plugin  # noqa: E402
 import sd_pr_state_cli as pr_state  # noqa: E402
 import sd_protection  # noqa: E402
 import sd_registry  # noqa: E402
@@ -1464,7 +1465,7 @@ JIRA_RECENT_DAYS = 30
 JIRA_RECENT_REMEDY = "sd.jira_recent_days must be a whole number of days, 1 or more (unset reads 30)"
 
 
-def jira_section() -> dict[str, Any]:
+def jira_section() -> dict[str, Any] | None:
     """The operator's Jira involvement, from the shared database, across every repository.
 
     Not the issues section, and not scoped to the checkout: `issues_section`
@@ -1480,7 +1481,15 @@ def jira_section() -> dict[str, Any]:
     `updated_at` (pack sd:5357) are the renderer's, so `--json` keeps every
     row with its `reason`, `state` and `updated_at`. A bad
     `sd.jira_recent_days` is a reported reason before the database is read.
+
+    None while the Jira plugin is off here (sd:16365): the report has no such
+    section. An off list that does not read is a reported reason too.
     """
+    try:
+        if "jira" in sd_main_plugin.turned_off(sd_lib.machine_config()):
+            return None
+    except (sd_lib.ConfigError, sd_main_plugin.Refusal) as error:
+        return {"available": False, "reason": str(error), "freshness": None, "rows": []}
     try:
         days = int(sd_lib.core_setting("jira_recent_days") or JIRA_RECENT_DAYS)
     except sd_lib.ConfigError as error:
@@ -3612,7 +3621,8 @@ def render(result: dict[str, Any], stream: TextIO) -> None:
     _render_lane(result.get("lane"), write)
     _render_setup(result["setup"], write)
     _render_issues(result["issues"], write)
-    _render_jira(result["jira"], write)
+    if result["jira"] is not None:
+        _render_jira(result["jira"], write)
     _render_protection(result["protection"], write)
     _render_handoff(result["handoff"], write)
 
@@ -3664,16 +3674,6 @@ def _render_lane(section: dict[str, Any] | None, write: Any) -> None:
             write(f"  {_lane_ref(section, entry['item'])}: {entry['reason']}\n")
 
 
-#: A GitHub pull request or issue URL, read for its short `<name>#<number>` cell.
-_GITHUB_REF = re.compile(r"github\.com/[^/]+/([^/]+)/(?:pull|issues)/([0-9]+)")
-
-
-def _contribution_ref(row: dict[str, Any]) -> str:
-    """`widget#7` for a pull request or issue, else the key (`item:14`): a URL key is wider than a cell."""
-    found = _GITHUB_REF.search(str(row.get("url") or row.get("issue_url") or row.get("key") or ""))
-    return f"{found[1]}#{found[2]}" if found else str(row.get("key") or "-")
-
-
 def _render_contributions(section: dict[str, Any] | None, write: Any) -> None:
     """One table row per contribution, capped per lane, in the library's order; every field is `--json`'s and `show`'s.
 
@@ -3701,7 +3701,7 @@ def _render_contributions(section: dict[str, Any] | None, write: Any) -> None:
     now = datetime.datetime.now(datetime.timezone.utc)
     if rows:
         _table(write, ["State", "Ref", "Item", "Settled", "Title"],
-               [[str(row.get("lane") or "-"), _contribution_ref(row),
+               [[str(row.get("lane") or "-"), sd_views.contribution_ref(row),
                  f"sd:{row['item_id']}" if row.get("item_id") else "-",
                  sd_views.local(row.get("merged_at") or row.get("closed_at"), now),
                  json.dumps(row.get("title"), ensure_ascii=False)] for row in shown])
@@ -3712,7 +3712,7 @@ def _render_contributions(section: dict[str, Any] | None, write: Any) -> None:
         write("  every row: the dashboard's Contributions page, or `sd task contribution list`\n")
     for row in shown:
         if row.get("reasons"):
-            write(f"  {_contribution_ref(row)} reasons: {json.dumps(row['reasons'], ensure_ascii=False)}\n")
+            write(f"  {sd_views.contribution_ref(row)} reasons: {json.dumps(row['reasons'], ensure_ascii=False)}\n")
     write("  external activity and dependency readiness do not complete local tasks\n")
     if rows:
         write("  every field: `sd task contribution show <key> --json`, or `sd-status --json`\n")

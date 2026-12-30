@@ -66,7 +66,7 @@ CATEGORIES_KEY = f"{VIEW_ROOT}:categories"
 UNCATEGORIZED = "Uncategorized"
 #: Settings' lines row of the categories (sd:11204), one name a line, saved by `save_lines` into `CATEGORIES_KEY`.
 CATEGORIES_SETTING = "issues.categories"
-#: The fields of `operations.job_state` a page's job row carries: Sync from GitHub's here, and HOA's refresh jobs'.
+#: The fields of `operations.job_state` a page's job row carries: Sync from GitHub's here, and a plugin page's own refresh jobs'.
 JOB_KEYS = ("name", "service", "state", "last_exit", "revision", "capabilities", "last_request")
 
 
@@ -280,8 +280,10 @@ def with_views(document: dict, connection) -> dict:
     """`document` with each Your issues and Intake row's `hidden`, and `store` saying whether the view state was read.
 
     A read that fails hides nothing: every row shows, and `store.reason` says why Hide is off. Each Jira row of Your
-    issues also carries its `category` and the document the `categories` (pack sd:7708); a failed read lists none.
+    issues also carries its `category` and the document the `categories` (pack sd:7708); a failed read lists none. While
+    Jira is off the document has no `categories` at all (sd:16365), and the page draws nothing about them.
     """
+    from . import v2
     from .documents_screen import views
 
     kept, unread = views(connection)
@@ -291,7 +293,7 @@ def with_views(document: dict, connection) -> dict:
         row["hidden"] = bool(state.get("hidden"))
         if row.get("tracker") == "Jira":
             row["category"] = next((tag for tag in state.get("tags", ()) if tag in names), None)
-    return {**document, "categories": names, "store": {"available": not unread, "reason": unread}}
+    return {**document, **({"categories": names} if v2.part("Jira") else {}), "store": {"available": not unread, "reason": unread}}
 
 
 def listed(kept: dict) -> list[str]:

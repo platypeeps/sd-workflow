@@ -8,7 +8,7 @@
 // moves past any card, writing nothing, so no idea hides the ones behind it.
 // An idea with a repository takes Promote → task instead (p too): it asks first and has no Undo, as no one edit undoes it.
 // A blog idea takes a Accept → piece (sd:15336): it becomes a Writing piece at Accepted; it asks first and has no Undo.
-// News leads, under Ideas (sd:14362): the newsroom's inbox leads and their bulk Decline, from /api/triage/leads.
+// News leads, under Ideas (sd:14362): the newsroom's inbox leads and their bulk Decline, from /api/decide/leads.
 // Followups: "I owe" by due date, overdue first; "Others owe me" (fields.owed_by `others`) by days waited, the longest
 // first, with Draft nudge (the draft-email route: a Gmail draft, never sent). Done (status done) and Snooze (due a week
 // out, the edit route) per row, each with Undo; a repeating followup's Done asks first and has none (it opens the next). Every write sends the revision the read gave; a refusal reads again.
@@ -111,7 +111,7 @@ addEventListener('DOMContentLoaded', () => {
       fields: () => [{ name: 'slug', label: 'Slug', placeholder: 'from the title', help: 'The piece folder, content/<year>/<slug>; blank takes the title.' }],
       cli: (o, v) => `sd writing promote ${o.row.id}${v && v.slug ? ` --slug ${S.shq(v.slug)}` : ''}`,
       consequence: o => `Accepts ${o.label} as a Writing piece at Accepted and writes its index.md from the piece template. The row becomes the piece, so there is no Undo: the piece's page moves it on or declines it.`,
-      run: (o, v) => write(o.row, '/api/ideas/piece', { item: o.row.id, slug: (v && v.slug) || '' }).then(leave(o.row, `Accepted as a writing piece · ${o.label}`)) },
+      run: (o, v) => write(o.row, '/api/decide/piece', { item: o.row.id, slug: (v && v.slug) || '' }).then(leave(o.row, `Accepted as a writing piece · ${o.label}`)) },
     // The card shows the oldest idea, and a vault row takes none of the three: Skip moves past any card, writing nothing.
     { id: 'idea.skip', on: 'idea', label: 'Skip', does: 'Shows the next idea; this one waits at the back of the queue.', key: 's', risk: 'safe', executes: true,
       cli: () => 'no sd verb: the page changes which idea it shows', run: o => { SKIPPED.set(o.row.id, ++turn); drawIdeas(); return `Skipped · ${o.label}`; } });
@@ -172,7 +172,7 @@ addEventListener('DOMContentLoaded', () => {
   // The newsroom's inbox rows with the shared bulk Decline (commands.js, sd:8014), from a read of its own: it lists each
   // row's age as the Decline judges it (triage.pool), and one that failed hides no idea.
   let LEADS = null, LEADS_FAILED = '';
-  const readLeads = () => S.getJSON('/api/triage/leads').then(doc => { LEADS = doc; LEADS_FAILED = ''; },
+  const readLeads = () => S.getJSON('/api/decide/leads').then(doc => { LEADS = doc; LEADS_FAILED = ''; },
     e => { LEADS = null; LEADS_FAILED = (e && e.message) || String(e); }).then(drawLeads);
   C.register(window.commands.decline({ post: (path, body) => S.post(path, body).then(out => { load(); return out; }, e => { load(); throw e; }) }));
   function drawLeads() {

@@ -17,17 +17,19 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import now_screen, tasks_screen, v2
+from sd_dashboard import now_screen, pack_library, tasks_screen, v2
 from sd_db import create_item, set_item_fields, workflow, writes
-from support import NOW, ScreenCase  # type: ignore[import-not-found]
+from support import NOW, ScreenCase, with_built_ins  # type: ignore[import-not-found]
 from test_v2_tasks import SHELL, STAND_IN  # type: ignore[import-not-found]
 from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
 
 V2 = Path(v2.__file__).resolve().parent
 STATIC = V2 / "static"
+#: Decide is a built-in plugin (sd:16357): its page serves once `sd plugin list` names it.
+PLUGIN = pack_library().parent / "plugins" / "decide" / "pages"
 JS = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("markup.js", "commands.js"))
-PAGE = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("decide.js", "item-view.js", "decide-queue.js"))
+PAGE = "".join(path.read_text(encoding="utf-8") for path in (PLUGIN / "static" / "decide.js", STATIC / "item-view.js", PLUGIN / "static" / "decide-queue.js"))
 
 
 def every_row(connection):
@@ -41,6 +43,7 @@ def every_row(connection):
 class TheQueues(ScreenCase):
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.old = create_item(self.connection, kind="idea", title="The oldest idea", status="planning",
                                body={"text": "Write the whole idea down."})
         self.connection.execute("UPDATE item SET created_at = '2026-08-01T00:00:00+00:00' WHERE id = ?", (self.old,))
@@ -57,7 +60,7 @@ class TheQueues(ScreenCase):
         self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW)
                         for i in (self.old, self.new, self.mine, self.late, self.theirs)}
 
-    #: What `/api/triage/leads` answers: no lead waits, until a test says otherwise (sd:14362).
+    #: What `/api/decide/leads` answers: no lead waits, until a test says otherwise (sd:14362).
     leads = [200, {"pool": [], "declined": [], "defaults": {"score": 10, "days": 14}}]
 
     def run_page(self, body, after_post=None):
@@ -65,7 +68,7 @@ class TheQueues(ScreenCase):
         later = json.dumps(after_post if after_post is not None else self.doc)
         answer = f"""(path, body) => {{
   if (path === '/api/tasks?decide=1') return [200, JSON.parse(JSON.stringify(OUT.posts.length ? {later} : {json.dumps(self.doc)}))];
-  if (path === '/api/triage/leads') return {json.dumps(self.leads)};
+  if (path === '/api/decide/leads') return {json.dumps(self.leads)};
   if (path === '/api/triage/decline') return [200, {{ declined: body.items.map(i => i.item), refused: [], by: 'bulk Decline' }}];
   var m = path.match(/^\\/api\\/tasks\\/(\\d+)$/), d = {json.dumps(self.details)};
   if (m) return m[1] in d ? [200, d[m[1]]] : [404, {{ error: 'no item' }}];
@@ -158,7 +161,7 @@ ANSWER = (path, body) => {{ const out = answer(path, body);
   if (path === '/api/tasks?decide=1') out[1].rows.forEach(r => {{ if (r.id === {self.old}) r.revision = 'c'.repeat(64); }});
   return out; }};
 await window.decideQueue.load(); await flush(); await flush(); R.read = OUT.gets.slice(before);""")
-        self.assertEqual(out["R"]["read"], ["/api/tasks?decide=1", f"/api/tasks/{self.old}", "/api/triage/leads"])
+        self.assertEqual(out["R"]["read"], ["/api/tasks?decide=1", f"/api/tasks/{self.old}", "/api/decide/leads"])
 
     def test_promote_and_park_post_the_edit_route_and_undo_reverses_each(self):
         out = self.run_page(f"""FIELD_VALUES = {{ repo: '/repos/example', check: 'make test passes' }};
@@ -408,7 +411,7 @@ R.card = ELS['idea-card'].html;""")
         self.assertEqual(out["R"]["cli"], [f"sd writing promote {self.old}",
                                            f"sd writing promote {self.old} --slug 'short-name'"])
         self.assertEqual(out["confirms"], ["idea.piece"])
-        self.assertEqual(out["posts"][0][:2], ["/api/ideas/piece", {"item": self.old, "slug": "short-name",
+        self.assertEqual(out["posts"][0][:2], ["/api/decide/piece", {"item": self.old, "slug": "short-name",
                                                                    "revision": row["revision"]}])
         self.assertEqual(out["toasts"][-1], [f"Accepted as a writing piece · #{self.old} The oldest idea", False])
         self.assertNotIn("The oldest idea", out["R"]["card"], "the accepted idea leaves the card")
@@ -697,10 +700,11 @@ PIECE_TEMPLATE = "---\ntitle: \"\"\ntype: blog\nstatus: idea\ncreated: YYYY-MM-D
 
 
 class TheAcceptRoute(BrowserSession):
-    """sd:15336: `/api/ideas/piece` makes a blog idea a Writing piece at Accepted, through `writing.promote`."""
+    """sd:15336: `/api/decide/piece` makes a blog idea a Writing piece at Accepted, through `writing.promote`."""
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         from sd_db import upsert_repo
 
         self.repo = Path(self.tmp.name) / "writing"
@@ -719,21 +723,21 @@ class TheAcceptRoute(BrowserSession):
         for bad in ({**payload, "revision": "x"}, {"item": self.idea}, {**payload, "item": "1"},
                     {**payload, "slug": 7}, {**payload, "who": "x"}):
             with self.subTest(payload=bad):
-                self.assertEqual(self.post("/api/ideas/piece", bad)[0], 400)
-        status, _, state = self.post("/api/ideas/piece", payload)
+                self.assertEqual(self.post("/api/decide/piece", bad)[0], 400)
+        status, _, state = self.post("/api/decide/piece", payload)
         self.assertEqual(status, 200, state)
         row = workflow.item_state(self.connection, self.idea)["item"]
         self.assertEqual((row["stage"], row["status"], row["piece"]), ("accepted", "ready", f"{NOW[:4]}/an-example-blog-ide"))
         written = self.repo / "content" / row["piece"] / "index.md"
         self.assertIn("A thesis.", written.read_text())
         before = written.read_bytes()
-        self.assertEqual(self.post("/api/ideas/piece", payload)[0], 409)
+        self.assertEqual(self.post("/api/decide/piece", payload)[0], 409)
         self.assertEqual(written.read_bytes(), before)
 
     def test_a_refusal_writes_no_file_and_says_why(self):
         (self.repo / "templates/piece-template.md").unlink()
         payload = {"item": self.idea, "revision": workflow.item_state(self.connection, self.idea)["revision"]}
-        status, _, body = self.post("/api/ideas/piece", payload)
+        status, _, body = self.post("/api/decide/piece", payload)
         self.assertEqual(status, 400)
         self.assertIn("piece-template.md", body["error"])
         self.assertFalse((self.repo / "content").exists())
@@ -741,6 +745,10 @@ class TheAcceptRoute(BrowserSession):
 
 
 class TheTodayLine(ScreenCase):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     def test_today_counts_the_overdue_followups_i_owe_and_links_the_tab(self):
         """Today lists no followup row; the overdue ones the operator owes are one count linking Decide's Followups."""
         late = create_item(self.connection, kind="followup", title="Reply about the date", status="planning",

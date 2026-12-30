@@ -1,7 +1,7 @@
 """Scoring (sd:3709): the labelling queue, the Review page until sd:5781 and now Decide's Scoring tab.
 
 What this slice promises: Decide (`/decide`, and `/review`, its old address) is a registered page in the rail's Now group
-(`g l`); `/api/review` lists each open
+(`g l`); `/api/decide/review` lists each open
 batch, nightly suggestions first, and its open questions, and a blind or sealed batch sends no subject or evidence; a
 batch whose notes do not read is listed with its reason. A label and its undo go through `sd_db.review.rule` and
 `withdraw`, the code `sd db review` runs, under the batch revision the page read (409 when stale). Today's Decisions panel
@@ -22,9 +22,9 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from sd_dashboard import decisions, review_screen, v2
+from sd_dashboard import decisions, pack_library, review_screen, v2
 from sd_db import review, workflow
-from support import ScreenCase, before_5648
+from support import ScreenCase, before_5648, with_built_ins
 from test_v2_registry import GROUP_BLOCK, Registers
 from test_v2_tasks import FEEDBACK_SENT, MARKUP_JS, PRESS, SHELL, STAND_IN
 from test_v2_today import OSASCRIPT
@@ -32,8 +32,10 @@ from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
 STATIC = V2 / "static"
-PAGE_JS = (STATIC / "review.js").read_text(encoding="utf-8") if (STATIC / "review.js").exists() else ""
-PAGE_CSS = (STATIC / "review.css").read_text(encoding="utf-8") if (STATIC / "review.css").exists() else ""
+#: Decide is a built-in plugin (sd:16357): its page serves once `sd plugin list` names it.
+PLUGIN = pack_library().parent / "plugins" / "decide" / "pages"
+PAGE_JS = (PLUGIN / "static" / "review.js").read_text(encoding="utf-8")
+PAGE_CSS = (PLUGIN / "static" / "review.css").read_text(encoding="utf-8")
 
 
 def batch(name, *, queue="labels", mode="open", count=3, options=("yes", "no"), **extra):
@@ -73,9 +75,13 @@ def questions_of(connection, item):
 
 
 class TheRegistration(Registers, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     page, section, route = "decide", "Decide", "/decide"
-    api = ("/api/decisions", "/api/decisions/answer", "/api/decisions/reverse", "/api/review", "/api/review/7/export",
-           "/api/review/rule", "/api/review/withdraw", "/api/review/suggest", "/api/triage/leads", "/api/ideas/piece")
+    api = ("/api/decide/decisions", "/api/decide/decisions/reverse", "/api/decide/review", "/api/decide/review/7/export",
+           "/api/decide/review/rule", "/api/decide/review/withdraw", "/api/decide/review/suggest", "/api/decide/leads", "/api/decide/piece")
 
     def test_decide_follows_today_in_now_with_reviews_chord_and_icon(self):
         now = re.search(r"\['Now',\s*\[(.*?)\]\],", GROUP_BLOCK).group(1)
@@ -294,40 +300,44 @@ class TheExport(ScreenCase):
 
 
 class TheRoutes(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     def test_a_label_lands_once_a_second_on_the_old_revision_is_stale_and_undo_reopens(self):
         ids = seed(self)
-        status, _, body = self.request("/api/review", headers={"Cookie": self.cookie})
+        status, _, body = self.request("/api/decide/review", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
         doc = json.loads(body)
         q = next(q for q in doc["questions"] if q["item"] == ids["open"])
         revision = next(b["revision"] for b in doc["batches"] if b["item"] == ids["open"])
         payload = {"item": ids["open"], "note": q["note"], "option": "yes", "revision": revision}
-        status, _, out = self.post("/api/review/rule", payload)
+        status, _, out = self.post("/api/decide/review/rule", payload)
         self.assertEqual(status, 200, out)
         self.assertEqual(set(out), {"item", "note", "revision", "ruling", "recommendation", "agreed"})
-        status, _, refused = self.post("/api/review/rule", payload)
+        status, _, refused = self.post("/api/decide/review/rule", payload)
         self.assertEqual((status, refused.get("reload")), (409, True))
-        status, _, pulled = self.post("/api/review/withdraw", {"item": ids["open"], "ruling": out["ruling"], "revision": out["revision"]})
+        status, _, pulled = self.post("/api/decide/review/withdraw", {"item": ids["open"], "ruling": out["ruling"], "revision": out["revision"]})
         self.assertEqual(status, 200, pulled)
         self.assertTrue(review.read(self.connection, ids["open"])["questions"][0]["open"])
-        status = self.request("/api/review/%d/export" % ids["open"], headers={"Cookie": self.cookie})[0]
+        status = self.request("/api/decide/review/%d/export" % ids["open"], headers={"Cookie": self.cookie})[0]
         self.assertEqual(status, 200)
 
     def test_a_blind_batch_never_serves_a_recommendation_before_its_ruling(self):
-        # sd:5759: the server's reply, not the page, holds it back: the bytes /api/review sends name no recommendation.
+        # sd:5759: the server's reply, not the page, holds it back: the bytes /api/decide/review sends name no recommendation.
         ids = blind_batches(self)
         with advised():
-            status, _, body = self.request("/api/review", headers={"Cookie": self.cookie})
+            status, _, body = self.request("/api/decide/review", headers={"Cookie": self.cookie})
             self.assertEqual(status, 200)
             self.assertNotIn(ADVICE["reason"], body)
             self.assertNotIn("recommendation", body)
             doc = json.loads(body)
             q = next(q for q in doc["questions"] if q["item"] == ids["sealed"])
             revision = next(b["revision"] for b in doc["batches"] if b["item"] == ids["sealed"])
-            status, _, out = self.post("/api/review/rule", {"item": ids["sealed"], "note": q["note"], "option": "no", "revision": revision})
+            status, _, out = self.post("/api/decide/review/rule", {"item": ids["sealed"], "note": q["note"], "option": "no", "revision": revision})
             self.assertEqual(status, 200, out)
             self.assertEqual((out["recommendation"], out["agreed"]), (ADVICE, True))
-            body = self.request("/api/review", headers={"Cookie": self.cookie})[2]
+            body = self.request("/api/decide/review", headers={"Cookie": self.cookie})[2]
         self.assertEqual(body.count(ADVICE["reason"]), 1)
         self.assertEqual([r["note"] for r in json.loads(body)["reviewed"]], [q["note"]])
 
@@ -336,7 +346,7 @@ class TheRoutes(BrowserSession):
         note = questions_of(self.connection, ids["closed"])[0]
         revision = workflow.item_state(self.connection, ids["closed"])["revision"]
         before = self.snapshot()
-        status, _, out = self.post("/api/review/rule", {"item": ids["closed"], "note": note, "option": "no", "revision": revision})
+        status, _, out = self.post("/api/decide/review/rule", {"item": ids["closed"], "note": note, "option": "no", "revision": revision})
         self.assertEqual(status, 400, out)
         self.assertIn("closed", out["error"])
         self.assertEqual(self.snapshot(), before)
@@ -346,10 +356,10 @@ class TheRoutes(BrowserSession):
         for payload in ({k: v for k, v in good.items() if k != "revision"}, {**good, "revision": "x"}, {**good, "option": ""},
                         {**good, "note": "4"}, {**good, "item": 0}, {**good, "note": 2 ** 63}, {**good, "who": "me"}):
             with self.subTest(payload=payload):
-                self.assertEqual(self.post("/api/review/rule", payload)[0], 400)
+                self.assertEqual(self.post("/api/decide/review/rule", payload)[0], 400)
         for payload in ({"item": 3, "ruling": 4}, {"item": 3, "ruling": True, "revision": "a" * 64}):
             with self.subTest(payload=payload):
-                self.assertEqual(self.post("/api/review/withdraw", payload)[0], 400)
+                self.assertEqual(self.post("/api/decide/review/withdraw", payload)[0], 400)
 
 
 class TodaysDecisions(ScreenCase):
@@ -399,20 +409,20 @@ class ThePage(unittest.TestCase):
     def test_scoring_is_its_own_view_and_decide_owns_the_decisions(self):
         # sd:5651: Review's Questions view drew Today's Decisions rows again. sd:5781: Decisions and Scoring are Decide's
         # two views; review.js draws Scoring alone and declares no views of its own.
-        page = (V2 / "decide.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "decide.html").read_text(encoding="utf-8")
         self.assertNotIn("PAGE_VIEWS", PAGE_JS)
         self.assertNotIn('id="view-questions"', page)
         scoring = page[page.index('<div id="view-scoring"'):]
         self.assertLess(scoring.index('id="annunciator"'), scoring.index('<tbody id="rows">'))
-        self.assertIn('<link rel="stylesheet" href="/ui/decisions.css">', page)
+        self.assertIn('<link rel="stylesheet" href="/ui/decide/decisions.css">', page)
         self.assertNotIn("decisions.css", (V2 / "today.html").read_text(encoding="utf-8"))
         # One home for the decision rows' look: Today's sheet no longer carries them.
         self.assertNotIn(".decisions .choices", (STATIC / "today.css").read_text(encoding="utf-8"))
-        self.assertIn(".decisions .choices", (STATIC / "decisions.css").read_text(encoding="utf-8"))
+        self.assertIn(".decisions .choices", (PLUGIN / "static" / "decisions.css").read_text(encoding="utf-8"))
 
     def test_the_page_has_no_details_pane_and_the_shell_pane_is_chat(self):
         # sd:5123: the row carries the question. sd:5592: with no Details element the shell docks Chat alone.
-        page = (V2 / "decide.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "decide.html").read_text(encoding="utf-8")
         self.assertNotIn('id="details"', page)
         self.assertNotIn("#tab-details", PAGE_CSS)
         self.assertNotIn(".pane", PAGE_CSS)
@@ -461,14 +471,14 @@ class TheScript(unittest.TestCase):
         self.assertIsNone(out["error"])
         return out
 
-    RULE = """(path, body) => path === '/api/review' ? [200, DOC]
-      : path === '/api/review/rule' ? [200, { item: body.item, note: body.note, revision: String(body.note).padStart(64, '0'), ruling: 100 + body.note }]
+    RULE = """(path, body) => path === '/api/decide/review' ? [200, DOC]
+      : path === '/api/decide/review/rule' ? [200, { item: body.item, note: body.note, revision: String(body.note).padStart(64, '0'), ruling: 100 + body.note }]
       : [200, { item: 11, revision: 'c'.repeat(64), withdrawal: 500 }]"""
 
     def test_the_lamps_and_rows_draw_and_values_stay_text(self):
         out = self.run_page("R.lamps = ELS.annunciator.html; R.rows = ELS.rows.html; R.sub = ELS.sub.textContent;",
                             "(path, body) => [200, DOC]", doc=doc_with())
-        self.assertEqual(out["gets"], ["/api/review"])
+        self.assertEqual(out["gets"], ["/api/decide/review"])
         self.assertIn("Nightly review", out["R"]["lamps"])
         self.assertIn("<b>3</b> of 3 open", out["R"]["lamps"])
         self.assertEqual(out["R"]["rows"].count('<tr data-id="q'), 3)
@@ -486,7 +496,7 @@ class TheScript(unittest.TestCase):
 
     def test_scoring_takes_no_selection_another_view_holds(self):
         """Review of sd:11216 (decide-queue.js:114, review.js:208, :405): review.js cleared the shell's selection
-        whenever /api/review settled, Read again included, and on any view change, so the Ideas card that Decide
+        whenever /api/decide/review settled, Read again included, and on any view change, so the Ideas card that Decide
         shows lost its `.` and Cmd+K. Scoring now clears only a question it selected."""
         out = self.run_page("R.loaded = OUT.selected; await window.PAGE_AGAIN.run(); await flush(); R.again = OUT.selected;"
                             " VIEW = 'followups'; view(); R.moved = OUT.selected;"
@@ -566,7 +576,7 @@ class TheScript(unittest.TestCase):
         self.assertIn('<p class="rec">Recommended: <b>Reject</b> · a repeat of an earlier suggestion</p>', rows)
         self.assertIn('<span>Reject</span><span class="tag">recommended</span>', rows)
         self.assertIn('id="accept-rec">Accept recommendation <span class="n">1</span></button>', out["R"]["bar"])
-        self.assertEqual([(p[1]["note"], p[1]["option"]) for p in out["posts"] if p[0] == "/api/review/rule"], [(10, "Reject")])
+        self.assertEqual([(p[1]["note"], p[1]["option"]) for p in out["posts"] if p[0] == "/api/decide/review/rule"], [(10, "Reject")])
 
     def test_a_ruled_rows_recommendation_says_whether_the_label_matched(self):
         # A blind batch sends it only once ruled (review_screen); the row then says it and how the label compares.
@@ -583,7 +593,7 @@ class TheScript(unittest.TestCase):
 
     def test_a_blind_label_reply_shows_its_recommendation_in_the_toast_and_the_row(self):
         out = self.run_page("key('1'); await flush(); R.rows = ELS.rows.html;",
-                            """(path, body) => path === '/api/review' ? [200, DOC]
+                            """(path, body) => path === '/api/decide/review' ? [200, DOC]
                               : [200, { item: 11, note: body.note, revision: 'b'.repeat(64), ruling: 110,
                                         recommendation: { option: 'Reject', reason: 'seen before' }, agreed: false }]""",
                             search="?reviewed=1", doc=doc_with(2, mode="blind"))
@@ -619,8 +629,8 @@ class TheScript(unittest.TestCase):
                             " focus() { focused.push(s); }, querySelector: t => ({ focus() { focused.push(s + ' ' + t); } }) });"
                             " click('button[data-i]', { note: '10', i: '0' }); await flush(); OUT.toasts[OUT.toasts.length - 1].undo(); await flush();"
                             " R.focused = focused;",
-                            """(path, body) => path === '/api/review/rule' ? [200, { item: 11, note: body.note, revision: 'b'.repeat(64), ruling: 110 }]
-                              : path === '/api/review/withdraw' ? [200, { item: 11, revision: 'c'.repeat(64), withdrawal: 111 }] : [200, JSON.parse(JSON.stringify(DOC))]""",
+                            """(path, body) => path === '/api/decide/review/rule' ? [200, { item: 11, note: body.note, revision: 'b'.repeat(64), ruling: 110 }]
+                              : path === '/api/decide/review/withdraw' ? [200, { item: 11, revision: 'c'.repeat(64), withdrawal: 111 }] : [200, JSON.parse(JSON.stringify(DOC))]""",
                             doc=doc_with(3))
         self.assertEqual(out["selected"], "q10")
         self.assertEqual(out["R"]["focused"][-1], 'tr[data-id="q10"] .opt, [data-withdraw], summary')
@@ -654,7 +664,7 @@ class TheScript(unittest.TestCase):
     def test_withdraw_on_a_reviewed_row_posts_its_ruling_and_reopens_it(self):
         out = self.run_page(self.CLICK + "click('button[data-withdraw]', { withdraw: '12' }); await flush();",
                             self.RULE, search="?reviewed=1", doc=self.reviewed_doc())
-        self.assertEqual(out["posts"], [["/api/review/withdraw", {"item": 11, "ruling": 90, "revision": "a" * 64}, 64]])
+        self.assertEqual(out["posts"], [["/api/decide/review/withdraw", {"item": 11, "ruling": 90, "revision": "a" * 64}, 64]])
         self.assertEqual(out["selected"], "q12")
 
     def test_enter_opens_the_selected_rows_whole_question_in_place(self):
@@ -670,7 +680,7 @@ class TheScript(unittest.TestCase):
                             " R.sub = ELS.sub.textContent; OUT.undoes = OUT.toasts.filter(t => t.undo).length;"
                             " OUT.toasts[OUT.toasts.length - 1].undo(); await flush();",
                             self.RULE, doc=doc)
-        rules = [p for p in out["posts"] if p[0] == "/api/review/rule"]
+        rules = [p for p in out["posts"] if p[0] == "/api/decide/review/rule"]
         self.assertEqual([p[1]["note"] for p in rules], list(range(10, 20)))
         self.assertEqual([p[1]["option"] for p in rules], ["Approve", "Reject"] * 5)
         # Each write carries the revision the one before it returned: one at a time, never a stale pair.
@@ -679,17 +689,17 @@ class TheScript(unittest.TestCase):
         self.assertIn("No question is open", out["R"]["rows"])
         self.assertRegex(out["R"]["sub"], r"^10 labelled · 0 open")
         self.assertEqual(out["undoes"], 10)
-        withdraw = [p for p in out["posts"] if p[0] == "/api/review/withdraw"]
-        self.assertEqual(withdraw, [["/api/review/withdraw", {"item": 11, "ruling": 119, "revision": "19".zfill(64)}, 64]])
-        self.assertEqual(out["gets"], ["/api/review", "/api/review"])
+        withdraw = [p for p in out["posts"] if p[0] == "/api/decide/review/withdraw"]
+        self.assertEqual(withdraw, [["/api/decide/review/withdraw", {"item": 11, "ruling": 119, "revision": "19".zfill(64)}, 64]])
+        self.assertEqual(out["gets"], ["/api/decide/review", "/api/decide/review"])
 
     def test_undo_selects_the_question_again_and_counts_no_skip(self):
         # The label moved the selection on by itself; undo moving it back is not a skip (browser run, 375 px).
         doc = doc_with(3)
         out = self.run_page("key('1'); await flush(); OUT.toasts[OUT.toasts.length - 1].undo(); await flush();"
                             " R.sub = ELS.sub.textContent;",
-                            """(path, body) => path === '/api/review/rule' ? [200, { item: 11, note: body.note, revision: 'b'.repeat(64), ruling: 110 }]
-                              : path === '/api/review/withdraw' ? [200, { item: 11, revision: 'c'.repeat(64), withdrawal: 111 }] : [200, JSON.parse(JSON.stringify(DOC))]""",
+                            """(path, body) => path === '/api/decide/review/rule' ? [200, { item: 11, note: body.note, revision: 'b'.repeat(64), ruling: 110 }]
+                              : path === '/api/decide/review/withdraw' ? [200, { item: 11, revision: 'c'.repeat(64), withdrawal: 111 }] : [200, JSON.parse(JSON.stringify(DOC))]""",
                             doc=doc)
         self.assertEqual(out["selected"], "q10")
         self.assertRegex(out["R"]["sub"], r"^0 labelled · 3 open · 0 skipped · ")
@@ -697,7 +707,7 @@ class TheScript(unittest.TestCase):
     # Batch-level actions sit on the batch header, which a lamp opens; none waits on a selected question (lane review 235).
     DOWNLOAD = ("globalThis.URL = { createObjectURL: () => 'blob:x', revokeObjectURL() {} }; globalThis.Blob = function (parts) { this.parts = parts; };"
                 " ELS.tally.listeners.click[0]({ target: { closest: s => s === '#export' ? { disabled: false } : null } }); await flush();")
-    EXPORT = """(path, body) => path === '/api/review' ? [200, DOC]
+    EXPORT = """(path, body) => path === '/api/decide/review' ? [200, DOC]
       : [200, { name: 'review-nightly-x.jsonl', lines: [{ kind: 'manifest' }, { note: 10 }, { note: 11 }, { note: 12 }] }]"""
 
     def test_a_finished_blind_batch_downloads_from_its_header_with_no_question_selected(self):
@@ -708,7 +718,7 @@ class TheScript(unittest.TestCase):
         self.assertIsNone(out.get("selected"))
         self.assertIn('id="export">Download labels</button>', out["R"]["tally"])
         self.assertNotIn("disabled", out["R"]["tally"])
-        self.assertEqual(out["gets"], ["/api/review", "/api/review/11/export"])
+        self.assertEqual(out["gets"], ["/api/decide/review", "/api/decide/review/11/export"])
         self.assertIn("Downloaded review-nightly-x.jsonl · 3 questions", [t[0] for t in out["toasts"]])
         self.assertEqual(out["saved"], ["review-nightly-x.jsonl"])
 
@@ -734,15 +744,15 @@ class TheScript(unittest.TestCase):
 
     def test_a_stale_label_rereads_and_puts_the_question_back(self):
         out = self.run_page("key('1'); await flush(); R.rows = ELS.rows.html;",
-                            "((path, body) => path === '/api/review' ? [200, DOC]"
+                            "((path, body) => path === '/api/decide/review' ? [200, DOC]"
                             " : [409, { error: 'item 11 changed; reload it before applying this change', reload: true }])", doc=doc_with())
-        self.assertEqual(out["gets"], ["/api/review", "/api/review"])
+        self.assertEqual(out["gets"], ["/api/decide/review", "/api/decide/review"])
         self.assertEqual(out["R"]["rows"].count('<tr data-id="q'), 3)
         self.assertIn("The batch changed; reread", out["toasts"][-1][0])
 
     def test_a_refused_label_stays_open_and_says_why(self):
         out = self.run_page("key('2'); await flush(); R.rows = ELS.rows.html;",
-                            "((path, body) => path === '/api/review' ? [200, DOC]"
+                            "((path, body) => path === '/api/decide/review' ? [200, DOC]"
                             " : [400, { error: 'sd:11 is closed' }])", doc=doc_with())
         self.assertEqual(out["R"]["rows"].count('<tr data-id="q'), 3)
         self.assertEqual(out["toasts"][-1], ["Not labelled · note #10: sd:11 is closed", False])
@@ -769,7 +779,7 @@ class TheScript(unittest.TestCase):
 
     def test_n_files_a_comment_on_the_batch_naming_the_question(self):
         out = self.run_page("R.toast = await window.SHELL_CAPTURE({ kind: 'note', title: 'looks off', item: 11, about: { id: 'q10' } });",
-                            "((path, body) => path === '/api/review' ? [200, DOC]"
+                            "((path, body) => path === '/api/decide/review' ? [200, DOC]"
                             " : [200, { revision: 'd'.repeat(64), note: { id: 77 } }])", doc=doc_with())
         self.assertEqual(out["posts"], [["/api/items/11/notes", {"body": "On note #10: looks off", "kind": "comment", "revision": "a" * 64}, 64]])
         self.assertEqual(out["R"]["toast"], "Comment on note #10 added to sd:11")
@@ -777,7 +787,7 @@ class TheScript(unittest.TestCase):
     def test_feedback_filed_from_review_writes_the_feedback_and_nothing_else(self):
         """sd:15969: Review files feedback through the shell and lists only batches, so it reads nothing again."""
         out = self.run_page(PRESS + "OUT.gets.length = 0; await pressFile(); R.reopened = REOPENED;",
-                            "((path, body) => path === '/api/review' ? [200, DOC] : [201, { item: { id: 7 }, message: 'Filed sd:7' }])", doc=doc_with())
+                            "((path, body) => path === '/api/decide/review' ? [200, DOC] : [201, { item: { id: 7 }, message: 'Filed sd:7' }])", doc=doc_with())
         self.assertEqual((out["posts"], out["gets"]), ([["/api/feedback", FEEDBACK_SENT, 64]], []))
         self.assertEqual((out["toasts"], out["R"]["reopened"]), ([["Filed sd:7", False]], []))
 
@@ -809,8 +819,8 @@ class TheBulkView(unittest.TestCase):
             " ? { dataset: data, checked: data.checked } : s === 'input[data-band-pick]' && data.bandPick ? { dataset: data, checked: data.checked } : null } }));\n"
             "const settle = async () => { for (let i = 0; i < 10; i++) await flush(); };\n"
             "const bar = (sel, data) => ELS.bulk.listeners.click.forEach(f => f({ target: { closest: s => s === sel ? { dataset: data || {}, disabled: false } : null } }));\n")
-    BULK_RULE = """(path, body) => path === '/api/review' ? [200, JSON.parse(JSON.stringify(DOC))]
-      : path === '/api/review/rule' ? (body.note === REFUSE ? [400, { error: 'sd:' + body.item + ' is closed' }]
+    BULK_RULE = """(path, body) => path === '/api/decide/review' ? [200, JSON.parse(JSON.stringify(DOC))]
+      : path === '/api/decide/review/rule' ? (body.note === REFUSE ? [400, { error: 'sd:' + body.item + ' is closed' }]
           : body.note === STALE ? [409, { error: 'item changed; reload it', reload: true }]
           : body.note === LOST ? (() => { throw new Error('connection reset'); })()
           : [200, { item: body.item, note: body.note, revision: String(body.note).padStart(64, '0'), ruling: 100 + body.note }])
@@ -868,7 +878,7 @@ class TheBulkView(unittest.TestCase):
     def test_label_selected_posts_one_rule_per_question_in_turn_and_undo_withdraws_each(self):
         out = self.bulk_page("bar('#select-all'); bar('button[data-bulk-option]', { bulkOption: 'Reject' }); await settle();"
                              " R.rows = ELS.rows.html; R.bar = ELS.bulk.html; OUT.toasts[OUT.toasts.length - 1].undo(); await settle();")
-        rules = [p[1] for p in out["posts"] if p[0] == "/api/review/rule"]
+        rules = [p[1] for p in out["posts"] if p[0] == "/api/decide/review/rule"]
         self.assertEqual([(r["item"], r["note"], r["option"]) for r in rules],
                          [(11, 10, "Reject"), (11, 11, "Reject"), (11, 12, "Reject"), (12, 30, "Reject"), (12, 31, "Reject")])
         # The same write the row buttons make, each with the revision the one before it in its batch returned.
@@ -876,13 +886,13 @@ class TheBulkView(unittest.TestCase):
         self.assertIn("No question is open", out["R"]["rows"])
         self.assertIn("<b>0</b> selected", out["R"]["bar"])
         self.assertIn(["Labelled 5 of 5 as Reject", True], out["toasts"])
-        withdraws = [p[1] for p in out["posts"] if p[0] == "/api/review/withdraw"]
+        withdraws = [p[1] for p in out["posts"] if p[0] == "/api/decide/review/withdraw"]
         self.assertEqual(sorted(w["ruling"] for w in withdraws), [110, 111, 112, 130, 131])
         self.assertEqual(out["toasts"][-1], ["Withdrew 5 of 5 labels", False])
 
     def test_accept_recommendation_labels_each_with_its_own_proposal_and_keeps_the_rest_selected(self):
         out = self.bulk_page("bar('#select-all'); bar('#accept-rec'); await settle(); R.bar = ELS.bulk.html; R.rows = ELS.rows.html;")
-        rules = [(p[1]["note"], p[1]["option"]) for p in out["posts"] if p[0] == "/api/review/rule"]
+        rules = [(p[1]["note"], p[1]["option"]) for p in out["posts"] if p[0] == "/api/decide/review/rule"]
         self.assertEqual(rules, [(10, "Reject"), (30, "Skip")])
         self.assertIn("<b>3</b> selected", out["R"]["bar"])
         self.assertIn(["Labelled 2 of 2 as recommended · 3 with no recommendation stay selected", True], out["toasts"])
@@ -890,7 +900,7 @@ class TheBulkView(unittest.TestCase):
     def test_a_partial_failure_is_reported_by_row_and_that_row_stays_selected(self):
         out = self.bulk_page("bar('#select-all'); bar('button[data-bulk-option]', { bulkOption: 'Approve' }); await settle();"
                              " R.rows = ELS.rows.html; R.bar = ELS.bulk.html;", refuse=11)
-        rules = [p[1]["note"] for p in out["posts"] if p[0] == "/api/review/rule"]
+        rules = [p[1]["note"] for p in out["posts"] if p[0] == "/api/decide/review/rule"]
         self.assertEqual(rules, [10, 11, 12, 30, 31])
         self.assertIn(["Labelled 4 of 5 as Approve · not labelled: note #11 (sd:11 is closed)", True], out["toasts"])
         rows = out["R"]["rows"]
@@ -900,16 +910,16 @@ class TheBulkView(unittest.TestCase):
 
     def test_a_stale_reply_sends_nothing_more_to_that_batch_and_rereads(self):
         out = self.bulk_page("bar('#select-all'); bar('button[data-bulk-option]', { bulkOption: 'Approve' }); await settle();", stale=11)
-        rules = [p[1]["note"] for p in out["posts"] if p[0] == "/api/review/rule"]
+        rules = [p[1]["note"] for p in out["posts"] if p[0] == "/api/decide/review/rule"]
         self.assertEqual(rules, [10, 11, 30, 31])
-        self.assertEqual(out["gets"], ["/api/review", "/api/review"])
+        self.assertEqual(out["gets"], ["/api/decide/review", "/api/decide/review"])
         self.assertIn(["Labelled 3 of 5 as Approve · not labelled: note #11 (the batch changed; read again), note #12 (not sent: the batch changed)", True],
                       out["toasts"])
 
     def test_a_label_with_no_answer_is_unknown_sends_nothing_more_to_that_batch_and_rereads(self):
         out = self.bulk_page("bar('#select-all'); bar('button[data-bulk-option]', { bulkOption: 'Approve' }); await settle(); R.rows = ELS.rows.html;", lost=10)
-        self.assertEqual([p[1]["note"] for p in out["posts"] if p[0] == "/api/review/rule"], [10, 30, 31])
-        self.assertEqual(out["gets"], ["/api/review", "/api/review"])
+        self.assertEqual([p[1]["note"] for p in out["posts"] if p[0] == "/api/decide/review/rule"], [10, 30, 31])
+        self.assertEqual(out["gets"], ["/api/decide/review", "/api/decide/review"])
         self.assertIn("note #10 (no answer, so not known: connection reset)", out["toasts"][-1][0])
         self.assertIn("note #11 (not sent: an earlier label got no answer)", out["toasts"][-1][0])
 
@@ -934,6 +944,7 @@ class TheAdvisorySweep(ScreenCase):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.logs = Path(self.tmp.name) / "logs"
         self.logs.mkdir(parents=True)
 
@@ -1010,28 +1021,26 @@ class TheAdvisorySweep(ScreenCase):
         self.assertEqual([(w["week"], w["fixed"], w["packets"]) for w in found["weeks"]], [("2026-11-22", 1, None)])
 
     def test_the_review_api_sends_the_sweep_beside_the_queue(self):
-        from sd_dashboard.v2.pages import decide
 
         read = mock.Mock(connection=self.connection, jobs=mock.Mock(logs_dir=self.logs))
-        found = decide._read(read)
+        found = v2.api("/api/decide/review")[1].read(read)
         self.assertIn("batches", found)
         self.assertEqual(found["sweeps"]["state"], "none")
 
     def test_the_served_review_api_reads_the_sweep_log_with_no_jobs_backend(self):
         # sd:9505 lane review: the server passes no jobs backend, so the read falls back to launchd's, as every
         # sibling page does, and reads the log; without the fallback it read no logs folder at all.
-        from sd_dashboard.v2.pages import decide
         from sd_db import operations
 
         (self.logs / f"{review_screen.SWEEP_JOB}.log").write_text(SWEEP_LOG, encoding="utf-8")
         read = mock.Mock(connection=self.connection, jobs=None)
         with mock.patch.object(operations, "LaunchdBackend", return_value=mock.Mock(logs_dir=self.logs)):
-            found = decide._read(read)
+            found = v2.api("/api/decide/review")[1].read(read)
         self.assertEqual(found["sweeps"]["state"], "read")
 
 
 class TheSweepPanel(unittest.TestCase):
-    """sd:9505: Scoring's Advisory sweep panel draws one row per week from `/api/review`'s `sweeps`."""
+    """sd:9505: Scoring's Advisory sweep panel draws one row per week from `/api/decide/review`'s `sweeps`."""
 
     run_page = TheScript.run_page
 
@@ -1590,11 +1599,11 @@ class TheSuggestButton(unittest.TestCase):
     run_page: Any = TheScript.run_page
     PICK = TheBulkView.PICK
     CLICK = TheScript.CLICK
-    SUGGEST = """(path, body) => path === '/api/review' ? [200, JSON.parse(JSON.stringify(DOC))]
-      : path === '/api/review/suggest' ? (body.note === 11 ? [200, { item: body.item, note: 11, provider: 'fallbackone', why: 'option 7 is not one of the 3 offered' }]
+    SUGGEST = """(path, body) => path === '/api/decide/review' ? [200, JSON.parse(JSON.stringify(DOC))]
+      : path === '/api/decide/review/suggest' ? (body.note === 11 ? [200, { item: body.item, note: 11, provider: 'fallbackone', why: 'option 7 is not one of the 3 offered' }]
           : body.note === 12 ? [502, { error: 'No fallback provider answered: fallbackone: HTTP 500' }]
           : [200, { item: body.item, note: body.note, provider: 'fallbackone', position: 2, option: 'Reject', reason: 'seen <b>before</b>' }])
-      : path === '/api/review/rule' ? [200, { item: body.item, note: body.note, revision: 'c'.repeat(64), ruling: 100 + body.note }]
+      : path === '/api/decide/review/rule' ? [200, { item: body.item, note: body.note, revision: 'c'.repeat(64), ruling: 100 + body.note }]
       : [500, { error: 'unexpected' }]"""
 
     def doc(self, **changes):
@@ -1605,7 +1614,7 @@ class TheSuggestButton(unittest.TestCase):
                             " R.rows = ELS.rows.html; R.after = ELS.bulk.html;", self.SUGGEST, doc=self.doc())
         self.assertIn('id="suggest">Suggest labels <span class="n">5</span></button>', out["R"]["bar"])
         self.assertEqual([(p[0], p[1]) for p in out["posts"]],
-                         [("/api/review/suggest", {"item": item, "note": note}) for item, note in
+                         [("/api/decide/review/suggest", {"item": item, "note": note}) for item, note in
                           ((11, 10), (11, 11), (11, 12), (12, 30), (12, 31))])
         rows = out["R"]["rows"]
         self.assertIn('<p class="rec">Suggested by fallbackone: <button class="linkbtn" type="button" data-note="10" data-i="1">'
@@ -1620,7 +1629,7 @@ class TheSuggestButton(unittest.TestCase):
         out = self.run_page(self.PICK + self.CLICK + "ELS.rows.querySelector = s => ({ focus() {}, scrollIntoView() {} });"
                             " bar('#select-all'); bar('#suggest'); await settle();"
                             " click('button[data-i]', { note: '10', i: '1' }); await settle();", self.SUGGEST, doc=self.doc())
-        rules = [p[1] for p in out["posts"] if p[0] == "/api/review/rule"]
+        rules = [p[1] for p in out["posts"] if p[0] == "/api/decide/review/rule"]
         self.assertEqual([(r["note"], r["option"]) for r in rules], [(10, "Reject")])
 
     def test_with_no_fallback_provider_the_action_is_off_and_says_why(self):
@@ -1636,7 +1645,7 @@ class TheSuggestButton(unittest.TestCase):
         out = self.run_page(self.PICK + "bar('#select-all'); bar('#suggest'); await settle(); R.bar = ELS.bulk.html;"
                             " bar('#suggest'); await settle(); await settle();", self.SUGGEST,
                             doc={**doc_with(26), "suggest": {"provider": "fallbackone"}})
-        notes = [p[1]["note"] for p in out["posts"] if p[0] == "/api/review/suggest"]
+        notes = [p[1]["note"] for p in out["posts"] if p[0] == "/api/decide/review/suggest"]
         self.assertEqual(notes, list(range(10, 35)) + [12, 35])
         self.assertIn('id="suggest">Suggest labels <span class="n">2</span></button>', out["R"]["bar"])
 

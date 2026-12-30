@@ -1,7 +1,7 @@
 """Board votes: the `vote` table's one writer and its reads (pack sd:8050).
 
-One row per vote or decision, keyed by `(repo, key)`, such as the hoa
-checkout's `CI-1`. The columns follow that checkout's `votes.csv`, so
+One row per vote or decision, keyed by `(repo, key)`, such as `CI-1` of
+a board's checkout. The columns follow that checkout's `votes.csv`, so
 `import_rows` takes its rows as `csv.DictReader` gives them; its `id`
 column is the key. Design: `docs/work/archive/2026-11/2026-11-07-vote-table/design.md`.
 
@@ -10,7 +10,7 @@ column is the key. Design: `docs/work/archive/2026-11/2026-11-07-vote-table/desi
   cell it cannot read whole gives no tally, never part of one.
 - `state` is `open` or `closed`. A write that names no state takes it from
   the outcome: one that starts with `pending` is open (`state_of`), as the
-  hoa workbook reads it.
+  board's workbook reads it.
 - `revision` is 1 on add and rises by one with each change. An edit that
   names another revision is refused (`StaleVote`), and the `UPDATE` checks
   it again in its `WHERE` clause.
