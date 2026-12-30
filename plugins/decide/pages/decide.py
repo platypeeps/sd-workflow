@@ -1,27 +1,31 @@
 """Decide (sd:5781): what waits on a ruling, in two views. Decisions (sd:3012, Today's view until sd:5781) lists each open
-question note: `/api/decisions` reads them and `/api/decisions/answer` records a ruling (`decisions`); under them the
-last week's rulings group by session, and `/api/decisions/reverse` reopens the question a ruling answered (pack sd:6015). Scoring (sd:3709,
-the Review page until sd:5781) is the labelling queue: `/api/review` lists the open batches and their open questions; a
-label posts `/api/review/rule` and its undo `/api/review/withdraw`; a batch's labels download from
-`/api/review/<item>/export`. Each is `sd_db.review`, the code `sd db review` runs (`review_screen`). Suggest labels
-posts `/api/review/suggest` (sd:12212, `review_suggest`): the `fallback` provider role suggests an option for one
+question note: `/api/decide/decisions` reads them and `/api/decisions/answer` records a ruling (`decisions`); under them the
+last week's rulings group by session, and `/api/decide/decisions/reverse` reopens the question a ruling answered (pack sd:6015). Scoring (sd:3709,
+the Review page until sd:5781) is the labelling queue: `/api/decide/review` lists the open batches and their open questions; a
+label posts `/api/decide/review/rule` and its undo `/api/decide/review/withdraw`; a batch's labels download from
+`/api/decide/review/<item>/export`. Each is `sd_db.review`, the code `sd db review` runs (`review_screen`). Suggest labels
+posts `/api/decide/review/suggest` (sd:12212, `review_suggest`): the `fallback` provider role suggests an option for one
 selected question, never a label; the read's `suggest` says which provider a press asks, or why none.
-Ideas also shows the news leads: `/api/triage/leads` reads them (`triage.leads`, sd:14362), and their bulk Decline posts
-Today's `/api/triage/decline`. A blog idea's Accept → piece posts `/api/ideas/piece` (sd:15336): `writing.promote`, as
-`sd writing promote` runs it, makes the row a Writing piece at Accepted and scaffolds its file."""
+Ideas also shows the news leads: `/api/decide/leads` reads them (`triage.leads`, sd:14362), and their bulk Decline posts
+Today's `/api/triage/decline`. A blog idea's Accept → piece posts `/api/decide/piece` (sd:15336): `writing.promote`, as
+`sd writing promote` runs it, makes the row a Writing piece at Accepted and scaffolds its file.
+
+A built-in plugin since sd:16357. `/api/decisions/answer` stays in the core, on the Tasks page: a plugin outside this
+repository answers its pieces' questions there. So do the modules these addresses run (`decisions`, `review_screen`,
+`review_suggest`, `triage`), which Today, Briefs and plugins outside this repository read. Off, Tasks lists the ideas and
+followups these tabs held (`tasks_screen.decide_queue`)."""
 
 from __future__ import annotations
 
-from . import Api, Page, attention
+from sd_dashboard.v2.pages import Api, Page, attention
 
-EXPORT = r"/api/review/([1-9][0-9]{0,18})/export"
+EXPORT = r"/api/decide/review/([1-9][0-9]{0,18})/export"
 
 
 def _decisions(read):
+    from sd_dashboard import decisions, review_screen
+    from sd_dashboard.places import placer
     from sd_db import reads
-
-    from ... import decisions, review_screen
-    from ...places import placer
 
     # sd:15863: the newest sessions' rulings; `rulings=all` reads every session of the week, and no other query is taken.
     if read.parameters not in ({}, {"rulings": ["all"]}):
@@ -40,27 +44,20 @@ def _decisions(read):
     return found
 
 
-def _answer(payload, principal):
-    from ... import decisions
-
-    return decisions.request(payload)
-
-
 def _reverse(payload, principal):
-    from ... import decisions
+    from sd_dashboard import decisions
 
     return decisions.reverse_request(payload)
 
 
 def _read(read):
+    from sd_dashboard import review_screen
     from sd_db import operations
-
-    from ... import review_screen
 
     # The weekly advisory sweep (sd:9505) rides on Scoring's read, not the badge's: only the page reads its log.
     # The server passes no jobs backend; launchd's names the logs folder, as on every sibling page.
     jobs = read.jobs or operations.LaunchdBackend()
-    from ... import review_suggest
+    from sd_dashboard import review_suggest
 
     return {**review_screen.document(read.connection),
             "sweeps": review_screen.sweeps(read.connection, getattr(jobs, "logs_dir", None)),
@@ -68,7 +65,7 @@ def _read(read):
 
 
 def _leads(read):
-    from ... import triage
+    from sd_dashboard import triage
 
     return triage.leads(read.connection, now=read.now)
 
@@ -76,7 +73,7 @@ def _leads(read):
 def _export(read):
     import re
 
-    from ... import review_screen
+    from sd_dashboard import review_screen
 
     item = int(re.fullmatch(EXPORT, read.path)[1])
     if item > review_screen.MAX_ID:
@@ -85,13 +82,13 @@ def _export(read):
 
 
 def _rule(payload, principal):
-    from ... import review_screen
+    from sd_dashboard import review_screen
 
     return review_screen.rule_request(payload)
 
 
 def _suggest(payload, principal):
-    from ... import review_suggest
+    from sd_dashboard import review_suggest
 
     return review_suggest.request(payload)
 
@@ -99,9 +96,8 @@ def _suggest(payload, principal):
 def _piece(payload, principal):
     import re
 
+    from sd_dashboard import review_screen
     from sd_db import reads, writing
-
-    from ... import review_screen
 
     slug = payload.get("slug")
     if (set(payload) - {"slug"} != {"item", "revision"} or type(payload["item"]) is not int
@@ -122,7 +118,7 @@ def _piece(payload, principal):
 
 
 def _withdraw(payload, principal):
-    from ... import review_screen
+    from sd_dashboard import review_screen
 
     return review_screen.withdraw_request(payload)
 
@@ -132,12 +128,11 @@ PAGE = Page(
     routes=("/decide",),
     html="decide.html",
     item="sd:5781",
-    api=(Api("/api/decisions", _decisions, query=True), Api("/api/decisions/answer", write=_answer),
-         Api("/api/decisions/reverse", write=_reverse),
-         Api("/api/review", _read), Api(pattern=EXPORT, example="/api/review/7/export", read=_export),
-         Api("/api/review/rule", write=_rule), Api("/api/review/withdraw", write=_withdraw),
-         Api("/api/review/suggest", write=_suggest), Api("/api/triage/leads", _leads),
-         Api("/api/ideas/piece", write=_piece)),
-    count="/api/decisions",
+    api=(Api("/api/decide/decisions", _decisions, query=True), Api("/api/decide/decisions/reverse", write=_reverse),
+         Api("/api/decide/review", _read), Api(pattern=EXPORT, example="/api/decide/review/7/export", read=_export),
+         Api("/api/decide/review/rule", write=_rule), Api("/api/decide/review/withdraw", write=_withdraw),
+         Api("/api/decide/review/suggest", write=_suggest), Api("/api/decide/leads", _leads),
+         Api("/api/decide/piece", write=_piece)),
+    count="/api/decide/decisions",
     live=True,
 )

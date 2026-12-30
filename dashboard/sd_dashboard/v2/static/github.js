@@ -7,7 +7,7 @@
 // and counts each tab. A failed read is each table's row naming it, never an empty list.
 // Sync from GitHub (sd:6175, pack sd:6702): the same read, on GitHub's page /api/github/sync (sd:16363), carries shadow-sync-nightly, the job that runs sd shadow
 // sync (issues.sync_job), and `synced`, when GitHub was last read. It is the shared Run now (commands.js, jobs.retry),
-// which posts /api/jobs/<name>/retry with the revision the read brought, as HOA's Refresh now does, and shows on all
+// which posts /api/jobs/<name>/retry with the revision the read brought, as a plugin page's Refresh now does, and shows on all
 // three views. launchd runs it in the background: while it runs the page reads again every SYNC_POLL ms, and the read
 // after it ends draws every view from what it stored, Pull requests and Dependabot too (githubPulls.again,
 // githubDependabot.again; pack sd:7515: Dependabot is dependabot.js's own read, /api/github/dependabot), and Tracked

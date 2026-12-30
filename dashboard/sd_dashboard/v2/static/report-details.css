@@ -1,4 +1,4 @@
-/* A report's Details (report-details.js, sd:5636): Reports, and the HOA and Home pages' Reports views, draw them in the
+/* A report's Details (report-details.js, sd:5636): Reports, and the area pages' Reports views, draw them in the
  * shell's Details pane. Moved from reports.css, scoped to .report-det so a page's own Details keep their look. Tokens only.
  * Hallmark · component: report details · genre: modern-minimal · theme: design.md instrument panel
  * states: default · hover (a time) · focus (the Act bar's buttons, shell.css) · disabled (an off command) ·

@@ -1,5 +1,5 @@
 // A brief's Details and commands (sd:5620): the one renderer for a row of /api/briefs's shape (briefs_screen.document).
-// Briefs draws it for its selected row, and the HOA and Home pages' Briefs views (places.js) draw it in their Details pane,
+// Briefs draws it for its selected row, and the area pages' Briefs views (places.js) draw it in their Details pane,
 // so a brief reads and acts the same on all three. It loads after commands.js and before the page script; a page calls
 // attach() once the shell is up, and gets show(b) and object(b).
 //   attach({ details, reread, read: () => iso, more: b => markup })
@@ -27,7 +27,7 @@
       { id: 'brief.read', on: 'brief', label: 'Read', does: 'Opens the brief on its work item\'s page.', key: 'r', icon: 'book-open', risk: 'safe', primary: () => true, executes: false,
         cli: o => `sd reports brief show ${shq(o.id)}`, run: o => shell.openBrief(o.item) },
       // sd:11229: the read mark on the brief's own row (fields.read); it reads new again when its text grows.
-      // The one read mark: Home's and HOA's Briefs views offer this too (places.js). A bulk mark reads again once, after the
+      // The one read mark: the area pages' Briefs views offer this too (places.js). A bulk mark reads again once, after the
       // group (shell.afterBulk, pack sd:7852).
       { id: 'brief.mark-read', on: 'brief', label: 'Mark read', does: 'Marks the brief read; it reads new again when its text grows.', key: 'm', risk: 'safe', bulk: true,
         when: o => o.new || 'read already', cli: () => 'no sd verb: the dashboard writes fields.read (POST /api/briefs/read)',
@@ -69,7 +69,7 @@
 
     // ---------- Create tasks (sd:5064) ----------
     // An adversarial review's brief names its review batches; each question is one recommendation, read from
-    // /api/briefs/<item>/recommendations. Create selected rules each ticked question Approve through POST /api/review/rule,
+    // /api/briefs/<item>/recommendations. Create selected rules each ticked question Approve through POST /api/briefs/rule,
     // one call at a time under its batch's revision, and Approve files the task. Reject the rest rules every open one
     // Reject. An unticked question stays open; a refused call keeps the server's sentence on its own row. Details names the
     // brief it shows in shownItem; an answer or a click for another brief changes nothing (shell.shown).
@@ -103,7 +103,7 @@
       let failed = 0;
       for (const q of picked) {
         try {
-          const out = await shell.post('/api/review/rule', { item: q.batch, note: q.note, option, revision: revision.get(q.batch) });
+          const out = await shell.post('/api/briefs/rule', { item: q.batch, note: q.note, option, revision: revision.get(q.batch) });
           revision.set(q.batch, out.revision); CHOSEN.delete(q.note);
         } catch (e) { failed++; REFUSED.set(q.note, e.message); }
       }

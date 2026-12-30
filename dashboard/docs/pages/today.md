@@ -18,7 +18,7 @@ Clean up, beside Needs you's tally, runs `sd reports sweep` (sd:9759), as the ni
 alert that cleared, pull alert a later complete read no longer sees and answered question, each with a note
 naming why, and keeps any row it cannot prove. It asks first; Details shows what closed.
 The decision queues are one queued Needs you line (sd:8013, `now_screen.triage_rows`): how many store rows wait
-in Blog Ideas, Tips, Market Watch and Topics, each a link to the page that decides it. It is apart from Decisions.
+in Blog Ideas, Tips, Market Watch and Topics, each a link to the page that decides it. It is apart from Decisions. With the Decide plugin off Today links no Decide view (sd:16357).
 Retry on a failed or interrupted job posts `/api/jobs/<job>/retry` with the job's revision from the same read, as
 Jobs does (sd:3386); a job that changed since is refused and Now is read again.
 After exit 127, command not found, Retry asks first and names the exit (sd:3392).
