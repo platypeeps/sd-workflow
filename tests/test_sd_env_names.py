@@ -38,7 +38,6 @@ CONSTANT = "a Python name, not a variable"
 KNOWN = {
     "SD_10008_LANDED": CONSTANT,
     "SD_AGENT_SESSION": "the session a hook line beats for (bin/sd-session-beat)",
-    "SD_AI_COMMAND_PACK": "the prefix of the test runner's variables, in prose",
     "SD_AI_COMMAND_PACK_PYTHON": "the test runner's interpreter (.github/scripts/run-tests.py)",
     "SD_AWS_READ": "the AWS profiles the Health tile reads (dashboard)",
     "SD_BUILD": "the build a runner child belongs to (lib/sd_db/runner_exec.py)",
