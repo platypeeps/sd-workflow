@@ -75,9 +75,17 @@ Titles are neutral and name no person, company or real repository.
 - `/api/items/<n>`, to edit one;
 - `/api/items/<n>/status`, except a move to `ready`, which can start a build;
 - `/api/items/<n>/notes` and `/api/notes/<n>/resolve`;
-- `/api/snooze`.
+- `/api/snooze`;
+- `/api/sample/walk`, which runs the next step of the walk below.
 
 The 403 reads "Sample data: this control is off. Install sd to use it." An allowlist is right here, because a new route is then refused until someone adds it.
+
+**The walk (sd:16458).** A strip on each page takes one sample task to its merge, a press for each of five steps: a commit, `sd-check`, `sd-review`, `sd-ship prepare` and `sd-ship merge`.
+
+- The commands are the pack's own. A stand-in answers for the reviewer, and the strip says so (operator 2026-12-30).
+- GitHub is a bare repository in the temporary home, with a double of the GitHub calls `sd-ship` makes. `dashboard/sd_dashboard/sample_remote.py` holds both stand-ins, and the tests of `sd-ship` use the same copy (operator 2026-12-30).
+- A command gets a `PATH` with the stand-ins and the system's folders only.
+- The step number moves only after its step succeeded, and each step may run again.
 
 **The reads.** Some pages describe the machine and not the database: Machines, or the load on Queue. A sample that shows them puts real data under its own label. So the GET door has a list too, `sample.READS`. Any other read answers 403: "Sample data: this page is off. It would show your machine or its files. Install sd to use it." Today, Queue and Help stay on the list and take fixed values in place of the load, the gate slots, the open sessions and Help's live values.
 
@@ -129,7 +137,7 @@ The clone is a full one on `main`. So `--pull`, the undo and `--uninstall` work 
 
 ## Non-goals
 
-- No sample for builds, the merge lane, pull requests, reports or plugin pages. Those pages show their empty state.
+- No sample for builds, the merge lane, reports or plugin pages. Those pages show their empty state.
 - No install without Git. The update, the undo and shipping all use it.
 - No Python install. The script names the version it needs and stops.
 - No Linux or Windows support.

@@ -13,6 +13,8 @@ curl -fsSL https://raw.githubusercontent.com/platypeeps/sd-workflow/main/install
 
 It clones the pack into a temporary folder and serves the dashboard there, with sample tasks.
 Open the address that it prints. You can file, edit and close tasks; a control that would start a job is off.
+Press **Run step 1** at the top of a page to take one task to its merge, in five steps.
+The walk runs the real `sd-check`, `sd-review` and `sd-ship`; a stand-in answers for the reviewer and for GitHub.
 It never opens your own database. Ctrl-C stops it and removes everything it made.
 In a clone, `dashboard/dashboard.sh serve --sample` does the same.
 

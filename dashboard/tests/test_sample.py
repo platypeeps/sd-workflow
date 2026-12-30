@@ -160,7 +160,7 @@ class TheDoor(test_workflow_actions.BrowserSession):
         paths |= {f"/api/items/{item}/{verb}" for verb in ("cancel", "cancel-task", "stage", "park", "revive", "fix",
                                                           "draft-email", "file-issue", "experiment")}
         paths |= {f"/api/notes/{item}/answer", f"/api/items/{item}/", "/api/no-such-action"}
-        off = sorted(path for path in paths if path not in ("/api/items", "/api/snooze", "/api/notes/1/resolve"))
+        off = sorted(path for path in paths if path not in ("/api/items", "/api/snooze", "/api/notes/1/resolve", "/api/sample/walk"))
         self.assertGreater(len(off), 30)
         before = self.snapshot()
         for path in off:
