@@ -3708,6 +3708,15 @@ const before = OUT.gets.length; shellRun(cmd('item.email'), C.get('{plan}')); aw
                                           [why, none["jira"]["why"]]])
         self.assertEqual(why, "the item names no repository")
 
+    def test_file_jira_issue_is_not_drawn_while_the_read_names_no_jira_target(self):
+        """sd:16365. Off, the server names GitHub's target alone; a read that names no target at all still says why."""
+        plan, ask = self.ids["plan"], self.ids["ask"]
+        self.doc["issue_targets"] = {key: {"github": value["github"]} for key, value in self.doc["issue_targets"].items()}
+        shown = f"[{plan}, {ask}].map(i => ['github', 'jira'].map(k => drawn(String(i)).includes(`item.file-${{k}}-issue`)))"
+        self.assertEqual(self.run_page(DRAWN + f"R.shown = {shown};")["R"]["shown"], [[True, False]] * 2)
+        self.doc["issue_targets"] = {}
+        self.assertEqual(self.run_page(DRAWN + f"R.shown = {shown};")["R"]["shown"], [[True, True]] * 2)
+
     def test_file_issue_drafts_and_previews_and_files_once_only_on_file_issue_with_the_previewed_digest(self):
         """sd:5103. The start posts the target and the row's revision and files nothing; Details shows the exact target,
         title and body; File issue asks first, naming the target, and posts that draft's digest once."""
@@ -4898,7 +4907,7 @@ class TheQueuesMoved(unittest.TestCase):
 
 class TheRegistration(Registers, unittest.TestCase):
     page, section, route, api = "tasks", "Tasks", "/tasks", ("/api/tasks", "/api/tasks/start-next", "/api/tasks/start-next/run",
-                                                           "/api/tasks/build/plan", "/api/tasks/build", "/api/tasks/1", "/api/tasks/sweep", "/api/tasks/sweep/status",
+                                                           "/api/tasks/build/plan", "/api/tasks/build", "/api/tasks/preview", "/api/tasks/1", "/api/tasks/sweep", "/api/tasks/sweep/status",
                                                            "/api/why", "/api/decisions/answer")
 
 
@@ -5081,7 +5090,8 @@ class TheItemPage(ScreenCase):
             ("landed", "feat: three", "", NOW), ("landed", "feat: four", "", NOW))]
         size = {"state": "big", "why": ["2,310 lines not on main"], "advice": "Land what is reviewed now.", "lines": 2310, "paths": 12,
                 "commits": 1, "landed_at": NOW, "waiting": 1, "gate_seconds": 840, "pulls": ["example/<b>#7"], "unread": ["feat/one: <i>no</i>"]}
-        shown = {"error": "", "state": "here", "slices": slices, "size": size, "places": [
+        idle = {action: {"why": "not now"} for action in ("start", "stop", "on", "off")}
+        shown = {"error": "", "state": "here", "slices": slices, "size": size, "controls": idle, "turns": [], "restart": "", "places": [
             {"repo": "example", "address": "http://127.0.0.1:8768/today?a=1&b=2", "error": ""},
             {"repo": "second", "address": None, "error": ""}, {"repo": "third", "address": None, "error": "no start"}]}
         self.details[str(plan)]["preview"] = shown
@@ -5107,6 +5117,42 @@ class TheItemPage(ScreenCase):
                 self.assertIn(part, page)
         self.details[str(plan)]["preview"] = {"error": "sd.preview was not read"}
         self.assertIn("The preview switch was not read: sd.preview was not read", self.run_item(f"/items/{plan}")["R"]["item"])
+
+    def test_the_preview_panels_four_controls_ask_post_and_read_again(self):
+        """sd:16352: each control the server offers posts its action and the page reads the item again; one it does not
+        offer is off with the server's reason. Turn on for everyone asks first and names what turns on."""
+        plan = self.ids["plan"]
+        ids = [f"item.preview.{action}" for action in ("start", "stop", "on", "off")]
+        ask = (f"const o = C.get('preview:{plan}'), ids = {json.dumps(ids)};\nR.off = ids.map(id => C.offWhy(cmd(id), o));\n"
+               "R.labels = ids.map(id => cmd(id).label); R.says = cmd('item.preview.on').consequence(o);\n"
+               "R.cli = ids.map(id => cmd(id).cli(o));\n")
+        turns = ["the page Trial at /trial", "the route /api/trial"]
+        offer = {action: {"why": ""} for action in ("start", "stop", "on", "off")}
+        self.details[str(plan)]["preview"] = {"error": "", "state": "none", "controls": offer, "turns": turns, "restart": ""}
+        out = self.run_item(f"/items/{plan}", ask + "for (const id of ids) { C.run(cmd(id), o); await flush(); }", write="(path, body) => [200, {}]")
+        self.assertEqual(out["R"]["labels"], ["Start preview", "Stop preview", "Turn on for everyone", "Turn off"])
+        self.assertEqual(out["R"]["off"], ["", "", "", ""])
+        self.assertIn('aria-label="Preview actions"', out["R"]["item"])
+        self.assertIn("Not a preview item yet.", out["R"]["item"])
+        self.assertNotIn("Size", out["R"]["item"])
+        self.assertEqual([p[:2] for p in out["posts"]], [
+            ["/api/tasks/preview", {"item": plan, "action": action}] for action in ("start", "stop", "on", "off")])
+        self.assertEqual(out["gets"], [f"/api/tasks/{plan}"] * 5)
+        self.assertEqual(out["confirms"], ["item.preview.on", "item.preview.off"])
+        self.assertIn(f"sd:{plan}", out["R"]["says"])
+        for part in turns:
+            self.assertIn(part, out["R"]["says"])
+        for line in out["R"]["cli"]:
+            self.assertTrue(line.startswith("no sd verb: "), line)
+        no = "example is not managed"
+        self.details[str(plan)]["preview"].update(controls={**offer, "on": {"why": no}}, turns=[],
+                                                  restart="launchctl kickstart -k gui/501/<b>")
+        out = self.run_item(f"/items/{plan}", ask + "C.run(cmd('item.preview.stop'), o); await flush();",
+                            write="(path, body) => [409, { error: 'it moved', reload: true }]")
+        self.assertEqual(out["R"]["off"], ["", "", no, ""])
+        self.assertIn("names no page, route or job", out["R"]["says"])
+        self.assertIn("<code>launchctl kickstart -k gui/501/&lt;b&gt;</code>", out["R"]["item"])
+        self.assertEqual((out["gets"], [t[0] for t in out["toasts"]]), ([f"/api/tasks/{plan}"] * 2, ["Plan the review not changed: it moved"]))
 
     def test_a_cut_report_says_so_on_its_item_page(self):
         """sd:14819: the redirected report page drew a cut body with no notice; v1 said the source log has the rest."""

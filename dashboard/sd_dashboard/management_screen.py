@@ -83,7 +83,7 @@ from sd_db import (
 )
 from sd_db.errors import SdDbError
 
-from . import adversarial, claude_sessions, fix_session, place_tiles, upload_link
+from . import adversarial, claude_sessions, fix_session, place_tiles, upload_link, v2
 from . import fleet as fleet_module
 from .repos_screen import primary
 
@@ -294,8 +294,9 @@ def _repos(connection) -> list[dict]:
             "github_issues": _issues(connection, row["path"]),
             # pack sd:7672: `policy.issues_scope`, all or mine: which intake issues the repo lists.
             "issues_scope": _issues(connection, row["path"], "issues_scope"),
-            # sd:5103: the Jira project File Jira issue files in, `off` for none; before migration 36, unknown.
-            "jira_project": (row["jira_project"] or "off") if "jira_project" in row.keys() else None,
+            # sd:5103: the Jira project File Jira issue files in, `off` for none; before migration 36, unknown. No key at
+            # all while the Jira plugin is off (sd:16365): the page then draws no field.
+            **({"jira_project": (row["jira_project"] or "off") if "jira_project" in row.keys() else None} if v2.part("Jira") else {}),
             "created_at": row["created_at"], "updated_at": row["updated_at"],
             "review": _review(connection, row["path"]), "protection": guarded.get(row["path"]), "runtimes": _runtimes(row["path"]),
         })
