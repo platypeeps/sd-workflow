@@ -894,7 +894,7 @@ _PATH = re.compile(r"(?<![\w/:.@-])((?:[\w.-]+/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-
                    r"|\.[A-Za-z][\w-]{4,}(?:\.[\w-]+)*|(?:" + "|".join(ROOT_FILES) + r"))(?![\w/])", re.ASCII)
 
 
-def _shared(named: set[str], files: set[str]) -> list[str]:
+def shared_files(named: set[str], files: set[str]) -> list[str]:
     """The files of `named` that `files` names too (review of sd:11326): the same path, or a bare name such as
     `build.py` and a path ending in that name, compared exactly per path part."""
     def same(one: str, other: str) -> bool:
@@ -1068,14 +1068,14 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
         mechanism_lead = item if mechanism(connection, item) else None
         low, why = risk(connection, item, history) if low_cap > normal else (False, "")
         named = named_files(connection, item)
-        shared = _shared(named, files)
+        shared = shared_files(named, files)
         own = state_code(named)
         if plan and (alone or own):
             plan.append((item, False, alone or f"it names {', '.join(own[:3])}, state code that builds alone"))
             return plan
         if own:
             alone = f"sd:{item} names {', '.join(own[:3])}, state code that builds alone"
-        if plan and low and (overlap := _shared(named, normal_files)):
+        if plan and low and (overlap := shared_files(named, normal_files)):
             plan.append((item, False, f"it names {', '.join(overlap[:3])}, which normal-risk work in the "
                          "bundle changes"))
             return plan
