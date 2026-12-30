@@ -237,6 +237,14 @@ class TheFacets(health.Collectors, ScreenCase):
             except job_facets.Unread:
                 pass
 
+    def test_a_limit_set_where_it_may_not_run_is_not_read(self):
+        limits = """JOB_ALLOWED_TOOLS=Read; JOB_CLAUDE_ARGS="--max-budget-usd 5"; JOB_RESULT_OK=ok; JOB_TIMEOUT=60"""
+        files = {"skipped": f"JOB_PROMPT=go\nif false; then {limits}; fi\n", "through": 'JOB_PROMPT=go\nif false; then\nCAP="--max-budget-usd 5"\nfi\nJOB_CLAUDE_ARGS="$CAP"\n',
+                 "command": "JOB_COMMAND='claude -p go'\n[ -d /x ] || JOB_COMMAND='exit 1'\n"}
+        for facet, want in {"spend": ("not read",) * 3, "proof": ("not known", "no proof", "not read"), "scope": ("not read", "not read", "not read"), "fails": ("not read", "2 h", "2 h")}.items():
+            self.assertEqual(tuple(short for _, short, _ in self.marks(facet, files).values()), want, facet)
+        self.assertIn("in some cases only", self.schedules({"job": files["command"]})["jobs"][0]["facets"]["scope"]["text"])
+
     def test_a_variable_the_command_uses_counts_and_a_script_that_names_an_agent_stays_a_script(self):
         used = 'BASE="--allowedTools Read"\nARGS="$BASE --max-budget-usd 5"\nJOB_COMMAND="claude ${ARGS} -p go"\n'
         files = {"used": used, "names": 'JOB_COMMAND="ls ~/.claude; claude plugin update \\"\\$x\\" && echo \'run claude -p\'"\n', "nested": "JOB_COMMAND='sh -c \"ls ~/.claude\"'\n"}

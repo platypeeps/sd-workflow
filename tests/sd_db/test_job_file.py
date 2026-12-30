@@ -125,6 +125,15 @@ class TheJobFile(unittest.TestCase):
                 ran = subprocess.run([sys.executable, "-c", code, text], capture_output=True, text=True, timeout=20, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
                 self.assertEqual(ran.stdout, "refused\n", ran.stderr)
 
+    def test_a_value_set_where_it_may_not_run_is_not_known(self):
+        """Its value is its own name, as for a variable the file does not set; the lines outside keep theirs."""
+        for text in ("if false; then A=1; fi\n", "if false; then\nA=1\nfi\n", "false && A=1\n", "false &&\nA=1\n", "for x in; do\nif x; then :; fi\nA=1\ndone\n",
+                     "case x in\ny)\nA=1\n;;\nesac\n", "f() {\nA=1\n}\n", "(\nA=1\n)\n", "A=1 true\n", "echo A=1\n", "echo \\\nA=1\n", "while false; do\nA=1; done\n", "false && # b\nA=1\n"):
+            with self.subTest(text=text):
+                self.assertEqual(job_file.read(f"A=0\n{text}").values, {"A": "$A"})
+        kept = job_file.read("if a; then b; fi\nA=1 # c\nfor x in y; do { z; }; done\nB=2; C=3\n").values
+        self.assertEqual((kept["A"], kept["B"]), ("1", "2"))
+
     def test_an_open_quote_is_no_answer(self):
         with self.assertRaisesRegex(ValueError, "a quote opened on line 2 is never closed"):
             job_file.read('# Review by: 2027-01-01\nJOB_PROMPT="never ends\n# Done when: x\n')

@@ -244,6 +244,8 @@ def _spend(model: str, given: list[str]) -> dict:
 
 def _proof(prompt: bool, wanted: str) -> dict:
     """What JOB_RESULT_OK states. Whether a command tests its agent's reply is not guessed from the command."""
+    if re.search(r"\$[\w{]", wanted):  # an end-of-line $ has no word after it
+        return _facet("unknown", "not known", "JOB_RESULT_OK comes from a value the file does not set for sure.")
     if wanted and prompt:
         return _facet("ok", "RESULT line", f"The reply's last RESULT: line must match {wanted} or the run fails.")
     if wanted:
@@ -288,6 +290,8 @@ def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
         if prompt:
             text = "\n".join(values.get(name, "") for name in ("JOB_PROMPT", "JOB_CLAUDE_ARGS", "JOB_ALLOWED_TOOLS"))
             runs = [["claude", *(word for words in commands(values.get("JOB_CLAUDE_ARGS", "")) for word in words)]]
+        elif text == "$JOB_COMMAND":
+            raise Unread("the file sets JOB_COMMAND in some cases only, and a run decides which")
         elif RUN in text:  # the file runs a program to build the command; its output may name an agent, or it may be one
             raise Unread("the command holds the output of a program, which only a run knows")
         else:

@@ -38,13 +38,16 @@ RUN = "$_"
 ONE, MANY = "\0", "\1"
 _VARIABLE = re.compile(r"""\$(?:\w+|[?$!#*@-]|\{(?:[^{}"'`$\\]|\$\w+)*\}|\(\([^()]*\)\))""")
 _REDIRECT = re.compile(r"&>>?|<<<|<<|<>|>>|>\||>&|<&|<|>")
+#: The words that open and close a branch, a loop, a group or a function, in the text between `_PARTS`.
+_FLOW = re.compile(r"""(?P<opens>(?<![^\s;&|()])(?:if|for|while|until|case|select|\{)(?![^\s;&|()])|(?<![^\s;&|(])\()
+                       |(?:\A|[\n;])[ \t]*(?:fi|done|esac|\}|\))(?![^\s;&|()])""", re.X)
 _HEADER = re.compile(r"#\s*(Done when|Review by):(.*)")
 
 
 class JobFile(NamedTuple):
     about: str               # the other comment lines, as one
     headers: dict[str, str]  # "Done when" and "Review by", as far as the file has them; the last of two wins
-    values: dict[str, str]   # each variable the file sets; the last of two wins, as in bash
+    values: dict[str, str]   # each variable the file sets, the last of two; "$NAME" for one set where it may not run
 
 
 def _unquoted(word: str, values: dict[str, str]) -> str:
@@ -67,11 +70,17 @@ def read(text: str) -> JobFile:
     whose text is not told from the file's own lines, and for a value whose end is not told."""
     about, headers = [], {}
     values: dict[str, str] = {}
+    last, depth, code = 0, 0, ""  # `code` ends as the last words do, comments left out
 
     def refuse(at: int, why: str) -> None:
         raise ValueError("it has a heredoc, which this page does not read" if _HEREDOC.search(text[at:].split("\n", 1)[0]) else why)
 
     for part in _PARTS.finditer(text):
+        for word in _FLOW.finditer(text, last, part.start()):
+            depth = max(0, depth + (1 if word["opens"] else -1))
+        code = (code + text[last:part.start()]).rstrip()[-2:]
+        joined, last = code.endswith(("\\", "&&", "|")), part.end()
+        code += "" if part["comment"] else part[0]
         bare = "" if part["comment"] else re.sub(r"\\.", "", part[0], flags=re.S)
         if bare == "<<" or _NESTED.search(bare) and _HEREDOC.search(bare):
             raise ValueError("it has a heredoc, which this page does not read")
@@ -82,6 +91,11 @@ def read(text: str) -> JobFile:
         if part["name"]:
             if text[part.end():part.end() + 1] in tuple("($`"):
                 refuse(part.start(), f"the end of the value of {part['name']} is not told")
+            # Sure to run: outside each branch, first on its line, no command after it. Else only a run knows its value.
+            before, after = text[:part.start()].rpartition("\n")[2], text[part.end():].partition("\n")[0].strip()
+            if depth or joined or before.strip() not in ("", "export") or after and after[0] not in "#;":
+                values[part["name"]] = f"${part['name']}"
+                continue
             values[part["name"]] = (values.get(part["name"], "") if part["more"] else "") + _unquoted(part["word"], values)
         elif part["comment"] and text[part.start() - 1:part.start()] in ("", "\n"):
             header = _HEADER.match(part["comment"])
