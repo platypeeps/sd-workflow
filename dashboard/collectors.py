@@ -126,7 +126,6 @@ def _library(name):
 
 
 system_tools_config = _library("config")
-job_file = _library("job_file")
 #: The system checkout, which holds the tools these collectors read (`SYSTEM_TOOLS_ROOT`, sd:5987).
 SYSTEM = system_tools_config.system_checkout()
 
@@ -1075,6 +1074,7 @@ def collect_toolbox():
             loaded[parts[2]] = (parts[0], parts[1])
 
     jobs = []
+    job_file = _library("job_file")  # here, so no other tile loads it
     for jf in cron_job_files():
         text = jf.read_text(errors="replace")
         sched = (re.search(r'JOB_SCHEDULE="([^"]*)"', text) or [None, ""])[1]
