@@ -273,6 +273,31 @@ class TheRunsOfTheDay(TodayCase):
         self.landed(item, ago(minutes=30))
         self.assertEqual(self.spans(), [first, (f"r{lead}-2", "landed", "08:00", "09:00")], "the merge is the second run's")
 
+    def test_a_drop_leaves_the_run_as_it_ended(self):
+        """sd:16469: Drop cancels each build of an ended bundle at its own time; the run blocked hours before it."""
+        from sd_db import build
+
+        for status, outcome, step, kind in (("blocked", "blocked", "reviewing", "blocked"), ("done", "lane_failed", "enqueued", "ended")):
+            with self.subTest(outcome=outcome):
+                [lead, _], items = self.run_of(status, status, started="2026-09-06T06:00:00Z", ended="2026-09-06T07:00:00Z")
+                self.connection.execute("UPDATE runner_run SET outcome = ?, step = ?, detail = 'why' WHERE build = ?", (outcome, step, lead))
+                self.connection.commit()
+                ran = (f"r{lead}-1", kind, "06:00", "07:00")
+                self.assertEqual(self.spans()[-1], ran)
+                self.connection.execute("UPDATE build SET status = 'cancelled', ended = '2026-09-06T11:00:00Z', result = ? "
+                                        "WHERE id = ? OR parent = ?", (f"{build.ALONE}operator: {build.DROPPED}r{lead}-1", lead, lead))
+                self.connection.commit()
+                self.assertEqual(self.spans()[-1], ran, "after the Drop")
+                self.assertEqual(self.kinds()[lead], (kind, items))
+
+    def test_a_run_cancelled_as_it_ran_stays_cancelled(self):
+        """The run's own cancel writes its detail on the build, whatever outcome the run had by then."""
+        [lead], [item] = self.run_of("cancelled")
+        self.connection.execute("UPDATE runner_run SET outcome = 'interrupted', detail = 'cancelled by operator'")
+        self.connection.execute("UPDATE build SET result = 'cancelled by operator'")
+        self.connection.commit()
+        self.assertEqual(self.kinds(), {lead: ("cancelled", [item])})
+
     def test_an_earlier_run_lands_only_what_it_delivered(self):
         """Review of sd:16445: a member the run skipped landed from a build of its own, inside the run's time."""
         [lead, _], [_, skipped] = self.run_of("done", "cancelled", started="2026-09-06T06:00:00Z", ended="2026-09-06T07:00:00Z")

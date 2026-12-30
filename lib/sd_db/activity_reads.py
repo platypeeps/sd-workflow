@@ -67,13 +67,13 @@ def notify_marks(connection: sqlite3.Connection, *, since: str) -> list[tuple[st
 
 def recent_runs(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
     """Each build and teammate run still open, or released on or after the day of `since`, a row a build that was in it,
-    the lead first, in run order (sd:16445): the run's own stamps, step and outcome, and the build's `item`, `status`,
+    the lead first, in run order (sd:16445): the run's own stamps, step, outcome and detail, and the build's `item`, `status`,
     `result`, `started` and `ended`. A requeue clears those two on the build, so an earlier run's times are the run's alone.
 
     A coarse bound, as `delivery_notes`; a build that left the bundle keeps the `run_count` of its last run."""
     return connection.execute(
         "SELECT runner_run.id, runner_run.build, runner_run.repo, runner_run.start_step, runner_run.step, runner_run.outcome, "
-        "runner_run.created_at, runner_run.heartbeat_at, runner_run.released_at, member.scope, member.item, member.status, "
+        "runner_run.detail, runner_run.created_at, runner_run.heartbeat_at, runner_run.released_at, member.scope, member.item, member.status, "
         "member.result, member.started, member.ended FROM runner_run JOIN build AS member ON (member.id = runner_run.build "
         "OR member.parent = runner_run.build) AND member.run_count >= runner_run.run "
         "WHERE member.scope IN ('build', 'teammate') "
