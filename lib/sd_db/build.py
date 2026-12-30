@@ -188,6 +188,7 @@ from .build_claim import hold_key as hold_key
 from .build_claim import hold_until as hold_until
 from .build_claim import load_cap as load_cap
 from .build_claim import machine_cap as machine_cap
+from .build_claim import mechanical as mechanical
 from .build_claim import mechanism as mechanism
 from .build_claim import named_files as named_files
 from .build_claim import over_load as over_load
