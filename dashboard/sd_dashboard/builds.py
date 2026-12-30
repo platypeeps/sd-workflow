@@ -504,16 +504,19 @@ def panel(connection, *, now: str) -> dict:
 
 def _pickup(connection, now: str) -> dict:
     """Auto-pickup's state for the panel's control (pack sd:6097): `on`, `value` (the text read, which the
-    write is bound to), or `error` when unread."""
+    write is bound to), or `error` when unread. `stop`, while every build is stopped (sd:16451): who, when, why and
+    `running`, what still runs (`build.stop_of`)."""
     try:
         state = build.pickup_state(connection, now=now)
         held = build.paused_repos(connection)
         lifted = build.lifted_pauses(connection)  # who lifted a pause, and why (sd:13732)
     except (SdDbError, sqlite3.Error) as failure:
-        return {"on": None, "value": None, "paused": {}, "paused_value": None, "lifted": [], "error": str(failure)}
+        return {"on": None, "value": None, "paused": {}, "paused_value": None, "stop": None, "lifted": [],
+                "error": str(failure)}
+    stop = build.stop_of(connection, held["paused"])
     return {"on": state["on"], "value": state["value"], "since": state["since"], "who": state["who"],
-            "reason": state["reason"], "paused": held["paused"], "paused_value": held["value"], "lifted": lifted,
-            "error": ""}
+            "reason": state["reason"], "paused": held["paused"], "paused_value": held["value"],
+            "stop": stop, "lifted": lifted, "error": ""}
 
 
 def pickup(payload: dict):
@@ -522,7 +525,8 @@ def pickup(payload: dict):
     that moved since the read is a 409 and writes nothing.
 
     With `repo` (sd:11820), off pauses that repository's builds and on resumes them; `value` is then the
-    paused-repositories setting the panel read (`paused_value`), and auto-pickup's own state is left."""
+    paused-repositories setting the panel read (`paused_value`), and auto-pickup's own state is left. `repo` as "*" is
+    every repository: the stop, which no moved value refuses, and its Resume (sd:16451)."""
     if (set(payload) - {"repo", "reason"} != {"on", "value"} or type(payload["on"]) is not bool
             or not (payload["value"] is None or isinstance(payload["value"], str))
             or not (payload.get("repo") is None or (isinstance(payload["repo"], str) and payload["repo"]))
@@ -530,7 +534,8 @@ def pickup(payload: dict):
         raise ValueError("Auto-pickup takes on (true or false), the value the panel read and, to pause one, a repo.")
     # The row names the panel and why (sd:12628); a press with no reason of its own says which button it was.
     reason = " ".join((payload.get("reason") or "").split()) or (
-        f"{'Resume' if payload['on'] else 'Pause'} on the Queue panel" if payload.get("repo") is not None
+        f"{'Resume' if payload['on'] else 'Stop' if payload['repo'] == build.EVERY else 'Pause'} on the Queue panel"
+        if payload.get("repo") is not None
         else f"Turn {'on' if payload['on'] else 'off'} on the Queue panel")
 
     def write(connection):

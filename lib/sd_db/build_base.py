@@ -221,6 +221,8 @@ AUTO_PICKUP = "build.auto_pickup"
 #: repository is paused. One setting, as a key holds no path. A paused repository's queued builds wait
 #: unclaimed and auto-pickup skips its ready items; a press still queues, so Resume claims what waited.
 PAUSED = "build.paused_repos"
+#: The key of `PAUSED` that stands for every repository: the emergency stop (sd:16451). No path reads as it.
+EVERY = "*"
 #: Who auto-pickup queues as. Its queue note on the lead's item marks the bundle as auto-pickup's for every run
 #: and retry of it, so the merge gets `checking` and the two-blocked rule counts it (pack sd:6097).
 PICKUP = "auto-pickup"

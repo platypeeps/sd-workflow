@@ -426,6 +426,17 @@ class Ownership(Case):
                             (*fields.values(), item))
         return item, self.start([item])
 
+    def test_the_stop_refuses_a_new_teammate_run_and_leaves_an_open_one(self):
+        """sd:16451: a lead's builder is a new start too; one that runs beats on to its end."""
+        open_item, item = self.item(), self.item(repo=B)
+        self.start([open_item])
+        build.set_paused(self.db, build.EVERY, True, by="operator", reason="fixture stop")
+        with self.assertRaisesRegex(teammate.TeammateRefused, "every build is stopped since .*: fixture stop"):
+            self.start([item])
+        teammate.beat(self.db, open_item)
+        build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
+        self.start([item])
+
     def test_auto_pickup_and_the_build_press_skip_a_teammates_item(self):
         item, _ = self.held()
         free = self.item(status="ready")

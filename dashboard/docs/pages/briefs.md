@@ -2,8 +2,8 @@
 
 It is a built-in plugin (sd:16354), in the pack's `plugins/briefs/`, with the
 Topics page at `/briefs/topics`. Turned off in Settings, under Plugins, both
-pages, their reads, their writes and their files answer 404 after a restart,
-and each `topic.*` Run action refuses as unknown. The core then draws nothing
+pages, their reads, their writes and their files answer 404 after a restart.
+The core then draws nothing
 that needs them: no briefs line, chip or lane on Today and no Topics link in
 its decision queues, no Cadence view on Jobs, no Briefs view or link on an area
 page, and no Mark read on a brief's item page, which still opens.
@@ -34,14 +34,15 @@ Publish now drains its requests, as on Documents.
 
 Topics (system sd:5778) is a page of its own at `/briefs/topics` (sd:15977), which the Topics button at the right end of
 the bar opens; Back to Briefs leads back, and the sidebar lists no entry for it, since Briefs is the entry it belongs to.
-It holds one row per `sdw.topic` row, active first, from the
+It holds one row per topic row, active first, from the
 same document's `topics` (`briefs_screen.topics`, through `records.list_rows`). Each row shows the slug, the stage,
 the newest line of its `## Memory` section with the line count, and how many lines its `## Sources` section holds;
 the hub's brief routines rewrite both, and a topic without one says so. A topic opens on Tasks, where it is edited.
-Add topic (`topic.add`, sd:6703) files a candidate row with `sd store add sdw.topic`; Remove (`topic.remove`) moves
+Add topic (sd:6703) files a candidate row; Remove moves
 a topic to retired, which the brief routines skip (they read `--status active`), and keeps its Memory and Sources;
-Restore (`topic.restore`) moves a retired topic back to candidate; Delete (`topic.delete`) removes its row through
-`sd db item remove`.
+Restore moves a retired topic back to candidate; Delete removes its row through `sd db item remove`.
+Each posts the writing plugin's Run action that the document's `topics.actions` names (sd:16366); with no plugin that
+declares an action, its control is not drawn.
 Last signal and the days in range come from each brief's `signal_topics`, which pack sd:5798 copies into its
 record. Until then no brief records them, and the page says signal is not recorded, never quiet; a range with any
 brief that records none counts no topic as quiet. A failed brief read shows signal as not read, and a failed topic
