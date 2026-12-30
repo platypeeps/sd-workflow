@@ -607,7 +607,7 @@ class TheBuiltIns(BrowserSession):
 
     def test_its_settings_stay_when_it_is_off_and_its_lists_are_its_own(self):
         rows = {row["key"]: row for row in self.read()["dashboard"]}
-        self.assertEqual({rows[key]["plugin"] for key in ("dashboard.message_watchers", "dashboard.operator_mentions")}, {"messages"})
+        self.assertEqual({rows[key]["plugin"] for key in ("dashboard.message_watchers", "dashboard.operator_mentions")}, {"slack"})
         writes.set_setting(self.connection, "dashboard.message_watchers", "proj-example-watch\n")
         self.connection.commit()
         self.verb("remove")
@@ -1963,12 +1963,11 @@ class TheDashboardSettings(BrowserSession):
     def test_a_row_a_plugins_page_declares_names_its_plugin_and_a_core_row_names_none(self):
         """sd:15772: Settings shows a row a plugin's page declares on that plugin's own view, by its route's prefix. The
         GitHub rows keep their core keys and sit on the GitHub plugin's view while it is installed."""
-        from types import SimpleNamespace
-
         from sd_dashboard import v2
+        from sd_dashboard.v2.pages import Page, Setting
 
         def page(route, *keys):
-            return SimpleNamespace(routes=[route], settings=[SimpleNamespace(key=key) for key in keys])
+            return Page("A", (route,), "", "sd:15772", settings=tuple(Setting(key, "") for key in keys))
 
         core = list(v2.registry.PAGES[:len(v2.CORE)])
         with mock.patch.object(v2.registry, "PAGES", [*core, page("/aa/board", "alpha.watchers")]):

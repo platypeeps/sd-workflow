@@ -66,7 +66,7 @@ ROWS = (
     r"/api/contributions/(acknowledge|dismiss|task|view)",
     r"/api/issues/(categories|view)",
     r"/api/(designs|documents)/view",
-    r"/api/((briefs|messages)/read|briefs/rule)",
+    r"/api/((briefs|slack)/read|briefs/rule)",
     r"/api/(snooze|triage/decline)",
 )
 

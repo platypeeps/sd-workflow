@@ -432,8 +432,8 @@ def run_actions() -> dict:
 
 
 def settings() -> dict:
-    """Each setting row a page declares, `pages.Setting` by key, in page order (sd:13737)."""
-    return {entry.key: entry for page in registry.PAGES for entry in page.settings}
+    """Each setting row a page or part declares, `pages.Setting` by key, in page order (sd:13737)."""
+    return {entry.key: entry for page in (*registry.PAGES, *registry.PARTS) for entry in page.settings}
 
 
 def listing() -> list[str]:

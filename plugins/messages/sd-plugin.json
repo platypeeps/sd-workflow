@@ -2,6 +2,6 @@
   "prefix": "messages",
   "interface": 1,
   "name": "Messages",
-  "description": "What the Slack watchers flagged for you, one group per watcher, and the names that mention you.",
+  "description": "The messages its sources flag for you, one group per watcher. Slack is a source, a plugin of its own.",
   "dashboard": {"pages": "pages"}
 }

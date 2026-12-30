@@ -53,8 +53,8 @@ ROWS_ONLY = {
     "/api/contributions/view", "/api/decisions/answer", "/api/decide/decisions/reverse", "/api/designs/view",
     "/api/documents/view", "/api/issues/categories", "/api/issues/view", "/api/items", "/api/items/1",
     "/api/items/1/cancel", "/api/items/1/cancel-task", "/api/items/1/notes", "/api/items/1/status",
-    "/api/messages/read", "/api/notes/1/answer", "/api/notes/1/resolve", "/api/reports/1/acknowledge",
-    "/api/reports/1/reopen", "/api/decide/review/rule", "/api/decide/review/withdraw", "/api/briefs/rule", "/api/snooze", "/api/triage/decline",
+    "/api/notes/1/answer", "/api/notes/1/resolve", "/api/reports/1/acknowledge", "/api/reports/1/reopen",
+    "/api/decide/review/rule", "/api/decide/review/withdraw", "/api/briefs/rule", "/api/slack/read", "/api/snooze", "/api/triage/decline",
 }
 
 
@@ -210,7 +210,7 @@ class TheDoor(BrowserSession):
         scope: dict = {}
         exec(TRIAL.format(preview=0), scope)  # noqa: S102  # nosec B102 - this file's own fixture page
         with_built_ins(self)
-        self.built_in = v2.registry.PAGES[len(v2.CORE):]
+        self.built_in = (*v2.registry.PAGES[len(v2.CORE):], *v2.registry.PARTS)
         v2.extend((*self.built_in, scope["PAGE"]), {}, {})
 
     def preview(self, data):

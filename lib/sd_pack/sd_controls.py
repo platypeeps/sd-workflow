@@ -234,8 +234,9 @@ def run(args: argparse.Namespace) -> int:
 
 def run_messages(args: argparse.Namespace) -> int:
     """`sd reports messages add FILE` (sd:11382): one watcher run, all or nothing; a refused file exits 2,
-    as the run does while Messages is off (sd:16113)."""
+    as the run does while Messages is off (sd:16113), or Slack, which feeds it (sd:15850)."""
     sd_main_plugin.refuse_off("messages", "Messages")
+    sd_main_plugin.refuse_off("slack", "Slack")
     sd_db = sd_handoff_rows.library()
     try:
         from sd_db import messages
