@@ -573,11 +573,12 @@ class BuildSteps:
                 after[row["item"]] = own
                 builds.append((row["item"], row["id"]))
         # A held split's own Build reads the window its Retry read (lane review of build/sd-4275).
-        chains = {item: chain for item, ident in builds if (chain := self.held_since(item, ident))[0] is not None}
-        held = {item: since for item, (since, _bundles) in chains.items()}
+        chains = {item: chain for item, ident in builds if (chain := self.held_since(item, ident))[1] is not None}
 
-        def inside(note: sqlite3.Row) -> bool:
-            if note["item"] in held and note["id"] > held[note["item"]]:
+        def inside(note: sqlite3.Row, *, ruling: bool = False) -> bool:
+            since, ruled, _bundles = chains.get(note["item"], (None, None, None))
+            opened = ruled if ruling else since
+            if opened is not None and note["id"] > opened:
                 return True
             if note["item"] in after:
                 return note["id"] > after[note["item"]]
@@ -625,7 +626,7 @@ class BuildSteps:
             f"SELECT id FROM note WHERE item IN ({', '.join('?' for _ in items)}) AND kind = 'question' "
             f"AND body LIKE 'Build run %: {CAP_ASKED}%'", items)}
         answers, bounds = self.older_cap_answers(
-            items, apart={item: bundles for item, (_since, bundles) in chains.items()})
+            items, apart={item: bundles for item, (_since, _ruled, bundles) in chains.items()})
         # An older park's blockers, with their class pass, are a fix round the cap stopped: the lead's ruling on
         # the newest round's blockers replaces them (round 1 review of pack sd:13825), a carried answer's too:
         # a held split's window reaches back past it (lane review of build/sd-4275); an applied one's as well,
@@ -633,7 +634,8 @@ class BuildSteps:
         reviewed = "" if cap else listed(build.REVIEWED, latest=True, bounds=bounds)
         own = [note for note in standing_rulings(self.db.execute(
             f"SELECT id, item, body, timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
-            f"AND kind = 'decision' ORDER BY id", items).fetchall()) if note["id"] in answers or inside(note) and not (
+            f"AND kind = 'decision' ORDER BY id", items).fetchall())
+               if note["id"] in answers or inside(note, ruling=True) and not (
             (answer := needs_sweep.RULING.match(note["body"])) and int(answer[1]) in capped)]
         # An item that left a bundle carries the answer to that bundle's question, which sits on its lead alone
         # (ruling #137151 on sd:13852). Left out by its note, not by its item: a former lead this bundle holds
@@ -684,18 +686,20 @@ class BuildSteps:
                                      blockers=self.numbered(self.round_blockers()))
         return out
 
-    def held_since(self, item: int, ident: int) -> tuple[int | None, set[int]]:
+    def held_since(self, item: int, ident: int) -> tuple[int | None, int | None, set[int]]:
         """The note id the brief window of `item`'s build `ident` also opens after when a held split's run queued
         it (`fresh_build`): the held build's first queue note, so the fresh builder reads the Send to builder
         findings, parked blockers and standing rulings the Retry's builder would have, each as written, so a
         reversal still cancels its ruling. So does one that follows a build which ended waiting on a question
         (`build.NEEDS_ANSWER`): it left no commit, so what the operator sent it is still to do (review of
         build/sd-5283). So does one that follows a fresh build the claim refused before it ran, whatever for
-        (sd:16479). A closed bundle's finding was sent to it whole, so only a build that holds each item of that press
-        steps back over a build of it (`build.press_items`, review of build/sd-5289).
-        Through each such Build in turn; None for any other build.
-        Beside it, the lead build of each held bundle the walk passed: the bundles whose questions it carries."""
-        since, seen, bundles = None, set(), set()
+        (sd:16479). Through each such Build in turn; None for any other build.
+        Beside it, the same for the standing rulings alone. A closed bundle's finding was sent to it whole, so only a
+        build that holds each item of that press reads one from it or from before it (`build.press_items`, review of
+        build/sd-5289). A ruling on the item is its own, such as the answer to its question: any build of the item
+        reads it (sd:16549).
+        Last, the lead build of each held bundle the walk passed: the bundles whose questions it carries."""
+        since, ruled, whole, seen, bundles = None, None, True, set(), set()
         while ident not in seen:
             seen.add(ident)
             note = self.db.execute("SELECT body FROM note WHERE item = ? AND body LIKE ? ORDER BY id LIMIT 1",
@@ -714,18 +718,19 @@ class BuildSteps:
                                       (item, ident, build.SCOPE)).fetchone()
                 if was is None or not (
                         was["status"] == "blocked" and not was["run_count"] and was["parent"] is None
-                        or was["status"] == "cancelled" and build.NEEDS_ANSWER in (was["result"] or "")
-                ) or not build.press_items(self.db, item, was["id"]) <= {self.lead, *self.others}:
+                        or was["status"] == "cancelled" and build.NEEDS_ANSWER in (was["result"] or "")):
                     break
+                whole = whole and build.press_items(self.db, item, was["id"]) <= {self.lead, *self.others}
             first = was and self.db.execute(
                 "SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",
                 (item, *build.worded(f"Build {was['id']} queued %"))).fetchone()[0]
             if not first:
                 break
-            since, ident = first, was["id"]
+            ruled, ident = first, was["id"]
+            since = first if whole else since
             if split:
                 bundles.add(split["build"])
-        return since, bundles
+        return since, ruled, bundles
 
     def older_cap_answers(self, items: list[int], *,
                           apart: Mapping[int, set[int]] | None = None) -> tuple[set[int], dict[int, int]]:

@@ -4160,14 +4160,40 @@ class Supervise(Case):
                                  for item in self.items[:2]]
                         self.assertEqual(self.supervisor().run()["outcome"], "done")
                         self.assertIn(build.NEEDS_ANSWER, self.latest()["detail"])
+                    answers = {}
                     for note in asked:
+                        on = self.db.execute("SELECT item FROM note WHERE id = ?", (note,)).fetchone()[0]
+                        answers[on] = f"- sd:{on}, ruling #{add_note(self.db, on, 'decision', f'Ruling on note #{note}: A')}: "
                         resolve_note(self.db, note)
                     if not marked:
                         self.db.execute(f"UPDATE item SET fields = json_remove(fields, '$.{build.CLOSED}')")
                     # A fresh Build each time: the plain verb retries a bundle that ran, whole and on its branch.
                     press = build.queue_again if ended == "refused" else build.queue
                     press(self.db, [self.items[n] for n in again], who="operator", closed=marked)
-                    self.assertEqual(self.sent(self.next_brief()), carried)
+                    prompt = self.next_brief()
+                    self.assertEqual(self.sent(prompt), carried)
+                    # sd:16549: each item's own answer reaches its build, whichever press that is of.
+                    self.assertEqual([item for item, answer in answers.items() if answer in prompt],
+                                     [self.items[n] for n in again if self.items[n] in answers])
+
+    def test_a_member_built_alone_reads_its_answer_as_it_stands_now(self):
+        """sd:16549: the window opens over the closed bundle's build, so a correction there comes with the answer, and
+        an answer taken back stays out."""
+        for after, stands in (("Correct ruling: B, not A", True), ("Reversed ruling #{answer}", False)):
+            with self.subTest(after=after):
+                self.setUp()
+                self.closed_pair()
+                asked = add_note(self.db, self.items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+                self.assertIsNone(build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                              root=self.root / "worktrees"))
+                answer = add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: A")
+                resolve_note(self.db, asked)
+                add_note(self.db, self.items[0], "decision", after.format(answer=answer))
+                build.queue(self.db, self.items[:1], who="operator")
+                prompt = self.next_brief()
+                self.assertEqual((f"Ruling on note #{asked}: A (question: Which?)" in prompt, after in prompt),
+                                 (stands, stands))
+                self.assertEqual(self.sent(prompt), [])
 
     def test_a_build_refused_for_a_reopened_dependency_keeps_its_finding(self):
         """Review of build/sd-5289, round 3: the claim refused the item's own build before it ran, whatever for."""
