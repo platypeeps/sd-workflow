@@ -73,6 +73,7 @@ from .build_run_base import (
     GRACE_SECONDS,
     HUB_FAULTS,
     MAX_TURNS,
+    MECHANICAL_EFFORT,
     PRECEDES,
     PROVIDER,
     TIDIED,
@@ -654,9 +655,12 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
         """One builder call and where the walk goes next. A usage limit on a call that ran on another model than
         `fallback` runs that call once more on `fallback` (operator 2026-12-17, sd:14590): Fable's allowance
         can run out on every account while Opus still answers."""
+        # Only an escalated fix names a `model`.
+        small = model is None and build.mechanical(self.db, [self.lead, *self.others])
         argv = [*self.tools.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--allowedTools", *ALLOWED, "--permission-mode", "auto", "--max-turns", str(MAX_TURNS),
-                "--model", model or self.row["model"] or build.OPUS, "--effort", EFFORT]
+                "--model", model or self.row["model"] or build.OPUS,
+                "--effort", MECHANICAL_EFFORT if small else EFFORT]
         if session:
             argv += ["--resume", session]
         try:

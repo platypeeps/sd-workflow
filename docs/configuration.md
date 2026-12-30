@@ -386,7 +386,8 @@ The reserved `sd` namespace declares these settings:
   the body or each design.md it names holds a failure table.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
-  all-mechanical bundle. Every builder call runs at high effort, whatever the model. It grants nothing.
+  all-mechanical bundle. An all-mechanical bundle runs at medium effort, whatever the model, until its
+  fix rounds escalate; every other builder call runs at high effort. It grants nothing.
 - `sd.lane_parallel`: how many lanes run at once on this machine, 1 to 8, counting runners an earlier hosted
   run started, since a runner outlives the run that started it. Absence reads 5; the gate's slots and load limit still hold lanes back below it. It grants nothing.
 - `sd.lane_train`: how many queued entries of one repository one lane run gates at once as a stack, and
