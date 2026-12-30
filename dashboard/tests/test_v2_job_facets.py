@@ -255,13 +255,16 @@ class TheFacets(health.Collectors, ScreenCase):
     def test_an_agent_the_file_itself_runs_makes_its_limits_not_read(self):
         """The runner sources the file, so an agent in a substitution runs before the job, outside its limits."""
         for own in ("OUT=$(claude -p go)", 'export OUT="$(cd /x && claude -p go)"', "claude -p go >/tmp/x", "OUT=`claude -p go`", 'RUN="claude -p"\nOUT=$($RUN go)',
-                    "case x in\ny) OUT=$(claude -p go) ;;\nesac"):
+                    "case x in\ny) OUT=$(claude -p go) ;;\nesac", 'RUN="claude -p"\nOUT=`$RUN go`', 'if x; then RUN="claude -p"; fi\nOUT=`$RUN go`',
+                    'RUN="claude -p"\ncase x in\ny) OUT=$($RUN go) ;;\nesac', 'RUN="claude -p"\nOUT="${VAR:-$($RUN go)}"'):
             files = {"command": f"{own}\nJOB_COMMAND=true\n", "prompt": f'{own}\nJOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--max-budget-usd 5"\nJOB_PROMPT=go\n'}
             for facet in ("scope", "spend", "proof"):
                 with self.subTest(own=own, facet=facet):
                     self.assertEqual({short for _, short, _ in self.marks(facet, files).values()}, {"not read"})
-        plain = "# claude -p go\nNOTE='claude -p go'\nNOW=$(date +%s)\ncase x in\ny) unset Z ;;\nesac\nJOB_COMMAND=true\n"
-        self.assertEqual(self.marks("scope", {"job": plain})["job"], ("ok", "script", ""))
+        plain = {"case": "# claude -p go\nNOW=$(date +%s)\ncase x in\ny) unset Z ;;\nesac\nJOB_COMMAND=true\n", "note": "NOTE='claude -p go'\nJOB_COMMAND=true\n"}
+        self.assertEqual(set(self.marks("scope", plain).values()), {("ok", "script", "")})
+        prompt = "case x in\ny) unset Z ;;\nesac\nJOB_ALLOWED_TOOLS=Read\nJOB_PROMPT='run claude -p'\n"
+        self.assertEqual(self.marks("scope", {"job": prompt})["job"], ("ok", "1 tool", "AI prompt"))
 
     def test_a_variable_the_command_uses_counts_and_a_script_that_names_an_agent_stays_a_script(self):
         used = 'BASE="--allowedTools Read"\nARGS="$BASE --max-budget-usd 5"\nJOB_COMMAND="claude ${ARGS} -p go"\n'

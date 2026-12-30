@@ -150,7 +150,7 @@ class TheJobFile(unittest.TestCase):
         self.assertEqual(job_file.read('A="$(date), in case x is in y"\n').values, {"A": "$_, in case x is in y"})
 
     def test_what_sourcing_the_file_runs_is_told(self):
-        self.assertEqual(job_file.read("# a\nA='x y' # b\nB=\"$(date)\"\nset -u; C=\\$\\(\n").own, '\nA=x \nB="$(date)"\nset -u; C=x\n')
+        self.assertEqual(job_file.read("# a\nA='x y' # b\nJOB_PROMPT='x y'\nB=\"$(date)\"\nset -u; C=\\$\\(\n").own, "\nA='x y' \nJOB_PROMPT=x\n" 'B="$(date)"\nset -u; C=\\$\\(\n')
 
     def test_an_open_quote_is_no_answer(self):
         with self.assertRaisesRegex(ValueError, "a quote opened on line 2 is never closed"):
