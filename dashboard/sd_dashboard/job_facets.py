@@ -21,8 +21,6 @@ SHELLS = {"sh", "bash", "dash", "ksh", "zsh"}
 #: What may stand before a program: shell words, and programs that run the command they are given.
 LEADS = {"if", "then", "elif", "else", "while", "until", "do", "{", "!"}
 WRAPPERS = {"caffeinate", "command", "env", "exec", "gtimeout", "nice", "nohup", "time", "timeout"}
-#: The wrappers' flags whose value is the next word.
-VALUED = {"-a", "-k", "-n", "-s", "-t", "-u", "-w", "-C", "-P", "--chdir", "--signal", "--unset"}
 #: claude's flags that name its tools.
 TOOL_FLAGS = ("--allowedTools", "--allowed-tools", "--tools")
 _ASSIGNED = re.compile(r"[A-Za-z_]\w*\+?=")
@@ -88,16 +86,6 @@ def _refused(values: dict[str, str]) -> str:
     return next((why for bad, why in checks if bad), "")
 
 
-def _program(words: list[str], names: list[str]) -> int:
-    """Where the program is in a simple command: after each wrapper with its flags, numbers and `NAME=` words. A value only
-    a run knows is passed over, as it may be a wrapper's argument or the program."""
-    at = 0
-    while at < len(words) - 1 and (names[at] in WRAPPERS or at and (words[at - 1] in VALUED or {ONE, MANY} & set(words[at])
-                                   or re.match(r"-|[\d.]+[smhd]?$", words[at]) or _ASSIGNED.match(words[at]))):
-        at += 1
-    return at
-
-
 def _agent(words: list[str]) -> list[str] | None:
     """The agent this simple command runs unattended, as its program's name and arguments; None where it runs none.
     Unread where it may run one that the words do not show."""
@@ -120,9 +108,9 @@ def _agent(words: list[str]) -> list[str] | None:
         if any(MANY in word for word in given):
             raise Unread("the agent's arguments come from a value the file does not set")
         return None
-    first = _program(words, names)
-    if MANY in names[:first + 1] or any(RUNS & set(words[i + 1:]) for i, name in enumerate(names)
-                                        if name in AGENTS or i <= first and {ONE, MANY} & set(name)):
+    # Where a wrapper's own words end is not told, so each hidden word after it may be the program.
+    hides = names if program in {*WRAPPERS, "xargs"} else names[:1]
+    if MANY in hides or any(RUNS & set(words[i + 1:]) for i, name in enumerate(names) if name in AGENTS or {ONE, MANY} & set(name) and i < len(hides)):
         raise Unread("the command starts its agent through another program or a variable")
     return None
 
