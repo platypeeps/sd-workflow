@@ -12,14 +12,14 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sd_dashboard import lane_runs, v2
-from support import NOW, ScreenCase  # type: ignore[import-not-found]
+from sd_dashboard import lane_runs, pack_library, v2
+from support import NOW, ScreenCase, with_built_ins  # type: ignore[import-not-found]
 from test_v2_tasks import SHELL, STAND_IN  # type: ignore[import-not-found]
 from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
 
 V2 = Path(v2.__file__).resolve().parent
-LANE_JS = (V2 / "static" / "lane-runs.js").read_text(encoding="utf-8")
+LANE_JS = (pack_library().parent / "plugins" / "metrics" / "pages" / "static" / "lane-runs.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 LOCAL = timezone(timedelta(hours=-7))
 
@@ -126,6 +126,10 @@ class TheReader(Rows):
 
 
 class TheRoute(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     def test_the_route_takes_a_window_and_repositories_alone(self):
         self.assertEqual(self.request("/api/metrics/lane-runs")[0], 403)
         cookie = {"Cookie": self.cookie}
@@ -140,8 +144,8 @@ class TheRoute(BrowserSession):
     def test_the_page_loads_the_script_after_metrics_js(self):
         status, _, body = self.request("/metrics")
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual((status, scripts[scripts.index("metrics.js") + 1]), (200, "lane-runs.js"))
-        self.assertEqual(self.request("/ui/lane-runs.js")[0], 200)
+        self.assertEqual((status, scripts[scripts.index("metrics/metrics.js") + 1]), (200, "metrics/lane-runs.js"))
+        self.assertEqual(self.request("/ui/metrics/lane-runs.js")[0], 200)
 
 
 DOC = {"error": "", "days": 7, "since": "2026-08-30T12:00:00+00:00", "until": "2026-09-06T12:00:00+00:00",

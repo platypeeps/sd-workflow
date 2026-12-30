@@ -129,35 +129,6 @@ def _post_palette_run(post, match, values):
     return lambda connection: operation(connection, int(match[1]))
 
 
-def _post_providers_configure(post, match, values):
-    from sd_db import provider_controls
-
-    if set(values) != {"revision", "enabled", "orders"}:
-        raise ValueError("Provide the complete provider configuration and current revision.")
-    return lambda connection: provider_controls.configure(connection, enabled=values["enabled"],
-        orders=values["orders"], expected_revision=values["revision"], who="dashboard")
-
-
-def _post_bill_cap(post, match, values):
-    from sd_db import provider_controls
-
-    from .metrics_screen import BILL_NAME
-
-    if not re.fullmatch(BILL_NAME, match[1]):
-        raise NotFound(post.path)
-
-    # Slice 12b (sd:234). The number is `set_cap`'s to judge: it refuses a
-    # stale revision (`StaleItem`, 409 below), an unknown bill and a cap on a
-    # bill a `start` entry is billed to (`WorkflowError`, `RegistryError`)
-    # and a number the ledger would not hold (`LedgerRefused`), the last
-    # three `SdDbError`s the `do_POST` mapping already answers with 400
-    # and the library's own sentence. `null` clears the cap.
-    if set(values) != {"revision", "cap_usd_month"}:
-        raise ValueError("Provide the new monthly cap, or null to clear it, and the current revision.")
-    return lambda connection: provider_controls.set_cap(connection, match[1], values["cap_usd_month"],
-        expected_revision=values["revision"], who="dashboard")
-
-
 def _post_skill(post, match, values):
     from sd_db import skills_catalog
 
@@ -677,10 +648,6 @@ ROUTES: dict[str, tuple[Route, ...]] = {
               _post_contribution_acknowledge),
     ),
     "research": (Route("POST", "/api/research/intake", "/api/research/intake", _post_research_intake),),
-    "metrics": (
-        Route("POST", "/api/providers/configure", "/api/providers/configure", _post_providers_configure),
-        Route("POST", r"/api/bills/([^/]+)/cap", "/api/bills/claude/cap", _post_bill_cap),
-    ),
     "intake": (
         Route("POST", r"/api/skills/(sd-[a-z0-9-]+)/(review|promote|demote)", "/api/skills/sd-review/review",
               _post_skill),

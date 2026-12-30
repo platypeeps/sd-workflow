@@ -1482,7 +1482,7 @@ window.TODAY_PINNED = [];
       <svg class="spark" viewBox="0 0 ${S.days.length * 6} ${H}" role="img" aria-label="${`Spent per day, oldest first: ${S.days.map(usd).join(', ')}`}">${S.days.map((d, i) => {
         const h = d > 0 ? Math.max(1, Math.round(H * d / top)) : 0;
         return html`<rect x="${i * 6}" y="${H - h}" width="4" height="${h}"><title>${usd(d)}</title></rect>`; })}</svg>
-      <a href="/metrics">Metrics</a>`);
+      ${!window.SHELL_PAGES || window.SHELL_PAGES.Metrics ? html`<a href="/metrics">Metrics</a>` : ''}`);
   }
 
   // The badge is the read's own (sd:3446, now_screen._attention): Needs you's broken rows, else its look rows.

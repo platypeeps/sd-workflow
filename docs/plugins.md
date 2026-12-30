@@ -150,8 +150,8 @@ A capture typed on the area's page, or on a page under it, with no repo picked i
 Start a headless `claude -p` run with `realm_sweep.ask(argv, cwd, timeout, out, plugin="<prefix>")`, where the prefix is the plugin's own.
 `argv` starts with the `claude` command, and its prompt asks for a last line of `RESULT: ok` or `RESULT: failed, <why>`.
 `ask` returns `(code, reason, [])`; code 0 is a run whose last line is `RESULT: ok`.
-With `plugin`, each run leaves one cost row, and Metrics shows the plugin's spend this month.
-The operator can set a monthly budget for the plugin in Settings (`dashboard.plugin_budgets`). At or over it, `ask` starts nothing, returns 1 and names the date the runs start again.
+With `plugin`, each run leaves one cost row, and the built-in plugin Metrics shows the plugin's spend this month.
+The operator can set a monthly budget for the plugin in Settings (`dashboard.plugin_budgets`), with Metrics on or off. At or over it, `ask` starts nothing, returns 1 and names the date the runs start again.
 It also starts nothing when the budget does not read. A run that is killed, or whose reply holds no cost, counts as a run of unknown cost and adds no dollars.
 Without `plugin`, a run is in no budget and on no list, so always pass it.
 
@@ -300,7 +300,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Publishing, at `plugins/publish/`, and Experiments, at `plugins/project/`, are built in; each is also a plugin to read as an example.
+Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Vault, at `plugins/vault/`, Metrics, at `plugins/metrics/`, Sessions, at `plugins/sessions/`, Publishing, at `plugins/publish/`, and Experiments, at `plugins/project/`, are built in; each is also a plugin to read as an example.
 Sessions, Publishing and Experiments have no page.
 Sessions answers Fix, and turning it off also takes away each button that starts a Claude session.
 Publishing answers Publish to and Publish now on Documents and Briefs. Experiments answers the Experiments field on a task.
