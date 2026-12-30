@@ -304,7 +304,7 @@ A stored open issue of any other repository that no search has seen for a week i
 Each GitHub row also keeps `merged_at` and `closed_at` (migration 38, sd:5303), read from the same search page and the direct read: no extra request.
 A reopened row loses both; a date that does not parse keeps the stored one. Rows older than the nightly window get theirs from one `sd shadow sync --since <date>`.
 A pull request's row also keeps `branch` and `linked_issues`, the urls of the issues it closes, at most ten (migration 38, sd:5315), and `body_keys`, the Jira keys its text names (migration 69, sd:16115), from the same page; the text itself is not kept.
-`shadow_sync.jira_links(connection, title, branch)` finds Jira keys in the texts and joins them to the `jira` rows; a key no row holds links nothing, and no Jira call is made.
+`shadow_sync.jira_links(connection, title, branch)` finds Jira keys in the texts and joins them to the `jira` rows; a key no row holds links nothing, and no Jira call is made. While the Jira plugin is off it links nothing.
 `contributions.projection`, the dashboard's `/api/contributions` read, gives each row `merged_at`, `closed_at`, `branch` and `linked`: each `{url, kind, key}`, kind `github` for an issue it closes or `jira` for a key it names.
 `repos.intake_issues` reads, per `on` repository, its open issues whose author is not the operator (the author of the `filed` rows) that no item carries as `--ref github:<owner>/<repo>#N`, for Today's intake.
 `forge.run` reads them with `scoped=False`: the scope below is what a page lists, and it holds no issue back from a `file` repository's intake (pack sd:15778).
@@ -324,6 +324,7 @@ It is not the inbound issue source `repo channels PATH jira=KEY` names, and sett
 
 A key is `A-Z`, then 1 to 254 of `A-Z`, `0-9` or `_`; the column's CHECK holds the same spelling.
 `repo list` does not show it, so no reader that counts its fields moves.
+While the Jira plugin is off on the machine, the verb refuses with exit 2 and writes nothing; the stored key stays (sd:16365).
 `repos.jira_project` reads it for code: no row reads None, and a database not yet migrated raises `SchemaTooOld`.
 
 ## Ticket guard
@@ -346,6 +347,7 @@ On, no session and no build takes an item whose ticket is open and assigned to o
 The refusal names the ticket and its assignee. While the tracker's sync is not fresh (`progress.tracker_freshness`), it also names the row's age.
 Every other case passes, and the guard says nothing:
 
+- a `jira:` ref while the Jira plugin is off on the machine: nothing keeps its row current (sd:16365);
 - an item whose ref names no ticket, and a ref to a pull request;
 - a closed row, an unassigned one, and one the operator holds;
 - a `github:` ref with no row, two rows for one ref, and an assignee that did not read;

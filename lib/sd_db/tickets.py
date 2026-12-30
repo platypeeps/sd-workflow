@@ -126,8 +126,10 @@ def ticket_hold(connection: sqlite3.Connection, item: int, *, now: datetime | No
     row, a GitHub ref with no row, two rows for one ref, an assignee that did not read, and a GitHub repository
     outside intake (`_mine`). A Jira ticket the job noted as unread since its row passes, so the guard never refuses
     a ticket the sync cannot read. An item an open build owns passes too (`_building`): the claim is no new take.
+    So does each Jira ticket while Jira is off here: no sync would end the wait (sd:16365).
     It reads the shadow alone, in the caller's transaction, and calls no tracker.
     """
+    from .shadow_sync import trackers  # noqa: PLC0415 -- as above
     if not guard_on(connection):
         return None
     named = connection.execute("SELECT source, external_id FROM item WHERE id = ?", (item,)).fetchone()
@@ -135,6 +137,8 @@ def ticket_hold(connection: sqlite3.Connection, item: int, *, now: datetime | No
     if ref is None:
         return None
     tracker, name = ref
+    if tracker == "jira" and tracker not in trackers():
+        return None
     rows = issue_rows(connection, ref)
     if tracker == "jira" and ref not in rows:
         return _not_read(connection, item, name, now or datetime.now(UTC))

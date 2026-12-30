@@ -3696,6 +3696,15 @@ const before = OUT.gets.length; shellRun(cmd('item.email'), C.get('{plan}')); aw
                                           [why, none["jira"]["why"]]])
         self.assertEqual(why, "the item names no repository")
 
+    def test_file_jira_issue_is_not_drawn_while_the_read_names_no_jira_target(self):
+        """sd:16365. Off, the server names GitHub's target alone; a read that names no target at all still says why."""
+        plan, ask = self.ids["plan"], self.ids["ask"]
+        self.doc["issue_targets"] = {key: {"github": value["github"]} for key, value in self.doc["issue_targets"].items()}
+        shown = f"[{plan}, {ask}].map(i => ['github', 'jira'].map(k => drawn(String(i)).includes(`item.file-${{k}}-issue`)))"
+        self.assertEqual(self.run_page(DRAWN + f"R.shown = {shown};")["R"]["shown"], [[True, False]] * 2)
+        self.doc["issue_targets"] = {}
+        self.assertEqual(self.run_page(DRAWN + f"R.shown = {shown};")["R"]["shown"], [[True, True]] * 2)
+
     def test_file_issue_drafts_and_previews_and_files_once_only_on_file_issue_with_the_previewed_digest(self):
         """sd:5103. The start posts the target and the row's revision and files nothing; Details shows the exact target,
         title and body; File issue asks first, naming the target, and posts that draft's digest once."""

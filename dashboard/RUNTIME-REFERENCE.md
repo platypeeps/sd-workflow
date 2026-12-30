@@ -119,7 +119,7 @@ complete proposal passes the author/reviewer guard. The machine and vault views 
 read-only collectors; research configuration is parsed as data, never executed.
 The obsolete Obsidian Skill Proposals action is replaced by the Skills workflow.
 Sync from GitHub on Contributions, Machines and Checkouts runs `sd_db.sync_shadow` for each tracker in a server thread (sd:2207, sd:2894, `shadow_run`).
-A run has one 120-second deadline; a Jira request in flight may take 30 seconds more.
+A run has one 120-second deadline; a Jira request in flight may take 30 seconds more. Jira is asked only while its plugin is on.
 A second start is refused while a run is live, or while another `sd shadow sync` holds the library's shadow-sync lock.
 A satellite refuses a start: the lock sits beside the hub's database file.
 The run calls `gh` with the LaunchAgent's environment; gh's keychain login under launchd is not yet verified.
@@ -220,6 +220,7 @@ File GitHub issue and File Jira issue on Tasks (sd:5103, `issue_filing.py`) draf
 `POST /api/items/<id>/file-issue` answers 202 with a run id; `GET /api/issue-runs/<id>` reads the draft; only `POST /api/issue-runs/<id>/confirm` with the previewed text's digest files.
 One draft or filing at a time: the runner holds `~/.local/state/system/issue-filing/lock`. A draft that `local-leak-guard/leak-guard.sh scan` refuses, or that finds no `<config>/privacy-patterns`, is blocked.
 GitHub files through `gh issue create`, on the LaunchAgent's PATH or at `/opt/homebrew/bin/gh`, signed in as the operator; Jira through `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, read from the server's environment (`<config>/project-dashboard/.env` or exported), as the Sync from GitHub reads them.
+Jira's two calls are the Jira plugin's (`plugins/jira/lib/sd_jira_filing.py`, sd:16365). While it is off, a Jira run neither starts, files nor is checked (409), and its record stays as it is; `POST /api/jira/project`, which sets a repository's Jira project, answers 404.
 Only an answer that proves a refusal is recorded as not filed. After any other failure the run looks for its issue: `gh api` lists the repository's newest issues, or JQL by project and age. It links the issue if found, or records the run as not known.
 `POST /api/issue-runs/<id>/check` looks again for a not-known run's issue and never files.
 

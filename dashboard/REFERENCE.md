@@ -251,6 +251,7 @@ Trackers moved to GitHub's Tracked view in pack sd:7525 (`/github#view=tracked`,
 `trackers_screen.document`): every open pull request and issue `sd shadow sync` keeps, of every tracker,
 watched rows and Jira's too, with each tracker's sync health under the table. A row's reference is the
 last path segment of its URL: `LOG-23818` for a Jira ticket, `owner/repo#4321` on GitHub. Read-only.
+Jira's rows show only while its plugin is on.
 sd:3402 retired the other six, and each one's controls live on a new page:
 Jobs on Jobs' Schedules view and on Activity, a queued build's cancel on its Item page,
 Ports on Machines, Progress's age buckets as Tasks' `age` filter

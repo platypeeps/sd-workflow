@@ -33,7 +33,7 @@ window.PAGE_VIEWS = [{ id: 'open', label: 'Contributions' }, { id: 'dependabot',
     let detail;
     try { detail = await window.shell.getJSON(READ); } catch (e) { detail = { issues_error: e.message, intake_error: e.message }; }
     if (n !== reads) return; // of overlapping reads only the newest draws
-    document.dispatchEvent(new CustomEvent('issues:read', { detail: { issues: detail.issues || [], error: detail.issues_error || '', github: detail.github_error || '', filed: detail.filed_error || '', store: detail.store, categories: detail.categories || [] } }));
+    document.dispatchEvent(new CustomEvent('issues:read', { detail: { issues: detail.issues || [], error: detail.issues_error || '', github: detail.github_error || '', filed: detail.filed_error || '', store: detail.store, categories: detail.categories } }));
     document.dispatchEvent(new CustomEvent('intake:read', { detail: { intake: detail.intake || [], error: detail.intake_error || '', store: detail.store, read: n } }));
     const was = SYNC?.state === 'running';
     SYNC = detail.sync || null; SYNCED = detail.synced || null; drawSync();

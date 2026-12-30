@@ -42,6 +42,7 @@ row each, and the adversarial review's model and effort:
   in group order. They stay in the view row Issues reads, not a setting row.
   A blank or repeated line (case ignored) is refused; a removed line leaves
   its issues uncategorized. Rename stays on Issues: it moves the issues too.
+  Listed only while the Tickets and Jira plugins are both on.
 - `adversarial.model` and `adversarial.effort`: unset means `gpt-6-astra` at
   `high`.
 

@@ -1460,7 +1460,7 @@ def _here_repos(connection: Any) -> tuple[list[str | None], str]:
     """`--here`'s `item.repo` keys (sd:8844): cwd's registered repository, then its companions, as
     `sd.status_companions` lists them, else as its research watchlist names them; refused outside one."""
     sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
-    from sd_db import repos
+    from sd_db import repos, today
 
     root = sd_lib.repo_root()
     base = sd_lib.main_worktree_root(root) if root else pathlib.Path.cwd()
@@ -1472,7 +1472,7 @@ def _here_repos(connection: Any) -> tuple[list[str | None], str]:
         others = repos.companions(repo, sd_lib.core_setting("status_companions"))
     except sd_lib.ConfigError as error:
         raise WorkRefusal(f"--here: sd.status_companions does not read: {error}") from None
-    others = others or repos.watched(connection, base)
+    others = others or today.watched(connection, base)
     return list(dict.fromkeys([repo, *others])), ""
 
 

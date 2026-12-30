@@ -78,9 +78,14 @@ def _enumerate() -> dict[str, str]:
 ASSETS = _enumerate()
 
 
+def part(section: str) -> bool:
+    """Whether a plugin's part that has no page serves (`registry.PARTS`): Sessions, or Jira (sd:16365)."""
+    return any(entry.section == section for entry in registry.PARTS)
+
+
 def sessions() -> bool:
     """Whether the Sessions plugin serves (sd:16358). Off, nothing here starts a Claude session or asks herdr for one."""
-    return any(part.section == "Sessions" for part in registry.PARTS)
+    return part("Sessions")
 
 
 def herdr() -> str | None:
