@@ -4769,6 +4769,47 @@ class Supervise(Case):
             kept = supervisor.file_new_findings({"status": "blocking", "blockers": [early]}, self.PRIOR, "a" * 40)
         self.assertEqual(kept["blockers"], [early], "a blocker on the branch's own line was deferred")
 
+    def test_a_blocker_on_code_a_fix_round_merged_from_main_is_filed(self):
+        """sd:16471: a fix round merged main, and the next review's blocker on a file only main changed, which
+        the branch does not differ in, read as the fix's own and sent the builder to fix main's code."""
+        self.press()
+        self.write_pr()
+        (self.plans / "extra.json").write_text(json.dumps({
+            "files": {"far.txt": b"ours\n".hex()},
+            "merge": {"file": "far.txt", "theirs": b"theirs\n".hex(), "resolved": b"theirs\n".hex()}}))
+        self.plan(claude=["pass", "extra", "fix"], sd_review=["blocking", "offdelta", "clean"])
+        self.assertEqual(self.supervisor().run()["step"], "enqueued")
+        self.assertEqual(len(self.calls("claude")), 2, "a blocker on main's code went to a fix round")
+        self.assertEqual(len(follow_ups(self.db)), 1, "the blocker on main's code was not filed")
+
+    def test_the_delta_past_a_merge_of_main_holds_the_branch_s_lines_alone(self):
+        """sd:16471: the two-point diff since the last review holds every line main changed, in a file the
+        branch changes too; with no merge since, a line the fix put back to main's stays in it (sd:9769)."""
+        self.press()
+        supervisor = self.supervisor()
+        repo, run = self.scratch_repo()
+
+        def commit(**files):
+            for name, text in files.items():
+                (repo / f"{name}.txt").write_text(text)
+            run("add", "-A")
+            run("commit", "-q", "-m", "change")
+            return run("rev-parse", "HEAD")
+
+        commit(shared="1\n2\n3\n4\n5\n", main="a\n", undone="a\n")
+        run("update-ref", "refs/remotes/origin/main", "HEAD")
+        run("checkout", "-q", "-b", "topic")
+        since = commit(shared="1\n2\n3\n4\nours\n", undone="b\n")
+        fixed = commit(undone="a\n")
+        with mock.patch.object(supervisor, "work", repo), mock.patch.object(supervisor, "base", return_value="origin/main"):
+            self.assertEqual(supervisor.branch_delta(since, fixed), {"shared.txt": {5}, "undone.txt": {1}})
+            run("checkout", "-q", "--detach", "origin/main")
+            commit(shared="theirs\n2\n3\n4\n5\n", main="b\n")
+            run("update-ref", "refs/remotes/origin/main", "HEAD")
+            run("checkout", "-q", "topic")
+            run("merge", "-q", "--no-edit", "origin/main")
+            self.assertEqual(supervisor.branch_delta(since, run("rev-parse", "HEAD")), {"shared.txt": {5}})
+
     def test_a_short_prior_report_defers_nothing(self):
         """Class pass, sd:9769: deferral trusts the last round's findings; a round short of a reader proves none."""
         self.press()
