@@ -11,7 +11,7 @@ import json
 from datetime import timedelta
 
 from sd_db import reads, usage, waste_reads
-from sd_db.build_base import LANE_STEPS
+from sd_db.build_base import LANE_STEPS, _delivered
 
 __all__ = ["WASTE_DAYS", "waste"]
 
@@ -49,10 +49,11 @@ def _cancelled_builds(connection, since: float) -> tuple[list[tuple[int, str]], 
     each such build's fate (sd:16456). A lead who finishes a blocked build closes its item, and that cancels the
     build, so the lane's merged entries say what landed.
 
-    A run landed when each item it was for is in a merged entry on the run's branch: one that is not keeps the run,
-    so a bundle does not hide a member that did not land. A row that ended before the run started was not in it. A
-    merge that finished before the run started did not land it, unless the run started at a lane step, which goes on
-    with that merge. The fate is that of the item worst off: `nothing`, it is open or cancelled; `unrecorded`, it is
+    A run landed when a merged entry on the run's branch delivered each item it was for: one that is not keeps the
+    run, so a bundle does not hide a member that did not land. An entry that holds the item as a slice, claims
+    `associate-only` or still owes its delivery (`build_base._delivered`) delivered nothing. A row that
+    ended before the run started was not in it. A merge that finished before the run started did not land it, unless
+    the run started at a lane step, which goes on with that merge. The fate is that of the item worst off: `nothing`, it is open or cancelled; `unrecorded`, it is
     done and no merged entry delivers it; `elsewhere`, another merged entry does."""
     from .metrics_screen import _seconds  # that module imports this one
 
@@ -69,16 +70,16 @@ def _cancelled_builds(connection, since: float) -> tuple[list[tuple[int, str]], 
         def ran_by(stamp) -> bool:
             return begun is None or (at := _seconds(stamp)) is None or begun <= at
 
-        items = [(delivered, [entry for _key, _first, entry in lane.get(item, ()) if entry.get("status") == "merged"], item)
+        items = [(delivered, [entry for _key, _first, entry in lane.get(item, ())
+                              if _delivered(entry) and item in reads.lane_delivered(entry)])
                  for item, ended, delivered in held.get(build, ()) if ran_by(ended)]
         missing = [row for row in items if not any(
             entry.get("branch") == branch and (step in LANE_STEPS or ran_by(entry.get("finished_at"))) for entry in row[1])]
         if items and not missing:
             return None
-        if not all(delivered for delivered, _merged, _item in missing):
+        if not all(delivered for delivered, _merged in missing):
             return "nothing"
-        return "elsewhere" if missing and all(any(item in reads.lane_delivered(entry) for entry in merged)
-                                              for _delivered, merged, item in missing) else "unrecorded"
+        return "elsewhere" if missing and all(merged for _done, merged in missing) else "unrecorded"
 
     fates: dict[int, str] = {}
     kept = []

@@ -2367,7 +2367,7 @@ class TheWaste(Fixture):
 
     def entry(self, key, at, status="failed", *, repository="example/alpha", branch="build/sd-1", **more):
         body = {"id": key, "item": 1, "repository": repository, "branch": branch, "status": status,
-                "enqueued_at": at, **more}
+                "claim": "deliver", "enqueued_at": at, **more}
         self.connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                                 (f"lane:v1:{repository}:{key}", NOW, json.dumps(body)))
         self.connection.commit()
@@ -2632,6 +2632,21 @@ class TheWaste(Fixture):
         self.entry("a1", self.IN, "merged", item=other, branch="build/sd-12")  # `build/sd-1` is only its prefix
         self.entry("a2", self.IN, "merged", item=None, slices=[unread], branch="build/sd-12")  # a slice delivers no item
         self.assertEqual(self.fates(), {"elsewhere": (1, 1.0), "unrecorded": (1, 2.0), "nothing": (2, 12.0)})
+
+    def test_a_merge_that_did_not_deliver_the_item_keeps_the_build_in_the_sum(self):
+        """sd:16456 review: a slice, an associate-only claim and a delivery still owed each merged and closed nothing."""
+        for name, more in (("slice", {"item": None, "slices": [0]}), ("associate-only", {"claim": "associate-only"}),
+                           ("pending", {"delivery_pending": True}), ("no claim", {"claim": None})):
+            for branch in ("build/sd-1", "build/sd-12"):  # the run's own branch, then another
+                with self.subTest(name, branch=branch):
+                    item, build = self.ran(f"{name} on {branch}", "cancelled", [(4.0,)])
+                    held = {"item": item, **more, **({"slices": [item]} if "slices" in more else {})}
+                    self.entry(f"e{item}", self.IN, "merged", branch=branch, finished_at="2026-09-05T11:00:00Z", **held)
+                    self.assertEqual((self.fates(), self.waste()["total"]["usd"]), ({"nothing": (1, 4.0)}, 4.0))
+                    self.finish(item)
+                    self.assertEqual(self.fates(), {"unrecorded": (1, 4.0)})
+                    self.connection.execute("UPDATE build SET ended = ? WHERE id = ?", (self.OUT, build))
+                    self.connection.commit()
 
     def test_a_landed_bundle_does_not_hide_a_member_that_did_not_land(self):
         lead, build = self.ran("Lead a person landed", "cancelled", [(1.0,), (2.0,)])
