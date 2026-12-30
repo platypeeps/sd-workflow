@@ -17,7 +17,6 @@ cadence lanes, focus -- is a manual check recorded on the pull request.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 import subprocess
@@ -31,8 +30,7 @@ from sd_dashboard import briefs_screen, pack_library, places, review_screen, ser
 from sd_dashboard.v2 import plugins
 from sd_db import create_item, review, routine_briefs, workflow
 from sd_db.writes import set_setting
-from support import NOW, ScreenCase, built_ins_off, with_built_ins
-from test_run_actions import Run
+from support import NOW, ScreenCase, built_ins_off, with_actions, with_built_ins
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
 from test_v2_shell_shared import TheRail, cell_grammar
@@ -40,20 +38,9 @@ from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
 
-
-def plugin(kind, status, transitions, human):
-    """One `sd plugin list --json` entry declaring `kind` on the `db` driver, so a stage move never reads the real pack."""
-    rules = {"fields": ["status", "slug", "dateCreated", "content-type", "area", "description", "tags"],
-             "initial-status": "candidate", "transitions": transitions, "human-only": human}
-    return {"root": "/plugins/sdw", "readable": True, "prefix": "sdw",
-            "store": {"driver": "db"},
-            "workflow": {kind: {"status": status}}, "rules": {kind: rules}}
-
-
-TOPIC = plugin("topic", {"active": "ready", "candidate": "planning", "parked": "blocked", "retired": "done"},
-               {"active": ["parked", "retired"], "candidate": ["active", "parked", "retired"], "parked": ["active", "retired"],
-                "retired": ["candidate"]},
-               {"retire": "retired"})
+#: The Topics controls' actions by verb, as `/api/briefs` names them with a stand-in writing plugin loaded (sd:16366).
+TOPIC_ACTIONS = {verb: f"pen.topic.{verb}" for verb in ("add", "remove", "restore", "delete")}
+VERBS = tuple(f"topic.{verb}" for verb in TOPIC_ACTIONS)
 
 V2 = Path(v2.__file__).resolve().parent
 #: Briefs is a built-in plugin (sd:16354): its pages serve once `sd plugin list` names it.
@@ -234,7 +221,7 @@ TOPICS = [
 
 
 def seed_topics(connection):
-    """The `TOPICS` rows as `sdw.topic` base rows, by title."""
+    """The `TOPICS` rows as topic base rows, by title."""
     return {title: create_item(connection, kind="idea", title=title, status="ready", source="vault",
                                external_id=f"topic:Topics/{title}.md", path=f"Topics/{title}.md", stage=stage,
                                fields={"kind": "topic", "slug": slug}, body={"markdown": body})
@@ -250,7 +237,7 @@ def record_topics(connection, found):
 
 
 class TheTopics(BriefCase):
-    """system sd:5778: the Topics page's rows, read from the `sdw.topic` rows, and each brief's signal topics."""
+    """system sd:5778: the Topics page's rows, read from the topic rows, and each brief's signal topics."""
 
     def setUp(self):
         super().setUp()
@@ -299,77 +286,29 @@ class TheTopics(BriefCase):
                          [["graphs", "agents"], None, [], None])
 
 
-class TheTopicActions(Run):
-    """sd:6703: Add topic files a candidate, Remove retires a topic, Delete removes its row, through /api/actions/run."""
+class TheTopicActions(BrowserSession):
+    """sd:16366: `/api/briefs` names the loaded plugin's Run action behind each Topics control, "" with none."""
 
-    def setUp(self):
-        super().setUp()
+    def names(self):
+        status, _, body = self.request("/api/briefs", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)["topics"]["actions"]
+
+    def test_the_read_sends_the_loaded_plugin_s_names_and_the_route_takes_them(self):
+        with_actions(self, *VERBS)
+        self.assertEqual(self.names(), TOPIC_ACTIONS)
+        status, _, out = self.post("/api/actions/run", {"action": self.names()["add"], "title": "Edge AI"})
+        self.assertEqual((status, out["took"]["title"]), (200, "Edge AI"), out)
+
+    def test_with_no_writing_plugin_the_read_names_no_action(self):
         with_built_ins(self)
-        self.topics = seed_topics(self.connection)
-        self.connection.commit()
-        vault = mock.patch.dict(os.environ, {"OBSIDIAN_VAULT": str(Path(self.tmp.name).resolve() / "vault")})
-        vault.start()
-        self.addCleanup(vault.stop)
+        self.assertEqual(self.names(), dict.fromkeys(TOPIC_ACTIONS, ""))
 
-    def test_add_files_a_candidate_topic_with_its_slug(self):
-        status, body = self.run_("topic.add", title="Edge AI: chips")
-        self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Add topic"), body)
-        [(kind, title, fields, sections)] = self.added
-        self.assertEqual((kind, title, fields[0]), ("sdw.topic", "Edge AI chips", (False, "slug=edge-ai-chips")))
-        self.assertEqual([from_file for from_file, _ in (*fields, *sections)], [False] * 3)
-        self.assertRegex(fields[1][1], r"^dateCreated=20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
-        self.assertRegex(sections[0][1], r"^Provenance=Added on the dashboard's Briefs page, ")
-        status, body = self.run_("topic.add", title="  ")
-        self.assertEqual(status, 400)
-        self.assertIn("Name the topic", body["error"])
-
-    def test_remove_retires_the_topic_and_keeps_its_memory(self):
-        item = self.topics["Graphs"]
-        with mock.patch("sd_db.records.plugin_entries", return_value=[TOPIC]):
-            status, body = self.run_("topic.remove", item=item)
-            self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Remove topic"), body)
-            stage, kept = self.connection.execute("SELECT stage, body FROM item WHERE id=?", (item,)).fetchone()
-            self.assertEqual(stage, "retired")
-            self.assertIn("a running story", kept)
-            status, body = self.run_("topic.remove", item=item)
-            self.assertEqual(status, 400)
-            self.assertIn("is retired already", body["error"])
-
-    def test_restore_brings_a_retired_topic_back_to_candidate(self):
-        """sd:6703: Restore undoes Remove: retired goes back to candidate (sd-writing sd:6828), Memory kept."""
-        item = self.topics["Graphs"]
-        with mock.patch("sd_db.records.plugin_entries", return_value=[TOPIC]):
-            status, body = self.run_("topic.restore", item=item)
-            self.assertEqual(status, 400)
-            self.assertIn("not retired; nothing ran", body["error"])
-            self.assertEqual(self.run_("topic.remove", item=item)[1]["exit"], 0)
-            status, body = self.run_("topic.restore", item=item)
-            self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Restore topic"), body)
-            stage, kept = self.connection.execute("SELECT stage, body FROM item WHERE id=?", (item,)).fetchone()
-            self.assertEqual(stage, "candidate")
-            self.assertIn("a running story", kept)
-
-    def test_delete_removes_the_topic_row_through_item_remove(self):
-        same = mock.patch("sd_db.database.default_path", return_value=Path(self.path))
-        same.start()
-        self.addCleanup(same.stop)
-        self.stub("sd", 'case "$*" in *--apply*) echo "sd-db: removed 1 item";; *) echo "sd-db: fingerprint: ff00";; esac')
-        status, body = self.run_("topic.delete", item=self.topics["Climate"])
-        self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Delete topic"), body)
-        self.assertTrue(self.ran()[-1].endswith("sdw.topic Climate --apply --if-fingerprint ff00"), self.ran())
-        status, body = self.run_("topic.delete", item=999999)
-        self.assertEqual(status, 400)
-        self.assertIn("is not a topic row", body["error"])
-
-    def test_delete_refuses_when_sd_db_would_open_another_database(self):
-        """Review of build/sd-206: Delete is bound to the database the dashboard read the row from."""
-        self.stub("sd", 'echo "sd-db: fingerprint: ff00"')
-        other = Path(self.tmp.name).resolve() / "other" / "workflow.sqlite3"
-        with mock.patch("sd_db.database.default_path", return_value=other):
-            status, body = self.run_("topic.delete", item=self.topics["Climate"])
-        self.assertEqual(status, 400)
-        self.assertIn("another database", body["error"])
-        self.assertEqual(self.ran(), [])
+    def test_an_ending_matches_whole_and_two_plugins_with_it_name_none(self):
+        """A name that only ends alike is another action, and of two the page cannot tell which one is meant."""
+        other = with_actions(self, "topic.add", "topic.remove", "sub.topic.delete", prefix="ink")
+        with_actions(self, "topic.add", more=(other,))
+        self.assertEqual(self.names(), {"add": "", "remove": "ink.topic.remove", "restore": "", "delete": ""})
 
 
 class TheItemPage(BriefCase):
@@ -434,18 +373,6 @@ class Off(BrowserSession):
         self.assertEqual(rail(), [("/briefs", "Briefs")])
         self.off()
         self.assertEqual(rail(), [])
-
-    def test_off_a_topic_action_refuses_as_unknown(self):
-        """The Topics page posts them, so they go with Briefs."""
-        names = ("topic.add", "topic.remove", "topic.restore", "topic.delete")
-        on = [self.post("/api/actions/run", {"action": name})[2]["error"] for name in names]
-        self.assertFalse([error for error in on if "Choose one of" in error], on)
-        self.off()
-        for name in names:
-            status, _, out = self.post("/api/actions/run", {"action": name, "title": "Agents"})
-            self.assertEqual(status, 400, out)
-            self.assertRegex(out["error"], r"^Choose one of .*; nothing ran\.$")
-            self.assertNotIn("topic.", out["error"])
 
     def test_off_jobs_declares_no_cadence_view(self):
         """The rail and Settings list a page's views from the served sections: Cadence reads `/api/briefs`."""
@@ -532,7 +459,13 @@ class TheScript(BriefCase):
 
     def setUp(self):
         super().setUp()
-        self.page_doc = self.doc()
+        self.page_doc = self.with_names(self.doc())
+
+    @staticmethod
+    def with_names(doc):
+        """The document as the page's own read sends it with a writing plugin loaded (sd:16366)."""
+        doc["topics"]["actions"] = dict(TOPIC_ACTIONS)
+        return doc
 
     def run_page(self, body, answer=None, search="", row=None, pre="", js=BRIEFS_JS):
         answer = answer or f"(p) => p === '/api/items' ? [201, {{ item: {{ id: 77, title: 'Read it' }} }}] : [200, {json.dumps(self.page_doc)}]"
@@ -558,6 +491,23 @@ class TheScript(BriefCase):
     def run_topics(self, body, **page):
         """The Topics page (sd:15977): topics.js on the same document."""
         return self.run_page(body, js=TOPICS_JS, **page)
+
+    def test_with_no_writing_plugin_the_topics_page_draws_no_control(self):
+        """sd:16366: the rows stay; no command is registered, and Add topic stays hidden."""
+        _, doc = self.topics_page()
+        page = (PLUGIN / "topics.html").read_text(encoding="utf-8")
+        self.assertRegex(page, r'<div class="tools" id="topic-tools" hidden><button [^>]*data-cmd="topic.add"')
+        # The harness holds an element only once the script asks for it, so an untouched one is as the page writes it.
+        look = "R.reg = REG.map(c => c.id); R.hidden = (ELS['topic-tools'] || { hidden: true }).hidden; R.rows = ELS['topic-rows'].html;"
+        for sent, reg, hidden in (({}, [], True), ({"remove": "pen.topic.remove"}, ["topic.remove"], True),
+                                  (TOPIC_ACTIONS, [c[0] for c in TOPIC_COMMANDS], False)):
+            doc["topics"]["actions"] = {**dict.fromkeys(TOPIC_ACTIONS, ""), **sent}
+            r = self.run_topics(look, answer=f"() => [200, {json.dumps(doc)}]")["R"]
+            self.assertEqual((r["reg"], r["hidden"], r["rows"].count("<tr data-topic=")), (reg, hidden, 3), sent)
+
+    def test_the_topics_page_registers_its_commands_once_however_often_it_reads(self):
+        out = self.run_topics("await window.PAGE_AGAIN.run(); await flush(); R.reg = REG.length;")
+        self.assertEqual((out["gets"], out["R"]["reg"]), (["/api/briefs"] * 2, len(TOPIC_COMMANDS)))
 
     def test_the_commands_are_registered_with_their_ids_labels_keys_and_risks(self):
         out = self.run_page("""R.reg = REG.map(c => [c.id, c.on, c.label, c.key, c.risk]);
@@ -1236,7 +1186,7 @@ R.after = ELS.range.html; R.url = OUT.urls.slice(-1); R.gets = OUT.gets.slice();
         seeded = seed_topics(self.connection)
         if found:
             record_topics(self.connection, found)
-        return seeded, self.doc(**more)
+        return seeded, self.with_names(self.doc(**more))
 
     def test_the_topics_tally_counts_open_topics_only(self):
         """sd:8018: a retired topic stays listed but leaves the count."""
@@ -1292,15 +1242,15 @@ FIELD_VALUES = {{ title: 'Edge AI' }}; C.run(cmd('topic.add'), OBJ.get('topics')
                             answer=f"(p) => p === '/api/actions/run' ? [200, {{ action: 'x', label: 'Ran', line: 'l', exit: 0, output: 'ok', cut: false }}] : [200, {json.dumps(doc)}]")
         self.assertEqual(out["R"]["retired"], "retired already")
         self.assertIn("for good: its body, its Memory and its Sources are lost", out["R"]["consequence"])
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/actions/run", {"action": "topic.remove", "item": graphs}],
-                                                         ["/api/actions/run", {"action": "topic.delete", "item": climate}],
-                                                         ["/api/actions/run", {"action": "topic.add", "title": "Edge AI"}]])
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/actions/run", {"action": "pen.topic.remove", "item": graphs}],
+                                                         ["/api/actions/run", {"action": "pen.topic.delete", "item": climate}],
+                                                         ["/api/actions/run", {"action": "pen.topic.add", "title": "Edge AI"}]])
         self.assertEqual(out["confirms"], ["topic.remove", "topic.delete", "topic.add"])
         self.assertIn(["off: retired already", False], out["toasts"])
         self.assertIn('<td class="act">', out["R"]["head"])
 
     def test_a_retired_topic_offers_restore_and_an_active_one_does_not(self):
-        """sd:6703: Restore shows on a retired topic only, asks first, and posts topic.restore."""
+        """sd:6703: Restore shows on a retired topic only, asks first, and posts the name the read sent."""
         seeded, doc = self.topics_page()
         next(t for t in doc["topics"]["rows"] if t["title"] == "Climate")["stage"] = "retired"
         graphs, climate = seeded["Graphs"], seeded["Climate"]
@@ -1310,7 +1260,7 @@ C.run(cmd('topic.restore'), g); await flush(); C.run(cmd('topic.restore'), c); a
                             answer=f"(p) => p === '/api/actions/run' ? [200, {{ action: 'x', label: 'Ran', line: 'l', exit: 0, output: 'ok', cut: false }}] : [200, {json.dumps(doc)}]")
         self.assertEqual(out["R"]["on"], True)
         self.assertRegex(out["R"]["off"], r": Restore brings back a retired topic$")
-        self.assertEqual([p[:2] for p in out["posts"]], [["/api/actions/run", {"action": "topic.restore", "item": climate}]])
+        self.assertEqual([p[:2] for p in out["posts"]], [["/api/actions/run", {"action": "pen.topic.restore", "item": climate}]])
         self.assertEqual(out["confirms"], ["topic.restore"])
 
     def test_with_no_brief_recording_its_topics_signal_is_not_recorded_never_quiet(self):

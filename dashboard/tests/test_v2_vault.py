@@ -18,13 +18,11 @@ from sd_dashboard import (
     pack_module,
     places,
     server,
-    source_intake,
     v2,
 )
 from sd_dashboard.v2 import plugins
 from sd_db import create_item, records, writes
-from support import NOW, ScreenCase, built_ins_off, with_built_ins
-from test_run_actions import Run
+from support import NOW, ScreenCase, built_ins_off, with_actions, with_built_ins
 from test_v2_documents import (
     COMMANDS_JS,
     MARKUP_JS,
@@ -103,21 +101,16 @@ class TheSwitch(BrowserSession):
         self.off()
         self.assertEqual(rail(), [])
 
-    def test_off_add_book_refuses_as_unknown(self):
-        """The action keeps its name in the core, as `idea.capture` does, and goes with Learning."""
-        def add():
-            with mock.patch("sd_dashboard.pack_call", return_value={"id": 7, "path": "learning/a.md"}) as added:
-                status, _, out = self.post("/api/actions/run", {"action": "learning.add", "view": "books",
-                                                               "url": "https://press.example.test/new", "title": "A New Book"})
-            return status, out, added.call_count
+    def test_the_read_names_the_loaded_plugin_s_add_action_or_none(self):
+        """sd:16366: Add book and Add video post the writing plugin's action; with none the read sends ""."""
+        def named():
+            status, _, body = self.request("/api/vault/learning", headers={"Cookie": self.cookie})
+            self.assertEqual(status, 200, body)
+            return json.loads(body)["add"]
 
-        status, out, added = add()
-        self.assertEqual((status, added), (200, 1), out)
-        self.off()
-        status, out, added = add()
-        self.assertEqual((status, added), (400, 0), out)
-        self.assertRegex(out["error"], r"^Choose one of .*; nothing ran\.$")
-        self.assertNotIn("learning.add", out["error"])
+        self.assertEqual(named(), "")
+        with_actions(self, "learning.add")
+        self.assertEqual(named(), "pen.learning.add")
 
     def test_off_a_day_carries_no_daily_note_and_the_vault_is_not_read(self):
         """Notes reads the vault's daily notes only while Vault is on."""
@@ -135,7 +128,7 @@ class TheSwitch(BrowserSession):
 
 
 def learning(connection, title, stage, **fields):
-    """One `sdw.learning` base row, as the vault import files it: an idea item of source vault whose fields name its kind."""
+    """One learning base row, as the vault import files it: an idea item of source vault whose fields name its kind."""
     return create_item(connection, kind="idea", title=title, status={"queued": "planning", "in-progress": "ready"}.get(stage, "done"),
                        source="vault", external_id=f"learning:Learning/{title}.md", path=f"Learning/{title}.md", stage=stage,
                        fields={"kind": "learning", "dateCreated": "2026-01-06", **fields}, body={"markdown": ""})
@@ -332,7 +325,8 @@ class TheLearningScript(ScreenCase):
     def learning(self):
         """The seeded Learning base as `/api/vault/learning` answers it, each row with its area."""
         seed_learning(self.connection)
-        return {"/api/vault/learning": [200, PAGE._read(types.SimpleNamespace(connection=self.connection, now=NOW))]}
+        doc = PAGE._read(types.SimpleNamespace(connection=self.connection, now=NOW))
+        return {"/api/vault/learning": [200, {**doc, "add": "pen.learning.add"}]}
 
     PICK = ("const pick = (key, value) => ELS['learning-filters'].listeners.change[0]({ currentTarget: ELS['learning-filters'],"
             " target: { dataset: { pick: key }, type: 'select-one', value, getAttribute: () => null } });\n")
@@ -478,23 +472,37 @@ C.run(cmd('book.open'), book); C.run(cmd('book.open'), article); C.run(cmd('vide
         self.assertRegex(out["R"]["cli"], r"^sd task show \d+$")
 
     def test_add_book_and_add_video_post_the_url_typed_and_read_the_list_again(self):
-        """pack sd:7081: the list's head carries both Adds; each posts learning.add with its view and reads the list again."""
+        """pack sd:7081: the list's head carries both Adds; each posts the action the read named, with its view, and reads the list again."""
         docs = {**self.learning(),
-                "/api/actions/run": [200, {"action": "learning.add", "label": "Add", "line": "sd store add", "exit": 0, "output": ""}]}
+                "/api/actions/run": [200, {"action": "pen.learning.add", "label": "Add", "line": "sd store add", "exit": 0, "output": ""}]}
         out = self.run_view("""FIELD_VALUES = { url: 'https://press.example.test/new', title: '' }; C.run(cmd('book.add'), OBJ.get('books')); await flush();
 FIELD_VALUES = { url: 'https://youtu.be/abc', title: 'A Talk' }; C.run(cmd('video.add'), OBJ.get('videos')); await flush();
 R.reg = REG.filter(c => c.id.endsWith('.add')).map(c => [c.id, c.label, c.on]); R.lists = ['books', 'videos'].map(id => [OBJ.get(id).type, OBJ.get(id).label]);""", docs)
         self.assertEqual(out["R"]["reg"], [["book.add", "Add book", "book list"], ["video.add", "Add video", "video list"]])
         self.assertEqual(out["R"]["lists"], [["book list", "Books and courses"], ["video list", "Videos"]])
         self.assertEqual([p[:2] for p in out["posts"]], [
-            ["/api/actions/run", {"action": "learning.add", "view": "books", "url": "https://press.example.test/new", "title": ""}],
-            ["/api/actions/run", {"action": "learning.add", "view": "videos", "url": "https://youtu.be/abc", "title": "A Talk"}]])
+            ["/api/actions/run", {"action": "pen.learning.add", "view": "books", "url": "https://press.example.test/new", "title": ""}],
+            ["/api/actions/run", {"action": "pen.learning.add", "view": "videos", "url": "https://youtu.be/abc", "title": "A Talk"}]])
         self.assertEqual(out["gets"].count("/api/vault/learning"), 3, out["gets"])
         page = (PLUGIN / "learning.html").read_text(encoding="utf-8")
         head = page[page.index('<section id="view-learning"'):]
-        tools = head[head.index('<div class="tools">'):head.index("<table")]
+        tools = head[head.index('<div class="tools" id="learning-tools" hidden>'):head.index("<table")]
         for view, noun in (("books", "book"), ("videos", "video")):
             self.assertIn(f'<button class="btn quiet" type="button" data-cmd="{noun}.add" data-obj="{view}">Add {noun}…</button>', tools)
+
+    def test_with_no_writing_plugin_the_list_draws_no_add(self):
+        """sd:16366: the rows stay; neither Add is registered and their buttons stay hidden. A second read adds no command."""
+        docs = self.learning()
+        self.assertIn('<div class="tools" id="learning-tools" hidden>', (PLUGIN / "learning.html").read_text(encoding="utf-8"))
+        # The harness holds an element only once the script asks for it, so an untouched one is as the page writes it.
+        look = ("R.adds = REG.filter(c => c.id.endsWith('.add')).map(c => c.id); R.rows = ELS['learning-rows'].html;"
+                " R.hidden = (ELS['learning-tools'] || { hidden: true }).hidden;")
+        r = self.run_view("await window.PAGE_AGAIN.run(); await flush(); " + look, docs)["R"]
+        self.assertEqual((r["adds"], r["hidden"]), (["book.add", "video.add"], False))
+        docs["/api/vault/learning"][1]["add"] = ""
+        r = self.run_view(look, docs)["R"]
+        self.assertEqual((r["adds"], r["hidden"]), ([], True))
+        self.assertIn("Agile Retrospectives", r["rows"])
 
     def test_a_video_row_carries_channel_date_and_watched_state_and_sorts_by_date(self):
         click = "ELS['learning-head'].listeners.click[0]({ target: { closest: s => s === 'button[data-sort]' ? { dataset: { sort: 'date' } } : null } });"
@@ -552,45 +560,6 @@ window.shell.view.areaSet('personal'); await flush(); R.own = ELS['learning-rows
         self.assertEqual((titles(r["rows"]), r["count"]), (["A Talk"], 1))
         self.assertEqual((len(titles(r["own"])), r["ownCount"]), (5, 5))
         self.assertNotIn("A Talk", r["own"])
-
-
-class TheAddActions(Run):
-    """Add book and Add video (pack sd:7081): a URL becomes a to-read or to-watch learning row through `sd store add`."""
-
-    def setUp(self):
-        super().setUp()
-        with_built_ins(self)
-        self.title = self.enterContext(mock.patch.object(source_intake, "_title", return_value="Fetched Title - YouTube"))
-        self.ids = seed_learning(self.connection)
-        self.connection.commit()
-
-    def test_add_book_files_a_book_row_with_the_typed_title(self):
-        status, body = self.run_("learning.add", view="books", url="https://press.example.test/new", title="A New Book")
-        self.assertEqual((status, body["exit"], body["label"]), (200, 0, "Add"), body)
-        [(kind, title, fields, _)] = self.added
-        self.assertEqual((kind, title, fields[:2]),
-                         ("sdw.learning", "A New Book", [(False, "content-type=book"), (False, "url=https://press.example.test/new")]))
-        self.assertEqual(self.title.call_count, 0, "a typed title fetched the page")
-
-    def test_add_video_reads_the_pages_title_and_names_a_youtube_link_youtube(self):
-        status, body = self.run_("learning.add", view="videos", url="https://youtu.be/abc", title="")
-        self.assertEqual((status, body["exit"]), (200, 0), body)
-        self.assertEqual((self.added[-1][1], self.added[-1][2][0]), ("Fetched Title", (False, "content-type=youtube")))
-        self.run_("learning.add", view="videos", url="https://media.example.test/talk", title="A Talk")
-        self.assertEqual(self.added[-1][2][0], (False, "content-type=video"))
-
-    def test_add_refuses_a_bad_url_a_known_url_or_another_view(self):
-        for ids, said in (({"view": "books", "url": "javascript:alert(1)", "title": ""}, "http or https URL"),
-                          ({"view": "books", "url": "https://example.test/a b", "title": ""}, "no spaces"),
-                          ({"view": "books", "url": "https://books.example.test/retro", "title": ""}, "already in Learning"),
-                          ({"view": "courses", "url": "https://example.test", "title": ""}, "books or videos"),
-                          ({"view": "books", "url": "https://example.test", "title": "a/b"}, "Name the"),
-                          ({"view": "books", "url": "https://example.test"}, "takes title, url, view")):
-            with self.subTest(ids=ids):
-                status, _, body = self.post("/api/actions/run", {"action": "learning.add", **ids})
-                self.assertEqual(status, 400, body)
-                self.assertIn(said, body["error"])
-        self.assertEqual(self.added, [])
 
 
 if __name__ == "__main__":

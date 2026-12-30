@@ -159,7 +159,7 @@ Without `plugin`, a run is in no budget and on no list, so always pass it.
 
 Plugin code runs in the dashboard and imports the pack's own modules: `sd_dashboard` and the database library, `sd_db`.
 A plugin's own command also imports the pack's command modules, such as `sd_lib`.
-The table lists what the public plugin repository imports today, not every importable name. The pack's tests import each one, so a rename fails there and not in your plugin.
+The table lists what the public plugin repository and the writing plugin's Run actions import today, not every importable name. The pack's tests import each one, so a rename fails there and not in your plugin.
 A name outside the table can change without notice. Ask for it to join the table before you rely on it.
 A plugin keeps rows of its own with `record_state(connection, "watermark", key="<prefix>:<name>", body=...)`, one row per key.
 `plugin_rows(connection, prefix, under)` reads the rows whose key starts with `<prefix>:<under>`, and `drop_plugin_rows` deletes them. Leave `under` out for all of them.
@@ -167,7 +167,7 @@ A name with a leading underscore is private.
 
 | Module | Names |
 |---|---|
-| `sd_dashboard` | `adversarial`, `documents`, `notes_screen`, `pack_bin`, `pack_library`, `realm_sweep`, `research_slides`, `runner_environment`, `setting_rows`, `source_intake`, `sweep` |
+| `sd_dashboard` | `adversarial`, `documents`, `fix_session`, `notes_screen`, `pack_bin`, `pack_call`, `pack_library`, `realm_sweep`, `research_slides`, `runner_environment`, `setting_rows`, `source_intake`, `sweep`, `v2` |
 | `sd_dashboard.adversarial` | `source_reviews` |
 | `sd_dashboard.claude_env` | `SHELL_ENV` |
 | `sd_dashboard.command_journal` | `UNKNOWN`, `Command`, `Settle`, `holder_item`, `key`, `moment`, `tail` |
@@ -178,20 +178,21 @@ A name with a leading underscore is private.
 | `sd_dashboard.operations_screen` | `one_snapshot` |
 | `sd_dashboard.places` | `area_of`, `area_types`, `briefs`, `checkout`, `placer`, `realm_of`, `realms`, `reports`, `task_rows`, `tasks` |
 | `sd_dashboard.publish_drain` | `alive`, `iso`, `write_json` |
+| `sd_dashboard.queue_screen` | `command` |
 | `sd_dashboard.realm_sweep` | `ACCOUNT`, `DENIED`, `EXIT_ERROR`, `EXIT_OK`, `REAP_SECONDS`, `RULE`, `WITH_TOKEN`, `account`, `alive`, `ask`, `claude_binary`, `held`, `write_record` |
 | `sd_dashboard.research_slides` | `SLIDES_TIMEOUT`, `call` |
 | `sd_dashboard.run_actions` | `Step` |
 | `sd_dashboard.setting_rows` | `text` |
-| `sd_dashboard.source_intake` | `SHA`, `STAGE_BYTES`, `SUFFIXES`, `repo_root`, `research_checkout`, `state_dir`, `stored_name` |
+| `sd_dashboard.source_intake` | `SHA`, `STAGE_BYTES`, `SUFFIXES`, `TITLE_SECONDS`, `repo_root`, `research_checkout`, `state_dir`, `stored_name` |
 | `sd_dashboard.sweep` | `DASHBOARD`, `judged`, `lock_held`, `since`, `spawn`, `state_dir` |
 | `sd_dashboard.tasks_screen` | `has_lead`, `owed_by`, `repo_labels` |
-| `sd_dashboard.v2` | `github_routes` |
+| `sd_dashboard.v2` | `github_routes`, `sessions` |
 | `sd_dashboard.v2.github_routes` | `read_contributions` |
 | `sd_dashboard.v2.pages` | `Action`, `Api`, `Area`, `Page`, `Setting`, `Upload`, `attention`, `place_views` |
-| `sd_db` | `SdDbError`, `channels`, `config`, `connect`, `hub`, `operations`, `paths`, `projection`, `repos`, `runner_exec`, `workflow`, `writes`, `writing` |
+| `sd_db` | `SdDbError`, `channels`, `config`, `connect`, `database`, `hub`, `operations`, `paths`, `projection`, `records`, `repos`, `runner_exec`, `workflow`, `writes`, `writing` |
 | `sd_db.channels` | `drop_url`, `outbound`, `record_url` |
-| `sd_db.config` | `SecretError`, `read_env`, `secret`, `setting` |
-| `sd_db.database` | `refuse_hub_only`, `transaction` |
+| `sd_db.config` | `SecretError`, `obsidian_vault`, `read_env`, `secret`, `setting` |
+| `sd_db.database` | `default_path`, `refuse_hub_only`, `transaction` |
 | `sd_db.errors` | `SdDbError` |
 | `sd_db.hub` | `configured` |
 | `sd_db.operations` | `LaunchdBackend`, `job_state` |
@@ -199,6 +200,7 @@ A name with a leading underscore is private.
 | `sd_db.plugin_state` | `drop_plugin_rows`, `plugin_rows` |
 | `sd_db.progress` | `CANCELLABLE_TASK_KINDS` |
 | `sd_db.projection` | `ProjectionRefusal`, `designated_rows`, `mark_writing`, `plan`, `record_row`, `request_for` |
+| `sd_db.records` | `MissingItem`, `edit_row`, `get_row`, `list_rows`, `rules_for` |
 | `sd_db.repos` | `RepoRefusal`, `registered`, `repo_channels`, `row_for`, `set_declaration` |
 | `sd_db.runner_exec` | `open_output` |
 | `sd_db.untrusted` | `RULE`, `wrap` |

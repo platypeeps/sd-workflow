@@ -126,7 +126,7 @@
   };
 
   // Quick notes (sd:5750) open in a dialog over the day, so the day keeps the page's width; / and the palette open it too.
-  const quick = () => { const d = $('qn-dlg'); if (!d.open) d.showModal(); $('qn-in').focus(); };
+  const quick = () => { if ($('qn-open').hidden) return; const d = $('qn-dlg'); if (!d.open) d.showModal(); $('qn-in').focus(); };
   window.PAGE_COMMANDS = [
     { label: 'Write a quick note', icon: 'notebook-pen', key: '/', run: quick },
     { label: 'Previous day', icon: 'chevron-left', key: '←', run: () => window.notesDay(-1) },
@@ -161,16 +161,18 @@
       if (e.key === 'ArrowRight') { e.preventDefault(); window.notesDay(1); }
     });
 
-    // Quick notes (sd:2549): sdw.quick-note items, read from /api/notes/quick and kept through /api/notes/quick/add (sd store
+    // Quick notes (sd:2549): quick-note items, read from /api/notes/quick and kept through /api/notes/quick/add (sd store
     // list and add). The server enforces the kind's rules; this side only skips an empty note. Shown: the newest QN_SHOWN.
     const QN_SHOWN = 20, qIn = $('qn-in'), qList = $('qn-list'), qKeep = $('qn-keep');
     let qn = null;
     function paintQ() {
       const notes = qn?.notes || [];
-      qKeep.disabled = !!qn?.unknown;
+      // sd:16366: no plugin here keeps quick notes, so the button, its key and the palette offer none.
+      $('qn-open').hidden = qKeep.disabled = !!qn?.unknown;
+      const offers = window.PAGE_COMMANDS, at = offers.findIndex(c => c.run === quick);
+      if (qn?.unknown && at >= 0) offers.splice(at, 1);
       put(qList, qn === null ? html`<li><p class="empty">Reading quick notes…</p></li>`
         : qn.error ? html`<li class="unknown"><b>▨ Not read.</b> ${qn.error}</li>`
-        : qn.unknown ? html`<li class="unknown"><b>▨ Not kept here yet.</b> ${qn.unknown}</li>`
         : notes.length ? html`${notes.slice(0, QN_SHOWN).map(n => html`<li class="qn">${n.text}<small>${n.title}</small></li>`)}${notes.length > QN_SHOWN ? html`<li><p class="empty">${plural(notes.length - QN_SHOWN, 'older note')} in the vault, not shown.</p></li>` : ''}`
         : html`<li><p class="empty">No quick notes yet.</p></li>`);
     }
@@ -184,7 +186,7 @@
       try {
         const out = await S.post('/api/notes/quick/add', { text: qIn.value });
         qIn.value = ''; $('qn-dlg').close(); // a kept note closes the dialog, so its toast is not under the scrim
-        S.toast(`Kept in sdw.quick-note as ${out.title}.`);
+        S.toast(`Kept as quick note ${out.title}.`);
       } catch (e) { say(`Not kept: ${e.message}`); S.toast(`Not kept: ${e.message}`); }
       await readQ();
     }
@@ -206,4 +208,4 @@
   });
 })();
 // Top level, not inside DOMContentLoaded: shell.js builds the ? sheet from PAGE_KEYS when it loads.
-window.PAGE_KEYS = [['/', 'Write a quick note'], ['← / →', 'The previous or next day'], ['⌘↵', 'In the note field: keep the note']];
+window.PAGE_KEYS = [['/', 'Write a quick note, where a plugin keeps them'], ['← / →', 'The previous or next day'], ['⌘↵', 'In the note field: keep the note']];

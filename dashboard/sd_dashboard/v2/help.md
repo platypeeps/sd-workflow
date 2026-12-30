@@ -36,9 +36,9 @@
 - Research, at `/research` from the research plugin: the research repositories and their documents.
   A queued copy that carries `hold` is never sent: Publish now is off with its reason until the next render that is queued replaces it. A queued copy that could not be read is not sent either, and the run names it.
   Without the plugin, Publish to and Publish now refuse, an adversarial review of a source is refused, Render is off, and no brief, piece or document is queued for Notion or Drive; each says so.
-- Learning, at `/vault/learning`, built in as Vault, off on a new install, and turned on or off in Settings, under Plugins: the vault's books, articles, courses and videos in one list; Kind picks one of them. Off, Notes shows no daily note and no Vault section, and Add book and Add video refuse.
+- Learning, at `/vault/learning`, built in as Vault, off on a new install, and turned on or off in Settings, under Plugins: the vault's books, articles, courses and videos in one list; Kind picks one of them. Off, Notes shows no daily note and no Vault section.
 - [Documents](/documents): every document and generated report on disk.
-- Notes, at `/notes`, built in, off on a new install, and turned on or off in Settings, under Plugins: the last seven days, with merges, items and, while Vault is on, the daily note and the vault's areas, and quick notes to keep. Off, the Writing page's Capture idea refuses too.
+- Notes, at `/notes`, built in, off on a new install, and turned on or off in Settings, under Plugins: the last seven days, with merges, items and, while Vault is on, the daily note and the vault's areas, and quick notes to keep.
 - Watches, at `/sdw/watches` from the sdw plugin: the company and product watches.
 - Studio, at `/songs/studio` from the Studio plugin: the creative projects and their files.
 - Calendar, at `/calendar` from the Calendar plugin: your Google calendars for today, the next 7 days or the next 30.

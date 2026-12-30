@@ -4,8 +4,8 @@ posts /api/briefs/publish, its untick /api/briefs/unpublish (sd:5489), and Publi
 /api/briefs/read, and the rail badge counts the new briefs (sd:11229). Topics is this page's second document, at /briefs/topics
 (sd:15977): Briefs opens it, and the rail lists no entry for it.
 
-A built-in plugin since sd:16354. `sd_dashboard.briefs_screen` stays in the core, as Today and the area pages read it, and
-so do the `topic.*` Run actions, which go with this page (`run_actions._all`)."""
+A built-in plugin since sd:16354. `sd_dashboard.briefs_screen` stays in the core, as Today and the area pages read it.
+The Topics controls post the writing plugin's `<prefix>.topic.*` Run actions, which the read names (sd:16366)."""
 
 from __future__ import annotations
 
@@ -17,12 +17,13 @@ RECOMMENDATIONS = r"/api/briefs/([1-9][0-9]{0,18})/recommendations"
 
 
 def _read(read):
-    from sd_dashboard import briefs_screen
+    from sd_dashboard import briefs_screen, v2
     from sd_dashboard.places import placer, series_job
 
     doc, area = briefs_screen.document(read.connection, now=read.now), placer(read.connection)
     for brief in doc["briefs"]:
         brief["area"] = area(repo=brief.pop("repo"), job=series_job(brief["series"]))
+    doc["topics"]["actions"] = {verb: v2.run_action(f"topic.{verb}") for verb in ("add", "remove", "restore", "delete")}
     return doc
 
 

@@ -17,7 +17,7 @@ own day; else `at` is null.
 **Where it was published** (sd:5102). Each row's `pub.copies` names the destinations holding a copy, from the item's
 `fields.published` and any pending request (`publishing.brief_copies`); `pub.unread` says when the fields were not read.
 
-**Topics** (system sd:5778). `topics` lists the writing plugin's `sdw.topic` rows (`records.list_rows`), active
+**Topics** (system sd:5778). `topics` lists the writing plugin's `topic` rows (`records.list_rows`), active
 first: each one's slug, stage, the newest line of its `## Memory` section and how many lines it and `## Sources`
 hold, None for a section the body lacks. The hub's brief routines rewrite both sections; nothing here writes them.
 A row's `topics` is the brief's `signal_topics`, which pack sd:5798 copies into its record; None until it does, so the
@@ -159,7 +159,7 @@ def _section(body: str, name: str) -> list[str] | None:
 
 
 def topics(connection, reader=read_topics) -> dict:
-    """The Topics page's rows: each `sdw.topic` row's slug, stage, newest `Memory` line and section sizes."""
+    """The Topics page's rows: each topic row's slug, stage, newest `Memory` line and section sizes."""
     try:
         got = reader(connection)
         if not isinstance(got, list):
