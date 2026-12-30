@@ -4796,6 +4796,33 @@ class TrainLanding(Trees):
                 connection.close()
         self.assert_gate_change_lands_nothing(freeze, "frozen")
 
+    def stop_every_build(self) -> None:
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            build.set_paused(connection, build.EVERY, True, by="operator", reason="fixture stop")
+        finally:
+            connection.close()
+
+    def test_a_stop_during_the_train_gate_lands_nothing_but_the_claimed_entry(self) -> None:
+        """Review of sd:16451: only a freeze was read again after the gate, so a stop let the waiting entries merge."""
+        self.assert_gate_change_lands_nothing(self.stop_every_build, "every build is stopped")
+        self.assertEqual(self.merges(), [1])
+
+    def test_a_stop_while_a_member_prepares_prepares_no_later_one(self) -> None:
+        prepared: list[str] = []
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "prepare":
+                prepared.append(argv[argv.index("--item") + 1])
+                if prepared[-1] == "2":
+                    self.stop_every_build()
+            return self.ship(argv, log)
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
+        self.assertEqual((prepared, self.merges()), (["1", "2"], [1]))
+
     def test_a_member_whose_pull_request_closed_during_the_train_gate_lands_nothing(self) -> None:
         """Review of sd:9923: the joins' PR, approval and check reads were not taken again after the gate."""
         def close_second() -> None:

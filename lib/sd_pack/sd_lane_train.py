@@ -54,6 +54,7 @@ from sd_lane_base import (
     runnable,
     runner_write,
     stamp_now,
+    stop_of,
     this_host,
     update,
 )
@@ -946,7 +947,9 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
         if waiting := refresh_waiting(queue.environ):  # each member is a prepare the refresh waits out (sd:13983)
             record[row["id"]] = {"status": "skipped", "reason": waiting}
             break
-        renewed()
+        if stopped := train_stop(joined, queue, renewed):  # a member's prepare takes minutes too
+            record[row["id"]] = {"status": "skipped", "reason": stopped}
+            break
         row, placed, why = prepared_member(row, queue, ship, logs, renewed, deadline)
         if placed is not None:
             landing, why = join_member(row, pathlib.Path(row["worktree"]), placed, onto, ship, logs)
@@ -1035,12 +1038,12 @@ def train_stop(joined: list[Joined], queue: Queue,
                 renewed: Callable[[], None]) -> str | None:
     """Why the joined train may not land now, or None: read again before the gate and right before the merge.
 
-    A gate takes minutes, and a hold, cancel, freeze or lost claim that
+    A gate takes minutes, and a hold, cancel, freeze, stop or lost claim that
     starts inside it must stop the merge it was gating (review of sd:9923).
     """
     try:
         renewed()
-        frozen = freeze_stop(queue, [row["item"] for row, *_ in joined])
+        frozen = freeze_stop(queue, [row["item"] for row, *_ in joined]) or stop_of(queue)
         if frozen is not None:
             return frozen
         rows = {row["id"]: row for row in read_queue(queue)}

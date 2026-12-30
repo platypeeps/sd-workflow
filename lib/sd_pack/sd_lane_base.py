@@ -329,12 +329,17 @@ def freeze_of(queue: Queue) -> dict[str, Any] | None:
     return on_hub(queue, lambda connection: freeze_window(connection, queue.repository), write=False)
 
 
+def stop_of(queue: Queue) -> str | None:
+    """What says that every build is stopped (sd:16451), or None."""
+    require_sd_db()
+    from sd_db.build import stop_said  # noqa: PLC0415
+    return on_hub(queue, stop_said, write=False)
+
+
 def lands_alone(queue: Queue) -> bool:
     """Whether the entry that runs lands with nothing started beside it: inside a freeze window (sd:13166), or while
     every build is stopped (sd:16451)."""
-    require_sd_db()
-    from sd_db.build import stop_said  # noqa: PLC0415
-    return freeze_of(queue) is not None or on_hub(queue, stop_said, write=False) is not None
+    return freeze_of(queue) is not None or stop_of(queue) is not None
 
 
 def on_hub(queue: Queue, work: Callable[[Any], Any], *, write: bool = True) -> Any:
