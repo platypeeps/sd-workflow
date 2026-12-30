@@ -6677,6 +6677,72 @@ class Hosts(Case):
         assert run is not None
         return run
 
+    def test_the_stop_holds_every_queued_build_on_every_host_until_resume(self):
+        """sd:16451: `pickup off` left the builds already queued to start, and each repository was paused by hand."""
+        hub, satellite, ready = self.item(), self.item(repo=SAT), self.item(repo=B)
+        build.queue(self.db, [hub], who="operator")
+        build.queue(self.db, [satellite], who="operator")
+        build.set_pickup(self.db, True, who="operator", reason="fixture")
+        build.set_paused(self.db, build.EVERY, True, by="operator", reason="fixture stop")
+        self.assertIsNone(self.claim(hosts=HUB))
+        self.assertIsNone(self.claim(hosts=WORK))
+        self.assertEqual((build.eligible(self.db), build.pickup(self.db, build.room(self.db, **IDLE))), ([], []))
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'queued'"), 2)
+        self.assertTrue(all("every build is stopped" in why for why in build.unclaimed(self.db).values()))
+        self.assertEqual(len(build.unclaimed(self.db)), 2)
+        self.assertRegex(build.stop_said(self.db) or "", "^every build is stopped since .* by operator: fixture stop; ")
+        build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture")
+        self.assertIsNone(build.stop_said(self.db))
+        self.assertEqual([m["item"] for m in self.claim(hosts=HUB)["members"]], [hub])
+        self.assertEqual([m["item"] for m in self.claim(hosts=WORK)["members"]], [satellite])
+        self.assertEqual([row["id"] for row in build.eligible(self.db)], [ready], "auto-pickup stayed on")
+
+    def test_the_stop_wins_over_a_moved_value_and_a_stale_resume_writes_nothing(self):
+        """sd:16451: a stop pressed on an old page still stops; a second stop keeps who stopped first; a repository's
+        own pause outlives Resume."""
+        build.set_paused(self.db, A, True, by="operator", reason="fixture")
+        first = build.set_paused(self.db, build.EVERY, True, by="first", reason="fixture", before=None)
+        again = build.set_paused(self.db, build.EVERY, True, by="second", reason="fixture", before="moved")
+        self.assertEqual(again["paused"][build.EVERY], first["paused"][build.EVERY])
+        with self.assertRaises(SettingStale):
+            build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture", before=None)
+        self.assertIsNotNone(build.stop_said(self.db))
+        build.set_paused(self.db, build.EVERY, False, by="operator", reason="fixture", before=again["value"])
+        self.assertEqual(list(build.paused_repos(self.db)["paused"]), [A])
+
+    def test_the_stop_lists_what_still_runs_on_every_host_and_how_each_ends(self):
+        """sd:16451, ruling #164835: running builders finish, and the stop lists each with the way to end it."""
+        from sd_db import teammate
+        here = self.running(self.item())
+        there = self.satellite_run()
+        build.write(self.db, here["id"], step="building")
+        build.write(self.db, there["id"], step="enqueuing")
+        led = self.item(repo=B, status="in_progress")
+        teammate.start(self.db, [led], worktree="/w/b", branch="feat/b", budget_minutes=60, owner="lead")
+        for ident, entry in (("one", {"item": 71, "status": "running", "step": "merge", "holder": {"host": "hub"}}),
+                             ("two", {"item": 72, "status": "pending"})):
+            record_state(self.db, "checkpoint", key=f"lane:v1:example/repo:{ident}", body={"id": ident, **entry})
+        found = {row["what"]: row for row in build.still_running(self.db)}
+        lead = self.count("SELECT build FROM runner_run WHERE branch = 'feat/b'")
+        self.assertEqual({what: (row["host"], row["step"], row["end"]) for what, row in found.items()}, {
+            f"build {here['build']}": ("the hub", "building", f"sd builds cancel {here['build']}"),
+            f"build {there['build']}": ("work", "enqueuing", ""),
+            f"teammate run {lead}": ("its lead's session", "building", f"sd builds beat {led} --end"),
+            "lane entry one": ("hub", "merge", "")})
+        # `beat --end` only releases the run, and its builder writes on, so the row says to stop that first.
+        self.assertEqual({what: row["first"] for what, row in found.items() if row["first"]},
+                         {f"teammate run {lead}": "stop its builder in its lead's session"})
+        self.assertEqual([found[f"build {here['build']}"][key] for key in ("item", "repo", "started")],
+                         [here["members"][0]["item"], A, True])
+        self.assertEqual((found["lane entry one"]["item"], found["lane entry one"]["repo"]), (71, "example/repo"))
+
+    def running(self, item):
+        """A hub run of `item` whose supervisor registered."""
+        build.queue(self.db, [item], who="operator")
+        run = self.claim(hosts=HUB)
+        build.register(self.db, run["id"], pid=4242, pgid=4242, start=START)
+        return run
+
     def test_lane_hosts_is_the_hub_and_this_name_or_this_name_alone(self):
         with patch_family(build, "this_host", return_value="work"), \
                 mock.patch("sd_db.hub.configured", return_value=True):

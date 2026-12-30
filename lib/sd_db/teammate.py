@@ -284,6 +284,8 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
     with transaction(connection):
         if restoration_pending(connection):
             raise TeammateRefused("database restore awaits `sd restore resume`; teammate runs are held")
+        if stopped := build.stop_said(connection):  # a lead's builder is a new start too (sd:16451)
+            raise TeammateRefused(stopped)
         repos, rows = set(), []
         # A written design started with code that waits on it rides that code's run, as at the press (sd:12794).
         riding = build._pressed_rides(connection, items)

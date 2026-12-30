@@ -42,10 +42,11 @@ from sd_lane_base import (
     Queue,
     Ship,
     Stop,
+    freeze_of,
     hub_database,
+    lands_alone,
     lane_base,
     lane_git,
-    on_hub,
     publish_git,
     read_queue,
     refresh_waiting,
@@ -53,6 +54,7 @@ from sd_lane_base import (
     runnable,
     runner_write,
     stamp_now,
+    stop_of,
     this_host,
     update,
 )
@@ -601,7 +603,7 @@ def speculate(entry: dict[str, Any], queue: Queue, gate: Gate,
     if clock() >= deadline:
         return []
     try:
-        if freeze_of(queue) is not None:  # sd:13166: a freeze lets one entry run, so nothing is gated beside it
+        if lands_alone(queue):  # sd:13166: a freeze lets one entry run, so nothing is gated beside it
             return []
         rows = read_queue(queue)
     except LaneError:  # a hub fault here left the claimed entry running under a runner that raised (sd:4184)
@@ -868,7 +870,7 @@ def start_train(entry: dict[str, Any], queue: Queue, gate: Gate, environ: dict[s
     counts the train in turn once it starts.
     """
     try:
-        if freeze_of(queue) is not None:  # sd:13166: a freeze lets one entry run alone, with no train gate
+        if lands_alone(queue):  # sd:13166: a freeze lets one entry run alone, with no train gate
             return None
         members = train_members(entry, queue, lane_train(environ))
     except LaneError:  # a hub fault: the claimed entry ships alone
@@ -919,7 +921,7 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
     it went; the answer goes on `entry`.
     """
     try:
-        if freeze_of(queue) is not None:  # sd:13166: inside a freeze the excepted entry merges alone; no
+        if lands_alone(queue):  # sd:13166: inside a freeze the excepted entry merges alone; no
             return None  # member is prepared or joined, so no frozen entry moves
         members = train_members(entry, queue, lane_train(queue.environ))
     except LaneError:  # a hub fault: the claimed entry merges alone
@@ -945,7 +947,9 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
         if waiting := refresh_waiting(queue.environ):  # each member is a prepare the refresh waits out (sd:13983)
             record[row["id"]] = {"status": "skipped", "reason": waiting}
             break
-        renewed()
+        if stopped := train_stop(joined, queue, renewed):  # a member's prepare takes minutes too
+            record[row["id"]] = {"status": "skipped", "reason": stopped}
+            break
         row, placed, why = prepared_member(row, queue, ship, logs, renewed, deadline)
         if placed is not None:
             landing, why = join_member(row, pathlib.Path(row["worktree"]), placed, onto, ship, logs)
@@ -1034,12 +1038,12 @@ def train_stop(joined: list[Joined], queue: Queue,
                 renewed: Callable[[], None]) -> str | None:
     """Why the joined train may not land now, or None: read again before the gate and right before the merge.
 
-    A gate takes minutes, and a hold, cancel, freeze or lost claim that
+    A gate takes minutes, and a hold, cancel, freeze, stop or lost claim that
     starts inside it must stop the merge it was gating (review of sd:9923).
     """
     try:
         renewed()
-        frozen = freeze_stop(queue, [row["item"] for row, *_ in joined])
+        frozen = freeze_stop(queue, [row["item"] for row, *_ in joined]) or stop_of(queue)
         if frozen is not None:
             return frozen
         rows = {row["id"]: row for row in read_queue(queue)}
@@ -1647,13 +1651,6 @@ def fetched_tip(main: pathlib.Path, branch: str) -> str:
 def clock() -> float:
     """The run budget's clock; a suite replaces it."""
     return time.monotonic()
-
-
-def freeze_of(queue: Queue) -> dict[str, Any] | None:
-    """The repository's open freeze window, `{"until", "reason", "except"}`, or None (sd:6879, sd:13166)."""
-    require_sd_db()
-    from sd_db.writes import freeze_window  # noqa: PLC0415
-    return on_hub(queue, lambda connection: freeze_window(connection, queue.repository), write=False)
 
 
 def freeze_said(queue: Queue, window: dict[str, Any]) -> str:
