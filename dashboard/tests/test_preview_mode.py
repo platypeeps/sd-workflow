@@ -8,7 +8,6 @@ import io
 import json
 import os
 import re
-import shlex
 import sqlite3
 import subprocess
 import sys
@@ -506,12 +505,9 @@ class TheControls(PreviewCase):
         found = self.panel()
         self.assertEqual((found["state"], self.offered()), ("none", ["start"]))
         self.assertNotIn("size", found)
-        line = found["controls"]["start"]["cli"]
         self.press("start")
         named = {**base, "trains": {"7": 8, str(self.train): self.train}}
         self.assertEqual(self.held(), ("15925", named))
-        *words, value = shlex.split(line)
-        self.assertEqual((words, json.loads(value)), (["sd", "db", "repo", "declare", self.checkout, "preview"], named))
         self.assertEqual((self.panel()["state"], self.offered()), ("off", ["on", "stop"]))
         self.press("stop")
         self.assertEqual(self.held(), ("15925", base))
@@ -616,6 +612,19 @@ class TheControls(PreviewCase):
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 preview.request(payload)
         self.assertEqual(self.press("on", 99999)[0], 404)
+
+    def test_no_line_carries_a_repositorys_declaration(self):
+        """`sd db repo declare` replaces the whole declaration in the live store, and this server may read an older copy."""
+        lib = pack_module("sd_lib")
+        for environ in ("", "15925"):
+            for named, action in (({}, "start"), ({str(self.train): self.train}, "stop")):
+                with self.subTest(environ=environ, action=action), mock.patch.dict(os.environ, {"SD_PREVIEW": environ}):
+                    self.declare(self.checkout, {"kind": "served", "start": ["old-serve"], "address": "http://127.0.0.1:8768/", "trains": named})
+                    places = preview._places(self.connection, lib).get(str(self.train), [])
+                    why, cli, _ = preview._controls(self.connection, lib, self.train, places, "15925")[action]
+                    self.assertNotIn("old-serve", why + cli)
+                    self.assertEqual((why, cli.partition(":")[0]), ("this server is a preview; press it on the live dashboard", "")
+                                     if environ else ("", "no sd verb"))
 
     def test_a_preview_server_offers_none_and_gives_the_line(self):
         self.served()

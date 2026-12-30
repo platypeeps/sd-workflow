@@ -13,7 +13,6 @@ its size and its four controls (sd:16352), which `request` answers. The size (sd
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
@@ -170,6 +169,8 @@ def _turns(item: int) -> tuple[list[str], bool, bool]:
 
 def _controls(connection, lib, item: int, places: list[tuple], held: str | None) -> dict[str, tuple[str, str, Any]]:
     """By action, `(why it is off or "", its CLI line, the value it writes)`; an action that is off has no line and no value.
+    The declaration is `connection`'s, which a copy holds up to a day old, and `sd db repo declare` replaces the live one
+    whole: so Start and Stop give no line. `held` is the live store's.
 
     Start preview and Stop preview write the `preview` declaration of `item`'s repository, whose service
     Health's Services starts and stops. The other two write the `sd.preview` row, `held` being what it holds.
@@ -212,12 +213,11 @@ def _controls(connection, lib, item: int, places: list[tuple], held: str | None)
     for action in ACTIONS:
         why, cli = off.get(action, ""), ""
         if not why:
-            line = (["sd", "db", "repo", "declare", str(keys.expand(own["path"])), "preview", json.dumps(values[action], separators=(",", ":"))]
-                    if action in ("start", "stop") and own is not None else
-                    ["sd", "config", "set", "sd.preview", values[action]] if values[action] else ["sd", "config", "unset", "sd.preview"])
-            cli = shlex.join(line)
+            switch = action in ("on", "off")
+            cli = ("no sd verb: sd db repo declare replaces the whole declaration" if not switch else
+                   shlex.join(["sd", "config", "set", "sd.preview", values[action]] if values[action] else ["sd", "config", "unset", "sd.preview"]))
             if lib.preview_items():
-                why, cli = f"this server is a preview; press it on the live dashboard, or run: {cli}", ""
+                why, cli = "this server is a preview; press it on the live dashboard" + (f", or run: {cli}" if switch else ""), ""
         found[action] = (why, cli, None if why else values[action])
     return found
 
