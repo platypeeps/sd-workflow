@@ -744,7 +744,7 @@ class TheRoutes(BrowserSession):
             self.assertEqual(self.request("/api/place/acme/overview")[0], 403)
             status, _, body = self.request("/api/place/acme/overview", headers={"Cookie": self.cookie})
             self.assertEqual((status, json.loads(body)["state"], json.loads(body)["rows"]), (200, "read", []))
-            self.assertEqual(self.request("/api/place/hoa/overview", headers={"Cookie": self.cookie})[0], 404)
+            self.assertEqual(self.request("/api/place/all/overview", headers={"Cookie": self.cookie})[0], 404)
             status, _, out = self.post("/api/place/tiles", {"realm": "acme", "tile": "app", "action": "Start"})
         self.assertEqual(status, 400)
         self.assertIn("Nothing ran", out["error"])

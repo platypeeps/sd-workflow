@@ -71,11 +71,11 @@ BRANCH_FIELDS = frozenset({"branch"})
 #: A writing piece parks and revives through `sd writing park`, which also moves its file.
 PARK_FIELDS = frozenset({"parked"})
 
-#: `area`, an item's own place (pack sd:8010): `home`, `hoa`, `personal` or
-#: another area's id, a plugin's or a `dashboard.realms` line's (pack sd:8062),
+#: `area`, an item's own place (pack sd:8010): `personal`, or
+#: an area's id, a plugin's or a `dashboard.realms` line's (pack sd:8062),
 #: kept as `item.fields.area` rather than a column. The dashboard's
 #: `places.area_of` reads it ahead of the repository rule, so a vault task can
-#: sit in Home alone. `edit_item` sets and clears it; `item_area` reads it.
+#: sit in a plugin's area alone. `edit_item` sets and clears it; `item_area` reads it.
 AREA_FIELDS = frozenset({"area"})
 #: `urgent` (sd:11327), kept as `item.fields.urgent`: true lets the item open a
 #: second branch beside its repository's bundle; false drops the key. Priority
@@ -109,8 +109,8 @@ DEPENDENCY_FIELDS = frozenset({"blocked_by"})
 #: `design` makes it a design item (sd:12044), which nothing here replaces.
 WORK_KIND_FIELDS = frozenset({"work_kind"})
 WORK_KINDS = ("mechanical", "normal", "design")
-#: The three core area ids. Plugins import the name; `edit_item` checks no list (`AREA_ID`).
-AREAS = ("home", "hoa", "personal")
+#: The core's one area id; every other is a plugin's (sd:16355). Plugins import the name; `edit_item` checks no list (`AREA_ID`).
+AREAS = ("personal",)
 #: An area id, as the dashboard's `places.parse_realms` and its plugin loader take one.
 AREA_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 

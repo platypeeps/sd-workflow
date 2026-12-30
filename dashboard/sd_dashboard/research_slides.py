@@ -1,7 +1,7 @@
 """One workspace-mcp tool call, through `local-mail-intake`'s client, so the dashboard holds no Google token.
 
 Import to Slides (pack sd:5525) made it and left for the research plugin (sd:13594). The call stays here under its name:
-the hoa and home plugins' attachments import `research_slides.call` and `SLIDES_TIMEOUT`,
+the plugins' attachments import `research_slides.call` and `SLIDES_TIMEOUT`,
 and Publish now stages a Drive update under `attachments`.
 """
 

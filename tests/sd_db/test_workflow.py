@@ -192,11 +192,12 @@ class ItemArea(WorkflowCase):
                 edit_item(self.db, state["item"]["id"], {"area": area}, who="operator")
             self.assertEqual(item_state(self.db, state["item"]["id"]), state)
 
-    def test_a_plugin_imports_the_three_core_area_ids_by_name(self):
-        """sd:15785: a plugin's library imports `AREAS` from here, so the name stays though the edit checks no list."""
+    def test_a_plugin_imports_the_core_area_ids_by_name(self):
+        """sd:15785: a plugin's library imports `AREAS` from here, so the name stays though the edit checks no list. The
+        core's one area is Personal; every other is a plugin's (sd:16355)."""
         from sd_db.workflow import AREAS
 
-        self.assertEqual(AREAS, ("home", "hoa", "personal"))
+        self.assertEqual(AREAS, ("personal",))
 
     def test_an_area_id_on_no_realms_line_is_an_area(self):
         """sd:15785: a plugin names its repositories in its own `repos` key, so
