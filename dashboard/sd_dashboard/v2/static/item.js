@@ -15,8 +15,9 @@ addEventListener('DOMContentLoaded', () => {
     empty: () => !ID ? 'This address names no item.' : TD.DET.failed[ID] ? `#${ID} was not read: ${TD.DET.failed[ID]}.` : `Reading #${ID}…`,
     more: () => "" });
 
-  // The Preview panel (sd:16350, preview.panel): a preview item's switch, addresses, size and slices. It holds no control.
-  const SWITCH = { everyone: 'On for everyone.', here: 'On in this preview only.', off: 'Off.' };
+  // The Preview panel (sd:16350, preview.panel): a preview item's switch, addresses, size and slices, and its
+  // four controls (sd:16352), each offered or off as the server says.
+  const SWITCH = { everyone: 'On for everyone.', here: 'On in this preview only.', off: 'Off.', none: 'Not a preview item yet.' };
   const SLICE = { building: 'Building', lane: 'In the lane', waiting: 'Waiting', landed: 'Landed' };
   const place = p => p.error ? html`<p class="why">The preview of ${p.repo} was not read: ${p.error}</p>`
     : p.address ? html`<p><a href="${p.address}" rel="noopener noreferrer">${p.address}</a></p>` : html`<p class="why">${p.repo} runs no preview.</p>`;
@@ -34,11 +35,13 @@ addEventListener('DOMContentLoaded', () => {
       ${s.pulls.length ? html`<dt>Pull requests that wait for a reviewer</dt><dd>${s.pulls.join(', ')}</dd>` : ''}</dl>`;
   const preview = p => html`<section aria-labelledby="preview-h"><h2 id="preview-h">Preview</h2>${p.error
     ? html`<p class="why">The preview switch was not read: ${p.error}</p>`
-    : html`<p>${SWITCH[p.state]}</p>${p.places.length ? p.places.map(place) : html`<p class="why">No repository names an address for this preview.</p>`}
+    : html`<p>${SWITCH[p.state]}</p>
+      ${p.restart ? html`<p>The switch changed after this dashboard started. To apply it, restart it: <code>${p.restart}</code></p>` : ''}
+      <div class="acts" aria-label="Preview actions">${C.bar(`preview:${ID}`)}</div>${p.state === 'none' ? '' : html`${p.places.length ? p.places.map(place) : html`<p class="why">No repository names an address for this preview.</p>`}
       ${size(p.size)}
       ${p.slices.length ? html`<h3>Slices <span class="n">${counts(p.slices)}</span></h3><ol>${p.slices.map(s => html`<li><span>${s.title}</span>
         <span class="meta">${SLICE[s.state]}${s.why ? `: ${s.why}` : ''} · ${s.repo}${s.at ? html` · <time class="rel" datetime="${s.at}"></time>` : ''}</span></li>`)}</ol>`
-        : html`<p class="why">No slice yet.</p>`}`}</section>`;
+        : html`<p class="why">No slice yet.</p>`}`}`}</section>`;
 
   function draw() {
     if (!DOC) {
@@ -53,6 +56,7 @@ addEventListener('DOMContentLoaded', () => {
     $('title').textContent = `#${it.id} ${it.title}`;
     $('sub').textContent = [it.kind, TD.slabel(t.status), t.p ? `P${t.p}` : '', t.repo, t.due ? `due ${t.due}` : ''].filter(Boolean).join(' · ');
     const brief = briefObject();
+    if (DOC.preview && !DOC.preview.error) C.put({ id: `preview:${ID}`, type: 'preview', item: +ID, label: it.title, controls: DOC.preview.controls, turns: DOC.preview.turns });
     put($('item'), html`${brief ? html`<div class="acts" aria-label="Brief actions">${C.bar(brief.id)}</div>` : ''}${DOC.preview ? preview(DOC.preview) : ''}${window.itemView.article(DOC, text)}`);
   }
   // The Briefs plugin holds the read mark: with it off, no brief is marked and Mark read is not offered (sd:16354).
@@ -87,6 +91,19 @@ addEventListener('DOMContentLoaded', () => {
     { id: 'item.brief.source', on: 'brief page', label: 'Open source', does: 'Opens the source the brief names in its frontmatter.', key: 's', risk: 'safe', executes: false,
       when: o => !!o.source || 'the brief names no source', cli: o => `open ${S.shq(o.source)}`,
       run: o => { window.open(o.source, '_blank', 'noopener'); return 'Source opens'; } });
+  // A press writes one row and the item is read again. A refusal reads it again too: the control was offered on an older reading.
+  const press = (o, action) => S.post('/api/tasks/preview', { item: o.item, action }).then(async () => { await load(false); },
+    async e => { if (!e.status) e.unknown = true; if (e.stale || e.unknown) await load(false); throw e; });
+  const turns = o => o.turns.length ? o.turns.join('; ') : 'it names no page, route or job';
+  C.register(...[
+    { action: 'start', label: 'Start preview', risk: 'safe', does: 'Names the item in its repository\'s preview. That preview shows the item\'s pages once SD_PREVIEW names it too.' },
+    { action: 'stop', label: 'Stop preview', risk: 'safe', does: 'Takes the item out of its repository\'s preview. It changes no code and no data.' },
+    { action: 'on', label: 'Turn on for everyone', risk: 'confirm', does: 'Adds the item to sd.preview, so every dashboard shows its pages after a restart.',
+      consequence: o => `Turns on sd:${o.item} for everyone: ${turns(o)}. A page shows once the dashboard restarts.` },
+    { action: 'off', label: 'Turn off', risk: 'confirm', does: 'Takes the item out of sd.preview, so its pages hide again after a restart.',
+      consequence: o => `Turns off sd:${o.item} for everyone: ${turns(o)}. A page hides once the dashboard restarts.` },
+  ].map(({ action, ...c }) => ({ ...c, id: `item.preview.${action}`, on: 'preview', when: o => o.controls[action].why || true,
+    cli: o => o.controls[action].cli, run: o => press(o, action) })));
   // A read that failed leaves the page's last reading, named; the first one that failed draws why in its place.
   async function load(mark = true) {
     if (!ID) { draw(); TD.renderDetails(); return false; }

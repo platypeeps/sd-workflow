@@ -4873,7 +4873,7 @@ class TheQueuesMoved(unittest.TestCase):
 
 class TheRegistration(Registers, unittest.TestCase):
     page, section, route, api = "tasks", "Tasks", "/tasks", ("/api/tasks", "/api/tasks/start-next", "/api/tasks/start-next/run",
-                                                           "/api/tasks/build/plan", "/api/tasks/build", "/api/tasks/1", "/api/tasks/sweep", "/api/tasks/sweep/status",
+                                                           "/api/tasks/build/plan", "/api/tasks/build", "/api/tasks/preview", "/api/tasks/1", "/api/tasks/sweep", "/api/tasks/sweep/status",
                                                            "/api/why")
 
 
@@ -5056,7 +5056,8 @@ class TheItemPage(ScreenCase):
             ("landed", "feat: three", "", NOW), ("landed", "feat: four", "", NOW))]
         size = {"state": "big", "why": ["2,310 lines not on main"], "advice": "Land what is reviewed now.", "lines": 2310, "paths": 12,
                 "commits": 1, "landed_at": NOW, "waiting": 1, "gate_seconds": 840, "pulls": ["example/<b>#7"], "unread": ["feat/one: <i>no</i>"]}
-        shown = {"error": "", "state": "here", "slices": slices, "size": size, "places": [
+        idle = {action: {"why": "not now", "cli": "sd x"} for action in ("start", "stop", "on", "off")}
+        shown = {"error": "", "state": "here", "slices": slices, "size": size, "controls": idle, "turns": [], "restart": "", "places": [
             {"repo": "example", "address": "http://127.0.0.1:8768/today?a=1&b=2", "error": ""},
             {"repo": "second", "address": None, "error": ""}, {"repo": "third", "address": None, "error": "no start"}]}
         self.details[str(plan)]["preview"] = shown
@@ -5082,6 +5083,41 @@ class TheItemPage(ScreenCase):
                 self.assertIn(part, page)
         self.details[str(plan)]["preview"] = {"error": "sd.preview was not read"}
         self.assertIn("The preview switch was not read: sd.preview was not read", self.run_item(f"/items/{plan}")["R"]["item"])
+
+    def test_the_preview_panels_four_controls_ask_post_and_read_again(self):
+        """sd:16352: each control the server offers posts its action and the page reads the item again; one it does not
+        offer is off with the server's reason. Turn on for everyone asks first and names what turns on."""
+        plan = self.ids["plan"]
+        ids = [f"item.preview.{action}" for action in ("start", "stop", "on", "off")]
+        ask = (f"const o = C.get('preview:{plan}'), ids = {json.dumps(ids)};\nR.off = ids.map(id => C.offWhy(cmd(id), o));\n"
+               "R.labels = ids.map(id => cmd(id).label); R.says = cmd('item.preview.on').consequence(o);\n"
+               "R.cli = cmd('item.preview.on').cli(o);\n")
+        turns = ["the page Trial at /trial", "the route /api/trial"]
+        offer = {action: {"why": "", "cli": f"sd {action} it"} for action in ("start", "stop", "on", "off")}
+        self.details[str(plan)]["preview"] = {"error": "", "state": "none", "controls": offer, "turns": turns, "restart": ""}
+        out = self.run_item(f"/items/{plan}", ask + "for (const id of ids) { C.run(cmd(id), o); await flush(); }", write="(path, body) => [200, {}]")
+        self.assertEqual(out["R"]["labels"], ["Start preview", "Stop preview", "Turn on for everyone", "Turn off"])
+        self.assertEqual(out["R"]["off"], ["", "", "", ""])
+        self.assertIn('aria-label="Preview actions"', out["R"]["item"])
+        self.assertIn("Not a preview item yet.", out["R"]["item"])
+        self.assertNotIn("Size", out["R"]["item"])
+        self.assertEqual([p[:2] for p in out["posts"]], [
+            ["/api/tasks/preview", {"item": plan, "action": action}] for action in ("start", "stop", "on", "off")])
+        self.assertEqual(out["gets"], [f"/api/tasks/{plan}"] * 5)
+        self.assertEqual(out["confirms"], ["item.preview.on", "item.preview.off"])
+        self.assertIn(f"sd:{plan}", out["R"]["says"])
+        for part in turns:
+            self.assertIn(part, out["R"]["says"])
+        self.assertEqual(out["R"]["cli"], "sd on it")
+        no = "example is not managed"
+        self.details[str(plan)]["preview"].update(controls={**offer, "on": {"why": no, "cli": ""}}, turns=[],
+                                                  restart="launchctl kickstart -k gui/501/<b>")
+        out = self.run_item(f"/items/{plan}", ask + "C.run(cmd('item.preview.stop'), o); await flush();",
+                            write="(path, body) => [409, { error: 'it moved', reload: true }]")
+        self.assertEqual(out["R"]["off"], ["", "", no, ""])
+        self.assertIn("names no page, route or job", out["R"]["says"])
+        self.assertIn("<code>launchctl kickstart -k gui/501/&lt;b&gt;</code>", out["R"]["item"])
+        self.assertEqual((out["gets"], [t[0] for t in out["toasts"]]), ([f"/api/tasks/{plan}"] * 2, ["Plan the review not changed: it moved"]))
 
     def test_a_cut_report_says_so_on_its_item_page(self):
         """sd:14819: the redirected report page drew a cut body with no notice; v1 said the source log has the rest."""

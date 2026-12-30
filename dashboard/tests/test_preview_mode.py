@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -354,6 +355,7 @@ class ThePanel(PreviewCase):
         self.served()
         found = self.panel()
         self.assertEqual(found.pop("size")["state"], "fine")
+        self.assertEqual((sorted(found.pop("controls")), found.pop("turns"), found.pop("restart")), (["off", "on", "start", "stop"], [], ""))
         self.assertEqual(found, {"error": "", "state": "off", "slices": [], "places": [
             {"repo": "example", "address": "http://127.0.0.1:8768/today", "error": ""}]})
         self.assertIsNone(self.panel(self.plain), "no declaration and no switch names it")
@@ -468,6 +470,181 @@ class ThePanel(PreviewCase):
         for ident in ("x", "y"):
             self.entry(ident, "merged", item=self.train, branch=None, title=None, finished_at=7)
         self.assertEqual([(one["title"], one["at"]) for one in self.panel()["slices"]], [("sd:%d" % self.train, None)] * 2)
+
+
+class TheControls(PreviewCase):
+    """Start, Stop, Turn on for everyone and Turn off (sd:16352), on a live server: `sd.preview` names 15925, no variable."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["SD_PREVIEW"] = ""
+        self.switch("15925")
+        self.train = self.item("A large change", repo=self.checkout)
+        self.policy(self.checkout, "managed")
+        self.addCleanup(pages.OFF.clear)
+
+    def policy(self, path, mode):
+        repos.set_declaration(self.connection, path, "policy", {"mode": mode})
+
+    def held(self):
+        """`sd.preview` as the live store holds it, and the repository's `preview` declaration."""
+        with contextlib.closing(connect(Path(self.tmp.name) / ".local/share/sd/sd.db", write=False)) as live:
+            row = writes.read_settings(live, ["sd.preview"]).get("sd.preview")
+        return row, (repos.declarations(self.connection, self.checkout) or {}).get("preview")
+
+    def press(self, action, item=None):
+        self.connection.commit()
+        return preview.request({"item": item or self.train, "action": action})(self.connection)
+
+    def offered(self, item=None):
+        return sorted(action for action, one in self.panel(item)["controls"].items() if not one["why"])
+
+    def test_start_names_the_item_in_its_repository_and_stop_takes_it_out(self):
+        base = {"kind": "served", "start": ["serve", "it's"], "address": "http://127.0.0.1:8768/", "trains": {"7": 8}}
+        self.assertIsNone(self.panel(), "its repository declares no preview, so none can start")
+        self.declare(self.checkout, base)
+        found = self.panel()
+        self.assertEqual((found["state"], self.offered()), ("none", ["start"]))
+        self.assertNotIn("size", found)
+        line = found["controls"]["start"]["cli"]
+        self.press("start")
+        named = {**base, "trains": {"7": 8, str(self.train): self.train}}
+        self.assertEqual(self.held(), ("15925", named))
+        *words, value = shlex.split(line)
+        self.assertEqual((words, json.loads(value)), (["sd", "db", "repo", "declare", self.checkout, "preview"], named))
+        self.assertEqual((self.panel()["state"], self.offered()), ("off", ["on", "stop"]))
+        self.press("stop")
+        self.assertEqual(self.held(), ("15925", base))
+
+    def test_a_refused_declaration_writes_nothing(self):
+        self.declare(self.checkout, {"kind": "served", "start": [], "address": "http://127.0.0.1:8768/", "trains": {str(self.train): 1}})
+        before = self.held()
+        for action in ("start", "stop"):
+            with self.subTest(action=action):
+                status, answer = self.press(action)
+                self.assertEqual((status, answer["reload"]), (409, True))
+                self.assertIn("start is a list of 1 to 64 arguments", answer["error"])
+        self.assertEqual(self.held(), before)
+
+    def test_a_second_press_writes_nothing_and_says_so(self):
+        self.served()
+        for action, said in (("start", "names this item already"), ("off", "not on for everyone")):
+            before = self.connection.total_changes
+            status, answer = self.press(action)
+            self.assertEqual((status, self.connection.total_changes), (409, before))
+            self.assertIn(said, answer["error"])
+        self.press("on")
+        self.assertEqual(self.press("on")[0], 409)
+        self.press("stop")
+        self.assertEqual(self.press("stop")[0], 409)
+        self.assertEqual(self.held()[0], f"15925,{self.train}")
+
+    def test_a_closed_item_starts_no_preview(self):
+        self.declare(self.checkout, {"kind": "none"})
+        self.assertEqual(self.offered(), ["start"])
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.train,))
+        self.assertIsNone(self.panel())
+        self.assertIn("closed", self.press("start")[1]["error"])
+
+    def test_turn_on_adds_the_id_and_turn_off_removes_the_id_and_keeps_the_others(self):
+        self.served()
+        self.switch(f"15925,9{self.train},7")
+        self.assertEqual(self.panel()["controls"]["on"]["cli"], f"sd config set sd.preview 15925,9{self.train},7,{self.train}")
+        self.press("on")
+        self.assertEqual(self.held()[0], f"15925,9{self.train},7,{self.train}")
+        self.assertEqual((self.panel()["state"], self.offered()), ("everyone", ["off", "stop"]))
+        self.press("off")
+        self.assertEqual(self.held()[0], f"15925,9{self.train},7")
+
+    def test_turning_the_last_id_off_unsets_the_row(self):
+        self.switch(str(self.train))
+        with mock.patch.object(preview, "TRAIN", self.train):
+            self.assertEqual(self.panel()["controls"]["off"]["cli"], "sd config unset sd.preview")
+            self.press("off")
+            self.assertIsNone(self.held()[0])
+            self.assertIsNone(self.panel())
+
+    def test_only_a_managed_repository_offers_turn_on_for_everyone(self):
+        self.served()
+        self.assertIn("on", self.offered())
+        for path, mode in ((self.checkout, "org"), (self.checkout, "external"), (self.other, "org")):
+            with self.subTest(path=path, mode=mode):
+                self.policy(self.checkout, "managed")
+                self.declare(self.other, {"kind": "none", "trains": {str(self.train): self.member}})
+                self.policy(self.other, "managed")
+                self.assertIn("on", self.offered())
+                self.policy(path, mode)
+                self.assertNotIn("on", self.offered())
+                status, answer = self.press("on")
+                self.assertEqual((status, self.held()[0]), (409, "15925"))
+                self.assertIn(f"{Path(path).name} is not managed", answer["error"])
+        self.declare(self.checkout, {"kind": "none"})
+        self.policy(self.checkout, "org")
+        self.policy(self.other, "managed")
+        self.assertNotIn("on", self.offered(), "its own repository counts when only another one names it")
+
+    def test_a_row_that_moved_since_the_read_is_not_overwritten(self):
+        self.served()
+        lib = pack_module("sd_lib")
+        real = lib.set_fleet_setting
+
+        def late(*given, **shown):
+            self.switch("15925,77")
+            return real(*given, **shown)
+
+        with mock.patch.object(lib, "set_fleet_setting", late):
+            status, answer = self.press("on")
+        self.assertEqual((status, answer["reload"], self.held()[0]), (409, True, "15925,77"))
+
+    def test_with_the_switch_off_the_address_answers_as_if_it_were_absent(self):
+        self.served()
+        self.switch(None)
+        for action in ("start", "stop", "on", "off"):
+            self.assertEqual(self.press(action), (404, {"error": "No such action."}))
+
+    def test_a_switch_that_does_not_read_writes_nothing(self):
+        self.served()
+        self.switch("no id list")
+        with self.assertRaisesRegex(ValueError, "invalid sd.preview policy"):
+            self.press("on")
+        self.assertEqual(self.held()[0], "no id list")
+
+    def test_a_request_of_another_shape_is_refused_before_a_read(self):
+        for payload in ({}, {"item": self.train}, {"item": str(self.train), "action": "on"}, {"item": True, "action": "on"},
+                        {"item": 0, "action": "on"}, {"item": 10**18, "action": "on"}, {"item": 1, "action": ["on"]},
+                        {"item": 1, "action": "restart"}, {"item": 1, "action": "on", "value": "7"}):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                preview.request(payload)
+        self.assertEqual(self.press("on", 99999)[0], 404)
+
+    def test_a_preview_server_offers_none_and_gives_the_line(self):
+        self.served()
+        with mock.patch.dict(os.environ, {"SD_PREVIEW": "15925"}):
+            self.assertEqual(self.offered(), [])
+            self.assertIn(f"run: sd config set sd.preview 15925,{self.train}", self.panel()["controls"]["on"]["why"])
+
+    def trial(self):
+        """The fixture page as a server that starts now registers it."""
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "trial.py").write_text(TRIAL.format(preview=self.train), encoding="utf-8")
+            return pages.collect([folder], plugins._package("trial", Path(folder)))
+
+    def test_a_row_newer_than_the_start_reads_as_pending(self):
+        self.served()
+        self.assertEqual(self.trial(), ())
+        found = self.panel()
+        self.assertEqual((found["turns"], found["restart"]), (
+            ["the page Trial at /trial", "the route /api/trial", "the route /api/trial/save", "the route /api/trial/file", "the job Go"], ""))
+        self.press("on")
+        self.assertEqual(self.panel()["restart"], f"launchctl kickstart -k gui/{os.getuid()}/{runtime.LABEL}")
+        with mock.patch.object(pages, "PAGES", (*pages.PAGES, *self.trial())):  # the restart
+            found = self.panel()
+            self.assertEqual((len(found["turns"]), found["restart"]), (5, ""))
+            self.press("off")
+            self.assertIn("kickstart", self.panel()["restart"], "it is still served until the next one")
+
+    def test_the_items_own_parts_are_named(self):
+        self.assertTrue(preview._turns(preview.TRAIN)[0])
 
 
 class TheSize(PreviewCase):

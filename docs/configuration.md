@@ -449,7 +449,8 @@ The reserved `sd` namespace declares these settings:
   A machine with no database refuses `set`. It grants nothing; docs/sd-db-reference.md § Ticket guard has the cases.
 - `sd.preview`: the preview items whose unfinished work is on for everyone, as item ids, comma-separated, such as
   `15925,16000`. `SD_PREVIEW` adds ids for one process and removes none. Absence names none. A dashboard page
-  whose `Page.preview` is one of them registers when the server starts. A server that starts with `SD_PREVIEW` set is
+  whose `Page.preview` is one of them registers when the server starts. The item page's Preview panel adds and
+  removes one id. A server that starts with `SD_PREVIEW` set is
   a preview: a strip names the items and the data, live data is read-only, and a copy takes row edits alone.
   A row every machine reads; a row that does not read is unknown, never off. It grants nothing.
 

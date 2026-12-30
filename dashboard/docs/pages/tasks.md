@@ -34,13 +34,18 @@ A base row's Details show its stage select, declared fields and body.
 `POST /api/items/<id>/stage` and `POST /api/items/<id>` send a base row to `records.edit_row` under its kind's rules;
 every other row keeps its handler.
 
-The item's own page draws the document's `preview` as a read-only Preview panel (`preview.panel`, sd:16350): the
-item's switch, its addresses, its size and its slices. It is `null` for an item no switch and no `preview` declaration names,
+The item's own page draws the document's `preview` as a Preview panel (`preview.panel`, sd:16350): the
+item's switch, its addresses, its size, its slices and its controls. It is `null` for an item no switch and no `preview` declaration names
+that Start preview cannot name either,
 and for every item while preview mode's own switch, 15925, is off.
 Its size (sd:16351, `preview._size`) is the lines, paths and commits the item's open and unlanded branches have over main, the slices
 that wait for review, the last landing and that landing's lane time. In a team's repository it also names the pull
 requests that wait for a reviewer; a GitHub sync that was cut leaves that figure unread. The seeds beside `preview.LINES` make it big or too big; a figure that did not read is
 named, and then the size is never fine.
+Its four controls (sd:16352) post `{item, action}` to `/api/tasks/preview` (`preview.request`), which works the write out again from the rows at
+the press. `start` and `stop` write the `preview` declaration of the item's repository; `on` and `off` write the live `sd.preview` row, `on` only where
+the policy mode of every repository of the item is `managed`. One that no longer applies answers 409 and writes nothing. A preview server offers
+none and gives the `sd` line. The first turn-on of 15925 itself has no panel yet: use Settings or `sd config set sd.preview 15925`.
 
 An item's Experiments field (sd:4639) shows its designation for the team experiments database (pack sd:3982).
 `POST /api/items/<id>/experiment` sends the values `sd task edit <id> --experiment` takes to `projection.designate`;
