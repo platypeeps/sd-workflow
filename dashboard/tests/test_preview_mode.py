@@ -469,6 +469,10 @@ class ThePanel(PreviewCase):
         self.connection.execute("UPDATE runner_run SET detail = ? WHERE build = ?", (
             f"build run r ended at step reviewing: {activity_reads.NO_DIFF} at 0123456789ab: nothing to review; see /o", empty))
         self.assertEqual(self.slices(), [])
+        # Fresh work on the branch is as old as itself, not as the runs that left nothing (lane review of build/sd-5252).
+        self.run_of(self.train, "one", created="2026-02-01T00:00:00+00:00")
+        [slot], _ = preview._slices(self.connection, {self.train}, activity_reads.item_runs(self.connection, [self.train]))
+        self.assertEqual((slot["state"], slot["since"]), ("building", "2026-02-01T00:00:00+00:00"))
 
     def test_a_landed_members_slice_stays_landed_when_its_lead_runs_again(self):
         """Lane review of build/sd-5252: a delivered member keeps its `run_count`, so its lead's later run is not its own."""

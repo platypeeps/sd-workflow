@@ -469,6 +469,7 @@ def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
             ahead[slot] = slice_("building", run["branch"], repos.short(run["repo"]), run["created_at"])
         elif activity_reads.NO_DIFF in (run["detail"] or ""):
             ahead.pop(slot, None)  # nothing to land, whatever an earlier run of the branch left
+            first.pop(slot, None)
         elif run["outcome"] == "done" or run["step"] in COMMITTED:
             bundle = carried.get((slot[0], teammate._into(connection, dict(run)) or ""))
             since, ended = _instant(bundle["at"]) if bundle else None, _instant(run["released_at"])
