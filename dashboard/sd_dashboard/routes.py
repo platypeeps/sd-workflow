@@ -158,24 +158,6 @@ def _post_repos_refresh(post, match, values):
     return lambda connection: {"refreshed": True}
 
 
-def _post_satellites_refresh(post, match, values):
-    from .management_screen import refresh_satellites
-
-    # sd:5108: one request row every satellite answers on its next follow run; the post carries nothing.
-    if values:
-        raise ValueError("Refresh satellites takes no values.")
-    return lambda connection: refresh_satellites(connection)
-
-
-def _post_upload_regenerate(post, match, values):
-    from . import upload_link
-
-    # sd:5405: sign a new upload link with local-shared-upload's signer and keep it as one setting row.
-    if values:
-        raise ValueError("Regenerate takes no values.")
-    return lambda connection: upload_link.regenerate(connection)
-
-
 def _post_repo_setting(post, match, values):
     from .management_screen import set_repo
 
@@ -658,8 +640,6 @@ ROUTES: dict[str, tuple[Route, ...]] = {
     ),
     "management": (
         Route("POST", "/api/repos/refresh", "/api/repos/refresh", _post_repos_refresh),
-        Route("POST", "/api/satellites/refresh", "/api/satellites/refresh", _post_satellites_refresh),
-        Route("POST", "/api/shared-upload/regenerate", "/api/shared-upload/regenerate", _post_upload_regenerate),
         Route("POST", r"/api/repos/(runner-merge|managed|lane-host|channels|dependabot|github-issues|issues-scope)",
               "/api/repos/lane-host", _post_repo_setting),
     ),

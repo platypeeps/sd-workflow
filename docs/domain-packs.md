@@ -190,7 +190,7 @@ one of the kind's `fields`. A plugin without the block imports nothing.
   `PAGE`, as the core pages in `dashboard/sd_dashboard/v2/pages/` do, beside
   their HTML and a `static/` folder. Routes sit under `/<prefix>` and
   `/api/<prefix>/`; static files serve at `/ui/<prefix>/`. A page that fails
-  to load is skipped and named on Machines. `PAGE` also declares what the core
+  to load is skipped, and Settings says why. `PAGE` also declares what the core
   does for the page: `commands`, the POSTs the execution journal records, each
   with the reader that says how its run ended; `uploads`, its raw upload
   routes with their suffixes and byte limit; and `settings`, the

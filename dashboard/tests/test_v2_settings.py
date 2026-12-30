@@ -103,6 +103,9 @@ class TheSettingsHelp(unittest.TestCase):
 class TheRegistration(Registers, unittest.TestCase):
     # sd:15772: /api/settings/plugins/preview is the install gate's read, before Install or Update runs.
     page, section, route, api = "settings", "Settings", "/settings", ("/api/settings", "/api/settings/fleet", "/api/settings/plugin", "/api/settings/plugins", "/api/settings/plugins/preview", "/api/settings/restart", "/api/settings/row", "/api/settings/list",
+        # sd:16361: the core's machine and repository routes, `fleet_routes.APIS`, which Settings hosts.
+        "/api/health/summary", "/api/health/cleanup", "/api/management", "/api/management/research",
+        "/api/repos/land/preview", "/api/repos/land", "/api/repos/standard/preview", "/api/repos/standard",
         # sd:16363: the core's GitHub routes, `github_routes.APIS`, which Settings hosts.
         "/api/today/github", "/api/github/sync", "/api/github/dependabot", "/api/github/tracked", "/api/github/protection",
         "/api/today/github/copilot-review", "/api/today/github/merge/preview", "/api/today/github/merge",

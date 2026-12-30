@@ -3372,6 +3372,22 @@ s.open = true; ANSWER = 'not read'; click(); await flush(); R.failed = [s.hidden
         self.assertIn('href="/machines#view=status"', menu)
         self.assertEqual(out["R"]["failed"], [True, False])
 
+    def test_the_usage_menus_link_to_machines_only_where_that_page_is(self):
+        """sd:16361: Machines is a built-in plugin. Off, a service's flag with no address of its own is text, and Service
+        status has no link to Services."""
+        body = """window.PAGE_AGAIN = { run() {} }; PAGES_LINE
+const down = { name: 'openai', status: 'not read', state: 'unknown', title: '', url: '', lasted: '' };
+ANSWER = { rows: [{ id: 'usage:codex', label: 'codex', state: 'ok', windows: [], service: down }], nosource: [], down: [down] };
+SHELL_AGAIN
+loaded(); await flush(); R.usage = ELS['usage-menu'].html; R.status = ELS['status-menu'].html;"""
+        there = self.run_again(body.replace("PAGES_LINE", "window.SHELL_PAGES = { Machines: '/machines' };"))["R"]
+        self.assertIn('<a class="flag" href="/machines#view=status">', there["usage"])
+        self.assertIn('<a href="/machines#view=status">Services in Machines</a>', there["status"])
+        off = self.run_again(body.replace("PAGES_LINE", "window.SHELL_PAGES = { Today: '/today' };"))["R"]
+        self.assertIn("openai not read", off["usage"])
+        self.assertIn("openai not read", off["status"])
+        self.assertNotIn("/machines", off["usage"] + off["status"])
+
     def test_a_run_that_fails_says_so_and_ends_busy(self):
         out = self.run_again("""window.PAGE_AGAIN = { run: () => Promise.reject(new Error('no answer')) };
 SHELL_AGAIN

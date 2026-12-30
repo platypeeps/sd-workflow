@@ -41,8 +41,6 @@ LISTED = {
     ("POST", r"/api/reports/([1-9][0-9]*)/(acknowledge|reopen)", "reports"),
     ("POST", r"/api/services/([A-Za-z0-9][A-Za-z0-9._-]{0,199})/(start|stop|restart)", "health"),
     ("POST", "/api/repos/refresh", "management"),
-    ("POST", "/api/satellites/refresh", "management"),
-    ("POST", "/api/shared-upload/regenerate", "management"),
     ("POST", r"/api/repos/(runner-merge|managed|lane-host|channels|dependabot|github-issues|issues-scope)", "management"),
     ("POST", "/api/items", "items"),
     ("POST", r"/api/(items|notes)/([1-9][0-9]{0,18})(/status|/notes|/resolve|/answer|/cancel|/cancel-task|/stage|/park"

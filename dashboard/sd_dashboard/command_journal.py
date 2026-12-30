@@ -111,8 +111,6 @@ COMMANDS = (
     Command(r"/api/today/github/merge", "Merge", key("repo", "number")),
     Command(r"/api/today/github/close", "Close original", key("repo", "number")),
     Command(r"/api/repos/standard", "Apply standard", key("path")),
-    Command(r"/api/claude-sessions/end", "End session", key("id")),
-    Command(r"/api/shared-upload/regenerate", "Regenerate upload link"),
     Command(r"/api/actions/run", "Run", key("action", "job", "path", "port", "row", "entity_id")),
     Command(r"/api/items/([1-9][0-9]*)/draft-email", "Draft email", _item),
     Command(r"/api/items/([1-9][0-9]*)/file-issue", "Draft issue", _item, run="issue"),
