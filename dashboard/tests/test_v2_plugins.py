@@ -602,32 +602,55 @@ class ThePluginPages(BrowserSession):
         self.assertIsNone(v2.page("/ex"))
         self.assertIsNotNone(v2.page("/tasks"))
 
-    def test_a_part_with_writes_and_no_page_serves_them_and_lists_nowhere(self):
-        """sd:16358: Sessions has no page. Its `Page` names no route and holds writes and their journal commands alone; a
-        write that asks for the request (`Api.post`) gets its path, principal and backends."""
+    def test_a_part_with_no_page_serves_its_reads_and_writes_and_lists_nowhere(self):
+        """sd:16358: Sessions has no page. Its `Page` names no route and holds API routes, their journal commands, settings and messages alone; a
+        write that asks for the request (`Api.post`) gets its path, principal and backends. Publishing's reads too (sd:16364)."""
         folder = Path(plugins.LOADED[0]["root"]) / "pages"
         source = """from sd_dashboard.command_journal import Command, key
 from sd_dashboard.v2.pages import Api, Page{more}
 
 PAGE = Page(section="Example", routes=(), html="", item="sd:1", {extra}
             commands=(Command(r"/api/ex/go", "Go", key("row")),),
-            api=(Api("/api/ex/go", {read}write=lambda payload, post: (post.path, post.principal, post.fleet_backend), post=True),))
+            api=(Api("/api/ex/go", write=lambda payload, post: (post.path, post.principal, post.fleet_backend), post=True),
+                 Api("/api/ex/state", read=lambda read: {{"state": "done"}})),)
 """
-        (folder / "ex.py").write_text(source.format(more="", extra="", read=""), encoding="utf-8")
+        (folder / "ex.py").write_text(source.format(more="", extra=""), encoding="utf-8")
         plugins.install()
         self.assertEqual([p["prefix"] for p in plugins.SKIPPED if p["prefix"] == "ex"], [])
         self.assertEqual(server.action_route("/api/ex/go", {}, principal="local", fleet_backend="fleet"), ("/api/ex/go", "local", "fleet"))
         self.assertEqual(command_journal.command("/api/ex/go")[0].label, "Go")
+        self.assertEqual(plugins.read(None, "/api/ex/state", now="2026-12-26T00:00:00Z"), (200, {"state": "done"}))
+        self.assertIn('window.SHELL_PARTS = ["Example"];', v2.sections().decode())
         self.assertNotIn("Example", v2.SECTIONS)
         self.assertTrue(all(page.routes for page in v2.registry.PAGES))
         self.assertEqual([row["routes"] for row in plugins.LOADED if row["prefix"] == "ex"], [[]])
-        for more, extra, read in ((", Setting", 'settings=(Setting("ex.x", "X"),),', ""), ("", 'html="ex.html",', ""), ("", "", "read=lambda read: {}, ")):
-            with self.subTest(extra=extra, read=read):
-                text = source.format(more=more, extra=extra, read=read)
+        for more, extra in (("", "events=print,"), ("", 'html="ex.html",')):
+            with self.subTest(extra=extra):
+                text = source.format(more=more, extra=extra)
                 (folder / "ex.py").write_text(text.replace('html="", ', "") if "html" in extra else text, encoding="utf-8")
                 plugins.install()
                 self.assertIn("has no route", next(p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"))
                 self.assertIsNone(v2.action("/api/ex/go"))
+
+    def test_a_part_that_feeds_messages_brings_its_settings_and_the_write_mark_read_posts_to(self):
+        """sd:15850: Messages posts Mark read to `/api/<prefix>/read`, so a source without that write is skipped."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        source = """from sd_dashboard.v2.pages import Api, Page, Setting
+
+PAGE = Page(section="Example", routes=(), html="", item="sd:1", messages={hook}, settings=(Setting("ex.x", "X"),),
+            api=(Api("/api/ex/{path}", write=print),))
+"""
+        (folder / "ex.py").write_text(source.format(hook="print", path="read"), encoding="utf-8")
+        plugins.install()
+        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], [])
+        self.assertIn("ex.x", v2.settings())
+        self.assertEqual([part.prefix for part in v2.registry.PARTS], ["ex"])
+        for hook, path in (("print", "go"), ('"words"', "read")):
+            with self.subTest(hook=hook, path=path):
+                (folder / "ex.py").write_text(source.format(hook=hook, path=path), encoding="utf-8")
+                plugins.install()
+                self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"],
+                                 ["a part that feeds Messages takes a function, and the write /api/ex/read for Mark read"])
 
     def test_a_page_or_static_file_that_would_raise_at_start_is_skipped(self):
         """Lane review of build/sd-3014: three plugin shapes passed every check and then raised out of install,

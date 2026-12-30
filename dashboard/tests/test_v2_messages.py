@@ -1,15 +1,18 @@
-"""Messages (sd:11382): the route, its read and Mark read, and messages.js drawing the groups."""
+"""Messages (sd:11382) and Slack, the plugin that feeds it (sd:15850): the route, its read, Mark read, and messages.js drawing the groups."""
 
 from __future__ import annotations
 
 import json
 import re
+import runpy
 import subprocess
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from sd_dashboard import pack_library, server
+from sd_dashboard import pack_library, pack_module, server
+from sd_dashboard.v2 import pages as registry
+from sd_dashboard.v2 import plugins
 from sd_db import messages, routine_briefs, writes
 from support import with_built_ins  # type: ignore[import-not-found]
 from test_v2_tasks import LIST_JS, MARKUP_JS, STAND_IN
@@ -19,6 +22,28 @@ from test_workflow_actions import BrowserSession
 #: Messages is a built-in plugin (sd:16113): its page serves once `sd plugin list` names it.
 ROOT = pack_library().parent / "plugins" / "messages"
 MESSAGES_JS = (ROOT / "pages" / "static" / "messages.js").read_text(encoding="utf-8")
+
+
+def feeding(doc, section="Slack", prefix="slack"):
+    """A part that hands Messages `doc`, or raises it."""
+    def answer(read):
+        if isinstance(doc, Exception):
+            raise doc
+        return doc
+
+    return registry.Page(section=section, routes=(), html="", item="sd:15850", messages=answer,
+                         api=(registry.Api(f"/api/{prefix}/read", write=print),))
+
+
+def served(*parts):
+    """What /api/messages answers over `parts`, from the plugin's own read; an `area` a group came with stays."""
+    page = runpy.run_path(str(ROOT / "pages" / "messages.py"))["PAGE"]
+    given = [group.get("area") for part in parts for group in part.messages(None)["watchers"]]
+    with mock.patch.object(registry, "PARTS", parts):
+        doc = page.api[0].read(registry.Read())
+    for group, area in zip(doc["watchers"], given, strict=True):
+        group["area"] = area or group["area"]
+    return doc
 
 
 class MessagesSession(BrowserSession):
@@ -55,18 +80,19 @@ class ThePage(MessagesSession):
         self.assertEqual([(g["watcher"], g["unread"]) for g in doc["watchers"]], [("proj-example-watch", 4), ("proj-quiet-watch", 0)])
         group = doc["watchers"][0]
         first, mark = group["messages"][0]["id"], group["mark"]
-        status, _, answer = self.post("/api/messages/read", {"watcher": "proj-example-watch", "to": first})
+        status, _, answer = self.post("/api/slack/read", {"watcher": "proj-example-watch", "to": first})
         self.assertEqual((status, answer.get("read_id")), (200, first), answer)
-        status, _, answer = self.post("/api/messages/read", {"watcher": "proj-example-watch", "to": mark})
+        status, _, answer = self.post("/api/slack/read", {"watcher": "proj-example-watch", "to": mark})
         self.assertEqual((status, answer.get("read_id")), (200, mark), answer)
-        status, _, answer = self.post("/api/messages/read", {"watcher": "proj-example-watch", "to": first})
+        status, _, answer = self.post("/api/slack/read", {"watcher": "proj-example-watch", "to": first})
         self.assertEqual((status, answer.get("read_id")), (200, mark), answer)
         status, _, body = self.request("/api/messages", headers={"Cookie": self.cookie})
         self.assertEqual(json.loads(body)["watchers"][0]["unread"], 0)
         for bad in ({"watcher": "proj-unknown-watch", "to": first}, {"watcher": "proj-example-watch"},
                     {"watcher": "proj-example-watch", "to": "2026-11-30T10:00:00Z"}, {"watcher": "proj-quiet-watch", "to": first},
                     {"watcher": "proj-example-watch", "to": mark + 100}):
-            self.assertEqual(self.post("/api/messages/read", bad)[0], 400, bad)
+            self.assertEqual(self.post("/api/slack/read", bad)[0], 400, bad)
+        self.assertEqual(self.post("/api/messages/read", {"watcher": "proj-example-watch", "to": first})[0], 404, "the source holds the mark")
 
 
 class TheColours(unittest.TestCase):
@@ -120,36 +146,91 @@ class TheDigest(MessagesSession):
         return json.loads(body)
 
     def test_the_read_names_the_newest_digest_and_no_other_brief(self):
-        self.assertIsNone(self.read()["digest"])
+        self.assertIsNone(self.read()["sources"][0]["digest"])
         file_brief(self, "2026-11-28 - Slack Daily Digest")
         newest = file_brief(self, "2026-11-29 - Slack Daily Digest")
         file_brief(self, "2026-11-30 - Morning Brief")
-        self.assertEqual(self.read()["digest"], {"item": newest, "date": "2026-11-29", "new": True})
+        self.assertEqual(self.read()["sources"][0]["digest"], {"item": newest, "date": "2026-11-29", "new": True})
         routine_briefs.mark_read(self.connection, [newest], who="test")
-        self.assertEqual(self.read()["digest"]["new"], False)
+        self.assertEqual(self.read()["sources"][0]["digest"]["new"], False)
+
+
+class TheSources(MessagesSession):
+    """sd:15850: Messages draws what each part that feeds it hands over (`Page.messages`); Slack is the one built in."""
+
+    def read(self):
+        status, _, body = self.request("/api/messages", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def beside_slack(self, *parts):
+        self.enterContext(mock.patch.object(registry, "PARTS", (*registry.PARTS, *parts)))
+
+    def test_with_slack_off_messages_stays_and_says_what_is_missing(self):
+        file_run(self.connection)
+        before = messages.read(self.connection)["watchers"][0]
+        pack = pack_module("sd_main_plugin")
+        plugins.install([pack.describe(root) for name, root in pack.shipped().items() if name != "slack"])
+        self.assertEqual(self.request("/messages")[0], 200)
+        doc = self.read()
+        self.assertEqual((doc["watchers"], doc["sources"], doc["state"]), ([], [], "unset"))
+        self.assertIn("Turn on Slack in Settings, under Plugins", doc["reason"])
+        self.assertEqual(self.post("/api/slack/read", {"watcher": "proj-example-watch", "to": before["mark"]})[0], 404)
+        self.assertEqual(messages.read(self.connection)["watchers"][0]["unread"], before["unread"])
+
+    def test_each_source_names_its_groups_and_one_that_fails_leaves_the_others(self):
+        file_run(self.connection)
+        doc = self.read()
+        self.assertEqual((doc["state"], {g["source"] for g in doc["watchers"]}, [s["name"] for s in doc["sources"]]), ("read", {"slack"}, ["Slack"]))
+        group = {**messages.read(self.connection)["watchers"][0], "owner": "pond"}
+        self.beside_slack(feeding({"watchers": [group]}, "Pond", "pond"), feeding(ValueError("no login"), "Reef", "reef"))
+        doc = self.read()
+        self.assertEqual([(g["source"], g["watcher"]) for g in doc["watchers"]],
+                         [("slack", "proj-example-watch"), ("slack", "proj-quiet-watch"), ("pond", "proj-example-watch")])
+        self.assertEqual((doc["state"], doc["reason"]), ("partial", "Reef: ValueError: no login"))
+
+    def test_an_answer_the_page_could_not_draw_is_that_sources_failure(self):
+        group = {"watcher": "a", "unread": 0, "messages": [], "mentioned": [], "attention": [], "recent": []}
+        whole = {"watchers": [group]}
+        shapes: tuple = (None, [], {}, {"watchers": "a"}, {"watchers": ["a"]}, {"watchers": [{**group, "watcher": 1}]},
+                         {"watchers": [{**group, "unread": "1"}]}, {"watchers": [{**group, "recent": None}]},
+                         {"watchers": [{**group, "messages": ["a"]}]}, {"watchers": [{**group, "owner": []}]}, {**whole, "problems": "a"},
+                         {**whole, "mentions": []}, {**whole, "mentions": {"names": 1}}, {**whole, "digest": "a"})
+        for bad in shapes:
+            with self.subTest(bad=bad), mock.patch.object(registry, "PARTS", (feeding(bad, "Pond", "pond"),)):
+                doc = self.read()
+                self.assertEqual((doc["state"], doc["watchers"], doc["sources"]), ("down", [], []))
+                self.assertTrue(doc["reason"].startswith("Pond: "), doc["reason"])
+        with mock.patch.object(registry, "PARTS", (feeding(whole, "Pond", "pond"),)):
+            self.assertEqual(self.read()["state"], "read")
 
 
 class TheScript(BrowserSession):
     def run_page(self, doc, click=False, area="", pick=None, fold=(), press=None, days="", pages=(), before=""):
         """The page over `doc` with `area` picked. `pick` is an area picked after the page drew, as the shell's Area pick
         does it: the choice moves, then `shell:area` fires. `counted` is each row the page handed the pick to count.
-        `pages` is (watcher, page) presses on a group's pager; R.pages is the group's list after each (sd:16106)."""
+        `pages` is (watcher, page) presses on a group's pager; R.pages is the group's list after each (sd:16106). `doc` is
+        Slack's, or the whole answer of several sources. R.marked is what a press on every Mark read drawn posted."""
+        doc = doc if "sources" in doc else served(feeding(doc))
         script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)}; let AREA = {json.dumps(area)}; const PICK = {json.dumps(pick)}; const FOLD = {json.dumps(fold)}; const PRESS = {json.dumps(press)}; const DAYS = {json.dumps(days)}; const PAGES = {json.dumps(pages)};\n" + r"""
 window.shell = { list: (() => { const { html, plural } = window.markup, ICON = () => '';
 """ + LIST_JS + r"""
-  return list; })(), view: { inArea: row => !AREA || row.area === AREA, areaCounts: rows => { OUT.counted = rows.map(r => [r.watcher, r.area]); } }, read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
+  return list; })(), view: { inArea: row => !AREA || row.area === AREA, areaCounts: rows => { OUT.counted = rows.map(r => [r.watcher, r.area]); } }, read: spec => ({ load: async () => { try { OUT.adopted = spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
   post: async (p, b) => { OUT.posts.push([p, b]); return {}; }, briefHref: n => '/items/' + n, toast: m => OUT.toasts.push(m) };
 """ + before + MESSAGES_JS + """
 var R = {};
 (async () => { try { (WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f()); for (let i = 0; i < 50; i++) await null;
   R.sub = ELS.sub.textContent; R.digest = ELS.digest.html; R.digestHidden = ELS.digest.hidden; R.groups = ELS.groups.html; R.tools = ELS.tools.html;
-  R.counted = OUT.counted;
+  R.counted = OUT.counted; R.adopted = OUT.adopted;
+  const press = data => ELS.groups.listeners.click[0]({ target: { closest: s => s === 'button[data-read]' ? { disabled: false, dataset: data } : null } });
+  for (const m of ELS.groups.html.matchAll(/data-source="([^"]*)" data-read="([^"]*)" data-to="([^"]*)"/g)) await press({ source: m[1], read: m[2], to: m[3] });
+  R.marked = OUT.posts.splice(0);
   if (PICK !== null) { OUT.counted = null; AREA = PICK; document.dispatchEvent(new CustomEvent('shell:area', { detail: { id: PICK } }));
     for (let i = 0; i < 50; i++) await null; R.picked = { sub: ELS.sub.textContent, groups: ELS.groups.html, counted: OUT.counted }; }
   R.folds = [];
   for (const all of FOLD) { ELS.tools.listeners.click[0]({ target: { closest: s => s === '[data-all]' ? { dataset: { all } } : null } }); R.folds.push(ELS.groups.html); }
   R.pages = [];
-  for (const [watcher, page] of PAGES) { const box = Object.assign(El('box'), { dataset: { of: watcher } }), whole = ELS.groups.html;
+  for (const [watcher, page] of PAGES) { const box = Object.assign(El('box'), { dataset: { of: watcher.includes('/') ? watcher : `slack/${watcher}` } }), whole = ELS.groups.html;
     ELS.groups.listeners.click[0]({ currentTarget: ELS.groups, target: { closest: s => s === '.page-of' ? box : s.includes('[data-page]') ? { dataset: { page: String(page) } } : null } });
     R.pages.push(box.html); R.whole = ELS.groups.html === whole; }
   if (PRESS) ELS.tools.listeners.click[0]({ target: { closest: s => s === `[data-${PRESS}]` ? { dataset: {} } : null } });
@@ -158,7 +239,7 @@ var R = {};
   if (CLICK) { ELS.tools.listeners.click[0]({ target: { closest: () => ({ dataset: { mine: '1' } }) } });
     for (let i = 0; i < 50; i++) await null; R.after = ELS.groups.html; R.toolsAfter = ELS.tools.html; R.subAfter = ELS.sub.textContent;
     // A Mark read button the page drew before the filter went on, clicked after it.
-    const stale = { disabled: false, dataset: { read: 'proj-example-watch', to: String(CLICK) } };
+    const stale = { disabled: false, dataset: { source: 'slack', read: 'proj-example-watch', to: String(CLICK) } };
     await ELS.groups.listeners.click[0]({ target: { closest: s => s === 'button[data-read]' ? stale : null } });
     for (let i = 0; i < 50; i++) await null; R.posts = OUT.posts.slice(); }
 } catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();
@@ -472,3 +553,20 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         out = self.run_page({**doc, "digest": None})
         self.assertTrue(out["digestHidden"])
         self.assertNotIn("/items/", out["digest"] or "")
+
+    def test_mark_read_posts_to_the_source_of_its_group(self):
+        """sd:15850: two sources may list one watcher name; each group pages and marks by itself."""
+        file_run(self.connection)
+        doc = messages.read(self.connection)
+        mark = doc["watchers"][0]["mark"]
+        out = self.run_page(served(feeding(doc), feeding({"watchers": [{**doc["watchers"][0], "mark": 7}]}, "Pond", "pond")))
+        self.assertEqual(out["marked"], [["/api/slack/read", {"watcher": "proj-example-watch", "to": mark}],
+                                         ["/api/pond/read", {"watcher": "proj-example-watch", "to": 7}]])
+        self.assertEqual(re.findall(r'data-of="([^"]*)"', out["groups"]), ["slack/proj-example-watch", "pond/proj-example-watch"])
+        self.assertEqual(out["sub"], "3 watchers · 8 new")
+
+    def test_with_no_source_the_page_leaves_the_words_to_the_read_state(self):
+        """sd:15850: the shell's reader draws the document's own state, so the page hands it none and asks for no watch list."""
+        out = self.run_page({"watchers": [], "sources": [], "state": "unset", "reason": "Nothing feeds Messages."})
+        self.assertNotIn("state", out["adopted"])
+        self.assertEqual((out["sub"], out["groups"], out["tools"], out["digestHidden"]), ("No messages to show", "", "", True))

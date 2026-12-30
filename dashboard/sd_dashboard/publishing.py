@@ -550,7 +550,7 @@ def _document(values: dict, config_path, repo_root, what: str):
 
 
 def unrequest(values: dict, *, config_path=None, repo_root=None):
-    """The POST `/api/documents/unpublish` checks (sd:5489): `{root, file, channel}`; the untick as a write."""
+    """The POST `/api/publish/documents/unpublish` checks (sd:5489): `{root, file, channel}`; the untick as a write."""
     checkout, out = _document(values, config_path, repo_root, "remove the key")
 
     def write(connection):
@@ -592,7 +592,7 @@ def _document_url(published: dict, checkout: Path, out: str, channel: str) -> st
 
 
 def request(values: dict, *, config_path=None, repo_root=None):
-    """The POST `/api/documents/publish` checks: `{root, file, channel}` naming a research document the page lists."""
+    """The POST `/api/publish/documents/publish` checks: `{root, file, channel}` naming a research document the page lists."""
     checkout, out = _document(values, config_path, repo_root, "add the key")
 
     def write(connection):
@@ -721,7 +721,11 @@ def piece_mirror(checkout: Path, piece: str, folder: str | None, fields: dict, *
 def queue_piece(connection, item: int | None) -> list[str]:
     """The pack's `enqueue_pieces` for one piece after a dashboard write, or every piece (`item` None) for the service
     tick's sweep, best effort: the write is committed, so a failure is named in the lines, never raised; the next
-    write, verb or sweep queues it."""
+    write, verb or sweep queues it. Nothing while Publishing is off (sd:16364)."""
+    from .v2 import part
+
+    if not part("Publishing"):
+        return []
     try:
         queue = getattr(kit(), "enqueue_pieces", None)
         if queue is None:
@@ -732,7 +736,7 @@ def queue_piece(connection, item: int | None) -> list[str]:
 
 
 def brief_request(values: dict):
-    """The POST `/api/briefs/publish` checks: `{item, channel}`; the designation as a write."""
+    """The POST `/api/publish/briefs/publish` checks: `{item, channel}`; the designation as a write."""
     if set(values) != {"item", "channel"} or type(values["item"]) is not int or not isinstance(values["channel"], str):
         raise ValueError("Send the brief's item and the channel: notion or drive.")
     if values["channel"] not in OUTWARD:
@@ -782,7 +786,7 @@ def undesignate_brief(connection, item: int, channel: str) -> dict:
 
 
 def brief_unrequest(values: dict):
-    """The POST `/api/briefs/unpublish` checks (sd:5489): `{item, channel}`; the untick as a write."""
+    """The POST `/api/publish/briefs/unpublish` checks (sd:5489): `{item, channel}`; the untick as a write."""
     if set(values) != {"item", "channel"} or type(values["item"]) is not int or not isinstance(values["channel"], str):
         raise ValueError("Send the brief's item and the channel: notion or drive.")
     if values["channel"] not in OUTWARD:
