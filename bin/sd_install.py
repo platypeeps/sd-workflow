@@ -1517,15 +1517,14 @@ def standing_consent(repo: Path) -> str | None:
     return None if value == lib.parse_scalars(DEFAULT_BLOCK_BODY, comments=True).get(CONSENT_KEY) else value
 
 
-def consent_offers(ctx: Context) -> tuple[list, str]:
-    """Every enabled reviewer entry beside the recipient it reaches today, and why there are none.
-
-    The reason is the registry's refusal, empty when it read: a typo in
-    `providers.yaml` otherwise reads as nobody enabled (sd:3494).
-    """
+def consent_offers(ctx: Context, ranked: bool = False) -> tuple[list, str]:
+    """Each enabled reviewer entry beside the recipient it reaches today, the automatic order first, and why there are
+    none: the registry's refusal, empty when it read, as a typo in `providers.yaml` otherwise reads as nobody enabled
+    (sd:3494). `ranked` leaves out an entry outside that order, which only `sd-review --provider` reaches (sd:16461)."""
     sd_registry = sibling("sd_registry")
     found, reason = sd_registry.read_or_report(sd_registry.machine_or_shipped(ctx.home), home=ctx.home, with_database=True)
-    return [sd_registry.recipient(entry) for entry in found.order("reviewer")], reason
+    picks = [entry for entry in found.providers.values() if entry.enabled and "reviewer" in entry.roles and "reviewer" not in entry.ranks]
+    return [sd_registry.recipient(entry) for entry in (*found.order("reviewer"), *([] if ranked else picks))], reason
 
 
 def reads_back(line: str, chosen: list) -> bool:

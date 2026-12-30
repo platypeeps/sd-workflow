@@ -100,7 +100,8 @@ Some lines show only when they apply:
 - The "Set a repo up" line shows when you named no repository.
   `--reviewers` names the first reviewer found; leave it out to be asked. Nothing is allowed until you run the line.
   A machine-wide `sd.external_reviews` already answers for each repository, so the line then has no `--reviewers`.
-- The "Reviewers found" line lists each enabled reviewer whose command is on `PATH`.
+- The "Reviewers found" line lists each reviewer of the automatic order whose command is on `PATH`.
+  You can still name an enabled reviewer outside that order with `--reviewers`.
 - The dashboard line names the port in `dashboard.json`. For a port other than 8767 it reads `serve --port <port>`.
 - A "Not found" line shows for `gh` when it is missing, and for the first reviewer when no reviewer is found.
 

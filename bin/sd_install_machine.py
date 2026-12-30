@@ -203,7 +203,7 @@ def _next_steps(installer: Any, ctx: Any, repo: Path | None, port: int, out) -> 
           f"then open http://127.0.0.1:{port}", file=out)
     print(f"  Look at it with sample data first: {shlex.quote(str(ctx.checkout / 'dashboard' / 'dashboard.sh'))} serve --sample", file=out)
     print("  File a first task: sd task add \"Try sd\" --priority 3", file=out)
-    offers = [pair for pair in installer.consent_offers(ctx)[0] if pair.fingerprint is not None]  # a URL entry has no CLI
+    offers = [pair for pair in installer.consent_offers(ctx, ranked=True)[0] if pair.fingerprint is not None]  # a URL entry has no CLI
     found = [pair.entry for pair in offers if reviewer_cli(ctx, pair) == "found"]
     if repo is None:
         allow = f" --reviewers {shlex.quote(found[0])}" if found and not _machine_policy(installer, ctx) else ""

@@ -2952,7 +2952,7 @@ class SoloTests(InstallerHarness):
 
     def test_the_dashboard_command_holds_a_checkout_with_a_space_as_one_argument(self):
         """sd:15934: printed bare, the pasted command ran a program that does not exist."""
-        installer = unittest.mock.Mock(link_directory=lambda *_: Path("/example/bin"), consent_offers=lambda _: ([], ""))
+        installer = unittest.mock.Mock(link_directory=lambda *_: Path("/example/bin"), consent_offers=lambda *_, **__: ([], ""))
         ctx = unittest.mock.Mock(environ={"PATH": "/example/bin"}, checkout=Path("/example/my repos/sd-workflow"))
         out = io.StringIO()
         self.machine._next_steps(installer, ctx, None, 8767, out)
@@ -3085,6 +3085,30 @@ class SoloTests(InstallerHarness):
         rc, output = self.run_cli("--repo", str(repo), "--reviewers", "codex")
         self.assertEqual(rc, 2, output)
         self.assertIn("offers no entry named codex", output)
+
+    def test_a_reviewer_outside_the_automatic_order_can_still_be_named(self):
+        """Review of sd:16461: enabled but left out of the database's reviewer order, codex was refused as an
+        answer, though `sd-review --provider` reaches it. The end list still suggests the automatic order alone."""
+        self.assertEqual(self.solo()[0], 0)
+        from sd_db import database, provider_controls
+
+        with contextlib.closing(database.connect(self.database, write=True)) as connection:
+            now = provider_controls.snapshot(connection)
+            provider_controls.configure(
+                connection, enabled={entry["name"]: True for entry in now["providers"]}, who="operator",
+                orders={"author": ["claude", "codex"], "reviewer": ["agy", "claude"]}, expected_revision=now["revision"])
+        repo = self.home / "project"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=clean_environment())
+        rc, output = self.run_cli("--repo", str(repo), "--reviewers", "codex")
+        self.assertIn(rc, (0, 1), output)  # --repo's own code: 1 names what review and ship still lack
+        self.assertRegex(ConsentPromptTests.consent_line(self, repo) or "", r"^codex@codex\+[0-9a-f]+$")
+        for tools, line in ((("codex",), "--repo PATH\n"), (("codex", "agy"), "--repo PATH --reviewers agy\n")):
+            with self.subTest(tools=tools):
+                rc, output = self.solo("--dry-run", path=self.tools(*tools))
+                self.assertEqual(rc, 0, output)
+                self.assertIn(line, output)
+                self.assertNotIn("sign-in not checked: codex", output)
 
     def test_a_machine_policy_keeps_the_set_up_line_plain(self):
         """Review of sd:16461: `--reviewers` in the line replaced the machine's external_reviews for that repository."""
