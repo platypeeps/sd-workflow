@@ -44,4 +44,6 @@ category or clear it, with Undo. The names are the tags of one view row,
 store Hide writes; `POST /api/issues/categories` saves the list and
 `POST /api/issues/view` with `category` sets a row's. Nothing is
 written to Jira. A view store that does not read groups nothing and says why.
+With the Jira plugin off (sd:16365) no Jira row, category or link to the
+categories shows, and the names stay.
 The table keeps no column sort or filter, since a sort would split the groups.

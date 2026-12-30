@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .errors import SdDbError
+
 #: Where the pack's installer keeps its receipt, under the state home. The
 #: two names are the pack's (`sd_install.STATE_DIR`, `RECEIPT_NAME`) and are
 #: spelled here rather than imported: this library must answer with no pack
@@ -41,18 +43,40 @@ def state_home(home: Path | str, environ: dict[str, str] | None = None) -> Path:
     return Path(home) / ".local" / "state"
 
 
+def _config_path(environ: dict[str, str] | None) -> Path:
+    """`sd_lib.machine_config_path`'s file: `$XDG_CONFIG_HOME`, else `$HOME/.config`, then `sd-ai-command-pack/config.json`."""
+    env = os.environ if environ is None else environ
+    home = env.get("XDG_CONFIG_HOME") or str(Path(env.get("HOME") or Path.home()) / ".config")
+    return Path(home) / STATE_DIR / "config.json"
+
+
+def plugins_off(environ: dict[str, str] | None = None) -> list[str]:
+    """The built-in plugins this machine turned off, as `sd_main_plugin.turned_off` reads them (sd:16365).
+
+    No file and no list name none. A file or a list that does not read raises: nobody knows then what is on.
+    """
+    path = _config_path(environ)
+    try:
+        off = json.loads(path.read_text(encoding="utf-8")).get("plugins_off")
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, AttributeError) as error:
+        raise SdDbError(f"the machine config's plugins_off does not read: {path}: {type(error).__name__}") from error
+    if off is None:
+        return []
+    if not isinstance(off, list) or not all(isinstance(name, str) for name in off):
+        raise SdDbError(f"the machine config's plugins_off is not a list of names: {path}")
+    return off
+
+
 def machine_value(key: str, pattern: str, environ: dict[str, str] | None = None) -> str | None:
     """This machine's `sd.<key>` from the pack's machine config when it matches `pattern`, else None.
 
-    The file is `sd_lib.machine_config_path`'s: `$XDG_CONFIG_HOME`, else
-    `$HOME/.config`, then `sd-ai-command-pack/config.json`. A value that does
-    not match `pattern`, or a file that does not read, reads as unset, so a
+    The file is `_config_path`'s. A value that does not match `pattern`, or a file that does not read, reads as unset, so a
     bad file never stops a caller (`sd.gate_slots` is read the same way).
     """
-    env = os.environ if environ is None else environ
-    home = env.get("XDG_CONFIG_HOME") or str(Path(env.get("HOME") or Path.home()) / ".config")
     try:
-        config = json.loads((Path(home) / STATE_DIR / "config.json").read_text()).get("config", {})
+        config = json.loads(_config_path(environ).read_text()).get("config", {})
         value = config.get("sd", {}).get(key)
     except (OSError, ValueError, AttributeError):
         return None

@@ -837,11 +837,10 @@ def document(connection, *, now: str = "", machine=None) -> dict:
     from sd_db import repos
 
     from .builds import lane_fix_state
-    from .places import checkout, realm_of, realms
+    from .places import realm_of, realms
 
     found = realms(connection)
     rules = None if found["state"] == "error" else found["list"]  # a row never set names no realm: Personal (sd:15785)
-    hoa = checkout(connection)[0]
     clock = _when(now) or time.time()
     managed = {os.path.expanduser(row["path"]): row for row in repos.registered(connection) if row["managed"]}
     here = [path for path in managed if os.path.isdir(path)]
@@ -881,7 +880,7 @@ def document(connection, *, now: str = "", machine=None) -> dict:
         for row in shown:
             if row["state"] in HOTFIX_STATES and row["item"] in marks:
                 row["hotfix"] = marks[row["item"]]
-        lanes.append({"repo": Path(path).name, "path": path, "key": managed[path]["path"], "realm": realm_of(path, "lane", rules, hoa), "lane": str(lane),
+        lanes.append({"repo": Path(path).name, "path": path, "key": managed[path]["path"], "realm": realm_of(path, "lane", rules), "lane": str(lane),
                       "revision": revision(entries),
                       "runner_merge": repos.policy_merge(managed[path]["declarations"]), "host": managed[path]["lane_host"] or "hub",
                       "rows": shown})

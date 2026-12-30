@@ -32,8 +32,8 @@ row each, and the adversarial review's model and effort:
   glob matches its repo path; no match is Personal.
 - `dashboard.report_families`: Reports' families, one
   `family|<key>|<label>|<icon>|<job>,<job>,...` line each, such as
-  `family|backups|Backups|hard-drive-download|db-backup-nightly`. Families
-  `hoa` and `home` are the HOA and Home pages' Reports and Briefs; a family
+  `family|backups|Backups|hard-drive-download|db-backup-nightly`. A family
+  whose key is an area's id holds that area's Reports and Briefs; one
   whose key is a realm id makes that realm a place page (sd:5663, `place.md`).
 - `dashboard.hoa_thresholds`: HOA's trend levels, one
   `<series>|below|<number>` or `<series>|above|<number>` line each, series
@@ -42,6 +42,7 @@ row each, and the adversarial review's model and effort:
   in group order. They stay in the view row Issues reads, not a setting row.
   A blank or repeated line (case ignored) is refused; a removed line leaves
   its issues uncategorized. Rename stays on Issues: it moves the issues too.
+  Listed only while the Tickets and Jira plugins are both on.
 - `adversarial.model` and `adversarial.effort`: unset means `gpt-6-astra` at
   `high`.
 

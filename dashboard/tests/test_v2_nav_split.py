@@ -165,23 +165,24 @@ class TheTabs(unittest.TestCase):
             with self.subTest(view=id_):
                 self.assertRegex(page, rf'<section [^>]*id="view-{id_}"')
         page = (V2 / "today.html").read_text(encoding="utf-8")
-        for gone in ("/ui/decisions.js", "/ui/today-github.js", "/ui/issues/issues.js", "/ui/decisions.css"):
+        for gone in ("/ui/decide/decisions.js", "/ui/today-github.js", "/ui/issues/issues.js", "/ui/decide/decisions.css"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, page)
 
     def test_decide_has_decisions_and_scoring(self):
         # sd:11216 added Ideas and Followups beside Scoring.
+        with_built_ins(self)
         self.assertEqual(views(js("decide.js")), [("decisions", "Decisions"), ("scoring", "Scoring"), ("ideas", "Ideas"),
                                                   ("followups", "Followups")])
         self.assertEqual(panels("decide.html"), ["decisions", "scoring", "ideas", "followups"])
-        page = (V2 / "decide.html").read_text(encoding="utf-8")
+        [page] = [path.read_text(encoding="utf-8") for path in page_files("html") if path.name == "decide.html"]
         self.assertIn("<title>Decide · system</title>", page)
         self.assertIn('data-page="Decide"', page)
-        scripts = re.findall(r'<script src="/ui/([\w-]+\.js)"></script>', page)
+        scripts = re.findall(r'<script src="/ui/(?:decide/)?([\w-]+\.js)"></script>', page)
         self.assertLess(scripts.index("decide.js"), scripts.index("review.js"))
         self.assertLess(scripts.index("decisions.js"), scripts.index("shell.js"))
         found = {page.name: page for page in registry().PAGES}["decide"]
-        self.assertEqual((found.section, found.routes, found.html), ("Decide", ("/decide",), "decide.html"))
+        self.assertEqual((found.section, found.routes, Path(found.html).name), ("Decide", ("/decide",), "decide.html"))
 
     def test_github_js_declares_the_github_pages_views_by_name_and_pull_requests_opens_first(self):
         # pack sd:7515 added Dependabot, pack sd:7525 Tracked (Operations > Trackers until then); pack sd:7682 moved
@@ -228,7 +229,10 @@ class TheTabs(unittest.TestCase):
 class TheOldAddresses(unittest.TestCase):
     def test_todays_moved_views_open_their_new_page_with_the_query(self):
         today = js("today.js")
-        self.assertEqual(moved(today, search="?row=7", hash="#view=decisions"), [["replace", "/decide?row=7#view=decisions"]])
+        # sd:16357: Decide is a plugin's page too, so without it the hash stays.
+        self.assertEqual(moved(today, search="?row=7", hash="#view=decisions", pages={"Decide": "/decide"}),
+                         [["replace", "/decide?row=7#view=decisions"]])
+        self.assertEqual(moved(today, search="?row=7", hash="#view=decisions"), [])
         # sd:15785: the GitHub page is its plugin's; without the plugin nothing serves /github, so the hash stays here.
         self.assertEqual(moved(today, search="?row=gh%3Aexample%2Frepo%2312&gh=all", hash="#view=github", pages={"GitHub": "/github"}),
                          [["replace", "/github?row=gh%3Aexample%2Frepo%2312&gh=all#view=pulls"]])
@@ -267,8 +271,9 @@ class TheBadges(ScreenCase):
         self.assertGreater(scoring, 0)
         asked = self.item("Plain work")
         self.note(asked, "Which?\nOption: A\nOption: B", kind="question")
+        with_built_ins(self)
         found = {page.name: page for page in registry().PAGES}["decide"]
-        self.assertEqual((found.count, found.live), ("/api/decisions", True))
+        self.assertEqual((found.count, found.live), ("/api/decide/decisions", True))
         _, route = v2.api(found.count)
         doc = route.read(Read(connection=self.connection, now=NOW, path=found.count))
         self.assertEqual(doc["attention"], {"state": "caution", "n": 1 + scoring, "what": "decisions waiting and questions open"})

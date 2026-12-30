@@ -811,7 +811,7 @@ class Dashboard(BaseHTTPRequestHandler):
             self.badges.remember(split.path, None, read.now, ticket)
             raise
         if isinstance(answer, tuple) and len(answer) == 3:
-            # A picture's bytes (sd:6690, HOA's thumbnails): an image type only, never a page or a script.
+            # A picture's bytes (sd:6690, a plugin's thumbnails): an image type only, never a page or a script.
             status, body, kind = answer
             self.badges.remember(split.path, None, read.now, ticket)
             if not kind.startswith("image/") or kind == "image/svg+xml":

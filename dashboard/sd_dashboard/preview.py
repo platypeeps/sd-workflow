@@ -60,12 +60,12 @@ ROWS = (
     r"/api/items(/[1-9][0-9]*(/status|/notes|/cancel|/cancel-task)?)?",
     r"/api/notes/[1-9][0-9]*/(resolve|answer)",
     r"/api/reports/[1-9][0-9]*/(acknowledge|reopen)",
-    r"/api/decisions/(answer|reverse)",
-    r"/api/review/(rule|withdraw)",
+    r"/api/decisions/answer",
+    r"/api/decide/(decisions/reverse|review/(rule|withdraw))",
     r"/api/contributions/(acknowledge|dismiss|task|view)",
     r"/api/issues/(categories|view)",
     r"/api/(designs|documents)/view",
-    r"/api/(briefs|messages)/read",
+    r"/api/((briefs|messages)/read|briefs/rule)",
     r"/api/(snooze|triage/decline)",
 )
 

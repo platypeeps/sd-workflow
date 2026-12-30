@@ -2007,6 +2007,19 @@ class JiraSectionTests(StatusFixture):
             self.assertEqual(count, found[1])
         return text[found.end():].split("\n\n", 1)[0] + "\n"
 
+    def test_off_the_report_has_no_jira_section_and_the_rows_stay(self) -> None:
+        """sd:16365: Jira is a built-in plugin. A list that does not read says so; it is neither on nor off."""
+        self.seed([self.ticket("RS-9", "A ticket")])
+        path = self.home / ".config" / "sd-ai-command-pack" / "config.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"plugins_off": ["jira"]}), encoding="utf-8")
+        self.assertIsNone(self.report()["jira"])
+        self.assertNotIn(self.HEADING, self.run_tool(SD_STATUS).stdout)
+        path.write_text(json.dumps({"plugins_off": "jira"}), encoding="utf-8")
+        self.assertIn("plugins_off", self.section(self.run_tool(SD_STATUS).stdout, "unknown"))
+        path.write_text("{}", encoding="utf-8")
+        self.assertEqual(["RS-9"], [row["url"].rpartition("/")[2] for row in self.report()["jira"]["rows"]])
+
     def test_a_row_with_no_number_prints_its_key_in_a_checkout_with_no_remote(self) -> None:
         """(a) The regression for `#{row['number']:<6}` and for the slug gate.
 

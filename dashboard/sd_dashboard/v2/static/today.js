@@ -9,10 +9,10 @@
 // moved:start
 // sd:5781: an old address of a view that moved opens the view's new page, keeping its query (?row=). sd:5921: an old Today
 // view (#view=now|work|inbox|status) is this page now, so its hash leaves the address. sd:15785: the GitHub page is its
-// plugin's, at the address the registry gives (SHELL_PAGES); without the plugin nothing serves it, so that hash stays. sd:16363: Tickets too.
+// plugin's, at the address the registry gives (SHELL_PAGES); without the plugin nothing serves it, so that hash stays. sd:16363: Tickets too, and Decide (sd:16357).
 {
-  const was = (/^#view=([a-z]+)$/.exec(location.hash) || [])[1], github = window.SHELL_PAGES?.GitHub, tickets = window.SHELL_PAGES?.Tickets;
-  const moved = { decisions: '/decide#view=decisions', github: github && `${github}#view=pulls`, issues: tickets && `${tickets}#view=issues` }[was];
+  const was = (/^#view=([a-z]+)$/.exec(location.hash) || [])[1], github = window.SHELL_PAGES?.GitHub, tickets = window.SHELL_PAGES?.Tickets, decide = window.SHELL_PAGES?.Decide;
+  const moved = { decisions: decide && `${decide}#view=decisions`, github: github && `${github}#view=pulls`, issues: tickets && `${tickets}#view=issues` }[was];
   if (moved) location.replace(moved.replace('#', `${location.search}#`));
   else if (['now', 'work', 'inbox', 'status'].includes(was)) history.replaceState(null, '', `/today${location.search}`);
   // pack sd:7234: Queues and In motion are the Queue view now.
@@ -59,6 +59,9 @@ window.TODAY_PINNED = [];
   const GITHUB = window.SHELL_PAGES?.GitHub, REPOS = window.SHELL_PAGES?.Repos;
   // sd:16354: Briefs is a built-in plugin; with it off, Today has no brief to draw, nor a lane or a chip for them.
   const BRIEFS = !window.SHELL_PAGES || !!window.SHELL_PAGES.Briefs;
+  // sd:16357: with the Decide plugin off no link goes to it.
+  const DECIDE = !window.SHELL_PAGES || !!window.SHELL_PAGES.Decide;
+  if (!DECIDE) document.getElementById('foot-decide').remove();
   const SRC = { jobs: ['Jobs', 'activity', '/jobs#view=jobs', 'Schedules'], prs: ['Pull requests', 'git-pull-request', GITHUB ? `${GITHUB}#view=pulls` : '', 'GitHub'], sessions: ['Sessions', 'bot', '/machines#view=sessions', 'Machines'], repos: ['Repos', 'hard-drive-download', REPOS || '', 'Repos'],
     lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/jobs#view=reports', 'Jobs'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
@@ -1480,11 +1483,12 @@ window.TODAY_PINNED = [];
     if (D.error) return put($('digest'), html`<p class="why">The digest was not read: ${D.error}. Read again tries again.</p>`);
     // sd:6259: a job or lane read that failed leaves the failures unknown, so the card never reads as a quiet night.
     if (!D.merged.length && !D.failed.length && !D.questions && !D.unknown) return put($('digest'), html`<p class="why">Nothing merged, failed or waiting since yesterday.</p>`);
+    const waits = `${plural(D.questions, 'question')} ${D.questions === 1 ? 'waits' : 'wait'}`;
     put($('digest'), html`<ul class="lines">${D.merged.map(m => html`<li><b>${m.repo}</b>: ${m.n} merged · ${m.titles.join(', ')}${m.n > m.titles.length ? ', …' : ''}</li>`)}
       ${D.more ? html`<li>and ${plural(D.more, 'more repo')}</li>` : ''}
       ${D.failed.map(f => html`<li class="g-warning"><b>${f.what}</b> · ${f.why} · ${f.fix}</li>`)}
       ${D.unknown ? html`<li class="g-warning">Failed jobs and blocked lane entries unknown: ${D.unknown}. Read again tries again.</li>` : ''}
-      ${D.questions ? html`<li><a href="/decide?area=all">${plural(D.questions, 'question')} ${D.questions === 1 ? 'waits' : 'wait'}</a></li>` : ''}</ul>
+      ${D.questions ? html`<li>${DECIDE ? html`<a href="/decide?area=all">${waits}</a>` : waits}</li>` : ''}</ul>
       ${D.prs.length ? html`<details><summary>${plural(D.prs.length, 'merged item')}</summary><ul class="prs">${D.prs.map(p => html`<li><a href="${shell.itemHref(p.item)}">#${p.item} ${p.title}</a> · ${p.repo}${p.pr ? ` · PR #${p.pr}` : ''}</li>`)}</ul></details>` : ''}`);
   }
 

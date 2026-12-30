@@ -31,7 +31,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from sd_dashboard import server, tasks_screen, v2
 from sd_db import connect, create_item, reads, set_item_fields, upsert_repo, workflow
 from sd_db.testing.family import patch_family
-from support import NOW, ScreenCase, transition, upsert_shadow
+from support import NOW, ScreenCase, transition, upsert_shadow, with_built_ins
 from test_v2_commands import DRAWN  # type: ignore[import-not-found]
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
@@ -456,6 +456,7 @@ class TheDocuments(ScreenCase):
     def test_the_read_counts_the_open_ideas_and_lists_none(self):
         """sd:15881: 761 open ideas were 0.9 MB of a read that only counts them; Decide's own read lists them. The
         capture box still takes a repository whose rows were all left out."""
+        with_built_ins(self)
         idea = self.item("An idea", kind="idea", repo=self.repo("/repos/ideas-only"))
         parked = self.item("A parked idea", kind="idea")
         workflow.edit_item(self.connection, parked, {"parked": True}, who="operator")
@@ -1351,6 +1352,21 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
                 self.assertIn('<a href="/decide?area=all#view=followups">Followups 1</a>', out["R"]["link"])
         self.assertEqual(out["areaCounts"][""]["personal"], 2, "the seeded task and work row; its followup is Decide's")
 
+    def test_off_tasks_lists_the_ideas_and_followups(self):
+        """sd:16357: with the Decide plugin off its tabs are gone, so the board lists their rows and links no tab."""
+        self.doc = self.read()
+        row = self.doc["rows"][0]
+        self.doc["rows"] = [*self.doc["rows"], {**row, "id": 906, "title": "A hand idea", "kind": "idea"},
+                            {**row, "id": 907, "title": "Reply to the operator", "kind": "followup"}]
+        self.doc["decide"] = {"ideas": 0, "followups": 0}
+        out = self.run_page("R.off = [{ kind: 'idea' }, { kind: 'followup' }].map(t => window.shell.onDecide(t, new Set(['idea'])));"
+                            " R.board = ELS['view-board'].html; R.link = ELS['decide-link'].html;",
+                            prelude="globalThis.SHELL_PAGES = { Tasks: '/tasks' };\n")
+        self.assertEqual(out["R"]["off"], [None, None])
+        for title in ("A hand idea", "Reply to the operator"):
+            self.assertIn(title, out["R"]["board"])
+        self.assertNotIn("/decide", out["R"]["link"])
+
     def test_a_followup_a_run_filed_stays_on_the_tasks_board(self):
         """Lane review of build/sd-3311 (sd:11218): TD.shape dropped the row's `machine` flag, so the page's onDecide
         sent a run-filed followup to Decide's Followups, which leaves it out: it sat on no page."""
@@ -1394,6 +1410,7 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
     def test_the_document_counts_each_decide_tab_and_its_badge_leaves_them_out(self):
         """sd:11216: /api/tasks counts the open ideas and followups each Decide tab lists, and Tasks' badge, which no
         longer lists them, counts neither; each row carries its creation time and who owes a followup."""
+        with_built_ins(self)
         before = tasks_screen.document(self.connection, now=NOW)["attention"]
         late = create_item(self.connection, kind="followup", title="Owed and late", status="planning", due="2000-01-01")
         theirs = create_item(self.connection, kind="followup", title="They owe it", status="planning",
@@ -2005,7 +2022,7 @@ change('det-kind', 'idea'); await flush(); R.kind = DOC.rows.find(r => r.id === 
   return [200, { item, notes: [], revision: String(window.WROTE % 10).repeat(64) }]; }"""
 
     def test_the_area_field_asks_first_then_sets_or_clears_the_items_own_area(self):
-        """pack sd:8021: Task Details' Area select (Home / HOA / none) writes what `sd task edit --area` and
+        """pack sd:8021: Task Details' Area select writes what `sd task edit --area` and
         `--clear-area` write, each only after a confirm; a declined confirm writes nothing. Its Undo sets the
         own area back, not the area the repo rule gives."""
         plan = self.ids["plan"]
@@ -2015,9 +2032,10 @@ open({plan}); await flush(); R.html = ELS.details.html;
 change('det-area', 'home'); await flush(); R.declined = OUT.posts.length;
 change('det-area', 'home'); await flush(); R.set = ELS.details.html;
 await lastUndo().undo(); await flush();
-change('det-area', 'hoa'); await flush(); change('det-area', ''); await flush();""", self.AREA_ECHO)
+change('det-area', 'hoa'); await flush(); change('det-area', ''); await flush();""", self.AREA_ECHO, prelude="globalThis.SHELL_AREAS ="
+                            " [{ id: 'personal', label: 'Personal' }, { id: 'hoa', label: 'HOA' }, { id: 'home', label: 'Home' }];\n")
         self.assertEqual(self.options(out["R"]["html"], "det-area"),
-                         [("", " selected", "None"), ("home", "", "Home"), ("hoa", "", "HOA"), ("personal", "", "Personal")])
+                         [("", " selected", "None"), ("personal", "", "Personal"), ("hoa", "", "HOA"), ("home", "", "Home")])
         self.assertEqual(out["R"]["declined"], 0, "a declined confirm wrote nothing")
         self.assertIn(("home", " selected", "Home"), self.options(out["R"]["set"], "det-area"))
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
@@ -2108,20 +2126,24 @@ change('det-hotfix', 'off'); await flush(); await flush(); R.off = ELS.details.h
         [select] = re.findall(r'<select id="det-hotfix"[^>]*>', out["R"]["html"])
         self.assertIn('disabled title="the item&#39;s fields do not read', select.replace("'", "&#39;"))
 
-    def test_the_area_field_lists_personal_and_each_realm(self):
-        """pack sd:8062: Area offers None, Home, HOA, Personal and each dashboard.realms realm (SHELL_REALMS), and
-        a realm pick writes `sd task edit --area <id>`."""
+    def test_the_area_pick_lists_the_areas_the_plugins_declare_and_no_fixed_one(self):
+        """sd:16355: Area offers None, then the shell's areas (Personal and each plugin's, SHELL_AREAS), then a
+        dashboard.realms realm no plugin stands for (pack sd:8062); an own area that is none of them stays shown."""
         plan = self.ids["plan"]
         self.row("plan").update(area=None, area_set=False)
+        prelude = ("globalThis.SHELL_AREAS = [{ id: 'personal', label: 'Personal' }, { id: 'acme', label: 'Acme' }];\n"
+                   "globalThis.SHELL_REALMS = [{ id: 'acme', label: 'Row Acme' }, { id: 'lab', label: 'Lab' }, { id: 'all', label: 'All' }];\n")
         out = self.run_page(self.CHANGE + self.ASKED + f"""var YES = [true];
 open({plan}); await flush(); R.html = ELS.details.html;
-change('det-area', 'lab'); await flush();""", self.AREA_ECHO,
-                            prelude="globalThis.SHELL_REALMS = [{ id: 'work', label: 'Work' }, { id: 'lab', label: 'Lab' }];\n")
+change('det-area', 'acme'); await flush();""", self.AREA_ECHO, prelude=prelude)
         self.assertEqual(self.options(out["R"]["html"], "det-area"),
-                         [("", " selected", "None"), ("home", "", "Home"), ("hoa", "", "HOA"), ("personal", "", "Personal"),
-                          ("work", "", "Work"), ("lab", "", "Lab")])
-        self.assertEqual([p[1]["area"] for p in out["posts"]], ["lab"])
-        self.assertEqual(out["asked"][0][:3:2], [f"Area → Lab: #{plan}?", f"sd task edit {plan} --area lab"])
+                         [("", " selected", "None"), ("personal", "", "Personal"), ("acme", "", "Acme"), ("lab", "", "Lab")])
+        self.assertEqual([p[1]["area"] for p in out["posts"]], ["acme"])
+        self.assertEqual(out["asked"][0][:3:2], [f"Area → Acme: #{plan}?", f"sd task edit {plan} --area acme"])
+        self.row("plan").update(area="gone", area_set=True)
+        out = self.run_page(f"open({plan}); await flush(); R.html = ELS.details.html;", prelude="globalThis.SHELL_AREAS = undefined;\n")
+        self.assertEqual(self.options(out["R"]["html"], "det-area"),
+                         [("", "", "None"), ("gone", " selected", "gone")])
 
     def test_the_kind_changes_the_page_sends_are_ones_edit_item_takes(self):
         """sd:6231: the posts above, through `workflow.edit_item`: a followup becomes a task, and a task with a repo becomes
@@ -3691,6 +3713,15 @@ const before = OUT.gets.length; shellRun(cmd('item.email'), C.get('{plan}')); aw
                                           [why, none["jira"]["why"]]])
         self.assertEqual(why, "the item names no repository")
 
+    def test_file_jira_issue_is_not_drawn_while_the_read_names_no_jira_target(self):
+        """sd:16365. Off, the server names GitHub's target alone; a read that names no target at all still says why."""
+        plan, ask = self.ids["plan"], self.ids["ask"]
+        self.doc["issue_targets"] = {key: {"github": value["github"]} for key, value in self.doc["issue_targets"].items()}
+        shown = f"[{plan}, {ask}].map(i => ['github', 'jira'].map(k => drawn(String(i)).includes(`item.file-${{k}}-issue`)))"
+        self.assertEqual(self.run_page(DRAWN + f"R.shown = {shown};")["R"]["shown"], [[True, False]] * 2)
+        self.doc["issue_targets"] = {}
+        self.assertEqual(self.run_page(DRAWN + f"R.shown = {shown};")["R"]["shown"], [[True, True]] * 2)
+
     def test_file_issue_drafts_and_previews_and_files_once_only_on_file_issue_with_the_previewed_digest(self):
         """sd:5103. The start posts the target and the row's revision and files nothing; Details shows the exact target,
         title and body; File issue asks first, naming the target, and posts that draft's digest once."""
@@ -4882,7 +4913,7 @@ class TheQueuesMoved(unittest.TestCase):
 class TheRegistration(Registers, unittest.TestCase):
     page, section, route, api = "tasks", "Tasks", "/tasks", ("/api/tasks", "/api/tasks/start-next", "/api/tasks/start-next/run",
                                                            "/api/tasks/build/plan", "/api/tasks/build", "/api/tasks/preview", "/api/tasks/1", "/api/tasks/sweep", "/api/tasks/sweep/status",
-                                                           "/api/why")
+                                                           "/api/why", "/api/decisions/answer")
 
 
 class TheDocumentLinks(ScreenCase):

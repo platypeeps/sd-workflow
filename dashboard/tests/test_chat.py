@@ -15,7 +15,11 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_dashboard import chat, claude_env, help_screen
+from sd_dashboard import chat, claude_env, help_screen, places, v2
+from sd_dashboard.v2 import pages as registry
+from sd_dashboard.v2 import plugins as v2_plugins
+from sd_dashboard.v2.pages import Area, Page
+from sd_db import upsert_repo
 from sd_db.testing import patience
 from support import bound_from
 from test_claude_env import DOUBLE
@@ -177,6 +181,47 @@ class TheContext(ChatCase):
             status, _, answer = self.ask(scope="pack", page="Skills")
         self.assertEqual(status, 200, answer)
         self.assertEqual(self.cwd(), pack.resolve())
+
+    def test_an_areas_scope_runs_in_the_one_checkout_its_plugin_names(self):
+        """sd:16355: the area's plugin names the checkout, in its `repos` key. With none registered, or two, the run is
+        in the dashboard's own checkout: a guess would answer about the wrong one."""
+        board, second = Path(self.tmp.name) / "board", Path(self.tmp.name) / "board-two"
+        page = Page(section="Board", routes=("/board",), html="x.html", item="sd:16355", area=Area("box", realm="board"))
+        with patch.object(registry, "PAGES", [*v2.CORE, page]), patch.object(places, "plugin_repos", return_value={"board": [f"{board}*"]}):
+            self.assertEqual(chat.checkout(self.connection, "board", None), chat.CHECKOUT)
+            for made in (board, second):
+                made.mkdir()
+            upsert_repo(self.connection, str(board))
+            status, _, answer = self.ask(scope="board", page="Board")
+            self.assertEqual((status, self.cwd()), (200, board.resolve()), answer)
+            upsert_repo(self.connection, str(second))
+            self.assertEqual(chat.checkout(self.connection, "board", None), chat.CHECKOUT)
+        self.assertEqual(chat.checkout(self.connection, "board", None), chat.CHECKOUT, "no plugin, no such area")
+
+    def test_an_areas_scope_whose_checkouts_did_not_read_answers_nothing_and_says_why(self):
+        """Review of sd:16355: a failed read gave no checkout, so the run answered from the dashboard's own, unsaid."""
+        board = Path(self.tmp.name) / "board"
+        board.mkdir()
+        upsert_repo(self.connection, str(board))
+        page = Page(section="Board", routes=("/board",), html="x.html", item="sd:16355", area=Area("box", realm="board"))
+        text, locked = "sd_dashboard.setting_rows.text", ValueError("database is locked")
+        cases = (("the realms row", (None, "row", "not read: database is locked"), [{}], "database is locked"),
+                 ("a skipped realm line", ("realm|board|Board", "row", ""), [{}], "line 1: not realm|"),
+                 ("the plugin's key", (None, "row", ""), [locked], "board.repos did not read: database is locked"))
+        for name, row, keys, why in cases:
+            with self.subTest(name), patch.object(registry, "PAGES", [*v2.CORE, page]), patch(text, return_value=row), \
+                    patch("sd_dashboard.pack_call", side_effect=keys), \
+                    patch.object(v2_plugins, "LOADED", [{"prefix": "board", "repos_key": True}]), \
+                    patch.object(places, "_REPOS", {"at": float("-inf"), "found": {}}):
+                status, _, answer = self.ask(scope="board", page="Board")
+                self.assertEqual(status, 503, answer)
+                self.assertIn(why, answer["error"])
+                self.assertFalse(self.ran(), "a run started")
+        # A plugin that declares no such key is no failed read: the run is in the dashboard's own checkout.
+        with patch.object(registry, "PAGES", [*v2.CORE, page]), patch(text, return_value=(None, "row", "")), \
+                patch("sd_dashboard.pack_call", side_effect=locked), patch.object(v2_plugins, "LOADED", [{"prefix": "board", "repos_key": False}]), \
+                patch.object(places, "_REPOS", {"at": float("-inf"), "found": {}}):
+            self.assertEqual(chat.checkout(self.connection, "board", None), chat.CHECKOUT)
 
 
 class OneAtATime(ChatCase):

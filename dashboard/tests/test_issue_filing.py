@@ -2,7 +2,7 @@
 
 `claude` is a shell double named by `CLAUDE_BIN`: it journals its argv and stdin and prints the reply the test set.
 `GH_BIN` names the pack harness's `gh` shim, answering from a `FixtureRemote` on loopback, so a test asserts on the
-issues and calls that remote holds. Jira is a transport double handed to `file_jira`, or `FILERS` patched, so nothing
+issues and calls that remote holds. Jira is a transport double handed to the Jira plugin's `file_jira`, or `FILERS` patched, so nothing
 opens a socket. `HOME`, `XDG_STATE_HOME` and `SYSTEM_TOOLS_CONFIG` are disposable folders, the privacy
 patterns are synthetic, and the suite's fake `local-leak-guard/leak-guard.sh scan` reads them (sd:6044). No test reaches a model,
 GitHub, Jira or the live database.
@@ -29,6 +29,7 @@ from sd_dashboard import (
     command_journal,
     issue_filing,
     management_screen,
+    plugin_module,
     tasks_screen,
 )
 from sd_dashboard.issue_filing import REMOVED, findings, normalized, sanitize, scan
@@ -40,6 +41,7 @@ from sd_db.testing import (
     install_gh,
     patience,
 )
+from support import with_built_ins  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession
 
 SETTLE = 30
@@ -76,6 +78,8 @@ class FilingCase(BrowserSession):
             "HOME": str(self.home), "XDG_STATE_HOME": str(root / "state"), "SYSTEM_TOOLS_CONFIG": str(self.config)})
         environment.start()
         self.addCleanup(environment.stop)
+        with_built_ins(self)
+        self.jira = plugin_module("sd_jira_filing")
         for name in ("JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "LEAK_GUARD_PATTERNS"):
             os.environ.pop(name, None)
         self.checkout = root / "tool"
@@ -155,15 +159,6 @@ class TheSetting(FilingCase):
             management_screen.set_repo(self.connection, "jira-project", str(self.checkout), "OTHER", "off")
         rows = {row["path"]: row for row in management_screen.document(self.connection, now=self.now)["repos"]}
         self.assertEqual(rows[str(self.checkout)]["jira_project"], "EXAMPLE")
-
-    def test_the_route_sets_a_key_clears_it_and_refuses_a_bad_key(self):
-        body = {"path": str(self.checkout), "value": "EXAMPLE", "before": "off"}
-        status, _, got = self.post("/api/repos/jira-project", body)
-        self.assertEqual((status, got["value"], got["before"]), (200, "EXAMPLE", "off"))
-        self.assertEqual(self.post("/api/repos/jira-project", {**body, "value": "lower", "before": "EXAMPLE"})[0], 400)
-        status, _, got = self.post("/api/repos/jira-project", {**body, "value": "off", "before": "EXAMPLE"})
-        self.assertEqual((status, got["value"]), (200, "off"))
-        self.assertIsNone(repos.jira_project(self.connection, str(self.checkout)))
 
     def test_the_tasks_read_carries_each_repositorys_targets_once_or_why_each_is_off(self):
         """sd:15863: every row carried its repository's targets, 560 KB of a 3.4 MB read; the read holds them once
@@ -932,7 +927,7 @@ class TheConfirm(FilingCase):
                "JIRA_API_TOKEN": "not-a-token"}
 
         def filer(target, title, body):
-            return issue_filing.file_jira(target, title, body, transport=transport, environ=env)
+            return self.jira.file_jira(target, title, body, transport=transport, environ=env)
 
         with patch.dict(issue_filing.FILERS, {"jira": filer}):
             status, _, done = self.confirm(run)
@@ -961,13 +956,13 @@ class TheConfirm(FilingCase):
             calls.append((url, body))
             if url.endswith("/rest/api/3/issue"):
                 return None, "Jira returned 502 Bad Gateway"
-            mine = issue_filing._adf(run["body"])
-            return {"issues": [{"key": "EXAMPLE-5", "fields": {"description": issue_filing._adf("Same title, not ours.")}},
+            mine = self.jira._adf(run["body"])
+            return {"issues": [{"key": "EXAMPLE-5", "fields": {"description": self.jira._adf("Same title, not ours.")}},
                                {"key": "OTHER-6", "fields": {"description": mine}},
                                {"key": "EXAMPLE-6", "fields": {"description": mine}}], "isLast": True}, ""
 
-        with patch.dict(issue_filing.FILERS, {"jira": lambda t, ti, b: issue_filing.file_jira(t, ti, b, transport, env)}), \
-                patch.dict(issue_filing.FINDERS, {"jira": lambda t, ti, s: issue_filing.find_jira(t, ti, s, transport, env)}):
+        with patch.dict(issue_filing.FILERS, {"jira": lambda t, ti, b: self.jira.file_jira(t, ti, b, transport, env)}), \
+                patch.dict(issue_filing.FINDERS, {"jira": lambda t, ti, s: self.jira.find_jira(t, ti, s, transport, env)}):
             status, _, done = self.confirm(run)
         self.assertEqual(status, 200, done)
         self.assertEqual((done["state"], done["ref"]), ("linked", "jira:EXAMPLE-6"))
@@ -982,12 +977,12 @@ class TheConfirm(FilingCase):
         since = datetime.datetime(2026, 10, 1, tzinfo=datetime.UTC)
         for payload in ([1], {"issues": [1]}, {"issues": [{"key": "EXAMPLE-1", "fields": [1]}]}):
             with self.subTest(payload=payload), self.assertRaises(issue_filing.Unknown):
-                issue_filing.find_jira(target, "token", since, transport=lambda *a, p=payload: (p, ""), environ=env)
+                self.jira.find_jira(target, "token", since, transport=lambda *a, p=payload: (p, ""), environ=env)
 
     def test_jira_without_its_variables_files_nothing_and_names_them(self):
         target = {"kind": "jira", "project": "EXAMPLE"}
         with self.assertRaises(issue_filing.NotFiled) as caught:
-            issue_filing.file_jira(target, "t", "b", transport=lambda *a: self.fail("a request left"), environ={})
+            self.jira.file_jira(target, "t", "b", transport=lambda *a: self.fail("a request left"), environ={})
         self.assertIn("JIRA_BASE_URL", str(caught.exception))
 
     def test_jira_status_errors_file_nothing_and_a_broken_connection_is_unknown(self):
@@ -1004,9 +999,9 @@ class TheConfirm(FilingCase):
                                ("the request to Jira failed: RemoteDisconnected", issue_filing.Unknown),
                                ("could not reach Jira: timeout", issue_filing.Unknown)):
             with self.subTest(error=error), self.assertRaises(outcome):
-                issue_filing.file_jira(target, "t", "b", transport=lambda *a, e=error: (None, e), environ=env)
+                self.jira.file_jira(target, "t", "b", transport=lambda *a, e=error: (None, e), environ=env)
         with self.assertRaises(issue_filing.Unknown):
-            issue_filing.file_jira(target, "t", "b", transport=lambda *a: ({"key": "OTHER-1"}, ""), environ=env)
+            self.jira.file_jira(target, "t", "b", transport=lambda *a: ({"key": "OTHER-1"}, ""), environ=env)
 
 
 class TheCleanup(unittest.TestCase):

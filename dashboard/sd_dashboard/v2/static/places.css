@@ -1,8 +1,8 @@
-/* Places: the HOA and Home pages' views and a realm place's (places.js). Tokens only.
+/* Places: an area page's views and a realm place's (places.js). Tokens only.
  * The view switch is the shell's (shell.js view:start); each place view is one section
  * head and one ledger (shell.css .ledger), as Your issues draws its rows (issues.css). A brief, report or task row is
- * selected in place (aria-selected, shell.css) and its Details fill the pane (sd:5620, sd:5636, sd:5635); HOA's Tasks rows
- * are hoa.js's.
+ * selected in place (aria-selected, shell.css) and its Details fill the pane (sd:5620, sd:5636, sd:5635); a page that draws
+ * its own Tasks rows styles them.
  * Hallmark · component: place view · genre: modern-minimal · theme: design.md instrument panel
  * states: default · hover (the row link or button) · focus (link, button and switch) · active (pressed view) · selected (a brief, report or task row) · loading (Reading…) ·
  * error (▨ Not read, with the reason) · empty (a row naming what was looked for) · filtered (Open | All, shell.css .filters, sd:5752) */
@@ -21,7 +21,7 @@
 .place-rows td { vertical-align: top; height: auto; padding-block: var(--space-xs); }
 .place-rows .ref, .place-rows .when, .place-rows .job, .place-rows .num { white-space: nowrap; font: 400 var(--text-xs)/1.35 var(--font-data); color: var(--color-ink-2); }
 .place-rows .num { text-align: right; }
-/* sd:5752: the row's act (shell.commands.rowActions), its acknowledge first, as hoa.css sets HOA's own ledgers. */
+/* sd:5752: the row's act (shell.commands.rowActions), its acknowledge first, as an area page sets its own ledgers. */
 .place-rows .act { width: 1%; white-space: nowrap; text-align: right; }
 .place-rows .what { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 .place-rows .lead { min-width: 0; overflow-wrap: anywhere; color: var(--color-ink-2); }
@@ -77,7 +77,7 @@
   .place-rows .what button { min-height: var(--row-touch); line-height: var(--row-touch); }
 }
 
-/* Attachments (sd:6690, sd:8112): an HOA or Home asset's Drive folder in Details; pictures as thumbnails, the rest as links. */
+/* Attachments (sd:6690, sd:8112): a plugin asset's Drive folder in Details; pictures as thumbnails, the rest as links. */
 .attach-list { margin: 0 0 var(--space-sm); padding: 0; list-style: none; display: grid; gap: var(--space-xs); }
 .attach-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); min-width: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
 .attach-list .k { color: var(--color-muted); font: 400 var(--text-2xs)/1 var(--font-data); }
