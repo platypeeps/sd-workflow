@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from ... import pack_module
 
-__all__ = ["Action", "Api", "Area", "PAGES", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
+__all__ = ["Action", "Api", "Area", "PAGES", "PARTS", "Page", "Read", "Setting", "Upload", "attention", "collect", "place_views"]
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,8 @@ class Api:
     registry test requests. A route refuses a query string unless `query` is true. `limit` is the most bytes a POST's
     body may hold, as `routes.Route.limit`; 0 is the server's own bound (`server.MAX_BODY`). `session` false is for a raw
     read (`Page.raw`) alone (sd:16320): it answers with no session and gets no database connection, so its address must
-    be one that only a read with a session hands out, as a design file's is.
+    be one that only a read with a session hands out, as a design file's is. `post` true (sd:16358) hands `write` the whole
+    `routes.Post`, the request's path and the server's backends with its principal, in place of the principal.
     """
 
     path: str = ""
@@ -70,6 +71,7 @@ class Api:
     query: bool = False
     limit: int = 0
     session: bool = True
+    post: bool = False
 
     def matches(self, path: str) -> bool:
         return path == self.path if self.path else re.fullmatch(self.pattern, path) is not None
@@ -136,7 +138,8 @@ class Area:
 
 @dataclass(frozen=True)
 class Page:
-    """One v2 page. `routes[0]` is the address the rail opens."""
+    """One v2 page. `routes[0]` is the address the rail opens. A plugin's part with no page of its own (sd:16358) names no
+    route and no `html`, and holds writes and their `commands` alone: it is in `PARTS`, never in `PAGES`."""
 
     section: str
     routes: tuple[str, ...]
@@ -216,3 +219,6 @@ def collect(paths, package: str) -> tuple[Page, ...]:
 
 #: Every registered page.
 PAGES = collect(__path__, __name__)
+
+#: The plugins' parts with no page of their own (`v2.extend`).
+PARTS: tuple[Page, ...] = ()

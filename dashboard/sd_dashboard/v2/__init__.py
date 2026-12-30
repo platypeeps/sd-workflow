@@ -78,8 +78,16 @@ def _enumerate() -> dict[str, str]:
 ASSETS = _enumerate()
 
 
-def herdr() -> str:
-    """Why Fix, Grill and the other herdr commands cannot start a session here, or "" (sd:11306): `SHELL_HERDR`."""
+def sessions() -> bool:
+    """Whether the Sessions plugin serves (sd:16358). Off, nothing here starts a Claude session or asks herdr for one."""
+    return any(part.section == "Sessions" for part in registry.PARTS)
+
+
+def herdr() -> str | None:
+    """Why Fix, Grill and the other herdr commands cannot start a session here, or "" (sd:11306): `SHELL_HERDR`. None while
+    the Sessions plugin is off: no page draws them then."""
+    if not sessions():
+        return None
     from ..fix_session import HERDR
 
     return "" if os.access(HERDR, os.X_OK) and HERDR.is_file() else "herdr not installed: local-herdr/herdr.sh is missing"
@@ -339,7 +347,8 @@ def extend(pages, assets: dict[str, tuple[bytes, str]], html: dict[str, str]) ->
     `PAGES`, `SECTIONS`, `ASSETS` and `VERSIONS` change in place, so a module that imported them sees the change.
     Nothing here reads a file: `plugins.load` read them, inside its per-plugin failure boundary.
     """
-    registry.PAGES = CORE + tuple(pages)
+    registry.PAGES = CORE + tuple(entry for entry in pages if entry.routes)
+    registry.PARTS = tuple(entry for entry in pages if not entry.routes)
     PAGES.clear()
     PAGES.update({route: entry.html for entry in registry.PAGES for route in entry.routes})
     SECTIONS.clear()
@@ -377,7 +386,7 @@ def api(path: str):
 
 def action(path: str):
     """The registered write that answers a POST at `path`, or None; a write v1 posts too stays in `action_route`."""
-    for entry in registry.PAGES:
+    for entry in (*registry.PAGES, *registry.PARTS):
         for route in entry.api:
             if route.write and route.matches(path):
                 return route
