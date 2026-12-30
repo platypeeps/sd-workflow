@@ -30,7 +30,8 @@ from sd_dashboard.v2.pages import Read
 from sd_db import skills_catalog
 from sd_db.writes import record_skill_use
 from support import ScreenCase
-from test_v2_metrics import METRICS_JS
+from test_v2_commands import DRAWN  # type: ignore[import-not-found]
+from test_v2_metrics import METRICS_JS, PLUGIN
 from test_v2_nav_split import moved
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
@@ -698,6 +699,18 @@ shellRun(cmd('skill.run'), C.get('sd-used')); FIELD_VALUES.repo = '/repos/widget
                          ([["/api/actions/run", {"action": "skill.run", "skill": "sd-used", "repo": "/repos/widget"}]], ["skill.run", "skill.run"]))
         self.assertEqual(out["toasts"][-1][0], "Run skill · exit 0 · the output is in Details")
 
+    def test_off_sessions_the_page_draws_no_run_and_no_adopt_with_claude(self):
+        """sd:16358: both start a session. Evaluate, which fetches and shows a skill, stays, and the bar filters on `run x`."""
+        look = (self.OPEN_PANEL + DRAWN + "window.SHELL_HERDR = %s; R.row = drawn('sd-used').includes('skill.run');"
+                " ELS['adopt-btn'].listeners.click[0](); R.panel = ELS.details.html;"
+                " ELS.shift.value = 'run sd-used'; ELS.shift.listeners.input[0](); R.as = ELS['shift-as'].html;")
+        on, off = (self.run_page(look % herdr)["R"] for herdr in ("''", "null"))
+        self.assertEqual((on["row"], "Or adopt with Claude" in on["panel"], "ad-run" in on["panel"]), (True, True, True))
+        self.assertEqual((off["row"], "Or adopt with Claude" in off["panel"], "ad-run" in off["panel"]), (False, False, False))
+        self.assertIn(">Evaluate</button>", off["panel"])
+        self.assertIn("<b>sd-used</b>", on["as"])
+        self.assertIn("the catalog", off["as"])
+
     def test_adopt_asks_first_and_posts_the_parsed_source(self):
         """sd:5887: the panel's Adopt runs sd-skill-adopt through /api/actions/run with owner/repo/path; a bad source posts nothing."""
         url = "https://github.com/o/r/tree/main/skills/x"
@@ -1285,7 +1298,7 @@ class TheUsage(Pack, ScreenCase):
             self.assertIn(f'<section id="{section}"', page)
         self.assertFalse((V2 / "skills.html").exists())
         self.assertEqual(views(METRICS_JS), ["cost", "flow", "review", "spend"])  # sd:11196; by name (operator 2026-12-24)
-        self.assertNotIn("view-skills", (V2 / "metrics.html").read_text(encoding="utf-8"))
+        self.assertNotIn("view-skills", (PLUGIN / "metrics.html").read_text(encoding="utf-8"))
         self.assertNotIn("skills", metrics_screen.document(self.connection, now=NOW))
 
     def test_an_old_metrics_skills_address_opens_usage_with_its_query(self):

@@ -15,7 +15,7 @@
   }
 
   // Fix (sd:3456): a herdr workspace in the item's checkout with claude on it, a builder session for a task and a debug
-  // session for a report. It asks first, naming that, and posts /api/items/<id>/fix with the row's revision through
+  // session for a report. It asks first, naming that, and posts /api/sessions/items/<id>/fix with the row's revision through
   // post(o, path), which answers the server's reply. A post with no answer may have started a session, so it says that. No Undo:
   // a session runs on. `item(o)` is the item id; `report(o)` is true for a report.
   // pack sd:7783: `again(o)` reads the page again after a launch that may have noted its cause on the item (`noted`), so
@@ -23,15 +23,17 @@
   // sd:6964: `login(o)` is a report's expired login (job_failures.login): no session can sign in for the operator, so Fix
   // then opens that login's row on Jobs > Schedules, where Sign in is, and asks nothing first.
   // sd:11306: sections.js sets SHELL_HERDR to why herdr cannot start a session here, or ''; each herdr command is then off.
-  const noHerdr = () => window.SHELL_HERDR || '';
+  // sd:16358: null is the Sessions plugin off: no page draws a herdr command (`hidden`, shell.js), and none runs.
+  const noSessions = () => window.SHELL_HERDR === null;
+  const noHerdr = () => noSessions() ? 'the Sessions plugin is off' : window.SHELL_HERDR || '';
   function fix(on, { item, report, login = () => null, when = () => true, post, again = () => {} }) {
-    return { id: `${on}.fix`, on, label: 'Fix', does: o => login(o) ? 'Opens the expired login\'s row on Jobs, where Sign in is.' : report(o) ? 'Asks first, then opens a Claude session (herdr) to fix this report.' : 'Asks first, then opens a Claude session (herdr) to build this item.', key: 'f', risk: 'safe', askFirst: o => !login(o), executes: true, icon: 'bot', when: o => (!login(o) && noHerdr()) || when(o),
+    return { id: `${on}.fix`, on, label: 'Fix', hidden: o => noSessions() && !login(o), does: o => login(o) ? 'Opens the expired login\'s row on Jobs, where Sign in is.' : report(o) ? 'Asks first, then opens a Claude session (herdr) to fix this report.' : 'Asks first, then opens a Claude session (herdr) to build this item.', key: 'f', risk: 'safe', askFirst: o => !login(o), executes: true, icon: 'bot', when: o => (!login(o) && noHerdr()) || when(o),
       cli: o => login(o) ? `no CLI: opens ${login(o).href}` : 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
-      sends: o => login(o) ? `GET ${login(o).href}` : `POST /api/items/${item(o)}/fix {revision}`,
+      sends: o => login(o) ? `GET ${login(o).href}` : `POST /api/sessions/items/${item(o)}/fix {revision}`,
       consequence: o => report(o)
         ? `Opens a Claude session on report #${item(o)} in herdr. It finds the cause, fixes it, and acknowledges the report after a clean run.`
         : `Opens a Claude session on #${item(o)} in herdr, in the item's repo. It builds the change in its own folder and sends it to the merge queue.`,
-      run: o => login(o) ? (location.href = login(o).href, `Jobs opens on ${login(o).row ? login(o).row.replace(/^cred:/, '') : 'Credentials'}`) : Promise.resolve().then(() => post(o, `/api/items/${item(o)}/fix`)).then(
+      run: o => login(o) ? (location.href = login(o).href, `Jobs opens on ${login(o).row ? login(o).row.replace(/^cred:/, '') : 'Credentials'}`) : Promise.resolve().then(() => post(o, `/api/sessions/items/${item(o)}/fix`)).then(
         out => `Fix started · #${item(o)} · ${out.fix.session} session in herdr pane ${out.fix.pane}`,
         err => { if (noted(err)) again(o); throw err.status ? err : new Error(`no answer (${err.message}), so whether a session started is not known; look in herdr before you press Fix again`); }) };
   }
@@ -49,7 +51,7 @@
       post: (o, path) => window.shell.post(path, { revision: o.filedRevision }) });
     return { ...inner, when: o => noHerdr() || !!o.slug || 'no github.com remote: there is no alerts page to fix from',
       does: 'Asks first, files a task in this repo, then opens a Claude session to fix it.',
-      sends: o => `POST /api/items {ref: dependabot:${o.slug}}, then POST /api/items/<id>/fix {revision}`,
+      sends: o => `POST /api/items {ref: dependabot:${o.slug}}, then POST /api/sessions/items/<id>/fix {revision}`,
       consequence: o => `Files a task in ${o.facts.Repository} for ${o.slug}'s ${o.facts.Shown} open Dependabot alerts (reused while one is open), `
         + 'then opens a Claude session there (herdr): it merges an open Dependabot pull request, or updates the dependency itself.',
       run: o => window.shell.post('/api/items', { title: `Dependabot: ${o.facts.Shown} open alerts in ${o.slug}`, repo: o.repo_path, ref: `dependabot:${o.slug}`,
@@ -73,11 +75,11 @@
   function grill(on, step, { item, ready, post, again = () => {} }) {
     const g = GRILL[step];
     return { id: `${on}.${step === 'ask' ? 'grill' : 'apply-answers'}`, on, label: g.label, does: g.does,
-      icon: 'bot', risk: 'safe', askFirst: true, executes: true, when: o => noHerdr() || ready(o),
+      icon: 'bot', risk: 'safe', askFirst: true, executes: true, hidden: noSessions, when: o => noHerdr() || ready(o),
       cli: () => 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
-      sends: o => `POST /api/items/${item(o)}/fix {grill: "${step}", revision}`,
+      sends: o => `POST /api/sessions/items/${item(o)}/fix {grill: "${step}", revision}`,
       consequence: o => g.consequence(item(o)),
-      run: o => Promise.resolve().then(() => post(o, `/api/items/${item(o)}/fix`, { grill: step })).then(
+      run: o => Promise.resolve().then(() => post(o, `/api/sessions/items/${item(o)}/fix`, { grill: step })).then(
         out => `${g.label} started · #${item(o)} · herdr pane ${out.fix.pane}`,
         err => { if (noted(err)) again(o); throw err.status ? err : new Error(`no answer (${err.message}), so whether a session started is not known; look in herdr before you press ${g.label} again`); }) };
   }
@@ -87,11 +89,11 @@
   // true or why not; `post(o, path, body)` answers the server's reply.
   function applyReview(on, { item, ready, post, again = () => {} }) {
     return { id: `${on}.apply-review`, on, label: 'Apply review', does: 'Asks first, then has Claude fix the draft for each review finding.',
-      icon: 'bot', risk: 'safe', askFirst: true, executes: true, when: o => noHerdr() || ready(o),
+      icon: 'bot', risk: 'safe', askFirst: true, executes: true, hidden: noSessions, when: o => noHerdr() || ready(o),
       cli: () => 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
-      sends: o => `POST /api/items/${item(o)}/fix {apply: "adversarial", revision}`,
+      sends: o => `POST /api/sessions/items/${item(o)}/fix {apply: "adversarial", revision}`,
       consequence: o => `Opens a Claude session on #${item(o)} in the piece's repo (herdr). For each review finding, it fixes the draft or says why not, and records each answer with the review. The edit stays uncommitted for you to read; nothing is published.`,
-      run: o => Promise.resolve().then(() => post(o, `/api/items/${item(o)}/fix`, { apply: 'adversarial' })).then(
+      run: o => Promise.resolve().then(() => post(o, `/api/sessions/items/${item(o)}/fix`, { apply: 'adversarial' })).then(
         out => `Apply review started · #${item(o)} · herdr pane ${out.fix.pane}`,
         err => { if (noted(err)) again(o); throw err.status ? err : new Error(`no answer (${err.message}), so whether a session started is not known; look in herdr before you press Apply review again`); }) };
   }
@@ -103,12 +105,12 @@
   function refreshGate(on, gate, { item, ready, running, post, again = () => {} }) {
     const [label, skill, file] = REFRESH[gate];
     return { id: `${on}.${gate}`, on, label, does: `Asks first, then has Claude run ${skill} on the piece; it rewrites ${file}.`,
-      icon: 'rotate-ccw', risk: 'safe', askFirst: true, executes: true, busy: o => !!running(o),
+      icon: 'rotate-ccw', risk: 'safe', askFirst: true, executes: true, hidden: noSessions, busy: o => !!running(o),
       when: o => noHerdr() || (running(o) ? `running since ${running(o)}; the lamp turns when ${file} lands` : ready(o)),
       cli: () => 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
-      sends: o => `POST /api/items/${item(o)}/fix {refresh: "${gate}", revision}`,
+      sends: o => `POST /api/sessions/items/${item(o)}/fix {refresh: "${gate}", revision}`,
       consequence: o => `Opens a Claude session on #${item(o)} in the piece's repo (herdr). It runs ${skill} and rewrites ${file}; nothing is committed or published.`,
-      run: o => Promise.resolve().then(() => post(o, `/api/items/${item(o)}/fix`, { refresh: gate })).then(
+      run: o => Promise.resolve().then(() => post(o, `/api/sessions/items/${item(o)}/fix`, { refresh: gate })).then(
         out => `${label} started · #${item(o)} · herdr pane ${out.fix.pane}`,
         err => { if (noted(err)) again(o); throw err.status ? err : new Error(`no answer (${err.message}), so whether a session started is not known; look in herdr before you press ${label} again`); }) };
   }

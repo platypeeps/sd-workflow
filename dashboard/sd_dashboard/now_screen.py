@@ -996,7 +996,8 @@ def track(connection: sqlite3.Connection, now: str, *, rows: list[dict], briefs:
     except (SdDbError, sqlite3.Error, KeyError, TypeError) as failure:
         return {"error": str(failure) or "the delivered, planned and blocked items could not be read"}
     marks = {
-        "landed": within({"at": _utc(row["at"]), "id": f"item:{row['id']}", "item": row["id"],
+        # The delivery's own time, as Activity's wall reads it: a later close by hand is not a landing (sd:16450).
+        "landed": within({"at": _utc(row.get("landed") or row["at"]), "id": f"item:{row['id']}", "item": row["id"],
                           "what": f"sd:{row['id']} {row.get('title') or ''}".strip()} for row in delivered),
         "jobs": within({"at": row.get("at"), "id": row["id"], "what": row["what"]}
                        for row in rows if row["kind"] == "job" and row.get("state") == "failed"),
@@ -1329,6 +1330,10 @@ def _document(connection: sqlite3.Connection, *, now: str, fleet, jobs, jev, her
     except (SdDbError, sqlite3.Error) as failure:
         items, work_error = [], str(failure) or "the work items could not be read"
     work, work_snoozed = snooze.split("today", items, snoozes)
+    from . import v2
+
+    if herdr is None and not v2.sessions():  # off: nothing asks herdr (sd:16358)
+        herdr = list
     active = active_sessions.document(connection, now=now, sessions=kept.get("sessions") or {},
                                       sessions_error=sources["sessions"], herdr=herdr)
     # When each fleet area was read, and why its newest read failed, from the server's snapshot (sd:4955).
