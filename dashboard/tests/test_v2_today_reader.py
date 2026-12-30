@@ -531,6 +531,18 @@ class TheTimeline(ReaderCase):
         self.assertIn("0 jobs failed, 0 sessions live", plot)
         self.assertNotIn("brief", plot)
 
+    def test_off_the_timeline_draws_no_activity_lane_and_reads_none(self):
+        """sd:16359: with the Activity plugin off nothing answers `/api/activity`, so its lanes go and no link names it."""
+        self.doc["track"] = self.TRACK
+        out = self.run_page("showTimeline(); await flush(); range('7d'); await flush();" + self.DRAWN + "R.key = ELS.flowkey.html;",
+                            before="window.SHELL_PAGES = { Today: '/today', Briefs: '/briefs' };\n",
+                            after=self.ANSWER % json.dumps(self.ACTIVITY))
+        self.assertEqual(out["gets"], ["/api/now"])
+        self.assertEqual(re.findall(r'<text class="lane-l" x="0" y="\d+">(\w+)</text>', out["R"]["plot"]), ["Landed", "Jobs", "Briefs", "Live"])
+        self.assertIn('aria-label="Last 7 days: 2 landed, 0 jobs failed, 0 briefs filed, 0 sessions live"', out["R"]["plot"])
+        self.assertNotIn("/activity", out["R"]["plot"] + out["R"]["rows"] + out["R"]["key"])
+        self.assertIn("<li>Landed today</li>", out["R"]["key"])
+
     def test_the_timeline_carries_the_activity_lanes_under_todays(self):
         out = self.run_timeline("R.before = ELS['track-plot'].html; showTimeline(); await flush();" + self.DRAWN)
         self.assertEqual(out["gets"], ["/api/now", "/api/activity?range=7d"], "Activity is read once the Timeline shows")
@@ -2071,6 +2083,35 @@ ROWS_EL.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dat
         bare = self.run_page(body)
         self.assertNotIn("Open Repos", bare["R"]["repos"])
         self.assertNotIn("/management", bare["R"]["repos"])
+
+    def test_today_links_to_machines_only_where_that_page_is(self):
+        """sd:16361: Machines is a built-in plugin. Off, a session row's Details has no link to its Sessions view, and the
+        line under the lists does not send the reader there for the findings."""
+        self.assertRegex((V2 / "today.html").read_text(encoding="utf-8"),
+                         r'<span id="foot-machines">[^\n]*<a href="/machines">Machines</a>[^\n]*</span>')
+        spy = "document.getElementById('foot-machines').remove = () => { OUT.gone = true; };\n"
+        body = BAR + ACT + """DOC0.needs.push(DARK('sessions')); refresh(); await flush();
+ROWS_EL.listeners.click[0]({ target: { closest: s => s === 'tr[data-id]' ? { dataset: { id: 'dark:sessions' } } : null } }); R.details = ELS.details.html;"""
+        there = self.run_page(body, before=spy + "window.SHELL_PAGES = { Machines: '/machines' };\n")
+        self.assertIn('<a href="/machines#view=sessions">Open Sessions in Machines</a>', there["R"]["details"])
+        self.assertNotIn("gone", there)
+        off = self.run_page(body, before=spy + "window.SHELL_PAGES = { Today: '/today' };\n")
+        self.assertIn("dark:sessions", off["R"]["details"])
+        self.assertNotIn("/machines", off["R"]["details"])
+        self.assertTrue(off.get("gone"))
+
+    def test_the_foot_reads_whole_with_decide_or_machines_off(self):
+        """sd:16361: Decide and Machines are both built-in plugins, and each takes its own part of the line with it."""
+        [foot] = re.findall(r'<p class="foot" id="foot">(.*?)</p>', (V2 / "today.html").read_text(encoding="utf-8"))
+        decide, machines, last = ("The decisions and review questions wait on Decide.", "The findings wait on Machines.",
+                                  "sd today prints the full status.")
+        for off, said in (((), [decide, machines, last]), (("decide",), [machines, last]), (("machines",), [decide, last]),
+                          (("decide", "machines"), [last])):
+            with self.subTest(off=off):
+                left = foot
+                for name in off:
+                    left = re.sub(rf'<span id="foot-{name}">.*?</span>', "", left)
+                self.assertEqual(re.sub(r"<[^>]+>", "", left), " ".join(said))
 
     def test_a_broken_row_with_no_fix_gains_one_on_the_row_and_in_details(self):
         """pack sd:8113: a broken row no Fix serves (the pull request collector) shows review-and-fix among its icons and

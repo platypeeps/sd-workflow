@@ -2202,7 +2202,7 @@ change('det-exp', 'of:7'); await flush(); change('det-exp', ''); await flush();
 open({ask}); await flush(); R.ask = ELS.details.html;
 change('det-exp-row', ' https://example.test/3cff52b15782806aacb0ca0c8f41524b '); await flush();
 change('det-exp-row', ''); await flush(); change('det-exp', 'off'); await flush();
-open({port}); await flush(); R.port = ELS.details.html;""", self.ECHO)
+open({port}); await flush(); R.port = ELS.details.html;""", self.ECHO.replace("/api/items/", "/api/project/items/"))
         html = out["R"]["plan"]
         self.assertIn('<h3><label for="det-exp">Experiments</label> ', html)
         self.assertIn('<select id="det-exp" class="fld"><option value="" selected>not projected</option>'
@@ -2215,10 +2215,10 @@ open({port}); await flush(); R.port = ELS.details.html;""", self.ECHO)
         self.assertIn('<p class="why" id="det-exp-off">this sd_db has no projection; update the command pack.</p>', out["R"]["port"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
         self.assertEqual(bodies, [
-            (f"/api/items/{plan}/experiment", {"experiment": ["of:7"]}),
-            (f"/api/items/{ask}/experiment", {"experiment": ["row:https://example.test/3cff52b15782806aacb0ca0c8f41524b"]}),
-            (f"/api/items/{ask}/experiment", {"experiment": ["new"]}),
-            (f"/api/items/{ask}/experiment", {"experiment": ["off"]})])
+            (f"/api/project/items/{plan}/experiment", {"experiment": ["of:7"]}),
+            (f"/api/project/items/{ask}/experiment", {"experiment": ["row:https://example.test/3cff52b15782806aacb0ca0c8f41524b"]}),
+            (f"/api/project/items/{ask}/experiment", {"experiment": ["new"]}),
+            (f"/api/project/items/{ask}/experiment", {"experiment": ["off"]})])
         msgs = [t[0] for t in out["toasts"]]
         self.assertIn(f"#{plan} experiments → of:7 · sd task edit {plan} --experiment 'of:7'", msgs)
         self.assertIn(f"#{ask} experiments → new · sd task edit {ask} --experiment 'new'", msgs)
@@ -3436,12 +3436,17 @@ R.shown = D.html; R.before = OUT.posts.length; D.returnValue = 'start'; D.onclos
         self.assertNotIn("view=sessions", out["R"]["shown"])
         self.assertEqual(out["posts"], [])
         full = dict(self.START_PLAN, running=6, room=0, start=[], refusal="6 builders run already; the cap is 6. Stalled: "
-                    "research b4211 (3h 0m). End a session in Machines > Sessions to free its slots",
+                    "research b4211 (3h 0m). End a session to free its slots",
                     holders=[{"session": "research", "repo": "research", "agent": "b4211", "state": "stalled", "age": 10800}])
         out = self.start_next(full, "[500, { error: 'not called' }]")
         self.assertIn("Stalled: research b4211 (3h 0m).", out["R"]["shown"])
         self.assertIn('<a class="btn quiet" href="/machines#view=sessions">Open Machines › Sessions</a>', out["R"]["shown"])
         self.assertEqual(out["posts"], [])
+        # sd:16361: with the Machines plugin off nothing serves that page, so the refusal stands with no link to it.
+        with patch.object(type(self), "START", "window.SHELL_PAGES = { Tasks: '/tasks' };\n" + self.START):
+            off = self.start_next(full, "[500, { error: 'not called' }]")["R"]["shown"]
+        self.assertIn("Stalled: research b4211 (3h 0m).", off)
+        self.assertNotIn("/machines", off)
         queued = "[200, { queued: [{ id: 7, item: 11 }, { id: 8, item: 12 }], kickstart: { ok: true } }]"
         out = self.start_next(dict(self.START_PLAN, room=3), queued, count="3")
         self.assertEqual(len(out["posts"][0][1]["items"]), 2)  # the plan listed two; a count past them sends no more
@@ -4242,14 +4247,14 @@ R.msg = await cmd('item.apply').run(O, { notes: ['71', '73'] }).then(v => v.text
                  "entries": [{"name": "inspect", "label": "Inspect", "argv": ["/bin/x"], "screens": ["item"], "mutates": False,
                               "scope": "worktree", "placeholders": {}}]}
 
-    def registered(self, execute, prepare="[200, { execution: { note: 31 }, builds: [] }]"):
+    def registered(self, execute, prepare="[200, { execution: { note: 31 }, builds: [] }]", **page):
         port = self.ids["port"]
         inventory = {**self.INVENTORY, "item": port, "revision": self.row("port")["revision"]}
         answer = f"""(path) => path.startsWith('/api/palette?') ? [200, {json.dumps(inventory)}]
   : path === '/api/palette/prepare' ? {prepare} : path === '/api/palette/31/execute' ? {execute} : [404, {{ error: 'no answer' }}]"""
-        return self.run_page(f"""window.shell.ask = async a => ({{ yes: true, values: {{ command: 'inspect' }} }});
+        return self.run_page(f"""R.asked = []; window.shell.ask = async a => {{ R.asked.push(a.body || ''); return {{ yes: true, values: {{ command: 'inspect' }} }}; }};
 open({port}); await flush(); R.on = cmd('item.registered').when(C.get('{port}')); const reads = OUT.gets.length;
-cmd('item.registered').run(C.get('{port}')); await flush(); R.reads = OUT.gets.slice(reads);""", answer)
+cmd('item.registered').run(C.get('{port}')); await flush(); R.reads = OUT.gets.slice(reads);""", answer, **page)
 
     def reread(self, out, why):
         port = self.ids["port"]
@@ -4265,6 +4270,16 @@ cmd('item.registered').run(C.get('{port}')); await flush(); R.reads = OUT.gets.s
         self.assertEqual(out["posts"][0][1]["revision"], self.row("port")["revision"])
         self.reread(out, "after the run")
         self.assertIn(["Inspect ended with exit 0 · output in Activity", False], out["toasts"])
+
+    def test_off_a_registered_command_names_no_activity(self):
+        """sd:16359: with the Activity plugin off there is no page that holds the output, so no word sends the reader there."""
+        said = []
+        for execute in ("[200, { exit_code: 0 }]", "[504, { error: 'the command timed out' }]"):
+            out = self.registered(execute, prelude="globalThis.SHELL_PAGES = { Tasks: '/tasks' };\n")
+            said += [out["toasts"][-1][0], out["R"]["asked"][-1]]
+        self.assertEqual(said, ["Inspect ended with exit 0", "Runs now in the item's checkout.",
+                                "Inspect outcome unknown: the command timed out. Check what it did before running it again.",
+                                "Runs now in the item's checkout."])
 
     def test_a_registered_command_reads_the_rows_again_after_a_queued_build(self):
         out = self.registered("[500, {}]", prepare="[200, { execution: { note: 31 }, builds: [{ id: 8 }] }]")

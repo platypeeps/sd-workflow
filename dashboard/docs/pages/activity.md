@@ -1,5 +1,14 @@
 # Activity
 
+It is a built-in plugin (sd:16359), in the pack's `plugins/activity/`. Turned
+off in Settings, under Plugins, the page, its reads and its files answer 404
+after a restart, the sidebar has no entry, Today's Timeline draws none of its
+lanes, and Tasks names no Activity after Run registered command.
+`sd_dashboard/activity_screen.py` stays in the core, as Notes reads its merges,
+and so do the job retry and the reconcile this page posts.
+A command's output is `GET /api/activity/executions/<note>?offset=`; the older
+address, `/api/executions/<note>`, answers 404.
+
 Activity is at `/activity` (sd:2111): one timeline of the last 24 hours, as an
 annunciator and a ledger banded by hour. Its lane per kind moved to Today's
 Timeline (pack sd:7681), so Activity has no Cadence view. `GET /api/activity`

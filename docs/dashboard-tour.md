@@ -29,7 +29,7 @@ What needs you, and what waits on a ruling.
     The Topics button opens the research topics the briefs follow, at `/briefs/topics`.
     It is a built-in plugin, off on a new install: Settings, under Plugins, turns it on or off.
 - **Decide**: the questions and rulings that wait on you, and the Ideas and Followups queues. It is a built-in plugin, off on a new install: Settings, under Plugins, turns it on or off.
-- **Messages**: the Slack messages that the watchers flagged. It is a built-in plugin, off on a new install: Settings, under Plugins, turns it on or off.
+- **Messages**: the Slack messages that the watchers flagged. It is a built-in plugin, and Slack, which feeds it, is another. Both are off on a new install: Settings, under Plugins, turns each on or off.
 
 ### Work
 
@@ -74,9 +74,9 @@ The state of the machines and the jobs.
 
 Each entry answers one question. A plugin can add its own pages under one.
 
-- **Activity**: what happened? The merges, runner work and jobs of the last 24 hours.
+- **Activity**: what happened? The merges, runner work and jobs of the last 24 hours. It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Jobs**: what runs on a schedule, and what did it say? Its views are Reports, Schedules, Facets and Cadence. It is a built-in plugin: Settings, under Plugins, turns it off.
-- **Machines**: are the machines well? Its views are Overview (the hub and its satellites), This machine, Services and Sessions.
+- **Machines**: are the machines well? Its views are Overview (the hub and its satellites), This machine, Services and Sessions. It is a built-in plugin: Settings, under Plugins, turns it off.
 - **Metrics**: what does it cost, and how fast is it? Spend, delivery flow, review quality, cost and attention, and the settled contributions. It is a built-in plugin: Settings, under Plugins, turns it off.
 
 ### Settings and Help

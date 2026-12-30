@@ -38,7 +38,7 @@ A module without `PAGE` fails the load, so keep helper code in `pages/lib/`, a f
 The fields of `Page` a module may set. The first four are required:
 
 - `section`: the page's name in the sidebar. It must differ from the name of every registered core page and of every other loaded plugin page.
-- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first. A part with no page of its own sets `routes=()` and `html=""`, and may then set only `api`, with writes alone, `commands` and `preview`.
+- `routes`: the addresses the page serves, each under `/<prefix>`. The sidebar opens the first. A part with no page of its own sets `routes=()` and `html=""`, and may then set only `api`, `commands`, `settings`, `messages` and `preview`.
 - `html`: the page's HTML file, inside the `pages` folder.
 - `item`: a reference to the work item behind the page. The core does not check it.
 - `api`: the page's API routes, each an `Api` at `/api/<prefix>` or under `/api/<prefix>/`.
@@ -52,6 +52,7 @@ The fields of `Page` a module may set. The first four are required:
 - `raw`: GETs outside `/api/`, each an `Api` with a read alone under `/<prefix>/`: a redirect, a download or a file. It answers a page's session alone. `session=False` on that `Api` opens it to a request with no session, such as a sandboxed page's own loads: it then gets no database connection, and its address must hold a token that only a read with a session hands out.
 - `preview`: the id of a work item still in progress. The page loads only where the preview switch names that item; left out, it always loads.
 - `area`, `issues` and `events`: the sidebar place, the Tickets rows and the Activity kind, all below.
+- `messages`: what the plugin feeds the Messages page, [below](#feed-messages).
 
 The loader sets `name`, the module's own name; a module does not.
 
@@ -68,7 +69,7 @@ Files in `pages/static/` serve at `/ui/<prefix>/<name>`.
 Mark each element that draws a credential (a signed link, a token, a sign-in code) with `data-secret`, and give a command whose line holds one `secret: true`: a feedback snapshot leaves both out.
 
 The dashboard reads plugins once, at its start.
-A plugin that breaks a rule above is skipped whole, and Machines names why, under This machine. The other pages keep serving.
+A plugin that breaks a rule above is skipped whole, and its view in Settings, under Plugins, says why. The other pages keep serving.
 
 ## Read state
 
@@ -110,7 +111,7 @@ The sidebar lists a view named Overview first, then the rest by name. Give a sta
 `Page(issues=fn)` adds rows to "Your tickets" on the Tickets dashboard. `fn(read)` returns rows of `{key, title}`.
 A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`. Tickets is a built-in plugin: while it is off, nothing calls `fn`.
 
-`Page(events=fn)` adds one kind to Activity and one lane to the Timeline on Today, named after the page. Activity gives it a lamp, a filter and a count.
+`Page(events=fn)` adds one kind to Activity and one lane to the Timeline on Today, named after the page. Both need the built-in plugin Activity on. Activity gives it a lamp, a filter and a count.
 `fn(read)` returns rows of `{key, time, title, state}`. A row may also carry `detail` and `url`.
 
 - `key` names the row within your plugin, once per row. Another plugin may use the same key.
@@ -221,7 +222,7 @@ A manifest's `interface` names the version the plugin was written for, and the p
 - **A newer one:** `sd plugin add` and `sd plugin update` refuse. Update the pack, or pin an older commit of the plugin with `sd plugin update <prefix> --commit SHA`.
 - **One the pack no longer serves:** both refuse. Update the plugin, by the table below.
 
-An installed plugin can fall out of range when the pack moves. Only its pages stop, and Machines names why; the other plugins go on.
+An installed plugin can fall out of range when the pack moves. Only its pages stop, and its view in Settings, under Plugins, says why; the other plugins go on.
 
 The version rises when a form plugins use is replaced or removed. A new manifest key, `Page` field or importable name does not raise it.
 Each pull request that raises it adds a row here. The names in the pack are `INTERFACE` and `INTERFACE_OLDEST`, in `lib/sd_pack/sd_main_base.py`:
@@ -257,12 +258,26 @@ The starter is four files. Edit them in this order:
 
 There is no template repository: the command writes the current [interface version](#interface-versions), and a copy would fall behind it.
 
+## Feed Messages
+
+`messages=` takes a function. Messages calls `messages(read)` on each read of its page and draws the answer beside the other sources':
+
+- `watchers`: a list of groups, each as `sd_db.messages.read` gives it, with `watcher`, `unread`, `mark` and the lists `messages`, `mentioned`, `attention` and `recent`. A group's `owner`, a plugin prefix, picks its area; without one it is Personal.
+- `problems`, `list`, `mentions` and `digest`: optional. They are the watch list's bad lines, the setting rows Messages links to, and the newest digest brief.
+
+Mark read posts `{watcher, to}` to the plugin's own write at `/api/<prefix>/read`. A plugin that sets `messages` without that write is skipped.
+A source that fails, or answers in another form, is named on the page as Partly read; the other sources still show.
+The built-in Slack plugin, at `plugins/slack/`, is the example.
+
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Skills, at `plugins/skills/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Metrics, at `plugins/metrics/`, Tickets, at `plugins/issues/`, Jira, at `plugins/jira/`, Decide, at `plugins/decide/`, and Jobs, at `plugins/jobs/`, are built in; each is also a plugin to read as an example.
-Sessions has no page. It answers Fix, and turning it off also takes away each button that starts a Claude session.
-Jira has no page either. Off, no sync asks Jira, no list shows a Jira ticket, and a task has no File Jira issue.
+Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Skills, at `plugins/skills/`, Vault, at `plugins/vault/`, Sessions, at `plugins/sessions/`, Metrics, at `plugins/metrics/`, Tickets, at `plugins/issues/`, Jira, at `plugins/jira/`, Decide, at `plugins/decide/`, Machines, at `plugins/machines/`, Activity, at `plugins/activity/`, Publishing, at `plugins/publish/`, Experiments, at `plugins/project/`, Slack, at `plugins/slack/`, and Jobs, at `plugins/jobs/`, are built in; each is also a plugin to read as an example.
+Sessions, Jira, Publishing, Experiments and Slack have no page.
+Sessions answers Fix, and turning it off also takes away each button that starts a Claude session.
+With Jira off, no sync asks Jira, no list shows a Jira ticket, and a task has no File Jira issue.
+Publishing answers Publish to and Publish now on Documents and Briefs. Experiments answers the Experiments field on a task.
+Slack feeds Messages; with it off, Messages stays and says that nothing feeds it, and `sd reports messages` refuses.
 
 A new install, made with `sd_install.py --solo`, starts with every built-in off. On any other machine each one is on until you turn it off.
 In Settings, under Plugins, **Built in** lists each one with Turn off or Turn on.

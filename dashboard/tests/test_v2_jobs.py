@@ -48,7 +48,7 @@ class Off(Collectors, BrowserSession):
 
     def test_the_older_read_addresses_answer_404(self):
         self.assertEqual({path: self.status(path) for path in ("/api/reports", "/api/health/jobs")}, {"/api/reports": 404, "/api/health/jobs": 404})
-        self.assertEqual((self.status("/api/health/status"), self.status("/api/health/summary")), (200, 200))
+        self.assertEqual((self.status("/api/health/checkouts"), self.status("/api/health/summary")), (200, 200))
 
     def test_the_schedules_read_carries_the_credentials_area_and_the_jobs_and_takes_no_query(self):
         status, _, body = self.request("/api/jobs/schedules", headers={"Cookie": self.cookie})

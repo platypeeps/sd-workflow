@@ -208,7 +208,7 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 - **You see.** `dashboard.sh: unset, its @secret did not resolve: ...`, or `secret ... gave no answer within 10 s`.
 - **Why.** The secret store was locked, slow or offline when the dashboard started. Only the parts that need that value stop.
-- **Fix.** Wait: the dashboard tries again in the background. When Machines says `no more tries`, unlock the store and restart the dashboard. If it comes back, use a `keychain:` reference for that value.
+- **Fix.** Wait: the dashboard tries again in the background. When Machines, a built-in plugin, says `no more tries`, unlock the store and restart the dashboard. If it comes back, use a `keychain:` reference for that value.
 - **Check.** The warning is gone from Machines. [Security](configuration.md#security) says how tools read secrets.
 
 ## Plugins
@@ -217,20 +217,20 @@ These entries are on [Troubleshooting a Mac](troubleshooting-mac.md).
 
 - **You see.** Its page is missing, or a message such as `a page module did not import`, `did not answer within` or `the plugin is written for interface ...`.
 - **Why.** The dashboard reads plugins once, at its start. It skips one that fails and shows the rest.
-- **Fix.** Run `sd plugin list`; then fix the cause that Machines names.
+- **Fix.** Run `sd plugin list`; then fix the cause its view in Settings, under Plugins, names.
   - Not in the list: `sd plugin add PATH`.
   - A newer interface: update the pack, or run `sd plugin update NAME --commit SHA` with an older commit.
   - No answer: the plugin's folder is on a disk that is slow or not connected.
 
   Then restart the dashboard.
-- **Check.** The page is in the sidebar, and Machines names no skipped plugin.
+- **Check.** The page is in the sidebar, and its view in Settings names no cause.
 
 ### A built-in page is off
 
-- **You see.** Messages, Designs, Notes, Briefs, Skills, Learning, Metrics, Tickets, Decide or Jobs is not in the sidebar and its address, such as `/messages`, is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`. With Briefs off, Today shows no briefs line and Jobs has no Cadence view. With Vault off, Learning is gone, and Notes shows no daily note and no Vault section. With Metrics off, Today's spend line and the Usage list link no Metrics. With Sessions off, no row shows Fix, Skills shows no Run, and Sign in for a login that needs a Claude session answers `the Sessions plugin is off` with the line to run in a terminal. With Tickets off, no area page counts tickets and Settings lists no ticket categories. With Jira off, Tickets, Tracked and Today show no Jira ticket, `sd status` has no Jira section, a task has no File Jira issue, and `sd db repo jira-project` answers `Jira is off on this machine, so nothing was written`. With Decide off, Tasks lists the ideas and followups. With Jobs off, the scheduled jobs still run and Today still lists their reports, but Fix on a report of an expired login is off, as its Sign in is on Jobs.
+- **You see.** Messages, Designs, Notes, Briefs, Skills, Learning, Metrics, Tickets, Decide, Machines, Activity or Jobs is not in the sidebar and its address, such as `/messages`, is not found, or `sd reports messages` says `Messages is off on this machine, so nothing was written`, or `Slack is off` in its place. With Slack off, Messages says `Nothing feeds Messages`. With Briefs off, Today shows no briefs line and Jobs has no Cadence view. With Vault off, Learning is gone, and Notes shows no daily note and no Vault section. With Metrics off, Today's spend line and the Usage list link no Metrics. With Sessions off, no row shows Fix, Skills shows no Run, and Sign in for a login that needs a Claude session answers `the Sessions plugin is off` with the line to run in a terminal. With Tickets off, no area page counts tickets and Settings lists no ticket categories. With Jira off, Tickets, Tracked and Today show no Jira ticket, `sd status` has no Jira section, a task has no File Jira issue, and `sd db repo jira-project` answers `Jira is off on this machine, so nothing was written`. With Decide off, Tasks lists the ideas and followups. With Activity off, the Timeline on Today draws no lane for merges, runs, reviews or commands. With Publishing off, Documents and Briefs show no Publish to, Publish now or Destination, no copy is queued for Drive or Notion, and `sd writing publication-status` and the other publication verbs say `Publishing is off on this machine, so nothing was written`. With Experiments off, a task shows no Experiments field, and `sd task edit N --experiment` refuses the same way. With Jobs off, the scheduled jobs still run and Today still lists their reports, but Fix on a report of an expired login is off, as its Sign in is on Jobs.
 - **Why.** The built-in plugin is off on this machine: a new install starts that way, or someone turned it off. Its settings and rows stay.
-- **Fix.** In Settings, under Plugins, press **Turn on** beside it under Built in; Learning is in Vault. Then restart the dashboard.
-- **Check.** `sd plugin list` shows it as built-in, and the page is in the sidebar; for Sessions, Fix is on a task's row; for Jira, `sd shadow sync` names `jira`. Run the refused command again: it wrote nothing.
+- **Fix.** In Settings, under Plugins, press **Turn on** beside it under Built in; Learning is in Vault, and Messages needs Slack too. Then restart the dashboard.
+- **Check.** `sd plugin list` shows it as built-in, and the page is in the sidebar; for Sessions, Fix is on a task's row; for Jira, `sd shadow sync` names `jira`; for Publishing, Publish to is in a brief's Details; for Experiments, the field is in a task's Details. Run the refused command again: it wrote nothing.
 
 ### A plugin does not update
 

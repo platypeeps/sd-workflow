@@ -12,7 +12,7 @@
 // Rows: the areas health_screen.document builds from the fleet child (worktree registrations),
 // Operations > Ports' reader (ports), the nightly credentials heartbeat (sd:2203) and
 // health_collectors (disk and merged branches, sd:2202 and sd:2204, and the machine-setup doctor, sd:3393).
-// Branch protection and Security moved to the GitHub page (sd:11202, protection.js). This machine also draws /api/health/toolbox, the other agents and drift (Management > Machine
+// Branch protection and Security moved to the GitHub page (sd:11202, protection.js). This machine also draws /api/machines/toolbox, the other agents and drift (Management > Machine
 // until sd:11202), as markup.tile draws it.
 // Ported from the design source's products/system/designs/v2/health page, its stylesheet and script, at d82daa1.
 // An area with no reader shows as unknown with what it does not read, never as a clean lamp.
@@ -100,8 +100,8 @@ function human(schedule) {
   const OWNER = !window.PAGE_VIEWS;
   window.PAGE_VIEWS = (window.PAGE_VIEWS || []).concat([{ id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br', 'gone'] },
     { id: 'jobs', label: 'Schedules', key: 's', api: '/api/jobs/schedules', areas: ['cred'] },
-    { id: 'status', label: 'Services', key: 's', api: '/api/health/status', areas: ['stat'] },
-    { id: 'machine', label: 'This machine', key: 't', api: '/api/health/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
+    { id: 'status', label: 'Services', key: 's', api: '/api/machines/status', areas: ['stat'] },
+    { id: 'machine', label: 'This machine', key: 't', api: '/api/machines/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
   // sd:15784: a view is on the page that holds its panel. Jobs holds Schedules, Machines This machine and Services; Checkouts
   // is the GitHub plugin's page (its document loads this script with the one panel).
   ].filter(v => document.getElementById(`view-${v.id}`)));
@@ -117,13 +117,15 @@ function human(schedule) {
   let SUMMARY = null, VIEW = null, showing = 'findings', repos = 'managed';
   const S = {}, readers = {}; // each view's last reading and its reader
   // The Machine view's chooser (sd:9757): the hub first, then each machine with a stored reading. The viewer's pick is
-  // kept in localStorage; the hub is no ?host=, another machine its stored reading at /api/health/machine?host=<name>.
+  // kept in localStorage; the hub is no ?host=, another machine its stored reading at /api/machines/machine?host=<name>.
   const HOST_KEY = 'health.machine';
   let host = '';
   const kept = () => { try { return localStorage.getItem(HOST_KEY) || ''; } catch (_) { return host; } };
   host = kept();
   const sourceOf = view => MINE.find(v => v.id === view).api;
-  const machineSource = () => host ? `/api/health/machine?host=${encodeURIComponent(host)}` : '/api/health/machine';
+  // sd:16361: Machines' badge is remembered by its own address, so while that page is served its address is the one read here.
+  const SUMMARY_AT = window.SHELL_PAGES?.Machines ? '/api/machines/summary' : '/api/health/summary';
+  const machineSource = () => host ? `/api/machines/machine?host=${encodeURIComponent(host)}` : '/api/machines/machine';
   function chooseHost(value) {
     const hub = S.machine?.DOC?.machines?.hub;
     host = value === hub ? '' : value;
@@ -201,7 +203,7 @@ function human(schedule) {
   // The Machine view's jobs and agents (sd:11202, Management > Machine until then): sd_tile.py toolbox, this Mac's alone,
   // so a satellite's stored reading leaves it out. Read when the view first opens and on Read again.
   let TOOLBOX = null;
-  const readToolbox = () => shell.getJSON('/api/health/toolbox').then(d => { TOOLBOX = d; }, e => { TOOLBOX = { error: e.message }; })
+  const readToolbox = () => shell.getJSON('/api/machines/toolbox').then(d => { TOOLBOX = d; }, e => { TOOLBOX = { error: e.message }; })
     .then(() => { if (VIEW === 'machine') apply(); });
   const toolbox = () => VIEW !== 'machine' || DOC?.host ? '' : html`<section class="area" id="toolbox" aria-labelledby="h-toolbox">
     <div class="sec-head"><h2 id="h-toolbox">${I('monitor')}Jobs and agents</h2><p class="tally">This Mac's other agents and setup drift${JOBS ? html` · its scheduled jobs are in <a href="${JOBS}#view=jobs">Jobs &gt; Schedules</a>` : ''}</p></div>
@@ -446,7 +448,7 @@ function human(schedule) {
   // The summary: every lamp, the badge and each view's count of rows that want you, read at start and again after a view's
   // read. A failed one clears the strip; a view with an area not read has no count.
   let summarized = Promise.resolve();
-  const readSummary = () => summarized = shell.getJSON('/api/health/summary').then(doc => { SUMMARY = doc; }, () => { SUMMARY = null; })
+  const readSummary = () => summarized = shell.getJSON(SUMMARY_AT).then(doc => { SUMMARY = doc; }, () => { SUMMARY = null; })
     .then(() => {
       attention(); lamps();
       // A chosen machine's tab counts its own areas alone: the view shows no other.
@@ -688,7 +690,7 @@ function human(schedule) {
     C.register(
       // sd:5886: a doctor or credentials row runs its read and shows it in Details; every other check reads Health again.
       { id: 'check.recheck', on: 'check', label: 'Re-check', does: o => RECHECK.test(o.id) ? 'Runs this check again and shows its output in Details.' : 'Reads the view again.', key: 'e', icon: 'rotate-ccw', risk: 'safe', executes: true, primary: () => true,
-        cli: o => o.cli, sends: o => RECHECK.test(o.id) ? `POST /api/actions/run {action: check.run, row: ${o.id}}` : 'GET /api/health/summary',
+        cli: o => o.cli, sends: o => RECHECK.test(o.id) ? `POST /api/actions/run {action: check.run, row: ${o.id}}` : `GET ${SUMMARY_AT}`,
         run: o => RECHECK.test(o.id) ? run(o, 'check.run', { row: o.id }) : (load(), 'Reading the view again') },
       // pack sd:6684: a doctor row runs the doctor again, and Fix files its finding in the system repo, or reuses the open item
       // with its ref, then starts a builder on it through the item's Fix (commands.js).

@@ -4,7 +4,7 @@
 const { html, put, plural, cells, tile } = window.markup;
 // sd:5080: the areas are the shell's views (shell.js, view:start): the shell draws the switch, keeps #view=<id> and the
 // last choice, and fires 'shell:view'. Each lamp shows its view. Set before shell.js reads it.
-// sd:15772: the rail's Area pick narrows Repos; each registered repo carries its `area` (pages/machines.py).
+// sd:15772: the rail's Area pick narrows Repos; each registered repo carries its `area` (fleet_routes.py).
 // sd:15784: a view is on the page that holds its panel. Machines holds Overview and Sessions; Repos is the GitHub plugin's
 // page (its document loads this script with the one panel). REPOS_AT is where a repo's settings open from here.
 // sd:15977: Machines holds health.js's views too. The first script to declare a view owns the badge and the subhead; while
@@ -12,6 +12,8 @@ const { html, put, plural, cells, tile } = window.markup;
 const HAS = id => !!document.getElementById(`view-${id}`);
 // sd:16360: with the Jobs plugin off nothing here leads to it.
 const JOBS = !window.SHELL_PAGES || !!window.SHELL_PAGES.Jobs;
+// sd:16361: the Machines plugin serves these objects' commands, so with it off the Repos document lists none of them.
+const SERVED = !window.SHELL_PAGES || !!window.SHELL_PAGES.Machines;
 const REPOS_AT = HAS('repos') ? '' : (window.SHELL_PAGES?.Repos || '');
 if (HAS('repos')) window.PAGE_AREAS = 'repos';
 const OWNER = !window.PAGE_VIEWS;
@@ -590,12 +592,12 @@ const colOf = field => field === 'runner-merge' ? 'runner_merge' : 'managed';
 // let a selection or a ?row= link survive a read. A pending proposal is the page's own and stays until it is withdrawn.
 function objects() {
   const out = ALL.map(r => ({ id: `repo:${r.path}`, type: 'repo', label: r.name, path: r.path, row: r }));
-  (CLAUDE?.sessions || []).forEach(r => out.push({ id: `cs:${r.id}`, type: 'claude session', label: r.name || r.id, sid: r.id, pid: r.pid, row: r }));
+  if (SERVED) (CLAUDE?.sessions || []).forEach(r => out.push({ id: `cs:${r.id}`, type: 'claude session', label: r.name || r.id, sid: r.id, pid: r.pid, row: r }));
   if (SESS) out.push(...SESS.processes.map((p, i) => ({ id: `proc:${i}`, type: 'process', label: p.command })));
   out.push({ id: 'repos:git', type: 'git state', label: 'Git state' });
-  if (SATS?.satellites.length) out.push({ id: 'sats:request', type: 'satellite refresh', label: 'Refresh satellites', request: SATS.request },
+  if (SERVED && SATS?.satellites.length) out.push({ id: 'sats:request', type: 'satellite refresh', label: 'Refresh satellites', request: SATS.request },
     ...SATS.satellites.map(x => ({ id: `sat:${x.host}`, type: 'satellite', label: x.host })));
-  if (UPLOAD?.set_up) out.push({ id: 'upload:link', type: 'upload link', label: `${UPLOAD.prefix} upload link`, state: UPLOAD.link_state });
+  if (SERVED && UPLOAD?.set_up) out.push({ id: 'upload:link', type: 'upload link', label: `${UPLOAD.prefix} upload link`, state: UPLOAD.link_state });
   return [...out, ...pending];
 }
 const registeredWhy = o => o.row.registered || 'register this repo first (sd db repo add)';
@@ -697,7 +699,7 @@ function registerCommands() {
     // runs inside its session's process, so a stalled agent ends with its session; the confirm names each agent that does.
     { id: 'cs.end', on: 'claude session', label: 'End session', does: 'Ends the Claude session; its current turn and all its helpers stop.', key: 'e', icon: 'square', risk: 'confirm',
       primary: o => o.row.agents.some(a => a.state === 'stalled'), when: o => o.pid != null || 'claude agents gave no pid, so there is nothing to signal',
-      cli: o => `kill -TERM ${o.pid}`, executes: true, sends: o => `POST /api/claude-sessions/end {"id":"${o.sid}","pid":${o.pid}}`,
+      cli: o => `kill -TERM ${o.pid}`, executes: true, sends: o => `POST /api/machines/sessions/end {"id":"${o.sid}","pid":${o.pid}}`,
       consequence: endWhat, run: o => landing(endSession(o), v => `${v.ended === 'already gone' ? 'Already gone' : 'End requested'} · ${o.label}`) },
   );
 }
@@ -708,9 +710,9 @@ function endWhat(o) {
     + `${r.safe.state === 'yes' ? '' : ` Safe to exit: ${r.safe.state}${r.safe.why.length ? ` · ${r.safe.why.join('; ')}` : ''}.`}`
     + ` Commits and files in its checkouts stay${r.watches.length ? `; ${plural(r.watches.length, 'lane watch', 'lane watches')} it started ${r.watches.length === 1 ? 'is' : 'are'} not signalled` : ''}.`;
 }
-async function endSession(o) { const got = await window.shell.post('/api/claude-sessions/end', { id: o.sid, pid: o.pid }); await reread(); return got; }
-async function refreshSatellites() { const got = await window.shell.post('/api/satellites/refresh', {}); await reread(); return got; }
-async function regenerateUpload() { const got = await window.shell.post('/api/shared-upload/regenerate', {}); await reread(); return got; }
+async function endSession(o) { const got = await window.shell.post('/api/machines/sessions/end', { id: o.sid, pid: o.pid }); await reread(); return got; }
+async function refreshSatellites() { const got = await window.shell.post('/api/machines/satellites/refresh', {}); await reread(); return got; }
+async function regenerateUpload() { const got = await window.shell.post('/api/machines/upload/regenerate', {}); await reread(); return got; }
 // Land (sd:5104): no git state, an unread tree or nothing new is the off reason; the server reads the tree again anyway.
 const landWhy = o => { const g = o.row.git;
   if (!o.row.registered) return 'register this repo first (sd db repo add)';
@@ -869,7 +871,7 @@ function uploadSection() {
         : html`<p class="why">Regenerate signs a link for uploads under ${u.prefix} that works for 7 days. Each file is public at <code>${u.public}</code>.</p>`}`}`;
 }
 // ---------- Machines (sd:15772): the hub over its satellites ----------
-// One card per machine, from readings the dashboard already keeps: Health's Machine view of each host (/api/health/machine,
+// One card per machine, from readings the dashboard already keeps: Health's Machine view of each host (/api/machines/machine,
 // and ?host= for a satellite's stored one), the satellites' last refresh (SATS) and the repos each machine lands (REPOS'
 // lane host). A card opens its Details: its findings, its facts, where to look next and what to run. Nothing here writes
 // but Refresh satellites and the upload link's Regenerate (sd:5108), which were the Deploys view's until sd:15772.
@@ -894,13 +896,13 @@ function readMachine(host) {
   if (!FLEET || FLEET.docs.has(host)) return;
   const mine = fleetRun;
   FLEET.docs.set(host, null);
-  shell.getJSON(`/api/health/machine?host=${encodeURIComponent(host)}`).then(d => d, e => ({ error: e.message }))
+  shell.getJSON(`/api/machines/machine?host=${encodeURIComponent(host)}`).then(d => d, e => ({ error: e.message }))
     .then(d => { if (mine === fleetRun && FLEET?.docs.has(host)) { FLEET.docs.set(host, d); fleetRead(host); } });
 }
 function readFleet() {
   const mine = ++fleetRun;
   FLEET = { hub: HERE, docs: new Map([[HERE, null]]) }; fleetWhy = '';
-  return shell.getJSON('/api/health/machine').then(hub => {
+  return shell.getJSON('/api/machines/machine').then(hub => {
     if (mine !== fleetRun) return;
     const name = hub.machines?.hub || HERE, others = (hub.machines?.hosts || []).filter(h => h !== name), was = FLEET.docs;
     FLEET = { hub: name, docs: new Map([[name, hub], ...others.filter(h => was.has(h)).map(h => [h, was.get(h)])]) };
@@ -955,7 +957,7 @@ function machineCard(m) {
 function renderMachines() {
   const el = document.getElementById('view-machines'); if (!el) return;
   if (!FLEET) {
-    put(el, html`<div class="sec-head"><h2 id="machines-h">Overview</h2></div>${unknown('The machines were not read', fleetWhy, '/api/health/machine')}${uploadSection()}`);
+    put(el, html`<div class="sec-head"><h2 id="machines-h">Overview</h2></div>${unknown('The machines were not read', fleetWhy, '/api/machines/machine')}${uploadSection()}`);
     shell.view.count('machines', null); return;
   }
   const all = fleet(), hub = all.find(m => m.hub), sats = all.filter(m => !m.hub), n = sats.length;

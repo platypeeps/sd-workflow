@@ -337,8 +337,7 @@ class ThePluginHooks(Hooks):
                         named.add(node.value)
         self.assertIn("dashboard.realms", named)
         with_built_ins(self)
-        declared = {entry.key for page in v2.registry.PAGES for entry in page.settings}
-        self.assertEqual(sorted(named - settings_screen.core_keys() - declared), [])
+        self.assertEqual(sorted(named - settings_screen.core_keys() - set(v2.settings())), [])
 
     def test_a_setting_takes_no_key_a_manifest_declares(self):
         """`sd config set` holds a manifest's key to its `pattern`; the Dashboard section's save would pass it by."""

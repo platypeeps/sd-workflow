@@ -2,19 +2,28 @@
 
 Messages is at `/messages` (sd:11382): the original messages the Slack
 watchers read, one group per watcher on the watch list. The list is the
-setting row `dashboard.message_watchers`, one name per line, on the Messages
+setting row `dashboard.message_watchers`, one name per line, on the Slack
 view of Settings.
 
 It is a built-in plugin (sd:16113), in the pack's `plugins/messages/`. Turned
 off in Settings, under Plugins, its page and its reads answer 404 after a
 restart, and `sd reports messages` refuses; its rows and settings stay.
 
+Slack, in `plugins/slack/`, is a built-in plugin of its own (sd:15850) with
+no page: it feeds Messages. A plugin feeds it with `Page.messages`
+(`docs/plugins.md`, Feed Messages), and `GET /api/messages` joins the
+answers: `watchers` holds every group with its `source`, and `sources` each
+plugin's `name`, `list`, `problems`, `mentions` and `digest`. With no source
+on, the read's `state` is `unset`; a source that failed makes it `partial`,
+or `down` when none answered, and `reason` names it. With Slack off,
+`sd reports messages` refuses too.
+
 A line under the heading links the newest Slack Daily Digest brief
 (sd:13441), the routine brief `<YYYY-MM-DD> - Slack Daily Digest`, at
 `/items/<id>`, marked new while unread. With none filed, no line shows.
-The read gives it as `digest`: `{item, date, new}`, or null.
+Slack gives it as `digest`: `{item, date, new}`, or null.
 
-`GET /api/messages` (`sd_db.messages.read`) gives each group its summary,
+Slack (`sd_db.messages.read`) gives each group its summary,
 the one the watcher keeps, its read mark, how many messages are new, every
 new message up to 300 (oldest filed first) and its newest 50 read ones.
 New means filed after the read mark, whatever the sent time. A group
@@ -22,7 +31,7 @@ with new messages opens; its summary comes
 first, then its threads, newest first, each reply under its first message.
 The operator's own messages show as You.
 
-Mark read posts `/api/messages/read` with the group's `mark`, the newest
+Mark read posts `/api/slack/read` with the group's `mark`, the newest
 new message the page shows, so it clears no message the page did not show.
 The mark is a `view` row keyed `messages:<watcher>`, a message row id of
 that watcher; an older mark moves nothing, and any other number is refused.

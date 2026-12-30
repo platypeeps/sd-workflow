@@ -40,7 +40,7 @@
       // sd:5064: a codex review of the brief's item, in the background; its own brief lists the tasks to pick.
       window.commands.adversarialReview('brief', { payload: o => ({ kind: 'brief', target: o.item }) }),
       // sd:5102: Publish to (the item's fields.publish) and Publish now, declared once in commands.js.
-      ...window.commands.publishCommands('brief', { base: '/api/briefs', payload: o => ({ item: o.item }), reread,
+      ...window.commands.publishCommands('brief', { base: '/api/publish/briefs', payload: o => ({ item: o.item }), reread,
         cli: () => 'no sd verb: the dashboard writes the brief\'s fields.publish and queues it through sd-research-kit' }),
     );
 
