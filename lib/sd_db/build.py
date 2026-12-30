@@ -205,6 +205,7 @@ from .build_claim import room as room
 from .build_claim import room_for as room_for
 from .build_claim import set_paused as set_paused
 from .build_claim import set_pickup as set_pickup
+from .build_claim import shared_files as shared_files
 from .build_claim import stop_on_blocks as stop_on_blocks
 from .build_claim import unclaimed as unclaimed
 from .build_claim import unread as unread
