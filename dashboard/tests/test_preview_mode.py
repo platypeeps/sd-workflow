@@ -29,7 +29,16 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2 import pages, plugins
-from sd_db import build, connect, pr_attention, repos, teammate, upsert_repo, writes
+from sd_db import (
+    activity_reads,
+    build,
+    connect,
+    pr_attention,
+    repos,
+    teammate,
+    upsert_repo,
+    writes,
+)
 from sd_db.database import transaction
 from sd_db.migrate import initialise
 from support import NOW, ScreenCase, with_built_ins  # type: ignore[import-not-found]
@@ -450,6 +459,16 @@ class ThePanel(PreviewCase):
         self.entry("a", "merged", item=self.train, branch="landed", finished_at="2026-01-02T01:00:00Z")  # enqueued by hand
         self.assertEqual(sorted(self.slices()), [("landed", "feat: a", ""), *(
             ("waiting", name, "built, not in the lane") for name in ("enqueuing", "fixing", "lost", "reviewing"))])
+
+    def test_a_branch_with_no_diff_holds_no_slice(self):
+        """Its review refused an empty diff, so nothing waits to land, whatever an earlier run of the branch left."""
+        self.served()
+        blocked = {"scope": build.SCOPE, "status": "blocked", "step": "reviewing", "outcome": "blocked"}
+        self.run_of(self.train, "one", released="2026-01-01T01:00:00+00:00", **blocked)
+        empty = self.run_of(self.train, "one", created="2026-01-02T00:00:00+00:00", released="2026-01-02T01:00:00+00:00", **blocked)
+        self.connection.execute("UPDATE runner_run SET detail = ? WHERE build = ?", (
+            f"build run r ended at step reviewing: {activity_reads.NO_DIFF} at 0123456789ab: nothing to review; see /o", empty))
+        self.assertEqual(self.slices(), [])
 
     def test_a_landed_members_slice_stays_landed_when_its_lead_runs_again(self):
         """Lane review of build/sd-5252: a delivered member keeps its `run_count`, so its lead's later run is not its own."""
