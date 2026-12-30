@@ -9,7 +9,7 @@ note from a vault of the test's own (sd:3426), or a named state. The page
 reads no mail and no runs (sd:5289); `notes_screen.workspace` stays for Draft
 email and Today's mail tile, which the mail plugin serves (sd:13652).
 
-Quick notes (sd:2549) are `sdw.quick-note` store items: `/api/notes/quick`
+Quick notes (sd:2549) are store items of a plugin's `quick-note` kind: `/api/notes/quick`
 lists them through `sd store list`, and `/api/notes/quick/add` keeps one
 through `sd store add`, after the server enforces the kind's rules. Each is
 the pack's own function in the server's process (sd:15112), run here against a
@@ -301,21 +301,6 @@ class ThePage(NoVault, BrowserSession):
         status, _, out = self.post(f"/api/notes/{note}/resolve", {"revision": workflow.item_state(self.connection, item)["revision"]})
         self.assertEqual(status, 200, out)
 
-    def test_off_capture_idea_refuses_as_unknown(self):
-        """sd:16346: the Writing page posts it, so the action keeps its name in the core and goes with Notes."""
-        def capture():
-            with mock.patch("sd_dashboard.pack_call", return_value={"id": 7, "path": "blog-idea/a.md"}) as added:
-                status, _, out = self.post("/api/actions/run", {"action": "idea.capture", "text": "Gates wait"})
-            return status, out, added.call_count
-
-        status, out, added = capture()
-        self.assertEqual((status, added), (200, 1), out)
-        self.off()
-        status, out, added = capture()
-        self.assertEqual((status, added), (400, 0), out)
-        self.assertRegex(out["error"], r"^Choose one of .*; nothing ran\.$")
-        self.assertNotIn("idea.capture", out["error"])
-
     def test_the_route_answers_under_the_shared_policy(self):
         status, headers, body = self.request("/notes")
         self.assertEqual(status, 200)
@@ -339,7 +324,7 @@ class ThePage(NoVault, BrowserSession):
         self.assertEqual(v2.SECTIONS["Notes"], "/notes")
 
 
-#: Two stored quick notes, as `sd store list sdw.quick-note --json` gives them: oldest first, so the newest-first order is
+#: Two stored quick notes, as `sd store list` gives them: oldest first, so the newest-first order is
 #: the server's; the page gets them reversed.
 QUICK = [{"text": "Ring the vet", "title": "2026-09-05 180000"}, {"text": "Buy stamps", "title": "2026-09-06 050000"}]
 
@@ -444,7 +429,7 @@ document.dispatchEvent({ type: 'keydown', key: '/', target: El('main'), preventD
 R.keys = window.PAGE_KEYS; R.palette = window.PAGE_COMMANDS.filter(c => c.key === '/').map(c => c.label);""")
         self.assertEqual((out["R"].get("focused"), out["R"].get("prevented")), (True, True), "/ did not open the quick note dialog")
         self.assertEqual(out["R"]["palette"], ["Write a quick note"])
-        self.assertIn(["/", "Write a quick note"], out["R"]["keys"])
+        self.assertIn(["/", "Write a quick note, where a plugin keeps them"], out["R"]["keys"])
 
     def test_the_previous_day_shows_its_own_rows_and_details_names_the_source(self):
         out = self.run_page(f"""ELS.prev.listeners.click[0](); R.day = ELS['day-name'].textContent; R.daily = ELS.daily.html;
@@ -507,7 +492,7 @@ R.value = ELS['qn-in'].value; R.open = ELS['qn-dlg'].open;""")
         self.assertFalse(out["R"]["open"], "sd:5750: a kept note leaves the dialog open, its toast under the scrim")
         self.assertEqual(out["posts"], [["/api/notes/quick/add", {"text": "Call the plumber"}, 64]])
         self.assertEqual(out["gets"].count("/api/notes/quick"), 2)
-        self.assertEqual(out["toasts"][-1], ["Kept in sdw.quick-note as 2026-09-06 060000.", False])
+        self.assertEqual(out["toasts"][-1], ["Kept as quick note 2026-09-06 060000.", False])
         self.assertEqual(out["R"]["value"], "")
 
     def test_a_second_keep_while_one_is_in_flight_posts_nothing(self):
@@ -528,11 +513,17 @@ R.value = ELS['qn-in'].value; R.open = ELS['qn-dlg'].open; const why = document.
         self.assertEqual(out["toasts"][-1], ['Not kept: A quick note holds no double quote (").', False])
         self.assertEqual(out["R"]["value"], 'Say "hi"')
 
-    def test_a_kind_that_is_not_installed_is_said_plainly_and_keep_is_off(self):
-        why = "sdw.quick-note is not installed on this machine: sd: plugin 'sdw' declares no kind 'quick-note'"
-        out = self.run_page("R.list = ELS['qn-list'].html; R.keep = ELS['qn-keep'].disabled;", quick=(200, {"notes": [], "unknown": why}))
-        self.assertIn(f"<b>▨ Not kept here yet.</b> {why}".replace("'", "&#39;"), out["R"]["list"])
-        self.assertTrue(out["R"]["keep"])
+    def test_with_no_plugin_that_keeps_quick_notes_the_page_offers_none(self):
+        """sd:16366: the button hides, / opens nothing and the palette lists no quick note; a read that failed keeps all three."""
+        body = """const press = () => { DOC_LISTENERS.keydown.forEach(f => f({ key: '/', target: {}, preventDefault() {} })); return ELS['qn-dlg'].open; };
+R.hidden = !!ELS['qn-open'].hidden; R.palette = window.PAGE_COMMANDS.map(c => c.label); R.open = press();"""
+        days = ["Previous day", "Next day"]
+        r = self.run_page(body, quick=(200, {"notes": [], "unknown": "No plugin on this machine keeps quick notes."}))["R"]
+        self.assertEqual((r["hidden"], r["palette"], r["open"]), (True, days, False))
+        r = self.run_page(body, quick=(503, {"error": "database is locked"}))["R"]
+        self.assertEqual((r["hidden"], r["palette"], r["open"]), (False, ["Write a quick note", *days], True))
+        self.assertIn("#qn-open[hidden] { display: none; }", (PLUGIN / "static" / "notes.css").read_text(encoding="utf-8"),
+                      "a .btn draws over the hidden attribute")
 
     def test_a_list_that_does_not_arrive_says_why(self):
         out = self.run_page("R.list = ELS['qn-list'].html;", quick=(503, {"error": "sd: OBSIDIAN_VAULT is not set"}))
@@ -659,7 +650,7 @@ class QuickNotes(BrowserSession):
 
     def declare(self, kind):
         (self.root / "plugin" / "sd-plugin.json").write_text(json.dumps({
-            "prefix": "sdw", "store": {"driver": "db"}, "kinds": {kind: self.KIND},
+            "prefix": "pen", "store": {"driver": "db"}, "kinds": {kind: self.KIND},
             "workflow": {kind: {"status": {"new": "planning", "done": "done"}}}}), encoding="utf-8")
 
     def rows(self):
@@ -707,10 +698,17 @@ class QuickNotes(BrowserSession):
 
     def test_a_kind_that_is_not_installed_refuses_the_write_and_is_said_on_the_list(self):
         self.declare("tip")
-        said = "sdw.quick-note is not installed on this machine: plugin 'sdw' declares no kind 'quick-note' (it declares tip)"
+        said = "No plugin on this machine keeps quick notes."
         status, _, out = self.keep("Call the plumber")
         self.assertEqual((status, out["error"]), (400, said))
         self.assertEqual(self.listed(), (200, {"notes": [], "unknown": said}))
+
+    def test_a_plugin_that_does_not_read_is_not_taken_for_none(self):
+        """sd:16366: the broken manifest may be the one that declares the kind, so the list fails and the control stays."""
+        (self.root / "plugin" / "sd-plugin.json").write_text("{", encoding="utf-8")
+        status, out = self.listed()
+        self.assertEqual(status, 503, out)
+        self.assertIn("whether a plugin keeps quick notes is not known", out["error"])
 
     def test_a_store_that_does_not_open_is_its_own_sentence(self):
         local_path(self.root / "home").write_text("no database\n", encoding="utf-8")
@@ -727,7 +725,7 @@ class QuickNotes(BrowserSession):
     def test_the_list_is_the_kinds_rows_newest_first(self):
         self.assertEqual(self.listed(), (200, {"notes": []}))
         for note in QUICK:
-            real_sd("store", "add", "sdw.quick-note", note["title"], "--field", f"text={note['text']}")
+            real_sd("store", "add", "pen.quick-note", note["title"], "--field", f"text={note['text']}")
         self.assertEqual(self.listed(), (200, {"notes": QUICK[::-1]}))
 
 

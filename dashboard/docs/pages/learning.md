@@ -2,9 +2,8 @@
 
 Learning is at `/vault/learning`, a page of the built-in plugin Vault
 (sd:15850), in the pack's `plugins/vault/`. Turned off in Settings, under
-Plugins, its page and its reads answer 404 after a restart, `learning.add`
-refuses as an unknown action, and Notes shows no daily note and no Vault
-section. The rows and settings stay.
+Plugins, its page and its reads answer 404 after a restart, and Notes shows no
+daily note and no Vault section. The rows and settings stay.
 
 `GET /api/vault/learning` lists the vault's learning rows as one list
 (sd:15772). A book is a row whose `content-type` is `book`, `article` or
@@ -22,7 +21,8 @@ its content type, and it leaves Tasks and Today.
 
 Details shows the row's facts with Open link and Open item, which moves the
 stage in Tasks. Add book and Add video (pack sd:7081) file a row for a URL
-through `learning.add`, which runs `sd store add`.
+through the writing plugin's Run action, which the read names in `add`
+(sd:16366); with no such plugin neither shows.
 
 `GET /api/vault/areas` is the vault tile, `sd_tile.py vault`: the areas and
 the inbox. The Notes page draws it as its Vault section.

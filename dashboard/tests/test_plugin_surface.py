@@ -23,8 +23,9 @@ import sd_dashboard
 
 #: What plugin code imports, by module: its pages, their `lib/` and a plugin's own commands.
 CODE = {
-    "sd_dashboard": ("adversarial", "documents", "notes_screen", "pack_bin", "pack_library", "realm_sweep",
-                     "research_slides", "runner_environment", "setting_rows", "source_intake", "sweep"),
+    "sd_dashboard": ("adversarial", "documents", "fix_session", "notes_screen", "pack_bin", "pack_call",
+                     "pack_library", "realm_sweep", "research_slides", "runner_environment", "setting_rows",
+                     "source_intake", "sweep", "v2"),
     "sd_dashboard.adversarial": ("source_reviews",),
     "sd_dashboard.claude_env": ("SHELL_ENV",),
     "sd_dashboard.command_journal": ("UNKNOWN", "Command", "Settle", "holder_item", "key", "moment", "tail"),
@@ -37,23 +38,24 @@ CODE = {
     "sd_dashboard.places": ("area_of", "area_types", "briefs", "checkout", "placer", "realm_of", "realms", "reports", "task_rows",
                             "tasks"),
     "sd_dashboard.publish_drain": ("alive", "iso", "write_json"),
+    "sd_dashboard.queue_screen": ("command",),
     "sd_dashboard.realm_sweep": ("ACCOUNT", "DENIED", "EXIT_ERROR", "EXIT_OK", "REAP_SECONDS", "RULE", "WITH_TOKEN",
                                  "account", "alive", "ask", "claude_binary", "held", "write_record"),
     "sd_dashboard.research_slides": ("SLIDES_TIMEOUT", "call"),
     "sd_dashboard.run_actions": ("Step",),
     "sd_dashboard.setting_rows": ("text",),
-    "sd_dashboard.source_intake": ("SHA", "STAGE_BYTES", "SUFFIXES", "repo_root", "research_checkout", "state_dir",
-                                   "stored_name"),
+    "sd_dashboard.source_intake": ("SHA", "STAGE_BYTES", "SUFFIXES", "TITLE_SECONDS", "repo_root",
+                                   "research_checkout", "state_dir", "stored_name"),
     "sd_dashboard.sweep": ("DASHBOARD", "judged", "lock_held", "since", "spawn", "state_dir"),
     "sd_dashboard.tasks_screen": ("has_lead", "owed_by", "repo_labels"),
-    "sd_dashboard.v2": ("github_routes",),
+    "sd_dashboard.v2": ("github_routes", "sessions"),
     "sd_dashboard.v2.github_routes": ("read_contributions",),
     "sd_dashboard.v2.pages": ("Action", "Api", "Area", "Page", "Setting", "Upload", "attention", "place_views"),
-    "sd_db": ("SdDbError", "channels", "config", "connect", "hub", "operations", "paths", "projection", "repos",
-              "runner_exec", "workflow", "writes", "writing"),
+    "sd_db": ("SdDbError", "channels", "config", "connect", "database", "hub", "operations", "paths", "projection",
+              "records", "repos", "runner_exec", "workflow", "writes", "writing"),
     "sd_db.channels": ("drop_url", "outbound", "record_url"),
-    "sd_db.config": ("SecretError", "read_env", "secret", "setting"),
-    "sd_db.database": ("refuse_hub_only", "transaction"),
+    "sd_db.config": ("SecretError", "obsidian_vault", "read_env", "secret", "setting"),
+    "sd_db.database": ("default_path", "refuse_hub_only", "transaction"),
     "sd_db.errors": ("SdDbError",),
     "sd_db.hub": ("configured",),
     "sd_db.operations": ("LaunchdBackend", "job_state"),
@@ -61,6 +63,7 @@ CODE = {
     "sd_db.plugin_state": ("drop_plugin_rows", "plugin_rows"),
     "sd_db.progress": ("CANCELLABLE_TASK_KINDS",),
     "sd_db.projection": ("ProjectionRefusal", "designated_rows", "mark_writing", "plan", "record_row", "request_for"),
+    "sd_db.records": ("MissingItem", "edit_row", "get_row", "list_rows", "rules_for"),
     "sd_db.repos": ("RepoRefusal", "registered", "repo_channels", "row_for", "set_declaration"),
     "sd_db.runner_exec": ("open_output",),
     "sd_db.untrusted": ("RULE", "wrap"),
@@ -77,14 +80,16 @@ CODE = {
 }
 
 #: What the plugin repository's tests import or patch beside those: the pack's names, then its test helpers, which
-#: those tests import from `dashboard/tests/` by name. A name with an underscore here is one a test patches.
+#: those tests import from `dashboard/tests/` by name. A name with an underscore here is one a test patches, or one the
+#: writing plugin's Run actions call until it has a public name (sd:16366): `_launch` and `_title`.
 TESTS = {
     "sd_dashboard": ("PACK_MODULES", "PLUGIN_MODULE", "command_journal", "places", "server", "settings_screen", "v2"),
     "sd_dashboard.command_journal": ("COMMANDS", "HOLDER", "command", "settle", "watch"),
     "sd_dashboard.documents": ("CONFIG",),
+    "sd_dashboard.fix_session": ("_launch",),
     "sd_dashboard.server": ("CSP", "Dashboard"),
     "sd_dashboard.settings_screen": ("request_row", "rows"),
-    "sd_dashboard.source_intake": ("_bulk_root", "stage"),
+    "sd_dashboard.source_intake": ("_bulk_root", "_title", "stage"),
     "sd_dashboard.sweep": ("_now",),
     "sd_dashboard.v2": ("ASSETS", "CORE", "PLUGIN_ASSETS", "SECTIONS", "TYPES", "action", "api", "extend", "plugins",
                         "registry", "sections"),
