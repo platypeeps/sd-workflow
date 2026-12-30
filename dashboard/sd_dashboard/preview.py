@@ -302,18 +302,20 @@ def _measured(connection, lib, item: int, places: list[tuple], now: str) -> tupl
     """The slices and the size of the preview item `item`, `places` being its own of `_places`."""
     items = {item, *(member for _, member, _ in places if member)}
     runs = activity_reads.item_runs(connection, items)
-    slices = _slices(connection, items, runs)
+    slices, lanes = _slices(connection, items, runs)
     row = reads.item_by_id(connection, item)
     paths = {path for path, _, _ in places} | ({row["repo"]} if row and row["repo"] else set())
-    return slices, _size(connection, lib, runs, slices, paths, now)
+    return slices, _size(connection, lib, runs, lanes, slices, paths, now)
 
 
 def _tree(connection, lib, run, bundles: set[tuple]) -> tuple[int, set[str], int]:
     """The lines, the paths and the commits a run's worktree has over its base, files git does not track yet included, as
     review counts them. A side branch's base is its bundle's branch while that counts too, so no line counts twice.
-    An ended run's worktree may be gone or hold another branch: its own branch is then read in its repository."""
+    An ended run's worktree, or a lane entry's, may be gone or hold another branch: its own branch is then read in its repository."""
     material, root, branch = pack_module("sd_review_material"), Path(run["work_path"]), ""
-    if run["released_at"] is not None and checked_out_branch(root) != run["branch"]:
+    if run["released_at"] is not None and not (run["work_path"] and checked_out_branch(root) == run["branch"]):
+        if not run["repo"]:
+            raise ValueError("its repository is not registered")
         root, branch = keys.expand(run["repo"]), f"refs/heads/{run['branch']}"
     if not root.is_dir():
         raise ValueError(f"its {'repository' if branch else 'worktree'} is not on this machine")
@@ -348,9 +350,9 @@ def _pulls(connection, paths: set[str]) -> tuple[list[str], bool]:
             read.get("complete") is True and "waiting_on_reviewers" not in read["unread"])
 
 
-def _size(connection, lib, runs, slices: list[dict], repositories: set[str], now: str) -> dict:
+def _size(connection, lib, runs, lanes: list[dict], slices: list[dict], repositories: set[str], now: str) -> dict:
     """How much of a preview item is not on main (sd:16351): its figures, `state` (`fine`, `big`, `too_big` or `unknown`),
-    `why`, one text per figure past a seed, and `advice`. It recommends and blocks nothing.
+    `why`, one text per figure past a seed, and `advice`. It recommends and blocks nothing. `lanes` is `_slices`'s.
 
     `unread` names each figure that did not read: the rest can still say big, and never fine. The days count from the
     last landing, or from the start of the oldest open slice when that is later, so a quiet month is not a late landing.
@@ -360,9 +362,10 @@ def _size(connection, lib, runs, slices: list[dict], repositories: set[str], now
     # Ending a run lands nothing: its branch counts until its slice does.
     unlanded = {one["run"] for one in slices if one["state"] != "landed"}
     trees = {(run["repo"], run["branch"]): run for run in runs if run["released_at"] is None or run["id"] in unlanded}
-    for run in trees.values():
+    bundles = {*trees, *((lane["repo"], lane["branch"]) for lane in lanes)}
+    for run in (*trees.values(), *lanes):
         try:
-            more, names, ahead = _tree(connection, lib, run, set(trees))
+            more, names, ahead = _tree(connection, lib, run, bundles)
         except (OSError, ValueError, subprocess.SubprocessError, SdDbError, lib.ConfigError) as problem:
             unread.append(f"{run['branch']}: {problem}")
             continue
@@ -397,7 +400,7 @@ def _size(connection, lib, runs, slices: list[dict], repositories: set[str], now
             "gate_seconds": last and last["seconds"], "pulls": pulls, "unread": unread}
 
 
-def _slices(connection, items: set[int], runs) -> list[dict]:
+def _slices(connection, items: set[int], runs) -> tuple[list[dict], list[dict]]:
     """The slices of a preview item, `items` being it and its item in each further repository: `{state, title, why, repo, at}`.
     A landed one also has its lane run's `seconds`, and any other `since`, when its work started, and
     `run`, the id of its branch's newest run; each None when not read.
@@ -406,6 +409,8 @@ def _slices(connection, items: set[int], runs) -> list[dict]:
     that started after that entry. A run that ended with nothing to land is none, and so is a cancelled entry.
     A side branch (`teammate.start`'s `into`) is part of the branch it merges into once an entry of the item has that
     one, queued or landed since the run ended (`teammate.unlanded`'s rule).
+
+    With them, the lane entry of each open slice no run of the item built (sd:16438), in the shape `_tree` reads: an ended run's.
     """
     held = reads.lane_entries_by_item(connection)
     mine = {key for item in items for key, _, _ in held.get(item, ())}
@@ -416,6 +421,7 @@ def _slices(connection, items: set[int], runs) -> list[dict]:
     first: dict[tuple[str, str], datetime] = {}
     closed: dict[tuple[str, str], datetime] = {}
     newest: dict[tuple[str, str], str] = {}
+    worktrees: dict[tuple[str, str], Any] = {}
 
     def slice_(state: str, title: str, repo: str | None, at, why: str = "") -> dict:
         return {"state": state, "title": title, "why": why, "repo": repo, "at": at if _instant(at) else None}
@@ -435,6 +441,7 @@ def _slices(connection, items: set[int], runs) -> list[dict]:
             first.setdefault(slot, at)
         if key not in mine or status == "cancelled":
             continue
+        worktrees[slot] = entry.get("worktree")
         named = str(entry.get("title") or branch or f"sd:{entry.get('item')}"), repository.partition("/")[2]
         if status == "merged":
             landed.append({**slice_("landed", *named, entry.get("finished_at")),
@@ -465,5 +472,8 @@ def _slices(connection, items: set[int], runs) -> list[dict]:
     for slot, one in ahead.items():
         one["since"] = first[slot].isoformat() if slot in first else one["at"]
         one["run"] = newest.get(slot)
+    paths = {"/".join(github_slug(row["remote"]) or ()).lower(): row["path"] for row in repos.registered(connection)}
+    lanes = [{"id": "", "build": None, "repo": paths.get(slot[0]), "branch": slot[1], "released_at": "",
+              "work_path": tree if isinstance(tree := worktrees[slot], str) else ""} for slot in ahead if slot not in newest]
     landed.sort(key=lambda one: _instant(one["at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
-    return sorted([*ahead.values(), *landed], key=lambda one: STATES.index(one["state"]))
+    return sorted([*ahead.values(), *landed], key=lambda one: STATES.index(one["state"])), lanes
