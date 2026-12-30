@@ -4098,6 +4098,26 @@ class Supervise(Case):
             "SELECT detail FROM runner_run WHERE id = ?", (claimed["id"],)).fetchone()[0])
         self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (second,)).fetchone()[0], "ready")
 
+    def test_a_refused_closed_bundles_finding_reaches_no_build_of_one_item(self):
+        """Review of build/sd-5289: the finding was sent to the closed bundle whole, and no claim ever took it. The item
+        that waited on a question and the one refused beside it each build alone without it."""
+        for alone in (0, 1):
+            with self.subTest(item=alone):
+                self.setUp()
+                items = [create_item(self.db, kind="task", title=f"Build me {n}", repo=str(self.repo), status="ready")
+                         for n in range(2)]
+                build.queue_again(self.db, items, who="operator", finding="share one parser", closed=True)
+                asked = add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+                self.assertIsNone(build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                              root=self.root / "worktrees"))
+                self.assertEqual({row["status"] for row in self.db.execute("SELECT status FROM build")}, {"blocked"})
+                resolve_note(self.db, asked)
+                build.queue(self.db, [items[alone]], who="operator")
+                claimed = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                      root=self.root / "worktrees")
+                assert claimed is not None
+                self.assertNotIn("share one parser", build_run.BRIEF.format(**self.supervisor(claimed["id"]).brief()))
+
     def test_a_design_check_with_no_answer_says_so_and_the_build_goes_on(self):
         for mode, why in (("draft-bad", "the reply has no `## Spec`"), ("silent", "wrote no result line"),
                           ("draft-deny", "permission denied: Write")):
