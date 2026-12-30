@@ -156,11 +156,12 @@ def _turns(item: int) -> tuple[list[str], bool, bool]:
     """What `item` turns on for everyone, each part named, and whether this server serves some page of it and hides some."""
     from .v2 import pages
 
-    served = [page for page in pages.PAGES if page.preview == item]
+    served = [page for page in (*pages.PAGES, *pages.PARTS) if page.preview == item]
     hidden = [page for page in pages.OFF.values() if page.preview == item]
     said = list(PARTS.get(item, ()))
     for page in (*served, *hidden):
-        said.append(f"the page {page.section} at {', '.join(page.routes)}")
+        if page.routes:  # a plugin's part (sd:16358) has none
+            said.append(f"the page {page.section} at {', '.join(page.routes)}")
         said += [f"the route {route.path or route.pattern}" for route in (*page.api, *page.raw)]
         said += [f"the route {upload.path}" for upload in page.uploads]
         said += [f"the job {action.label}" for action in page.actions]

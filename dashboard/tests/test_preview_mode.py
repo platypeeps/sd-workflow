@@ -652,6 +652,14 @@ class TheControls(PreviewCase):
             self.press("off")
             self.assertIn("kickstart", self.panel()["restart"], "it is still served until the next one")
 
+    def test_a_plugins_part_with_no_page_counts_and_names_no_address(self):
+        """A part (sd:16358) has writes and no route: `pages.PARTS` holds it once it is served, `pages.OFF` until then."""
+        part = pages.Page("Trial", (), "", self.train, api=(pages.Api("/api/trial/save", write=print),), preview=self.train)
+        with mock.patch.dict(pages.OFF, {"trial": part}):
+            self.assertEqual(preview._turns(self.train), (["the route /api/trial/save"], False, True))
+        with mock.patch.object(pages, "PARTS", (part,)):
+            self.assertEqual(preview._turns(self.train), (["the route /api/trial/save"], True, False))
+
     def test_the_items_own_parts_are_named(self):
         self.assertTrue(preview._turns(preview.TRAIN)[0])
 
