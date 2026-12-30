@@ -1573,7 +1573,9 @@ def summary(connection: sqlite3.Connection, *, now: str, **seams) -> dict:
 
 def _attention(areas) -> dict:
     """The rail badge (sd:3446): the loudest state among the rows every area raised, less the snoozed ones."""
+    from . import v2
     from .v2.pages import attention
 
-    return attention((row["state"] for area in areas for row in area["rows"]),
+    # Off, the Jobs plugin's page shows no credential, so none counts (sd:16360).
+    return attention((row["state"] for area in areas if area.get("id") != "cred" or "Jobs" in v2.SECTIONS for row in area["rows"]),
                      {"warning": "findings want you", "caution": "findings to watch"})

@@ -12,7 +12,8 @@ from unittest import mock
 
 from sd_dashboard import pack_module, reports_screen, v2
 from sd_dashboard.v2 import plugins
-from sd_db import reporting, workflow
+from sd_db import credentials, reporting, workflow
+from sd_db.writes import record_state
 from support import with_built_ins  # type: ignore[import-not-found]
 from test_now_screen import JobsBackend  # type: ignore[import-not-found]
 from test_v2_health import Collectors  # type: ignore[import-not-found]
@@ -66,6 +67,20 @@ class Off(Collectors, BrowserSession):
         self.assertEqual(rail(), [("/jobs", "Jobs")])
         self.off()
         self.assertEqual(rail(), [])
+
+    def test_off_the_machines_badge_counts_no_credential(self):
+        """The credentials show on Jobs alone, so a count of them would lead nowhere (lane review of build/sd-5296)."""
+        record_state(self.connection, "heartbeat", key=credentials.HEARTBEAT_KEY, timestamp="2026-09-06T03:10:00Z",
+                     body={"probes": [{"id": "gh", "name": "gh CLI sign-in", "signed_in": False}]})
+        self.connection.commit()
+
+        def badge():
+            return json.loads(self.request("/api/machines/summary", headers={"Cookie": self.cookie})[2])["attention"]
+
+        shown = badge()
+        self.off()
+        hidden = badge()
+        self.assertEqual((shown["state"], shown["n"] - (hidden["n"] if hidden["state"] == "warning" else 0)), ("warning", 1))
 
     def test_off_a_report_is_still_acknowledged_and_a_job_still_retried(self):
         """Today and an area page show both, so each write is the core's."""
