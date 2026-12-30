@@ -44,6 +44,8 @@ ACTIONS = ("start", "stop", "on", "off")
 STATES = ("building", "lane", "waiting", "landed")
 #: Why a slice waits when its run ended and the lane has no entry for it: the ones the size check counts.
 UNQUEUED = "built, not in the lane"
+#: The steps before the lane that a build enters only with a commit on its branch.
+COMMITTED = ("reviewing", "fixing", "enqueuing")
 
 #: Each figure's two seeds, where a preview item gets big and where it is too big: lines not on main, days of open work
 #: with no landing, slices that wait for review, and pull requests that wait for a person in a team's repository.
@@ -403,7 +405,8 @@ def _slices(connection, items: set[int], runs) -> list[dict]:
     `run`, the id of its branch's newest run; each None when not read.
 
     A merged lane entry is one that landed. Any other slice is a branch, at its newest step: its lane entry, or a run
-    that started after that entry. A run that ended with nothing to land is none, and so is a cancelled entry.
+    that started after that entry. A run that ended with nothing to land is none, one that ended before its review
+    included: the record does not say whether it left a commit. So is a cancelled entry.
     A side branch (`teammate.start`'s `into`) is part of the branch it merges into once an entry of the item has that
     one, queued or landed since the run ended (`teammate.unlanded`'s rule).
     """
@@ -456,7 +459,7 @@ def _slices(connection, items: set[int], runs) -> list[dict]:
             continue
         if run["released_at"] is None:
             ahead[slot] = slice_("building", run["branch"], repos.short(run["repo"]), run["created_at"])
-        elif run["outcome"] == "done":
+        elif run["outcome"] == "done" or run["step"] in COMMITTED:
             bundle = carried.get((slot[0], teammate._into(connection, dict(run)) or ""))
             since, ended = _instant(bundle["at"]) if bundle else None, _instant(run["released_at"])
             if since and ended and since >= ended:

@@ -321,14 +321,14 @@ class PreviewCase(ScreenCase):
                                 (f"lane:v1:{repository}:{ident}", NOW, json.dumps(body)))
 
     def run_of(self, item, branch, *, repo=None, created="2026-01-01T00:00:00+00:00", released=None, outcome=None, parent=None,
-               scope=teammate.SCOPE, status="done", work="/w"):
+               scope=teammate.SCOPE, status="done", work="/w", step="building"):
         held = self.connection.execute("INSERT INTO build (item, role, status, scope, parent) VALUES (?, 'author', ?, ?, ?)",
                                        (item, status, scope, parent)).lastrowid
         if parent is None:
             self.connection.execute(
                 "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at, updated_at, "
-                "released_at, outcome) VALUES (?, ?, 1, ?, ?, 'operator', ?, ?, ?, ?, ?, ?)",
-                (f"run-{held}", held, repo or self.checkout, branch, str(work), str(work), created, created, released, outcome))
+                "released_at, outcome, step) VALUES (?, ?, 1, ?, ?, 'operator', ?, ?, ?, ?, ?, ?, ?)",
+                (f"run-{held}", held, repo or self.checkout, branch, str(work), str(work), created, created, released, outcome, step))
         return held
 
     def switch(self, value):
@@ -438,6 +438,18 @@ class ThePanel(PreviewCase):
         self.assertEqual(sorted(self.slices()), [
             ("building", "four", ""), ("building", "seven", ""), ("landed", "feat: f", ""), ("lane", "feat: a", "running"),
             ("waiting", "five", "built, not in the lane"), ("waiting", "three", "built, not in the lane")])
+
+    def test_a_blocked_build_with_commits_waits_after_its_supervisor_exits(self):
+        """A build enters review only with a commit, so a run that ended there, or later, holds work to land."""
+        self.served()
+        ended = {"scope": build.SCOPE, "status": "blocked", "released": "2026-01-01T01:00:00+00:00"}
+        for step in ("claimed", "worktree", "building", "reviewing", "fixing", "enqueuing"):
+            self.run_of(self.train, step, step=step, outcome="blocked", **ended)
+        self.run_of(self.train, "lost", step="reviewing", outcome="interrupted", **ended)  # its second loss blocks the build
+        self.run_of(self.train, "landed", step="enqueuing", outcome="blocked", **ended)
+        self.entry("a", "merged", item=self.train, branch="landed", finished_at="2026-01-02T01:00:00Z")  # enqueued by hand
+        self.assertEqual(sorted(self.slices()), [("landed", "feat: a", ""), *(
+            ("waiting", name, "built, not in the lane") for name in ("enqueuing", "fixing", "lost", "reviewing"))])
 
     def test_a_side_branch_is_a_slice_of_the_branch_it_merges_into(self):
         """`teammate start --into`: the side branch lands with its bundle, as `teammate.unlanded` reads it."""
