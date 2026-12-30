@@ -3154,6 +3154,25 @@ class Runner(Lane):
                 self.assertEqual([row["status"] for row in self.entries()], [ended])
                 self.assertEqual([c[2] for c in self.calls], ["prepare"] if ended == "pending" else ["prepare", "merge"])
 
+    def test_a_hub_that_does_not_answer_the_stop_read_before_the_merge_puts_the_entry_back(self) -> None:
+        """sd:16550: a transient fault of that read failed a prepared entry for good; the next run merges it."""
+        from sd_db import build
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        read = build.stop_said
+
+        def down(connection: Any, *args: Any, **kwargs: Any) -> str | None:
+            if kwargs.get("now"):
+                raise sqlite3.OperationalError("fixture: the hub went away")
+            return read(connection, *args, **kwargs)
+        with mock.patch.object(build, "stop_said", down):
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], entry.get("hub_retries"), [c[2] for c in self.calls]),
+                         ("pending", 1, ["prepare"]))
+        self.assertEqual(entry["hub_fault"]["step"], "prepare")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(([row["status"] for row in self.entries()], self.calls[-1][2]), (["merged"], "merge"))
+
     def test_a_claim_that_landed_before_the_stop_is_found_again(self) -> None:
         """sd:16451: a claim whose answer was lost landed; its replay finds its entry, and the stop holds the next."""
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")

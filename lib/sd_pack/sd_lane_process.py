@@ -310,7 +310,14 @@ def train_landing(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
         refused = merge_refusal(entry)
         if refused is not None:
             return landing, {"status": "prepared", **refused}
-        if stop := stop_of(queue, now=True):  # no merge has begun, so none begins (sd:16550)
+        try:
+            stop = stop_of(queue, now=True)
+        except LaneError as error:
+            if error.code != sd_ship_workflow.HUB_UNAVAILABLE:
+                raise
+            return landing, {"status": "failed", "step": "prepare", "hub_fault": True, "code": error.code,
+                             "reason": f"whether every build is stopped cannot be read: {error}"[:REASON_CHARS]}
+        if stop:  # no merge has begun, so none begins (sd:16550)
             return landing, {"status": "failed", "step": "prepare", "code": BUILDS_STOPPED, "reason": stop}
         advance()
     return landing, None
