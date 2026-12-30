@@ -86,11 +86,15 @@ class Walk:
         (self.work / "CLAUDE.local.md").write_text(
             f"<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\nreviewers: {reviewer}\n<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n",
             encoding="utf-8")
+        # A gate start removes what dead runs left in `/tmp` and in its temp dir, but only in the latter when that is named
+        # as a live run's (`sd_tmpdisk.reap_places`). So the walk's gate cleans up in this folder and nowhere else.
+        temporary = home / f"sd-tests-{os.getpid()}-walk"
+        temporary.mkdir()
         self.double = sample_remote.ShipDouble(self.remote)
         self.double.__enter__()
         self.environment = {
-            **{name: os.environ[name] for name in ("LANG", "TMPDIR", "SYSTEM_TOOLS_LABEL_PREFIX") if name in os.environ},
-            "HOME": str(home), "PATH": f"{programs}:/usr/bin:/bin", "SHIP_DOUBLE": self.double.base_url,
+            **{name: os.environ[name] for name in ("LANG", "SYSTEM_TOOLS_LABEL_PREFIX") if name in os.environ},
+            "HOME": str(home), "TMPDIR": str(temporary), "PATH": f"{programs}:/usr/bin:/bin", "SHIP_DOUBLE": self.double.base_url,
             "SD_GATE_SLOTS": "0", "SD_REVIEW_SLOTS": "0"}
 
     def state(self) -> dict:

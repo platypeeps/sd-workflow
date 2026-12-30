@@ -86,6 +86,7 @@ The 403 reads "Sample data: this control is off. Install sd to use it." An allow
 - GitHub is a bare repository in the temporary home, with a double of the GitHub calls `sd-ship` makes. `dashboard/sd_dashboard/sample_remote.py` holds both stand-ins, and the tests of `sd-ship` use the same copy (operator 2026-12-30).
 - A command gets a `PATH` with the stand-ins and the system's folders only.
 - The step number moves only after its step succeeded, and each step may run again.
+- A command gets its own `TMPDIR` in the temporary home, named as a live run's. A gate start then cleans up there and not in `/tmp` or the caller's temp folder.
 
 **The reads.** Some pages describe the machine and not the database: Machines, or the load on Queue. A sample that shows them puts real data under its own label. So the GET door has a list too, `sample.READS`. Any other read answers 403: "Sample data: this page is off. It would show your machine or its files. Install sd to use it." Today, Queue and Help stay on the list and take fixed values in place of the load, the gate slots, the open sessions and Help's live values.
 

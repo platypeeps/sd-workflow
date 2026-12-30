@@ -79,7 +79,10 @@ class TheSteps(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         home = Path(scratch.name).resolve()
         given = {name: os.environ[name] for name in sample.PASSED if name in os.environ}
-        patched = mock.patch.dict(os.environ, {**given, "HOME": str(home)}, clear=True)
+        # The caller's temp dir, named as a live run's: a walk that takes it over cleans up in here and not in /tmp.
+        self.caller = home / f"sd-tests-{os.getpid()}-caller"
+        self.caller.mkdir()
+        patched = mock.patch.dict(os.environ, {**given, "HOME": str(home), "TMPDIR": str(self.caller)}, clear=True)
         patched.start()
         self.addCleanup(patched.stop)
         self.connection = sd_db.connect(initialise().path)
@@ -154,6 +157,18 @@ class TheSteps(unittest.TestCase):
         self.assertEqual(path, [str(self.walk.work.parents[1] / "programs"), "/usr/bin", "/bin"])
         self.assertEqual({name for name in self.walk.environment if name.startswith(sample.ELSEWHERE)},
                          {"SD_GATE_SLOTS", "SD_REVIEW_SLOTS"})
+
+    def test_the_gate_of_the_walk_leaves_the_temp_folders_of_other_runs(self):
+        import sd_tmpdisk  # on the path since `Walk` read the registry
+
+        others = [self.caller / f"{name}-999999999-other" for name in ("sd-local-gate", "sd-tests", "sd-ship-verify")]
+        for folder in others:  # each names a process that is gone, so a gate start in this temp dir removes it
+            folder.mkdir()
+        self.press(1, 2, 3, 4, 5)
+        self.assertEqual([folder.name for folder in others if not folder.is_dir()], [])
+        own = self.walk.environment["TMPDIR"]
+        self.assertEqual(sd_tmpdisk.reap_places(own), [own], "a gate start of the walk cleans /tmp too")
+        self.assertEqual(Path(own).parent, self.walk.work.parents[1])
 
     def hang(self) -> tuple[threading.Thread, list, int]:
         """Step 2 with a check that sleeps: its thread, its answer to come, and the pid of the sleep."""
