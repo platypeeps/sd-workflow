@@ -1,0 +1,7 @@
+{
+  "prefix": "skills",
+  "interface": 1,
+  "name": "Skills",
+  "description": "The skills the pack ships, with how often each is used, and the repositories they come from or that you watch.",
+  "dashboard": {"pages": "pages"}
+}

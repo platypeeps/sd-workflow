@@ -4,8 +4,7 @@
   skills.css at 2729265, with design.md and commands.md.
   Data: /api/skills (skills_screen.document: the catalog skills_catalog.catalog reads from the command pack, each skill's
   use in the last three Monday-start weeks from skill_use, and the use records no catalog skill explains), read when the
-  page opens. Try, Review, Promote and Demote ask first and post the routes the old screen posts:
-  POST /api/skills/<name>/try, /review, /promote and /demote. Re-import and Evaluate post /api/skills/intake (sd:3992),
+  page opens. Review, Promote and Demote ask first and post /api/skills/request. Re-import and Evaluate post /api/skills/intake (sd:3992),
   which runs sd skill intake; Approve asks first. The Sources view (system sd:5478) reads /api/skills/intake/repos, the
   repositories sd skill intake --tracked lists, and posts /api/skills/intake/tracking for Track, Refresh and Remove; a
   refresh lists each skill's intake report and installs nothing. The Usage view (sd:5881, Metrics' Skills view until
@@ -24,7 +23,7 @@
 <script src="/ui/annunciator-strip.js"></script>
 <link rel="stylesheet" href="/ui/shell.css">
 <link rel="stylesheet" href="/ui/annunciator-strip.css">
-<link rel="stylesheet" href="/ui/intake.css">
+<link rel="stylesheet" href="/ui/skills/intake.css">
 </head>
 <body data-page="Skills" data-scope="pack">
 <script src="/ui/icons.js"></script>
@@ -134,8 +133,8 @@
 <script src="/ui/sections.js"></script>
 <script src="/ui/read.js"></script>
 <script src="/ui/commands.js"></script>
-<script src="/ui/intake.js"></script>
-<script src="/ui/skills-usage.js"></script>
+<script src="/ui/skills/intake.js"></script>
+<script src="/ui/skills/skills-usage.js"></script>
 <script src="/ui/shell.js"></script>
 </body>
 </html>
