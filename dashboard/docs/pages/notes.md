@@ -2,8 +2,7 @@
 
 It is a built-in plugin (sd:16346), in the pack's `plugins/notes/`. Turned off
 in Settings, under Plugins, its page, its reads and its write answer 404 after
-a restart, and `idea.capture`, which the Writing page posts, refuses as an
-unknown action. `sd_dashboard/notes_screen.py` stays in the core, as Run
+a restart. `sd_dashboard/notes_screen.py` stays in the core, as Run
 actions and other plugins import it.
 
 Notes is at `/notes` (sd:2120): the last seven days, a day at a time, each
@@ -32,13 +31,14 @@ not read.
 A source that raises is named, its section is unknown with that reason, and
 the page reports a partial read.
 
-Quick notes (sd:2549) are `sdw.quick-note` items in the vault, a kind the
-writing pack declares. `GET /api/notes/quick` lists them through `sd store
+Quick notes (sd:2549) are items of the `quick-note` kind, which the writing
+plugin declares. `GET /api/notes/quick` lists them through `sd store
 list`, and `POST /api/notes/quick/add` keeps one through `sd store add`, each
 the pack's own function in the server's process. The server checks the kind's rules: one line,
 no control character, no double quote, at most `QUICK_MAX` characters. The
-title is the local time; a taken title gets ` 2`, ` 3` and so on. A machine
-without the kind says so, and Keep is off. Quick notes open in a dialog over
+title is the local time; a taken title gets ` 2`, ` 3` and so on. On a
+machine where no plugin declares the kind, the page draws no quick-note
+control (sd:16366). Quick notes open in a dialog over
 the day, from the date bar's Quick notes button or `/` (sd:5750); a kept note
 closes it, and a refused one stays in it with its text.
 

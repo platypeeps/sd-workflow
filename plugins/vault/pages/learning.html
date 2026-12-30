@@ -3,7 +3,7 @@
   Learning (sd:15772), at /vault/learning: a page of the built-in plugin Vault (sd:15850). It came from documents.html, whose
   ledger and Details it still draws, so it takes that page's styles.
   Data: /api/vault/learning (learning.py: the vault's learning rows, as books, articles, courses and videos in one list),
-  read when the page opens. Add book and Add video post /api/actions/run (learning.add). Nothing here is sample data.
+  read when the page opens. Add book and Add video post /api/actions/run with the action the read names; with no writing plugin neither shows (sd:16366). Nothing here is sample data.
 -->
 <html lang="en">
 <head>
@@ -36,7 +36,7 @@
         <h2 id="learning-h">Learning <button class="help" type="button" aria-label="Help: Learning" data-help="<b>The vault's Learning base.</b> Each row is a learning note: a book, an article, a course or a video. Kind picks one of them. The state is the row's stage, and Open item moves it in Tasks.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
         <p class="tally" id="learning-tally"></p>
-        <div class="tools"><button class="btn quiet" type="button" data-cmd="book.add" data-obj="books">Add book…</button>
+        <div class="tools" id="learning-tools" hidden><button class="btn quiet" type="button" data-cmd="book.add" data-obj="books">Add book…</button>
           <button class="btn quiet" type="button" data-cmd="video.add" data-obj="videos">Add video…</button></div>
       </div>
       <div class="filters toolbar-2" id="learning-filters"></div>
