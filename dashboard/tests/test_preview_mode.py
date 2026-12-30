@@ -855,12 +855,10 @@ class TheSize(PreviewCase):
         self.assertEqual(found["why"], ["4 pull requests wait for a reviewer"])
         for read in ({"complete": False}, {"unread": ["waiting_on_reviewers"]}, {"complete": None}):
             with self.subTest(read=read):
-                seen(*waits(1), **read)
+                seen(*waits(4), **read)  # sd:16439: a cut read keeps the pull requests an earlier one saw, reviewed since or not
                 found = self.size()
                 self.assertEqual((found["pulls"], found["state"], found["unread"]),
-                                 (["example/example#1"], "unknown", ["pull requests: the last GitHub sync did not read them all"]))
-                seen(*waits(2), **read)
-                self.assertEqual(self.size()["state"], "big", "what did read is enough to recommend")
+                                 ([], "unknown", ["pull requests: the last GitHub sync did not read them all"]))
         self.connection.execute("DELETE FROM state")
         self.assertEqual(self.size()["state"], "unknown", "no sync read them yet")
         seen()

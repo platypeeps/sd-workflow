@@ -327,9 +327,9 @@ def _tree(connection, lib, run, bundles: set[tuple]) -> tuple[int, set[str], int
     return lines + sum(material.count_lines(root / name) for name in new if not (root / name).is_symlink()), {*paths, *new}, commits
 
 
-def _pulls(connection, paths: set[str]) -> tuple[list[str], bool]:
+def _pulls(connection, paths: set[str]) -> list[str]:
     """The operator's pull requests that wait for a reviewer in each of `paths` that is a team's repository, as
-    `owner/name#7`, and whether the sync read them all: a cut one keeps what it saw, and absence from it proves nothing.
+    `owner/name#7`. A cut sync raises: it keeps the ones an earlier sync saw, reviewed since or not (sd:16439).
 
     From the states the last shadow sync read, which stay there when the operator acknowledges an alert. They name the
     repository and not the item, and a pull request waits only 24 hours after it opened (`pr_attention.REVIEW_WAIT`)."""
@@ -338,16 +338,17 @@ def _pulls(connection, paths: set[str]) -> tuple[list[str], bool]:
         if repos.policy(connection, path).get("mode") in TEAM and (row := repos.row_for(connection, path)):
             team.add("/".join(github_slug(row["remote"]) or ()).lower())
     if not team:
-        return [], True
+        return []
     read = pr_attention.last_read(connection)
+    if read.get("complete") is not True or "waiting_on_reviewers" in read["unread"]:
+        raise ValueError("the last GitHub sync did not read them all")
     found = set()
     for basis in read.get("seen") or ():
         state, _, url = str(basis).partition(" ")
         pull = PULL.fullmatch(url.lower())
         if state == "waiting_on_reviewers" and pull and f"{pull[1]}/{pull[2]}" in team:
             found.add((f"{pull[1]}/{pull[2]}", int(url.rpartition("/")[2])))
-    return ([f"{slug}#{number}" for slug, number in sorted(found)],
-            read.get("complete") is True and "waiting_on_reviewers" not in read["unread"])
+    return [f"{slug}#{number}" for slug, number in sorted(found)]
 
 
 def _size(connection, lib, runs, lanes: list[dict], slices: list[dict], repositories: set[str], now: str) -> dict:
@@ -372,9 +373,7 @@ def _size(connection, lib, runs, lanes: list[dict], slices: list[dict], reposito
         lines, commits = lines + more, commits + ahead
         paths |= {(run["repo"], name) for name in names}
     try:
-        pulls, whole = _pulls(connection, repositories)
-        if not whole:
-            unread.append("pull requests: the last GitHub sync did not read them all")
+        pulls = _pulls(connection, repositories)
     except (SdDbError, ValueError, TypeError, AttributeError, KeyError) as problem:
         pulls = []
         unread.append(f"pull requests: {problem}")
