@@ -36,13 +36,13 @@ _FILLED = re.compile(rf"""\\(?P<escaped>[$`"\\\n])|(?P<run>{_SUBSTITUTION})|\$(?
 RUN = "$_"
 #: What `commands` puts for a value only a run knows: within one word (quoted), or as any number of words (not quoted).
 ONE, MANY = "\0", "\1"
-_VARIABLE = re.compile(r"""\$(?:\w+|[?$!#*@-]|\{(?:[^{}"'`$\\]|\$\w+)*\}|\(\([^()]*\)\))""")
+_VARIABLE = re.compile(r"""\$(?:\w+|[?$!#*@-]|\{(?:[^{}"'`$\\]|\$\w+|"(?:[^"`$\\]|\$\w+)*")*\})""")
 _REDIRECT = re.compile(r"&>>?|<<<|<<|<>|>>|>\||>&|<&|<|>")
 #: The words that open and close a branch, a loop, a group or a function, in the text between `_PARTS`.
 _FLOW = re.compile(r"""(?P<opens>(?<![^\s;&|()])(?:if|for|while|until|case|select|\{)(?![^\s;&|()])|(?<![^\s;&|(])\()
                        |(?:\A|[\n;])[ \t]*(?:fi|done|esac|\}|\))(?![^\s;&|()])""", re.X)
-#: A `case` that runs inside a substitution: the `)` of its pattern reads as the substitution's end.
-_CASE = re.compile(r"(?:[;&|(\n]|\b(?:do|then|else)\s)\s*case\s[^\n]*\sin\b")
+#: In a substitution, the word may start a `case`, and the `)` of its pattern reads as the substitution's end.
+_CASE = re.compile(r"(?<![\w-])case(?![\w-])")
 _HEADER = re.compile(r"#\s*(Done when|Review by):(.*)")
 
 
@@ -66,6 +66,12 @@ def _unquoted(word: str, values: dict[str, str]) -> str:
             return found["escaped"].strip("\n")
         return _FILLED.sub(plain, found["bare"] or found["double"][1:-1])
     return _PIECES.sub(piece, word)
+
+
+def _case_inside(part: str) -> bool:
+    """Whether a `$( )` that bash runs in `part` holds the word `case`."""
+    return any(run["run"] and _CASE.search(run["run"]) for piece in _PIECES.finditer(part)
+               for run in _FILLED.finditer(piece["bare"] or piece["double"] or ""))
 
 
 def read(text: str) -> JobFile:
@@ -92,7 +98,7 @@ def read(text: str) -> JobFile:
             raise ValueError("it has a heredoc, which this page does not read")
         if part["open"]:
             refuse(part.start(), f"a quote opened on line {text.count(chr(10), 0, part.start()) + 1} is never closed")
-        if part["lost"] or "$(" in bare and _CASE.search(bare):
+        if part["lost"] or not part["comment"] and _case_inside(part[0]):
             refuse(part.start(), f"the end of a substitution on line {text.count(chr(10), 0, part.start()) + 1} is not told")
         if part["name"]:
             if text[part.end():part.end() + 1] in tuple("($`"):
@@ -123,6 +129,15 @@ def commands(text: str) -> list[list[str]]:
             return "$", at + 1  # a lone $ is itself
         if variable:
             return MANY if re.match(r"\$\{?[@*]|\$\{\w+\[[@*]\]", variable[0]) else mark, variable.end()
+        if text.startswith("$((", at):  # arithmetic, whose two last `)` touch; else a substitution that starts with a `( )`
+            end, depth = at + 3, 2
+            while depth and text[end:end + 1] not in ("", '"', "'") and (depth > 1 or text[end] == ")"):
+                if text[end] in "$`":
+                    end = expansion(end, ONE)[1]
+                else:
+                    depth, end = depth + {"(": 1, ")": -1}.get(text[end], 0), end + 1
+            if not depth:
+                return mark, end
         if text.startswith("$(", at):
             return mark, script(at + 2, ")")
         raise ValueError(f"its shell uses {'a backtick' if text[at] == '`' else 'a $ form'} this page does not read")
@@ -143,6 +158,7 @@ def commands(text: str) -> list[list[str]]:
 
     def script(at: int, end: str) -> int:
         words: list[str] = []
+        cases = 0                # the `case` still open here: a `)` ends a pattern
         word: str | None = None  # None between words: '' is a word
         target = False           # the next word is a redirection's
         while True:
@@ -161,10 +177,16 @@ def commands(text: str) -> list[list[str]]:
                 if target or char == "(" and text[at - 1:at] in ("<", ">"):
                     raise ValueError("its shell has a redirection this page does not read")
                 if words:
+                    if words[0] == "esac":
+                        cases = max(0, cases - 1)
+                    elif "case" in words and "in" in words:
+                        cases += 1
                     found.append(words)
                     words = []
                 if char == "(":
                     at = script(at + 1, ")")
+                elif char == ")" and cases:
+                    at += 1
                 elif char in ("", ")"):
                     if char != end:
                         raise ValueError("its shell has a parenthesis with no partner")

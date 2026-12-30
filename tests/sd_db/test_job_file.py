@@ -71,14 +71,18 @@ class TheJobFile(unittest.TestCase):
             'a "$B" $C "$@" \\$D \'$E\' "${F:-g}h" $((1 + 2))': [["a", one, many, many, "$D", "$E", one + "h", many]],
             'a "$(b "c ) d" | e)" f; (g; h) >i': [["b", "c ) d"], ["e"], ["a", one, "f"], ["g"], ["h"]],
             """a "b$" "c$ d" "$'e'" f$ $""": [["a", "b$", "c$ d", "$'e'", "f$", "$"]],
+            'a $(($(b c) + (2 * D))) "$((1))"': [["b", "c"], ["a", many, one]], "a $((b c) | (d e))": [["b", "c"], ["d", "e"], ["a", many]],
+            'a ${B:+"$B"} "${B:-"c }"}"': [["a", many, one]],
             "a \\\nb": [["a", "b"]], "": [], " \n": [],
+            "case x in y|z) a ;; esac; b": [["case", "x", "in", "y"], ["z"], ["a"], ["esac"], ["b"]],
+            "if a; then case $B in\ny) c \"$(case d in e) f;; esac)\" ;;\nesac; fi": [["if", "a"], ["then", "case", many, "in"], ["y"], ["case", "d", "in", "e"], ["f"], ["esac"], ["c", one], ["esac"], ["fi"]],
         }.items():
             with self.subTest(text=text):
                 self.assertEqual(job_file.commands(text), want)
 
     def test_a_command_whose_words_cannot_be_told_is_no_answer(self):
-        for text, why in {"a 'b": "quote", 'a "b': "quote", "a `b`": "backtick", "a <<E\nb\nE": "heredoc", "a <(b)": "redirection", "a >": "redirection", "a $(b": "parenthesis", "a) b": "parenthesis",
-                          "a $'b'": r"a \$ form", 'a "${b:-"c"}"': r"a \$ form", "(" * 5000: "too deep"}.items():
+        for text, why in {"a 'b": "quote", 'a "b': "quote", "a `b`": "backtick", "a <<E\nb\nE": "heredoc", "a <(b)": "redirection", "a >": "redirection", "a $(b": "parenthesis", "a) b": "parenthesis", "case x in y) a;; esac)": "parenthesis", "case x in y) a `b`;; esac": "backtick",
+                          "a $'b'": r"a \$ form", 'a "${b:-"$(c)"}"': r"a \$ form", "a $((`b` + 1))": "backtick", "a $((b": "parenthesis", "(" * 5000: "too deep"}.items():
             with self.subTest(text=text[:20]), self.assertRaisesRegex(ValueError, why):
                 job_file.commands(text)
 
@@ -144,7 +148,9 @@ class TheJobFile(unittest.TestCase):
 
     def test_a_case_inside_a_substitution_is_refused(self):
         """The `)` of its pattern looks like the substitution's end, so its settings would count as the file's."""
-        for text in ("B=$(case x in x)\nA=0; echo ok;; esac)\n", 'B="$(true; case x in x)\nA=0;; esac)"\n', "echo $(case x in x)\nA=0;; esac)\n"):
+        for text in ("B=$(case x in x)\nA=0; echo ok;; esac)\n", 'B="$(true; case x in x)\nA=0;; esac)"\n', "echo $(case x in x)\nA=0;; esac)\n",
+                     *(f"B=$({lead} case x in x)\nA=0;; esac{end})\n" for lead, end in (("{", "; }"), ("!", ""), ("time", ""), ("if", "; then :; fi"))),
+                     "B=$(case x\nin x)\nA=0;; esac)\n", "B=\"${C:-$({ case x in x)\nA=0;; esac; })}\"\n"):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "the end of a substitution on line 1 is not told"):
                 job_file.read(text)
         self.assertEqual(job_file.read('A="$(date), in case x is in y"\n').values, {"A": "$_, in case x is in y"})

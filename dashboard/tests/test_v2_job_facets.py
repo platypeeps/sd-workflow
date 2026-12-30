@@ -256,7 +256,8 @@ class TheFacets(health.Collectors, ScreenCase):
         """The runner sources the file, so an agent in a substitution runs before the job, outside its limits."""
         for own in ("OUT=$(claude -p go)", 'export OUT="$(cd /x && claude -p go)"', "claude -p go >/tmp/x", "OUT=`claude -p go`", 'RUN="claude -p"\nOUT=$($RUN go)',
                     "case x in\ny) OUT=$(claude -p go) ;;\nesac", 'RUN="claude -p"\nOUT=`$RUN go`', 'JOB_RUN="claude -p"\nOUT=`$JOB_RUN go`', 'if x; then RUN="claude -p"; fi\nOUT=`$RUN go`',
-                    'RUN="claude -p"\ncase x in\ny) OUT=$($RUN go) ;;\nesac', 'RUN="claude -p"\nOUT="${VAR:-$($RUN go)}"'):
+                    'RUN="claude -p"\ncase x in\ny) OUT=$($RUN go) ;;\nesac', 'RUN="claude -p"\nOUT="${VAR:-$($RUN go)}"',
+                    "OUT=`$HELPER`", "OUT=${X:-$($HELPER)}", 'OUT=`sh -c "$HELPER"`', "case x in\ny) unset Z ;;\nesac\nOUT=`$HELPER`", "OUT=$({ case x in x)\nJOB_COMMAND=true;; esac; })"):
             files = {"command": f"{own}\nJOB_COMMAND=true\n", "prompt": f'{own}\nJOB_ALLOWED_TOOLS=Read\nJOB_CLAUDE_ARGS="--max-budget-usd 5"\nJOB_PROMPT=go\n'}
             for facet in ("scope", "spend", "proof"):
                 with self.subTest(own=own, facet=facet):

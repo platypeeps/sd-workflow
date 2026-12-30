@@ -134,14 +134,6 @@ def agents(command: str) -> list[list[str]]:
         raise Unread(f"the command may run an agent, but {failure}") from failure
 
 
-def _starts_one(own: str) -> bool:
-    """Whether the file's own shell runs an agent, or may; for shell `commands` cannot read, whether it names one."""
-    try:
-        return bool(agents(own))
-    except Unread as why:
-        return not why.__cause__ or bool(re.search(rf"(?<![\w.-])(?:{'|'.join(AGENTS)})(?![\w.-])", own))
-
-
 def _arguments(agent: list[str]) -> list[str]:
     """The arguments of a claude run, up to `--`; Unread where one of them may be a flag that does not show."""
     if agent[0] != "claude":
@@ -299,7 +291,7 @@ def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
     values, refused, result = job.values, _refused(job.values), job.headers.get("Done when")
     text, unsure, runs = command or "", "", []
     try:
-        if _starts_one(job.own):
+        if agents(job.own):
             raise Unread("the file itself may start an agent when the runner reads it, outside the job's limits")
         if prompt:
             text = "\n".join(values.get(name, "") for name in ("JOB_PROMPT", "JOB_CLAUDE_ARGS", "JOB_ALLOWED_TOOLS"))
