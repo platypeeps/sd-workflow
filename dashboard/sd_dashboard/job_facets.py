@@ -18,12 +18,14 @@ IDS = ("owns", "scope", "result", "speaks", "term", "fails", "spend", "proof")
 AGENTS = {"claude": ("-p", "--print"), "codex": ("exec", "e"), "gemini": ("-p", "--prompt"), "opencode": ("run",)}
 RUNS = {word for words in AGENTS.values() for word in words}
 SHELLS = {"sh", "bash", "dash", "ksh", "zsh"}
+STARTS = {*AGENTS, *SHELLS, "eval"}
 #: What may stand before a program: shell words, and programs that run the command they are given.
 LEADS = {"if", "then", "elif", "else", "while", "until", "do", "{", "!"}
 WRAPPERS = {"caffeinate", "command", "env", "exec", "gtimeout", "nice", "nohup", "time", "timeout"}
 #: claude's flags that name its tools.
 TOOL_FLAGS = ("--allowedTools", "--allowed-tools", "--tools")
 _ASSIGNED = re.compile(r"[A-Za-z_]\w*\+?=")
+_OWN = re.compile(rf"-|[\d.]+[smhd]?$|[A-Za-z_]\w*=|[^{MANY}]*{ONE}[^{MANY}]*$", re.S)
 _GROUP = re.compile(r'\((?:\\.|"(?:\\.|[^"\\])*"|[^()"\\])*\)', re.S)
 #: A time limit as the runner takes it: N, Ns, Nm or Nh, nine digits at most.
 _LIMIT = re.compile(r"0*([0-9]{1,9})([smh]?)")
@@ -92,10 +94,12 @@ def _agent(words: list[str]) -> list[str] | None:
     while words and (words[0] in LEADS or _ASSIGNED.match(words[0])):
         words = words[1:]
     names = [word.rsplit("/", 1)[-1] for word in words]
-    at = next((i for i, name in enumerate(names) if name in AGENTS or name in SHELLS), 0) if names and names[0] in WRAPPERS else 0
-    words, names = words[at:], names[at:]
     if not words:
         return None
+    # A wrapper's own words are flags, numbers, `NAME=` words and quoted variables; the program follows them.
+    at = next((i for i, name in enumerate(names) if name not in WRAPPERS and not _OWN.match(words[i])), 0) if names[0] in WRAPPERS else 0
+    if names[at] in STARTS and not any(ONE in names[i] and RUNS & set(words[i + 1:at]) for i in range(at)):
+        words, names = words[at:], names[at:]
     program, given = names[0], words[1:]
     if program == "eval" or program in SHELLS and any(re.fullmatch(r"-\w*c", word) for word in given):
         if any(word == ONE or agents(word) for word in ([" ".join(given)] if program == "eval" else given)):
@@ -108,9 +112,9 @@ def _agent(words: list[str]) -> list[str] | None:
         if any(MANY in word for word in given):
             raise Unread("the agent's arguments come from a value the file does not set")
         return None
-    # Where a wrapper's own words end is not told, so each hidden word after it may be the program.
+    # Any other word after a wrapper may be a flag's value, so a later one that is hidden or starts a command may be the program.
     hides = names if program in {*WRAPPERS, "xargs"} else names[:1]
-    if MANY in hides or any(RUNS & set(words[i + 1:]) for i, name in enumerate(names) if name in AGENTS or {ONE, MANY} & set(name) and i < len(hides)):
+    if any(MANY in name or name in STARTS and i and program not in STARTS for i, name in enumerate(hides)) or any(RUNS & set(words[i + 1:]) for i, name in enumerate(names) if name in AGENTS or {ONE, MANY} & set(name) and i < len(hides)):
         raise Unread("the command starts its agent through another program or a variable")
     return None
 
