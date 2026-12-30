@@ -1251,10 +1251,10 @@ def runs_day(connection: sqlite3.Connection, now: str) -> dict:
     one row, and so is a run lost at a lane step with the run that resumed it there: `run` is the later one's id.
     The build rows hold how the newest run ended; one that skipped its lead ended as the builds it delivered
     did. An earlier run has only its own outcome, and one the lane failed ended at its builder's last beat. `kind` is
-    `failed`, `blocked` or `cancelled`, else `landed` when a merge delivered one of the items before the next run, else
-    `ended`: a run waiting in the lane is `ended`. A read that failed is `error`, never no run.
+    `failed`, `blocked` or `cancelled`, else `landed` when a merge delivered, before the next run, an item the run
+    delivered, never one it skipped, which may land from a build of its own; else `ended`, as a run waiting in the lane is. A read that failed is `error`, never no run.
     """
-    from sd_db import activity_reads, build, teammate
+    from sd_db import activity_reads, build, build_lane, teammate
 
     try:
         clock = datetime.fromisoformat(now)
@@ -1278,19 +1278,22 @@ def runs_day(connection: sqlite3.Connection, now: str) -> dict:
                 if before is None and lead["started"] and lead["ended"] and started >= _stamp(lead, "started"):
                     own = next((member for member in members if member["status"] == "done"), lead)
                     ended, kind = _stamp(own, "ended"), own["status"]
-                    members = [member for member in members if member["status"] == kind]
+                    members = landing = [member for member in members if member["status"] == kind]
                 elif lead["released_at"]:
                     ended = _stamp(lead, "heartbeat_at" if lead["step"] == "enqueued" and lead["heartbeat_at"] else "released_at")
                     kind = ("blocked" if lead["outcome"] in build.HELD else "failed" if lead["outcome"] in build.LOSSES
                             and lead["step"] not in build.LANE_STEPS else lead["outcome"])
+                    # The build rows moved on: only a result that still names this run tells what it delivered.
+                    mine = f"{build_lane.DELIVERED[0]}{lead['id']}{build_lane.DELIVERED[1]}"
+                    landing = [member for member in members if (member["result"] or "").startswith(mine)]
                 else:
                     continue
                 if ended < since:
                     continue
                 items = [member["item"] for member in members if member["item"]]
                 if kind not in ("failed", "blocked", "cancelled"):
-                    kind = "landed" if any(item in items and at >= started and (before is None or at < before)
-                                           for item, at in merged) else "ended"
+                    kind = "landed" if any(item == member["item"] and at >= started and (before is None or at < before)
+                                           for item, at in merged for member in landing) else "ended"
                 rows.append({"run": run, "build": ident, "items": items, "repo": Path(lead["repo"] or "").name,
                              "teammate": lead["scope"] == teammate.SCOPE, "kind": kind,
                              "started": _utc(started.timestamp()), "ended": _utc(ended.timestamp())})

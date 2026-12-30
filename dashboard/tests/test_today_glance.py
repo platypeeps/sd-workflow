@@ -272,6 +272,25 @@ class TheRunsOfTheDay(TodayCase):
         self.landed(item, ago(minutes=30))
         self.assertEqual(self.spans(), [first, (f"r{lead}-2", "landed", "08:00", "09:00")], "the merge is the second run's")
 
+    def test_an_earlier_run_lands_only_what_it_delivered(self):
+        """Review of sd:16445: a member the run skipped landed from a build of its own, inside the run's time."""
+        [lead, _], [_, skipped] = self.run_of("done", "cancelled", started="2026-09-06T06:00:00Z", ended="2026-09-06T07:00:00Z")
+        self.connection.execute("UPDATE runner_run SET outcome = 'lane_failed', step = 'enqueued' WHERE build = ?", (lead,))
+        self.claim(lead, "queued")
+        self.landed(skipped, ago(hours=5))
+        first = (f"r{lead}-1", "ended", "06:00", "07:00")
+        self.assertEqual(self.spans(), [first], "the lane failed it, and the bundle waits")
+        self.claim(lead, "done", "2026-09-06T08:00:00Z", "2026-09-06T09:00:00Z")
+        self.ran(lead, "2026-09-06T08:00:00Z", "2026-09-06T10:00:00Z")
+        self.assertEqual(self.spans(), [first, (f"r{lead}-2", "ended", "08:00", "09:00")], "built again")
+        # A run that skipped its lead and landed the member: the lead builds again, and the landing stays the run's.
+        [again, kept], [_, delivered] = self.run_of("cancelled", "done", started="2026-09-06T06:00:00Z", ended="2026-09-06T07:00:00Z")
+        self.connection.execute("UPDATE runner_run SET outcome = 'done' WHERE build = ?", (again,))
+        self.connection.execute("UPDATE build SET result = ? WHERE id = ?", (f"build run r{again}-1 enqueued in the lane", kept))
+        self.claim(again, "queued")
+        self.landed(delivered, ago(hours=5))
+        self.assertEqual(self.spans()[2:], [(f"r{again}-1", "landed", "06:00", "07:00")])
+
     def test_an_earlier_run_says_how_it_ended(self):
         [lead], _ = self.run_of("done", started="2026-09-06T01:00:00Z", ended="2026-09-06T09:00:00Z")
         self.connection.execute("DELETE FROM runner_run")
