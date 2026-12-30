@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-from sd_db.job_file import MANY, ONE, JobFile, commands
+from sd_db.job_file import MANY, ONE, RUN, JobFile, commands
 
 IDS = ("owns", "scope", "result", "speaks", "term", "fails", "spend", "proof")
 #: The programs that run an agent, and the words that make one run unattended.
@@ -288,6 +288,8 @@ def facets(job: JobFile, today: str) -> tuple[bool | None, dict]:
         if prompt:
             text = "\n".join(values.get(name, "") for name in ("JOB_PROMPT", "JOB_CLAUDE_ARGS", "JOB_ALLOWED_TOOLS"))
             runs = [["claude", *(word for words in commands(values.get("JOB_CLAUDE_ARGS", "")) for word in words)]]
+        elif RUN in text:  # the file runs a program to build the command; its output may name an agent, or it may be one
+            raise Unread("the command holds the output of a program, which only a run knows")
         else:
             runs = agents(text)
     except ValueError as why:

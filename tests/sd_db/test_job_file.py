@@ -102,6 +102,18 @@ class TheJobFile(unittest.TestCase):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "not told|never closed"):
                 job_file.read(text)
 
+    def test_a_comment_in_a_substitution_does_not_end_it(self):
+        """bash skips the comment, so its parenthesis is no end and the words after it are no settings."""
+        for text in ("OUT=$(echo ok # 1)\nJOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true\n",
+                     "echo $(echo ok # it's 1)\nJOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true\n",
+                     "OUT=$(# 1)\nJOB_TIMEOUT=0; (echo a#b # 2)\n) )\nJOB_COMMAND=true\n",
+                     "$(echo true)JOB_TIMEOUT=0\nJOB_COMMAND=true\n"):
+            with self.subTest(text=text):
+                self.assertEqual({k: v for k, v in job_file.read(text).values.items() if k != "OUT"}, {"JOB_COMMAND": "true"})
+        for text in ("echo $(a\nJOB_TIMEOUT=0\n", "echo $(a # b)\nJOB_TIMEOUT=0\n", "echo `a\nJOB_TIMEOUT=0\n"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "not told"):
+                job_file.read(text)
+
     def test_an_open_quote_is_no_answer(self):
         with self.assertRaisesRegex(ValueError, "a quote opened on line 2 is never closed"):
             job_file.read('# Review by: 2027-01-01\nJOB_PROMPT="never ends\n# Done when: x\n')

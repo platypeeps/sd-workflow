@@ -212,6 +212,10 @@ class TheFacets(health.Collectors, ScreenCase):
                  """JOB_COMMAND='python3 "$HOME/x.py" $ARGS'""": False, "JOB_COMMAND='sh -c \"$RUN\"'": None, "JOB_COMMAND='\"$AGENT\" -p `cat x`'": None,
                  "JOB_COMMAND=$(claude -p go)": None, "JOB_COMMAND=$(cat (x) \"a)\")": None, "JOB_COMMAND=`claude -p go`": None,
                  "JOB_COMMAND='\"${SD_ROOT:-$HOME/sd}/bin/sd\" builds dispatch'": False, "JOB_COMMAND='sh \"$ROOT/a.sh\" -p'": False, """JOB_COMMAND='"$ROOT/bin/sd-ship" -C "$ROOT" lane run'""": False,
+                 # The file runs the program in an unescaped substitution when it is read, and only a run knows its output.
+                 **{f'JOB_COMMAND="{line}"': None for line in ("echo $(claude -p go)", "OUT=$(claude -p go); echo $OUT", "echo `claude -p go`", "x.sh $(date +%u)")},
+                 'OUT=$(claude -p go)\nJOB_COMMAND="echo $OUT"': None, "JOB_COMMAND='echo $(claude -p go)'": True, "JOB_COMMAND='x.sh $(date +%u)'": False,
+                 "OUT=$(echo ok # 1)\nJOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true": False,
                  "OUT=$(JOB_TIMEOUT=0; echo ok)\nJOB_COMMAND=true": False}
         jobs = {line: self.schedules({"job": line + "\n"})["jobs"][0] for line in lines}
         self.assertEqual({line: job["ai"] for line, job in jobs.items()}, lines)

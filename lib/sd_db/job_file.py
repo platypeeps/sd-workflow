@@ -17,17 +17,17 @@ def _nested() -> tuple[str, str]:
     four deep. A deeper one, or one with no end, matches neither."""
     string, substitution = r"""\\.|'[^']*'|"(?:\\.|[^"\\$`])*\"""", r"`(?:\\.|[^`\\])*`"
     for _ in range(4):
-        inside = rf"""(?:{string}|{substitution}|[^()'"\\`])*"""
-        substitution = rf"""\$\((?:{string}|{substitution}|[^()'"\\`]|\({inside}\))*\)|`(?:\\.|[^`\\])*`"""
+        plain = rf"""{string}|{substitution}|[^()'"\\`#]|(?<![\s;&|()])\#|(?<=[\s;&|()])\#[^\n]*(?=\n)"""  # a comment runs to its line's end
+        substitution = rf"""\$\((?:{plain}|\((?:{plain})*\))*\)|`(?:\\.|[^`\\])*`"""
         string = rf"""\\.|'[^']*'|"(?:\\.|{substitution}|\$(?!\()|[^"\\$`])*\""""
     return string, substitution
 
 
 _STRING, _SUBSTITUTION = _nested()
 _WORD = rf"""(?:{_STRING}|{_SUBSTITUTION}|\$(?!\()|[^\s;&|<>()'"\\$`])*"""
-#: Strings and substitutions are matched whole, so a `#` or a `NAME=` inside one is its text. `open` is a quote with no end.
+#: Strings and substitutions are matched whole, so a `#` or a `NAME=` inside one is its text. `open` is a quote with no end, `lost` a substitution.
 _PARTS = re.compile(rf"""(?<![^\s;&|()])(?:(?P<comment>\#[^\n]*)|(?P<name>[A-Za-z_]\w*)(?P<more>\+?)=(?P<word>{_WORD}))
-                         |{_STRING}|{_SUBSTITUTION}|(?P<open>['"])|(?<!<)<<(?!<)""", re.S | re.X)
+                         |{_STRING}|(?:{_SUBSTITUTION})[^\s;&|<>()'"\\$`]*|(?P<open>['"])|(?P<lost>\$\(|`)|(?<!<)<<(?!<)""", re.S | re.X)
 _NESTED, _HEREDOC = re.compile(r"\$\(|`"), re.compile(r"(?<!<)<<(?!<)")
 _PIECES = re.compile(rf"""'(?P<single>[^']*)'|\\(?P<escaped>.)|(?P<double>"(?:\\.|{_SUBSTITUTION}|[^"\\])*")|(?P<bare>(?:{_SUBSTITUTION}|[^'"\\])+)""", re.S)
 #: Inside double quotes: an escaped character, a substitution, else a variable's name. Bare text holds no backslash of its own.
@@ -77,6 +77,8 @@ def read(text: str) -> JobFile:
             raise ValueError("it has a heredoc, which this page does not read")
         if part["open"]:
             refuse(part.start(), f"a quote opened on line {text.count(chr(10), 0, part.start()) + 1} is never closed")
+        if part["lost"]:
+            refuse(part.start(), f"the end of a substitution on line {text.count(chr(10), 0, part.start()) + 1} is not told")
         if part["name"]:
             if text[part.end():part.end() + 1] in tuple("($`"):
                 refuse(part.start(), f"the end of the value of {part['name']} is not told")
