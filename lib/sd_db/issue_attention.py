@@ -16,6 +16,7 @@ files nothing. A wait is a wait however old, so a mention files on the first rea
     failure                      result
     a mention read fails or cut  that state is in `unread`: what it read files, none of that state clears or is forgotten
     Jira is not configured       `jira_mentioned` is unread, with no complaint: a machine without Jira is not broken
+    Jira is off (sd:16365)       its open alerts and seen states stand; a new Jira assignment files once Jira is on
 """
 
 from __future__ import annotations
@@ -93,23 +94,22 @@ def _github(found: dict[str, dict], runner, timeout: float) -> str:
 
 
 def _assigned(connection: sqlite3.Connection) -> dict[str, dict]:
-    on = shadow_sync.trackers()
+    """The issues assigned. While a tracker is off its rows are frozen (sd:16365): one an earlier read saw stands, so
+    its alert stays open and it is not new later; one no read saw waits for the tracker to be on."""
+    on, seen = shadow_sync.trackers(), pr_attention.last_read(connection, SEEN_KEY).get("seen")
     found: dict[str, dict] = {}
-    for row in connection.execute("SELECT repo, number, url, title FROM shadow WHERE kind = 'issue' AND state = 'open' "
-                                  f"AND reason = 'assigned' AND tracker IN ({', '.join('?' * len(on))}) ORDER BY url", on):
-        _add(found, "assigned", dict(row))
+    for row in connection.execute("SELECT tracker, repo, number, url, title FROM shadow WHERE kind = 'issue' "
+                                  "AND state = 'open' AND reason = 'assigned' ORDER BY url"):
+        if row["tracker"] in on or seen is None or f"assigned {row['url']}" in seen:
+            _add(found, "assigned", dict(row))
     return found
 
 
 def read_github(connection: sqlite3.Connection, runner=None, *, timeout: float = 60) -> tuple[dict[str, dict], set[str], str]:
-    """`({basis: issue}, unread states, reason)` for a GitHub sync: the issues assigned and the GitHub mentions.
-
-    While Jira is off no run reads its mentions, so this one clears their alerts (sd:16365).
-    """
+    """`({basis: issue}, unread states, reason)` for a GitHub sync: the issues assigned and the GitHub mentions."""
     found = _assigned(connection)
     short = _github(found, runner, timeout)
-    unread = {"jira_mentioned"} if "jira" in shadow_sync.trackers() else set()
-    return found, unread | {"mentioned"} if short else unread, f"GitHub mentions: {short}" if short else ""
+    return found, {"jira_mentioned", "mentioned"} if short else {"jira_mentioned"}, f"GitHub mentions: {short}" if short else ""
 
 
 def read_jira(connection: sqlite3.Connection, *, deadline: float | None = None, transport=None, environ=None,

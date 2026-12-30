@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import sd_db
-from sd_db import issue_attention, pack, reads, repos, shadow_sync
+from sd_db import issue_attention, pack, pr_attention, reads, repos, shadow_sync
 from sd_db.errors import SdDbError
 from sd_db.writes import (
     create_item,
@@ -104,14 +104,46 @@ class TheRows(unittest.TestCase):
         off(self, "jira")
         self.assertEqual(list(repos.mine_issues(self.db)), [REPO])
 
-    def test_off_a_github_run_reads_no_jira_state_so_an_open_jira_alert_clears(self):
+    def github_run(self, minute):
+        """One GitHub run's issue alerts, as `(filed, cleared)`."""
         found, unread, _ = issue_attention.read_github(self.db, gh())
-        self.assertEqual((len(found), unread), (2, {"jira_mentioned"}))
+        done = issue_attention.alert(self.db, found, unread, now=datetime(2026, 11, 8, 15, minute, tzinfo=UTC))
+        self.assertEqual(done["problems"], [])
+        return done["filed"], done["cleared"]
+
+    def assign(self, key):
+        upsert_shadow(self.db, tracker="jira", url=BROWSE + key, repo="OPS", kind="issue", title="A ticket",
+                      state="open", reason="assigned", assignee="Robin Fixture")
+        return f"assigned {BROWSE}{key}"
+
+    def test_off_a_github_run_leaves_open_jira_alerts_and_forgets_no_seen_assignment(self):
+        self.github_run(0)
+        assigned, mentioned = self.assign("OPS-5"), f"jira_mentioned {BROWSE}OPS-6"
+        found, unread, _ = issue_attention.read_github(self.db, gh())
+        issue_attention._add(found, "jira_mentioned", {"url": BROWSE + "OPS-6", "repo": "OPS"})
+        done = issue_attention.alert(self.db, found, unread - {"jira_mentioned"}, now=datetime(2026, 11, 8, 15, 1, tzinfo=UTC))
+        self.assertEqual(done["filed"], [assigned, mentioned])
+        seen = pr_attention.last_read(self.db, issue_attention.SEEN_KEY)["seen"]
         off(self, "jira")
-        found, unread, _ = issue_attention.read_github(self.db, gh())
-        self.assertEqual((list(found), unread), (["assigned https://github.com/example/widget/issues/1"], set()))
-        _, unread, _ = issue_attention.read_github(self.db, gh(code=1))
-        self.assertEqual(unread, {"mentioned"}, "a failed GitHub read still holds its own state")
+        self.assertEqual(self.github_run(2), ([], []))
+        self.assertEqual(pr_attention.last_read(self.db, issue_attention.SEEN_KEY)["seen"], seen)
+        self.assertEqual(sorted(pr_attention._open_alerts(self.db, issue_attention.JOB)), [assigned, mentioned])
+        off(self)
+        self.assertEqual(self.github_run(3), ([], []), "on again, an old assignment is not new")
+
+    def test_off_a_jira_assignment_no_run_saw_files_nothing_until_jira_is_on(self):
+        self.github_run(0)
+        new = self.assign("OPS-5")
+        off(self, "jira")
+        self.assertEqual(self.github_run(1), ([], []))
+        off(self)
+        self.assertEqual(self.github_run(2), ([new], []))
+
+    def test_a_first_read_while_jira_is_off_records_its_assignments_as_old(self):
+        off(self, "jira")
+        self.assertEqual(self.github_run(0), ([], []))
+        off(self)
+        self.assertEqual(self.github_run(1), ([], []))
 
     def test_off_the_ticket_guard_holds_no_jira_ticket(self):
         set_setting(self.db, "sd.ticket_guard", "on")
