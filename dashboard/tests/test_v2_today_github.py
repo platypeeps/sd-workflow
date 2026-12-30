@@ -40,7 +40,7 @@ from sd_dashboard import today_github, v2
 from sd_dashboard.v2 import pages
 from sd_db import contributions, progress, reads, repos, upsert_repo
 from sd_db.writes import set_item_fields, set_setting
-from support import NOW, ScreenCase, upsert_shadow
+from support import NOW, ScreenCase, page_files, upsert_shadow
 from test_v2_tasks import MARKUP_JS, SHELL, SHELL_JS, STAND_IN
 from test_v2_today import OSASCRIPT
 from test_workflow_actions import BrowserSession
@@ -207,12 +207,12 @@ class TheDocument(ScreenCase):
         self.assertEqual([row["item"] for row in found["settled"]], [None, None])
         self.assertEqual(len(found["pulls"]), 6)
 
-    def test_the_tickets_page_serves_the_read_and_github_js_opens_its_view_first(self):
+    def test_the_settings_page_serves_the_read_and_github_js_opens_its_view_first(self):
         """sd:15772: GitHub is a plugin page, so its document left the pack; the read's route stays the pack's, on the
-        Tickets page (`github_routes.APIS`), and so do the view's scripts, which the plugin's page loads from /ui/."""
+        Settings page (`github_routes.APIS`; Tickets until sd:16363), and so do the view's scripts, which the plugin's page loads from /ui/."""
         self.assertFalse((V2 / "github.html").exists(), "the GitHub page's document is the plugin's")
         self.assertFalse((V2 / "pages" / "github.py").exists(), "the GitHub page's registration is the plugin's")
-        page = next(page for page in pages.PAGES if page.section == "Tickets")
+        page = next(page for page in pages.PAGES if page.section == "Settings")
         self.assertIn("/api/today/github", [api.path for api in page.api])
         self.assertTrue(SCRIPT.is_file())
         # The views read by name; Pull requests still opens first (operator 2026-12-24).
@@ -221,7 +221,7 @@ class TheDocument(ScreenCase):
     def views(self):
         # pack sd:7682: Your tickets and Ticket Intake are the Tickets page's views, with the same heads and filter rows.
         # sd:15772: Pull requests, Dependabot, Tracked and Protection are views of the GitHub plugin's page, not the pack's.
-        html = (V2 / "issues.html").read_text(encoding="utf-8")
+        html = next(path for path in page_files("html") if path.name == "issues.html").read_text(encoding="utf-8")
         return dict(re.findall(r'<div id="view-([a-z]+)"[^>]*>(.*?)(?=<div id="view-|</main>)', html, re.S))
 
     def test_each_view_has_one_filter_row_its_table_joins(self):

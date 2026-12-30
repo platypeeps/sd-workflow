@@ -6,7 +6,7 @@
   Since yesterday (sd:6002, now_screen.digest): merged per repo with the PRs folded, failed with why and fix, questions.
   The Timeline (pack sd:7681): one chart on one time axis, Today's lanes (landed, failed jobs, briefs, sessions) and then
   one lane per Activity kind (merges, runs, reviews, commands, from /api/activity?range=7d, read when the view first
-  shows), over the last 24 hours or 7 days as its range tiles pick; a table of the marks and a key to Tasks.
+  shows), over the last hour, today, 24 hours or 7 days as its Range picks; a table of the marks and a key to Tasks.
   Under it the spend line (sd:6031): spent in the last 24 hours and each of the last 7, from the cost table; Metrics has the rest.
   The Usage strip (pack sd:9257) is the shell's Usage dropdown beside Read again since pack sd:9569, on every page.
   The annunciator: Jobs, Lane, Reports, Pulls, Mail and Repos filter Needs you to their rows; Sessions and Gate open the
@@ -87,7 +87,7 @@
     <section class="daytrack" id="view-timeline" aria-labelledby="track-h" hidden>
       <!-- pack sd:15867: the day dial, a 24-hour ring of meetings, job slots and builder runs; the list beside it is the same facts. -->
       <section class="dial-day" id="dial" aria-labelledby="dial-h">
-        <div class="dial-head"><h2 id="dial-h">The day <button class="help" type="button" aria-label="Help: The day" data-help="&lt;b&gt;The day as a 24-hour ring, midnight at the top.&lt;/b&gt; Hover a mark to read what it is and, for a failed job, why it may have failed. The hand is the time of the read. The bands, outside in: meetings, when the Calendar plugin is installed; job slots; builder runs, from start to due. A band hatched all the way round was not read, or only in part, and the key says why. The rows beside the ring hold the same facts and are the links.">
+        <div class="dial-head"><h2 id="dial-h">The day <button class="help" type="button" aria-label="Help: The day" data-help="&lt;b&gt;The day as a 24-hour ring, midnight at the top.&lt;/b&gt; Hover a mark to read what it is and, for a failed job, why it may have failed. The hand is the time of the read. The bands, outside in: meetings, when the Calendar plugin is installed; job slots; builder runs, from start to end, or to due while one runs. A band hatched all the way round was not read, or only in part, and the key says why. The rows beside the ring hold the same facts and are the links.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2><p class="dial-sum" id="dial-sum"></p></div>
         <div class="dial-wrap"><div><div id="dial-ring"></div><ul class="dial-key mark-key" id="dial-marks" aria-label="What the marks mean" hidden></ul></div><div id="dial-side"><p class="why">Reading the day…</p></div></div>
       </section>

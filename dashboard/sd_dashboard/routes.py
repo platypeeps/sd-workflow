@@ -129,15 +129,6 @@ def _post_palette_run(post, match, values):
     return lambda connection: operation(connection, int(match[1]))
 
 
-def _post_skill(post, match, values):
-    from sd_db import skills_catalog
-
-    if set(values) - {"revision", "path_name"} or "revision" not in values:
-        raise ValueError("Provide the current skill revision and optional workflow path.")
-    return lambda connection: skills_catalog.request(connection, match[1], match[2],
-        expected_revision=values["revision"], path_name=values.get("path_name"), who="dashboard")
-
-
 def _post_skill_review(post, match, values):
     from sd_db import skills_catalog
 
@@ -648,10 +639,6 @@ ROUTES: dict[str, tuple[Route, ...]] = {
               _post_contribution_acknowledge),
     ),
     "research": (Route("POST", "/api/research/intake", "/api/research/intake", _post_research_intake),),
-    "intake": (
-        Route("POST", r"/api/skills/(sd-[a-z0-9-]+)/(review|promote|demote)", "/api/skills/sd-review/review",
-              _post_skill),
-    ),
     "reports": (
         Route("POST", r"/api/reports/([1-9][0-9]*)/(acknowledge|reopen)", "/api/reports/1/reopen", _post_report),
     ),

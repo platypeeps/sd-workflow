@@ -57,7 +57,7 @@ Decisions are on **Decide** and GitHub on **GitHub**; an old `#view=` address op
 repos with GitHub issues on, sd-ship's delivery notes and items filed under a `github:` ref; it calls no collector.
 Rows sort newest GitHub activity first; a row with no stamp says not recorded. **Issues**, at `/issues` after GitHub
 , holds **Your issues**, the open Jira and GitHub issues assigned to you or filed by you, and **Issue
-Intake**, each third-party issue no item carries, both read from `/api/github/issues`.
+Intake**, each third-party issue no item carries, both read from `/api/issues`; it is a built-in plugin (`plugins/issues/`).
 A pull request row opens its details in the right pane, with Open on GitHub, Open item, Adversarial review
 (a codex review of the pull request at its head, in its registered checkout) and Copilot review. Copilot review asks
 GitHub once per press through `POST /api/today/github/copilot-review`, which runs `gh api` for one open pull request.
@@ -221,13 +221,13 @@ Decline posts the core's `/api/triage/decline`, which Today's page declares.
 Decide's Ideas shows the newsroom's inbox leads under News leads, from
 `/api/triage/leads`, with the same Decline at score 10 and 14 days.
 
-**Skills** is `/skills`, the v2 Skills page: the command pack's skill
+**Skills** is `/skills`, a built-in plugin (sd:16356): the command pack's skill
 catalog with each skill's use in the last three weeks, read from
-`GET /api/skills` (`skills_screen.document`). Try, Review, Promote and Demote
-post the routes the classic screen posted; Re-import and Evaluate run
+`GET /api/skills` (`skills_screen.document`). Review, Promote and Demote
+post `POST /api/skills/request`; Re-import and Evaluate run
 `sd skill intake` and install only on an approved revision, and
 Rollback swaps back to the copy the last install replaced; Run,
-Schedule, Adopt and Scan are copy only. The classic screen was retired in sd:3402; [`docs/pages/skills.md`](docs/pages/skills.md) has the detail.
+Schedule, Adopt and Scan are copy only. The classic screen was retired in sd:3402; [`docs/pages/intake.md`](docs/pages/intake.md) has the detail.
 
 **Operations** is gone: each area moved to the page that holds its subject, and the
 rail's Fleet group no longer lists it; its addresses answer 404.

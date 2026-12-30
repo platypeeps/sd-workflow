@@ -108,7 +108,7 @@ A page's sub-menu is `window.PAGE_VIEWS` in its script, a list of `{id, label, k
 The sidebar lists a view named Overview first, then the rest by name. Give a start view that sums up the page that name.
 
 `Page(issues=fn)` adds rows to "Your tickets" on the Tickets dashboard. `fn(read)` returns rows of `{key, title}`.
-A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`.
+A row may also carry `tracker`, `ref`, `url`, `state`, `reason` and `updated_at`. Tickets is a built-in plugin: while it is off, nothing calls `fn`.
 
 `Page(events=fn)` adds one kind to Activity and one lane to the Timeline on Today, named after the page. Activity gives it a lamp, a filter and a count.
 `fn(read)` returns rows of `{key, time, title, state}`. A row may also carry `detail` and `url`.
@@ -300,7 +300,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 ## Built-in plugins
 
 A built-in plugin is an ordinary plugin folder that ships in the pack, at `plugins/<prefix>/`. The folder's name is its prefix.
-Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Vault, at `plugins/vault/`, Metrics, at `plugins/metrics/`, Sessions, at `plugins/sessions/`, Publishing, at `plugins/publish/`, and Experiments, at `plugins/project/`, are built in; each is also a plugin to read as an example.
+Messages, at `plugins/messages/`, Designs, at `plugins/designs/`, Notes, at `plugins/notes/`, Briefs, at `plugins/briefs/`, Skills, at `plugins/skills/`, Vault, at `plugins/vault/`, Metrics, at `plugins/metrics/`, Tickets, at `plugins/issues/`, Sessions, at `plugins/sessions/`, Publishing, at `plugins/publish/`, and Experiments, at `plugins/project/`, are built in; each is also a plugin to read as an example.
 Sessions, Publishing and Experiments have no page.
 Sessions answers Fix, and turning it off also takes away each button that starts a Claude session.
 Publishing answers Publish to and Publish now on Documents and Briefs. Experiments answers the Experiments field on a task.

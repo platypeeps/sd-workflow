@@ -24,24 +24,34 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import metrics_screen, server, skill_intake, skills_screen, v2
+from sd_dashboard import (
+    metrics_screen,
+    pack_library,
+    server,
+    skill_intake,
+    skills_screen,
+    v2,
+)
 from sd_dashboard.run_actions import ADOPT
+from sd_dashboard.v2 import plugins
 from sd_dashboard.v2.pages import Read
 from sd_db import skills_catalog
 from sd_db.writes import record_skill_use
-from support import ScreenCase
+from support import ScreenCase, built_ins_off, with_built_ins
 from test_v2_commands import DRAWN  # type: ignore[import-not-found]
-from test_v2_metrics import METRICS_JS, PLUGIN
+from test_v2_metrics import METRICS_JS
 from test_v2_nav_split import moved
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
-from test_v2_shell_shared import cell_grammar
+from test_v2_shell_shared import TheRail, cell_grammar
 from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, Refused, run_js
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
-PAGE_JS = (V2 / "static" / "intake.js").read_text(encoding="utf-8")
+#: The page is a built-in plugin (sd:16356): its files are in its folder.
+PLUGIN = pack_library().parent / "plugins" / "skills" / "pages"
+PAGE_JS = (PLUGIN / "static" / "intake.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 
@@ -183,6 +193,7 @@ class ThePage(Pack, BrowserSession):
     def setUp(self):
         super().setUp()
         self.make_pack()
+        with_built_ins(self)
 
     def test_the_route_answers_under_the_shared_policy(self):
         status, headers, body = self.request("/skills")
@@ -191,7 +202,7 @@ class ThePage(Pack, BrowserSession):
         self.assertIn("<title>Skills · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "intake.js", "skills-usage.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "skills/intake.js", "skills/skills-usage.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
@@ -227,6 +238,73 @@ class ThePage(Pack, BrowserSession):
         again = next(s for s in json.loads(self.request("/api/skills", headers=cookie)[2])["skills"] if s["name"] == "sd-extra")
         self.assertEqual(again["status"], "contrib")
         self.assertNotIn("trial", again)
+
+
+class Off(Pack, BrowserSession):
+    """sd:16356: Skills is a built-in plugin. Off, its addresses are gone and no core page draws a link to it."""
+
+    def setUp(self):
+        super().setUp()
+        self.make_pack()
+        with_built_ins(self)
+
+    def off(self):
+        """Every built-in plugin turned off, and the dashboard started again."""
+        built_ins_off()
+        plugins.install()
+
+    def test_off_each_address_the_page_declares_answers_404(self):
+        """The addresses are the page's own: its route, reads, writes and files."""
+        [page] = [page for page in v2.registry.PAGES if page.section == "Skills"]
+        assets = re.findall(r'"(/ui/[^"?]*(?:intake|skills-usage)\.(?:js|css))', self.request("/skills")[2])
+        self.assertEqual(len(assets), 3)
+        reads = [*page.routes, *(entry.path for entry in page.api if entry.read), *assets]
+        writes = [entry.path for entry in page.api if entry.write]
+
+        def answers():
+            return ([self.request(path, headers={"Cookie": self.cookie})[0] for path in reads],
+                    [self.post(path, {})[0] for path in writes])
+
+        with mock.patch.object(skill_intake, "repos", return_value={}):
+            self.assertEqual(answers(), ([200] * len(reads), [400] * len(writes)))
+            self.off()
+            self.assertEqual(answers(), ([404] * len(reads), [404] * len(writes)))
+
+    def test_off_no_skill_is_reviewed_promoted_or_demoted(self):
+        """At the page's address and at the one the core's table held before."""
+        skill = next(s for s in json.loads(self.request("/api/skills", headers={"Cookie": self.cookie})[2])["skills"] if s["name"] == "sd-used")
+        self.off()
+        before = self.snapshot()
+        for path in ("/api/skills/request", "/api/skills/sd-used/review"):
+            with self.subTest(path=path):
+                self.assertEqual(self.post(path, {"skill": "sd-used", "action": "review", "revision": skill["revision"]})[0], 404)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_off_the_rail_draws_no_skills_entry(self):
+        """The rail's markup from the served sections, by address."""
+        def rail():
+            _, nav = TheRail().rail(before=self.request("/ui/sections.js")[2])
+            return re.findall(r'<a href="([^"]*)" data-section="(Skills)"', nav)
+
+        self.assertEqual(rail(), [("/skills", "Skills")])
+        self.off()
+        self.assertEqual(rail(), [])
+
+    def test_off_a_skill_action_refuses_as_unknown(self):
+        """The Skills page alone posts them, so they go with it."""
+        names = ("skill.scan", "skill.run", "skill.adopt")
+        on = [self.post("/api/actions/run", {"action": name, "extra": ""})[2]["error"] for name in names]
+        self.assertFalse([error for error in on if "Choose one of" in error], on)
+        self.off()
+        for name in names:
+            status, _, out = self.post("/api/actions/run", {"action": name, "extra": ""})
+            self.assertEqual(status, 400, out)
+            self.assertRegex(out["error"], r"^Choose one of .*; nothing ran\.$")
+            self.assertNotIn("skill.", out["error"])
+
+    def test_off_an_old_metrics_skills_address_stays_on_metrics(self):
+        """Nothing serves /skills then, so Metrics opens at its own first view."""
+        self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=skills", pages={"Metrics": "/metrics"}), [])
 
 
 URL = "https://github.com/example/skills/tree/main/sd-example"
@@ -291,6 +369,7 @@ class StubSd(Pack, BrowserSession):
     def setUp(self):
         super().setUp()
         self.make_pack()
+        with_built_ins(self)
         folder = Path(tempfile.mkdtemp(prefix="intake-")).resolve()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(folder)], check=False))
         self.args = folder / "args"
@@ -645,7 +724,9 @@ class TheScript(Pack, ScreenCase):
     def test_review_and_demote_ask_post_their_routes_and_name_the_filed_item(self):
         out = self.run_page("shellRun(cmd('skill.review'), C.get('sd-used')); await flush(); shellRun(cmd('skill.demote'), C.get('sd-idle')); await flush();")
         self.assertEqual(out["confirms"], ["skill.review", "skill.demote"])
-        self.assertEqual([p[0] for p in out["posts"]], ["/api/skills/sd-used/review", "/api/skills/sd-idle/demote"])
+        revision = {s["name"]: s["revision"] for s in self.doc["skills"]}
+        self.assertEqual(out["posts"], [["/api/skills/request", {"skill": name, "action": action, "revision": revision[name]}, 64]
+                                        for name, action in (("sd-used", "review"), ("sd-idle", "demote"))])
         self.assertEqual([t[0] for t in out["toasts"]], ["Review of sd-used filed in Tasks as item #42",
                                                          "Removal of sd-idle from paths filed in Tasks as item #42"])
 
@@ -1003,7 +1084,7 @@ R.err = ELS['ad-err'].textContent;""")
 
     # Review of sd:13303: a mobile row lays its cells out by grid area, so two cells of one row in one area overlap.
     def test_no_two_cells_of_a_drawn_row_share_a_mobile_grid_area(self):
-        css = (V2 / "static" / "intake.css").read_text(encoding="utf-8")
+        css = (PLUGIN / "static" / "intake.css").read_text(encoding="utf-8")
         mobile = css[css.index("@media (max-width: 699px)"):]
         mobile = mobile[:mobile.index("\n}\n")]
         area = dict(re.findall(r"\.ledger \.([a-z]+) \{ grid-area: ([a-z]+);", mobile))
@@ -1113,7 +1194,7 @@ R.err = ELS['ad-err'].textContent;""")
         again, reads = "await window.PAGE_AGAIN.run(); await flush();", "R.reads.push(OUT.gets.filter(p => p === '/api/skills/usage').length);"
         out = self.run_page(f"R.reads = []; {again} {reads} {show % 'true'} {reads} R.failed = ELS['su-weeks'].html; {show % 'false'} {reads}"
                             f" window.shell.view.current = () => 'usage'; {again} {reads} R.weeks = ELS['su-weeks'].html; {again} {reads}",
-                            answer=answer, before=(V2 / "static" / "skills-usage.js").read_text(encoding="utf-8"))
+                            answer=answer, before=(PLUGIN / "static" / "skills-usage.js").read_text(encoding="utf-8"))
         # Read again leaves a Usage never shown alone; a failed read is read again on the next showing and on Read again.
         self.assertEqual(out["R"]["reads"], [0, 1, 2, 3, 4])
         self.assertIn("Skill use could not be read: database is locked.", out["R"]["failed"])
@@ -1277,6 +1358,7 @@ class TheUsage(Pack, ScreenCase):
 
     def setUp(self):
         super().setUp()
+        with_built_ins(self)
         self.seed_use()
 
     def test_usage_is_four_monday_weeks_and_this_weeks_top_skills(self):
@@ -1293,16 +1375,16 @@ class TheUsage(Pack, ScreenCase):
         self.assertEqual(views(PAGE_JS), ["catalog", "intake", "watched", "usage"])
         self.assertEqual(re.findall(r"label: '([A-Za-z]+)'", PAGE_JS.split("window.PAGE_VIEWS = ", 1)[1].split("];", 1)[0]),
                          ["Catalog", "Sources", "Watched", "Usage"])  # sd:15772: the page is Skills, so its first view is Catalog
-        page = (V2 / "intake.html").read_text(encoding="utf-8")
+        page = (PLUGIN / "intake.html").read_text(encoding="utf-8")
         for section in ("view-usage", "view-watched"):
             self.assertIn(f'<section id="{section}"', page)
         self.assertFalse((V2 / "skills.html").exists())
         self.assertEqual(views(METRICS_JS), ["cost", "flow", "review", "spend"])  # sd:11196; by name (operator 2026-12-24)
-        self.assertNotIn("view-skills", (PLUGIN / "metrics.html").read_text(encoding="utf-8"))
+        self.assertNotIn("view-skills", (pack_library().parent / "plugins" / "metrics" / "pages" / "metrics.html").read_text(encoding="utf-8"))
         self.assertNotIn("skills", metrics_screen.document(self.connection, now=NOW))
 
     def test_an_old_metrics_skills_address_opens_usage_with_its_query(self):
-        self.assertEqual(moved(METRICS_JS, path="/metrics", search="?row=sd-used", hash="#view=skills"),
+        self.assertEqual(moved(METRICS_JS, path="/metrics", search="?row=sd-used", hash="#view=skills", pages={"Skills": "/skills"}),
                          [["replace", "/skills?row=sd-used#view=usage"]])
         # sd:11196: a former panel's address opens the group that holds it; a group's own stays.
         self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=ci"), [["replace", "#view=flow"]])
@@ -1314,7 +1396,7 @@ class TheUsage(Pack, ScreenCase):
 var els = {}, listeners = {};
 document.getElementById = id => (els[id] = els[id] || { id, textContent: '', replaceChildren(f) { sunk.push([id, f.parsed]); } });
 document.addEventListener = (t, f) => { listeners[t] = f; };
-""" + (V2 / "static" / "skills-usage.js").read_text(encoding="utf-8")
+""" + (PLUGIN / "static" / "skills-usage.js").read_text(encoding="utf-8")
                   + f"window.skillsUsage.draw({json.dumps(usage)}, ''); window.skillsUsage.draw(null, 'database is locked');"
                   + "JSON.stringify(sunk)")
         drawn = run_js(self, script)
@@ -1326,8 +1408,12 @@ document.addEventListener = (t, f) => { listeners[t] = f; };
 
 
 class TheRegistration(Registers, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        with_built_ins(self)
+
     page, section, route, api = "intake", "Skills", "/skills", ("/api/skills", "/api/skills/intake", "/api/skills/intake/repos",
-                                                               "/api/skills/intake/tracking", "/api/skills/usage")
+                                                               "/api/skills/intake/tracking", "/api/skills/usage", "/api/skills/request")
 
 
 if __name__ == "__main__":

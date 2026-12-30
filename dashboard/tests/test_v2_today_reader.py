@@ -564,7 +564,7 @@ class TheTimeline(ReaderCase):
         self.assertEqual(re.findall(r'<rect class="tick (\w+)"', week), ["ok", "warning", "ok"])
         self.assertIn("sd status · exit 0", out["R"]["rows"])
         self.assertIn("sd:6 Three days ago", out["R"]["rows"])
-        self.assertIn('<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range"><option value="1h">1 hour</option>'
+        self.assertIn('<label class="label" for="f-range">Range</label><select id="f-range" class="fsel" data-pick="range"><option value="1h">1 hour</option><option value="today">Today</option>'
                       '<option value="24h">1 day</option><option value="7d" selected>7 days</option></select>', out["R"]["tiles"])
         self.assertEqual(out["R"]["focus"], "range", "the redraw replaced the select, so the pick lost the keyboard")
         self.assertEqual(out["R"]["h"], "The last 7 days")
@@ -613,7 +613,7 @@ class TheTimeline(ReaderCase):
         out = self.run_timeline("showTimeline(); await flush(); range('1h');" + self.DRAWN + " R.search = location.search;")
         plot, rows = out["R"]["plot"], out["R"]["rows"]
         self.assertIn('<option value="1h" selected>1 hour</option>', out["R"]["tiles"])
-        self.assertEqual(re.findall(r'<option value="(\w+)"', out["R"]["tiles"]), ["1h", "24h", "7d"])
+        self.assertEqual(re.findall(r'<option value="(\w+)"', out["R"]["tiles"]), ["1h", "today", "24h", "7d"])
         self.assertTrue(out["R"]["search"].endswith("&range=1h"), out["R"]["search"])
         self.assertEqual(out["R"]["h"], "The last hour")
         self.assertIn('aria-label="Last hour: 1 landed, 0 jobs failed, 0 briefs filed, 0 sessions live; 1 merges, 0 runs,', plot)
@@ -625,6 +625,55 @@ class TheTimeline(ReaderCase):
         # Local time labels, one each 10 minutes from 11:00 to 12:00 UTC.
         self.assertEqual(len(axis), 7, axis)
         self.assertTrue(all(re.fullmatch(r"\d\d:\d\d", a) for a in axis), axis)
+
+    def test_the_today_pick_draws_from_local_midnight_to_the_read(self):
+        """Operator 2026-12-29: "add a range for "today" to the timeline chart". Midnight is the display zone's, on a day
+        of 25 hours too, and Activity, which has no such range, opens on its 24 hours."""
+        pick = "showTimeline(); await flush(); range('today');" + self.DRAWN + " R.search = location.search;"
+        self.doc["zone"] = {"name": "Asia/Kolkata", "error": ""}
+        self.TRACK = {**self.TRACK, "landed": [
+            {"at": "2026-09-05T18:29:00Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"},
+            {"at": "2026-09-05T18:30:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
+        out = self.run_timeline(pick)["R"]
+        self.assertEqual(re.findall(r'<option value="(\w+)"', out["tiles"]), ["1h", "today", "24h", "7d"])
+        self.assertIn('<option value="today" selected>Today</option>', out["tiles"])
+        self.assertTrue(out["search"].endswith("&range=today"), out["search"])
+        self.assertEqual(out["h"], "Today")
+        self.assertIn('aria-label="Today: 1 landed, ', out["plot"])
+        self.assertIn('<line class="land" x1="84.0"', out["plot"], "midnight is the chart's left edge")
+        self.assertNotIn("sd:4 Last night", out["rows"])
+        self.assertEqual(re.findall(r'<text class="axis"[^>]*>([^<]+)</text>', out["plot"]), ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00"])
+        self.assertIn('<a href="/activity?kind=merge&amp;row=merge%3A41">', out["plot"])
+        # 25 October 2026 has 25 hours in London: midnight is 13 hours before noon.
+        self.doc["zone"] = {"name": "Europe/London", "error": ""}
+        self.TRACK = {**self.TRACK, "until": "2026-10-25T12:00:00Z", "landed": [
+            {"at": "2026-10-24T22:59:00Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"},
+            {"at": "2026-10-24T23:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
+        self.assertIn('<line class="land" x1="84.0"', self.run_timeline(pick)["R"]["plot"])
+        self.TRACK = {**self.TRACK, "landed": []}
+        self.assertIn("Nothing landed, failed, was filed or ran today.", self.run_timeline("ACT.events = []; ACT.sources = {};" + pick)["R"]["plot"])
+        # A read at midnight itself has a chart, not a division by nothing.
+        self.TRACK = {**self.TRACK, "until": "2026-10-24T23:00:00Z", "landed": [
+            {"at": "2026-10-24T22:59:30Z", "id": "item:4", "item": 4, "what": "sd:4 Last night"}, {"at": "2026-10-24T23:00:00Z", "id": "item:5", "item": 5, "what": "sd:5 At midnight"}]}
+        out = self.run_timeline(pick)["R"]
+        self.assertNotIn("NaN", out["plot"])
+        self.assertNotIn("sd:4 Last night", out["rows"])
+
+    def test_todays_landings_are_counted_beside_the_chart(self):
+        """Operator 2026-12-29: "also show todays landings in the right area next to the chart". The count is the day's in
+        the display zone, whatever the Range, and links the wall on Activity, which opens on today."""
+        self.doc["zone"] = {"name": "Asia/Kolkata", "error": ""}
+        self.TRACK = {**self.TRACK, "landed": [{"at": at, "id": f"item:{n}", "item": n, "what": f"sd:{n}"} for n, at in
+                                               enumerate(("2026-09-05T18:29:00Z", "2026-09-05T18:30:00Z", "2026-09-06T10:00:00Z"), 4)]}
+        for pick in ("", " range('1h');"):
+            key = self.run_timeline(f"showTimeline(); await flush();{pick} R.key = ELS.flowkey.html;")["R"]["key"]
+            self.assertIn('<li><a href="/activity?area=all#view=timeline">Landed today</a></li><li><b>2</b></li>', key)
+
+    def test_a_today_link_opens_on_today(self):
+        self.doc["track"] = self.TRACK
+        out = self.run_page("showTimeline(); await flush();" + self.DRAWN, search="?range=today",
+                            after=self.ANSWER % json.dumps(self.ACTIVITY))
+        self.assertEqual(out["R"]["h"], "Today")
 
     def test_a_1h_link_opens_on_the_last_hour(self):
         self.doc["track"] = self.TRACK
@@ -1067,6 +1116,7 @@ const aRun = (id, item, repo, start, eta, more) => ({ run: 'r' + id, repo, items
 const meet = (id, title, start, end, response) => ({ id: 'work:' + id, area: 'work', title, start: at(start), end: at(end), all_day: false, response, meet: '', link: '' });
 DOC0.zone = { name: 'UTC' };
 DOC0.builders = { error: '', rows: [aRun(1, 431, 'example/widgets', -37, 38), aRun(3, 428, 'example/gadgets', -117, -27, { teammate: true })] };
+const ended = (build, items, kind, start, end, more) => ({ build, run: 'r' + build, items, teammate: false, repo: 'example/widgets', kind, started: at(start), ended: at(end), ...more });
 DOC0.jobs_day = { error: '', rows: [
   { name: 'feed-sweep', state: 'failed', last_exit: 1, last_signal: null, per_day: 4, slots: [at(-1080), at(-360), at(0), at(360), at(1080)] },
   { name: 'backup-nightly', state: 'idle', last_exit: 0, last_signal: null, per_day: 1, slots: [at(-590), at(850)] },
@@ -1208,6 +1258,66 @@ const drawn = () => { R.ring = ELS['dial-ring'].html; R.side = ELS['dial-side'].
         self.assertEqual(self.rows(later)[-1], ("21:40", "sweeper", "job"))
         self.assertIn("<summary>Earlier today, 4 marks</summary>", earlier)
         self.assertEqual(len(self.titles(out["ring"], "d-job")), 15, "every slot keeps its mark")
+
+    RUNS = ("DOC0.builders.rows.push(aRun(5, 450, 'example/docs', -200, -10)); DOC0.runs_day = { error: '', rows: [ended(5, [450], 'ended', -200, -90),"
+            " ended(6, [441, 442], 'landed', -300, -240), ended(7, [443], 'failed', -900, -600), ended(8, [444], 'blocked', -60, -50),"
+            " ended(9, [445], 'cancelled', -30, -20, { teammate: true }), ended(10, [446], 'ended', -1000, -800)] };")
+
+    def test_a_finished_run_stays_on_the_ring_as_a_past_mark(self):
+        """sd:16445 (operator 2026-12-29): the ring drew the runs in progress alone, so a builder left it once it ended."""
+        out = self.dial(self.RUNS)
+        ring = out["ring"]
+        self.assertEqual({kind: self.titles(ring, f"d-run {kind}") for kind in ("landed", "ended", "failed", "blocked", "cancelled")}, {
+            "landed": ["sd:441+1, 07:00 to 08:00, landed"], "ended": ["sd:450, 08:40 to 10:30, ended"],
+            "failed": ["sd:443, 21:00 to 02:00, failed"],
+            "blocked": ["sd:444, 11:00 to 11:10, blocked"], "cancelled": ["sd:445, 11:30 to 11:40, cancelled"]},
+            "a run that ended yesterday, sd:446, is not on the day")
+        self.assertEqual(self.titles(ring, "d-run"), ["sd:428, started 10:03, due 11:33", "sd:431, started 11:23, due 12:38"],
+                         "a running one as before; sd:450 ended, so its run waiting in the lane is no second arc")
+        # From 07:00 to 08:00 on the inner band; a run from before midnight starts at the top.
+        self.assertRegex(ring, r'<path class="d-run landed" data-k="\d+" d="M223\.6 174\.1A70 70 0 0 1 216\.6 191\.0L')
+        self.assertRegex(ring, r'<path class="d-run failed" data-k="\d+" d="M156\.0 86\.0A70 70 0 0 1 191\.0 95\.4L')
+        rest, earlier = out["side"].split('<details class="dial-fold">')
+        self.assertEqual([row for row in self.rows(earlier) if row[2] in ("builder", "teammate")], [
+            ("02:00", "sd:443 failed, started 21:00, example/widgets", "builder"),
+            ("08:00", "sd:441+1 landed, started 07:00, example/widgets", "builder"),
+            ("10:30", "sd:450 ended, started 08:40, example/widgets", "builder"),
+            ("11:10", "sd:444 blocked, started 11:00, example/widgets", "builder"),
+            ("11:40", "sd:445 cancelled, started 11:30, example/widgets", "teammate")])
+        self.assertNotIn("sd:450", rest)
+        self.assertRegex(earlier, r'<a href="[^"]*441" data-k="\d+"><time>08:00</time><span class="g g-ok"')
+        self.assertRegex(earlier, r'<a href="[^"]*443" data-k="\d+"><time>02:00</time><span class="g g-warning"')
+        self.assertIn("5 meetings, 4 job slots, 7 builder runs", out["sum"])
+        self.assertIn("Builders: start to end, or to due while one runs", earlier)
+
+    def test_a_requeued_build_shows_its_ended_run_and_its_running_one(self):
+        """Review of sd:16445: the ring hid a running run whose build had an ended one, as it matched them by build."""
+        ring = self.dial("DOC0.builders.rows = [aRun(5, 450, 'example/docs', -60, 30)];"
+                         " DOC0.runs_day = { error: '', rows: [{ ...ended(5, [450], 'blocked', -200, -90), run: 'r4' }] };")["ring"]
+        self.assertEqual(self.titles(ring, "d-run blocked"), ["sd:450, 08:40 to 10:30, blocked"])
+        self.assertEqual(self.titles(ring, "d-run"), ["sd:450, started 11:00, due 12:30"])
+
+    def test_each_end_of_a_run_has_its_own_style_and_legend_line(self):
+        out = self.run_page(self.RUNS + self.SHOW + "R.legend = ELS['dial-marks'].html;", before=self.PLUGIN,
+                            after=self.DAY % json.dumps(TheTimeline.ACTIVITY))["R"]
+        self.assertEqual([line for line in self.legend(out["legend"]) if line[0].startswith("d-run")], [
+            ("d-run", "Builders"), ("d-run landed", "Landed build"), ("d-run ended", "Build ended, not landed"),
+            ("d-run failed", "Failed build"), ("d-run blocked", "Blocked build"), ("d-run cancelled", "Cancelled build")])
+        css = (V2 / "static" / "today.css").read_text(encoding="utf-8")
+        looks = [re.findall(rf"\.dial \.d-run\.{kind} {{ ([^}}]+)}}", css) for kind in ("landed", "ended", "failed", "blocked", "cancelled")]
+        self.assertEqual([len(look) for look in looks], [1] * 5)
+        self.assertEqual(len({look[0] for look in looks}), 5)
+        self.assertLess(out["ring"].rindex('class="d-run cancelled"'), out["ring"].index('class="d-run" '), "a running arc lies over a finished one")
+
+    def test_finished_runs_that_were_not_read_hatch_the_band_and_say_so(self):
+        out = self.dial("DOC0.runs_day = { rows: [], error: 'database is locked' };")
+        self.assertEqual(re.findall(r'<circle class="d-unread" data-band="(\w+)"', out["ring"]), ["run"])
+        self.assertIn("<b>Finished builder runs were not read:</b> database is locked.", out["side"])
+        self.assertIn("builder runs not read", out["sum"])
+        self.assertEqual(len(self.titles(out["ring"], "d-run")), 2, "the running ones still draw")
+        gone = self.dial(self.QUIET + "delete DOC0.runs_day;")
+        self.assertIn("<b>Finished builder runs were not read:</b> the document carried no finished run.", gone["side"])
+        self.assertNotIn("Nothing on the day yet", gone["side"])
 
     def test_a_run_overdue_since_yesterday_still_draws_its_overrun(self):
         out = self.dial("DOC0.builders.rows = [aRun(9, 440, 'example/docs', -1000, -800)];")
