@@ -2459,7 +2459,7 @@
     if (current != null && vis.some(el => id(el) === current)) return current;
     if (vis.length) { const next = id(vis[0]); select(next); return next; }
     all.forEach(el => el.setAttribute('aria-selected', 'false'));
-    commands.select(null);
+    if (current != null || commands.selected()) commands.select(null); // with none yet, it would drop a link's ?row= before the first read
     if (clear) clear();
     return null;
   }

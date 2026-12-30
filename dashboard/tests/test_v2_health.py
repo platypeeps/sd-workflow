@@ -3607,6 +3607,18 @@ class TheSchedules(Collectors, ScreenCase):
 
     ACCEPTED = "(p, b) => [200, { request: { status: 'accepted', message: 'launchctl accepted the request' } }]"
 
+    def test_a_link_to_a_schedule_keeps_its_job_until_the_rows_are_read(self):
+        """The draw before the first read has no row, and the shell's `reconcile` then took the job out of the address."""
+        cut = [re.findall(rule, (V2 / "static" / "shell.js").read_text(encoding="utf-8"), re.S | re.M)[0] for rule in (r"^  const shownRow = [^\n]*$", r"^  function reconcile\(.*?^  }$")]
+        out = self.run_page("R.waits = ROW; pending[0]([200, { ...DOC, view: 'jobs', areas: [] }]); await flush(); R.row = ROW; R.details = ELS.details.html;",
+                            self.failed_doc(), view="jobs", pre="""var pending = [], ROW = 'cron:quiet', SEL = null;
+C.select = id => { SEL = ROW = id; }; C.selected = () => OBJ.get(SEL); window.shell.row = () => ROW;
+document.querySelectorAll = () => [...(BODY().html || '').matchAll(/<tr data-id="([^"]+)"/g)].map(m => ({ dataset: { id: m[1] }, hidden: false, closest: () => null, getClientRects: () => [1], getAttribute: () => null, setAttribute() {} }));
+ANSWER = path => path === '/api/health/summary' ? [200, SUMMARY_DOC] : new Promise(answer => pending.push(answer));
+{ const commands = C; """ + "\n".join(cut) + " window.shell.reconcile = reconcile; }")
+        self.assertEqual((out["R"]["waits"], out["R"]["row"]), ("cron:quiet", "cron:quiet"))
+        self.assertIn("<h2>quiet</h2>", out["R"]["details"])
+
     def test_the_jobs_view_lists_each_job_failed_first_and_runs_it_through_its_route(self):
         doc = self.failed_doc()
         revision = {j["name"]: j["revision"] for j in doc["schedules"]["jobs"]}
