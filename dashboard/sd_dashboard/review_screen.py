@@ -4,7 +4,7 @@ A batch is a task filed under `review:<queue>:<batch>` by `sd db review file`; i
 label is the Decisions ruling. Every read and write here is `sd_db.review`'s, the code `sd db review` runs, so the page
 and the CLI verb share one path (operator ruling Q3); the page adds no store and no second writer.
 
-- `document` is `/api/review`: each open batch, nightly suggestions first and then by age, with the revision read
+- `document` is `/api/decide/review`: each open batch, nightly suggestions first and then by age, with the revision read
   before the batch, so a change between the two makes the page stale (409), never newer than what it shows; each open
   question; and in `reviewed` each ruled or expired one, with `label` and `ruling`. A blind or sealed batch sends the
   question text, options and label only: no subject and no evidence.
@@ -13,16 +13,16 @@ and the CLI verb share one path (operator ruling Q3); the page adds no store and
   (option and reason) when it has one (sd:5759, pack sd:5763). A blind or sealed batch sends a recommendation only on a
   question its standing label ruled, with `agreed`: an open or expired question never carries it, so its label stays
   independent. A pack without the fields sends neither.
-- `rule_request` is `/api/review/rule`: `review.rule`, under the batch revision the page read. Its reply names the
+- `rule_request` is `/api/decide/review/rule`: `review.rule`, under the batch revision the page read. Its reply names the
   question's recommendation and whether the label agreed (both None when it has none), now that the label is in.
-- `withdraw_request` is `/api/review/withdraw`: `review.withdraw`, the undo.
+- `withdraw_request` is `/api/decide/review/withdraw`: `review.withdraw`, the undo.
 - `recommendations` is `/api/briefs/<item>/recommendations` (sd:5064): the questions of each batch an adversarial review's
   brief names in its frontmatter (`batches: sd:N, ...`), ruled and open, with each batch's revision, so the Briefs page
-  can rule the chosen ones Approve through `/api/review/rule`. A repository is sent by name, never by its local path.
-- `sweeps` is `/api/review`'s `sweeps` (sd:9505): the weekly advisory sweep, one row per week, newest first: the
+  can rule the chosen ones Approve through `/api/decide/review/rule`. A repository is sent by name, never by its local path.
+- `sweeps` is `/api/decide/review`'s `sweeps` (sd:9505): the weekly advisory sweep, one row per week, newest first: the
   RESULT line and the cap's `sampled N of M` from the job's log, and its filed items (`advisory:<date>:<repo>`
   refs titled `Open review advisories` or ending in the item's repository name, sd:11812) done and not done, each keyed on its week's ending Sunday, the day the job runs. A week with no RESULT keeps None, never zero; a log that does not read keeps the items.
-- `export` is `/api/review/<item>/export`: `review.export` without a key, the lines `sd db review export` writes.
+- `export` is `/api/decide/review/<item>/export`: `review.export` without a key, the lines `sd db review export` writes.
   A blind or sealed batch exports only once no question is open, so the page never shows a subject while labelling.
 """
 

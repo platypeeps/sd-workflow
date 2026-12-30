@@ -50,11 +50,11 @@ PAGE = Page(section="Trial", routes=("/trial",), html="today.html", item="sd:159
 #: The POSTs a preview on a copy still answers: each writes rows of the database it serves, and nothing else.
 ROWS_ONLY = {
     "/api/briefs/read", "/api/contributions/acknowledge", "/api/contributions/dismiss", "/api/contributions/task",
-    "/api/contributions/view", "/api/decisions/answer", "/api/decisions/reverse", "/api/designs/view",
+    "/api/contributions/view", "/api/decisions/answer", "/api/decide/decisions/reverse", "/api/designs/view",
     "/api/documents/view", "/api/issues/categories", "/api/issues/view", "/api/items", "/api/items/1",
     "/api/items/1/cancel", "/api/items/1/cancel-task", "/api/items/1/notes", "/api/items/1/status",
     "/api/messages/read", "/api/notes/1/answer", "/api/notes/1/resolve", "/api/reports/1/acknowledge",
-    "/api/reports/1/reopen", "/api/review/rule", "/api/review/withdraw", "/api/snooze", "/api/triage/decline",
+    "/api/reports/1/reopen", "/api/decide/review/rule", "/api/decide/review/withdraw", "/api/briefs/rule", "/api/snooze", "/api/triage/decline",
 }
 
 

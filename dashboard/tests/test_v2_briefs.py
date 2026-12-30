@@ -412,15 +412,15 @@ class Off(BrowserSession):
         reads = [*page.routes, *(pattern for pattern, _ in page.more), "/api/briefs", *assets]
         examples = [entry.example for entry in page.api if entry.example]
         writes = [entry.path for entry in page.api if entry.write]
-        self.assertEqual((len(reads), len(examples), len(writes)), (6, 2, 4))
+        self.assertEqual((len(reads), len(examples), len(writes)), (6, 2, 5))
 
         def answers():
             return ([self.request(path, headers={"Cookie": self.cookie})[0] for path in reads],
                     [self.post(path, {})[0] for path in writes])
 
-        self.assertEqual(answers(), ([200] * 6, [400] * 4))
+        self.assertEqual(answers(), ([200] * 6, [400] * 5))
         self.off()
-        self.assertEqual(answers(), ([404] * 6, [404] * 4))
+        self.assertEqual(answers(), ([404] * 6, [404] * 5))
         for path in examples:  # on, each answers 404 too, in the words of the read: no such brief, no such run
             status, _, body = self.request(path, headers={"Cookie": self.cookie})
             self.assertEqual((status, json.loads(body)), (404, {"error": "Nothing at this address."}), path)
@@ -596,7 +596,7 @@ R.primary = REG.filter(c => c.primary && c.primary({})).map(c => c.id); R.gated 
         brief, batch, notes, recs, stem = self.recommend()
         refused = None if refuse is None else notes[refuse]
         answer = f"""(path, body) => path === '/api/briefs/{brief}/recommendations' ? [200, {json.dumps(recs)}]
-  : path === '/api/review/rule' ? (body.note === {json.dumps(refused)} ? [409, {{ error: 'note ' + body.note + ' is settled: ruled by note #9' }}]
+  : path === '/api/briefs/rule' ? (body.note === {json.dumps(refused)} ? [409, {{ error: 'note ' + body.note + ' is settled: ruled by note #9' }}]
     : [200, {{ item: body.item, note: body.note, revision: String(body.note % 10).repeat(64), ruling: 900 + body.note }}])
   : [200, {json.dumps(self.page_doc)}]"""
         prelude = f"""const NOTES = {json.dumps(notes)};
@@ -622,7 +622,7 @@ await flush();\n"""
     def test_create_selected_rules_only_the_chosen_question_approve_under_its_batch_revision(self):
         out, batch, notes, recs = self.pick("""fire('change', box(NOTES[1], true)); fire('click', act('create')); await flush();
 await flush(); R.recs = ELS.recs.html;""")
-        self.assertEqual(out["posts"], [["/api/review/rule", {"item": batch, "note": notes[1], "option": "Approve",
+        self.assertEqual(out["posts"], [["/api/briefs/rule", {"item": batch, "note": notes[1], "option": "Approve",
                                                               "revision": recs["batches"][0]["revision"]}, 64]])
         # The page reads the recommendations again, so a filed task shows as its link; the unchosen one stays open.
         self.assertEqual(out["gets"].count(f"/api/briefs/{recs['brief']}/recommendations"), 2)
@@ -665,7 +665,7 @@ fire('click', act('create')); await flush();""")
 const FIX = {json.dumps({str(k): v for k, v in recs.items()})};
 return (path, body) => path === '/api/briefs/{a}/recommendations' && {json.dumps(hold_a)} ? HELD.then(() => [200, FIX[{a}]])
   : path.startsWith('/api/briefs/') && path.endsWith('/recommendations') ? [200, FIX[+path.split('/')[3]]]
-  : path === '/api/review/rule' ? ({json.dumps(hold_rule)} ? HELD : Promise.resolve()).then(() => [200, {{ item: body.item, note: body.note, revision: 'e'.repeat(64), ruling: 900 }}])
+  : path === '/api/briefs/rule' ? ({json.dumps(hold_rule)} ? HELD : Promise.resolve()).then(() => [200, {{ item: body.item, note: body.note, revision: 'e'.repeat(64), ruling: 900 }}])
   : [200, {json.dumps(self.page_doc)}]; }})()"""
 
     def run_two(self, body, hold_a=True, hold_rule=False):
@@ -1544,7 +1544,7 @@ class TheRegistration(Registers, unittest.TestCase):
         super().setUp()
         with_built_ins(self)
 
-    page, section, route, api = "briefs", "Briefs", "/briefs", ("/api/briefs", "/api/briefs/7/recommendations", "/api/briefs/publish", "/api/briefs/unpublish",
+    page, section, route, api = "briefs", "Briefs", "/briefs", ("/api/briefs", "/api/briefs/7/recommendations", "/api/briefs/rule", "/api/briefs/publish", "/api/briefs/unpublish",
                                                                 "/api/briefs/publish-now", "/api/briefs/read", "/api/briefs/publish-now/drain-x-20261018T000000Z")
 
 

@@ -1,6 +1,6 @@
 // Scoring (sd:3709, the Review page until sd:5781): the labelling queue, Decide's Scoring view. It loads before shell.js,
 // which reads PAGE_LIST and PAGE_KEYS from it. One-off questions are Decide's Decisions view (decide.js, decisions.js).
-// Rows: /api/review (review_screen.document): one lamp per open batch, one ledger row per question, nightly suggestions
+// Rows: /api/decide/review (review_screen.document): one lamp per open batch, one ledger row per question, nightly suggestions
 // first. A row carries its question (sd:5123): the first line and its subject and evidence, the options as numbered buttons,
 // and the whole question folded in place. No Details pane: the shell's pane opens only for Chat. One click on an option
 // labels that question; its row hides at once and the next open question takes the selection. Show reviewed, in the tally,
@@ -16,7 +16,7 @@
 // Context (sd:5759): each band carries its batch's purpose, rubric and what the labels feed. A question's recommendation
 // shows with its reason; a blind or sealed batch's arrives only with the label's reply or a ruled row, and a ruled row says
 // whether the label matched it.
-// Suggest labels (sd:12212): the bar asks /api/review/suggest about the selected rows, one row a post, up to 25 a press,
+// Suggest labels (sd:12212): the bar asks /api/decide/review/suggest about the selected rows, one row a post, up to 25 a press,
 // and the server asks the `fallback` provider role. Each pick shows on its row under the provider's name and tags its
 // option; it never labels (operator 2026-12-04: suggest, never answer): its digit, or a click on it, labels as before.
 // An unreadable answer shows "No suggestion: <why>" on its row; a failed call says so on the bar and the next row goes on.
@@ -217,7 +217,7 @@
     const failed = [];
     for (const q of list) {
       try {
-        const out = await window.shell.post('/api/review/suggest', { item: q.item, note: q.note });
+        const out = await window.shell.post('/api/decide/review/suggest', { item: q.item, note: q.note });
         if (out.note !== q.note) throw new Error('the reply names another note');
         SUGGESTED.set(q.note, out.why ? { provider: out.provider, why: out.why }
           : { provider: out.provider, option: out.option, position: out.position, reason: out.reason });
@@ -302,13 +302,13 @@
   async function load() {
     // The shell's stale-response guard (shell.shown): only the newest read applies its answer.
     const still = window.shell.shown('review', 'queue', () => 'queue');
-    if (!DOC) window.shell.state({ kind: 'loading', text: 'Reading the review queue. Questions appear when it answers.', source: '/api/review' });
+    if (!DOC) window.shell.state({ kind: 'loading', text: 'Reading the review queue. Questions appear when it answers.', source: '/api/decide/review' });
     let doc;
-    try { doc = await window.shell.getJSON('/api/review'); } catch (e) {
+    try { doc = await window.shell.getJSON('/api/decide/review'); } catch (e) {
       if (!still()) return;
       // A failed read is unknown, never an empty queue: nothing from the last read stays on screen as current.
       DOC = null; FAILED = e.message; B = new Map(); Q = [];
-      window.shell.state({ kind: 'error', text: `The review queue was not read: ${e.message}. Read again retries it.`, source: '/api/review' });
+      window.shell.state({ kind: 'error', text: `The review queue was not read: ${e.message}. Read again retries it.`, source: '/api/decide/review' });
       draw(); return;
     }
     if (!still()) return;
@@ -322,7 +322,7 @@
     [...PICKED].forEach(n => { const q = find(n); if (!q || !isOpen(q)) PICKED.delete(n); });
     [...REFUSED.keys()].forEach(n => { const q = find(n); if (!q || !isOpen(q)) REFUSED.delete(n); });
     [...SUGGESTED.keys()].forEach(n => { const q = find(n); if (!q || !isOpen(q)) SUGGESTED.delete(n); });
-    window.shell.state(doc.batches.length ? null : { kind: 'empty', text: 'No review batch is open. A new one appears here.', source: '/api/review' });
+    window.shell.state(doc.batches.length ? null : { kind: 'empty', text: 'No review batch is open. A new one appears here.', source: '/api/decide/review' });
     draw(); first();
   }
 
@@ -330,7 +330,7 @@
   // The one label write, a row's or the bar's: under the batch revision the last write returned, which it then carries on.
   async function rule(q, option) {
     const b = B.get(q.item);
-    const out = await window.shell.post('/api/review/rule', { item: q.item, note: q.note, option, revision: b ? b.revision : '' });
+    const out = await window.shell.post('/api/decide/review/rule', { item: q.item, note: q.note, option, revision: b ? b.revision : '' });
     PENDING.delete(q.note); REFUSED.delete(q.note); PICKED.delete(q.note);
     if (b) { b.revision = out.revision; b.open -= 1; b.labels += 1; }
     // The reply names the recommendation now that the label is in (sd:5759), so a blind row shows it at once.
@@ -366,7 +366,7 @@
     return queue(async () => {
       const b = B.get(q.item);
       try {
-        await window.shell.post('/api/review/withdraw', { item: q.item, ruling, revision: b ? b.revision : '' });
+        await window.shell.post('/api/decide/review/withdraw', { item: q.item, ruling, revision: b ? b.revision : '' });
         if (labelled > 0) labelled -= 1;
         await load();
         // The label moved the selection on by itself, so going back is no skip.
@@ -414,7 +414,7 @@
     return Promise.all(landed.map(([q, ruling]) => queue(async () => {
       const b = B.get(q.item);
       try {
-        const out = await window.shell.post('/api/review/withdraw', { item: q.item, ruling, revision: b ? b.revision : '' });
+        const out = await window.shell.post('/api/decide/review/withdraw', { item: q.item, ruling, revision: b ? b.revision : '' });
         if (b && out.revision) b.revision = out.revision;
         if (labelled > 0) labelled -= 1;
       } catch (e) { not.push(`note #${q.note} (${e.message})`); }
@@ -442,7 +442,7 @@
   // The batch's labels as the JSONL sd db review export writes, saved by the browser; the key never leaves its file.
   async function download(item) {
     try {
-      const out = await window.shell.getJSON(`/api/review/${item}/export`);
+      const out = await window.shell.getJSON(`/api/decide/review/${item}/export`);
       const text = out.lines.map(line => JSON.stringify(line)).join('\n') + '\n';
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([text], { type: 'application/x-ndjson' }));
