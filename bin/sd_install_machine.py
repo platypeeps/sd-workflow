@@ -171,6 +171,14 @@ def _dashboard_config(installer: Any, ctx: Any, out) -> int:
     return port if type(port) is int and 1024 <= port <= 65535 else 8767
 
 
+def reviewer_cli(ctx: Any, pair: Any) -> str:
+    """Whether the CLI of the offer `pair` is on PATH. PATH alone: asking for the sign-in runs each CLI, which is slow
+    and can open a login (sd:16461). A URL entry's allowance carries no fingerprint."""
+    if pair.fingerprint is None:
+        return "a URL, no CLI"
+    return "found" if shutil.which(pair.recipient, path=ctx.environ.get("PATH")) else "not found"
+
+
 def _next_steps(installer: Any, ctx: Any, repo: Path | None, port: int, out) -> None:
     """What `--solo` ends on: where the commands are, how to start the dashboard at `port`, and each tool the machine lacks."""
     search = ctx.environ.get("PATH")
@@ -185,10 +193,18 @@ def _next_steps(installer: Any, ctx: Any, repo: Path | None, port: int, out) -> 
           f"then open http://127.0.0.1:{port}", file=out)
     print(f"  Look at it with sample data first: {shlex.quote(str(ctx.checkout / 'dashboard' / 'dashboard.sh'))} serve --sample", file=out)
     print("  File a first task: sd task add \"Try sd\" --priority 3", file=out)
+    offers = [pair for pair in installer.consent_offers(ctx)[0] if pair.fingerprint is not None]  # a URL entry has no CLI
+    found = [pair.entry for pair in offers if reviewer_cli(ctx, pair) == "found"]
     if repo is None:
-        print(f"  Set a repo up: {script} --repo PATH", file=out)
-    for tool, why in (("gh", "shipping a change needs `gh auth login`"), ("codex", "a second model reviews each change; "
-                      "any reviewer in providers.yaml will do")):
+        allow = f" --reviewers {shlex.quote(found[0])}" if found else ""
+        print(f"  Set a repo up: {script} --repo PATH{allow}", file=out)
+    lacks = [("gh", "shipping a change needs `gh auth login`")]
+    if found:
+        print(f"  Reviewers found on PATH, sign-in not checked: {', '.join(found)}.", file=out)
+    else:
+        lacks.append((offers[0].recipient if offers else "codex",
+                      "a second model reviews each change; any reviewer in providers.yaml will do"))
+    for tool, why in lacks:
         if shutil.which(tool, path=search) is None:
             print(f"  Not found: {tool}. {why[0].upper()}{why[1:]}.", file=out)
     print(f"  Later: {script} --jobs on runs builds and merges unattended; sd db backup copies the "

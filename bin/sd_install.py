@@ -1609,9 +1609,9 @@ def repo_consent(ctx: Context, repo: Path, answer: str | None, out) -> str | Non
             raise sibling("sd_lib").ConfigError("no offered reviewer matches; local block left unchanged")
         return None
     if answer is None:
-        print("which of these may receive this repository's diff?", file=out)
+        print("which of these may receive this repository's diff? (found: on PATH; the sign-in is not checked)", file=out)
         for pair in offers:
-            print(f"  {pair}", file=out)
+            print(f"  {pair}: {sibling('sd_install_machine').reviewer_cli(ctx, pair)}", file=out)
         print("names, space- or comma-separated; empty for none:", file=out)
         if not sys.stdin.isatty():
             print("no answer supplied; this repository consents to nobody", file=out)

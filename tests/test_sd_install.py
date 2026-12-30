@@ -1132,6 +1132,29 @@ class ConsentPromptTests(InstallerHarness):
         self.assertIsNone(self.consent_line(repo))
         stdin.readline.assert_not_called()
 
+    def test_the_question_marks_each_offer_found_or_not_on_this_machine(self):
+        """sd:16461: an offer said nothing of whether its CLI is here. A mark is no answer: no terminal, no consent."""
+        self.seed_registry(REGISTRY_FIXTURE.replace("'/opt/my tools/codex' exec", "reader-stub exec"))
+        repo = self.make_repo("marked")
+        tools = self.home / "tools"
+        tools.mkdir()
+        (tools / "reader-stub").write_text("#!/bin/sh\nexit 9\n", encoding="utf-8")
+        (tools / "reader-stub").chmod(0o755)
+        stdin = unittest.mock.Mock()
+        stdin.isatty.return_value = False
+        out = io.StringIO()
+        with unittest.mock.patch.object(sys, "stdin", stdin):
+            rc = sd_install.main(["--repo", str(repo), "--home", str(self.home)], out=out, environ=dict(
+                os.environ, PATH=os.pathsep.join([str(tools), os.environ["PATH"]])))
+        output = out.getvalue()
+        self.assertEqual(rc, 0, output)
+        self.assertRegex(output, r"(?m)^  spaced@reader-stub\+[0-9a-f]+: found$")
+        self.assertRegex(output, r"(?m)^  hashed@.*: not found$")
+        self.assertRegex(output, r"(?m)^  plain@inference\.baseten\.co: a URL, no CLI$")
+        self.assertIn("the sign-in is not checked", output)
+        self.assertIsNone(self.consent_line(repo))
+        stdin.readline.assert_not_called()
+
     def test_the_flag_needs_a_value(self):
         """`main` directly: `run_cli` appends `--home`, which the flag would
         swallow as its value, and the refusal under test would never fire."""
@@ -3025,6 +3048,36 @@ class SoloTests(InstallerHarness):
                                  "providers.yaml will do." in output, shown)
                 self.assertIn("serve, then open http://127.0.0.1:8767", output)
                 self.assertIn(f"python3 {shlex.quote(str(REPO_ROOT / 'bin' / 'sd_install.py'))} --jobs on runs builds and merges unattended", output)
+
+    def test_the_closing_lines_name_the_reviewers_found_and_fill_the_set_up_line(self):
+        """sd:16461: the end list never said which reviewers the machine has. The first found, in registry order,
+        fills the set-up line; with none, the line stays plain and names the first reviewer to install."""
+        script = f"Set a repo up: python3 {shlex.quote(str(REPO_ROOT / 'bin' / 'sd_install.py'))} --repo PATH"
+        for tools, found in ((("agy", "claude"), "agy, claude"), (("codex",), "codex"), ((), None)):
+            with self.subTest(tools=tools):
+                rc, output = self.solo("--dry-run", path=self.tools(*tools))
+                self.assertEqual(rc, 0, output)
+                self.assertEqual("Not found: codex. A second model reviews each change" in output, found is None)
+                if found is None:
+                    self.assertIn(f"{script}\n", output)
+                    self.assertNotIn("Reviewers found", output)
+                else:
+                    self.assertIn(f"{script} --reviewers {found.split(',')[0]}\n", output)
+                    self.assertIn(f"Reviewers found on PATH, sign-in not checked: {found}.\n", output)
+                self.assertFalse((self.home / sd_install.LOCAL_BLOCK_FILE).exists(), "an install consents to nobody")
+
+    def test_with_no_reviewer_found_the_end_list_names_the_registrys_first(self):
+        """sd:16461: the line named codex whatever the registry held."""
+        registry = self.home / sd_install.REGISTRY_RELATIVE
+        registry.parent.mkdir(parents=True)
+        shipped = (REPO_ROOT / "providers.yaml").read_text(encoding="utf-8")
+        for text, first in ((shipped.replace("reviewer: [codex, agy, claude]", "reviewer: [agy, codex]"), "agy"),
+                            ("providers: [broken", "codex")):
+            with self.subTest(first=first):
+                registry.write_text(text, encoding="utf-8")
+                rc, output = self.solo("--dry-run", path=self.tools())
+                self.assertEqual(rc, 0, output)
+                self.assertIn(f"Not found: {first}. A second model reviews each change", output)
 
     def test_usage_names_the_mode_and_it_is_exclusive(self):
         self.assertIn("--solo [PATH]", sd_install.USAGE)
