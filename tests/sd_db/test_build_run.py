@@ -59,6 +59,7 @@ from sd_db import (
     repos,
     runner,
     sessions,
+    today,
     workflow,
     writes,
 )
@@ -3557,6 +3558,43 @@ class Supervise(Case):
         self.assertIn(retry, prompt)
         self.assertLess(prompt.index(race), prompt.index(retry), "the most found class comes first")
         self.assertNotIn("went stale", prompt, "neither an old round nor another note counts")
+
+    def test_the_brief_carries_the_blocker_classes_that_came_back_on_the_files_its_items_name(self):
+        """sd:16454: a class two rounds or more found on a file an item names is in the brief, its newest text
+        quoted, under the length cap. One round, another file, another repository or an old round adds nothing."""
+        self.press()
+        item = self.items[0]
+        self.db.execute("UPDATE item SET body = ? WHERE id = ?", (json.dumps({"text": "Fix parse.py and `lib/b.py`."}), item))
+        repo = self.db.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()[0]
+        other = create_item(self.db, kind="task", title="Elsewhere", status="done", repo=None)
+        supervisor = self.supervisor()
+
+        def round_of(text, on=item):
+            return add_note(self.db, on, "comment", build.ROUND_BLOCKERS + text)
+
+        round_of("- lib/parse.py:3 a retry charges twice\n- lib/parse.py:9 a retry writes twice")
+        round_of("- lib/b.py:None a stale head (class staleness; instances: lib/retry.py:1)")
+        round_of("- lib/c.py:4 a retry charges twice\n- lib/parser.py:4 a retry charges twice\nsome gate output")
+        round_of("- lib/c.py:4 a retry charges twice\n- lib/parser.py:4 a retry charges twice")
+        round_of("- lib/b.py:7 a stale head", on=other)
+        old = round_of("- lib/b.py:7 a stale head")
+        self.db.execute("UPDATE note SET timestamp = '2000-01-01T00:00:00+00:00' WHERE id = ?", (old,))
+        self.assertNotIn("came back", build_run.BRIEF.format(**supervisor.brief()), f"one round in {repo} each")
+
+        round_of("- lib/parse.py:5 the retry {again} " + "é" * 5000)
+        prompt = build_run.BRIEF.format(**supervisor.brief())
+        lessons = [line for line in prompt.splitlines() if line.startswith("- lib/")]
+        self.assertEqual(len(lessons), 1, lessons)
+        self.assertTrue(lessons[0].startswith(
+            "- lib/parse.py: a step run twice: a retry or replay that writes or charges again (2 rounds); "
+            "newest: the retry {again} é"), lessons[0])
+        self.assertLessEqual(len(lessons[0]), build_run_base.LESSON_CHARS)
+
+        for name in range(9):
+            for _ in range(2):
+                round_of(f"- lib/m{name}/parse.py:5 a stale head")
+        lines = [line for line in build_run.BRIEF.format(**supervisor.brief()).splitlines() if line.startswith("- lib/")]
+        self.assertEqual(len(lines), build_run_base.LESSONS_TOP)
 
     def test_the_brief_names_the_rule_tests_the_gate_always_runs(self):
         """sd:13937: 15 of 24 gate failures after a clean review named a rule test the builder never ran.
@@ -8724,6 +8762,7 @@ class ItemCap(Case):
                 self.assertIn("\nOption: Park it", question)
                 self.assertEqual(self.open_questions(other), [])
                 self.assertEqual(item_state(self.db, owner)["item"]["status"], "parked")
+                self.assertIn(owner, [row["id"] for row in today.decisions(self.db)], "Today lists it (sd:16447)")
                 with self.assertRaisesRegex(build.BuildRefused, "waits on question note"):
                     build.queue(self.db, [owner], who="operator")
                 self.claim_again()

@@ -1660,8 +1660,6 @@ EXCLUDED = (
     "are closures",
     "Jira rows in the shared database -- no committed fact ties a Jira project "
     "key to a checkout, which is the exclusion `issues_section` already makes",
-    "docs/review-learnings.md -- narrative history with no disposition field, "
-    "so nothing in it can ever be marked handled",
     "markers outside bin/, dashboard/, tests/ and .github/scripts/ -- in "
     "skills/ and docs/ the word documents the convention instead of instancing it",
 )

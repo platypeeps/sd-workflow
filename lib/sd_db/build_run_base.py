@@ -88,6 +88,11 @@ BLOCKER_CLASSES = (
 )
 CHECKLIST_TOP = 10
 CHECKLIST_DAYS = 30
+#: One recorded blocker, as `summary` writes it: its path, then its text without the class and instances (sd:16454).
+BLOCKER_LINE = re.compile(r"- (\S.*?):(?:[0-9]+|\?|None) (.*?)(?: \(class [^()]*; instances: .*)?$")
+#: The brief's lines for blocker classes that came back on a file its items name, and the longest one (sd:16454).
+LESSONS_TOP = 5
+LESSON_CHARS = 300
 #: The columns a failure table's header names, in order (sd:9770).
 FAILURE_COLUMNS = ("step", "state", "failure", "recovery", "test")
 #: A table's header separator row, `| --- | :-: |`: no data.

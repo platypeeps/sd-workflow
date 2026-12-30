@@ -1132,6 +1132,48 @@ class ConsentPromptTests(InstallerHarness):
         self.assertIsNone(self.consent_line(repo))
         stdin.readline.assert_not_called()
 
+    def test_the_question_marks_each_offer_found_or_not_on_this_machine(self):
+        """sd:16461: an offer said nothing of whether its CLI is here. A mark is no answer: no terminal, no consent."""
+        self.seed_registry(REGISTRY_FIXTURE.replace("'/opt/my tools/codex' exec", "reader-stub exec"))
+        repo = self.make_repo("marked")
+        tools = self.home / "tools"
+        tools.mkdir()
+        (tools / "reader-stub").write_text("#!/bin/sh\nexit 9\n", encoding="utf-8")
+        (tools / "reader-stub").chmod(0o755)
+        stdin = unittest.mock.Mock()
+        stdin.isatty.return_value = False
+        out = io.StringIO()
+        with unittest.mock.patch.object(sys, "stdin", stdin):
+            rc = sd_install.main(["--repo", str(repo), "--home", str(self.home)], out=out, environ=dict(
+                os.environ, PATH=os.pathsep.join([str(tools), os.environ["PATH"]])))
+        output = out.getvalue()
+        self.assertEqual(rc, 0, output)
+        self.assertRegex(output, r"(?m)^  spaced@reader-stub\+[0-9a-f]+: found$")
+        self.assertRegex(output, r"(?m)^  hashed@.*: not found$")
+        self.assertRegex(output, r"(?m)^  plain@inference\.baseten\.co: a URL, no CLI$")
+        self.assertIn("the sign-in is not checked", output)
+        self.assertIsNone(self.consent_line(repo))
+        stdin.readline.assert_not_called()
+
+    def test_the_question_shows_no_sign_in_a_reviewers_url_holds(self):
+        """Review of sd:16461: the question printed `user:password@host` of a URL entry, before it saw a terminal."""
+        for ranked in ("userinfo, ", ""):
+            with self.subTest(ranked=ranked):
+                self.seed_registry(REGISTRY_FIXTURE.replace("userinfo, commaed", f"{ranked}commaed"))
+                out = io.StringIO()
+                with unittest.mock.patch.object(sys, "stdin", unittest.mock.Mock(isatty=lambda: False)):
+                    self.assertEqual(sd_install.main(["--repo", str(self.make_repo(f"quiet{len(ranked)}")), "--home", str(self.home)], out=out), 0)
+                self.assertIn("  userinfo@host.example: a URL, no CLI\n", out.getvalue())
+                self.assertNotIn("p:pw", out.getvalue())
+
+    def test_a_refused_line_shows_no_sign_in_a_reviewers_url_holds(self):
+        """Review of sd:16461: a line that does not read back was printed whole, `user:password@` with it."""
+        self.seed_registry(REGISTRY_FIXTURE)
+        rc, output = self.run_cli("--repo", str(self.make_repo("refused")), "--reviewers", "userinfo residue")
+        self.assertEqual(rc, 2, output)
+        self.assertIn("the line for userinfo, residue does not read back", output)
+        self.assertNotIn("p:pw", output)
+
     def test_the_flag_needs_a_value(self):
         """`main` directly: `run_cli` appends `--home`, which the flag would
         swallow as its value, and the refusal under test would never fire."""
@@ -2929,7 +2971,7 @@ class SoloTests(InstallerHarness):
 
     def test_the_dashboard_command_holds_a_checkout_with_a_space_as_one_argument(self):
         """sd:15934: printed bare, the pasted command ran a program that does not exist."""
-        installer = unittest.mock.Mock(link_directory=lambda *_: Path("/example/bin"))
+        installer = unittest.mock.Mock(link_directory=lambda *_: Path("/example/bin"), consent_offers=lambda *_, **__: ([], ""))
         ctx = unittest.mock.Mock(environ={"PATH": "/example/bin"}, checkout=Path("/example/my repos/sd-workflow"))
         out = io.StringIO()
         self.machine._next_steps(installer, ctx, None, 8767, out)
@@ -3025,6 +3067,92 @@ class SoloTests(InstallerHarness):
                                  "providers.yaml will do." in output, shown)
                 self.assertIn("serve, then open http://127.0.0.1:8767", output)
                 self.assertIn(f"python3 {shlex.quote(str(REPO_ROOT / 'bin' / 'sd_install.py'))} --jobs on runs builds and merges unattended", output)
+
+    def test_the_closing_lines_name_the_reviewers_found_and_fill_the_set_up_line(self):
+        """sd:16461: the end list never said which reviewers the machine has. The first found, in registry order,
+        fills the set-up line; with none, the line stays plain and names the first reviewer to install."""
+        script = f"Set a repo up: python3 {shlex.quote(str(REPO_ROOT / 'bin' / 'sd_install.py'))} --repo PATH"
+        for tools, found in ((("agy", "claude"), "agy, claude"), (("codex",), "codex"), ((), None)):
+            with self.subTest(tools=tools):
+                rc, output = self.solo("--dry-run", path=self.tools(*tools))
+                self.assertEqual(rc, 0, output)
+                self.assertEqual("Not found: codex. A second model reviews each change" in output, found is None)
+                if found is None:
+                    self.assertIn(f"{script}\n", output)
+                    self.assertNotIn("Reviewers found", output)
+                else:
+                    self.assertIn(f"{script} --reviewers {found.split(',')[0]}\n", output)
+                    self.assertIn(f"Reviewers found on PATH, sign-in not checked: {found}.\n", output)
+                self.assertFalse((self.home / sd_install.LOCAL_BLOCK_FILE).exists(), "an install consents to nobody")
+
+    def test_the_offers_follow_the_database_not_the_file_alone(self):
+        """Review of sd:16461: a reviewer disabled in the database filled the set-up line, and the question offered it."""
+        self.assertEqual(self.solo()[0], 0)
+        from sd_db import database, registry
+
+        with contextlib.closing(database.connect(self.database, write=True)) as connection:
+            registry.seed(connection, registry.read(home=self.home))
+            connection.execute("UPDATE provider SET enabled = 0, reason = 'off' WHERE name = 'codex'")
+            connection.commit()
+        rc, output = self.solo("--dry-run", path=self.tools("codex", "agy"))
+        self.assertEqual(rc, 0, output)
+        self.assertIn("--repo PATH --reviewers agy\n", output)
+        self.assertIn("sign-in not checked: agy.\n", output)
+        repo = self.home / "project"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=clean_environment())
+        rc, output = self.run_cli("--repo", str(repo), "--reviewers", "codex")
+        self.assertEqual(rc, 2, output)
+        self.assertIn("offers no entry named codex", output)
+
+    def test_a_reviewer_outside_the_automatic_order_can_still_be_named(self):
+        """Review of sd:16461: enabled but left out of the database's reviewer order, codex was refused as an
+        answer, though `sd-review --provider` reaches it. The end list still suggests the automatic order alone."""
+        self.assertEqual(self.solo()[0], 0)
+        from sd_db import database, provider_controls
+
+        with contextlib.closing(database.connect(self.database, write=True)) as connection:
+            now = provider_controls.snapshot(connection)
+            provider_controls.configure(
+                connection, enabled={entry["name"]: True for entry in now["providers"]}, who="operator",
+                orders={"author": ["claude", "codex"], "reviewer": ["agy", "claude"]}, expected_revision=now["revision"])
+        repo = self.home / "project"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=clean_environment())
+        rc, output = self.run_cli("--repo", str(repo), "--reviewers", "codex")
+        self.assertIn(rc, (0, 1), output)  # --repo's own code: 1 names what review and ship still lack
+        self.assertRegex(ConsentPromptTests.consent_line(self, repo) or "", r"^codex@codex\+[0-9a-f]+$")
+        for tools, line in ((("codex",), "--repo PATH\n"), (("codex", "agy"), "--repo PATH --reviewers agy\n")):
+            with self.subTest(tools=tools):
+                rc, output = self.solo("--dry-run", path=self.tools(*tools))
+                self.assertEqual(rc, 0, output)
+                self.assertIn(line, output)
+                self.assertNotIn("sign-in not checked: codex", output)
+
+    def test_a_machine_policy_keeps_the_set_up_line_plain(self):
+        """Review of sd:16461: `--reviewers` in the line replaced the machine's external_reviews for that repository."""
+        config = self.home / ".config/sd-ai-command-pack/config.json"
+        config.parent.mkdir(parents=True)
+        for text in ('{"config":{"sd":{"external_reviews":"configured"}}}', '{"config":{"sd":[]}}'):
+            with self.subTest(text=text):  # the second does not read: a policy may be there, so nothing replaces it
+                config.write_text(text, encoding="utf-8")
+                rc, output = self.solo("--dry-run", path=self.tools("codex"))
+                self.assertEqual(rc, 0, output)
+                self.assertIn("--repo PATH\n", output)
+                self.assertIn("sign-in not checked: codex.\n", output)
+
+    def test_with_no_reviewer_found_the_end_list_names_the_registrys_first(self):
+        """sd:16461: the line named codex whatever the registry held."""
+        registry = self.home / sd_install.REGISTRY_RELATIVE
+        registry.parent.mkdir(parents=True)
+        shipped = (REPO_ROOT / "providers.yaml").read_text(encoding="utf-8")
+        for text, first in ((shipped.replace("reviewer: [codex, agy, claude]", "reviewer: [agy, codex]"), "agy"),
+                            ("providers: [broken", "codex")):
+            with self.subTest(first=first):
+                registry.write_text(text, encoding="utf-8")
+                rc, output = self.solo("--dry-run", path=self.tools())
+                self.assertEqual(rc, 0, output)
+                self.assertIn(f"Not found: {first}. A second model reviews each change", output)
 
     def test_usage_names_the_mode_and_it_is_exclusive(self):
         self.assertIn("--solo [PATH]", sd_install.USAGE)

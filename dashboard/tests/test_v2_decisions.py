@@ -314,6 +314,21 @@ class TheAnswer(ScreenCase):
                                  expected_revision=rows[asked]["revision"], who="dashboard")
         self.assertIsNotNone(next(note for note in state["notes"] if note["id"] == asked)["resolved_at"])
 
+    def test_a_question_on_an_item_a_build_parked_from_ready_lists(self):
+        """sd:16447: the round-cap split, a Drop and a Retry each park an item from ready on its open question, and
+        Decisions and Today hid it. A piece set aside keeps its question hidden: its park has no `hand`."""
+        from sd_db import today
+        split, piece = (self.item(title, status="ready") for title in ("Split", "Piece"))
+        self.connection.execute("UPDATE item SET piece = 'example-piece' WHERE id = ?", (piece,))
+        asked, hidden = (self.note(item, "Which design?\nOption: One\nOption: Two", kind="question")
+                         for item in (split, piece))
+        writes.park(self.connection, split, who="build")
+        writes.park(self.connection, piece, who="operator")
+        for listed in ({row["note"] for row in decisions.document(self.connection)["decisions"]},
+                       {row["note"] for row in today.decisions(self.connection)}):
+            self.assertIn(asked, listed)
+            self.assertNotIn(hidden, listed)
+
     def test_a_watch_question_on_an_item_parked_by_hand_lists_and_takes_an_answer(self):
         """sd:15819: skill intake keeps its watch items parked by hand and files its questions on them, so Decisions
         and Today hid each one. An ordinary question on the same item stays hidden."""
