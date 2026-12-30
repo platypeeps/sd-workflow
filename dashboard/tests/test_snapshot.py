@@ -21,7 +21,7 @@ from sd_dashboard import (
     server,
     snapshot,
 )
-from support import NOW, ScreenCase
+from support import NOW, ScreenCase, with_built_ins  # type: ignore[import-not-found]
 from test_workflow_actions import BrowserSession
 
 
@@ -346,7 +346,8 @@ class TheServer(BrowserSession):
             self.assertEqual(set(self.fleet_backend.asked), {"aged"}, path)
         del self.fleet_backend.asked[:]
         self.assertEqual(self.request("/api/health/checkouts", headers={"Cookie": self.cookie})[0], 200)
-        self.post("/api/now/fix", {"row": "dirty:pushy:2"})
+        with_built_ins(self)  # Fix is the Sessions plugin's (sd:16358)
+        self.assertNotEqual(self.post("/api/sessions/rows/fix", {"row": "dirty:pushy:2"})[0], 404)
         self.assertEqual(set(self.fleet_backend.asked), {"plain"})
 
     def test_usage_answers_the_kept_month_and_a_named_month_reads_now(self):
