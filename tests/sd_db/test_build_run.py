@@ -4094,7 +4094,8 @@ class Supervise(Case):
         self.db.execute("UPDATE note SET resolved_at = NULL WHERE id = ?", (asked,))
         ended = supervisor.run()
         self.assertEqual((ended["outcome"], len(self.calls("claude"))), ("done", 1))
-        self.assertIn(f"sd:{second} {waits}", self.latest()["detail"])
+        self.assertIn(f"sd:{second} {waits}", self.db.execute(
+            "SELECT detail FROM runner_run WHERE id = ?", (claimed["id"],)).fetchone()[0])
         self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (second,)).fetchone()[0], "ready")
 
     def test_a_design_check_with_no_answer_says_so_and_the_build_goes_on(self):
