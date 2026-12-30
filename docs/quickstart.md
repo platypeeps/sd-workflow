@@ -89,7 +89,8 @@ This machine stands alone: no hub, no satellite, nothing on a schedule.
   Start the dashboard: <checkout>/dashboard/dashboard.sh serve, then open http://127.0.0.1:8767
   Look at it with sample data first: <checkout>/dashboard/dashboard.sh serve --sample
   File a first task: sd task add "Try sd" --priority 3
-  Set a repo up: python3 <checkout>/bin/sd_install.py --repo PATH
+  Set a repo up: python3 <checkout>/bin/sd_install.py --repo PATH --reviewers codex
+  Reviewers found on PATH, sign-in not checked: codex, claude.
   Later: python3 <checkout>/bin/sd_install.py --jobs on runs builds and merges unattended; sd db backup copies the database, which nothing backs up until then.
 ```
 
@@ -97,8 +98,12 @@ Some lines show only when they apply:
 
 - The `PATH` line shows when the link directory is not on `PATH`. The installer never edits `PATH`.
 - The "Set a repo up" line shows when you named no repository.
+  `--reviewers` names the first reviewer found; leave it out to be asked. Nothing is allowed until you run the line.
+  A machine-wide `sd.external_reviews` already answers for each repository, so the line then has no `--reviewers`.
+- The "Reviewers found" line lists each reviewer of the automatic order whose command is on `PATH`.
+  You can still name an enabled reviewer outside that order with `--reviewers`.
 - The dashboard line names the port in `dashboard.json`. For a port other than 8767 it reads `serve --port <port>`.
-- A "Not found" line shows for `gh` and for `codex`, each only when it is missing.
+- A "Not found" line shows for `gh` when it is missing, and for the first reviewer when no reviewer is found.
 
 Add the `export` line to your shell profile to keep the commands on `PATH`.
 If a step stops with a message, look it up in [Troubleshooting](troubleshooting.md).

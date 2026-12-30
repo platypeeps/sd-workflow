@@ -24,7 +24,8 @@ A row's `topics` is the brief's `signal_topics`, which pack sd:5798 copies into 
 page counts such a brief as not recorded, never as quiet. A failed read is `state: error` with its cause.
 
 **New** (sd:11229). A row is `new` while its item holds no read mark at its current text (`routine_briefs.is_new`);
-`attention` counts the new rows, the rail badge. POST `/api/briefs/read` `{items}` marks them read (`mark_read`).
+`attention`, the rail badge, counts the new rows of the last `RANGE_DAYS` days, as the page's tally does before a filter
+is set, so Mark all read there clears it (sd:16435). POST `/api/briefs/read` `{items}` marks them read (`mark_read`).
 
 **What is not read.** Follow-up flags, missed briefs and each job's cadence come from mail and the weekly digest in
 the design. No reader supplies them, so the page shows none (sd:16092); a job that failed is on Jobs. Nothing here writes.
@@ -46,6 +47,8 @@ ROWS = 1000
 #: The most bytes a POST `/api/briefs/read` may hold: Mark all read sends every new row in one body, and one `{item, sha256}`
 #: is under 128 bytes at the longest id. The server's own 64 KB bound refused a list past about 690 (sd:15783).
 READ_BYTES = ROWS * 128
+#: The days the page shows before Range is set, the day of the read included: briefs.js's `7d`.
+RANGE_DAYS = 7
 #: The longest lead the page shows, in characters (`routine_briefs.LEAD`).
 LEAD = 200
 #: Why no brief has a failure, a cadence or an unread state.
@@ -254,9 +257,10 @@ def document(connection, *, now: str, reader=read_rows, topic_reader=read_topics
         brief["repo"] = held.get(brief["item"])
     _publishing(connection, briefs, held)
     capped = len(got) > ROWS
-    fresh = sum(brief["new"] for brief in briefs)
+    first = str(datetime.date.fromisoformat(now[:10]) - datetime.timedelta(days=RANGE_DAYS - 1))
+    fresh = sum(brief["new"] and first <= brief["day"] <= now[:10] for brief in briefs)
     return {"read": now, "attention": {"state": "caution" if fresh else "ok", "n": fresh,
-                                       "what": "new briefs" if fresh else "no new brief"},
+                                       "what": f"{'new briefs' if fresh else 'no new brief'} in the last {RANGE_DAYS} days"},
             "reader": {"state": "partial" if bad else "read", "reason": f"{bad} rows were not briefs" if bad else "",
                        "source": SOURCE, "total": None if capped else len(briefs), "shown": len(briefs), "skipped": bad,
                        "capped": capped},

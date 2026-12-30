@@ -75,12 +75,12 @@ def schedules(connection, backend, now: str) -> dict:
     except management_screen.FAILURES as failure:
         return {"jobs": None, "error": str(failure) or "the jobs could not be read", "days": [], "cadence": None,
                 "cadence_error": "the jobs were not read"}
-    dirs = getattr(backend, "jobs_dirs", None)
-    if dirs is not None:
-        for job in jobs:
-            job["routine"] = routine_of(connection, dirs, job.get("name") or "")
-            job["about"] = about_of(dirs, job.get("name") or "")
     days = reports_screen.local_days(now)
+    dirs = getattr(backend, "jobs_dirs", None)
+    for job in jobs:
+        if dirs is not None:
+            job["routine"] = routine_of(connection, dirs, job.get("name") or "")
+        job.update(stated(dirs or [], job.get("name") or "", days[-1]))
     try:
         cadence, why = reports_screen.cadence(jobs, getattr(backend, "logs_dir", None), days), ""
     except reports_screen.FAILURES as failure:
@@ -96,48 +96,59 @@ ROUTINE_NAMED = re.compile(r"the '([a-z0-9][a-z0-9_-]{0,99})' routine")
 ROUTINE_READ = re.compile(r"sd store get sys\.routine ([^\s'\"`;|&<>()\\]+)")
 #: The prefix `records.edit_row` gives the note that keeps a replaced body (sd:11253).
 OLD_BODY = re.compile(r"Old body, before the edit by (.+?):\n\n", re.DOTALL)
-#: A job file is a few lines; a larger one is read this far.
+#: A job file is a few lines; a larger one is not read, as half of one would state half its settings.
 JOB_FILE_BYTES = 64 * 1024
 
 
-def about_of(dirs, name: str) -> str:
-    """What the job's file says it does: its comment lines as one, cut at 220 characters, the hover Machine's Cron jobs
-    table gave each job until sd:15783. "" for a file not found or not read; the routine panel says that."""
+def job_text(dirs, name: str) -> str:
+    """The text of the job file `cron-jobs.sh` runs, the first of `dirs` that holds `<name>.job`; ValueError with the
+    reason for a file not found, not read or over JOB_FILE_BYTES."""
     from pathlib import Path
 
-    for folder in dirs:
-        try:
-            with (Path(folder) / f"{name}.job").open("rb") as handle:
-                text = handle.read(JOB_FILE_BYTES).decode("utf-8", "replace")
-        except OSError:
-            continue
-        return " ".join(line.lstrip("# ").strip() for line in text.splitlines() if line.startswith("#"))[:220]
-    return ""
+    path = next((Path(folder) / f"{name}.job" for folder in dirs if (Path(folder) / f"{name}.job").is_file()), None)
+    if path is None:
+        raise ValueError(f"no job file {name}.job in {', '.join(str(folder) for folder in dirs)}")
+    try:
+        with path.open("rb") as handle:
+            found = handle.read(JOB_FILE_BYTES + 1)
+    except OSError as failure:
+        raise ValueError(f"the job file {path} could not be read: {failure.strerror or failure}") from failure
+    if len(found) > JOB_FILE_BYTES:
+        raise ValueError(f"the job file {path} is larger than {JOB_FILE_BYTES // 1024} KiB")
+    return found.decode("utf-8", "replace")
+
+
+def stated(dirs, name: str, today: str) -> dict:
+    """What the job's file says (sd:16400): `about`, its comment lines as one, cut at 220 characters, `ai`, whether it runs
+    an agent, and `facets` (job_facets.py). A file not read gives "", None and each facet as unknown with the reason."""
+    from sd_db import job_file
+
+    from ... import job_facets
+
+    try:
+        job = job_file.read(job_text(dirs, name))
+    except ValueError as failure:
+        return {"about": "", "ai": None, "facets": job_facets.unread(str(failure))}
+    ai, facets = job_facets.facets(job, today)
+    return {"about": job.about[:220], "ai": ai, "facets": facets}
 
 
 def routine_of(connection, dirs, name: str) -> dict | None:
     """The sys.routine row a job's prompt names, for Schedules' routine panel (sd:11887), or None for a job whose
     prompt names no routine.
 
-    The job file is the one `cron-jobs.sh` runs: the first of `dirs` that holds `<name>.job`. Its JOB_PROMPT line names
-    the routine. A file not found or not read, or a named routine with no row, is `error` with the reason, never None:
-    a failed read is no answer. The row carries its body as stored, its stage and revision, and `history`, each body
+    The job's file is `job_text`'s. Its JOB_PROMPT line names the routine. A file not found or not read, or a named
+    routine with no row, is `error` with the reason, never None: a failed read is no answer. The row carries its body as stored, its stage and revision, and `history`, each body
     an edit replaced (records.edit_row's Old body notes), newest first.
     """
-    from pathlib import Path
-
     from sd_db import records
     from sd_db.reads import item_notes
     from sd_db.workflow import MissingItem, WorkflowError
 
-    path = next((Path(folder) / f"{name}.job" for folder in dirs if (Path(folder) / f"{name}.job").is_file()), None)
-    if path is None:
-        return {"name": "", "error": f"no job file {name}.job in {', '.join(str(folder) for folder in dirs)}"}
     try:
-        with path.open("rb") as handle:
-            text = handle.read(JOB_FILE_BYTES).decode("utf-8", "replace")
-    except OSError as failure:
-        return {"name": "", "error": f"the job file {path} could not be read: {failure.strerror or failure}"}
+        text = job_text(dirs, name)
+    except ValueError as failure:
+        return {"name": "", "error": str(failure)}
     prompt = next((line for line in text.splitlines() if line.startswith("JOB_PROMPT=")), "")
     found, reads = ROUTINE_NAMED.search(prompt), sorted(set(ROUTINE_READ.findall("\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#")))))
     # Only a command that reads the store runs a routine row; an intro alone may front a job that reads a file.
