@@ -1390,35 +1390,29 @@ def _meter(connection, now: str) -> list[dict]:
     provider, in the shape a `meter` cost row had; claude's is its active cswap account's seven days. A reading not
     ok, one over the Usage strip's age or with no time of its own, and a window whose length or share is not a
     number, carry nothing (system sd:13554 retires the meter rows)."""
-    from .usage_screen import (
-        USAGE_PREFIX,
-        USAGE_STALE_MINUTES,
-        _age,
-        _number,
-        _stale,
-        _utc,
-        _when,
-    )
+    from . import usage_screen as strip
 
     found = []
-    for name, (_, body) in usage.newest_heartbeats(connection, USAGE_PREFIX).items():
+    for name, (_, body) in usage.newest_heartbeats(connection, strip.USAGE_PREFIX).items():
         if not isinstance(body, dict) or body.get("status") != "ok":
             continue
-        read_at = _utc(body.get("read_at"))
+        read_at = strip._utc(body.get("read_at"))
         listed, accounts = (value if isinstance(value, list) else [] for value in (body.get("windows"), body.get("accounts")))
-        windows = [(window, read_at) for window in listed if isinstance(window, dict)]
-        windows += [({"window_minutes": WINDOW, "used_percent": account.get("pct")},
-                     _utc(account.get("fetchedAt")))
-                    for account in accounts if isinstance(account, dict) and account.get("active") is True
-                    and _number(account.get("pct")) is not None][:1]
+        windows = [({"window_minutes": WINDOW, "used_percent": account.get("pct")},
+                    strip._utc(account.get("fetchedAt")))
+                   for account in accounts if isinstance(account, dict) and account.get("active") is True
+                   and strip._number(account.get("pct")) is not None][:1]
+        # sd:16424: claude's listed seven days are its active account's again, so the account's stand for both.
+        windows += [(window, read_at) for window in listed if isinstance(window, dict)
+                    and not (windows and window.get("window_minutes") == WINDOW)]
         for window, at in windows:
-            minutes, used = window.get("window_minutes"), _number(window.get("used_percent"))
-            read, clock = _when(at), _when(now)
-            if read is None or clock is None or _stale(_age(read, clock), USAGE_STALE_MINUTES):
+            minutes, used = window.get("window_minutes"), strip._number(window.get("used_percent"))
+            read, clock = strip._when(at), strip._when(now)
+            if read is None or clock is None or strip._stale(strip._age(read, clock), strip.USAGE_STALE_MINUTES):
                 continue
             if type(minutes) is int and minutes > 0 and used is not None:
                 found.append({"provider": name, "bill": None, "window_minutes": minutes, "used_percent": used,
-                              "timestamp": at})
+                              "name": strip._text(window.get("name")), "timestamp": at})
     return sorted(found, key=lambda row: (row["provider"], row["window_minutes"]))
 
 

@@ -1,10 +1,11 @@
-// Books (sd:6260; courses too, sd:10634) and Videos (sd:6261): Documents views over the vault's learning rows (learning_screen.py), beside the Documents list.
-// The view reads its document when it first shows (shell.read with its api, its own state slot and active only while it
-// shows), and draws the Documents list grammar: a filter bar, a sorted and paged ledger, and the one Details pane, which
-// the Documents list leaves alone while another view shows. Nothing here writes: a row's stage and kind stay as the
-// store holds them, and Open item opens the row in Tasks, where its stage moves. Add book and Add video file a new row.
-// pack sd:7669: a Category tile per category of the view's fixed set (learning_screen.CATEGORIES), then Other for a row
-// off the set or with none.
+// Learning (sd:6260, sd:6261, sd:15772), a page of the built-in plugin Vault (sd:15850): the vault's learning rows (learning.py), a
+// book, an article, a course or a video each, as one list. The page draws the Documents list's grammar: a filter bar, a sorted
+// and paged ledger, and Details. A row's stage and kind stay as the store holds them, and Open item opens the row in Tasks,
+// where its stage moves. Add book and Add video file a new row.
+// pack sd:7669: a Category choice per category of the fixed set (learning.py, CATEGORIES), then Other for a row off the set or
+// with none.
+window.PAGE_AREAS = 'learning';
+window.PAGE_VIEWS = [{ id: 'learning', label: 'Learning', api: '/api/vault/learning' }];
 (() => {
   const { html, put } = window.markup;
   const $ = id => document.getElementById(id);
@@ -33,7 +34,7 @@
   // A row's stage in its kind's words: to read or to watch, reading or watching.
   const said = r => kindOf(r).states[r.stage] || r.stage || 'no stage';
   const TYPES = {
-    learning: { api: '/api/documents/learning', title: 'Learning', what: 'the books, articles, courses and videos', noun: 'title', nouns: 'titles', counted: 'title',
+    learning: { api: '/api/vault/learning', title: 'Learning', what: 'the books, articles, courses and videos', noun: 'title', nouns: 'titles', counted: 'title',
       states: [['queued', 'to start'], ['in-progress', 'under way'], ['done', 'done'], ['dropped', 'dropped']], stateName: 'State',
       by: ['by', 'Author or channel'], when: ['date', 'Date'], sort: 'title', dir: 1,
       none: 'Nothing in the vault\'s Learning base yet: its book, article, course and video rows show here.' },
@@ -116,7 +117,7 @@
   }
   function reader(id) {
     const v = V[id], t = TYPES[id];
-    return window.shell.read({ source: t.api, what: t.what, slot: `state-${id}`, active: () => current() === id,
+    return window.shell.read({ source: t.api, what: t.what, active: () => current() === id,
       adopt: doc => {
         v.doc = doc;
         v.rows = (doc.rows || []).map(r => ({ ...r, id: `${kindOf(r).type}:${r.id}`, item: r.id, type: kindOf(r).type, label: r.title }));
@@ -129,19 +130,18 @@
       select: key => select(id, key, false),
       unselect: () => unselect(id) });
   }
-  // A view shows: the facets are the Documents list's, so they hide; the view reads on its first show and draws its
-  // selection in Details again on a later one. The page's one search field filters the shown view: its plain words, since
-  // repo:, kind: and the other tokens are the Documents list's.
-  const typedWords = () => $('shift').value.split(/\s+/).filter(w => w && !w.includes(':')).join(' ');
-  const typed = () => { const id = current(); if (TYPES[id] && V[id].F.q !== typedWords()) { V[id].F.q = typedWords(); V[id].L.page = 1; draw(id); } };
-  $('shift').addEventListener('input', typed);
-  $('shift').addEventListener('keyup', e => { if (e.key === 'Escape') typed(); });
-  document.addEventListener('shell:view', e => {
-    const id = current();
-    $('facets').hidden = id !== 'documents';
-    if (!TYPES[id]) return;
-    const v = V[id];
-    v.F.q = typedWords();
+  // The text filter is the shell's Shapeshift bar (sd:5539). ?q= sets it before the first read, which then draws with it. The
+  // shell sends that text while it still loads, before window.shell exists, so the view comes from the event.
+  document.addEventListener('shell:filter', e => {
+    const id = e.detail.view, v = V[id];
+    if (!v || v.F.q === e.detail.q) return;
+    v.F.q = e.detail.q; v.L.page = 1;
+    if (v.reader) draw(id);
+  });
+  // The view shows, and shows again on an Area pick: it reads once, then draws its rows and its selection again.
+  document.addEventListener('shell:view', () => {
+    const id = current(), v = V[id];
+    if (!v) return;
     v.L.page = 1;
     if (!v.reader) { v.reader = reader(id); v.reader.load(); return; }
     draw(id);
@@ -157,10 +157,10 @@
       v.F[c.dataset.f] = v.F[c.dataset.f] === c.dataset.v ? '' : c.dataset.v;
       redraw();
     });
-    // The empty state's Clear filters empties the search field too, and tells the Documents list (sd:6285).
+    // The empty state's Clear filters empties the text filter too (sd:6285).
     $(`${id}-empty`).addEventListener('click', e => {
       if (!e.target.closest('[data-fclear]')) return;
-      v.F.state = ''; v.F.category = ''; v.F.kind = ''; v.F.q = ''; $('shift').value = ''; $('shift').dispatchEvent?.(new Event('input')); redraw();
+      v.F.state = ''; v.F.category = ''; v.F.kind = ''; v.F.q = ''; window.shell.filter(''); redraw();
     });
     $(`${id}-head`).addEventListener('click', e => { if (window.shell.list.sortBy(e, v.L)) window.shell.list.keepFocus(e, () => draw(id)); });
     $(`${id}-pager`).addEventListener('click', e => { if (window.shell.list.paging(e, v.L)) window.shell.list.keepFocus(e, () => draw(id)); });
@@ -186,14 +186,12 @@
       sends: () => `POST /api/actions/run {action: learning.add, view: ${t.view}, url, title}`,
       run: (o, v) => window.commands.runAction(o, 'learning.add', { view: t.view, url: v?.url || '', title: v?.title || '' })
         .then(told => (V.learning.reader ? V.learning.reader.reread() : Promise.resolve()).then(() => told)) })));
-  // j / k walk the shown view's rows: the Documents list's, or this view's.
-  const docs = window.PAGE_LIST, mine = () => TYPES[current()] ? current() : null;
+  // j / k walk the rows.
   window.PAGE_LIST = {
-    rows: () => mine() ? $(`${mine()}-rows`).querySelectorAll('tr[data-id]') : docs.rows(),
-    current: () => mine() ? V[mine()].selected : docs.current(),
-    select: (key, n) => mine() ? select(mine(), key, false) : docs.select(key, n),
+    rows: () => $('learning-rows').querySelectorAll('tr[data-id]'),
+    current: () => V.learning.selected,
+    select: key => select('learning', key, false),
   };
-  // Read again reads the shown view (sd:6280): a Books or Videos read that failed recovers here, as the Documents list does.
-  const again = window.PAGE_AGAIN;
-  window.PAGE_AGAIN = { ...again, run: () => mine() ? (V[mine()].reader ||= reader(mine())).load() : again.run() };
+  // Read again (sd:6280) reads the list again, so a read that failed recovers here.
+  window.PAGE_AGAIN = { title: 'Read the list again', run: () => (V.learning.reader ||= reader('learning')).load() };
 })();

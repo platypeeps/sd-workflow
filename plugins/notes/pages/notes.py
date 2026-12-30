@@ -1,7 +1,7 @@
 """Notes (sd:2120): the last week, a day at a time: merges and items done and opened, from the records Activity reads,
 and each day's daily note from the Obsidian vault (sd:3426). The inbox mail and the runner runs left the page (sd:5289).
 Quick notes (sd:2549) are `sdw.quick-note` store items, listed and kept through `sd store` (notes_screen).
-Vault (pack sd:7527) is the view Operations > Resources showed: `sd_tile.py vault`, the vault's areas and inbox.
+The daily note comes with the built-in Vault plugin (sd:15850): with Vault off no day carries one and the vault is not read.
 
 A built-in plugin since sd:16346. `sd_dashboard.notes_screen` stays in the core, as `run_actions` and other plugins import it."""
 
@@ -11,9 +11,9 @@ from sd_dashboard.v2.pages import Api, Page
 
 
 def _read(read):
-    from sd_dashboard import notes_screen
+    from sd_dashboard import notes_screen, v2
 
-    return notes_screen.document(read.connection, now=read.now)
+    return notes_screen.document(read.connection, now=read.now, vault=v2.SECTIONS.get("Learning") == "/vault/learning")
 
 
 def _quick(read):
@@ -25,12 +25,6 @@ def _quick(read):
         return {"notes": [], "unknown": str(problem)}
     except ValueError as problem:
         return 503, {"error": str(problem)}
-
-
-def _vault(read):
-    from sd_dashboard import reports_screen
-
-    return reports_screen.view("vault")
 
 
 def _keep(payload, principal):
@@ -48,5 +42,5 @@ PAGE = Page(
     routes=("/notes",),
     html="notes.html",
     item="sd:2120",
-    api=(Api("/api/notes", _read), Api("/api/notes/quick", _quick), Api("/api/notes/vault", _vault), Api("/api/notes/quick/add", write=_keep)),
+    api=(Api("/api/notes", _read), Api("/api/notes/quick", _quick), Api("/api/notes/quick/add", write=_keep)),
 )
