@@ -8,6 +8,7 @@ Part of `build`, split by verb (pack sd:11310); it imports `build_base` only.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from typing import Any
 
@@ -32,13 +33,19 @@ BUILT = ("(runner_run.build = build.id OR (runner_run.build = build.parent "
          "AND runner_run.run <= build.run_count))")
 
 
+#: How a question of a design's check opens, the design's folder its group (`build_run_build.check_design`).
+DESIGN_ASKED = re.compile(r"\ABuild run [0-9a-f]{32}: the design check of (\S+) asks: ")
+
+
 def asked(connection, item: int) -> str:
     """`waits on question note #N`, the oldest question on `item` still pending on the operator, whenever asked
     (`open_question`), or "": a fresh build reads it before any worktree, so no builder starts only to skip the
-    item (sd:13626). The question of a run that built it holds it too (`bundle_asked`). A design's own
-    questions are `design_waits`'s; a Retry reads only its runs' (sd:10819)."""
+    item (sd:13626). The question of a run that built it holds it too (`bundle_asked`), and so does one on a design
+    it names (`design_asked`). A design's own questions are `design_waits`'s; a Retry reads only its runs'
+    (sd:10819)."""
     found = None if work_kind(connection, item) == DESIGN_KIND else open_question(connection, [item], "", pending=True)
-    waiting = f"waits on question note #{found['id']}" if found else bundle_asked(connection, item)
+    waiting = f"waits on question note #{found['id']}" if found else (
+        bundle_asked(connection, item) or design_asked(connection, item))
     return f"{waiting}; answer or resolve it, then Build it" if waiting else ""
 
 
@@ -109,13 +116,38 @@ def bundle_asked(connection, item: int, *, passing: int | None = None) -> str:
     and a Drop of the lead's item, and each one that builds a member apart or releases it, a fresh Build,
     auto-pickup, a Drop, a member that moved repository, and the run's end for one it skipped. `passing`: the
     one question note a round-cap split resolves in its own writes (`cap_question`, sd:15113)."""
-    waits = next((row for row in _asked_by(connection, _rode(connection, item))
-                  if row["id"] != passing and row["resolved_at"] is None
-                  and standing_ruling(connection, row) is None), None)
+    waits = _first_open(connection, [row for row in _asked_by(connection, _rode(connection, item))
+                                     if row["id"] != passing])
     if waits is None:
         return ""
     where = "" if waits["item"] == item else f" on its bundle's lead sd:{waits['item']}"
     return f"waits on question note #{waits['id']}{where}{cap_waits(connection, waits['id'])}"
+
+
+def _first_open(connection, questions: list[Any]) -> Any | None:
+    """The first of `questions` that still waits on the operator: not resolved, and no ruling on it stands."""
+    return next((row for row in questions
+                 if row["resolved_at"] is None and standing_ruling(connection, row) is None), None)
+
+
+def _design_questions(connection, item: int) -> list[Any]:
+    """The questions the checks of the designs `item` names asked, oldest first, on whichever item of its repository
+    led the build that checked. A design is checked once for all of them (`design_checked`), so what the check asked
+    is each one's, though it never rode in that build (sd:16479)."""
+    from .build_claim import designs  # noqa: PLC0415 -- it imports this module
+    named = designs(connection, item)
+    return [row for row in connection.execute(
+        "SELECT note.id, note.item, note.body, note.resolved_at FROM note JOIN item ON item.id = note.item "
+        "WHERE item.repo = (SELECT repo FROM item WHERE id = ?) AND note.kind = 'question' "
+        "AND note.body LIKE 'Build run %: the design check of %' ORDER BY note.id", (item,))
+        if (check := DESIGN_ASKED.match(row["body"])) and check[1] in named] if named else []
+
+
+def design_asked(connection, item: int) -> str:
+    """`waits on question note #N on sd:M` while a check of a design `item` names waits on its question, or "". It
+    holds a fresh build alone (`asked`, `design_check`): a Retry's branch holds work begun on the design as it was."""
+    waits = _first_open(connection, _design_questions(connection, item))
+    return f"waits on question note #{waits['id']} on sd:{waits['item']}" if waits else ""
 
 
 def run_cap_question(connection, lead: int, run: str) -> int | None:
@@ -165,10 +197,12 @@ def carried_rulings(connection, item: int, bundle: int) -> list[Any]:
     of the asked bundle carries it, its lead too. Read from the run history, not from the path that moved the
     item, so every path carries it: a Retry that builds it fresh, a Build or auto-pickup of it, a Drop.
     Never a round cap's answer: it rules that build's numbered blockers in its own ruling round (`cap_answer`),
-    which another build cannot run, and read as a plain ruling it put the lead's fixes on the member's branch."""
+    which another build cannot run, and read as a plain ruling it put the lead's fixes on the member's branch.
+    Beside them, the answers on each design `item` names, whichever item's build checked it (`_design_questions`)."""
     from .build_run_judge import standing_rulings  # noqa: PLC0415
     asked = {row["id"]: row["item"] for row in _asked_by(connection, _rode(connection, item, besides=bundle))
              if not CAP_QUESTION.match(row["body"] or "")}
+    asked |= {row["id"]: row["item"] for row in _design_questions(connection, item)}
     leads = sorted(set(asked.values()))
     if not leads:
         return []

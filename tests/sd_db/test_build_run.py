@@ -4055,6 +4055,48 @@ class Supervise(Case):
         self.assertFalse(supervisor.design_checked(self.CHECKED[:-1]))
         self.assertFalse(supervisor.design_checked(self.CHECKED.replace("parent", "paren_")), "read as a wildcard")
 
+    def test_a_question_on_a_design_holds_each_item_that_names_it(self):
+        """sd:16479: the check's note stands for the whole repository, so its questions and their answers do too: a
+        second slice waits on them, queued before or after, and its builder reads the answer."""
+        def claim():
+            return build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                               root=self.root / "worktrees")
+
+        self.checked_design()
+        slices = [create_item(self.db, kind="task", title=f"Slice {n} of {self.CHECKED}{end}", repo=str(self.repo),
+                              status="ready") for n, end in enumerate(("/design.md", "/design.md", "-two/design.md"))]
+        elsewhere = create_item(self.db, kind="task", title=f"Build {self.CHECKED}", status="ready")
+        second, third, longer = slices
+        build.queue_again(self.db, [second], who="operator", finding="pin the clock")
+        self.plan(claude=["draft"])
+        self.assertEqual(self.supervisor().run()["outcome"], "done")
+        asked = self.db.execute("SELECT id FROM note WHERE kind = 'question'").fetchone()[0]
+        waits = f"waits on question note #{asked} on sd:{self.items[0]}"
+        self.assertIsNone(claim(), "the queued slice builds past the question")
+        self.assertIn(waits, self.db.execute("SELECT result FROM build WHERE item = ?", (second,)).fetchone()[0])
+        with self.assertRaisesRegex(build.BuildRefused, waits):
+            build.queue(self.db, [third], who="operator")
+        for free in (longer, elsewhere):
+            self.assertEqual(build_asked.asked(self.db, free), "", "held by the question of another design")
+            self.assertEqual(build.carried_rulings(self.db, free, 0), [])
+        answer = add_note(self.db, self.items[0], "decision", f"Ruling on note #{asked}: B")
+        resolve_note(self.db, asked)
+        build.queue_again(self.db, [second], who="operator")
+        claimed = claim()
+        assert claimed is not None
+        supervisor = self.supervisor(claimed["id"])
+        prompt = build_run.BRIEF.format(**supervisor.brief())
+        self.assertEqual(prompt.count(f"- sd:{self.items[0]}, carried ruling #{answer}: Ruling on note #{asked}: B"), 1)
+        self.assertIn("asks: Which?", prompt)
+        self.assertIn("pin the clock", prompt)
+        # The answer is taken back after the claim: the run waits as well, and no builder starts.
+        add_note(self.db, self.items[0], "decision", f"Reversed ruling #{answer}")
+        self.db.execute("UPDATE note SET resolved_at = NULL WHERE id = ?", (asked,))
+        ended = supervisor.run()
+        self.assertEqual((ended["outcome"], len(self.calls("claude"))), ("done", 1))
+        self.assertIn(f"sd:{second} {waits}", self.latest()["detail"])
+        self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (second,)).fetchone()[0], "ready")
+
     def test_a_design_check_with_no_answer_says_so_and_the_build_goes_on(self):
         for mode, why in (("draft-bad", "the reply has no `## Spec`"), ("silent", "wrote no result line"),
                           ("draft-deny", "permission denied: Write")):
