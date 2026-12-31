@@ -770,7 +770,8 @@ class ReviewSteps:
         the branch's commits do not read; a path either marks whole stays whole."""
         try:
             fork = _read([*self.tools.git, "-C", str(self.work), "merge-base", self.base(), head], env=self.env).strip()
-            merged = self.with_fork(since, fork)
+            merged = _read([*self.tools.git, "-C", str(self.work), "merge-tree", "--write-tree", "--no-messages",
+                            "-X", "ours", since, fork], env=self.env).strip()
             deltas = [changed_lines(self.tools.git, str(self.work), base, head, env=self.env) for base in (merged, fork)]
             if not fork or any(delta is None for delta in deltas):
                 return None
@@ -781,32 +782,34 @@ class ReviewSteps:
         return {path: set() if (path in fix and not fix[path]) or (path in branch and not branch[path])
                 else fix.get(path, set()) | branch.get(path, set()) for path in fix.keys() | branch.keys() | matched}
 
-    def with_fork(self, commit: str, fork: str) -> str:
-        """The tree of `commit` with `fork` merged in, a conflict on `commit`'s side; `Unread` when git makes none."""
-        return _read([*self.tools.git, "-C", str(self.work), "merge-tree", "--write-tree", "--no-messages",
-                      "-X", "ours", commit, fork], env=self.env).strip()
-
     def matched(self, fork: str, head: str, known: Collection[str]) -> set[str]:
-        """The paths past `known` where `head` still holds an edit one of the branch's own commits made, as that
-        commit with `fork` merged in reads the same there: main made the edit too, so no diff shows it. An edit
-        the branch dropped for main's reads otherwise, and is main's (sd:16566). A commit git cannot merge (one
-        side deletes what the other edits) proves no drop, so its paths count too. Of the commits on one fork
-        only the newest at a path is judged, by its change from that fork: an edit undone is none."""
+        """The paths past `known` where `head` still holds an edit of the branch's own that no diff shows, as
+        main made it too (sd:16566). The branch's commits fall into runs, one for each commit of main they
+        stand on; a run's edit is its last commit against that one, so an edit undone is none. An edit lives
+        on where taking it back out changes each later run's last commit, `head` among them, hunk by hunk: one
+        the branch dropped for main's conflicts there, stays as it is (`-X ours`), and is main's. A merge git
+        cannot make (main deleted the file) proves no drop, so the run's paths count.
+        ponytail: an own line that touches a dropped one is one hunk with it, and goes with it."""
         def names(*args: str) -> set[str]:
-            return set(filter(None, _read([*self.tools.git, "-C", str(self.work), "diff-tree", "-r", "--root", "--no-commit-id",
-                                           "--name-only", "-z", "--no-renames", *args], env=self.env).split("\0")))
-        found, judged = set[str](), set[tuple[str, str]]()
-        for commit in _read([*self.tools.git, "-C", str(self.work), "rev-list", "--topo-order", "--no-merges", head,
-                             f"^{fork}"], env=self.env).split():
-            if paths := names(commit) - found - set(known):
+            return set(filter(None, _read([*self.tools.git, "-C", str(self.work), "diff-tree", "-r", "--name-only", "-z",
+                                           "--no-renames", *args], env=self.env).split("\0")))
+        runs: dict[str, str] = {}  # the commit of main a run stands on, and the run's last commit: newest first
+        for commit in _read([*self.tools.git, "-C", str(self.work), "rev-list", "--topo-order", head, f"^{fork}"],
+                            env=self.env).split():
+            runs.setdefault(_read([*self.tools.git, "-C", str(self.work), "merge-base", commit, fork], env=self.env).strip(),
+                            commit)
+        found, later = set[str](), list[str]()
+        for base, last in runs.items():
+            paths = names(base, last) - set(known)
+            for state in later if paths else ():
                 try:
-                    base = _read([*self.tools.git, "-C", str(self.work), "merge-base", commit, fork], env=self.env).strip()
-                    paths = {path for path in paths if (base, path) not in judged}
-                    judged |= {(base, path) for path in paths}
-                    if paths := paths & names(base, commit):
-                        found |= paths - names(self.with_fork(commit, fork), head)
+                    paths &= names(_read([*self.tools.git, "-C", str(self.work), "merge-tree", "--write-tree",
+                                          "--no-messages", "-X", "ours", "-X", "no-renames", f"--merge-base={last}",
+                                          state, base], env=self.env).strip(), state)
                 except Unread:
-                    found |= paths
+                    pass
+            found |= paths
+            later.append(last)
         return found
 
     def file_follow_up(self, row: dict, head: str, *, rebut: bool = True, past_cap: bool = False) -> None:
