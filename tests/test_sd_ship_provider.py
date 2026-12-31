@@ -592,7 +592,7 @@ class ProviderPublication(unittest.TestCase):
     def test_an_unranked_explicit_reviewer_runs_without_automatic_fallback(self):
         import sd_registry
         registry = self.database.with_name("providers.yaml")
-        provider = self.programs / "review-fixture"
+        provider = self.programs / "review-reader"
         registry.write_text(registry.read_text().replace("roles:\n", f"  requested: {{ start: '{provider}', vendor: independent, "
                                                         "bill: fixture, roles: [reviewer], reader: claude-json }\nroles:\n"))
         selected = sd_registry.read_file(registry).providers["requested"]
@@ -660,7 +660,7 @@ class ProviderEligibility(unittest.TestCase):
         local.write_text("<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\nreviewers: none\n<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n")
         self.assert_not_dispatched("reviewer2")
         local.write_text(original)
-        (self.programs / "review-fixture").unlink()
+        (self.programs / "review-reader").unlink()
         self.assert_not_dispatched("reviewer2")
 
     def test_at_cap_named_provider_does_not_fall_back_or_change_provider_rows(self):

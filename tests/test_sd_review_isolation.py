@@ -107,7 +107,7 @@ class InstructionArgumentContracts(ReviewFixture):
                      "project_doc_max_bytes=0", "skills.include_instructions=false"):
             self.assertIn(flag, argv)
         self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
-        self.assertEqual(runner.calls[0]["stdin"], "Review synthetic material")
+        self.assertEqual(runner.calls[0]["stdin"].rpartition("\n\nRead probe: ")[0], "Review synthetic material")
 
     def test_claude_protocol_requests_restricted_tools_not_an_os_sandbox(self) -> None:
         root = self.make_repo()

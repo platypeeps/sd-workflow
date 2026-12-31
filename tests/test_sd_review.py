@@ -15,6 +15,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -49,15 +50,33 @@ from tests import row_seed  # noqa: E402
 from tests.clean_env import clean_environment  # noqa: E402
 
 
+def with_read_word(text: str, seen: str) -> str:
+    """The answer `text` with the word of the input `seen` (sd:16534), as a reader that read to its end gives it.
+
+    It goes beside `findings` at any depth of JSON quoting; an answer that already names a word keeps it."""
+    words = re.findall(r"^Read probe: (\w+)$", seen, re.MULTILINE)
+    if not words or "read_word" in text:
+        return text
+    return re.sub(r'(\\*")findings\\*"\s*:', rf'\g<1>read_word\g<1>: \g<1>{words[-1]}\g<1>, \g<0>', text, count=1)
+
+
+def review_input(argv: Sequence[str], stdin: str | None = None) -> str:
+    """The review input a reader started with `argv` was handed: its subject file, else its stdin."""
+    subject = pathlib.Path(argv[list(argv).index("--add-dir") + 1], "review-subject.md") if "--add-dir" in argv else None
+    return subject.read_text(encoding="utf-8") if subject and subject.is_file() else stdin or ""
+
+
 class FakeRunner:
     """A runner that answers from a script and records what it was handed.
 
     It records the environment it received, not the environment the caller
     intended to build: the credential-scrub assertions in
     `test_sd_review_codex.py` read `calls[i]["env"]` for exactly that reason.
+    `returns_word` off is a reader that never returns the read probe's word.
     """
 
-    def __init__(self, answers: Mapping[str, Any] | None = None, default: Any = None) -> None:
+    def __init__(self, answers: Mapping[str, Any] | None = None, default: Any = None, returns_word: bool = True) -> None:
+        self.returns_word = returns_word
         self.answers = dict(answers or {})
         self.default = default or sd_review.Completed(0, '{"findings": []}', "")
         self.calls: list[dict[str, Any]] = []
@@ -70,9 +89,14 @@ class FakeRunner:
         timeout: int,
         input_text: str | None = None,
     ) -> Any:
+        seen = review_input(argv, input_text)
         self.calls.append(
-            {"argv": list(argv), "env": dict(env), "cwd": pathlib.Path(cwd), "timeout": timeout, "stdin": input_text}
+            {"argv": list(argv), "env": dict(env), "cwd": pathlib.Path(cwd), "timeout": timeout, "stdin": input_text, "seen": seen}
         )
+        answer = self.scripted(argv, env, cwd, timeout)
+        return answer._replace(stdout=with_read_word(answer.stdout, seen)) if self.returns_word else answer
+
+    def scripted(self, argv: Sequence[str], env: Mapping[str, str], cwd: pathlib.Path, timeout: int) -> Any:
         program = pathlib.Path(argv[0]).name
         if (program.startswith("python") or argv[-1] == "--json" and "sd-check" in " ".join(argv)):
             program = "sd-check"
@@ -138,7 +162,9 @@ class FakeClient:
         self,
         answers: Mapping[str, Any] | None = None,
         default: Any = None,
+        returns_word: bool = True,
     ) -> None:
+        self.returns_word = returns_word
         self.answers = dict(answers or {})
         self.default = default or chat_answer('{"findings": []}')
         self.sent: list[dict[str, Any]] = []
@@ -155,7 +181,8 @@ class FakeClient:
              "env": dict(env), "timeout": timeout}
         )
         answer = self.answers.get(provider.name, self.default)
-        return answer(provider) if callable(answer) else answer
+        answer = answer(provider) if callable(answer) else answer
+        return (answer[0], with_read_word(answer[1], prompt), *answer[2:]) if self.returns_word else answer
 
 
 def namespace(**overrides: Any) -> argparse.Namespace:

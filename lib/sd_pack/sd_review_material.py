@@ -18,6 +18,7 @@ import sys
 from typing import Any, Callable, Mapping, NamedTuple
 
 import sd_lib
+import sd_review_lenses
 
 
 def planning_items(root: pathlib.Path, everything: list, item: str | None) -> tuple[list, str]:
@@ -399,8 +400,8 @@ def input_manifest(inventory: list[dict[str, Any]], prompt: str, overheads: dict
     context_bytes = sum(row["bytes"] for row in context)
     prompt_bytes = len(prompt.encode("utf-8")) - sum(row.get("included_bytes", row["bytes"]) for row in context)
     material_bytes = sum(row["bytes"] for row in inventory)
-    # None means native repository access: only the complete prompt is transmitted.
-    transports = {name: prompt_bytes + (context_bytes if overhead is None else material_bytes + len(overhead.encode()))
+    # None means native repository access: only the complete prompt is transmitted, and the line that ends it (sd:16534).
+    transports = {name: prompt_bytes + (context_bytes + len(sd_review_lenses.READ_PROBE) if overhead is None else material_bytes + len(overhead.encode()))
                   for name, overhead in overheads.items()}
     measured = max(transports.values(), default=prompt_bytes + material_bytes)
     allowance = max(0, limit - prompt_bytes - max((len((value or "").encode()) for value in overheads.values()), default=0))

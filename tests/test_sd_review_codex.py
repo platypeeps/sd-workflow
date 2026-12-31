@@ -44,9 +44,10 @@ class StdinTransportTests(ReviewFixture):
         program = self.tmp / "codex_protocol_fixture.py"
         receipt = self.tmp / "stdin-receipt.json"
         program.write_text("import hashlib,json,sys\nfrom pathlib import Path\n"
-            "data=sys.stdin.read() if sys.argv[-1]=='-' else sys.argv[-1]\n"
+            "sent=sys.stdin.read() if sys.argv[-1]=='-' else sys.argv[-1]\n"
+            "data,_,word=sent.rpartition('\\n\\nRead probe: ')\n"
             f"Path({str(receipt)!r}).write_text(json.dumps({{'bytes':len(data.encode()),'sha256':hashlib.sha256(data.encode()).hexdigest(),'last_arg':sys.argv[-1] if sys.argv[-1]=='-' else 'prompt-in-argv'}}))\n"
-            "print('{\"findings\": []}')\n")
+            "print(json.dumps({'findings': [], 'read_word': word.strip()}))\n")
         prompt = "fixture-é-" * 100000
         self.assertLess(len(prompt.encode()), sd_review.MAX_OUTPUT_BYTES)
         provider = sd_review.sd_registry.Provider(name="fixture", vendor="openai", bill="fixture",
@@ -61,8 +62,8 @@ class StdinTransportTests(ReviewFixture):
         # `skill_suppression` is None because this call supplies no probe: the
         # key is null here rather than absent, so a reader of one outcome can
         # tell "not measured" from "measured and inert".
-        self.assertEqual(outcome.diagnostic, {"prompt_transport": "stdin", "prompt_bytes": len(prompt.encode()),
-                         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+        self.assertEqual({**outcome.diagnostic, "prompt_sha256": ""}, {"prompt_transport": "stdin", "prompt_sha256": "",
+                         "prompt_bytes": len((prompt + sd_review.sd_review_lenses.READ_PROBE).encode()),
                          "skill_suppression": None})
 
 

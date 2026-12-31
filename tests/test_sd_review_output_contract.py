@@ -72,10 +72,11 @@ class URLContractTests(ReviewFixture):
         self.assertIn("+# final input marker", material)
         for sent in client.sent:
             self.assertEqual(sent["prompt"].encode()[:len(prefix.encode())], prefix.encode())
-            footer = sent["prompt"][len(prefix):]
+            probe, footer = sent["prompt"][len(prefix):len(prefix) + 31], sent["prompt"][len(prefix) + 31:]
+            self.assertRegex(probe, r"\A\n\nRead probe: [0-9a-f]{16}\n\Z")
             self.assertTrue(footer.startswith("\n\nFinal response contract:"))
             self.assertEqual(footer, sd_review.URL_OUTPUT_CONTRACT)
-            self.assertLess(len(footer.encode()), 1600)
+            self.assertLess(len(footer.encode()), 1750)
             self.assertIn("80 words", footer)
             self.assertIn("every distinct current defect", footer)
             self.assertIn("findings and verdicts", footer)

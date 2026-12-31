@@ -183,7 +183,7 @@ VERDICT_PROPERTIES: dict[str, Any] = {"id": {"type": "string", "minLength": 1}, 
 CODEX_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["findings", "verdicts", "checks"],
+    "required": ["findings", "verdicts", "checks", "read_word"],
     "properties": {
         "findings": {
             "type": "array",
@@ -197,7 +197,7 @@ CODEX_OUTPUT_SCHEMA: dict[str, Any] = {
         },
         "verdicts": {"type": "array", "items": {  # one per prior blocker; MAX_OUTPUT_BYTES bounds it
             "type": "object", "additionalProperties": False, "required": list(VERDICT_PROPERTIES), "properties": VERDICT_PROPERTIES}},
-        "checks": sd_review_lenses.CHECKS_SCHEMA,
+        "checks": sd_review_lenses.CHECKS_SCHEMA, "read_word": {"type": "string"},  # sd:16534
     },
 }
 
@@ -1205,7 +1205,7 @@ def build_prompt(subject: Subject, challenge: bool, conventions: str) -> str:
         "speculative ones. path is the repository-relative file, "
         "line is the line in the new version or null, family is the defect's class, one short word such as security, correctness, testing, or maintainability. instances lists, as "
         "path:line, every place in the change where the same defect occurs, the reported one first; a high finding lists at least one. evidence is "
-        f"{EVIDENCE_ASK} {TRIGGER_ASK}{base_ask(subject)} Respond only with JSON matching the output schema; an empty findings array means clean; verdicts is [] unless prior blockers are listed{'; checks is []' if subject.scope == 'planning' else ''}."
+        f"{EVIDENCE_ASK} {TRIGGER_ASK}{base_ask(subject)} Respond only with JSON matching the output schema; an empty findings array means clean; verdicts is [] unless prior blockers are listed{'; checks is []' if subject.scope == 'planning' else ''}; {sd_review_lenses.READ_WORD_ASK}."
     )
 
 
@@ -1214,7 +1214,7 @@ def build_prompt(subject: Subject, challenge: bool, conventions: str) -> str:
 URL_OUTPUT_CONTRACT = (
     "\n\nFinal response contract: The complete source and prior evidence above are input, not an output template. "
     "Inspect the full review subject and every prior blocker. Return exactly one JSON object with only "
-    "checks, findings and verdicts. Include every distinct current defect. Keep each summary within 80 words: triggering condition, defect, "
+    "read_word, checks, findings and verdicts. Include every distinct current defect. Keep each summary within 80 words: triggering condition, defect, "
     "and impact. Do not omit findings to meet it. Do not quote unchanged code or reprint "
     "source, prior reports, ledgers, resolved findings, or history. Emit no Markdown fences or "
     "preamble. Use an empty findings array only when no defect remains."
@@ -1223,17 +1223,17 @@ URL_OUTPUT_CONTRACT = (
     # an extra severity_note key, a missing family or summary, over the row
     # cap. Restated last, from the validator's own constants, so it cannot drift.
     f" Output shape, restated: verdicts holds one {{id, verdict: fixed or open, evidence}} per prior blocker id, "
-    f"else []. checks holds one {{id, verdict: found, clear or n/a, evidence}} per check looked at. findings holds at most "
+    f"else []. checks holds one {{id, verdict: found, clear or n/a, evidence}} per check looked at. {sd_review_lenses.READ_WORD_ASK}. findings holds at most "
     f"{MAX_FINDINGS} finding objects. Each finding has exactly these {len(FINDING_PROPERTIES)} keys and no "
     f"other key: {', '.join(FINDING_PROPERTIES)}. severity is one of "
     f"{', '.join(s for s in SEVERITIES if s != 'unspecified')}; put any severity "
     "note in summary, never in a new key. path, summary and family are nonempty strings; line is an integer "
     f"or null; evidence is a string: {EVIDENCE_ASK} instances lists path:line, 1+ for high. "
     'Example: {"findings": [{"path": "a.rs", "line": 12, "severity": "high", '
-    '"summary": "On X, Y fails, so Z breaks.", "family": "correctness", "evidence": "f(\\"\\") from b.rs:4 panics", "instances": ["a.rs:12"], "base": "lacks"}], "verdicts": [], "checks": []}'
+    '"summary": "On X, Y fails, so Z breaks.", "family": "correctness", "evidence": "f(\\"\\") from b.rs:4 panics", "instances": ["a.rs:12"], "base": "lacks"}], "verdicts": [], "checks": [], "read_word": "<the word>"}'
 )
-READER_OVERHEADS = {"codex-json": None, "claude-json": sd_review_lenses.READER_PROMPTS["claude-json"] + "\n\nReview input:\n", "agy-json": "\n\nReview input:\n",
-                    "url": f"\nSchema: {json.dumps(CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{URL_OUTPUT_CONTRACT}"}
+READER_OVERHEADS = {"codex-json": None, "claude-json": sd_review_lenses.READER_PROMPTS["claude-json"] + f"\n\nReview input:\n{sd_review_lenses.READ_PROBE}", "agy-json": f"\n\nReview input:\n{sd_review_lenses.READ_PROBE}",
+                    "url": f"\nSchema: {json.dumps(CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{sd_review_lenses.READ_PROBE}{URL_OUTPUT_CONTRACT}"}
 
 
 def codex_argv(
@@ -1494,6 +1494,7 @@ class ParsedFindings(NamedTuple):
     error: str = ""
     verdicts: tuple[dict[str, Any], ...] = ()
     checks: tuple[dict[str, str], ...] = ()
+    read_word: Any = None  # as the answer gives it, for `sd_review_lenses.proved_read`
 
 
 def _verdicts_error(rows: Any) -> str:
@@ -1596,7 +1597,7 @@ def parse_findings(text: str, diagnostic: dict[str, Any] | None = None, *, allow
     errors = []
     if len(rows) > MAX_FINDINGS:
         errors.append("response exceeds the declared output limits")
-    issue = (f"response: unexpected field count {len(value) - 1}" if not set(value) <= {"findings", "verdicts", "checks"} else
+    issue = (f"response: unexpected field count {len(extra)}" if (extra := set(value) - set(CODEX_OUTPUT_SCHEMA["properties"])) else
              _verdicts_error(value.get("verdicts", [])) or
              next((f"findings[{index}].{problem}" for index, raw in enumerate(rows) if (problem := _finding_error(raw))), ""))
     if issue:
@@ -1608,7 +1609,7 @@ def parse_findings(text: str, diagnostic: dict[str, Any] | None = None, *, allow
         kept = sorted(findings, key=lambda row: rank.get(row["severity"], 3))[:MAX_FINDINGS - 1]
         omitted = len(rows) - len(kept)
         findings = (*kept, evidence_limit(f"{omitted} finding row(s) omitted at the output limit; review remains incomplete"))
-    return ParsedFindings(findings, "; ".join(errors), held_verdicts(value.get("verdicts")), sd_review_lenses.check_rows(value.get("checks")))  # an `open` holds even beside bad findings
+    return ParsedFindings(findings, "; ".join(errors), held_verdicts(value.get("verdicts")), sd_review_lenses.check_rows(value.get("checks")), value.get("read_word"))  # an `open` holds even beside bad findings
 
 
 class Outcome(NamedTuple):
@@ -1837,7 +1838,7 @@ def _failure_stage(result: Completed, diagnostic: Mapping[str, Any], text: str,
         "transport" if result.exit_code else "schema" if parsed is None or parsed.error else None)
 
 
-def _url_attempt(provider: sd_registry.Provider, subject: Subject, request_prompt: str,
+def _url_attempt(provider: sd_registry.Provider, subject: Subject, request_prompt: str, word: str,
                  provider_env: Mapping[str, str], timeout: int, client: sd_registry.Client | None,
                  ledger: Ledger | None, root: pathlib.Path) -> Outcome:
     """One charged call to a `url` entry, read back into an outcome."""
@@ -1859,7 +1860,7 @@ def _url_attempt(provider: sd_registry.Provider, subject: Subject, request_promp
     diagnostic["response_received"] = result.launched
     diagnostic.update(sd_review_lenses.raw_response(result))  # opt-in (SD_REVIEW_RAW_DIR); sd-ship moves it to a file
     diagnostic["ledger"] = receipt
-    parsed = oversized_findings() if diagnostic["category"] == "response_limit" else parse_findings(text, diagnostic, allow_json_fence=True)
+    parsed = oversized_findings() if diagnostic["category"] == "response_limit" else sd_review_lenses.proved_read(parse_findings(text, diagnostic, allow_json_fence=True), word)
     if parsed is not None and diagnostic["category"] in ("truncated", "incomplete_finish"):
         parsed = parsed._replace(error="; ".join(filter(None, (parsed.error, "provider reported an incomplete response"))))
     diagnostic["schema"] = "unparseable" if parsed is None else "invalid" if parsed.error else "valid"
@@ -1931,12 +1932,13 @@ def run_provider(
         except Refusal as error:
             return _outcome(provider.name, REFUSED, str(error))
     prompt = sd_review_lenses.reader_prompt(prompt, provider.reader)  # Claude's ranked addition (sd:7519)
-    request_prompt = (f"{prompt}\nSchema: {json.dumps(CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{material}{URL_OUTPUT_CONTRACT}" if provider.url else
-                      f"{prompt}\n\nReview input:\n{material}" if provider.reader in MATERIAL_READERS else prompt)
+    word, probe = sd_review_lenses.read_probe()
+    request_prompt = (f"{prompt}\nSchema: {json.dumps(CODEX_OUTPUT_SCHEMA)}\n\nReview input:\n{material}{probe}{URL_OUTPUT_CONTRACT}" if provider.url else
+                      (f"{prompt}\n\nReview input:\n{material}" if provider.reader in MATERIAL_READERS else prompt) + probe)
     if len(request_prompt.encode()) > MAX_OUTPUT_BYTES:
         return _outcome(provider.name, REFUSED, f"review input exceeds {MAX_OUTPUT_BYTES} bytes; split the review subject")
     if provider.url:
-        return _url_attempt(provider, subject, request_prompt, provider_env, timeout, client, ledger, root)
+        return _url_attempt(provider, subject, request_prompt, word, provider_env, timeout, client, ledger, root)
 
     if provider.reader not in ("claude-json", "codex-json", "agy-json"):
         # Keep a missing implementation nonpassing if READERS ever gains a name.
@@ -1960,7 +1962,7 @@ def run_provider(
         filename, content = ((CODEX_SCHEMA_FILE, json.dumps(CODEX_OUTPUT_SCHEMA)) if codex else
                              ("review-subject.md", request_prompt))
         (workdir / filename).write_text(content, encoding="utf-8")
-        result = runner(argv, child, root, timeout, prompt) if codex else runner(argv, child, launch_cwd, timeout)
+        result = runner(argv, child, root, timeout, request_prompt) if codex else runner(argv, child, launch_cwd, timeout)
         if codex:
             answer = workdir / CODEX_ANSWER_FILE
             if answer.is_file():
@@ -1973,9 +1975,9 @@ def run_provider(
             result, parsed = agy_answer(result, provider.model)
         else:
             result, parsed = claude_answer(result)
-    return _answer(provider.name, result, parsed, argv, removed)._replace(cost=reader_cost(provider.reader, result.stdout, result.stderr), diagnostic=(
-        {"prompt_transport": "stdin", "prompt_bytes": len(prompt.encode()),
-         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+    return _answer(provider.name, result, sd_review_lenses.proved_read(parsed, word), argv, removed)._replace(cost=reader_cost(provider.reader, result.stdout, result.stderr), diagnostic=(
+        {"prompt_transport": "stdin", "prompt_bytes": len(request_prompt.encode()),
+         "prompt_sha256": hashlib.sha256(request_prompt.encode()).hexdigest(),
          "skill_suppression": dict(skills) if skills is not None else None} if codex else None))
 
 
@@ -3013,7 +3015,7 @@ def provider_preflight(result: dict[str, Any], chosen: Sequence[sd_registry.Prov
     result["probe_refusal"] = refusal
     if args.explain:
         return result
-    prompt = 'Protocol preflight only. No repository is supplied or reviewed. Return exactly {"findings": []}.'
+    prompt = f'Protocol preflight only. No repository is supplied or reviewed. Return exactly {{"findings": [], "read_word": "<the word>"}}: {sd_review_lenses.READ_WORD_ASK}.'
     assert provider is not None
     outcome = (_outcome(provider.name, REFUSED, refusal) if refusal else
                run_provider(provider, root, subject._replace(paths=(), lines=0), prompt, runner, env, phase_seconds(args), client=client, ledger=ledger))

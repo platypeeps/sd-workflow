@@ -36,6 +36,7 @@ from tests.test_sd_review import (
     chat_answer,
     namespace,
     sd_review,
+    with_read_word,
 )
 
 #: A capped `url` entry with the price and `max_tokens` its bound needs, and
@@ -621,7 +622,8 @@ class TheStrictSchema(LedgerFixture):
         self.assertEqual(handed, [])
 
     def sent(self, provider: Any) -> dict[str, Any]:
-        with mock.patch.object(sd_review.sd_registry._OPENER, "open", return_value=_Answer(usage_answer()[1])) as opened:
+        with mock.patch.object(sd_review.sd_registry._OPENER, "open", side_effect=lambda request, **_: _Answer(
+                with_read_word(usage_answer()[1], json.loads(request.data)["messages"][0]["content"]))) as opened:
             outcome = sd_review.run_provider(provider, self.root, sd_review.Subject("worktree", "HEAD", "worktree", (), 0, ""),
                                              "prompt", FakeRunner(), {"OWN_KEY": "k"}, 7)
         self.assertEqual(outcome.status, sd_review.CLEAN)
