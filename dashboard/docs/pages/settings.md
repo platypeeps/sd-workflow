@@ -14,17 +14,17 @@ was typed and gives sd's reason. A set whose answer is lost may have
 committed, so the page says the outcome is unknown and reads the values
 again. A failed list names its reason and draws no row.
 
-Sweeps (sd:5109) follows: the `sweep.<realm>.*` settings the Work and
-Personal Run sweep on Tasks reads (`realm_sweep.SETTINGS`; the mail plugin runs it), such as its Gmail
-search, the shared Drives it skips and the Jira, GitHub and Notion scopes.
-They are workflow database rows (`sd_db.writes.set_setting`), never a config
-file. `GET /api/settings` reads them on the page's connection. A change posts
-`/api/settings/row {key, value, before}`, `before` being the value shown;
-an empty value unsets the key. A row changed since the page read it refuses
-with 409, and the page reads the values again.
-
 Dashboard (sd:5109) holds the lists other pages read, one workflow database
-row each, and the adversarial review's model and effort:
+row each (`sd_db.writes.set_setting`), never a config file, and the adversarial
+review's model and effort. A single value posts `/api/settings/row {key, value,
+before}`, `before` being the value shown; an empty value unsets the key. A row
+changed since the page read it refuses with 409, and the page reads the values
+again.
+
+The mail sweeps' filters, such as the Work sweep's Gmail search, are the mail
+plugin's settings (sd:16368): they are on its view, under Plugins.
+
+The rows are:
 
 - `dashboard.realms`: Tasks' and Writing's realm views, one
   `realm|<id>|<label>|<glob>` line each, such as
@@ -63,7 +63,7 @@ in the browser's storage, so another browser keeps its own.
 
 ## In Help (260)
 
-- [Settings](/settings): the `sd.*` keys; under Sidebar the order of each sidebar group's dashboards, with Up and Down (in a sub-menu the default is Overview first, then by name; Today's starts with Needs you and Queue); under Plugins each plugin with its description, Update and Remove, its declared keys, the built-in ones with Turn off or Turn on, and the plugins you can install; the sweeps; and each GitHub owner's policy preset.
+- [Settings](/settings): the `sd.*` keys; under Sidebar the order of each sidebar group's dashboards, with Up and Down (in a sub-menu the default is Overview first, then by name; Today's starts with Needs you and Queue); under Plugins each plugin with its description, Update and Remove, its declared keys, the built-in ones with Turn off or Turn on, and the plugins you can install; and each GitHub owner's policy preset.
 
 ## In Help (280)
 

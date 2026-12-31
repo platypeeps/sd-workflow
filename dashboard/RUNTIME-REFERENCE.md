@@ -190,7 +190,7 @@ Run sweep on Tasks under Realm Personal or Work: `POST /api/tasks/sweep {"realm"
 Each realm holds its own lock, `~/.local/state/system/<realm>-sweep/lock`, so the two may run together, and a second start of one is a 409; the run keeps `last.json` and `runs/` there.
 The start (`sd_dashboard/sweep.py`, `spawn`) adds `~/.local/bin` to the LaunchAgent's PATH, for `sd` and `claude`; the run's stdout and stderr go to `start.log` beside the lock.
 A plugin page starts its own sweep through the same `spawn`, as an area's plugin does with its own checkout's `tools/sweep.py run` (sd:14967).
-It reads its filters from the workflow database's `sweep.<realm>.*` settings (sd:5109, Settings edits them) and `google.accounts.<realm>.email` from that database or the pack's config.json; it files its brief with `sd reports brief add`, under this checkout.
+It reads its filters from the workflow database's `mail.<realm>_*` settings (sd:16368, Settings edits them on the mail plugin's view) and `google.accounts.<realm>.email` from that database or the pack's config.json; it files its brief with `sd reports brief add`, under this checkout.
 Publishing (sd:5102, `publishing.py`, `publish_drain.py`) uses the research plugin's mirror queue and receipts; it adds no store. While the plugin is not registered, a tick is refused, a write queues nothing, and each says so.
 Publish to and Publish now are the Publishing plugin's (`plugins/publish/`); off, neither is drawn and nothing is queued.
 Publish to on Documents adds the contract's `drive=dict()` or `notion=dict()` key to a trusted `research.conf.py` entry, then runs the plugin's `sd-research-kit publish`.

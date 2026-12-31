@@ -250,8 +250,8 @@ class TheSettingsLink(unittest.TestCase):
     """A link to `/settings#f-<key>` focuses that row's field once the rows have drawn (pack sd:9260)."""
 
     def test_the_hash_names_the_field_settings_focuses(self):
-        doc = {"fleet": [], "sweeps": [], "dashboard": [{"key": "dashboard.status_services", "value": None, "source": "unset",
-                                                         "lines": True, "description": "", "digest": "d"}], "reason": "",
+        doc = {"fleet": [], "dashboard": [{"key": "dashboard.status_services", "value": None, "source": "unset",
+                                           "lines": True, "description": "", "digest": "d"}], "reason": "",
                "dashboard_reason": ""}
         script = (STAND_IN + MARKUP_JS + FETCH_JS + f"\nANSWER = () => [200, {json.dumps(doc)}];\n"
                   "location.hash = '#f-dashboard.status_services'; OUT.focused = null;\n"
