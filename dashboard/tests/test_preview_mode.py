@@ -844,6 +844,48 @@ class TheSize(PreviewCase):
         self.run_of(self.train, "deleted", repo=repo, created=NOW, released=NOW, outcome="done", work=work)
         self.assertEqual(self.size()["state"], "unknown", "no worktree and no branch to read")
 
+    def test_a_branch_landed_by_hand_and_deleted_waits_no_longer(self):
+        """sd:16574: it landed in another item's pull request, so no lane entry of this item names it."""
+        work = self.tree("one", 5)
+        repo = "~/main"
+        upsert_repo(self.connection, repo, remote="git@github.com:Example/third.git")
+        ended = datetime.fromisoformat(NOW) - timedelta(days=4)
+        self.run_of(self.train, "one", repo=repo, created=ended.isoformat(), released=ended.isoformat(), outcome="done", work=work)
+
+        def lands(message, days):
+            at = (ended + timedelta(days=days)).isoformat()
+            with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": at}):
+                self.git("commit", "-q", "--allow-empty", "-m", message)
+
+        def waits(slices, state):
+            found = self.panel()
+            self.assertEqual(([one["title"] for one in found["slices"] if one["state"] == "waiting"], found["size"]["state"]), (slices, state))
+
+        lands(f"feat: before the run ended\n\nsd:{self.train}", -1)
+        self.git("worktree", "remove", "--force", str(work))
+        self.git("branch", "-m", "one", "kept-one")
+        lands(f"feat: another item\n\nsd:{self.train}0", 1)
+        waits(["one"], "too_big")  # main names the item only before the run ended
+        self.run_of(self.train, "two", repo=repo, created=ended.isoformat(), released=ended.isoformat(), outcome="blocked")
+        lands(f"feat: two\n\nRefs: sd:{self.train}", 1)
+        merged = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.main, check=True, capture_output=True, text=True).stdout.strip()
+        self.entry("two", "merged", item=self.train, branch="two", repository="example/third", at=ended.isoformat(),
+                   finished_at=(ended + timedelta(days=1)).isoformat(), merge_commit=merged)
+        waits(["one"], "too_big")  # the lane landed that commit for the item's other branch
+        lands(f"feat: batch of changes\n\nIt carries a slice of (sd:{self.train}).", 1)
+        waits([], "fine")
+        self.assertEqual(self.rows(), [])
+        for ref in ("refs/heads/one", "refs/remotes/origin/one"):
+            with self.subTest(ref=ref):
+                self.git("update-ref", ref, "kept-one")
+                waits(["one"], "too_big")
+                self.git("update-ref", "-d", ref)
+        work.mkdir()
+        waits(["one"], "too_big")  # the worktree is there, on whatever branch or none
+        work.rmdir()
+        with mock.patch.object(pack_module("sd_review_material"), "read_git_material", side_effect=ValueError("no answer")):
+            waits(["one"], "too_big")  # an unread repository is no proof
+
     def test_a_lane_entry_with_no_run_counts_its_branch(self):
         """sd:16438: a branch queued by hand has no run, and its lines counted as none."""
         work = self.tree("one", 8000)
