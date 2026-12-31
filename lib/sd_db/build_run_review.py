@@ -763,13 +763,17 @@ class ReviewSteps:
 
     def branch_delta(self, since: str, head: str) -> dict[str, set[int]] | None:
         """The lines the fix changed since `since` together with every line the branch changes from its fork:
-        a blocker on either is the change's own, whichever round introduced it (pack sd:9769). None when
-        either delta, or the fork, does not read; a path either marks whole stays whole."""
+        a blocker on either is the change's own, whichever round introduced it (pack sd:9769). The fix is
+        measured from `since` with the fork merged in, so a line a merge of the base brought is not the fix's
+        (sd:16471); a conflict keeps the branch's side there, so dropping it is. None when either delta, the
+        fork or that merge does not read; a path either marks whole stays whole."""
         try:
             fork = _read([*self.tools.git, "-C", str(self.work), "merge-base", self.base(), head], env=self.env).strip()
+            merged = _read([*self.tools.git, "-C", str(self.work), "merge-tree", "--write-tree", "--no-messages",
+                            "-X", "ours", since, fork], env=self.env).strip()
         except Unread:
             return None
-        deltas = [changed_lines(self.tools.git, str(self.work), base, head, env=self.env) for base in (since, fork)]
+        deltas = [changed_lines(self.tools.git, str(self.work), base, head, env=self.env) for base in (merged, fork)]
         if not fork or any(delta is None for delta in deltas):
             return None
         fix, branch = deltas[0] or {}, deltas[1] or {}

@@ -37,10 +37,12 @@
   const SAID = { unset: ['empty', 'Not set up'], down: ['error', 'Not reachable'], partial: ['partial', 'Partly read'] };
   const said = (doc, source) => { const k = doc && typeof doc.reason === 'string' && Object.hasOwn(SAID, doc.state) && SAID[doc.state];
     return k ? { kind: k[0], title: k[1], text: doc.reason, source } : null; };
-  window.SHELL_READ = ({ fetch, commands: C, state: shellState, row, listen, afterBulk = (key, fn) => fn() }) => spec => {
+  window.SHELL_READ = ({ fetch, commands: C, state: shellState, row, listen, afterBulk = (key, fn) => fn() }) => { const readers = []; return spec => {
     const { what } = spec, state = s => shellState(s, spec.slot), open = () => !spec.active || spec.active();
     const at = () => typeof spec.source === 'function' ? spec.source() : spec.source;
     let generation = 0, applied = 0, putIds = new Set(), picks = [], flight = null, queued = null;
+    const own = id => putIds.has(id), others = id => readers.some(has => has !== own && has(id));
+    readers.push(own);
     listen('shell:picked', e => { picks = (e && e.detail) || []; });
 
     async function get(source) {
@@ -50,9 +52,9 @@
       if (!out) throw new Error(`the answer (HTTP ${r.status}) could not be read`);
       return out;
     }
-    // The pick goes first: the shell refuses to toggle a pick on a type no bulk command is on.
+    // The pick goes first: the shell refuses to toggle a pick on a type no bulk command is on. A page's other readers keep theirs.
     function retire(keep) {
-      picks.filter(id => !keep.has(id)).forEach(id => C.pick(id));
+      picks.filter(id => !keep.has(id) && (own(id) || !others(id))).forEach(id => C.pick(id));
       putIds.forEach(id => { if (!keep.has(id)) C.put({ id, type: 'not listed', label: `${C.get(id)?.label || id} (no longer listed)` }); });
       putIds = keep;
     }
@@ -115,5 +117,5 @@
       return q;
     }
     return { load: quiet => start(false, quiet), reread };
-  };
+  }; };
 })();

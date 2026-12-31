@@ -280,6 +280,83 @@ class TheFacets(health.Collectors, ScreenCase):
         self.assertEqual({facet["state"] for facet in jobs[0]["facets"].values()}, {"unknown"})
         self.assertIn("is larger than 64 KiB", jobs[0]["facets"]["scope"]["text"])
 
+    def test_a_wrappers_flag_never_makes_its_agent_a_script(self):
+        """sd:16444: a flag that may take a value hides the program, and `S` in a bundle of env's flags starts one."""
+        for command in ("caffeinate -s claude -p go", 'env -iS "claude -p go"', 'env "-iSclaude -p go"', 'env "-vS claude -p go"', "AGENT=claude; $AGENT -p go"):
+            with self.subTest(command=command):
+                job = self.schedules({"job": f"JOB_COMMAND='{command}'\n"})["jobs"][0]
+                self.assertEqual((job["ai"], *(job["facets"][name]["short"] for name in ("scope", "spend", "proof"))), (None, "not read", "not read", "not read"))
+
+    def test_a_result_the_file_does_not_settle_proves_nothing(self):
+        for wanted in ("$X", "$(x)", "${X:-ok}", "$@", "$?", "^$1"):
+            self.assertEqual(self.marks("proof", {"job": f'JOB_PROMPT=go\nJOB_RESULT_OK="{wanted}"\n'})["job"][:2], ("unknown", "not known"), wanted)
+        self.assertEqual(self.marks("proof", {"job": "JOB_PROMPT=go\nJOB_RESULT_OK='^RESULT: (ok$|done$)'\n"})["job"][0], "ok")
+
+    def test_the_permission_flags_of_a_prompt_with_no_tool_list_count(self):
+        """The runner adds --dangerously-skip-permissions to such a run, so another flag's effect is not known."""
+        lines = {'JOB_CLAUDE_ARGS="--dangerously-skip-permissions"': ("caution", "all tools"), 'JOB_CLAUDE_ARGS="--permission-mode bypassPermissions"': ("caution", "all tools"),
+                 'JOB_CLAUDE_ARGS="--permission-mode plan"': ("unknown", "not read"), 'JOB_CLAUDE_ARGS="--allowedTools Read"': ("unknown", "not read"),
+                 "JOB_CLAUDE_ARGS=\"--tools ''\"": ("unknown", "not read"), 'JOB_UNRESTRICTED=1\nJOB_CLAUDE_ARGS="--tools Read"': ("unknown", "not read"),
+                 'JOB_CLAUDE_ARGS="--model big"': ("gap", "no limit"), "JOB_ALLOWED_TOOLS=Read\nunset JOB_ALLOWED_TOOLS": ("gap", "no limit")}
+        for line, want in lines.items():
+            with self.subTest(line=line):
+                self.assertEqual(self.marks("scope", {"job": f"JOB_PROMPT=go\n{line}\n"})["job"][:2], want)
+
+    def test_a_job_set_in_some_cases_only_is_not_read_and_not_called_refused(self):
+        for text in ("if x; then JOB_PROMPT=go; fi\n", "if x; then\nJOB_PROMPT=go\nelse\nJOB_COMMAND=true\nfi\n", "JOB_PROMPT=go\nx && JOB_COMMAND=true\n", "JOB_COMMAND=true\nif x; then JOB_PROMPT=go; fi\n"):
+            with self.subTest(text=text):
+                job = self.schedules({"job": f"# Mine.\nJOB_TIMEOUT=60\n{text}"})["jobs"][0]
+                self.assertEqual((job["ai"], *(job["facets"][name]["short"] for name in ("owns", "scope", "spend", "proof", "fails"))), (None, "stated", "not read", "not read", "not read", "60 s"))
+                self.assertIn("in some cases only", job["facets"]["scope"]["text"])
+
+    def test_a_notification_counts_only_where_the_job_says_or_runs_it(self):
+        for command, want in {
+            "echo SD_REPORT_ATTENTION: look": "or if it asks", "x || { echo 'SD_REPORT_ATTENTION: a'; exit 1; }": "or if it asks", "printf '%s' 'SD_REPORT_ATTENTION: a'": "or if it asks",
+            'sh -c "echo SD_REPORT_ATTENTION: a"': "or if it asks", 'claude -p "print SD_REPORT_ATTENTION: a"': "or if it asks",
+            "timeout 60 sh /srv/notify.sh -b": "can notify", "/srv/notify.sh": "can notify", 'if x; then "$ROOT/notify.sh"; fi': "can notify", 'claude -p "run notify.sh"': "can notify",
+            "cat /x/SD_REPORT_ATTENTION.md": "", "sh /x/SD_REPORT_ATTENTION": "", "true # SD_REPORT_ATTENTION: a": "", "grep -q SD_REPORT_ATTENTION: log": "", "x >SD_REPORT_ATTENTION": "",
+            "cat notify.sh": "", "[ -x /srv/notify.sh ]": "", "echo notify.sh": "", "true # notify.sh": "", 'sh -c "cat notify.sh"': "",
+        }.items():
+            with self.subTest(command=command):
+                self.assertEqual(self.marks("speaks", {"job": f"JOB_COMMAND='{command}'\n" if "'" not in command else f'JOB_COMMAND="{command}"\n'})["job"][2], want)
+        found = self.schedules({"job": "JOB_COMMAND='echo `x` SD_REPORT_ATTENTION: a'\n"})["jobs"][0]["facets"]["speaks"]
+        self.assertEqual((found["short"], found["sub"]), ("on failure", ""))
+        self.assertIn("What else the command says was not read.", found["text"])
+
+    def test_a_wrappers_option_value_is_not_the_command_it_runs(self):
+        for command, want in {
+            "timeout -s KILL 60 notify.sh": "can notify", "timeout --signal KILL -k 5 60 sh /srv/notify.sh -b": "can notify", "gtimeout -vs KILL 1m notify.sh": "can notify",
+            "timeout -sKILL 60 notify.sh": "can notify", "timeout --signal=KILL 60 notify.sh": "can notify", 'timeout "$LIMIT" notify.sh': "can notify", "timeout -- 60 notify.sh": "can notify",
+            "env -u HOME A=1 notify.sh": "can notify", "env -iC /srv notify.sh": "can notify", "env - notify.sh": "can notify", "exec -a name notify.sh": "can notify",
+            "nice -n 5 caffeinate -i -w 12 notify.sh": "can notify", "time -o log notify.sh": "can notify", "nohup notify.sh": "can notify",
+            "timeout -s KILL 60 echo SD_REPORT_ATTENTION: a": "or if it asks", "env -u HOME claude -p 'print SD_REPORT_ATTENTION: a'": "or if it asks",
+            "env -u notify.sh true": "", "timeout -s KILL 60 cat notify.sh": "", "exec -a notify.sh true": "", "timeout 60": "",
+        }.items():
+            with self.subTest(command=command):
+                self.assertEqual(self.marks("speaks", {"job": f'JOB_COMMAND="{command}"\n' if '"' not in command else f"JOB_COMMAND='{command}'\n"})["job"][2], want)
+        self.assertEqual(self.marks("speaks", {"job": "JOB_COMMAND='notify.sh; env $OPTIONS true'\n"})["job"][2], "can notify", "what is read still counts")
+
+    def test_a_program_only_a_run_knows_hides_no_notification(self):
+        """Where the file does not name the program, each word after may be it: the job can notify, as its file names the tool."""
+        for command, want in {
+            "env PATH=$PATH /srv/notify.sh": "can notify", "nohup $HOME/bin/notify.sh": "can notify", "env -i A=$B notify.sh": "can notify", "timeout 60 env A=${B:-1} C=2 notify.sh": "can notify",
+            "xargs /srv/notify.sh": "can notify", "x | xargs -0 -n 1 -I {} /srv/notify.sh {}": "can notify", "xargs --max-args 2 sh /srv/notify.sh": "can notify", "xargs -P4 timeout 5 notify.sh": "can notify",
+            "timeout $LIMIT notify.sh": "can notify", "env $OPTIONS notify.sh": "can notify", "timeout $OPTIONS 60 notify.sh": "can notify", "$RUNNER notify.sh": "can notify",
+            "env -S notify.sh": "can notify", "env --split-string=notify.sh": "can notify", 'sh -c "$RUNNER /srv/notify.sh"': "can notify", '"$RUNNER" notify.sh': "can notify",
+            ". /srv/notify.sh": "can notify", "source notify.sh -b": "can notify", "trap '/srv/notify.sh failed' ERR; x": "can notify",
+            "env PATH=$PATH echo SD_REPORT_ATTENTION: a": "or if it asks", "x | xargs echo SD_REPORT_ATTENTION:": "or if it asks", "$RUNNER echo SD_REPORT_ATTENTION: a": "or if it asks",
+            "trap 'echo SD_REPORT_ATTENTION: a' EXIT": "or if it asks",
+            "env PATH=$PATH cat notify.sh": "", "nohup $HOME/bin/cat notify.sh": "", "xargs cat notify.sh": "", "xargs -a notify.sh true": "", "xargs -I notify.sh true": "",
+            "trap 'cat notify.sh' ERR": "", "$HOME/bin/tidy notify.sh": "", '"$ROOT/tidy.sh" notify.sh': "",
+        }.items():
+            with self.subTest(command=command):
+                self.assertEqual(self.marks("speaks", {"job": f'JOB_COMMAND="{command}"\n' if '"' not in command else f"JOB_COMMAND='{command}'\n"})["job"][2], want)
+        for command, said in {"env -iSnotify.sh": True, "env $OPTIONS true": True, "$RUNNER x": True, '"$RUNNER" x': True, 'sh -c "$RUNNER"': True,
+                              "env PATH=$PATH true": False, "nohup $HOME/bin/tidy": False, '"$ROOT/tidy.sh" x': False, "xargs true": False}.items():
+            with self.subTest(command=command):
+                text = self.schedules({"job": f'JOB_COMMAND="{command}"\n' if '"' not in command else f"JOB_COMMAND='{command}'\n"})["jobs"][0]["facets"]["speaks"]["text"]
+                self.assertEqual("What else the command says was not read." in text, said)
+
     def test_a_longer_name_is_not_the_notification_it_holds(self):
         files = {name: f'JOB_COMMAND="{command}"\n' for name, command in {
             "line": "echo SD_REPORT_ATTENTION: look", "longer": "echo $MY_SD_REPORT_ATTENTION_OFF", "tool": "sh /srv/notify.sh -b", "end": "sh notify.sh",
@@ -307,13 +384,20 @@ class TheFacets(health.Collectors, ScreenCase):
         self.assertNotRegex(text, "SECRET-PROMPT|secret-rule|/srv/a b")
         self.assertIn("mail, notes", text)
 
-    def view(self, body, search="", schedules=None, opens="facets"):
+    def view(self, body, search="", schedules=None, opens="facets", before=""):
         """The view on Jobs' document, with the panel shell.js would find and the shell's own filter helpers."""
         doc = {**self.run_doc(), "schedules": schedules or self.schedules()}
         shell = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
         helpers = re.findall(r"^  function fseg\(.*?^  function help\(", shell, re.S | re.M)[0].rsplit("\n", 1)[0].rsplit("  // sd:5733", 1)[0]
-        pre = (f"PANELS.push('facets');\n(() => {{ const {{ html, plural }} = window.markup, num = String;\n{helpers}\n"
-               "window.shell.list = { ...window.shell.list, fseg, tok: ftok, fbar, count }; window.shell.filter = () => {};\n"
+        pre = (f"{before}PANELS.push('facets');\n(() => {{ const {{ html, plural }} = window.markup, num = String;\n{helpers}\n"
+               "window.shell.list = { ...window.shell.list, fseg, tok: ftok, fbar, count }; \n"
+               # shell.js's bar: one text per view, put back on shell:view and told by shell:filter; ?q= is the first view's.
+               "const SQ = {}; let text = '', on = null, said = null;\n"
+               "const set = v => { on = window.shell.view.current(); text = SQ[on] = v; const q = v.trim(), now = `${on}\\n${q}`; if (now === said) return; said = now;\n"
+               "  document.dispatchEvent(new CustomEvent('shell:filter', { detail: { q, view: on } })); };\n"
+               "window.shell.filter = (...a) => { if (a.length) set(String(a[0])); return text.trim(); };\n"
+               "document.addEventListener('DOMContentLoaded', () => set(new URLSearchParams(location.search).get('q') || ''));\n"
+               "document.addEventListener('shell:view', e => { if (e.detail.id !== on) set(SQ[e.detail.id] || ''); });\n"
                "window.shell.row = () => new URLSearchParams(location.search).get('row'); })();\n"
                + SCRIPT.read_text(encoding="utf-8")
                + "\nconst press = (host, f, v) => ELS[host].listeners.click[0]({ currentTarget: null, target: { closest: s => s === '[data-f]' ? { dataset: { f, v } } : null } });\n"
@@ -405,6 +489,48 @@ await flush(); STATUS = 500; await window.PAGE_AGAIN.run(); await flush(); R.fai
         R = self.view("R.states = OUT.states; R.lamps = ELS['annunciator-facets'].html;", schedules={"jobs": {"tidy": 1}})
         self.assertIn("The jobs were not read: the answer held no jobs.", json.dumps(R["states"]))
         self.assertIn("not read", R["lamps"])
+
+    def test_one_bad_entry_leaves_the_other_rows(self):
+        """sd:16444: an answer with a job that lacks a facet, or is no job, stopped the view in its loading state."""
+        whole = self.schedules({"tidy": JOBS["tidy"], "loose": JOBS["loose"]})
+        good = next(job for job in whole["jobs"] if job["name"] == "tidy")
+        some = {name: facet for name, facet in good["facets"].items() if name != "term"}
+        bad = [{**good, "name": "part", "facets": {**some, "spend": None, "scope": {"state": "ok"}, "fails": {**good["facets"]["fails"], "state": "constructor"}}}, {**good, "name": "none", "facets": None, "ai": 1, "about": 3},
+               {"name": "bare"}, {**good, "name": "plan", "schedule": [None], "last_run": 7}, {**good, "name": 5}, None, "tidy", {}]
+        R = self.view("""R.names = names(); R.rows = ELS['facets-rows'].html; R.states = OUT.states; R.count = ELS['facets-count'].html;
+ELS['facets-rows'].listeners.click[0]({ target: { closest: () => ({ dataset: { id: 'facets:bare' } }) } }); R.details = ELS.details.html;""", schedules={**whole, "jobs": [*bad, *whole["jobs"]]})
+        self.assertEqual(sorted(R["names"]), ["bare", "loose", "none", "part", "plan", "tidy"])
+        row = {name: re.findall(rf'<tr data-id="facets:{name}".*?</tr>', R["rows"], re.S)[0] for name in R["names"]}
+        self.assertEqual({name: re.findall(r'<td class="unknown" data-facet="(\w+)"', html) for name, html in row.items() if name in ("part", "plan", "tidy")},
+                         {"part": ["scope", "term", "fails", "spend"], "plan": ["cadence"], "tidy": []})
+        self.assertIn('data-facet="term" data-label="Term" data-sort-value=""><span class="look">', row["part"])
+        self.assertIn("Not read: the answer does not hold it.", R["details"])
+        self.assertEqual([R["states"][-1]["kind"], R["states"][-1]["text"]], ["partial", "4 entries of the answer are no job this page can read. The other jobs are below."])
+
+    def test_an_answer_with_no_readable_job_is_an_error_not_an_empty_list(self):
+        R = self.view("R.states = OUT.states; R.lamps = ELS['annunciator-facets'].html; R.count = [OUT.counts.facets];", schedules={"jobs": [None, {}]})
+        self.assertEqual((R["states"][-1]["kind"], R["states"][-1]["text"]), ("error", "The jobs were not read: the answer held no job this page can read. Reload retries it."))
+        self.assertIn("not read", R["lamps"])
+        self.assertEqual(R["count"], [None])
+
+    def test_a_link_that_names_a_facets_filter_opens_facets(self):
+        now, first = "R.view = shell.view.current();", "PANELS.push('reports'); window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }];\n"
+        for search in ("?kind=ai", "?show=look", "?facet=term"):
+            R = self.view(now + "R.names = names().length;", search=search, opens="", before=first)
+            self.assertEqual(R["view"], "facets", search)
+            self.assertGreater(R["names"], 0)
+        for search, opens in (("?kind=other", ""), ("?q=tidy", ""), ("?kind=ai", "jobs")):
+            self.assertNotEqual(self.view(now, search=search, opens=opens, before=first)["view"], "facets", (search, opens))
+
+    def test_a_link_that_opens_facets_keeps_its_text(self):
+        """The bar keeps one text per view, and the page opens on another view first."""
+        first = "PANELS.push('reports'); window.PAGE_VIEWS = [{ id: 'reports', label: 'Reports' }];\n"
+        body = "R.names = names(); R.bar = shell.filter(); R.url = OUT.url; shell.view.show('reports'); R.other = shell.filter(); shell.view.show('facets'); await flush(); R.again = [names(), shell.filter()];"
+        for opens in ("", "facets"):
+            with self.subTest(opens=opens):
+                R = self.view(body, search="?kind=ai&q=Read", opens=opens, before=first)
+                self.assertEqual((R["names"], R["bar"], R["other"], R["again"]), (["reader"], "Read", "", [["reader"], "Read"]))
+                self.assertIn("q,read", R["url"])
 
     def test_a_link_opens_the_view_filtered(self):
         R = self.view("R.names = names();", search="?kind=ai&show=look")
