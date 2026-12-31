@@ -831,7 +831,7 @@ def blocker_checklist(root: pathlib.Path, subject: Subject, database: Any, env: 
         if not stamp.isdigit() or imported.module is None:
             raise ValueError(imported.problem or f"git cannot read the commit time of {subject.base}")
         window = [time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(int(stamp) - back)) for back in (0, BLOCKER_DAYS * 86400)]
-        target = review_database(imported.module, database, env)
+        target = sd_review_material.review_database(imported.module, database, env)
         if origin is None or not target.exists():  # a satellite's `HubPath` asks the hub; one that does not answer raises
             return ""
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
@@ -850,13 +850,6 @@ def blocker_checklist(root: pathlib.Path, subject: Subject, database: Any, env: 
             if ranked else "")
 
 
-def review_database(module: Any, database: Any, env: Mapping[str, str]) -> pathlib.Path:
-    """`database`, or the default when it is none or names the default (sd:14057): the lane passes the default as
-    text, a plain path with no local file on a satellite, where only `default_path`'s `HubPath` asks the hub."""
-    default = module.default_path(env.get("HOME"))
-    return default if database is None or pathlib.Path(database) == default else pathlib.Path(database)
-
-
 def provider_cooling(database: Any, env: Mapping[str, str]) -> dict[str, str]:
     """sd:13613: the readers sitting out a cooldown, name -> until (UTC ISO), after `PROVIDER_STREAK` unusable answers
     in a row in the ship receipts (`sd_db.reads.provider_health`). Read-only, as the blocker checklist reads: a machine
@@ -865,7 +858,7 @@ def provider_cooling(database: Any, env: Mapping[str, str]) -> dict[str, str]:
         imported = sd_lib.import_sd_db()
         if imported.module is None:
             return {}
-        target = review_database(imported.module, database, env)
+        target = sd_review_material.review_database(imported.module, database, env)
         if not target.exists():  # a satellite's `HubPath` asks the hub; one that does not answer raises
             return {}
         from sd_db import reads  # noqa: PLC0415 - import_sd_db put the checkout's lib/ first
@@ -990,7 +983,7 @@ def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: 
         if span is None or not stamp.isdigit() or imported.module is None:
             raise ValueError(imported.problem or "git cannot read the reviewed head, its base or their commits")
         since = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(int(stamp) - BLOCKER_DAYS * 86400))
-        target = review_database(imported.module, database, env)
+        target = sd_review_material.review_database(imported.module, database, env)
         if not target.exists():
             return []
         with contextlib.closing(imported.module.connect(target, write=False)) as connection:
@@ -1993,7 +1986,8 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
             rebutted: Sequence[Rebuttal] = (), *, repro: bool = False,
             prior: Sequence[Mapping[str, Any]] = (),
             on_base: Callable[[Mapping[str, Any]], bool] | None = None,
-            unheld: Callable[[Mapping[str, Any]], bool] | None = None) -> list[dict[str, Any]]:
+            unheld: Callable[[Mapping[str, Any]], bool] | None = None,
+            finishes: Callable[[Mapping[str, Any]], bool | None] = lambda row: None) -> list[dict[str, Any]]:
     """Label each finding `blocking` or `advisory` against the policy floor.
 
     A finding at the floor posts as advisory, its summary saying why, when it cites no `evidence` and repeats
@@ -2002,6 +1996,7 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     has, when `on_base` (`base_check`) confirms the reader's `has` (sd:10892), or, with `repro`, when it names only
     a work item's design.md (`design_doc_only`, sd:11514). Only that evidence exists is read. Any finding whose
     every cited place is `unheld` (`cites_nothing`, sd:15485) posts as advisory, noted as an invalid citation.
+    A missed criterion of an item the branch does not finish does too (`Criteria.finishes`, sd:16533).
     A prior blocker is not a finding here: `carried` decides it by verdict (pack sd:10087).
     """
 
@@ -2031,6 +2026,7 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
         evidence = record.get("evidence")
         note = (RULED_NOTE if isinstance(evidence, str) and evidence.strip() else REPEAT_NOTE) if _repeat(finding) \
             else CITATION_NOTE if unheld and record["path"].strip() not in LANE_PATHS and unheld(record) \
+            else sd_review_material.SLICE_NOTE if blocking and finishes(record) is False \
             else _downgrade(record) if blocking else None
         if note:
             blocking = False
@@ -2741,7 +2737,8 @@ def review(
     database = getattr(args, "database", None)
     rebutted = [] if preflight else rebutted_findings(root, subject, database, env, getattr(args, "rebutted_through", None),
                                                       getattr(args, "branch", None))
-    checklist = "" if preflight else blocker_checklist(root, subject, database, env) + rebuttal_section(rebutted) + filed_section(rebutted)
+    criteria = sd_review_material.branch_criteria(root, subject, args, database, env)
+    checklist = "" if preflight else blocker_checklist(root, subject, database, env) + criteria.section + rebuttal_section(rebutted) + filed_section(rebutted)
     prompt, prepended, context = ("", False, []) if preflight else prepared_prompt(root, subject, args, previous, env, checklist)
     try:
         _material, inventory = ("", []) if preflight else collect_material(root, subject, prompt)
@@ -2825,7 +2822,7 @@ def review(
         "covers_from": cover,
         "verification_report_digest": hashlib.sha256(json.dumps(previous, sort_keys=True).encode()).hexdigest() if verify and previous else None,
         "resume_report_digest": hashlib.sha256(json.dumps(previous, sort_keys=True).encode()).hexdigest() if resume and previous else None,
-        "item": item,
+        "item": item, "criteria": criteria.report,
         "challenge": bool(args.challenge),
         "lens": getattr(args, "lens", None),
         "draft": bool(args.draft),
@@ -2950,7 +2947,7 @@ def review(
                        for row in rebutted], subject.scope != "planning",
                       followed(root, previous, subject.head) if previous else (),
                       base_check(root, subject, {provider.name for provider in chosen if reads_checkout(provider)}),
-                      sd_review_material.cites_nothing(root, subject))
+                      sd_review_material.cites_nothing(root, subject), criteria.finishes)
         if not any(reads_checkout(provider) for provider in chosen if provider.name in result["reviewed_by"]):
             result["covers_from"] = None  # only readers handed patches: none saw a whole file, no chain (sd:9769, sd:12530)
     finally:
@@ -3151,14 +3148,15 @@ def finish_review(result: dict[str, Any], outcomes: Sequence[Outcome], reviewed:
                   rebutted: Sequence[Rebuttal] = (), repro: bool = False,
                   prior: Sequence[Mapping[str, Any]] = (),
                   on_base: Callable[[Mapping[str, Any]], bool] | None = None,
-                  unheld: Callable[[Mapping[str, Any]], bool] | None = None) -> dict[str, Any]:
+                  unheld: Callable[[Mapping[str, Any]], bool] | None = None,
+                  finishes: Callable[[Mapping[str, Any]], bool | None] = lambda row: None) -> dict[str, Any]:
     """Keep every distinct finding, once, and every prior blocker `carried` holds; only complete answers count
     toward required depth."""
     copies = [dict(finding, backend=outcome.backend) for outcome in outcomes for finding in outcome.findings]
     collected = sd_review_lenses.distinct_findings(copies)
-    def _every_copy(row: Mapping[str, Any]) -> bool:  # a merged row keeps one backend: each copy's reader must hold (sd:10892 round 4)
-        return on_base is not None and on_base(row) and all(on_base(c) for c in copies if sd_review_lenses.finding_key(c) == sd_review_lenses.finding_key(row))
-    fresh = dispose(collected, result["severity_floor"], rebutted, repro=repro, prior=prior, on_base=_every_copy, unheld=unheld)
+    def _every_copy(row: Mapping[str, Any]) -> bool:  # a merged row keeps one backend: each copy's reader must hold (sd:10892 round 4); main lacks a missed criterion too, so that is no answer (sd:16533)
+        return on_base is not None and finishes(row) is None and on_base(row) and all(on_base(c) for c in copies if sd_review_lenses.finding_key(c) == sd_review_lenses.finding_key(row))
+    fresh = dispose(collected, result["severity_floor"], rebutted, repro=repro, prior=prior, on_base=_every_copy, unheld=unheld, finishes=finishes)
     result["downgraded"] = downgraded(collected, fresh, result["severity_floor"])
     disposed = fresh + carried(prior, outcomes, rebutted)
     if reviewed:  # depth is best effort: whoever answered is the review (sd:12530)
@@ -3210,7 +3208,7 @@ def render(result: Mapping[str, Any], stream: TextIO) -> None:
     write(f"  subject     {len(subject['paths'])} path(s), {subject['lines']} line(s)\n")
     write(f"  policy      {result['policy_source']}  (severity floor {result['severity_floor']})\n")
     write(f"  route       tier {route['tier']}  category {route['category'] or '-'}\n")
-    write(f"  because     {route['reason']}\n")
+    write(f"  because     {route['reason']}\n" + (f"  criteria    {result['criteria']}\n" if result.get("criteria") else ""))
     reachable = workstation_lane_is_reachable(result)
     if reachable:
         write(f"  providers   {', '.join(result['providers']) or '(none)'}\n")
