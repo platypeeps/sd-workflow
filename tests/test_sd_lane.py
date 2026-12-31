@@ -5761,7 +5761,8 @@ class DepthTwo(Trees):
             return self.ship(argv, log)
         sd_lane.run_lane(self.repo, self.environ, ship, gate, deadline=sd_lane.clock() + 20)
         self.assert_ended("second", "third")
-        self.assertEqual([root.name for root, _, _ in self.gates], ["second", "third", "third"])
+        names = [root.name for root, _, _ in self.gates]
+        self.assertEqual((sorted(names[:2]), names[2:]), (["second", "third"], ["third"]))  # the first two start together
         self.assertEqual([entry["status"] for entry in self.entries()], ["failed", "merged", "merged"])
         cancelled = self.entries()[1]["speculation"]
         self.assertEqual(cancelled["status"], "cancelled")

@@ -13898,7 +13898,7 @@ roles:
     def landed_by_lane(self, tip, gate="success", during=lambda: None, ready=lambda: None):
         gates = []
 
-        def local_gate(api, root, head, *, base=None, database=None):
+        def local_gate(api, root, head, *, base=None, database=None, run=None):
             gates.append((head, base))
             during()
             return {"status": gate, "summary": f"sd-check {gate}"}
