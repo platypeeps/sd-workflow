@@ -53,6 +53,10 @@ SHAPE_NAMES = (
     "test_suite_shape", "test_vocabulary",
 )
 
+#: The dashboard's modules that read its whole package: `test_criterion_12` joined with sd:16200, about 2 s, and the
+#: other two with sd:16619, 14 s and 1 s, after both failed one lane gate 73 minutes into its prepare.
+DASHBOARD_NAMES = ("test_classic_retired", "test_criterion_12", "test_feedback")
+
 
 class TheDeclaredSet(unittest.TestCase):
     def test_this_checkouts_declared_modules_are_the_expected_ones(self) -> None:
@@ -65,10 +69,8 @@ class TheDeclaredSet(unittest.TestCase):
         missing = [name for name in declared
                    if not (REPO_ROOT / f"{name.replace('.', '/')}.py").is_file()]
         self.assertEqual(missing, [], "a declared module is not a file")
-        # The dashboard's own read its whole package: `test_criterion_12` joined with sd:16200, about 2 s, and the
-        # other two with sd:16619, 14 s and 1 s, after both failed one lane gate 73 minutes into its prepare.
         self.assertEqual(set(declared), {f"tests.{name}" for name in ALWAYS_RUN_NAMES + SHAPE_NAMES}
-                         | {f"dashboard.tests.{name}" for name in ("test_classic_retired", "test_criterion_12", "test_feedback")})
+                         | {f"dashboard.tests.{name}" for name in DASHBOARD_NAMES})
 
 
 if __name__ == "__main__":
