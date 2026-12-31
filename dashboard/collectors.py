@@ -1078,10 +1078,7 @@ def collect_toolbox():
     for jf in cron_job_files():
         text = jf.read_text(errors="replace")
         sched = (re.search(r'JOB_SCHEDULE="([^"]*)"', text) or [None, ""])[1]
-        try:
-            desc = job_file.read(text).about[:220]
-        except ValueError as failure:
-            desc = f"not read: {failure}"
+        desc = job_file.read(text).about[:220]
         name = jf.stem
         label = f"{LABEL_PREFIX}.cron.{name}"
         pid, rc = loaded.get(label, (None, None))
