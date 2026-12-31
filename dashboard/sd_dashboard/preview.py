@@ -35,10 +35,6 @@ from .places import PULL
 
 __all__ = ["ROWS", "live", "mode", "panel", "refusal", "request", "size_rows"]
 
-#: The item whose switch shows preview mode's own unfinished parts, the panel first; its last slice removes this.
-TRAIN = 15925
-#: What an item turns on that is no page of its own (`Page.preview`): each `preview_on` that guards a part of a page.
-PARTS = {TRAIN: ("the Preview panel on an item's page", "the route /api/tasks/preview", "Today's row for a preview item that is too big")}
 #: The panel's controls: Start preview, Stop preview, Turn on for everyone and Turn off.
 ACTIONS = ("start", "stop", "on", "off")
 #: A slice's states, in the panel's order.
@@ -126,7 +122,7 @@ def _places(connection, lib) -> dict[str, list[tuple]]:
 
 def panel(connection, item: int, now: str) -> dict | None:
     """The Preview panel of `item`'s page (sd:16350); None for an item no switch and no `preview` declaration names that
-    Start preview cannot name either once no restart is pending, and for every item while `TRAIN` is off. A switch that does not read is `error`: unknown, never off.
+    Start preview cannot name either once no restart is pending. A switch that does not read is `error`: unknown, never off.
 
     `state` is `item`'s own switch: `everyone` (the `sd.preview` row), `here` (this server's `SD_PREVIEW`), `off`,
     or `none` for an item that is no preview item yet, which has no places, slices or size.
@@ -140,8 +136,6 @@ def panel(connection, item: int, now: str) -> dict | None:
     try:
         held = lib.core_setting("preview")
         shown = lib.preview_items()
-        if not lib.preview_on(TRAIN):
-            return None
     except (lib.ConfigError, SdDbError) as problem:
         return {"error": str(problem)}
     everyone, here = str(item) in (held or "").split(","), str(item) in shown
@@ -163,7 +157,7 @@ def _turns(item: int) -> tuple[list[str], bool, bool]:
 
     served = [page for page in (*pages.PAGES, *pages.PARTS) if page.preview == item]
     hidden = [page for page in pages.OFF.values() if page.preview == item]
-    said = list(PARTS.get(item, ()))
+    said: list[str] = []
     for page in (*served, *hidden):
         if page.routes:  # a plugin's part (sd:16358) has none
             said.append(f"the page {page.section} at {', '.join([*page.routes, *(pattern for pattern, _ in page.more)])}")
@@ -252,8 +246,6 @@ def request(payload):
 def _press(connection, item: int, action: str):
     lib = pack_module("sd_lib")
     try:
-        if not lib.preview_on(TRAIN):
-            return 404, {"error": "No such action."}
         row, held = reads.item_by_id(connection, item), lib.core_setting("preview")
         if row is None:
             return 404, {"error": "No such item."}
@@ -280,11 +272,9 @@ def _press(connection, item: int, action: str):
 
 
 def size_rows(connection, now: str) -> list[dict]:
-    """Today's row for each open preview item whose size is not fine (sd:16351); none while `TRAIN` is off, and then nothing
-    is measured. A switch or a declaration that does not read raises. `problem` is the state, so a snooze ends when it changes."""
+    """Today's row for each open preview item whose size is not fine (sd:16351). A switch or a declaration that does not
+    read raises. `problem` is the state, so a snooze ends when it changes."""
     lib = pack_module("sd_lib")
-    if not lib.preview_on(TRAIN):
-        return []
     places = _places(connection, lib)
     named = {*places, *lib.preview_items(), *(lib.core_setting("preview") or "").split(",")}
     out = []

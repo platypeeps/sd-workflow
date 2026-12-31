@@ -731,10 +731,10 @@ A preview is a second install beside the live one, under its own label prefix, c
 
 1. Load its copy of the database: [The preview's copy](../docs/sd-db-reference.md#the-previews-copy).
 2. Write its config, such as `~/.config/sd/dashboard-preview.json`, with a free `port` and `database` as the copy's absolute path.
-3. Run `dashboard.sh preflight` with the line below, then `install --apply --expected-fingerprint <its fingerprint>` with the same variables and config.
+3. Run `dashboard.sh preflight` with the line below, `<item>` being the id of the item whose pages it shows, then `install --apply --expected-fingerprint <its fingerprint>` with the same variables and config.
 
 ```sh
-SYSTEM_TOOLS_LABEL_PREFIX=local.preview SD_PREVIEW=15925 \
+SYSTEM_TOOLS_LABEL_PREFIX=local.preview SD_PREVIEW='<item>' \
   dashboard/dashboard.sh preflight --config ~/.config/sd/dashboard-preview.json
 ```
 
