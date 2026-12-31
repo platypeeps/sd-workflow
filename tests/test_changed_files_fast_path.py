@@ -1254,11 +1254,13 @@ class TheSuiteMakefile(MakefileTree):
         self.assertIn("One suite ran", stdout)
 
     def test_a_long_module_runs_in_shards_and_one_failed_shard_fails_the_run(self) -> None:
-        """sd:16620: the command the builder instructions name splits a long module as the gate does."""
+        """sd:16620: the command the builder's brief names splits a long module as the gate does, though the
+        dispatcher starts a builder with TEST_WORKERS=1 under load, which makes one part of it."""
         (self.root / "tests/test_sd_lane.py").write_text(
             "import unittest\n\n\nclass Long(unittest.TestCase):\n"
             "    def test_a(self):\n        pass\n\n    def test_b(self):\n        self.fail('one shard')\n")
-        self.make("SUITE=tests.test_sd_lane", expect=2, TEST_WORKERS="2")
+        self.run_in_tree(["env", "-u", "TEST_WORKERS", "make", "test", "VENV=venv", "SUITE=tests.test_sd_lane"], expect=2,
+                         TEST_WORKERS="1", SD_GATE_POOL_SIZE="1", CI="", GITHUB_ACTIONS="")
         log = (self.root / "unittest-output.log").read_text()
         self.assertRegex(log, r"(?m)^shard tests\.test_sd_lane\.part1of2: \d+s exit=0$")
         self.assertRegex(log, r"(?m)^shard tests\.test_sd_lane\.part2of2: \d+s exit=1$")

@@ -181,8 +181,9 @@ Rules:
   `timeout: 600000` and never `run_in_background`. Past its timeout (120 s by default) a call moves to
   the background, and no exit wakes you (sd:9183). The lane runs the full gate.
 - Run a test module too long for that in the gate's shards, where the Makefile's `test` takes `SUITE`:
-  `sd gate run --max-wait 240 -- make test SUITE=<module>`. The slot it holds sets its worker count, so the
-  thread cap above does not apply. Exit 75 means no slot came free and no test ran: run it again (sd:16620).
+  `sd gate run --max-wait 240 -- env -u TEST_WORKERS make test SUITE=<module>`, one module a run. The gate
+  slot it holds sets its worker count in place of the thread cap above, which would leave one shard.
+  Exit 75 means no slot came free and no test ran: run it again (sd:16620).
 - Before your report, run `make precheck` in the worktree, the same way, when its Makefile has that
   target, else `make lint`; precheck runs `make lint`, the mypy ratchet included. Fix each failure it
   names: the review's gate runs it at your head and sends a failure back as a blocker (sd:12840).
