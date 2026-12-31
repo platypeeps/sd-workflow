@@ -46,7 +46,7 @@ V2 = Path(v2.__file__).resolve().parent
 #: Briefs is a built-in plugin (sd:16354): its pages serve once `sd plugin list` names it.
 PLUGIN = pack_library().parent / "plugins" / "briefs" / "pages"
 BRIEFS_JS = (PLUGIN / "static" / "briefs.js").read_text(encoding="utf-8")
-CADENCE_JS = (V2 / "static" / "cadence.js").read_text(encoding="utf-8")
+CADENCE_JS = (pack_library().parent / "plugins" / "jobs" / "pages" / "static" / "cadence.js").read_text(encoding="utf-8")
 TOPICS_JS = (PLUGIN / "static" / "topics.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
@@ -382,7 +382,7 @@ class Off(BrowserSession):
 
         on = views()
         self.assertIn("cadence", on)
-        self.off()
+        with_built_ins(self, "jobs")
         self.assertEqual(views(), [view for view in on if view != "cadence"])
 
 
@@ -518,6 +518,14 @@ R.primary = REG.filter(c => c.primary && c.primary({})).map(c => c.id); R.gated 
         self.assertEqual((out["R"]["primary"], out["R"]["gated"]), (["brief.read"], ["brief.mark-read", "brief.adversarial-review", "brief.publish", "brief.unpublish", "brief.queue-copy", "brief.publish-now"]))
         out = self.run_topics("R.reg = REG.map(c => [c.id, c.on, c.label, c.key, c.risk]); R.gated = REG.filter(c => c.when).map(c => c.id);")
         self.assertEqual((out["R"]["reg"], out["R"]["gated"]), (TOPIC_COMMANDS, ["topic.remove", "topic.restore"]))
+
+    def test_off_jobs_the_note_on_status_mail_loses_its_link(self):
+        """sd:16360: the sentence that links Jobs > Reports goes with the Jobs plugin; the page's file holds it by that id."""
+        self.assertIn('<span id="status-mail"> It lives on <a href="/jobs#view=reports">', (PLUGIN / "briefs.html").read_text(encoding="utf-8"))
+        gone = "document.getElementById('status-mail').remove = () => { window.GONE = true; };\n"
+        for pages, want in (("{ Briefs: '/briefs', Jobs: '/jobs' }", False), ("{ Briefs: '/briefs' }", True)):
+            out = self.run_page("R.gone = !!window.GONE;", pre=f"window.SHELL_PAGES = {pages};\n{gone}")
+            self.assertEqual(out["R"]["gone"], want, pages)
 
     def test_adversarial_review_on_a_brief_posts_its_item(self):
         """sd:5064: a brief row asks for {kind: brief, target: <its item>}; the run starts in the background."""

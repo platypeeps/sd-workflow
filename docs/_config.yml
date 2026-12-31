@@ -20,3 +20,8 @@ exclude:
   - design/
   - fleet/
   - dashboard/
+
+# Each page writes its own `# Title`. The theme's `page` and `home` layouts would print the title above it again.
+defaults:
+  - scope: {path: ""}
+    values: {layout: default}

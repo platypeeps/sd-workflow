@@ -99,7 +99,7 @@ function human(schedule) {
   // view owns the badge and the head's count. While another script's view shows, VIEW is null and this one draws nothing.
   const OWNER = !window.PAGE_VIEWS;
   window.PAGE_VIEWS = (window.PAGE_VIEWS || []).concat([{ id: 'checkouts', label: 'Checkouts', api: '/api/health/checkouts', areas: ['wt', 'br', 'gone'] },
-    { id: 'jobs', label: 'Schedules', key: 's', api: '/api/health/jobs', areas: ['cred'] },
+    { id: 'jobs', label: 'Schedules', key: 's', api: '/api/jobs/schedules', areas: ['cred'] },
     { id: 'status', label: 'Services', key: 's', api: '/api/machines/status', areas: ['stat'] },
     { id: 'machine', label: 'This machine', key: 't', api: '/api/machines/machine', areas: ['disk', 'svc', 'ports', 'ctr', 'doc', 'aws'] },
   // sd:15784: a view is on the page that holds its panel. Jobs holds Schedules, Machines This machine and Services; Checkouts
@@ -107,6 +107,8 @@ function human(schedule) {
   ].filter(v => document.getElementById(`view-${v.id}`)));
   const MINE = window.PAGE_VIEWS.filter(v => v.areas), HERE = new Set(MINE.map(v => v.id)), WHOLE = HERE.has('machine'), ELSEWHERE = { checkouts: 'Checkouts', jobs: 'Jobs' };
   // A lamp whose view is another page's opens that page; with no such page installed it is not shown.
+  // sd:16360: with the Jobs plugin off no text links it.
+  const JOBS = window.SHELL_PAGES ? window.SHELL_PAGES.Jobs || '' : '/jobs';
   const away = l => (!HERE.has(l.view) && window.SHELL_PAGES?.[ELSEWHERE[l.view]]) || '';
   // The shell's Shapeshift bar is the text filter (sd:5539): it matches a row's repo, path and branch in every view.
   window.PAGE_FILTER = { ...window.PAGE_FILTER, ...Object.fromEntries(MINE.map(v => [v.id, 'repo, path and branch'])) };
@@ -204,7 +206,7 @@ function human(schedule) {
   const readToolbox = () => shell.getJSON('/api/machines/toolbox').then(d => { TOOLBOX = d; }, e => { TOOLBOX = { error: e.message }; })
     .then(() => { if (VIEW === 'machine') apply(); });
   const toolbox = () => VIEW !== 'machine' || DOC?.host ? '' : html`<section class="area" id="toolbox" aria-labelledby="h-toolbox">
-    <div class="sec-head"><h2 id="h-toolbox">${I('monitor')}Jobs and agents</h2><p class="tally">This Mac's other agents and setup drift · its scheduled jobs are in <a href="/jobs#view=jobs">Jobs &gt; Schedules</a></p></div>
+    <div class="sec-head"><h2 id="h-toolbox">${I('monitor')}Jobs and agents</h2><p class="tally">This Mac's other agents and setup drift${JOBS ? html` · its scheduled jobs are in <a href="${JOBS}#view=jobs">Jobs &gt; Schedules</a>` : ''}</p></div>
     ${!TOOLBOX ? html`<p class="why">Reading the jobs and agents…</p>` : TOOLBOX.sections ? tile(TOOLBOX)
       : html`<p class="unread"><b>Not read:</b> ${TOOLBOX.error || 'the answer had no sections'}</p>`}</section>`;
 
