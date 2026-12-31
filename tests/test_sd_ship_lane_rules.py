@@ -37,7 +37,6 @@ MOVED = {
     "gate counting": "Count gates with `sd gate status --json`",
     "builder merge-main": "Before a builder merges main, stop every queued ship for that item",
     "builder models": "Run mechanical builder work on Sonnet",
-    "suite runs": "Run a suite as the gate does, `make test SUITE=<name>`",
     "pending approval": "Pause a scheduled job, or hold its merge, while an approval it depends on is pending",
     # The prompt's 'Review rounds' and three lane-only 'Parallel work' lines (sd:15077).
     "failure table": "gets a failure table (step, state moved, failure, recovery, test)",
