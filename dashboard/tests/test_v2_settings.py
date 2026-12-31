@@ -35,7 +35,6 @@ from sd_dashboard import (
     pack_library,
     pack_module,
     places,
-    realm_sweep,
     setting_rows,
     settings_screen,
     v2,
@@ -1775,53 +1774,50 @@ class TheRestartTick(ScreenCase):
             built.service_actions()
 
 
-class TheSweepSettings(BrowserSession):
-    """sd:5109: the Sweeps section reads and writes the sweep settings as workflow database rows, never a config file.
-    A set names the value shown; a row changed since refuses with 409; an empty value unsets; another key is a 400."""
+class TheSettingRows(BrowserSession):
+    """sd:5109: a single value is a workflow database row, never a config file. A set names the value shown; a row
+    changed since refuses with 409; an empty value unsets; another key is a 400."""
+
+    KEY = "adversarial.model"
 
     def setUp(self):
         super().setUp()
         pack_home(self)
 
-    def read(self):
+    def test_the_mail_sweeps_settings_are_the_mail_plugins(self):
+        """sd:16368: the core lists none of them and writes none, so no value is edited where no sweep reads it."""
         status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})
         self.assertEqual(status, 200)
-        return json.loads(body)
-
-    def test_the_read_lists_every_sweep_setting_with_its_row(self):
-        writes.set_setting(self.connection, "sweep.work.jira_scope", "project in (ABC)")
-        doc = self.read()
-        self.assertEqual(doc["sweeps_reason"], "")
-        self.assertEqual([k["key"] for k in doc["sweeps"]], list(realm_sweep.SETTINGS))
-        held = {k["key"]: (k["value"], k["source"]) for k in doc["sweeps"]}
-        self.assertEqual(held["sweep.work.jira_scope"], ("project in (ABC)", "database"))
-        self.assertEqual(held["sweep.personal.mail_query"], (None, "unset"))
+        listed = [k["key"] for part in json.loads(body).values() if isinstance(part, list) for k in part if "key" in k]
+        self.assertEqual([key for key in listed if key.startswith("sweep.")], [])
+        status, _, answer = self.post("/api/settings/row", {"key": "sweep.work.mail_query", "value": "in:inbox", "before": None})
+        self.assertEqual(status, 400, answer)
+        self.assertEqual(writes.setting_keys(self.connection, "sweep."), [])
+        self.assertEqual([key for key in settings_screen.core_keys() if key.startswith("sweep.")], [])
 
     def test_a_set_writes_the_row_and_an_empty_value_unsets_it(self):
-        status, _, answer = self.post("/api/settings/row", {"key": "sweep.work.mail_query", "value": " in:inbox ", "before": None})
-        self.assertEqual((status, answer), (200, {"key": "sweep.work.mail_query", "value": "in:inbox", "was": None}))
-        rows = writes.read_settings(self.connection, ["sweep.work.mail_query"])
-        self.assertEqual(rows, {"sweep.work.mail_query": "in:inbox"})
-        status, _, answer = self.post("/api/settings/row", {"key": "sweep.work.mail_query", "value": "", "before": "in:inbox"})
-        self.assertEqual((status, answer["value"], answer["was"]), (200, None, "in:inbox"))
-        self.assertEqual(writes.read_settings(self.connection, ["sweep.work.mail_query"]), {"sweep.work.mail_query": None})
+        status, _, answer = self.post("/api/settings/row", {"key": self.KEY, "value": " gpt-fixture ", "before": None})
+        self.assertEqual((status, answer), (200, {"key": self.KEY, "value": "gpt-fixture", "was": None}))
+        self.assertEqual(writes.read_settings(self.connection, [self.KEY]), {self.KEY: "gpt-fixture"})
+        status, _, answer = self.post("/api/settings/row", {"key": self.KEY, "value": "", "before": "gpt-fixture"})
+        self.assertEqual((status, answer["value"], answer["was"]), (200, None, "gpt-fixture"))
+        self.assertEqual(writes.read_settings(self.connection, [self.KEY]), {self.KEY: None})
 
     def test_a_row_changed_since_the_read_refuses_with_409_and_keeps_its_value(self):
-        writes.set_setting(self.connection, "sweep.personal.drive_exclude", "Example Drive")
-        status, _, answer = self.post("/api/settings/row", {"key": "sweep.personal.drive_exclude", "value": "Other", "before": None})
+        writes.set_setting(self.connection, self.KEY, "gpt-fixture")
+        status, _, answer = self.post("/api/settings/row", {"key": self.KEY, "value": "gpt-other", "before": None})
         self.assertEqual(status, 409, answer)
         self.assertIn("changed since it was read", answer["error"])
-        self.assertEqual(writes.read_settings(self.connection, ["sweep.personal.drive_exclude"]),
-                         {"sweep.personal.drive_exclude": "Example Drive"})
+        self.assertEqual(writes.read_settings(self.connection, [self.KEY]), {self.KEY: "gpt-fixture"})
 
     def test_another_key_or_shape_is_refused_and_writes_nothing(self):
         for payload in ({"key": "sd.copilot_review", "value": "never", "before": None},
-                        {"key": "sweep.work.mail_query", "value": "x"},
-                        {"key": "sweep.work.mail_query", "value": 3, "before": None},
-                        {"key": "sweep.work.mail_query", "value": "x", "before": 3}):
+                        {"key": self.KEY, "value": "x"},
+                        {"key": self.KEY, "value": 3, "before": None},
+                        {"key": self.KEY, "value": "x", "before": 3}):
             status, _, answer = self.post("/api/settings/row", payload)
             self.assertEqual(status, 400, (payload, answer))
-        self.assertEqual(writes.read_settings(self.connection, list(realm_sweep.SETTINGS)), {})
+        self.assertEqual(writes.read_settings(self.connection, [self.KEY]), {})
 
     def test_the_queue_advisories_row_takes_on_or_unset_and_nothing_else(self):
         # sd:10915: Queue's Advisories toggle writes this row; unset hides advisory items.
@@ -2336,17 +2332,17 @@ class TheFleetSection(unittest.TestCase):
         self.assertEqual(out["R"]["out"], "Outcome unknown: sd config set ran past its 5 seconds. The value shown is the one read after.")
         self.assertEqual(out["gets"], ["/api/settings"] * 2)
 
-    def test_a_sweep_change_posts_the_value_shown_and_a_409_reads_again(self):
-        """sd:5109: the Sweeps rows draw from the same read; a set names the value shown, and a stale row reads again."""
-        doc = {**FLEET_DOC, "sweeps": [{"key": "sweep.work.mail_query", "value": "in:inbox", "source": "database",
-                                        "description": "The Work sweep's Gmail search.", "choices": None}], "sweeps_reason": ""}
-        change = ("fire('change', { dataset: { key: 'sweep.work.mail_query' }, value: 'is:unread' });"
-                  " await flush(); R.out = ELS['f-sweep.work.mail_query-out'].textContent; R.sweeps = ELS.sweeps.html;")
-        out = self.run_page(change, self.answer("[409, { error: 'sweep.work.mail_query changed since it was read; read it again', reload: true }]", doc))
-        self.assertIn('<h3 id="f-sweep.work.mail_query-h">sweep.work.mail_query</h3>', out["R"]["sweeps"])
-        self.assertEqual(out["posts"], [["/api/settings/row", {"key": "sweep.work.mail_query", "value": "is:unread", "before": "in:inbox"}, 64]])
+    def test_a_row_change_posts_the_value_shown_and_a_409_reads_again(self):
+        """sd:5109: the Dashboard rows draw from the same read; a set names the value shown, and a stale row reads again."""
+        doc = {**FLEET_DOC, "dashboard": [{"key": "adversarial.model", "value": "gpt-fixture", "source": "database",
+                                           "description": "The review's model.", "choices": None}], "dashboard_reason": ""}
+        change = ("fire('change', { dataset: { key: 'adversarial.model' }, value: 'gpt-other' });"
+                  " await flush(); R.out = ELS['f-adversarial.model-out'].textContent; R.rows = ELS.dashboard.html;")
+        out = self.run_page(change, self.answer("[409, { error: 'adversarial.model changed since it was read; read it again', reload: true }]", doc))
+        self.assertIn('<h3 id="f-adversarial.model-h">adversarial.model</h3>', out["R"]["rows"])
+        self.assertEqual(out["posts"], [["/api/settings/row", {"key": "adversarial.model", "value": "gpt-other", "before": "gpt-fixture"}, 64]])
         self.assertEqual(out["gets"], ["/api/settings"] * 2)
-        self.assertEqual(out["R"]["out"], "Not saved: sweep.work.mail_query changed since it was read; read it again. The value shown is the one read now.")
+        self.assertEqual(out["R"]["out"], "Not saved: adversarial.model changed since it was read; read it again. The value shown is the one read now.")
 
     LIST = {"key": "dashboard.realms", "value": "realm|work|Work|/repos/example-work/*\n", "lines": True, "source": "database",
             "problem": "", "digest": "d" * 64, "description": "Tasks' realm views.", "choices": None}
@@ -3244,7 +3240,7 @@ class TheViews(PluginsPage):
         self.assertEqual(re.findall(r'<div id="(view-[a-z]+)"( hidden)?>', HTML), [("view-general", ""), ("view-sidebar", " hidden"), ("view-plugins", " hidden")])
         self.assertIn('<div id="plugin-views"></div>', HTML)
         general = cut(r'<div id="view-general">.*?<div id="view-sidebar"', HTML)
-        self.assertEqual(re.findall(r'<h2 class="label" id="([a-z]+)-h">', general), ["fleet", "sweeps", "dashboard", "browser"])
+        self.assertEqual(re.findall(r'<h2 class="label" id="([a-z]+)-h">', general), ["fleet", "dashboard", "browser"])
         plugins = cut(r'<div id="view-plugins" hidden>.*?<div id="plugin-views">', HTML)
         self.assertEqual(re.findall(r'<h2 class="label" id="[a-z]+-h">([^<]+)</h2>', plugins), ["Installed", "Built in", "Available", "Plugin repositories"])
         # The restart note and the plugin verbs' status line sit above the views: each view shows them.
@@ -3255,7 +3251,7 @@ class TheViews(PluginsPage):
         show = "const show = id => { DOC_LISTENERS['shell:view'].forEach(f => f({ detail: { id } })); return [H1.textContent, ELS.subhead.textContent]; };\n"
         out = self.run_page(show + "R.said = ['general', 'sidebar', 'plugins', 'p-bb'].map(show);", self.answer("[500, {}]"))
         self.assertEqual(out["R"]["said"], [
-            ["General settings", "Fleet, Sweeps and Dashboard settings serve every machine. The rest stay in this browser."],
+            ["General settings", "Fleet and Dashboard settings serve every machine. The rest stay in this browser."],
             ["Sidebar settings", None], ["Plugins", "What extends the framework: install, update and remove."],
             ["Beta settings", "The bb plugin."]])
 

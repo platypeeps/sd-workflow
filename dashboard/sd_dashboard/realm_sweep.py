@@ -6,7 +6,7 @@ these parts by it:
 
 - `ask`, the bounded run and the judging of its reply; `claude_binary`, `write_record` and `alive`, around it;
 - `DENIED` and `RULE`, what a run may not call and the outside-text rule;
-- `held` and `account`, a realm's Google account, and `SETTINGS`, the sweep rows Settings edits (sd:5109).
+- `held` and `account`, a realm's Google account. The sweeps' settings are the mail plugin's (sd:16368).
 """
 
 from __future__ import annotations
@@ -35,18 +35,6 @@ EXIT_OK, EXIT_ERROR = 0, 1
 #: How long a stopped run's pipes are read once it is killed: a grandchild a refused group kill left can hold
 #: them open (sd:7910).
 REAP_SECONDS = 5
-#: The sweep settings (sd:5109) and what each holds, as Settings lists them. The mail plugin
-#: reads them; they stay here because their rows are the core's and Settings edits them with no plugin registered.
-SETTINGS = {
-    "sweep.personal.mail_query": "The Personal sweep's Gmail search. Leave out an address another sweep reads (-to:, -from:); the sent-mail read keeps those exclusions.",
-    "sweep.personal.drive_exclude": "Shared Drives the Personal sweep skips, comma-separated: those another sweep reads.",
-    "sweep.work.mail_query": "The Work sweep's Gmail search. The sent-mail read keeps the terms it leaves out (-term).",
-    "sweep.work.drive_exclude": "Shared Drives the Work sweep skips, comma-separated.",
-    "sweep.work.notion_scope": "The Notion teamspaces or pages the Work sweep searches. Unset skips Notion.",
-    "sweep.work.jira_scope": "The Jira projects the Work sweep searches, as JQL such as project in (ABC). Unset skips Jira.",
-    "sweep.work.github_scope": "The GitHub owners the Work sweep searches, as qualifiers such as org:example. Unset skips GitHub.",
-    "sweep.work.followups_repo": "The registered repo the Work sweep files its follow-up tasks under.",
-}
 ACCOUNT = "google.accounts.{realm}.email"
 #: Denied by name as well: dontAsk refuses what is not allowed, and a deny wins over an allow a settings file adds.
 DENIED = (

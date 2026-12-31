@@ -8,8 +8,7 @@
   the same for each registered plugin's declared keys, posted to /api/settings/plugin. Above them (sd:15418) each registered
   plugin with its description and loaded commit, its Update and Remove, then each built-in one (sd:16113) with its Turn off or Turn on, and below the Install list and a folder field; each
   posts /api/settings/plugins, and a change waiting for a restart shows a Restart control that posts /api/settings/restart.
-  Sweeps (sd:5109) holds
-  the sweep.<realm>.* settings the Tasks Run sweep reads, and Dashboard (sd:5109) the dashboard lists and the adversarial
+  Dashboard (sd:5109) holds the dashboard lists and the adversarial
   review's model and effort, database rows; a value posts /api/settings/row, a list /api/settings/list. The rest live in this
   browser's storage: the theme as "theme" (theme.js, which wires every data-theme-choice button) and the sections width as
   sd.rail.width (shell.railWidth, sd:3445). The theme moved here from the rail's foot.
@@ -44,11 +43,6 @@
     <h2 class="label" id="fleet-h">Fleet</h2>
     <p class="note" id="fleet-note">Reading sd config…</p>
     <ul class="settings" id="fleet"></ul>
-  </section>
-  <section class="group" aria-labelledby="sweeps-h">
-    <h2 class="label" id="sweeps-h">Sweeps</h2>
-    <p class="note" id="sweeps-note">Reading the workflow database…</p>
-    <ul class="settings" id="sweeps"></ul>
   </section>
   <section class="group" aria-labelledby="dashboard-h">
     <h2 class="label" id="dashboard-h">Dashboard</h2>

@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
-from sd_db import database
+from sd_db import database, writes
 from sd_db import schema as schema_module
 from sd_db.database import connect, schema_version, set_schema_version, tables
 from sd_db.errors import SchemaTooNew, SchemaTooOld, SdDbError
@@ -1661,6 +1661,44 @@ class TheWrittenFacts(SchemaCase):
                          [f"sd-db: unresolved {kind} {key} at t1" for kind, key, _body in self.OTHER])
         self.assertEqual(raw.execute("SELECT resolved_at FROM state WHERE resolved_at IS NOT NULL ORDER BY id").fetchall(),
                          [("t1",)] * len(self.LEFT) + [("t2",)])
+
+
+class TheMailSweepSettings(SchemaCase):
+    """Migration 71 (sd:16368). The mail plugin declares the sweeps' settings, so Settings shows its keys alone."""
+
+    VERSION = 71
+    NAMES = ("personal.mail_query", "personal.drive_exclude", "work.mail_query", "work.drive_exclude", "work.notion_scope",
+             "work.jira_scope", "work.github_scope", "work.followups_repo")
+
+    def test_each_value_the_core_held_is_the_plugins_and_a_plugin_row_stays(self):
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+
+        def held(key, value):
+            raw.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('setting', ?, 't1', ?)",
+                        (key, json.dumps({"value": value})))
+
+        for name in self.NAMES:
+            held(f"sweep.{name}", "an older value")
+            held(f"sweep.{name}", f"{name} \u00e9\n<b>")
+        held("sweep.work.notion_scope", None)  # cleared last
+        held("mail.work_jira_scope", "the plugin's own")
+        held("mail.work_github_scope", None)  # cleared in the plugin's view: it stays cleared
+        held("sweep.work.other", "no setting of the sweeps")
+        raw.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('note', 'sweep.work.mail_query', 't2', '{}')")
+        older = raw.execute("SELECT * FROM state ORDER BY id").fetchall()
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+
+        connection = connect(self.path)
+        self.addCleanup(connection.close)
+        expected: dict[str, str | None] = {f"mail.{name.replace('.', '_')}": f"{name} \u00e9\n<b>" for name in self.NAMES}
+        expected.update({"mail.work_notion_scope": None, "mail.work_jira_scope": "the plugin's own", "mail.work_github_scope": None})
+        keys = writes.setting_keys(connection, "mail.")
+        self.assertEqual(writes.read_settings(connection, keys), expected)
+        rows = raw.execute("SELECT * FROM state ORDER BY id").fetchall()
+        self.assertEqual(rows[:len(older)], older, "a row that was there changed")
+        self.assertEqual(len(rows) - len(older), len(self.NAMES) - 2)
 
 
 if __name__ == "__main__":

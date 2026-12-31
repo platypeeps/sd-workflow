@@ -24,8 +24,7 @@ what is registered now and what was loaded differ until a restart (`pending`, re
 terminal counts and a cut-off one shows what it left). `POST /api/settings/restart` answers 409 while nothing differs
 or when launchd would not start the server again, else sets the deadline the server's tick exits at (`server.py`).
 
-The Sweeps section (sd:5109) holds the Work and Personal sweeps' settings, `realm_sweep.SETTINGS`, which the mail plugin reads, and the Dashboard
-section the adversarial review's model and effort (`adversarial.SETTINGS`), the rows each page declares (`Page.settings`, sd:13737), the contribution automation logins
+The Dashboard section (sd:5109) holds the adversarial review's model and effort (`adversarial.SETTINGS`), the rows each page declares (`Page.settings`, sd:13737), the contribution automation logins
 (`contribution_github.AUTOMATION_SETTINGS`), the Deep review's model, effort, bound and
 sub-agent cap (`adversarial.DEEP`, sd:5784), the display zone (sd:11406), the dashboard lists (`setting_rows.LISTS`, then the pages' own) and Issues' categories (sd:11204,
 `issues.settings_row`, kept in the view store Issues reads):
@@ -1073,9 +1072,8 @@ def _scalars() -> dict:
         DISPLAY_ZONE_KEY,
         DISPLAY_ZONE_TEXT,
     )
-    from .realm_sweep import SETTINGS as SWEEP
 
-    return {DISPLAY_ZONE_KEY: (DISPLAY_ZONE_TEXT, None), **{key: (text, None) for key, text in SWEEP.items()}, **{key: (text, PATTERNS[key]) for key, text in REVIEW.items()},
+    return {DISPLAY_ZONE_KEY: (DISPLAY_ZONE_TEXT, None), **{key: (text, PATTERNS[key]) for key, text in REVIEW.items()},
             ADVISORY_KEY: (ADVISORY_TEXT, "on"), **AUTOMATION_SETTINGS,
             **{key: (f"The deep review's {DEEP_NAMES.get(key.rsplit('.', 1)[1], key.rsplit('.', 1)[1])}: {wants}. Unset is {default}.", pattern)
                for key, (default, pattern, wants) in DEEP.items()}}
@@ -1129,7 +1127,7 @@ def _list(key: str):
 
 
 def rows(connection) -> dict:
-    """The Sweeps and Dashboard sections: each setting's row, or None with the reason the database did not answer."""
+    """The Dashboard section: each setting's row, or None with the reason the database did not answer."""
     from sd_db import writes
     from sd_db.contribution_github import AUTOMATION_SETTINGS
     from sd_db.errors import SdDbError
@@ -1143,7 +1141,6 @@ def rows(connection) -> dict:
         DISPLAY_ZONE_KEY,
         DISPLAY_ZONE_TEXT,
     )
-    from .realm_sweep import SETTINGS as SWEEP
 
     def scalar(key, text, held, pattern=None):
         value = held.get(key)
@@ -1151,12 +1148,6 @@ def rows(connection) -> dict:
                 "choices": pattern.split("|") if pattern and CHOICES.fullmatch(pattern) else None}
 
     out = {}
-    try:
-        held = writes.read_settings(connection, list(SWEEP))
-    except (SdDbError, sqlite3.Error) as failed:
-        out.update(sweeps=None, sweeps_reason=f"the workflow database did not answer: {failed}")
-    else:
-        out.update(sweeps=[scalar(key, text, held) for key, text in SWEEP.items()], sweeps_reason="")
     singles = _declared(lines=False)
     try:
         held = writes.read_settings(connection, [*REVIEW, *DEEP, ADVISORY_KEY, DISPLAY_ZONE_KEY, *singles, *AUTOMATION_SETTINGS])

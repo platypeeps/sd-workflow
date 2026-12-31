@@ -1,7 +1,7 @@
 // Settings (sd:3438): the theme buttons are theme.js's; this script wires the sections width to shell.railWidth (sd:3445)
 // and says Saved after a change. Plugins (sd:12087) lists each registered plugin's declared keys, and (sd:15418) each
-// plugin with Update and Remove, the Install list, and the Restart a change needs. Fleet (sd:3989) lists the sd.* keys one value serves on every machine, Sweeps (sd:5109)
-// the Run sweep settings, and Dashboard (sd:5109) the dashboard lists and the adversarial review's model, from /api/settings.
+// plugin with Update and Remove, the Install list, and the Restart a change needs. Fleet (sd:3989) lists the sd.* keys one value serves on every machine,
+// and Dashboard (sd:5109) the dashboard lists and the adversarial review's model, from /api/settings.
 // It loads before shell.js, so it reads the shell once the page has loaded.
 window.PAGE_ATTENTION = { state: 'ok', n: 0, what: 'settings' };
 // sd:15772: one view per registered plugin, under Plugins in the rail, sorted by name (SHELL_INSTALLED). Its id carries `p-`, so
@@ -32,7 +32,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (e.target.closest('[data-theme-choice]')) document.getElementById('theme-saved').textContent = 'Saved';
   });
   show();
-  const SUB = { general: 'Fleet, Sweeps and Dashboard settings serve every machine. The rest stay in this browser.',
+  const SUB = { general: 'Fleet and Dashboard settings serve every machine. The rest stay in this browser.',
     plugins: 'What extends the framework: install, update and remove.' };
   document.addEventListener('shell:view', e => {
     const p = PLUGINS.find(x => `p-${x.id}` === e.detail.id);
@@ -42,7 +42,7 @@ document.addEventListener('DOMContentLoaded', () => {
   sections(S);
 });
 
-// Fleet (sd:3989), Sweeps and Dashboard (sd:5109), from one read of /api/settings. A single value autosaves through its
+// Fleet (sd:3989) and Dashboard (sd:5109), from one read of /api/settings. A single value autosaves through its
 // section's POST and says Saved, or names the value the set replaced when it is not the one shown. A refusal keeps what
 // was typed and says why. A set past its bound has an unknown outcome, and a row changed since the read refuses (409):
 // either way the row says so, and the page reads the values again. A fleet or row post names the value shown
@@ -56,8 +56,6 @@ function sections(S) {
     fleet: { post: '/api/settings/fleet', name: k => `sd.${k.key}`, before: true, ok: 'One value serves every machine. A change saves at once.' },
     // sd:12087: each registered plugin's declared keys, named <prefix>.<key>; sd checks the manifest's pattern.
     plugins: { post: '/api/settings/plugin', name: k => k.key, ok: "Each registered plugin's declared settings. A change saves at once." },
-    sweeps: { post: '/api/settings/row', name: k => k.key, before: true,
-              ok: 'What Run sweep reads on Tasks, for every machine. A change saves at once; an empty value unsets it.' },
     dashboard: { post: '/api/settings/row', name: k => k.key, before: true,
                  ok: 'What the dashboard pages read. A field saves at once; a list saves on Save. Empty unsets.' },
   };

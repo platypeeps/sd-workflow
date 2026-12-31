@@ -1,8 +1,8 @@
 """Settings (sd:3438): what this browser keeps for the dashboard, the theme (theme.js) and the sections width
 (shell.railWidth, sd:3445), in the browser's storage; and above them the Fleet section (sd:3989), the `sd.*` keys one value
 serves on every machine, read and set through `sd config` (`settings_screen`), and each registered plugin's declared keys,
-the same way (sd:12087), with Install, Update, Remove and the restart they need (sd:15418); and Sweeps and Dashboard (sd:5109), the
-sweeps', the adversarial review's and the dashboard lists' setting rows, read and set on the page's connection."""
+the same way (sd:12087), with Install, Update, Remove and the restart they need (sd:15418); and Dashboard (sd:5109), the
+adversarial review's and the dashboard lists' setting rows, read and set on the page's connection."""
 
 from __future__ import annotations
 

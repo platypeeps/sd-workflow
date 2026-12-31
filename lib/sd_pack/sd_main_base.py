@@ -36,7 +36,7 @@ KIND_REQUIRED = ("fields", "initial-status")
 # surfaces that folded into it, whose renders may still exist on some machine.
 # `build` is the build runner's settings namespace, its keys per host (`build.rate_hold.<host>`): a plugin
 # holding it would let `remove` clear a live rate-limit hold (lead review of sd:12211).
-# `sweep` likewise: the realm sweep's keys are per realm (`sweep.work.mail_query`). `refresh`
+# `sweep` likewise: its rows, now `mail.*` (sd:16368), stay for an older mail plugin. `refresh`
 # and `display` are core rows too (sd:15114). These are every core settings namespace a plugin
 # prefix fits whose keys no fixed list names.
 RESERVED_PREFIXES = frozenset({"sd", "se", "build", "sweep", "refresh", "display"})

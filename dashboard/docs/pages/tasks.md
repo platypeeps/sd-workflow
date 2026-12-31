@@ -78,7 +78,7 @@ It posts `/api/tasks/sweep {"realm"}`, which has the mail plugin start the sweep
 (`sd_mail_sweep`, sd:13652; with no `mail` plugin registered the subhead says so and Run sweep is off); a second start of a running realm is a 409. The run reads that realm's Google account, mail and Drive,
 and for Work also Notion, Jira and GitHub; it files a `<day> - Work sweep` or `<day> - Personal sweep` brief and sd
 followups, and saves Gmail drafts. It sends nothing and commits nothing. Its filters are the
-`sweep.<realm>.*` settings in the workflow database, which Settings edits under Sweeps (sd:5109); `/api/tasks`' `sweeps` and `GET /api/tasks/sweep/status` read each realm's last run.
+mail plugin's `mail.<realm>_*` settings, which Settings edits on that plugin's view (sd:16368); `/api/tasks`' `sweeps` and `GET /api/tasks/sweep/status` read each realm's last run.
 Each source keeps its own checkpoint: a done run that could not read one says "not read: jira", and that source
 is read again from its older time next run.
 
