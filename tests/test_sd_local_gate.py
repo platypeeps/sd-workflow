@@ -35,6 +35,7 @@ import sd_gate_slots  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_local_gate  # noqa: E402
 import sd_tmpdisk  # noqa: E402
+from sd_lane_base import LANE_CHILD  # noqa: E402
 from sd_ship_remote import Refusal  # noqa: E402
 
 from tests.clean_env import clean_environment  # noqa: E402
@@ -588,6 +589,15 @@ class Receipts(ReceiptFixture):
         self.assertEqual(seen, [str(self.root.resolve()), str(self.root.resolve()), None])
         self.assertNotIn(sd_gate_slots.PLACE_VARIABLE, sd_gate_run.gate_environment(
             self.root, {sd_gate_slots.PLACE_VARIABLE: "/elsewhere", "PATH": os.environ.get("PATH", "")}))
+
+    def test_a_gate_in_a_lane_child_reuses_the_pass_of_the_runners_own_gate(self) -> None:
+        """sd:16605: the runner marks the prepare it starts, so prepare ran again each gate that passed early."""
+        head, plain = self.counted(), {key: value for key, value in os.environ.items() if key != LANE_CHILD}
+        marked = {**plain, LANE_CHILD: "1"}
+        self.assertEqual(sd_gate_run.gate_environment(self.root, marked), sd_gate_run.gate_environment(self.root, plain))
+        self.assertNotIn("reused", self.gate(head, environ=plain, speculative=True))
+        self.assertIn("reused", self.gate(head, environ=marked))
+        self.assertEqual(self.runs(), 1)
 
     def test_a_failure_leaves_no_receipt(self) -> None:
         head = self.counted("false")
