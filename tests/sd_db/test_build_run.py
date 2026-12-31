@@ -5001,7 +5001,8 @@ class Supervise(Case):
     def test_a_fix_main_also_made_stays_the_branch_s(self):
         """sd:16566: a merged main that holds the fix's own edit leaves no diff on either side of the delta, so
         a blocker in the file the builder wrote was filed as a follow-up: with the same bytes, or with another
-        edit of main's beside it. A file only main wrote, or one whose edit the branch dropped, still is filed."""
+        edit of main's beside it. A file only main wrote, or one whose edit the branch dropped or undid (as
+        main left it, or made that edit after), still is filed."""
         self.press()
         supervisor = self.supervisor()
         repo, run = self.scratch_repo()
@@ -5017,24 +5018,27 @@ class Supervise(Case):
             return f"def {name}():\n    {text}\n\n\ndef {name}_end():\n    {end}\n"
 
         commit(own=code("own", "return 1"), beside=code("beside", "pass"), dropped=code("dropped", "pass"),
-               gone=code("gone", "pass"))
+               gone=code("gone", "pass"), undone=code("undone", "pass"), later=code("later", "pass"))
         run("update-ref", "refs/remotes/origin/main", "HEAD")
         run("checkout", "-q", "-b", "topic")
         since = commit(own=code("own", "return 2"), early=code("early", "pass"))
-        commit(fixed=code("fixed", "pass"), beside=code("beside", "raise"), dropped=code("dropped", "raise"))
+        commit(fixed=code("fixed", "pass"), beside=code("beside", "raise"), dropped=code("dropped", "raise"),
+               undone=code("undone", "raise"), later=code("later", "raise"))
+        commit(undone=code("undone", "pass"), later=code("later", "pass"))
         run("rm", "-q", "gone.py")  # git merges no delete with main's edit: unknown, so the branch's
         commit(own=code("own", "return 3"))
         run("checkout", "-q", "--detach", "origin/main")
         theirs = code("dropped", "assert 1")
         commit(early=code("early", "pass"), fixed=code("fixed", "pass"), beside=code("beside", "raise", "assert 1"),
-               dropped=theirs, theirs=code("theirs", "pass"), gone=code("gone", "assert 1"))
+               dropped=theirs, theirs=code("theirs", "pass"), gone=code("gone", "assert 1"),
+               later=code("later", "raise"))
         run("update-ref", "refs/remotes/origin/main", "HEAD")
         run("checkout", "-q", "topic")
         with self.assertRaises(subprocess.CalledProcessError):  # dropped.py and gone.py conflict
             run("merge", "-q", "--no-edit", "origin/main")
         head = commit(dropped=theirs)
         rows = [{"path": f"{name}.py", "line": 2, "summary": "wrong value"}
-                for name in ("early", "fixed", "beside", "dropped", "theirs")]
+                for name in ("early", "fixed", "beside", "dropped", "theirs", "undone", "later")]
         with mock.patch.object(supervisor, "work", repo), mock.patch.object(supervisor, "base", return_value="origin/main"):
             self.assertEqual(supervisor.branch_delta(since, head),
                              {"own.py": {2}, "early.py": set(), "fixed.py": set(), "beside.py": set(),
@@ -5042,7 +5046,7 @@ class Supervise(Case):
             kept = supervisor.file_new_findings({"status": "blocking", "blockers": rows},
                                                 {**self.PRIOR, "subject": {"head": since}}, head)
         self.assertEqual(kept["blockers"], rows[:3], "a blocker in a file the builder wrote was filed")
-        self.assertEqual(len(follow_ups(self.db)), 2, "a blocker on main's own code was not filed")
+        self.assertEqual(len(follow_ups(self.db)), 4, "a blocker on main's own code was not filed")
 
     def test_a_short_prior_report_defers_nothing(self):
         """Class pass, sd:9769: deferral trusts the last round's findings; a round short of a reader proves none."""

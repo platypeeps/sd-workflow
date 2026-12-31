@@ -790,16 +790,21 @@ class ReviewSteps:
         """The paths past `known` where `head` still holds an edit one of the branch's own commits made, as that
         commit with `fork` merged in reads the same there: main made the edit too, so no diff shows it. An edit
         the branch dropped for main's reads otherwise, and is main's (sd:16566). A commit git cannot merge (one
-        side deletes what the other edits) proves no drop, so its paths count too."""
+        side deletes what the other edits) proves no drop, so its paths count too. Of the commits on one fork
+        only the newest at a path is judged, by its change from that fork: an edit undone is none."""
         def names(*args: str) -> set[str]:
             return set(filter(None, _read([*self.tools.git, "-C", str(self.work), "diff-tree", "-r", "--root", "--no-commit-id",
                                            "--name-only", "-z", "--no-renames", *args], env=self.env).split("\0")))
-        found: set[str] = set()
-        for commit in _read([*self.tools.git, "-C", str(self.work), "rev-list", "--no-merges", head, f"^{fork}"],
-                            env=self.env).split():
+        found, judged = set[str](), set[tuple[str, str]]()
+        for commit in _read([*self.tools.git, "-C", str(self.work), "rev-list", "--topo-order", "--no-merges", head,
+                             f"^{fork}"], env=self.env).split():
             if paths := names(commit) - found - set(known):
                 try:
-                    found |= paths - names(self.with_fork(commit, fork), head)
+                    base = _read([*self.tools.git, "-C", str(self.work), "merge-base", commit, fork], env=self.env).strip()
+                    paths = {path for path in paths if (base, path) not in judged}
+                    judged |= {(base, path) for path in paths}
+                    if paths := paths & names(base, commit):
+                        found |= paths - names(self.with_fork(commit, fork), head)
                 except Unread:
                     found |= paths
         return found
