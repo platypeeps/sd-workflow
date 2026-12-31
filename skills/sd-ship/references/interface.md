@@ -125,5 +125,6 @@ A moved binding refuses with "review tools or repository policy changed after re
 Run `prepare` again; it re-reviews the same head in full.
 `--expected-head` compares evidence; it does not replace evidence.
 There is no `--reviewed-head` override.
-An interrupted review retains its reserved pass.
+A review that a stop (`SIGTERM`) or Ctrl-C ended releases its reserved pass, and the next `prepare` reviews again.
+A killed, crashed or timed-out review retains it.
 

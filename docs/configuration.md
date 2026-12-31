@@ -332,7 +332,7 @@ sentence.
 
 Core settings use `sd config get|set|unset|list` and the existing atomic machine configuration writer.
 The file is `~/.config/sd-ai-command-pack/config.json`, honoring `XDG_CONFIG_HOME`.
-These keys serve every machine and live in the workflow database as `setting` rows: `sd.fleet_owners`, `sd.copilot_review`, `sd.review_tool_changes`, `sd.hub_name`, `sd.status_companions`, `sd.ticket_guard`, `sd.preview` and the `sd.notion_*` publish ids.
+These keys serve every machine and live in the workflow database as `setting` rows: `sd.fleet_owners`, `sd.copilot_review`, `sd.review_tool_changes`, `sd.hub_name`, `sd.status_companions`, `sd.ticket_guard`, `sd.run_limit`, `sd.preview` and the `sd.notion_*` publish ids.
 Every plugin key (`acme.*`, for a plugin with the prefix `acme`) is a `setting` row too.
 `sd config set` and `unset` write the row; with a database the row alone answers, the file's line for that key is not read, and `get` names it on stderr.
 A machine with no database and no `hub.json` keeps them in the file. A database that cannot be read is an error, never the file's value.
@@ -448,6 +448,12 @@ The reserved `sd` namespace declares these settings:
   read it: a move to in progress, a Build and a teammate start. The hourly sync then moves no such Jira ticket, and
   assigns to you the GitHub issue of an item in progress in a `file` repository. A row every machine reads; absence is off.
   A machine with no database refuses `set`. It grants nothing; docs/sd-db-reference.md § Ticket guard has the cases.
+- `sd.run_limit`: how many builder runs may start in any 24 hours on all machines together, 1 to 9999.
+  Each build run, its retry, each draft and each teammate run counts from its start; a Fix session writes no run and does not, nor does a run cancelled before it starts.
+  At the limit a queued build or a retry waits and starts by itself once the window has room, auto-pickup queues nothing,
+  a new teammate run is refused, and a running builder finishes. The Queue names the limit as the reason.
+  The window is fixed at 24 hours. A row every machine reads; absence is no limit, and a value that does not read starts nothing.
+  A machine with no database refuses `set`. It grants nothing.
 - `sd.preview`: the preview items whose unfinished work is on for everyone, as item ids, comma-separated, such as
   `15925,16000`. `SD_PREVIEW` adds ids for one process and removes none. Absence names none. A dashboard page
   whose `Page.preview` is one of them registers when the server starts. The item page's Preview panel adds and

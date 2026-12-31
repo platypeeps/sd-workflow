@@ -544,10 +544,13 @@ class Supervisor(BuildSteps, ReviewSteps, FixSteps, LaneSteps):
             # its conflict round already counted (sd:12837).
             self.blockers = self.blockers or conflict
             steps["fixing"] = self.fix
-        elif step == "fixing" and self.fresh()["start_step"] == "fixing":
+        elif step == "fixing" and (self.fresh()["start_step"] == "fixing" or
+                                   f"round:{(self.last or {}).get('pid')}" in {*self.marks, *self.unknown}):
             # A claim after a usage limit in a fix (`build.claim`): the fix runs again on the round's blockers,
             # its round already counted (review of build/sd-1557). A walk again after a hub fault keeps the ones
-            # it read: blockers already held are no sign the fix ran (review of build/sd-1557).
+            # it read: blockers already held are no sign the fix ran (review of build/sd-1557). Nor does it go back to
+            # the review whose round it counted, its answer lost or not: a stop at `reviewing` would charge the round
+            # again at Resume (sd:16563).
             self.blockers = self.blockers or self.round_blockers()
             if self.blockers:
                 steps["fixing"] = self.resume_fix

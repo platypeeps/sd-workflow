@@ -1036,10 +1036,11 @@ window.TODAY_PINNED = [];
     // ends it too (sd:16550). While what runs finishes, the second choice stays on offer.
     const stop = pk && pk.stop, stopBtn = pk ? html`${stop && !stop.now ? html`<button class="btn quiet sm" type="button" data-pause="now" data-repo-path="*" title="End each build, draft and lane check that still runs."${QV.busy ? html` disabled` : ''}>Stop everything now</button>` : ''}<button class="btn quiet sm" type="button" data-pause="${stop ? 'resume' : 'pause'}" data-repo-path="*" title="${stop ? 'Queued builds, lane entries and new builders start again.' : 'Hold every queued build, lane entry and new builder, on every machine. You choose if what runs finishes.'}"${QV.busy ? html` disabled` : ''}>${stop ? 'Resume' : 'Stop'} all builds</button>` : '';
     const held = $('queue-stop'), left = (stop && stop.running) || [], waits = left.filter(r => !r.started).length, run = left.length - waits;
-    held.hidden = !stop;
+    const limit = (pk && pk.limit) || '';  // sd:16528: why the run limit holds new builder runs
+    held.hidden = !stop && !limit;
     put(held, stop ? html`▲ Every build is stopped since ${atOn(stop.since)} by ${stop.by}: ${stop.reason || 'no reason recorded'}. ${stop.now ? `${stop.now} ended what ran too; Resume starts it again. ` : ''}${!stop.running ? `What still runs was not read: ${stop.unread}.`
       : left.length ? html`${[run ? `${run} still ${run === 1 ? 'runs' : 'run'}` : '', waits ? `${waits} ${waits === 1 ? 'waits' : 'wait'} for Resume` : ''].filter(Boolean).join(', ')}.<ul class="listing">${left.map(r => html`<li>${r.what}: ${r.item ? `sd:${r.item} in ` : ''}${folder(r.repo)}, ${r.started || r.ending ? '' : 'waits for Resume at '}${r.step} on ${r.host}.${r.ending ? ' It stops at its next check, within minutes.' : r.end ? html` End it: ${r.first ? `${r.first}, then ` : ''}<code>${r.end}</code>` : r.first ? ` End it: ${r.first}.` : ''}</li>`)}</ul>`
-        : 'Nothing still runs.'}` : html``);
+        : 'Nothing still runs.'}` : limit ? html`▲ ${limit[0].toUpperCase()}${limit.slice(1)}.` : html``);
     // sd:15969 (operator 2026-12-26), sd:16123: Show opens with Parked, then Suggested; then the list that is no step of
     // the work. sd:13784: External last. Auto-pickup and the stop close the row, at its right end (shell.css). The view menu is row 1's.
     const bar = html`${shell.list.fseg('qshow', 'Show', [...[['parked', 'Parked'], ['suggested', 'Suggested']].map(seg), ...advSeg, seg(['external', 'External'])])}${hostPick}`;

@@ -2108,8 +2108,8 @@ class SharedReview:
             # The reservation's bound, so one whose process cannot be read still expires (sd:1938).
             passes[-1]["process"].update(execution_seconds=plan["execution_seconds"],
                                          deadline=reservation_deadline(plan["execution_seconds"]))
+            stage = "execution"  # before the save: a stop inside it releases what it may have reserved
             self.save(passes=passes, phase="reviewing", head=head, **bound, review_preflight_error=None, review_clearance=None)
-            stage = "execution"
             return self.runtime.process(self.root, argv + ["--expected-timing", digest(plan)], timeout=plan["execution_seconds"])
         except ReviewTimeout as error:
             diagnostic = withhold_raw(dict(error.diagnostic, stage=stage), head)
@@ -2126,30 +2126,30 @@ class SharedReview:
                 raise Refusal(said, code="review_planning_timeout", boundary="runtime", state="retryable_failure",
                               next_action="Run prepare again when the machine is less loaded.") from None
             raise Refusal(said) from None
+        except (sd_lib._Terminated, KeyboardInterrupt):
+            if stage == "execution":  # sd:16562. A stopped review spends no pass; the next prepare reviews again.
+                try:
+                    self.release_pass(passes, {"kind": "review_stopped", "stage": stage, "head": head})
+                except Exception as error:  # noqa: BLE001 -- the stop still ends this process
+                    print(f"sd-ship: the stopped review keeps its reserved pass: {error}", file=sys.stderr)
+            raise
 
     def release_gate_failure(self, report: dict, head: str, passes: list[dict], exit_code: int) -> None:
         """Drop the pass a gate failure reserved, and refuse with the gate's words.
 
-        sd:2721 reverses sd:2605 for a review that cleared before its gate
-        failed (`kept_gate_failure`): that pass reviewed the branch, so it is
-        kept with its report and no reviewed head. The next prepare at the
-        head runs the gate alone (`rerun_gate`), and a fix is verified as the
-        delta from it. The operator ruled so on 2026-10-05: sd:2671 spent three
-        full reviews on load-flaky gates.
+        sd:2721 reverses sd:2605 for a review that cleared before its gate failed (`kept_gate_failure`): that pass
+        reviewed the branch, so it is kept with its report and no reviewed head. The next prepare at the head runs the
+        gate alone (`rerun_gate`), and a fix is verified as the delta from it. The operator ruled so on 2026-10-05:
+        sd:2671 spent three full reviews on load-flaky gates.
 
-        The reservation is removed rather than kept as an incomplete pass: it
-        reviewed nothing, so it has no findings to carry forward, and keeping
-        it charged the cap and made the next prepare demand `--retry-review`
-        for a review that never started. The gate's output stays in the
-        receipt under `review_preflight_error`, the field a failure before
-        dispatch already uses.
+        The reservation is removed rather than kept as an incomplete pass: it reviewed nothing, so it has no findings
+        to carry forward, and keeping it charged the cap and made the next prepare demand `--retry-review` for a
+        review that never started. The receipt keeps the gate's output in `review_preflight_error`.
 
-        Removing the pass is not enough to undo the dispatch: `execute_review`
-        stored the current tool and policy binding before the gate ran. Left
-        in place, a re-review forced by a moved binding would, after its gate
-        failed, read as bound to the new policy, and the next prepare would
-        stop re-reviewing (found by the local review of sd:1475). Every field dispatch overwrote
-        goes back to what it was.
+        Removing the pass is not enough to undo the dispatch: `execute_review` stored the current tool and policy
+        binding before the gate ran. Left in place, a re-review forced by a moved binding would, after its gate
+        failed, read as bound to the new policy, and the next prepare would stop re-reviewing (found by the local
+        review of sd:1475). Every field dispatch overwrote goes back to what it was.
         """
         check = report.get("check") or {}
         detail = str(check.get("detail") or "")[-self.runtime.diagnostic_bytes:]

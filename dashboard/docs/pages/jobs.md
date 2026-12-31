@@ -43,16 +43,19 @@ and lists the others. `?kind=ai|script`, `?show=gap|look`, `?facet=<id>` and
 `?q=<text>` open the view filtered, and the first three open it from a link with
 no `#view=`. The read sends counts and MCP server names, never a prompt or
 a tool rule. A model or a limit inside a script that a job starts is not seen.
-A command's limits are the flags of its agent's own words. Where the file does
-not settle those words (`sh -c`, a value from outside, a heredoc), scope, spend
-and proof are not read, and a file with a heredoc is not read at all. An agent
-command's proof is "not known": only a prompt's `JOB_RESULT_OK` states one. A
-file whose settings the runner refuses says `refused`. A setting that the file
-unsets counts as not set. Speaks names `SD_REPORT_ATTENTION` only where the job
-prints it, and `notify.sh` only where the job runs it. Where only a run knows
-the program (`$RUNNER notify.sh`), each word after it may be the tool; with no
-such word, Speaks says that the command was not read in full. A facet or a job
-that the answer does not hold whole reads "not read", and the other rows stay.
+The reader takes plain settings only (sd:16539): `NAME=value` on its own line,
+with a trailing comment, `export` or `unset NAME`. A file with any other shell,
+such as `$( )`, a backtick, a `case` or `A=1; B=2`, states only the comments
+above that line; each other facet is not read, with the line's number. A
+`JOB_COMMAND` is read where it is one plain command. In a list, a pipe or a
+redirection, behind `env`, `timeout` or `sh -c`, or with a variable outside
+quotes, its scope, spend and proof are not read, and Speaks says so. A
+command's limits are the flags of its agent's own words, and an agent command's
+proof is "not known": only a prompt's `JOB_RESULT_OK` states one. A file whose
+settings the runner refuses says `refused`. Speaks names `SD_REPORT_ATTENTION`
+only where the job prints it, and `notify.sh` only where the job runs it. A
+facet or a job that the answer does not hold whole reads "not read", and the
+other rows stay.
 The view writes nothing.
 
 ## Cadence

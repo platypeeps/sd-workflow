@@ -304,6 +304,20 @@ class TheFleetVerbs(FleetCase):
         self.assertEqual(read_settings(connection, ["sd.ticket_guard"]), {"sd.ticket_guard": "on"})
         self.assertEqual(self.run_sd("config", "get", "sd.ticket_guard").stdout, "on\n")
 
+    def test_the_run_limit_is_a_row_and_refused_on_a_machine_with_no_database(self):
+        """sd:16528: one limit for all machines; a file line would show here and limit nothing."""
+        done = self.run_sd("config", "set", "sd.run_limit", "200")
+        self.assertIn("sd.run_limit lives in the workflow database", done.stderr)
+        path = self.database()
+        self.assertIn("sd.run_limit is not set", self.run_sd("config", "get", "sd.run_limit").stderr)
+        for wrong in ("0", "-1", "2.5", "many", "10000"):
+            self.assertNotEqual(self.run_sd("config", "set", "sd.run_limit", wrong).returncode, 0, wrong)
+        done = self.run_sd("config", "set", "sd.run_limit", "200")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        connection = connect(path)
+        self.addCleanup(connection.close)
+        self.assertEqual(read_settings(connection, ["sd.run_limit"]), {"sd.run_limit": "200"})
+
     def test_the_publish_settings_are_rows_and_refused_on_a_machine_with_no_database(self):
         """sd:5141: the Notion ids `sd-research-kit` publishes to are rows; the reader never reads the file."""
         page, source = "3c9f52b1-5782-81a7-a466-fb0e2df4d928", "collection://3cff52b1-5782-806a-acb0-ca0c8f41524b"

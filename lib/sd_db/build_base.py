@@ -243,8 +243,8 @@ QUEUED_AGAIN = (RATE_LIMITED, STOPPED)
 HOLD = "build.rate_hold."
 #: How long a hold lasts with no `resetsAt` ahead, and the furthest one may read: a weekly limit, and a day.
 HOLD_SECONDS, HOLD_MAX_SECONDS = 3600, 8 * 86400
-#: Why a held host claims nothing: the tick's beat, `room` and the Builds panel name it with its end.
-RATE_HELD = "the builder's Claude account hit its usage limit; builds on this host hold until "
+#: How the reason opens while a host claims nothing until a known end: a usage limit, or `sd.run_limit` (sd:16528).
+RATE_HELD, RUN_LIMITED = "the builder's Claude account hit its usage limit; builds on this host hold until ", "new builder runs wait: "
 
 
 class BuildRefused(SdDbError):
@@ -360,8 +360,8 @@ def dispatcher_refusal(connection, host: str) -> str | None:
     if gone:
         return gone
     why = dispatcher_why(connection, host)
-    # A usage-limit hold names its end, so its press queues and builds then (pack sd:9907).
-    return f"{HEARTBEAT}@{host} claims nothing: {why}" if why and not why.startswith((*UNREAD, RATE_HELD)) else None
+    # A usage-limit hold names its end, so its press queues and builds then (pack sd:9907); so does the run limit.
+    return f"{HEARTBEAT}@{host} claims nothing: {why}" if why and not why.startswith((*UNREAD, RATE_HELD, RUN_LIMITED)) else None
 
 
 def dispatcher_stuck(connection, host: str) -> str | None:
@@ -373,8 +373,8 @@ def dispatcher_stuck(connection, host: str) -> str | None:
     rows = connection.execute("SELECT body FROM state WHERE kind = 'heartbeat' AND key = ? ORDER BY id DESC LIMIT ?",
                               (f"{HEARTBEAT}@{host}", STUCK_TICKS)).fetchall()
     whys = [_why(row) for row in rows]
-    # A usage-limit hold is a tick that works and waits for a known end, not a stuck one (pack sd:9907).
-    if len(whys) < STUCK_TICKS or not all(whys) or str(whys[0]).startswith(RATE_HELD):
+    # A usage-limit hold, or the run limit, is a tick that works and waits for a known end, not a stuck one (pack sd:9907).
+    if len(whys) < STUCK_TICKS or not all(whys) or str(whys[0]).startswith((RATE_HELD, RUN_LIMITED)):
         return None
     return f"{HEARTBEAT}@{host} claimed nothing for {STUCK_TICKS} ticks: {whys[0]}"
 

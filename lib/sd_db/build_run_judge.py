@@ -162,15 +162,15 @@ def _denied_call(row) -> str:
     return f"{row.get('tool_name')} `{str(what)[:300]}`" if what else str(row.get("tool_name"))
 
 
-def _read(argv: list[str], *, env: dict | None = None) -> str:
-    """A short read-only command's stdout; `Unread` when it fails, gives undecodable output or no answer in
-    `READ_SECONDS`."""
+def _read(argv: list[str], *, env: dict | None = None, ok: Collection[int] = (0,)) -> str:
+    """A short read-only command's stdout; `Unread` when it fails (an exit status not in `ok`), gives
+    undecodable output or no answer in `READ_SECONDS`."""
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=READ_SECONDS, check=False,
                               stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.SubprocessError, UnicodeError) as error:  # bytes in no locale encoding: no answer
         raise Unread(f"{argv[0]} gave no answer: {error}") from None
-    if done.returncode != 0:
+    if done.returncode not in ok:
         raise Unread(f"{' '.join(argv[:4])} failed: exit {done.returncode}: {done.stderr.strip()[:200]}")
     return done.stdout
 

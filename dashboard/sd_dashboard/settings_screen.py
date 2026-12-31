@@ -91,7 +91,7 @@ PREFIX = re.compile(r"[a-z]{2,8}")
 #: The pack's `sd_lib.FLEET_KEYS`, in the order the page lists them; `test_v2_settings` pins the two equal.
 FLEET = ("fleet_owners", "copilot_review", "review_tool_changes", "hub_name", "status_companions",
          "notion_private_folder", "notion_team_folder", "notion_experiments", "notion_experiment_tasks", "ticket_guard",
-         "preview")
+         "run_limit", "preview")
 
 #: Plain names for the deep review's settings, where the key's last word is not one.
 DEEP_NAMES = {"bound_minutes": "time limit", "agents": "most helper agents at once"}
