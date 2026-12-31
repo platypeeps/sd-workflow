@@ -829,9 +829,9 @@ def enqueued(connection, ident: str, delivered: Collection[int] | None = None, *
         # A cancel asked first wins: the run never reaches `enqueued`, which
         # the reap skips, and the reap ends it cancelled.
         if connection.execute(
-                f"UPDATE runner_run SET step = 'enqueued', updated_at = ? WHERE id = ? AND released_at IS NULL "
+                f"UPDATE runner_run SET step = 'enqueued', heartbeat_at = ?, updated_at = ? WHERE id = ? AND released_at IS NULL "
                 f"AND outcome IS NULL AND cancel_requested IS NULL AND (step IS NULL OR step NOT IN ({marks}))",
-                (stamp, ident, *LANE_STEPS)).rowcount != 1:
+                (stamp, stamp, ident, *LANE_STEPS)).rowcount != 1:  # the beat keeps the end a requeue clears (sd:16585)
             return False
         run = connection.execute("SELECT build, run, final FROM runner_run WHERE id = ?", (ident,)).fetchone()
         lead = run["build"]
