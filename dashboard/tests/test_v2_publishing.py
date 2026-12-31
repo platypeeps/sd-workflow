@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -30,7 +31,6 @@ from sd_dashboard import (
     documents_screen,
     publish_drain,
     publishing,
-    research_slides,
     server,
 )
 from sd_dashboard.v2 import plugins
@@ -1079,6 +1079,9 @@ esac
             "FAKE_DIR": str(self.base), "FAKE_QUEUE": str(self.queue), "FAKE_RECEIPTS": str(self.receipts),
             "FAKE_REPO": str(self.checkout), "FAKE_URL": NOTION_URL, "FAKE_MODE": "deliver"}))
         self.enterContext(mock.patch.object(publishing.kit(), "QUEUE", self.queue))
+        self.attachments = self.base / "attachments"
+        self.enterContext(mock.patch.dict(sys.modules, {
+            "sd_research_slides": types.SimpleNamespace(attachments=lambda: self.attachments)}))
         self.spawned = []
 
     def request(self, fingerprint="f1", **fields):
@@ -1347,7 +1350,7 @@ esac
         allowed, prompt = self.drive_request(file="1AbCdEf")
         self.assertEqual([tool for tool in allowed if tool in self.UPDATE_TOOLS], self.UPDATE_TOOLS)
         # Top-level names in the attachments folder, the run id their prefix: workspace-mcp reads that folder's top level.
-        folder = research_slides.attachments()
+        folder = self.attachments
         work = f"{folder}/sd-drain-plan-20261102T190000Z-"
         self.assertIn(f"Bash({publish_drain_kit()} highlight *)", allowed)
         rules = [tool for tool in allowed if tool.startswith("Write")]
@@ -1363,6 +1366,17 @@ esac
             with self.subTest(other=other):
                 self.assertFalse(fnmatch.fnmatchcase(other, glob))
         self.assertIn("Never delete, move, trash or share a page or file", prompt)
+
+    def test_without_the_plugins_slides_module_only_a_drive_update_is_refused(self):
+        """sd:16369: the folder is the research plugin's to name. An older plugin holds no such module."""
+        del sys.modules["sd_research_slides"]
+        self.enterContext(mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.base / "config")}))
+        with self.assertRaisesRegex(ValueError, "sd_research_slides ships with the research plugin"):
+            self.drive_request(file="1AbCdEf")
+        self.assertEqual((self.spawned, list((publish_drain.state_dir() / "runs").iterdir())), ([], []))
+        self.assertTrue((self.queue / "lab.plan.drive.json").is_file())
+        self.drive_request()  # a create needs no folder, and the refusal left the lock free
+        self.assertEqual(len(self.spawned), 1)
 
     def test_a_drive_create_or_a_notion_write_gets_no_update_tools(self):
         for second, fields in enumerate(({}, {"file": ""}, {"file": "1AbCdEf", "action": "trash"})):

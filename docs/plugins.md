@@ -168,7 +168,7 @@ A name with a leading underscore is private.
 
 | Module | Names |
 |---|---|
-| `sd_dashboard` | `adversarial`, `designs`, `documents`, `fix_session`, `notes_screen`, `pack_bin`, `pack_call`, `pack_library`, `pack_module`, `realm_sweep`, `research_slides`, `runner_environment`, `setting_rows`, `source_intake`, `sweep`, `v2` |
+| `sd_dashboard` | `adversarial`, `designs`, `documents`, `fix_session`, `notes_screen`, `pack_bin`, `pack_call`, `pack_library`, `pack_module`, `realm_sweep`, `runner_environment`, `setting_rows`, `source_intake`, `sweep`, `v2` |
 | `sd_dashboard.adversarial` | `source_reviews` |
 | `sd_dashboard.claude_env` | `SHELL_ENV` |
 | `sd_dashboard.command_journal` | `UNKNOWN`, `Command`, `Settle`, `holder_item`, `key`, `moment`, `tail` |
@@ -182,7 +182,6 @@ A name with a leading underscore is private.
 | `sd_dashboard.publish_drain` | `alive`, `iso`, `write_json` |
 | `sd_dashboard.queue_screen` | `command` |
 | `sd_dashboard.realm_sweep` | `ACCOUNT`, `DENIED`, `EXIT_ERROR`, `EXIT_OK`, `REAP_SECONDS`, `RULE`, `WITH_TOKEN`, `account`, `alive`, `ask`, `claude_binary`, `held`, `write_record` |
-| `sd_dashboard.research_slides` | `SLIDES_TIMEOUT`, `call` |
 | `sd_dashboard.run_actions` | `Step` |
 | `sd_dashboard.setting_rows` | `text` |
 | `sd_dashboard.source_intake` | `SHA`, `STAGE_BYTES`, `SUFFIXES`, `TITLE_SECONDS`, `repo_root`, `research_checkout`, `state_dir`, `stored_name` |

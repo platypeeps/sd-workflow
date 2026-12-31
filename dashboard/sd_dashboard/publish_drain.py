@@ -195,7 +195,7 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
           spawn=subprocess.Popen):
     """Steps 1 to 4 above: `(202, run)`, or `(409, {"error"})` while a drain holds the lock. `brief` drains a routine
     brief's requests, whose designation is no file (`STEP5_BRIEF`)."""
-    from . import pack_bin, publishing, research_slides
+    from . import pack_bin, publishing
 
     now = now or datetime.datetime.now(datetime.timezone.utc)
     kit = publishing.kit()
@@ -233,10 +233,12 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
         image = any(r.get("image") for r in requests)
         # A Drive update writes its read-back, content and marked copy where workspace-mcp reads a file_path: the top
         # level of its attachments folder (a subfolder is unverified), each name prefixed with the run id.
-        folder = research_slides.attachments()
-        work = f"{folder}/sd-{run_id}-" if any(r.get("update") for r in requests) else None
-        if work:
+        # The research plugin names that folder (sd:16369), so only an update needs its module.
+        folder = work = None
+        if any(r.get("update") for r in requests):
+            folder = publishing.kit("sd_research_slides").attachments()
             folder.mkdir(parents=True, exist_ok=True)
+            work = f"{folder}/sd-{run_id}-"
         prompt.write_text(PROMPT.format(
             contract=contract,
             requests="\n".join(f"- {r['path']}" for r in requests), sd_db=sd_db, checkout=checkout, kit=script,
@@ -248,7 +250,7 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
                     "queue": str(queue), "receipts": str(kit.receipts()), "references": str(contract.parent),
                     "requests": requests, "held": held, "results": None, "prompt": str(prompt),
                     "allowed": allowed(queue, None if brief else checkout, sd_db, script, trash, image, work),
-                    "work": str(folder) if work else None,
+                    "work": str(folder) if folder else None,
                     "servers": servers(),
                     "timeout": DRAIN_SECONDS,
                     "started": iso(now), "finished": None, "pid": None}

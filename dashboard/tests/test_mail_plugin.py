@@ -136,7 +136,7 @@ class WithThePlugin(MailCase):
 
 
 class TheAccount(MailCase):
-    """`research_slides` and the research plugin read the work account with these."""
+    """The research plugin reads the work account with these."""
 
     def test_the_row_comes_before_config_json_and_a_cleared_row_is_unset(self):
         from sd_db import writes

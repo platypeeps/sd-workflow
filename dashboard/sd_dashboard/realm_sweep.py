@@ -1,8 +1,7 @@
 """What a headless `claude -p` run started from the dashboard shares, whoever starts it.
 
 The Work and Personal sweeps this module ran live in the mail plugin (`sd_mail_realm_sweep`, sd:13652). It keeps its
-name because `research_experiments`, `research_slides`, `sd_research_publish_queue` and the plugins import
-these parts by it:
+name because `research_experiments`, `sd_research_publish_queue` and the plugins import these parts by it:
 
 - `ask`, the bounded run and the judging of its reply; `claude_binary`, `write_record` and `alive`, around it;
 - `DENIED` and `RULE`, what a run may not call and the outside-text rule;
