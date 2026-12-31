@@ -28,7 +28,7 @@ Each row is written with its own revision, and the toast names the rows refused 
 
 ## Pages
 
-Help, `sd_dashboard/v2/help.md`, lists every page and what it is for: it is the operator's map.
+Help, `sd_dashboard/v2/help.md`, lists every page and what it is for: it is the operator's map. Each page's entry is the `## In Help` section of its file in `docs/pages/`.
 What each page reads and writes is in the [dashboard reference](REFERENCE.md#pages).
 
 ## Install and serve

@@ -45,3 +45,8 @@ Each tab counts what waits there. The rail badge is their sum: the
 current as rulings and labels land. Every read and write is `sd_db`'s, the
 code the CLI verbs run, so the page adds no store and no second writer. The
 queue's design is the system checkout's `system/docs/work/2026-10-12-review-queue/design.md`.
+
+## In Help (30)
+
+- Decide, at `/decide`, built in, off on a new install, and turned on or off in Settings, under Plugins: the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues; the Area pick narrows all but Scoring and the News leads. Off, Tasks lists the ideas and followups, and `sd task note` answers a question.
+  On Scoring, Suggest labels asks the `fallback` provider role (`sd providers configure`) to pick an option for each selected row, up to 25 a press; it shows the pick and a reason under the provider's name and never labels: its digit or a click on it labels as before.

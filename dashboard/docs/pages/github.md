@@ -31,3 +31,7 @@ names.
 Your issues and Intake moved to the Issues page (`/issues`, pack sd:7682);
 an old `/github#view=issues` or `#view=intake` address opens there with its
 query, while the Tickets plugin is on. See `issues.md`.
+
+## In Help (60)
+
+- GitHub, at `/github` from the GitHub plugin: your pull requests, open and recently merged; No ticket keeps yours that name no issue, for the owners a plugin's settings list. Contributions, Dependabot, Tracked and Protection are its other views. Its merged and closed rows are counted on Metrics, under Settled.

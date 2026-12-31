@@ -92,3 +92,7 @@ report since the quiet-run rule, so the page has no clean preview or batch;
 `sd reports acknowledge --all-clean` stays a CLI verb.
 Retry posts the job route, as Schedules does. The old Reports area was
 retired in sd:3402; the Resources views moved to Machines, Repos, Notes and Tasks in pack sd:7527.
+
+## In Help (240)
+
+- Jobs, at `/jobs`, built in, off on a new install, and turned on or off in Settings, under Plugins: what runs on a schedule, and what it said. Off, the runs still file reports: Today lists the open ones with Acknowledge, and a failed job with Retry. Reports lists the job reports and alerts, newest first, with Acknowledge. Schedules lists the scheduled jobs with their last 7 days, Run now and Cancel, and the credentials they need; a routine job's Details show its prompt, its stage, Edit routine and the prompts it replaced; Pause routine and Resume routine move the stage, and a paused routine's runs skip. Facets shows what each job states about itself, a row per job: what it owns, its scope, cadence, key result, when it speaks to you, its review date, status, time limit, spend and proof. A dashed box is a gap; press a facet's line to list the jobs where it is open. Cadence draws a lane per brief source with a tick per brief, so a quiet day shows.

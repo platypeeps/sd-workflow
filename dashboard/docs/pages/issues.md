@@ -47,3 +47,7 @@ written to Jira. A view store that does not read groups nothing and says why.
 With the Jira plugin off (sd:16365) no Jira row, category or link to the
 categories shows, and the names stay.
 The table keeps no column sort or filter, since a sort would split the groups.
+
+## In Help (70)
+
+- Tickets, at `/issues`, built in, off on a new install, and turned on or off in Settings, under Plugins: Your tickets, the GitHub issues and Jira rows assigned to you, filed by you or watched, and Ticket Intake, the issues to file as items, in pages. A bulk action reaches only the picked rows on screen: a filter, another page or another group drops a pick. Off, no area page counts or links to tickets, Settings lists no ticket categories, and the names stay.

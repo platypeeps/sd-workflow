@@ -48,3 +48,7 @@ the target and never replays the command (sd:3391). With Show output it takes
 over v1 Operations > Commands, which sd:3402 retired. The page reads through
 the shell's reader, `read.js` (sd:2489): a landed write rereads, and a failed
 reread keeps the rows and says the write landed.
+
+## In Help (230)
+
+- Activity, at `/activity`, built in, off on a new install, and turned on or off in Settings, under Plugins: merges, runner work and jobs of the last 24 hours. Off, the Timeline on Today draws none of its lanes, and a registered command's output has no page. A plugin page that reports events adds a lamp and a filter under its own name, and a lane to the Timeline on Today; a hatched one was not read, and the page says why. Its Landed wall draws what landed on each day of the last 53 weeks, a square a day: press a day or step with the two arrow buttons, then Show its items; the Area pick narrows it, and the days fold out as a table. Its Day view draws one day's runs on a time axis, a lane per repository and a bar per build from its start to its end: a bar opens its item, a line marks a run's due time with hatching past it, and the arrow buttons step back up to six days; the runs fold out as a table.
